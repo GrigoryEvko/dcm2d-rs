@@ -1285,6 +1285,24 @@ mod tests {
     }
 
     #[test]
+    fn the_plain_resolve_gives_the_status_11_through_a_passive_bond() {
+        let mut m = star(false);
+        assert!(m.plan());
+        let (main, f) = (m.s.main, m.ids[&1]);
+        // After the plan, the two bonds of F are passive.
+        assert!(m.s.active_bonds(f).is_empty());
+        let d = nodes_of(&m.s.d_nodes, &m.s.d_lists, m.s.partitions[main].dimensions)[0];
+        let k = super::super::edit::status_slot(m.s.globals.apply_state.0);
+        // The bit 2 of d +296, as a d node between two fixed geometries has it.
+        m.s.d_nodes[d].flags |= 2;
+        m.s.d_nodes[d].s_status = [1; 3];
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, f, unknown));
+        // Measured (task X.6, `k3b_point_on_fixed_circle`): the loop 0x90f514 gives the status 11 at 0x90f547.
+        assert_eq!(m.s.d_nodes[d].s_status[k], 11);
+    }
+
+    #[test]
     fn end_of_resolve_sets_the_statuses_of_the_system_dimension_list() {
         let mut m = star(false);
         let main = m.s.main;

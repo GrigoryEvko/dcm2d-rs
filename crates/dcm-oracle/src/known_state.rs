@@ -16,11 +16,11 @@
 //! |---|---|
 //! | `NOT_NEGATIVE` | 105 (removed) |
 //! | `SYSTEM_STATUSES` | 31 (removed) |
-//! | [`PASSIVE_BONDS`] | 24, then 28 |
+//! | `PASSIVE_BONDS` | 24, then 28 (removed) |
 //! | `VARIABLE_NUMBER` | 14 (removed) |
 //! | [`IMPLIED_COINCIDENCES`] | 13 |
 //! | `SYSTEM_RADII` | 2 (removed) |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -41,22 +41,16 @@
 //!
 //! The walk of the system dimension list (+144) and of the equation list (+184) in `end_of_resolve` (0x637e30, the
 //! decompiled lines 29 and 34) removed the 31 rows of `SYSTEM_STATUSES`. Then 6 rows show, which the first s status
-//! difference of each scenario hid: the COINCIDENT of [`PASSIVE_BONDS`] at the position 1 of the system dimension
-//! list of `x2_comsol_fillet`, `model1`, `model2`, and `polygon`, and a g node of the unknown list after step 25 of
+//! difference of each scenario hid: the COINCIDENT of `PASSIVE_BONDS` at the position 1 of the system dimension list
+//! of `x2_comsol_fillet`, `model1`, `model2`, and `polygon`, and a g node of the unknown list after step 25 of
 //! `p4_linear_pattern_numeric` and `p4_pattern_2d`.
+//!
+//! The walk of each bond of the list +168 (active or passive) in the plain path of `DCM2_g_node::resolve` (0x90f230,
+//! the loop 0x90f514 to 0x90f55f) removed the 28 rows of `PASSIVE_BONDS`: the s statuses [1, 1, 1] and the status 3 of
+//! a d node between two fixed geometries. Then the same g node of the unknown list shows in `p4_linear_pattern`.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
-
-/// The cause of the s statuses [1, 1, 1] and of the status 3 (the original has 11) of a system d node between two
-/// fixed geometries. The plain path of `DCM2_g_node::resolve` in the port (`crates/dcm-core/src/system/resolve.rs`)
-/// walks `active_bonds(g)` after `passify_all_active(g)`, thus it gets no bond. The loop 0x90f514 to 0x90f55f walks
-/// each bond of +168, and slot 29 `set_status(11)` acts on each d node with the mask 2 of +296. Measured with a
-/// watchpoint in `k3b_point_on_fixed_circle`: the COINCIDENT of `add_point_curve_coincidents` gets the status 11 at
-/// 0x90f547, and then `set_list_output_statuses` writes +216 = 11. The other rows have the same values. In the eight
-/// rows of `x2_comsol_fillet`, `model1`, `model2`, and `polygon`, the node is a COINCIDENT, and a probe of the port gave
-/// [1, 1, 1] and the status 3 at the position of the row.
-pub const PASSIVE_BONDS: &str = "the plain path of resolve (0x90f230) of the port skips the passive bonds";
 
 /// The cause of the creation counter of the v nodes (manager +40), and of each creation number after it.
 /// `DCM2_add_implied_line_point_coincidences` (0x9f2340, line 804 of `prune_overconstrained`) makes a d node at
@@ -87,21 +81,9 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("b4e_comsol_shared_end", "status after step 8, partition 1, list resolved, position 2, node 0: original 10, port 11", NOT_MEASURED),
     ("b4e_comsol_shared_end", "underdefined after step 8, partition 1, list resolved, position 2, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
     ("c8_over_defined_rectangle", "order after step 62, partition 0, list unresolved, position 2, node 0: original 0, port 1", NOT_MEASURED),
-    ("g7g_circle_level_1_tangents", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("g7g_circle_level_1_tangents", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
     ("j1_b4_journal", "s_status after step 10, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", NOT_MEASURED),
     ("j1_b4_journal", "status after step 10, partition 0, list resolved, position 2, node 0: original 10, port 11", NOT_MEASURED),
     ("j1_b4_journal", "underdefined after step 10, partition 0, list resolved, position 2, node 0: original Some(0), port Some(-1)", NOT_MEASURED),
-    ("k2c_between_fixed", "s_status after step 4, partition 3, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("k2c_between_fixed", "status after step 4, partition 3, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("k2c_between_fixed_before", "s_status after step 5, partition 3, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("k2c_between_fixed_before", "status after step 5, partition 3, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("k3b_point_on_fixed_circle", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("k3b_point_on_fixed_circle", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("k3b_tangent_circles", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("k3b_tangent_circles", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("k3c_between_fixed_line", "s_status after step 4, partition 3, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("k3c_between_fixed_line", "status after step 4, partition 3, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
     ("k6_chain_four", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
     ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", NOT_MEASURED),
     ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", NOT_MEASURED),
@@ -109,36 +91,21 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("l6_comsol_position", "node_counter after step 38: original 7, port 6", IMPLIED_COINCIDENCES),
     ("l6_oracle_position", "node_counter after step 23: original 7, port 6", IMPLIED_COINCIDENCES),
     ("l6_two_adds", "node_counter after step 37: original 8, port 7", IMPLIED_COINCIDENCES),
-    ("o4_angle_lines", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("o4_angle_lines", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
-    ("o4_twelve_geometries", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("o4_twelve_geometries", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
     ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
-    ("p4_linear_pattern", "s_status after step 14, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("p4_linear_pattern", "status after step 14, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
+    ("p4_linear_pattern", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
     ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", NOT_MEASURED),
     ("p4_linear_pattern_numeric", "s_status after step 25, partition 0, list unknown, position 0, node 3: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
     ("p4_pattern_2d", "s_status after step 25, partition 0, list unknown, position 0, node 4: original [13, 13, 13], port [12, 13, 11]", NOT_MEASURED),
-    ("r5b_point_defined", "s_status after step 3, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("r5b_point_defined", "status after step 3, partition 0, list system_dimensions, position 0, node 0: original 11, port 3", PASSIVE_BONDS),
     ("x2_comsol_fillet", "creation_number after step 245, partition 2, list radii, position 0, node 36: original 20, port 18", IMPLIED_COINCIDENCES),
     ("x2_comsol_fillet", "node_counter after step 173: original 19, port 17", IMPLIED_COINCIDENCES),
-    ("x2_comsol_fillet", "s_status after step 273, partition 1, list system_dimensions, position 1, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("x2_comsol_fillet", "status after step 273, partition 1, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
     ("x2_comsol_model1", "creation_number after step 246, partition 3, list radii, position 0, node 27: original 14, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_model1", "node_counter after step 127: original 13, port 12", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model1", "s_status after step 267, partition 2, list system_dimensions, position 1, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("x2_comsol_model1", "status after step 267, partition 2, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
     ("x2_comsol_model2", "creation_number after step 120, partition 2, list radii, position 0, node 14: original 7, port 6", IMPLIED_COINCIDENCES),
     ("x2_comsol_model2", "node_counter after step 61: original 6, port 5", IMPLIED_COINCIDENCES),
-    ("x2_comsol_model2", "s_status after step 135, partition 1, list system_dimensions, position 1, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("x2_comsol_model2", "status after step 135, partition 1, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
     ("x2_comsol_model3", "creation_number after step 57, partition 0, list system_dimensions, position 0, node 0: original 15, port 14", IMPLIED_COINCIDENCES),
     ("x2_comsol_model3", "node_counter after step 57: original 15, port 14", IMPLIED_COINCIDENCES),
     ("x2_comsol_polygon", "creation_number after step 175, partition 1, list radii, position 0, node 26: original 15, port 13", IMPLIED_COINCIDENCES),
     ("x2_comsol_polygon", "node_counter after step 123: original 14, port 12", IMPLIED_COINCIDENCES),
-    ("x2_comsol_polygon", "s_status after step 203, partition 0, list system_dimensions, position 1, node 0: original [11, 11, 11], port [1, 1, 1]", PASSIVE_BONDS),
-    ("x2_comsol_polygon", "status after step 203, partition 0, list system_dimensions, position 1, node 0: original 11, port 3", PASSIVE_BONDS),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

@@ -1409,7 +1409,10 @@ impl<F: Application> System<F> {
         // `remove_depth` (0x35bf70) acts only on a node with a depth (+448) more than 0: none in the slice.
         self.passify_all_active(g);
         self.resolve_internal(g);
-        for h in self.active_bonds(g) {
+        // The loop 0x90f514 to 0x90f55f walks each bond of the list +168 from the head, active or passive: thus a d
+        // node between two fixed geometries, with a passive bond, also gets the status 11.
+        let bonds = self.g_nodes[g].bonds;
+        for h in nodes_of(&self.bonds, &self.bond_lists, bonds) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_FLAG_2 != 0 {
                 self.set_d_status(d, RESOLVED);
