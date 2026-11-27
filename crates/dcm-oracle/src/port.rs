@@ -1475,6 +1475,22 @@ impl PortRunner {
         scenario: &Scenario,
         hook: impl FnOnce(&mut System<PortApp>) -> R,
     ) -> Result<(PortRun, Option<R>), Error> {
+        self.run_with_steps(scenario, |_, _| (), hook)
+    }
+
+    /// Play `scenario` as [`PortRunner::run_with`] does, and call `after_step` with the index of each step that the
+    /// port completes and the system after the step. The call is outside the catch of the panics of the step, thus a
+    /// panic of `after_step` is not a stop.
+    ///
+    /// # Errors
+    ///
+    /// As [`PortRunner::run`].
+    pub fn run_with_steps<R>(
+        &self,
+        scenario: &Scenario,
+        mut after_step: impl FnMut(usize, &System<PortApp>),
+        hook: impl FnOnce(&mut System<PortApp>) -> R,
+    ) -> Result<(PortRun, Option<R>), Error> {
         let model = Model::from_scenario(scenario)?;
         crate::runner::validate_steps(scenario, &model)?;
         let (_, registered) = frustum::table(scenario.profile, &scenario.callbacks)?;
@@ -1541,6 +1557,7 @@ impl PortRunner {
                 });
                 break;
             }
+            after_step(index, &play.system);
         }
         let mut answer = None;
         if stop.is_none() {
