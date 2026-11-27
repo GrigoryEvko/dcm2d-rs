@@ -565,6 +565,32 @@ mod tests {
     }
 
     #[test]
+    fn the_fixed_parameter_of_a_spline_coincident_gives_a_p_node_and_a_parameter_value() {
+        // The steps of `make_implied_coincident` without slot 51, which stops in `DCM2_r_pa_p` of a spline.
+        let (mut s, p, g, points) = comsol(&CLAMPED);
+        let list = s.partitions[p].system_dimensions;
+        let node = s.construct_plain_d_node(g, points[0], ConstraintKind::COINCIDENT, list);
+        s.just_constructed(node);
+        let limits = s.spline(g).limits;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help.new_parameter(0.0, limits, s.globals.resolutions.relative);
+        s.d_nodes[node].data.parameters[0] = Some(end);
+        s.d_nodes[node].data.help_points[0] = true;
+        let h = s.d_nodes[node].bonds[0];
+        let pn = s.make_fixed_parameter(h, 0);
+        assert_eq!(s.parametric(pn), g);
+        assert_eq!(s.p_nodes.nodes[pn].fixed, crate::system::nodes::FixedState::FIXED);
+        assert_eq!(s.d_nodes[node].flags & 0x30, 0x30);
+        let heads: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .take(2)
+            .map(|d| (s.d_nodes[d].kind.0, s.d_nodes[d].creation_number))
+            .collect();
+        let n = s.d_nodes[node].creation_number;
+        assert_eq!(heads, vec![(46, n + 1), (6, n)]);
+    }
+
+    #[test]
     #[should_panic(expected = "DCM2_r_pa_p (0x789d00) of the geometry type 5 comes with task G.7")]
     fn the_clamped_spline_of_comsol_stops_in_the_root_of_its_first_coincident() {
         let (mut s, p, _, _) = comsol(&CLAMPED);

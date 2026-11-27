@@ -42,6 +42,18 @@ impl<F: Application> System<F> {
             .unwrap_or_default()
     }
 
+    /// Stop at a step of a g node for the p nodes of its list +184, if it has one. O(n) in the p nodes of `g`.
+    ///
+    /// # Panics
+    ///
+    /// If the g node `g` has a p node.
+    #[track_caller]
+    pub(crate) fn stop_at_p_nodes_of_g(&self, g: Id<GNode>, function: &str, address: u32) {
+        if !self.p_nodes_of_g(g).is_empty() {
+            not_ported(&format!("{function} of a g node with p nodes"), address);
+        }
+    }
+
     /// `DCM2_p_node::initialise()` (0x856fd0) of the p node `p`. `parameter_node` (0x8577a0) and
     /// `make_parameter_node` (0x857540) have an inline copy. O(1).
     ///
@@ -486,6 +498,19 @@ mod tests {
         let bond = node.parameter_bond.expect("the bond +120");
         assert_eq!(s.d_nodes[s.bonds[bond].d_node].kind, ConstraintKind(PARAMETER_VALUE));
         assert!(s.app.take_log().iter().all(|entry| !entry.starts_with("p_status")));
+    }
+
+    #[test]
+    #[should_panic(expected = "set_p_node_compute_statuses in restore_graph of a g node with p nodes (0x8563d0)")]
+    fn a_g_node_with_p_nodes_stops_in_restore_graph() {
+        let (mut s, ellipse, _) = system();
+        // The point 2 has no p node.
+        let point = s.bonds[s.bonds[s.p_nodes.nodes[s.p_nodes_of_g(ellipse)[0]].bond]
+            .pair
+            .expect("a pair")]
+        .g_node;
+        s.stop_at_p_nodes_of_g(point, "set_p_node_compute_statuses in restore_graph", 0x85_63d0);
+        s.restore_graph(ellipse);
     }
 
     #[test]
