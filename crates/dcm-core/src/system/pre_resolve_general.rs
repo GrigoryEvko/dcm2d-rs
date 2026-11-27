@@ -29,7 +29,8 @@
 //!    (0x86249c, 0x8624a8), `store_all_active` with three types (0x86252e), slot 279 (`star_node`, 0x862994), and
 //!    `prg_prune_type` (0x8629b1).
 //! 8. 0x86463c thru 0x8646f3: a `DCM2_bond_data`, slot 326 (0x864653, `load_into_bond`), a `DCM2_geometry_solver`,
-//!    `s_index(false)`, `DCM2_s_index_data::resolvable`, `prg_pre_resolvable_d_node`, and the destructors.
+//!    `s_index(true)` (`mov edx, 1` at 0x864674), `DCM2_s_index_data::resolvable`, `prg_pre_resolvable_d_node`, and
+//!    the destructors.
 //! 9. 0x862f05 the flag D, 0x862fb9 `DCM2_do_pre_resolve(g, b)`, 0x862fd2 slot 185 of a star d node
 //!    (`pre_resolve_and_passify`, 0x861720), and 2 calls of `prg_pre_res_support` (0x86301c).
 //! 10. 0x861b87 the destructor of a flag. Then slot 28 (0x8632bc), option 10280 (0x8632e6, 0x8632f2), and

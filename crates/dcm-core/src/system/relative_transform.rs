@@ -71,8 +71,9 @@
 //!
 //! The prune after the first solve calls only 0x94f4b0 of the five passes. The later prunes start at the counts 618,
 //! 796, 974, 1064, 1232, 1399, 1566, and 1733. Those at 974 and 1733 call only 0x94f4b0. The others call 0x94f4b0,
-//! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. `prune_overconstrained` has no direct call of
-//! `find_diamonds`: its caller is not known.
+//! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. The `gdb` backtrace gives the caller of `find_diamonds`:
+//! `prune_overconstrained` (0x64550d) calls `DCM2_constraints_implied_by_pin` (0x84ea50), which calls
+//! `DCM2_ert_diamonds` (0x951a40, from 0x84ec7b), which calls `find_diamonds` (from 0x951ab6).
 
 mod passes;
 

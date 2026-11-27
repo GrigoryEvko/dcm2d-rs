@@ -94,14 +94,26 @@ impl<F: Application> System<F> {
     /// `DCM2_conic_cp_pin`. Then [`Self::ert_diamonds`], and `imply_simple_constraints` on `dimension_list`, on
     /// `system_dimension_list`, and with the byte +19 also on "d_fixed_ne".
     ///
-    /// The port has only [`Self::ert_diamonds`]. The other parts are not ported (silent passes). They give `false` in
-    /// the measured models, which have no pattern node, circle, spline, or conic.
+    /// The port has only [`Self::ert_diamonds`]. The other parts are not ported (silent passes for a partition with
+    /// only PATTERNED d nodes). They give `false` in the measured models, which have no pattern node, circle, spline,
+    /// or conic.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::ert_diamonds`] panics, and after it for a partition with an EQUAL_RELATIVE_TRANSFORM (+168 not
+    /// 0): `imply_simple_constraints` (0x84c9c0) comes with task B.4.
     pub fn constraints_implied_by_pin(&self, p: Id<Partition>) -> bool {
         let data = &self.partitions[p].global_data;
         if data.patterned + data.type_30 == 0 {
             return false;
         }
-        self.ert_diamonds(p)
+        let diamonds = self.ert_diamonds(p);
+        assert!(
+            self.partitions[p].global_data.type_30 == 0,
+            "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) with an equal relative transform \
+             comes with task B.4"
+        );
+        diamonds
     }
 
     /// `DCM2_ert_diamonds(unknown, sys_dims, count)` (0x951a40). O(n) in `unknown_list`.
@@ -288,6 +300,30 @@ mod tests {
         s.partitions[main].global_data.type_30 = 0;
         assert!(!s.constraints_implied_by_pin(main), "no PATTERNED and no type 30");
         s.rt_spider(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50)")]
+    fn the_pin_rule_with_closed_options_stops_at_the_simple_constraints() {
+        let (mut s, ..) = pruned();
+        let _ = s.globals.options.set_key(super::EQUIVALENCE_PROCESSING, 0, || false);
+        let _ = s.constraints_implied_by_pin(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "the gact node of the type 2 in DCM2_mark_unresolvable_relative_transforms (0x6b3180)")]
+    fn a_star_of_circles_stops_in_the_mark_of_the_unresolvable_relative_transforms() {
+        let (mut s, g, _, _) = pruned();
+        s.geometry_mut(g[0]).kind = crate::model::kinds::GeometryKind(2);
+        s.mark_unresolvable_relative_transforms(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_constraints_from_fixed_rt_nodes (0x9503f0) with a fixed")]
+    fn a_fixed_relative_transform_node_stops_in_the_prune_from_the_fixed_nodes() {
+        let (mut s, _, node, _) = pruned();
+        s.g_nodes[node].fixed = crate::system::nodes::FixedState(0);
+        let _ = s.prune_constraints_from_fixed_rt_nodes(s.main);
     }
 
     #[test]
