@@ -124,8 +124,9 @@ impl<F: Application> System<F> {
     /// The original tests for an abort (option 10040) between the rules: 167 calls of `DCM2_user_abort`. With each
     /// rule `false`, the tests come in this sequence, with the ported steps between them:
     ///
-    /// 1. 8 tests (lines 532 to 594), then `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines
-    ///    598 and 599). 1 test (line 621).
+    /// 1. 8 tests (lines 532 to 594), with [`Self::prune_identity`] after the first test (line 535). Then
+    ///    `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and 599). 1 test (line 621). The
+    ///    guards of the rules between the tests are in the module `prune_rules`.
     /// 2. `add_equivalents(d_fixed_eq, a1)` and `add_equivalents_to_sets(d_fixed_eq)` (lines 631 and 632).
     ///    `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus c1,
     ///    and +2516 gets c2 (lines 665 and 1581).
@@ -168,12 +169,19 @@ impl<F: Application> System<F> {
     /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
-        // The 7 tests of the lines 532 to 576, `DCM2_imply_ellipse_cardinal_points` (line 587), and the test of the
-        // line 594.
-        if self.abort_tests(7) {
+        // The test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the
+        // lines 578 to 589, and the test of the line 594. The guards and the rows with no guard are in the module
+        // `prune_rules`.
+        if self.abort_tests(1) {
             return false;
         }
+        self.prune_identity(p);
+        if self.abort_tests(6) {
+            return false;
+        }
+        self.guard_process_zero_distance_rigid(p);
         self.imply_ellipse_cardinal_points(p);
+        self.guard_prune_reflexive(p);
         if self.abort_tests(1) {
             return false;
         }
@@ -183,11 +191,18 @@ impl<F: Application> System<F> {
         }
         self.add_equivalents(fixed_eq);
         self.add_equivalents_to_sets(fixed_eq);
+        self.guard_imply_equal_radii_from_rigid_radii(p);
         let counts = self.prune_equivalent(p, false);
         let plan = &mut self.partitions[p].plan;
         plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        // The 18 tests of the lines 679 to 939, with the reads of the part children at the lines 787 and 918.
-        if self.abort_tests(3) {
+        // The 18 tests of the lines 679 to 939, with the rules of the lines 695 and 696, and the reads of the part
+        // children at the lines 787 and 918.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_occ_circle_radius_distances(p);
+        self.guard_prune_identical_pins(p);
+        if self.abort_tests(2) {
             return false;
         }
         self.effectively_fixed_reads(p);
