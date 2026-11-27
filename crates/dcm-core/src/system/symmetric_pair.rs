@@ -697,7 +697,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::calculate_roots(&keep, 0, 0, false)` (0x902f60) of a symmetric pair: `DCM2_roots::calculate`
     /// with the slots 38 and 39 of the pair, in the apply-transforms state 0. A negative root gives `false`, and the
-    /// pair keeps its root. Else the root goes to the pair. `keep` stays `true`. O(n) in the supports.
+    /// pair keeps its root. Else the root goes to the pair. O(n) in the supports.
+    ///
+    /// `keep` stays `true`, thus the port gives no flag. Slot 39 (0xae2970) gives `keep` only to the functions of
+    /// `DCM2_star_set_base`, which stop (task B.4). `sym_pair_g_root` and `sym_pair_g_g_root` take no flag.
+    /// `DCM2_roots::calculate` writes `false` only in the path of the combinations of inequalities, which the port does
+    /// not have.
     pub fn pair_calculate_roots(&mut self, pair: Id<GNode>) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);

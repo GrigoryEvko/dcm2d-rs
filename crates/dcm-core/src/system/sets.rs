@@ -833,6 +833,11 @@ mod tests {
         let root = m.s.set_find_root_number(set, &supports);
         assert_eq!(root, m.s.g_nodes[set].root_number);
         assert!(m.s.set_find_root_number(set, &[]) < 0);
+        // The construction of the circle support does not clear the flag of the caller.
+        let mut keep = true;
+        assert_eq!(m.s.set_find_root_number_keep(set, &supports, Some(&mut keep)), root);
+        assert!(keep);
+        assert!(m.s.set_calculate_roots(set, &mut keep) && keep);
         let args = crate::compute::ComputeArgs {
             normal_pass: true,
             transform_propagation: true,

@@ -10,7 +10,7 @@
 //! Measured with `gdb` in `b3_ellipse_point_radii`: the first `re_evaluate` (step 14) clears the flag of the ellipse
 //! (0x5b0440 with the type 3) and of its help parameter (0x61c450) one time each, and sets no flag. The original sets
 //! the flags of the ellipse, of the point, and of the help parameter again only after the second `re_evaluate` (step
-//! 23), after two calls of `clean_up_nodes`.
+//! 23), after two calls of `clean_up_nodes`. The port gives the same five calls in the same order.
 
 use dcm_frustum::app::Application;
 
