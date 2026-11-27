@@ -294,7 +294,8 @@ impl<F: Application> System<F> {
     /// 4. The resolving biases of the unknown list, as in `initialise_nodes`: the propagation flag (+2532) and
     ///    `count_resolving_bias_data`. `initialise_after_constraints` and `initialise_before_preprocess` do nothing
     ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
-    /// 5. `process_simple_dependence_constraints` does nothing for the slice. The apply-transforms state 2,
+    /// 5. `process_simple_dependence_constraints` does nothing for the slice ([`Self::guard_simple_dependence_constraints`]
+    ///    stops for a SIMPLE_DEPENDENCE). The apply-transforms state 2,
     ///    `reset_geometry_for_compute` on the unknown list. `reset_positioned` and the d node `reset_transform` have
     ///    no state in the port.
     /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained(false)`, and the
@@ -353,6 +354,7 @@ impl<F: Application> System<F> {
         data.biased = data
             .biased
             .wrapping_add(i32::try_from(biased).expect("a partition holds less than 2^31 nodes"));
+        self.guard_simple_dependence_constraints(p);
         self.globals.apply_state = ApplyState(2);
         for &g in &nodes {
             self.reset_geometry_for_compute(g);
@@ -384,6 +386,30 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a pattern node: its slot 195 (0x79e400 and 0x79e4e0) has no port (task B.4).
+    /// The guard of `DCM2_idimension_system::process_simple_dependence_constraints()` (0x356fd0), which
+    /// `prepare_for_resolve` (0x64eaf0, decompiled line 69) and `constraint_balance` (0x64d670, line 110) call with no
+    /// gate. O(n + b).
+    ///
+    /// The static `process_sd_constraints(unknown_list, system_dimension_list)` (0x3508d0) walks the bond list (+168)
+    /// of each node of `unknown_list`. It acts on each d node of the type SIMPLE_DEPENDENCE (24) whose first bond is
+    /// on that node. `DCM2_dm_allowed` permits the type 24 only if the first geometry is of the type 4 or 5 (a
+    /// spline).
+    ///
+    /// # Panics
+    ///
+    /// For such a d node: task B.5.
+    pub fn guard_simple_dependence_constraints(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = &self.d_nodes[self.bonds[h].d_node];
+                assert!(
+                    d.kind.0 != 24 || self.bonds[d.bonds[0]].g_node != g,
+                    "process_simple_dependence_constraints (0x356fd0) for a SIMPLE_DEPENDENCE comes with task B.5"
+                );
+            }
+        }
+    }
+
     fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         self.stop_at_pattern_node_slot(g, 195);
         let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
@@ -663,6 +689,24 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
+
+    #[test]
+    #[should_panic(expected = "process_simple_dependence_constraints (0x356fd0) for a SIMPLE_DEPENDENCE")]
+    fn a_simple_dependence_on_its_first_node_stops_the_preparation() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(10), g1, g2).expect("a distance");
+        let main = s.main;
+        s.guard_simple_dependence_constraints(main);
+        // The type 24 needs a spline in the original. The test changes the type of the distance.
+        s.d_nodes[d].kind = crate::model::kinds::ConstraintKind::SIMPLE_DEPENDENCE;
+        s.guard_simple_dependence_constraints(main);
+    }
 
     #[test]
     fn the_rigid_freedoms_of_a_point_a_line_and_a_circle_are_2() {
