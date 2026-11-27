@@ -229,8 +229,8 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Slot 82 (+656) of a d node: `renormalised() const`. The name `d_directed` is a former name of this function.
-    /// O(1).
+    /// Slot 82 (+656) of a d node: `renormalised() const`. The port name `d_directed` comes from the symbol of the
+    /// base, which is not the name of the slot. O(1).
     ///
     /// The vtables of `gdb` (task B.4, part q) give the name: slot 82 is `DCM2_v_node::renormalised` (0x45bdd0) in
     /// the v node vtable, `DCM2_r_node::renormalised` (0x93dd40) in the r node vtable, and

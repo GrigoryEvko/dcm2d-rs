@@ -455,6 +455,18 @@ fn the_refresh_of_the_original_gives_the_new_value_to_the_directed_d_node() {
 }
 
 #[test]
+fn the_refresh_of_the_dimension_list_reaches_the_kept_construction() {
+    let (mut s, d, directed, ..) = constructed();
+    let main = s.main;
+    s.app.dimensions.insert(3, (DType::Distance, 1.5));
+    // The bonds of the original are passive, but the walk of the dimension list (`Cache_updater::update_cache`,
+    // the bit 2 of the mask) refreshes it, as in the second solve of `x2_xy_distances`.
+    assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
+    s.refresh_partition_with(main, false, 0, 2);
+    assert_eq!(s.d_nodes[directed].data.value().to_bits(), 1.5_f64.to_bits());
+}
+
+#[test]
 fn the_refresh_copies_the_sign_bit_of_the_original() {
     let (mut s, d, directed, ..) = constructed();
     s.d_nodes[d].data.flags &= !flags::NOT_NEGATIVE;
