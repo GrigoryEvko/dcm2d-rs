@@ -30,7 +30,7 @@
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
 //! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -145,8 +145,12 @@
 //!   port. Not measured. A possible cause is `DCM2_d_node::size` (0x409e20), which reads the scalar freedom of the
 //!   equal size, where the port writes the measured size.
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
-//!   `b3_point_ellipse_distance` (the original 3, the port 1). Not measured. A search of the source code of
-//!   `dcm-core` finds no writer of the bit 0x2 of the flag word of a dim end outside the tests.
+//!   `b3_point_ellipse_distance` (the original 3, the port 1). Measured with a `gdb` watchpoint on +36 of the dim end
+//!   of the ellipse in `b3_ellipse_point_radii` (task X.6, part f): the `prepare` of the second `DCM_re_evaluate`
+//!   calls `DCM2_d_node_list::inter_eq_current` (0x72e010), then `DCM2_v_node::inter_eq_current` (0xb86220) and
+//!   `DCM2_dimension_data::inter_eq_current` (0x3861f0). `DCM2_dim_end::inter_eq_current` (0x3897e0) copies bit 0 of
+//!   +36 into bit 1, and the word changes from 1 to 3. The port did not do the step of the dimension data. It does it
+//!   (`dimension_data_inter_eq_current`), and the 4 rows went away. No new row showed.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -170,8 +174,6 @@ pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value o
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", NOT_MEASURED),
-    ("b3_ellipse_point_radii", "help_point after step 24, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
-    ("b3_point_ellipse_distance", "help_point after step 20, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

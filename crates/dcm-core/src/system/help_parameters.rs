@@ -35,6 +35,32 @@ const fn is_ellipse_type(kind: GeometryKind) -> bool {
     kind.0 & !16 == 3
 }
 
+/// The flag word +36 after `DCM2_dim_end::inter_eq_current()` (0x3897e0): bit 1 gets bit 0, and the other bits do not
+/// change (the `or 2`, the `and ~2`, and the `cmovnz` at 0x3897e7 thru 0x3897f0). O(1).
+#[must_use]
+pub const fn inter_eq_current_end_mask(mask: u32) -> u32 {
+    if mask & 1 != 0 { mask | 2 } else { mask & !2 }
+}
+
+/// `DCM2_dimension_data::inter_eq_current()` (0x3861f0): `DCM2_dim_end::inter_eq_current` (0x3897e0) on the dim end
+/// at +32, then on the dim end at +40, if the end is not null. The port keeps a dim end with a help object in
+/// `DimensionData::parameters` or `DimensionData::vectors`. O(1).
+///
+/// `DCM2_v_node::inter_eq_current` (0xb86220) calls this function on the data (+112) of each d node of the dimension
+/// list (`DCM2_d_node_list::inter_eq_current`, 0x72e010) and of each r node of the radius list (0x72ee20). Measured with
+/// a `gdb` watchpoint on +36 of the dim end of the ellipse in `b3_ellipse_point_radii`: the `prepare` of the second
+/// `DCM_re_evaluate` (step 24) changes the word from 1 to 3 here (0x3897f6).
+pub fn dimension_data_inter_eq_current(data: &mut crate::model::dimension::DimensionData) {
+    for end in 0..2 {
+        if let Some(e) = data.parameters[end].as_mut() {
+            e.mask = inter_eq_current_end_mask(e.mask);
+        }
+        if let Some(e) = data.vectors[end].as_mut() {
+            e.mask = inter_eq_current_end_mask(e.mask);
+        }
+    }
+}
+
 impl<F: Application> System<F> {
     /// The ellipse step of `DCM2_encode_help_points` (0x383710) for an end `g` of the dimension `ad`:
     /// `DCM2_frustum_wrapper::ellipse_dimension_parameter(ad, g, false, globals)` (0x55fdb0). The result is `true`
@@ -629,6 +655,30 @@ mod tests {
         let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
         s.app.take_log();
         (s, p, e)
+    }
+
+    #[test]
+    fn inter_eq_current_copies_bit_0_of_each_dim_end_into_bit_1() {
+        assert_eq!(
+            [1, 0, 2, 3, 8, 9, 0xA].map(inter_eq_current_end_mask),
+            [3, 0, 0, 3, 8, 0xB, 8]
+        );
+        let (mut s, p, e) = system();
+        let d = s.add_d(AppPtr::from_addr(10), p, e).expect("a coincidence");
+        let data = &mut s.d_nodes[d].data;
+        data.parameters[1]
+            .as_mut()
+            .expect("the parameter end of the ellipse")
+            .mask = 1;
+        let mut vector = VectorEnd::new(GeometryKind::POINT).expect("the vector end of a point");
+        vector.mask = 0x2;
+        data.vectors[0] = Some(vector);
+        s.d_inter_eq_current(d);
+        let data = &s.d_nodes[d].data;
+        assert_eq!(
+            (data.parameters[1].map(|e| e.mask), data.vectors[0].map(|e| e.mask)),
+            (Some(3), Some(0))
+        );
     }
 
     #[test]
