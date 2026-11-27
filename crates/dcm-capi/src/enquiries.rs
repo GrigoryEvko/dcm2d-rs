@@ -32,6 +32,16 @@ const fn node_id(walked: Walked) -> NodeId {
     }
 }
 
+/// Stop the process for a null count: the original writes it with no null test. O(1).
+fn null_count(name: &str, counts: *mut c_int) {
+    if counts.is_null() {
+        fatal(
+            name,
+            "the count argument is null, and the original writes it with no check",
+        );
+    }
+}
+
 /// The work of each singular list `DCM_list_singular_X_nodes(counts, n, ds, nodes, app_ptrs)`: write 0 into
 /// `counts`, do the list of `run`, write the entries into the arrays that are not null, write the count, and return
 /// the status. O(k) in the entries, plus the list.
@@ -49,7 +59,8 @@ unsafe fn singular_list(
 ) -> ffi::DCM_dos_status {
     let [nodes, apps] = arrays;
     let work = |system: &mut System<CApp>| {
-        // SAFETY: the caller guarantees that `counts` is writable. The original writes it with no null test.
+        null_count(name, counts);
+        // SAFETY: the caller guarantees that `counts` is writable, and it is not null.
         unsafe { counts.write(0) };
         let result = run(system);
         for &(index, listed, app) in &result.walk.written {
@@ -359,7 +370,8 @@ pub unsafe extern "C" fn DCM_degree_of_singularity(
     counts: *mut c_int,
 ) -> ffi::DCM_dos_status {
     let work = |s: &mut System<CApp>| {
-        // SAFETY: the caller guarantees that `counts` is writable.
+        null_count("DCM_degree_of_singularity", counts);
+        // SAFETY: the caller guarantees that `counts` is writable, and it is not null.
         unsafe { counts.write(0) };
         let (status, degree) = s.degree_of_singularity();
         // SAFETY: as above.

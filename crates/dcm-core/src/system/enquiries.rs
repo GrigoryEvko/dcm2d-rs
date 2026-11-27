@@ -24,14 +24,15 @@ pub const DOS_UNKNOWN: i32 = 4;
 /// The task of the singular bit of the v nodes (+228 bit 0x10), which `DCM2_subdiagram::set_singular_vs` writes.
 const SINGULAR_BIT: &str = "X.1 (part s: the singular bit of set_singular_vs and autodim_evaluate)";
 
-/// The status 16 that slot 29 of a g node writes when the freeze releases the node (0x5e6290).
+/// The status 16 that slot 29 of a g node writes when the freeze releases the node (`mov esi, 10h` at 0x5e637b of
+/// `DCM2_g_node::freeze`, 0x5e6240).
 const UNKNOWN_STATUS: i32 = 16;
 
 /// The task of the satisfied statuses of the API.
 const SATISFIED: &str = "S.3 (the satisfied statuses of the API)";
 
 /// The task of the arc length d nodes and the curve length d nodes.
-const ARC_LENGTH: &str = "B.5 (the arc length and the curve length d nodes)";
+const ARC_LENGTH: &str = "X.1 (part s: the arc length and the curve length d nodes)";
 
 /// Stop with the name, the address, and the task of a part that the port does not have.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -182,8 +183,9 @@ impl<F: Application> System<F> {
     }
 
     /// The refresh of a satisfied query: `DCM2_idimension_system::update_cache(e_status != 1, 1, 0, 15, null)` of the
-    /// partition (0x6fb150). O(n) in the nodes of the partition.
+    /// partition (0x6fb150), with the g2 globals of the partition. O(n) in the nodes of the partition.
     fn satisfied_refresh(&mut self, p: Id<Partition>) {
+        self.use_g2(p);
         let full = self.partitions[p].e_status != 1;
         self.refresh_partition_with(p, full, 1, 15);
     }
@@ -289,10 +291,12 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the resolutions of the system pass the resolution test of [`Self::model_satisfied`]:
-    /// `DCM2_model_satisfied::check` (0x6fdc80) comes with task S.3, and `autodim_evaluate` (0x97c3a0) of a satisfied
+    /// `DCM2_model_satisfied::check` (0x6fdc80) comes with task S.3, and `degree_of_singularity_after_evaluate`
+    /// (0x97c3a0, which calls `DCM2_idimension_system::autodim_evaluate`, 0x2a5d00) of a satisfied
     /// model comes with task X.1 (part s).
     pub fn degree_of_singularity(&mut self) -> (i32, i32) {
         for p in self.partition_list.clone() {
+            self.use_g2(p);
             self.refresh_partition_with(p, true, 3, 15);
         }
         let r = self.globals.resolutions;
@@ -316,7 +320,8 @@ impl<F: Application> System<F> {
     ///    and `new_underdefined_status` on a change.
     /// 3. The re-evaluate checker (+2184) and the dynamic evaluate checker (+2192) go.
     ///
-    /// The manager function has no test of the geometry type, as the fix (0x692e70) has.
+    /// The manager function has no test of the geometry type, as the fix (0x692e70) has. Only `DCM2_t_node` overrides
+    /// slot 91 (0xb033c0), and the port makes no t node.
     pub fn freeze(&mut self, g: Id<GNode>) {
         let p = self.partition_of(g);
         if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -458,6 +463,27 @@ mod tests {
         // The refresh of the query reads the value of the application again.
         s.app.dimensions.insert(2, (DType::Radius, 1.7));
         assert_eq!(s.r_satisfied(r, 1.0e-6, 1000.0), 1);
+    }
+
+    #[test]
+    fn an_equation_is_satisfied_with_valid_resolutions_only() {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend([(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([3.0, 4.0]))]);
+        app.dimensions.insert(3, (DType::Distance, 5.0));
+        app.equations.insert(5, (0, 1.0));
+        app.coefficients.insert(6, 1.0);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("a distance");
+        let v = s.add_vd(AppPtr::from_addr(4), d);
+        let e = s.add_e(AppPtr::from_addr(5)).expect("an equation");
+        s.add_v_to_e(AppPtr::from_addr(6), e, v);
+        assert_eq!(s.e_satisfied(e, 0.0, 1000.0), 0);
+        // The residual of 1.0 · 5.0 and the constant 1.0 is not 0.
+        assert_eq!(s.e_satisfied(e, 1.0e-6, 1000.0), 1);
+        assert_eq!(s.globals.resolutions.linear, 1.0e-8);
     }
 
     #[test]
