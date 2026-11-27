@@ -1,6 +1,6 @@
 {
   "name": "l6_add_circle_line",
-  "description": "L.6: the add of a circle and a line after a solve, in the calls of COMSOL. Two free segments (1, 2, 3) and (4, 5, 6) with a coincidence at each end and the length 9 of the second segment, and a solve. Then the new circle 7 with its status and the radius 16, a constraint balance, the new line 8 with its status, the coincidence 17 between the point 3 and the circle 7, the coincidence 18 between the point 4 and the line 8, and two solves.",
+  "description": "L.6: the add of a circle and a line after a solve, in the calls of COMSOL. Two free segments (1, 2, 3) and (4, 5, 6) with a coincidence at each end and the length 9 of the second segment, and a solve. Then the new circle 7 with its status and a constraint balance, the new line 8 with its status and a constraint balance, the radius 16 of the circle, the concentric 17 between the point 3 and the circle 7, the coincidence 18 between the point 4 and the line 8, and two solves.",
   "profile": "comsol",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
@@ -19,7 +19,7 @@
     { "id": 13, "type": "DCM_COINCIDENT", "geometry": [6, 5] },
     { "id": 9, "type": "DCM_DISTANCE", "value": 4.5, "geometry": [4, 6] },
     { "id": 16, "type": "DCM_RADIUS", "value": 2.0, "geometry": [7] },
-    { "id": 17, "type": "DCM_COINCIDENT", "geometry": [3, 7] },
+    { "id": 17, "type": "DCM_CONCENTRIC", "geometry": [3, 7] },
     { "id": 18, "type": "DCM_COINCIDENT", "geometry": [4, 8] }
   ],
   "steps": [
@@ -40,8 +40,9 @@
     { "op": "snapshot" },
     { "op": "add", "id": 7 }, { "op": "status", "id": 7 },
     { "op": "constraint_balance" },
-    { "op": "add", "id": 16 },
     { "op": "add", "id": 8 }, { "op": "status", "id": 8 },
+    { "op": "constraint_balance" },
+    { "op": "add", "id": 16 },
     { "op": "add", "id": 17 }, { "op": "add", "id": 18 },
     { "op": "re_evaluate" },
     { "op": "status", "id": 3 }, { "op": "status", "id": 4 }, { "op": "status", "id": 7 }, { "op": "status", "id": 8 },

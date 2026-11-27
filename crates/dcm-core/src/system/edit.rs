@@ -147,8 +147,10 @@ impl<F: Application> System<F> {
     /// 1. Slot 194 (`DCM2_g_node::initialise`, 0x5fa9b0): [`Self::initialise_g_node`].
     /// 2. Slot 174 (`DCM2_g_node::resolve(R, U, D)`, 0x90f230) with `resolved_list` (+72), `unknown_list` (+56), and
     ///    the system dimension list (+144): [`Self::resolve_node`]. The add ignores the result.
-    /// 3. If the balance is valid (byte +2428), the freedoms +2448 get `DCM2_gm_degrees_of_freedom` (0x5bf2b0) of the
-    ///    type, and the info +2456 gets [`new_node_balance_info`] with `operator+=` (0x300b20).
+    /// 3. If the balance is valid (byte +2428), the freedoms +2448 get `DCM2_gm_degrees_of_freedom(DCM2_geometry_base
+    ///    *)` (0x5bf290, the call at 0x650562) of the geometry, and the info +2456 gets [`new_node_balance_info`] with
+    ///    `operator+=` (0x300b20). That function reads the type (+24) and the table `CSWTCH_1486` with the bound 27,
+    ///    as [`GeometryKind::freedoms`].
     ///
     /// Measured (`l6_oracle_position`, a free point in the main partition after a solve): `initialise` writes the
     /// internal status 1, the resolve gives 1 with the code 4, the status 11, and the sequence 1. The freedoms become
@@ -630,6 +632,44 @@ mod tests {
             s.app.take_log(),
             ["g_status(10, 1, 3)", "new_underdefined_status(0, 0, 3)"]
         );
+    }
+
+    #[test]
+    fn adds_in_a_row_after_a_solve_get_the_next_sequences_and_sum_their_balance() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Point([5.0, 1.0])),
+            (4, Shape::Line([5.0, 1.0], [0.0, 1.0])),
+            (5, Shape::Circle([6.0, 0.5], 1.5)),
+        ]);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_d(AppPtr::from_addr(99), g1, g2).expect("a distance");
+        s.fix(g1);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let main = s.main;
+        let (before, counter) = (s.partitions[main].balance_counts[0], s.partitions[main].plan_counter);
+        let new: Vec<_> = (3..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        // Measured (`l6_grow_segment` and `l6_add_circle_line`): each node gets the code 4, the status 11, and the next
+        // sequence. The freedoms add 2, 2, and 3. The info adds the classes, the g nodes, and the rigid freedoms 2.
+        for (i, &g) in new.iter().enumerate() {
+            assert_eq!(s.g_nodes[g].resolvable_type, 4);
+            assert_eq!(s.g_nodes[g].s_status[0], 11);
+            assert_eq!(
+                s.g_nodes[g].sequence,
+                counter + i32::try_from(i).expect("a small index")
+            );
+        }
+        let resolved = s.partitions[main].resolved;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, resolved), [new[2], new[1], new[0]]);
+        let q = &s.partitions[main];
+        assert_eq!(q.balance_counts[0], before + 7);
+        let info = q.balance_info;
+        assert_eq!((info.classes, info.g_nodes, info.last_rigid), (3, 3, 6));
+        assert!(!info.no_geometry && !info.points_and_lines);
     }
 
     #[test]

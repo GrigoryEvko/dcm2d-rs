@@ -1030,12 +1030,19 @@ impl<F: Application> System<F> {
         if !want {
             return 1;
         }
-        // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981, which goes back to 0x914e17 also
-        // for the code 6 (the result of its `a_variable_circle` call is not read). Else the code 6 goes to 0x9168d1, and
-        // a node that is not a variable circle goes back to 0x914e17 (measured: the point 6 of `l6_two_adds`).
+        // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
+        // disassembly, not measured: that path goes back to 0x914e17 also for the code 6, and it does not read the
+        // result of its `a_variable_circle` call. Else the code 6 goes to 0x9168d1, and a node that is not a variable
+        // circle goes back to 0x914e17 (measured: the point 6 of `l6_two_adds`).
         let mode = self.partitions[p].mode;
-        let set_test = !(mode == 0 && self.g_nodes[g].set_bond_type == 1) && self.g_nodes[g].resolvable_type == 6;
-        if set_test && self.a_variable_circle(g) {
+        if mode == 0 && self.g_nodes[g].set_bond_type == 1 {
+            not_in_slice(
+                "the set bond type 1 path of resolve_level in the mode 0",
+                0x91_6981,
+                "B.5",
+            );
+        }
+        if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
         if is_circle(t) && self.centre_test_reached(g, e1, e2) {
