@@ -288,9 +288,11 @@ impl<F: Application> System<F> {
             }
             let partner = self.other_node(h);
             let inside = self.internal_to_resolvable_set(d, kind) == 1 && !data.is_member(partner);
-            if (self.resolvable_set_bond(d, kind, false) || inside)
-                && !self.local_walk(seed, partner, data, kind, a6, Some(d))
-            {
+            // `resolvable_set_bond(kind, false)` (0x406ac0) of the kinds 3 and 4 is false for a d node with a
+            // variable (d +128). The port function of `sets.rs` takes no variable, thus the walk tests it here.
+            let set_bond = self.resolvable_set_bond(d, kind, false)
+                && !(matches!(kind, 3 | 4) && self.local_variable_of(d).is_some());
+            if (set_bond || inside) && !self.local_walk(seed, partner, data, kind, a6, Some(d)) {
                 return false;
             }
         }
