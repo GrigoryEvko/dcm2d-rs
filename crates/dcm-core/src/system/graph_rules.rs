@@ -14,9 +14,12 @@
 //!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
 //! - `implied_coincidences`: `DCM2_add_implied_line_point_coincidences` (0x9f2340, decompiled line 804) with
 //!   `solve_geometry` (0x9eabd0) and `DCM2_fixed_finder` (0x4c2290).
+//! - `implied_parallels`: the loop of slot 253 (`DCM2_d_node::add_implied_parallel`, 0x408890, decompiled lines 709
+//!   to 785).
 
 mod circle_on_curve;
 mod implied_coincidences;
+mod implied_parallels;
 mod implied_perpendiculars;
 mod parameter_bonds;
 mod spline_controls;
