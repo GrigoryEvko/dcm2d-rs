@@ -255,6 +255,12 @@ api_table! {
     /// `DCM_option_default(ds, key, value)`
     option_default = c"DCM_option_default":
         fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
+    /// `DCM_replace_spline(ds, g, data)`: replace the data of a spline
+    replace_spline = c"DCM_replace_spline":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
+    /// `DCM_update_spline(ds, g, data)`: change the data of a spline
+    update_spline = c"DCM_update_spline":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
     /// `DCM_get_d_of_g(ds, gn, n, dns, app_ptrs)`
     get_d_of_g = c"DCM_get_d_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
     /// `DCM_get_d_of_p(ds, pn, n, dns, app_ptrs)`

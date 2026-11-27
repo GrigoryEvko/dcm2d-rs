@@ -10,7 +10,7 @@ use std::ffi::{c_int, c_void};
 use dcm_types::ffi;
 
 use crate::api::{DcmApi, Nodes};
-use crate::curves::{SplineArrays, add_spline_args, spline_values};
+use crate::curves::{SplineArrays, add_spline_args, spline_args, spline_values};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
@@ -319,6 +319,12 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                         "the step spline_evaluator has {derivatives} derivatives. Give 0, 1, or 2: the buffer has room \
                          for 2 (n + 1) values"
                     )));
+                }
+            }
+            Step::ReplaceSpline { geometry, spline } | Step::UpdateSpline { geometry, spline } => {
+                need(*geometry, Accept::Geometry, "replace_spline")?;
+                for g in &spline.control_nodes {
+                    need(*g, Accept::Geometry, "replace_spline")?;
                 }
             }
             _ => {}
@@ -645,6 +651,8 @@ impl Play<'_> {
                 let result = self.call(name, vec![int(*key)], || unsafe { query(ds, *key, &raw mut value) });
                 self.finish_return(Some(int(result.0)), vec![int(value)]);
             }
+            Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
+            Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
             Step::Snapshot => {
                 with_session(|session| {
                     let entries: Vec<Entry> = session
@@ -829,6 +837,50 @@ impl Play<'_> {
             vec![int(status.0), Value::Int(data.bad_mask.into())],
         );
         Some(node)
+    }
+
+    /// Call `DCM_replace_spline`, or `DCM_update_spline` with `update`, on the spline `geometry` with the
+    /// `DCM_bs_data` of `spline`, and record the call and its return. The return gives the status as the result and
+    /// the mask of the bad fields (offset 4) as an out value. Record the cause, and do nothing, if a node is not in the
+    /// system. O(n) in the control points.
+    fn replace_spline(&self, geometry: u32, spline: &SplineSpec, update: bool) {
+        let (api, ds) = (self.api, self.ds);
+        let name = if update {
+            "DCM_update_spline"
+        } else {
+            "DCM_replace_spline"
+        };
+        let Some(g) = self.g_node(geometry, "replace_spline") else {
+            return;
+        };
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
+        for id in &spline.control_nodes {
+            let Some(node) = self.g_node(*id, "replace_spline") else {
+                return;
+            };
+            nodes.push(node);
+        }
+        let values = nodes.iter().map(|node| pointer_value(node.cast())).collect();
+        let mut arrays = SplineArrays::new(spline, nodes);
+        let (args, mut data) = match (
+            spline_args(pointer_value(g.cast()), spline, values),
+            arrays.data(spline),
+        ) {
+            (Ok(args), Ok(data)) => (args, data),
+            (Err(error), _) | (_, Err(error)) => {
+                not_done("replace_spline", error.to_string());
+                return;
+            }
+        };
+        let function = if update { api.update_spline } else { api.replace_spline };
+        let status = self.call(name, args, || {
+            // SAFETY: `ds` is active, `g` is an active g node of it, and `data` is a 184-byte `DCM_bs_data` whose
+            // arrays live in `arrays` during the call.
+            unsafe { function(ds, g, (&raw mut data).cast()) }
+        });
+        // The lifetime rule of the arrays: the library must not read them after the call.
+        arrays.poison();
+        self.finish_return(Some(int(status.0)), vec![Value::Int(data.bad_mask.into())]);
     }
 
     /// Call the add function of a pattern, relative transform, or copy node, and return its g node. Return `None`, and

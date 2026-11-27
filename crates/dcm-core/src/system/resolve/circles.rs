@@ -193,7 +193,8 @@ impl<F: Application> System<F> {
     ///
     /// `n_active_cf` (0x60e660) reads the count +16 of the list at +344, which is null for each node of the slice.
     /// The apply-transforms state does not change: the call gives `false` for the flag of `DCM2_apply_transforms`.
-    /// The result of the original is not used by its two callers.
+    /// The result of the original is not used by its two callers. The flag `keep` is null (`xor esi, esi` at
+    /// 0x5f6323), thus the port gives no flag.
     pub fn update_ambiguous_roots(&mut self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
         let root = node.root_number;

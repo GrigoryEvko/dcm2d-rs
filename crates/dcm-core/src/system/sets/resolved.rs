@@ -214,12 +214,22 @@ impl<F: Application> System<F> {
     ///
     /// For three supports (`DCM2_set_g_g_g_root`, 0x947970, task B.5), and the panics of [`Self::set_g_g_root`].
     pub fn set_find_root_number(&mut self, set: Id<GNode>, supports: &[Id<Bond>]) -> i32 {
+        self.set_find_root_number_keep(set, supports, None)
+    }
+
+    /// [`Self::set_find_root_number`] with the flag `ok` of the caller: the original gives it to `DCM2_set_g_root`,
+    /// `DCM2_set_g_g_root`, and `DCM2_set_g_g_g_root`, and a root construction can write `false` into it.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_find_root_number`].
+    pub fn set_find_root_number_keep(&mut self, set: Id<GNode>, supports: &[Id<Bond>], ok: Option<&mut bool>) -> i32 {
         let set_type = self.set_data(set).set_type;
         match *supports {
             [] => 2 * i32::from(set_type == 3) - 1,
-            [h] if (1..=3).contains(&set_type) => self.rigid_set_g_root(h),
+            [h] if (1..=3).contains(&set_type) => self.rigid_set_g_root_keep(h, ok),
             [_] => -1,
-            [h1, h2] => self.set_g_g_root(set, h1, h2),
+            [h1, h2] => self.set_g_g_root_keep(set, h1, h2, ok),
             [_, _, _] => not_in_slice("DCM2_set_g_g_g_root", 0x94_7970, "B.5"),
             _ => -1,
         }
@@ -227,12 +237,15 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::calculate_roots(&keep, 0, 0, false)` (0x902f60) of a resolved set: `DCM2_roots::calculate`
     /// (0x948440) with the slots 38 and 39 of the set, in the apply-transforms state 0. A negative root gives `false`,
-    /// and the set keeps its root. Else the root goes to the set. `keep` stays `true`. O(n) in the supports.
-    pub fn set_calculate_roots(&mut self, set: Id<GNode>) -> bool {
+    /// and the set keeps its root. Else the root goes to the set. O(n) in the supports.
+    ///
+    /// Slot 39 ([`Self::set_find_root_number_keep`]) gives `keep` to the root functions, and a root construction can
+    /// write `false` into it.
+    pub fn set_calculate_roots(&mut self, set: Id<GNode>, keep: &mut bool) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let supports = self.set_support_h_nodes(set);
-        let root = self.set_find_root_number(set, &supports);
+        let root = self.set_find_root_number_keep(set, &supports, Some(keep));
         self.globals.apply_state = saved;
         if root < 0 {
             return false;
@@ -245,7 +258,7 @@ impl<F: Application> System<F> {
     /// supports, with a `resolvable` call for each partner.
     ///
     /// 1. A set of the type 0 does not resolve. A negative root ([`Self::set_calculate_roots`]) does not resolve.
-    /// 2. `resolve_set_internal(keep = true)` ([`Self::resolve_set_internal`]).
+    /// 2. `resolve_set_internal(keep)` ([`Self::resolve_set_internal`]), with the flag `keep` of step 1.
     /// 3. For each support: `move_dependent` of the d node does nothing without a variable. The member of the support
     ///    moves to the head of U (slot 202). The partner goes to U if it is resolvable now (slot 177).
     /// 4. The byte +541 gets 0. For the kind 3, it gets 1 only with internal equal distances, which the port does not
@@ -254,10 +267,11 @@ impl<F: Application> System<F> {
     ///    `DCM2_d_node::passify_transient_bonds` (0x400d80) does nothing without an equal size (d +288).
     /// 6. The set gets the status `RESOLVED` (slot 29).
     pub fn resolved_set_resolve(&mut self, p: Id<Partition>, set: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
-        if self.set_data(set).set_type == 0 || !self.set_calculate_roots(set) {
+        let mut keep = true;
+        if self.set_data(set).set_type == 0 || !self.set_calculate_roots(set, &mut keep) {
             return false;
         }
-        self.resolve_set_internal(set, true);
+        self.resolve_set_internal(set, keep);
         let supports = self.set_data(set).supports.clone();
         for &h in &supports {
             let member = self.bonds[h].g_node;
@@ -422,11 +436,20 @@ impl<F: Application> System<F> {
     /// For the set type 2 without `b`: `DCM2_rigid_set_g_root` of the other support for a support of the type 12,
     /// else `DCM2_variable_circle_set_g_g_root` (task G.7).
     pub fn set_g_g_root(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        self.set_g_g_root_keep(set, h1, h2, None)
+    }
+
+    /// [`Self::set_g_g_root`] with the flag `ok` of the caller, which goes to `DCM2_rigid_set_g_g_root`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_g_g_root`].
+    pub fn set_g_g_root_keep(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let data = self.set_data(set);
         let (set_type, b) = (data.set_type, data.kind_2);
         match set_type {
-            1 | 3 => self.rigid_set_g_g_root(h1, h2, b),
-            2 if b => self.rigid_set_g_g_root(h1, h2, true),
+            1 | 3 => self.rigid_set_g_g_root_keep(h1, h2, b, ok),
+            2 if b => self.rigid_set_g_g_root_keep(h1, h2, true, ok),
             2 => not_in_slice("the variable circle of DCM2_set_g_g_root", 0x94_7390, "G.7"),
             _ => -1,
         }
@@ -737,7 +760,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `keep` false: the reset of the roots and of the equivalent members (`stack_equivalent`, task B.5, second
-    /// part). `DCM2_roots::calculate` writes `keep` false only for the combinations of inequalities.
+    /// part). `DCM2_roots::calculate` writes `keep` false for the combinations of inequalities, and a root construction
+    /// of the supports can write `false` (for example `root_from_one` before `DCM2_r_p_pa`).
     pub fn resolve_set_internal(&mut self, set: Id<GNode>, keep: bool) {
         if !keep {
             not_in_slice("resolve_set_internal with keep false", 0x91_2570, "B.5");

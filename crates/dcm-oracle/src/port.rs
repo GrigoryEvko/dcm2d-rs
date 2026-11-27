@@ -53,7 +53,7 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{add_spline_args, spline_values};
+use crate::curves::{add_spline_args, spline_args, spline_values};
 use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
@@ -1372,6 +1372,8 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::SetBehaviourVersion { .. } => "set_behaviour_version",
         Step::AllBehaviourVersions { .. } => "all_behaviour_versions",
         Step::OptionQuery { .. } => "option_query",
+        Step::ReplaceSpline { .. } => "replace_spline",
+        Step::UpdateSpline { .. } => "update_spline",
         Step::GetNodes { .. } => "get_nodes",
         Step::ListNodes { .. } => "list_nodes",
         Step::SetLabel { .. } => "set_label",
@@ -1709,6 +1711,8 @@ impl PortPlay {
                 self.finish_with(name, ints(&[query.value]), result);
                 Ok(())
             }
+            Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
+            Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
             Step::GetNodes { id, to, n, nodes, apps } => self.get_nodes(*id, *to, *n, [*nodes, *apps]),
             Step::ListNodes {
                 kind,
@@ -2169,6 +2173,82 @@ impl PortPlay {
             name: "DCM_spline_evaluator".to_owned(),
             out: vec![Value::doubles(&values)],
             result: Some(Value::Int(ffi::DCM_bs_status::from(status).0.into())),
+        });
+        Ok(())
+    }
+
+    /// `DCM_replace_spline(ds, g, data)`, or `DCM_update_spline` with `update`, as the C runner records it: the
+    /// result is the status, and the second mask of the data is an out value. O(n) in the control points.
+    fn replace_spline(&mut self, geometry: u32, spline: &SplineSpec, update: bool) -> StepOutcome {
+        let name = if update {
+            "DCM_update_spline"
+        } else {
+            "DCM_replace_spline"
+        };
+        let Some(g) = self.g_node(geometry, "replace_spline") else {
+            return Ok(());
+        };
+        let mut values = Vec::with_capacity(spline.control_nodes.len());
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
+        for id in &spline.control_nodes {
+            let Some(node) = self.g_node(*id, "replace_spline") else {
+                return Ok(());
+            };
+            values.push(self.system.app.number(PortPointer::G(node)));
+            nodes.push(Some(node));
+        }
+        let first = self.system.app.number(PortPointer::G(g));
+        let (args, rigidity, cp_n) = match (
+            spline_args(first, spline, values),
+            spline.rigidity.resolve_int("DCM_bs_rigidity"),
+            i32::try_from(spline.control_count()),
+        ) {
+            (Ok(args), Ok(rigidity), Ok(cp_n)) => (args, rigidity, cp_n),
+            _ => {
+                self.not_done(
+                    "replace_spline",
+                    "the spline has a bad rigidity or too many control points".to_owned(),
+                );
+                return Ok(());
+            }
+        };
+        self.call(name, args);
+        // The C runner gives a null pointer for an empty array (`SplineArrays::data`).
+        let given = [
+            (KNOT_VECTOR, spline.knots.is_empty()),
+            (CP_G_NODES, nodes.is_empty()),
+            (CP_VECTORS, spline.control_points.is_empty()),
+            (CP_WEIGHTS, spline.weights.is_empty()),
+        ]
+        .into_iter()
+        .filter(|&(_, empty)| !empty)
+        .fold(0, |given, (bit, _)| given | bit);
+        let input = SplineInput {
+            mask: spline.mask(),
+            given,
+            rigidity,
+            periodicity: i32::from(spline.periodic),
+            rationality: i32::from(!spline.weights.is_empty()),
+            degree: spline.degree,
+            cp_n,
+            knots: &spline.knots,
+            cp_g_nodes: &nodes,
+            cp_vectors: &spline.control_points,
+            cp_weights: &spline.weights,
+            ..SplineInput::default()
+        };
+        let changed = self.guarded(|system| {
+            if update {
+                system.update_spline(g, Some(&input))
+            } else {
+                system.replace_spline(g, Some(&input))
+            }
+        })?;
+        // The C runner gives a second mask of 0 before the call.
+        self.system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out: vec![Value::Int(changed.bad_mask.unwrap_or(0).into())],
+            result: Some(Value::Int(ffi::DCM_bs_status::from(changed.status).0.into())),
         });
         Ok(())
     }

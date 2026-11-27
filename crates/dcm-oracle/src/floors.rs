@@ -32,10 +32,12 @@ use crate::known::REGISTRATION_ENTRIES;
 /// The generator of `tests/port.rs` writes the rows, sorted by name, with each name one time. Refer to the module
 /// documentation.
 pub const FLOORS: &[(&str, usize)] = &[
-    ("b3_comsol_spline", 71),
-    ("b3_comsol_spline_with_queries", 71),
-    ("b3_ellipse_point_radii", 239),
-    ("b3_ellipse_point_radii_with_queries", 239),
+    ("b3_comsol_replace_spline", 400),
+    ("b3_comsol_replace_spline_with_queries", 400),
+    ("b3_comsol_spline", 72),
+    ("b3_comsol_spline_with_queries", 72),
+    ("b3_ellipse_point_radii", 409),
+    ("b3_ellipse_point_radii_with_queries", 409),
     ("b3_point_ellipse_distance", 388),
     ("b3_point_ellipse_distance_with_queries", 388),
     ("b3_spline_point", 37),
@@ -236,8 +238,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("p4_linear_pattern_with_queries", 1150),
     ("p4_pattern_2d", 828),
     ("p4_pattern_2d_with_queries", 832),
-    ("p4_relative_transform", 102),
-    ("p4_relative_transform_with_queries", 106),
+    ("p4_relative_transform", 157),
+    ("p4_relative_transform_with_queries", 161),
     ("r5_chain", 63),
     ("r5_chain_swapped", 63),
     ("r5_chain_swapped_with_queries", 71),

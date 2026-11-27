@@ -1,0 +1,482 @@
+//! The guards of the rules of `prune_rules` in `DCM2_idimension_system::prune_overconstrained` (0x644410) that the
+//! port does not call (task X.4).
+//!
+//! The port uses the result `false` for each rule that it does not have. Each guard reads the tests of the rule up to
+//! the first test that the port cannot do. If the tests agree, the rule can act, and the guard stops with a named
+//! panic. A guard can stop also where the original does not act, because it does not do the last tests of the rule.
+//!
+//! These rules have no guard of their own, because a different part of the port stops before they can act. The line
+//! is the decompiled line of 0x644410.
+//!
+//! | Line | Rule | Entry test | Stop of the port |
+//! |---|---|---|---|
+//! | 542 | `DCM2_prune_identical_normals` (0x73f080) | the NORMAL count (+96) is not 0 | `add_d` stops for the type 18 |
+//! | 549 | `DCM2_prune_circle_normals` (0x7423e0) | the circle count (+12) and +96 are not 0 | the same |
+//! | 556 | `DCM2_prune_circle_normals_2` (0x73f190) | +96 is more than 1 | the same |
+//! | 563 | `DCM2_prune_circle_normals_3` (0x73f7a0) | +96 is more than 1 | the same |
+//! | 571 | `process_normal_constraints` (0x73e7f0) | +96 is not 0 | the same |
+//! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
+//! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
+//! | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 | `count_geometry` stops for the types 18 to 21 |
+//! | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of the set counts +104, +108, and +112 is not 0 | `count_geometry` stops for the types 7 to 9 |
+//! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
+//! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
+//! | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the count +20 (the type 4) is not 0 | `count_geometry` stops for the type 4 |
+//! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
+//! | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 | `count_geometry` stops for the types 18 to 21 |
+//! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
+//!
+//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
+//! Most of those rules have no guard (refer to the second table).
+//!
+//! The port reads the entry test of these rules, but it has no guard for them, because the recorded scenarios pass the
+//! entry test. A deeper guard needs the body of the rule (task X.4, open):
+//!
+//! | Line | Rule | Entry test |
+//! |---|---|---|
+//! | 614 | `DCM2_prune_identical_parameter_equations` (0xb0bb50) | the type class +152 of the types table is not empty |
+//! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
+//! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
+//! | 682 | `DCM2_pp_alignment_handler::alignment_specified_stage` (0x85cca0) | none |
+//! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
+//! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
+//! | 798 | `DCM2_tangency_implies_identical` (0x9ee180) | none |
+//! | 804 | `DCM2_add_implied_line_point_coincidences` (0x9f2340) | none |
+//! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
+//! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
+//! | 828 | `DCM2_imply_identical_ellipses` (0xa36ab0) | the ellipse count (+16) is not 0 |
+//! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
+//! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
+//! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10) | none |
+//! | 867, 1038 | `DCM2_pin_implies_identical` (0x84ffe0), `DCM2_constraints_implied_by_pin` (0x84ea50) | +80 plus +168 is not 0 |
+//! | 879, 1011 | `DCM2_fixed_constraints_implied_by_midstars` (0x6ed320), `DCM2_constraints_implied_by_midstars` (0x6f02f0) | +92 is not 0 |
+//! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
+//! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
+//! | 994, 1235 | `DCM2_imply_prune_circle_tan_from_rigid_dist` (0xa35df0), `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) | `use_type_classes` |
+//! | 997, 1660 | `DCM2_process_ellipse_cardinal_points` (0x454620) | +16 is not 0 |
+//! | 1023 | `DCM2_imply_alignments_from_circular_pattern_q_classes` (0x8f48b0) | none |
+//! | 1035 | `DCM2_imply_alignments_from_symmetry_q_classes` (0x8f3470) | the alignment counts +172 and +180 |
+//! | 1055 | `DCM2_add_implied_parallels` (0xa04620) | none |
+//! | 1085, 1102, 1134 | `DCM2_rewrite_singular_cases_p1` (0x92a3d0), `_2` (0x92a5a0), and `_p2` (0x929370) | none |
+//! | 1232, 1249, 1348 | `DCM2_prune_implied_circle_on_curve` (0x9f1920), `DCM2_imply_from_midpoint_polygon` (0x6ef400), `DCM2_constraints_implied_by_zero_radius_circles` (0xa0d600) | none |
+//! | 1283 | `DCM2_constraints_implied_by_equal_distances` (0x8d03c0) | none |
+//! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
+//! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
+//!
+//! The port does not read the other rules of the lines 1283 to 2271. The relative transform agent owns the rules with
+//! the relative transforms and the EQUAL_RELATIVE_TRANSFORM count (+168), for example the part of
+//! `DCM2_prune_identical_pins` (0x847510) for +168.
+
+use dcm_frustum::app::Application;
+
+use super::nodes::DNode;
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
+use crate::model::list::nodes_of;
+use crate::options::keys::X2D_BEHAVIOUR;
+
+/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`).
+const EQUIVALENCE_PROCESSING: i32 = 10_510;
+/// The internal type 42: a star d node of a pattern star.
+const PATTERN_STAR_D: i32 = 42;
+/// The internal type 40: a star d node of a symmetry star.
+const SYMMETRY_STAR_D: i32 = 40;
+
+impl<F: Application> System<F> {
+    /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
+    fn prune_d_nodes(&self, p: Id<Partition>) -> Vec<Id<DNode>> {
+        let q = &self.partitions[p];
+        [q.dimensions, q.system_dimensions]
+            .into_iter()
+            .flat_map(|list| nodes_of(&self.d_nodes, &self.d_lists, list))
+            .collect()
+    }
+
+    /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 and its caller): the manager globals byte +16, option
+    /// 1038100, or option 10510 more than 0. The port has no backdoor for the byte +16, thus the byte is 0. O(1).
+    fn use_type_classes(&self) -> bool {
+        let options = &self.globals.options;
+        options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+    }
+
+    /// The guard of the two calls `DCM2_process_zero_distance_rigid(globals, list, system_dimension_list)` (0xa0dd50,
+    /// decompiled lines 578 and 584 of `prune_overconstrained`): first on `dimension_list`, then on
+    /// `system_dimension_list`. O(d).
+    ///
+    /// The rule reads each d node of the list that is not passive (slot 106: not the two bonds passive), with the
+    /// rigidity bit (+232 bit 0), the type DISTANCE, and |slot 95| less than the linear resolution (manager globals
+    /// +88). For such a d node, it makes the d node passive (slot 58) or makes an implied constraint
+    /// (`imply_from_zero_distance_rigid`).
+    ///
+    /// # Panics
+    ///
+    /// For such a d node: task B.4.
+    pub(crate) fn guard_process_zero_distance_rigid(&self, p: Id<Partition>) {
+        let linear = self.globals.resolutions.linear;
+        for d in self.prune_d_nodes(p) {
+            let node = &self.d_nodes[d];
+            let passive = node.bonds.iter().all(|&h| self.bonds[h].passive);
+            assert!(
+                passive || !node.rigid || node.kind != ConstraintKind::DISTANCE || self.solved_value(d).abs() >= linear,
+                "DCM2_process_zero_distance_rigid (0xa0dd50) for a rigid DISTANCE with the value 0 comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_prune_reflexive(dimension_list, system_dimension_list)` (0xa2e4c0, decompiled line 589 of
+    /// `prune_overconstrained`). O(d).
+    ///
+    /// The static `prune_reflexive` (0xa297c0) reads each d node with an active first bond, in `dimension_list` and
+    /// then in `system_dimension_list`. The ends of the first bond and of the second bond (or the star partner of
+    /// slot 277 for a star d node) have the identity classes (+144) c1 and c2. With c1 more than 0 and c1 equal to
+    /// c2, the rule acts:
+    ///
+    /// - A TANGENT or an EQUAL_RADIUS: `prune(15)` (slot 58).
+    /// - A star d node of a symmetry star (40): the rules of a geometry that is symmetric to itself.
+    /// - A star d node of a pattern star (42): `DCM2_pattern_node::collapse` for a linear pattern.
+    ///
+    /// # Panics
+    ///
+    /// Where the rule can act: task B.4.
+    pub(crate) fn guard_prune_reflexive(&self, p: Id<Partition>) {
+        for d in self.prune_d_nodes(p) {
+            let node = &self.d_nodes[d];
+            if self.bonds[node.bonds[0]].passive {
+                continue;
+            }
+            let first = self.bonds[node.bonds[0]].g_node;
+            let second = match node.kind.0 {
+                7 | 12 => Some(self.bonds[node.bonds[1]].g_node),
+                SYMMETRY_STAR_D | PATTERN_STAR_D => self
+                    .symmetry_star_of_d(d)
+                    .or_else(|| self.pattern_star_of_d(d))
+                    .and_then(|star| self.star_partner_of(star, first)),
+                _ => None,
+            };
+            let class = self.g_nodes[first].identity_class;
+            assert!(
+                second.is_none_or(|g| class <= 0 || self.g_nodes[g].identity_class != class),
+                "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type {} between two geometries of one identity \
+                 class comes with task B.4",
+                node.kind.0
+            );
+        }
+    }
+
+    /// The guard of `DCM2_imply_equal_radii_from_rigid_radii(system)` (0x8dd550, decompiled line 635 of
+    /// `prune_overconstrained`). O(r).
+    ///
+    /// The rule collects the free circles of `unknown_list` whose RADIUS r node (`flag_unfixed_equal_radius`,
+    /// 0x8dd330) has the rigidity bit (+232 bit 0) and no variable. Two such circles with radii that agree to the
+    /// linear resolution get an implied EQUAL_RADIUS. Thus the rule cannot act without a rigid RADIUS r node.
+    ///
+    /// # Panics
+    ///
+    /// For a rigid RADIUS r node in the partition: task B.4.
+    pub(crate) fn guard_imply_equal_radii_from_rigid_radii(&self, p: Id<Partition>) {
+        let q = &self.partitions[p];
+        for list in [q.radii, q.system_radii].into_iter().flatten() {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                let node = &self.r_nodes[r];
+                assert!(
+                    node.kind != ConstraintKind::RADIUS || !node.rigid,
+                    "DCM2_imply_equal_radii_from_rigid_radii (0x8dd550) for a rigid RADIUS comes with task B.4"
+                );
+            }
+        }
+    }
+
+    /// The guard of `DCM2_occ_circle_radius_distances(system, imply)` (0xa10d50, decompiled line 695 with `imply`
+    /// true and line 1579 with `imply` false). O(d).
+    ///
+    /// The rule acts only if [`Self::use_type_classes`] is `true`. Then it walks the type classes with a fixed radius
+    /// (`DCM2_internal_freedom::fixed` of the type RADIUS) and looks for a DISTANCE d node from the centre class with
+    /// no class number, no variable (+128), the rigidity bit (+232 bit 0), and a value equal to the radius. Such a d
+    /// node gives a COINCIDENT on the circle. Thus the rule cannot act without a rigid DISTANCE d node.
+    ///
+    /// # Panics
+    ///
+    /// For a rigid DISTANCE d node when the type classes are on: task B.4.
+    pub(crate) fn guard_occ_circle_radius_distances(&self, p: Id<Partition>) {
+        if !self.use_type_classes() {
+            return;
+        }
+        for d in self.prune_d_nodes(p) {
+            let node = &self.d_nodes[d];
+            assert!(
+                node.kind != ConstraintKind::DISTANCE || !node.rigid,
+                "DCM2_occ_circle_radius_distances (0xa10d50) for a rigid DISTANCE comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of the loop of slot 253 at the decompiled lines 709 to 780 of `prune_overconstrained`:
+    /// `add_implied_parallel(system_dimension_list, false, null, true, NOT_SPECIFIED, false)` on each d node with an
+    /// active first bond (+120, +52 is 0) of `dimension_list`, of `system_dimension_list`, and of the empty list +2912.
+    /// A `true` result starts the rules again. O(d + b).
+    ///
+    /// Slot 253 (vtable offset 0x7e8) is `DCM2_d_node::add_implied_parallel` (0x408890) in the vtables of
+    /// `DCM2_d_node`, the symmetric, midpoint, midstar, equal distance, 2D pattern, copy, renormalise, scaling, and
+    /// `ds` d nodes (read in the relocations). For a pattern d node it is 0x7be2d0, which
+    /// [`Self::guard_pattern_diamonds`] reads later in the same pass. The vtables of the star d nodes are not read.
+    /// The function 0x408890 makes a PARALLEL for
+    /// a d node with the effective type DISTANCE between two lines, if no PARALLEL joins the two lines
+    /// (`parallel_as_well`) and the two lines are not in one parallel class (`DCM2_g_node::parallel`, the class +148
+    /// of `prune_equivalent`).
+    ///
+    /// # Panics
+    ///
+    /// Where 0x408890 makes a PARALLEL: task B.4.
+    pub(crate) fn guard_implied_parallels_of_the_prune(&self, p: Id<Partition>) {
+        for d in self.prune_d_nodes(p) {
+            let node = &self.d_nodes[d];
+            if self.bonds[node.bonds[0]].passive || self.d_effective_type(d) != ConstraintKind::DISTANCE {
+                continue;
+            }
+            let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+            let lines = [g1, g2]
+                .iter()
+                .all(|&g| self.geometry(g).kind == crate::model::kinds::GeometryKind::LINE);
+            assert!(
+                !lines || self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
+                "DCM2_d_node::add_implied_parallel (0x408890) of the loop of slot 253 of prune_overconstrained \
+                 (0x644410) comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of two parts of `DCM2_constraints_implied_by_pin` (0x84ea50, decompiled line 1038 of
+    /// `prune_overconstrained`) that the port does not have. O(1).
+    ///
+    /// The rule returns at once if the PATTERNED count (+80) plus the EQUAL_RELATIVE_TRANSFORM count (+168) is 0.
+    /// Else `DCM2_concentric_pins(circles, ellipses, unknown_list, false)` (0x847d10) returns at once only if the
+    /// circle count (+12) plus the ellipse count (+16) is 0, and `DCM2_tangent_pins(circles, unknown_list, false)`
+    /// (0x848620) returns at once only if +12 is 1 or less. Else the two parts walk the pin hubs (g node slot 264).
+    ///
+    /// # Panics
+    ///
+    /// For a circle or an ellipse in a partition with a PATTERNED or an EQUAL_RELATIVE_TRANSFORM: task B.4.
+    pub(crate) fn guard_concentric_and_tangent_pins(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.patterned + data.type_30 == 0 {
+            return;
+        }
+        assert!(
+            data.circles + data.ellipses == 0,
+            "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620) of DCM2_constraints_implied_by_pin \
+             (0x84ea50) come with task B.4"
+        );
+    }
+
+    /// The guard of the PATTERNED part of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696
+    /// of `prune_overconstrained`). O(1).
+    ///
+    /// The rule returns at once if the global data count of the PATTERNED constraints (+80) and the count of the
+    /// EQUAL_RELATIVE_TRANSFORM constraints (+168) are both 1 or less. Else it looks for two pins (the bonds of the
+    /// type 42) between identical geometries. The count +168 belongs to the relative transform agent.
+    ///
+    /// # Panics
+    ///
+    /// For more than one PATTERNED constraint: task B.4.
+    pub(crate) fn guard_prune_identical_pins(&self, p: Id<Partition>) {
+        assert!(
+            self.partitions[p].global_data.patterned <= 1,
+            "DCM2_prune_identical_pins (0x847510) with more than one PATTERNED constraint comes with task B.4"
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A system with the free geometries `shapes` (application pointers 1, 2, …) and the dimension `kind` with the
+    /// value `value` (application pointer 10) between the first two. Return the system, the g nodes, and the d node.
+    fn two_with_dimension(shapes: &[Shape], kind: DType, value: f64) -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut app = TestApp::default();
+        for (a, &shape) in (1..).zip(shapes) {
+            app.shapes.insert(a, shape);
+        }
+        app.dimensions.insert(10, (kind, value));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=shapes.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let d = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a dimension");
+        (s, g, d)
+    }
+
+    #[test]
+    fn a_zero_distance_that_is_not_rigid_passes_the_guard() {
+        let (s, _, _) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([0.0, 0.0])],
+            DType::Distance,
+            0.0,
+        );
+        s.guard_process_zero_distance_rigid(s.main);
+        s.guard_occ_circle_radius_distances(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_process_zero_distance_rigid (0xa0dd50)")]
+    fn a_rigid_zero_distance_stops_at_the_zero_distance_rule() {
+        let (mut s, _, d) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([0.0, 0.0])],
+            DType::Distance,
+            0.0,
+        );
+        s.d_nodes[d].rigid = true;
+        s.guard_process_zero_distance_rigid(s.main);
+    }
+
+    #[test]
+    fn a_rigid_distance_with_a_value_passes_the_zero_distance_guard() {
+        let (mut s, _, d) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])],
+            DType::Distance,
+            1.0,
+        );
+        s.d_nodes[d].rigid = true;
+        s.guard_process_zero_distance_rigid(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_occ_circle_radius_distances (0xa10d50)")]
+    fn a_rigid_distance_stops_at_the_circle_radius_rule_with_the_type_classes() {
+        let (mut s, _, d) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])],
+            DType::Distance,
+            1.0,
+        );
+        s.d_nodes[d].rigid = true;
+        s.globals.options.set_key(EQUIVALENCE_PROCESSING, 1, || false);
+        s.guard_occ_circle_radius_distances(s.main);
+    }
+
+    #[test]
+    fn a_rigid_distance_passes_the_circle_radius_guard_without_the_type_classes() {
+        let (mut s, _, d) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])],
+            DType::Distance,
+            1.0,
+        );
+        s.d_nodes[d].rigid = true;
+        s.globals.options.set_key(EQUIVALENCE_PROCESSING, 0, || false);
+        assert!(!s.use_type_classes());
+        s.guard_occ_circle_radius_distances(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type 7")]
+    fn a_tangent_in_one_identity_class_stops_at_the_reflexive_rule() {
+        let (mut s, g, _) = two_with_dimension(
+            &[Shape::Circle([0.0, 0.0], 1.0), Shape::Circle([2.0, 0.0], 1.0)],
+            DType::Tangent,
+            0.0,
+        );
+        s.g_nodes[g[0]].identity_class = 3;
+        s.g_nodes[g[1]].identity_class = 3;
+        s.guard_prune_reflexive(s.main);
+    }
+
+    #[test]
+    fn a_tangent_between_two_identity_classes_passes_the_reflexive_guard() {
+        let (mut s, g, d) = two_with_dimension(
+            &[Shape::Circle([0.0, 0.0], 1.0), Shape::Circle([2.0, 0.0], 1.0)],
+            DType::Tangent,
+            0.0,
+        );
+        s.g_nodes[g[0]].identity_class = 3;
+        s.g_nodes[g[1]].identity_class = 4;
+        s.guard_prune_reflexive(s.main);
+        // A passive first bond gives no test, also in one class.
+        s.g_nodes[g[1]].identity_class = 3;
+        let first = s.d_nodes[d].bonds[0];
+        s.bonds[first].passive = true;
+        s.guard_prune_reflexive(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_equal_radii_from_rigid_radii (0x8dd550)")]
+    fn a_rigid_radius_stops_at_the_rigid_radii_rule() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 2.0));
+        app.dimensions.insert(10, (DType::Radius, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(10), g).expect("a radius");
+        s.guard_imply_equal_radii_from_rigid_radii(s.main);
+        s.r_nodes[r].rigid = true;
+        s.guard_imply_equal_radii_from_rigid_radii(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::add_implied_parallel (0x408890) of the loop of slot 253")]
+    fn a_distance_of_two_lines_stops_at_the_implied_parallel() {
+        let lines = [Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 1.0], [1.0, 0.0])];
+        let (s, _, _) = two_with_dimension(&lines, DType::Distance, 1.0);
+        s.guard_implied_parallels_of_the_prune(s.main);
+    }
+
+    #[test]
+    fn a_distance_of_two_lines_in_one_parallel_class_passes_the_implied_parallel_guard() {
+        let lines = [Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 1.0], [1.0, 0.0])];
+        let (mut s, g, _) = two_with_dimension(&lines, DType::Distance, 1.0);
+        s.g_nodes[g[0]].classes[0] = 2;
+        s.g_nodes[g[1]].classes[0] = 2;
+        s.guard_implied_parallels_of_the_prune(s.main);
+        // A distance of two points needs no PARALLEL.
+        let points = [Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])];
+        let (s, _, _) = two_with_dimension(&points, DType::Distance, 1.0);
+        s.guard_implied_parallels_of_the_prune(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620)")]
+    fn a_circle_with_a_patterned_constraint_stops_at_the_pin_parts() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main].global_data.circles = 1;
+        // With no PATTERNED and no EQUAL_RELATIVE_TRANSFORM, the rule returns at once.
+        s.guard_concentric_and_tangent_pins(main);
+        s.partitions[main].global_data.patterned = 1;
+        s.guard_concentric_and_tangent_pins(main);
+    }
+
+    #[test]
+    fn the_prune_writes_the_identity_classes_again_at_the_start_of_the_rules() {
+        let (mut s, g, _) = two_with_dimension(
+            &[Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])],
+            DType::Distance,
+            1.0,
+        );
+        s.partition();
+        let p = s.partition_list[0];
+        // A class that the call of `prune_identity` at the decompiled line 535 writes again.
+        s.g_nodes[g[0]].identity_class = 7;
+        s.g_nodes[g[1]].identity_class = 7;
+        assert!(s.prune_overconstrained(p));
+        let classes = [s.g_nodes[g[0]].identity_class, s.g_nodes[g[1]].identity_class];
+        assert!(
+            classes[0] > 0 && classes[1] > 0 && classes[0] != classes[1],
+            "{classes:?}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_identical_pins (0x847510)")]
+    fn two_patterned_constraints_stop_at_the_identical_pins_rule() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main].global_data.patterned = 1;
+        s.guard_prune_identical_pins(main);
+        s.partitions[main].global_data.patterned = 2;
+        s.guard_prune_identical_pins(main);
+    }
+}

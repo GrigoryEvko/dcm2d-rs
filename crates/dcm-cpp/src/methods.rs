@@ -1,6 +1,6 @@
-//! The C++ methods of `dimension_system` that call the core: the 49 of the 50 COMSOL imports that the core supports,
-//! and more symbols of the original for the test oracle: the second names of the constructors and the destructor, the
-//! constructors with two resolution values, `evaluate`, and the accessors of `dcm_capi::accessors`.
+//! The C++ methods of `dimension_system` that call the core: the 50 COMSOL imports, and more symbols of the original for
+//! the test oracle: the second names of the constructors and the destructor, the constructors with two resolution
+//! values, `evaluate`, `update_spline`, and the accessors of `dcm_capi::accessors`.
 //!
 //! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
 //! documentation).
@@ -299,6 +299,14 @@ forward! {
             bs_data: *mut ffi::DCM_bs_data,
             bs_status: *mut ffi::DCM_bs_status
         ) -> *mut ffi::g_node;
+    /// `dimension_system::replace_spline(g_node *, DCM_bs_data *)` (0x39d950). Refer to `DCM_replace_spline`
+    /// (0x39a6f0).
+    replace_spline = "_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data"
+        => curves::DCM_replace_spline: fn(gn: *mut ffi::g_node, bs_data: *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
+    /// `dimension_system::update_spline(g_node *, DCM_bs_data *)` (0x39d3b0). Refer to `DCM_update_spline` (0x39a6e0).
+    /// COMSOL does not import it. The test oracle calls it.
+    update_spline = "_ZN16dimension_system13update_splineEP6g_nodeP11DCM_bs_data"
+        => curves::DCM_update_spline: fn(gn: *mut ffi::g_node, bs_data: *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
     /// `dimension_system::help_parameter(g_node *, d_node *)` (0x3a5320). Refer to `DCM_help_parameter` (0x39ab00).
     help_parameter = "_ZN16dimension_system14help_parameterEP6g_nodeP6d_node"
         => curves::DCM_help_parameter: fn(gn: *mut ffi::g_node, dn: *mut ffi::d_node) -> f64;

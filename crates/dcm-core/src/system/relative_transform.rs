@@ -18,8 +18,9 @@
 //!
 //! # The path of the solve (measured with `gdb` in `p4_relative_transform`)
 //!
-//! The port does the step 1 (slot 89 is in [`super::ert_star`]) and stops in step 2 at the loop of the flag B (0x861e49)
-//! of `DCM2_pre_resolve_general` (refer to [`super::pre_resolve_general`]). The trace had breakpoints on the functions
+//! The port does the steps 1 and 2 (slot 89 is in [`super::ert_star`], the pre-resolve is in
+//! [`super::pre_resolve_general`]). In step 3 it stops at `find_diamonds`, which needs the type classes of the stars
+//! (refer to the module `passes`). The trace had breakpoints on the functions
 //! of the three classes, of the star, and of the relative transform passes. Each step gives the function and its
 //! caller.
 //!
@@ -70,8 +71,11 @@
 //!
 //! The prune after the first solve calls only 0x94f4b0 of the five passes. The later prunes start at the counts 618,
 //! 796, 974, 1064, 1232, 1399, 1566, and 1733. Those at 974 and 1733 call only 0x94f4b0. The others call 0x94f4b0,
-//! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. `prune_overconstrained` has no direct call of
-//! `find_diamonds`: its caller is not known.
+//! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. The `gdb` backtrace gives the caller of `find_diamonds`:
+//! `prune_overconstrained` (0x64550d) calls `DCM2_constraints_implied_by_pin` (0x84ea50), which calls
+//! `DCM2_ert_diamonds` (0x951a40, from 0x84ec7b), which calls `find_diamonds` (from 0x951ab6).
+
+mod passes;
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -669,8 +673,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_imply_constraints_from_fixed_rt_nodes (0x94f4b0)")]
-    fn a_solve_with_a_relative_transform_and_no_d_node_stops_at_the_relative_transform_passes() {
+    #[should_panic(expected = "DCM2_relative_transform_node::compute (0x94b8c0")]
+    fn a_solve_with_a_relative_transform_and_no_d_node_passes_the_prune_and_stops_at_the_compute_of_the_node() {
         let (mut s, _) = system();
         let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
         s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
