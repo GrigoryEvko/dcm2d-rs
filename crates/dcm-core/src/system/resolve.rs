@@ -25,6 +25,7 @@ use crate::resolve::s_index::{SIndex, SIndexCase};
 
 mod circle_s_index;
 mod circles;
+mod concentric;
 mod split;
 #[cfg(test)]
 mod tests;
@@ -1042,6 +1043,7 @@ impl<F: Application> System<F> {
                 "B.5",
             );
         }
+        // Measured with `gdb` in `g7_comsol_arc`: the centre point with the code 6 goes on.
         if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
@@ -1615,9 +1617,8 @@ impl<F: Application> System<F> {
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for three or more bonds
     /// (`s_index_from_three` and `point_4ed_case`, task L.6), and for the codes with their own s index (1, 5, 7 to
     /// 15, 22 to 31, task B.4). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
-    /// indices (task K.5), a point
-    /// with COINCIDENT bonds to a circle and a line (task G.7), and the panics of [`GeometrySolver::s_index`], for
-    /// example a variable circle (`s_index_from_two_non_rigid`, task G.7).
+    /// indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a variable circle
+    /// (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
     pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
@@ -1664,31 +1665,31 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 8 and 9. The result is the stack: the
-    /// first item is the bottom, and the last item is the top. O(n) in the active bonds. The code 6 gives
-    /// [`Self::find_external_bonds`] with the set bond type (+292).
+    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 8 and 9. The result is the stack:
+    /// the first item is the bottom, and the last item is the top. O(n) in the active bonds, and O(n·b) for the code
+    /// 6.
     ///
-    /// The code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a bond whose
-    /// d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and the bonds
-    /// for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain d node.
-    /// The other bonds go on the stack in the order of the list. The mask 1 of +491 (`remove_dangling`) is clear,
-    /// because `resolvable` clears it first.
+    /// The code 6 gives the external bonds of the set of the kind +292 ([`Self::find_external_bonds`]). For each
+    /// other code, the code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a
+    /// bond whose d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and
+    /// the bonds for which slot 79 (`a_pgm_loop_spoke_d_node`, 0x2874a0) is true. That slot gives `false` for a plain
+    /// d node. The other bonds go on the stack in the order of the list. The mask 1 of +491 (`remove_dangling`) is
+    /// clear, because `resolvable` clears it first.
     ///
     /// # Panics
     ///
-    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), and for the mask 1 of +491 (task K.5).
+    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), for the mask 1 of +491 (task K.5), and for the
+    /// panics of [`Self::find_external_bonds`].
     #[must_use]
     pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
         let node = &self.g_nodes[g];
-        if matches!(node.resolvable_type, 8 | 9) {
-            not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4");
-        }
         if node.flags & DANGLING != 0 {
             not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
         }
-        if node.resolvable_type == 6 {
-            // `find_external_bonds(this, stack, +292)` (0x905980, decompiled line 39).
-            return self.find_external_bonds(g, node.set_bond_type);
+        match node.resolvable_type {
+            6 => return self.find_external_bonds(g, node.set_bond_type),
+            8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),
+            _ => {}
         }
         let mut equal_radius = 0;
         let mut stack = Vec::new();
@@ -1727,21 +1728,20 @@ impl<F: Application> System<F> {
     ///    (`directed_support_d_node`, 0x287990) of the two d nodes. That slot gives null for a plain d node, thus the
     ///    test does not give the case 4.
     /// 6. Without the correct s indices: a point with two COINCIDENT bonds in one identity class (+144), to a
-    ///    circle and to a line, gives the case 4 if the line holds the concentric point of the circle.
-    /// 7. The byte +1688 is `+144 > 0` of the node (the two bonds have the same node). Measured: each node of the
-    ///    slice has an identity class more than 0 (`the_identity_classes_of_the_slice_models_in_the_original` of
-    ///    `dcm-oracle`). Thus the byte is 1 in the slice.
+    ///    circle and to a line, gives the case 4 if the line holds the concentric point of the circle
+    ///    ([`Self::point_on_line_through_centre`]). The case 4 is the result, with no more steps.
+    /// 7. The byte +1688 is `true` if the identity class (+144) of the g node of h1 is more than 0, and the g node of
+    ///    h2 has the same class. For the code 6, the two bonds can be on two members of the set.
     /// 8. A variable circle (`a_variable_circle`) with no bond of the types 12 and 75 (`radial`) gets
-    ///    [`GeometrySolver::set_geometry`] with the geometry of the node, and the byte +1656 becomes 0. With the code
-    ///    6, `variable_radius_set` is also necessary, but the code 6 stops in `get_active_bonds` (task B.5).
+    ///    [`GeometrySolver::set_geometry`] with the geometry of the node, and the byte +1656 becomes 0. For the code 6,
+    ///    [`Self::variable_radius_set`] with the kind +292 is also necessary.
     /// 9. [`GeometrySolver::s_index`] with `true`. In a localised mode, a result that is not the case 4 can change
     ///    with `disconnector_s_index` (task K.5).
     ///
     /// # Panics
     ///
     /// For the star d nodes that are not of a midpoint (the types 40 to 42, 64, and 65, task B.4), for the correct s
-    /// indices (task K.5), for a point with COINCIDENT bonds to a
-    /// circle and a line (`concentric_point` and `all_coincident_to`, task G.7), and for the panics of
+    /// indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
     fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let node = &self.g_nodes[g];
@@ -1775,27 +1775,62 @@ impl<F: Application> System<F> {
         let code = node.resolvable_type;
         let mut solver = GeometrySolver::from_two(b1, b2);
         solver.translate_only = code == 1;
-        let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
-        if self.geometries[node.geometry].kind == GeometryKind::POINT && coincident(h1) && coincident(h2) {
-            let (k1, k2) = (
-                self.geometry(self.other_node(h1)).kind,
-                self.geometry(self.other_node(h2)).kind,
-            );
-            let line = GeometryKind::LINE;
-            if (is_circle(k1) && k2 == line) || (is_circle(k2) && k1 == line) {
-                not_in_slice(
-                    "concentric_point and all_coincident_to of calculate_s_index",
-                    0x90_fa80,
-                    "G.7",
-                );
-            }
+        if self.point_on_line_through_centre(h1, h2) {
+            return SIndex::new(SIndexCase::LARGE);
         }
-        solver.same_identity_class = node.identity_class > 0;
-        // For the code 6, `variable_radius_set` is also necessary, but `get_active_bonds` stops for it (task B.5).
-        if self.a_variable_circle(g) && !radial {
+        // 0x9103e1 thru 0x910403 (decompiled lines 612 to 616): the classes of the g nodes of the two bonds. For the
+        // code 6, the two bonds can be on two members of the set.
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let class = self.g_nodes[g1].identity_class;
+        solver.same_identity_class = class > 0 && self.g_nodes[g2].identity_class == class;
+        if self.a_variable_circle(g) && !radial && (code != 6 || self.variable_radius_set(g, node.set_bond_type)) {
+            assert!(
+                g1 == g,
+                "the geometry of a variable circle that is not on bond 0 in calculate_s_index (0x910431) comes with \
+                 task B.5"
+            );
             // The geometry of the node is the geometry that moves in bond 0 (`load_geom` of the node itself).
             solver.set_geometry(SolverGeometry::Moving);
         }
         solver.s_index(true)
+    }
+
+    /// The test of `calculate_s_index` without the correct s indices (0x9109d9 thru 0x910ae6, decompiled lines 587
+    /// to 609) for the two bonds h1 and h2 of one node. O(n + b) in the nodes and bonds that
+    /// [`Self::concentric_point`] and [`Self::all_coincident_to`] read.
+    ///
+    /// The result is `true` (the case 4, `LABEL_134`) if all these conditions are true:
+    ///
+    /// 1. The g node of h1 is a point.
+    /// 2. The d nodes of h1 and h2 have the type `COINCIDENT` (d +236).
+    /// 3. The identity class (+144) of the g node of h1 is more than 0, and the g node of h2 has the same class.
+    /// 4. The other node of h1 is a circle (the types 2 and 12) and the other node of h2 is a line, or the reverse.
+    ///    Two circles give `false`.
+    /// 5. The circle has a concentric point (`concentric_point(false)`), and the line has a `COINCIDENT` bond to the
+    ///    identity class of that point (`all_coincident_to`).
+    ///
+    /// Measured with `gdb` in `g7_comsol_arc`: each end point of the arc gives `true`.
+    fn point_on_line_through_centre(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        if self.geometry(g1).kind != GeometryKind::POINT || !coincident(h1) || !coincident(h2) {
+            return false;
+        }
+        let class = self.g_nodes[g1].identity_class;
+        if class <= 0 || class != self.g_nodes[g2].identity_class {
+            return false;
+        }
+        let (a, b) = (self.other_node(h1), self.other_node(h2));
+        let (ka, kb) = (self.geometry(a).kind, self.geometry(b).kind);
+        let line = GeometryKind::LINE;
+        let (circle, line) = if is_circle(ka) && kb == line {
+            (a, b)
+        } else if is_circle(kb) && ka == line {
+            (b, a)
+        } else {
+            return false;
+        };
+        self.concentric_point(circle, false)
+            .is_some_and(|point| self.all_coincident_to(line, point))
     }
 }

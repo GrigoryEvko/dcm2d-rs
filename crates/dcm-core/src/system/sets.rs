@@ -16,8 +16,10 @@
 //! The kinds: 0 concentric geometries, 1 identical geometries (bit 0 of d +296), 2 the kind 0 and the type 43, 3
 //! parallel lines at a distance, 4 the offsets (bit 2 of d +296), and 5 none.
 
+mod external_bonds;
 pub mod ladder;
 pub mod resolved;
+mod variable_radius;
 
 use std::collections::HashSet;
 
@@ -363,12 +365,13 @@ impl<F: Application> System<F> {
     /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
     /// a type 75 bond of a circle, are not supports: they only clear the variable circle state. The head is the first
     /// member with a support. A member with more than two support rows in sum, or with more than one angle support,
-    /// needs a variable radius member (task B.5, second part).
+    /// needs a variable radius member ([`Self::variable_radius_set`]). The first such member is v75. A second one
+    /// with no identity class, or with a class different from v75, sets v84.
     ///
     /// # Panics
     ///
     /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
-    /// geometry, and for a variable radius member (`variable_radius_set`, task B.5, second part).
+    /// geometry, and for the panics of [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
         g: Id<GNode>,
@@ -467,8 +470,18 @@ impl<F: Application> System<F> {
             if head.is_none() && own_rows > 0 {
                 head = Some(m);
             }
-            if own_radial_rows > 0 && circle_variable {
-                not_in_slice("DCM2_g_node::variable_radius_set", 0x90_0170, "B.5");
+            // v75 and v84 (0x900ef9 thru 0x900f2a): the first variable radius member, and a second member that is
+            // not in the identity class of the first.
+            if own_radial_rows > 0 && circle_variable && self.variable_radius_set(m, kind) {
+                match variable {
+                    Some(v) => {
+                        let class = self.g_nodes[m].identity_class;
+                        if class <= 0 || class != self.g_nodes[v].identity_class {
+                            variable_ok = true;
+                        }
+                    }
+                    None => variable = Some(m),
+                }
             }
             // With v64 = v66 = 0, v38 is true before the third test.
             let checked = if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
@@ -595,32 +608,6 @@ impl<F: Application> System<F> {
     #[must_use]
     pub(super) fn util_a_minimum(&self, u: &ResolvingUtil) -> bool {
         u.bonds.iter().any(|&h| self.is_a_minimum(self.bonds[h].d_node))
-    }
-
-    /// `find_external_bonds(g, stack, kind)` (0x8ffb40): the bonds of the set of `g` to the nodes out of the set, for
-    /// `get_active_bonds` (0x905980) of the code 6. The result is a stack: the item 0 is the bottom. O(n·b) in the
-    /// members and their bonds.
-    ///
-    /// 1. `get_possibly_resolvable_set(g, S, F, kind, false, &required, 0, null, null)` (0x8ff560) makes the member
-    ///    stack S. The result of the walk is not read.
-    /// 2. Each member, from the top of S (the last member of the walk): each active bond of the bond list (+168) from
-    ///    the head, whose d node is not of the type 12 (EQUAL_RADIUS) and whose partner has no flag F of the walk, goes
-    ///    on the result.
-    /// 3. Slot 19 (`reset_flag`) on each member removes F.
-    #[must_use]
-    pub fn find_external_bonds(&self, g: Id<GNode>, kind: i32) -> Vec<Id<Bond>> {
-        let mut walk = SetWalk::default();
-        let _ = self.get_possibly_resolvable_set(g, &mut walk, kind, false, 0, None);
-        let mut stack = Vec::new();
-        for &m in walk.members.iter().rev() {
-            for h in self.active_bonds(m) {
-                let d = self.bonds[h].d_node;
-                if self.d_nodes[d].kind.0 != 12 && !walk.flagged.contains(&self.other_node(h)) {
-                    stack.push(h);
-                }
-            }
-        }
-        stack
     }
 }
 
