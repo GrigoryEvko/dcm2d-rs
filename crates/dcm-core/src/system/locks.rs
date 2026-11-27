@@ -53,7 +53,7 @@ const SET_BITS: u32 = 0x0400_0380;
 /// `DCM2_lock_r_node` (0x944770) gives the node. The walk from the head initialises each r node that is not a lock
 /// immediately (0x72e9cb). It pushes a `DCM_LOCK_WHOLE` (the type +236 is 32) onto a first stack (0x72eac0), and
 /// each other lock onto a second stack (0x72e965). After the walk, the first stack (0x72ea1b) and then the second
-/// stack (0x72ea6b) give their nodes, each from the last push to the first.
+/// stack (0x72ea6b) give their nodes. Each stack gives its nodes in the opposite sequence of the walk.
 ///
 /// Thus the locks come after the other r nodes, and in the opposite sequence of the list. Measured with `gdb` in
 /// `vt_rectangle_sides`: the radius list (lock of 13, lock of 21) gives `DCM2_new_internal_line` (0x662a70) first
@@ -423,7 +423,7 @@ mod tests {
         };
         let before = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
         s.initialise_nodes(main, false);
-        // The line of each internal line is the other end of the PARALLEL of the lock.
+        // The internal line of a lock is the second end of the PARALLEL of the lock.
         let internal = |s: &System<TestApp>, r: Id<RNode>| {
             let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
             let [h1, h2] = s.d_nodes[d].bonds;
