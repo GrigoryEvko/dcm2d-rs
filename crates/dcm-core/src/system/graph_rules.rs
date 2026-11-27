@@ -12,8 +12,11 @@
 //!   983 and 1683).
 //! - `circle_on_curve`: `DCM2_prune_implied_circle_on_curve` (0x9f1920, decompiled line 1232 and through
 //!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
+//! - `implied_coincidences`: `DCM2_add_implied_line_point_coincidences` (0x9f2340, decompiled line 804) with
+//!   `solve_geometry` (0x9eabd0) and `DCM2_fixed_finder` (0x4c2290).
 
 mod circle_on_curve;
+mod implied_coincidences;
 mod implied_perpendiculars;
 mod parameter_bonds;
 mod spline_controls;

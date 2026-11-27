@@ -448,6 +448,11 @@ impl<F: Application> System<F> {
                         continue;
                     }
                 }
+                // The count v60 of the internal equal distances goes only to `LABEL_77`, where
+                // `two_equal_d_plus_one_set_resolvable` (0x9246e0) runs for v60 = 2, v78 = 3, and v55. In the step 362
+                // of `x2_comsol_polygon` a member has an internal equal distance as a support, but no call of 0x900300
+                // gets to `LABEL_77` (0x900b5b, measured with `gdb`). The internal equal dimensions also go into v89
+                // and V of the util (decompiled line 241, from reading only), which the port writes as 0.
                 assert!(
                     !self.an_internal_equal_distance(d),
                     "an internal equal distance (v73) in check_set_resolvable (0x900300) comes with task B.4"

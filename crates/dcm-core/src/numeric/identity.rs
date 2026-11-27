@@ -28,6 +28,7 @@ use super::children::Record;
 use super::process::angle_component;
 use super::subdiagram::Subdiagram;
 use crate::branch::jbe;
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
@@ -276,8 +277,14 @@ impl<F: Application> System<F> {
     /// the origin. Then `then_rotate(centre, d2 × d1, d2 · d1, L, A, E)` (0xb199c0) with the resolutions of the
     /// manager (the geometry +16).
     pub fn t_make_parallel(&self, a: Id<GNode>, b: Id<GNode>, mode: ParallelMode, t: &mut Transform2d) {
+        self.t_make_parallel_to(a, &self.bond_geometry(b), mode, t);
+    }
+
+    /// [`Self::t_make_parallel`] with the geometry `gb` of `b` in the present view. The geometry can be a
+    /// `DCM2_copy_geometry` that no g node has, for example the copy of `solve_geometry` (0x9eabd0). O(1).
+    pub fn t_make_parallel_to(&self, a: Id<GNode>, gb: &BondGeometry<'_>, mode: ParallelMode, t: &mut Transform2d) {
         let view = self.bond_globals().view;
-        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let ga = self.bond_geometry(a);
         let mut d2 = gb.direction(&view);
         let d1 = ga.direction(&view);
         let reverse = match mode {

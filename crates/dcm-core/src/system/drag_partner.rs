@@ -34,6 +34,7 @@ use dcm_types::AppPtr;
 use super::System;
 use super::drag_plan::DragData;
 use super::nodes::{DNode, FixedState, GNode, Geometry};
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -581,19 +582,33 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry `a` that is not a line.
     pub fn gm_make_identical_aligned(&mut self, a: Id<GNode>, b: Id<GNode>, root: i32) {
+        let gb = self
+            .bond_geometry(b)
+            .detached("DCM2_gm_make_identical", 0x5c_75b0, "B.3");
+        self.gm_make_identical_aligned_to(a, &gb, root);
+    }
+
+    /// [`Self::gm_make_identical_aligned`] with the geometry `gb` of `b` in the present view. The geometry can be a
+    /// `DCM2_copy_geometry` that no g node has, for example the copy of `solve_geometry` (0x9eabd0). `b` does not
+    /// move, thus its reads before and after the move of `a` are the same. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry `a` that is not a line.
+    pub fn gm_make_identical_aligned_to(&mut self, a: Id<GNode>, gb: &BondGeometry<'_>, root: i32) {
         assert!(
             self.geometry(a).kind == GeometryKind::LINE,
             "DCM2_gm_make_identical (0x5c75b0) of the type {} is not in the slice",
             self.geometry(a).kind.0
         );
         let mut t = crate::model::transform::Transform2d::IDENTITY;
-        self.t_make_parallel(a, b, crate::numeric::identity::ParallelMode::Root(root), &mut t);
+        self.t_make_parallel_to(a, gb, crate::numeric::identity::ParallelMode::Root(root), &mut t);
         self.gm_transform(a, &t);
         let view = self.bond_globals().view;
-        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let ga = self.bond_geometry(a);
         let p = ga.line_base_point(&view);
         let base = ga.line_base_point(&view);
-        let q = super::compute::ln_projected_point(base, &gb, &view);
+        let q = super::compute::ln_projected_point(base, gb, &view);
         let k = self.globals.apply_state.slot();
         self.geometry_mut(a).slots.slots[k].then_translate(q - p);
     }

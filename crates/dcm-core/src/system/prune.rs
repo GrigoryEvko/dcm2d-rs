@@ -171,7 +171,6 @@ impl<F: Application> System<F> {
             ..fixed_eq
         };
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
-        self.equal_sizes_at_prune_start(p);
         self.add_identicals(fixed_eq);
         self.imply_constraints_from_fixed_rt_nodes(p);
         let done = self.prune_rules(p, fixed_eq, fixed_ne);
@@ -347,9 +346,10 @@ impl<F: Application> System<F> {
         flags: &mut RuleFlags,
     ) -> Pass<EquivalenceCounts> {
         let best = self.globals.use_best_code;
-        // The test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the
-        // lines 578 to 589, and the test of the line 594. The guards and the rows with no guard are in the module
-        // `prune_rules`.
+        // The walk of `unknown_list` with slot 375 at the start of the rules (0x6447d0 thru 0x644821), then the test
+        // of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the lines 578
+        // to 589, and the test of the line 594. The guards and the rows with no guard are in the module `prune_rules`.
+        self.equal_sizes_at_prune_start(p);
         self.aborts(1)?;
         self.prune_identity(p);
         self.aborts(6)?;
@@ -391,9 +391,11 @@ impl<F: Application> System<F> {
         self.effectively_fixed_reads(p);
         // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
         flags.last_result = false;
-        // The tests of the lines 795 to 825, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines
-        // 831 to 914.
-        self.aborts(5)?;
+        // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
+        // second, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines 831 to 914.
+        self.aborts(2)?;
+        again(self.add_implied_line_point_coincidences(p))?;
+        self.aborts(3)?;
         self.guard_imply_identical_ellipses(p);
         self.aborts(9)?;
         self.pseudo_fixed_line_reads(p);

@@ -37,7 +37,6 @@
 //! | 691 | `DCM2_align_imply::imply_parallels_from_symmetries` (0x2674b0) | the SYMMETRIC count (+52) is more than 0 |
 //! | 694 | `DCM2_process_rigid_inequalities` (0xa3dd00) | the global data +8 is not 0 (the writer of +8 is not found) |
 //! | 798 | `DCM2_tangency_implies_identical` (0x9ee180) | none |
-//! | 804 | `DCM2_add_implied_line_point_coincidences` (0x9f2340) | none. The body makes and erases a d node: refer to the weight table |
 //! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
 //! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
@@ -74,10 +73,10 @@
 //!
 //! A rule body that changes no node and gives `false` can still use a creation number. Thus a rule with no port is
 //! correct only if its body also makes no node that it erases. 0x9f2340 is such a rule (task X.6, part b): measured with
-//! `gdb`, its body makes a COINCIDENT at 0x9f527b (decompiled line 671) and erases it with slot 21 (`DCM2_d_node::erase`,
-//! 0x414e70) in the same call. The d node takes a number from the counter of the v nodes (manager +40), thus each
-//! creation number after it is one more in the original (the cause `IMPLIED_COINCIDENCES` of `known_state` in
-//! `dcm-oracle`).
+//! `gdb`, its body makes a d node and erases it with slot 21 (`DCM2_d_node::erase`, 0x414e70) in the same call. The d
+//! node takes a number from the counter of the v nodes (manager +40). Thus the rule has a port (task X.6, part c, the
+//! module `graph_rules::implied_coincidences`), which removed the 21 rows of the cause `IMPLIED_COINCIDENCES` of
+//! `known_state` in `dcm-oracle`.
 //!
 //! | Rule | lk | vt | m1 | m2 | m3 | pg | ci | pt | mi | fi | pa |
 //! |---|---|---|---|---|---|---|---|---|---|---|---|
@@ -111,26 +110,12 @@
 //! These rules give `true` (a start of the rules again) or hit the breakpoints of the graph functions in the eleven
 //! scenarios. The other rules of the table of the bodies give no `true` result and no hit on these functions. The
 //! breakpoints do not see a direct call of the `DCM2_d_node` constructor, and 0x9f2340 has two (decompiled lines 671 and
-//! 747, at 0x9f527b and 0x9f50c8).
+//! 747, at 0x9f50c8 and 0x9f527b).
 //!
-//! The path of 0x9f2340 (task X.6, part b). Measured with `gdb` in `l6_oracle_position` and `l6_two_adds` (all hits),
-//! `x2_comsol_model3` (all hits), and the first hits of `x2_comsol_model2` (4 nodes) and `polygon` (24 nodes). The
-//! conditions come from reading the decompiled lines 640 to 700. For a node v that is not in a fixed set, the walk of
-//! its active bonds finds a partner q with a fixed node f (`DCM2_fixed_finder::find_from`, after the slot 204 of the
-//! d node). If f is not q, the two geometries have the same type, the dword +144 of q (interpretation: the identity
-//! class) is more than 0 and the same as the dword +144 of f, and slot 84 of the geometry of f is false, line 671
-//! makes a d node of the type of the bond (6 in each hit) between v and f in the d list argument. Line 747 makes no
-//! node in the measured hits. Then:
-//!
-//! - With no second bond, the cleanup at line 813 (0x9f4388) erases the d node. Only this path runs in the two `l6`
-//!   scenarios.
-//! - With the two bonds, `solve_geometry` (0x9eabd0, called at 0x9f4296) runs. In each measured hit, 0x9f42c7 (the
-//!   erase after a `false` result) follows. `x2_comsol_model3` takes this path at its only node (the number 14),
-//!   `model2` at its second node, and `polygon` at its fourth node.
-//!
-//! Thus a port of the rule needs the path of the two bonds and `solve_geometry`, because a named panic there stops the
-//! port of the `x2` scenarios before their present end. That path (from the decompiled line 830) is not read. Not
-//! measured: `l6_comsol_position`, `x2_comsol_model1`, `fillet`, and the `true` branch of `solve_geometry` (0x9f48bd).
+//! The paths of 0x9f2340 (task X.6, part c, measured with `gdb` in the three `l6` scenarios and in nine `x2_comsol`
+//! scenarios) are in the module doc of `graph_rules::implied_coincidences`. The notes of part b were not correct in
+//! two points: the constructor at 0x9f527b is the one of the decompiled line 747 (not 671), and `solve_geometry` gives
+//! `true` in each measured hit. The erase at 0x9f42c7 also follows the `true` branch (0x9f48bd).
 //!
 //! | Rule | Scenario | `true` results | Breakpoint hits | First hit |
 //! |---|---|---|---|---|
