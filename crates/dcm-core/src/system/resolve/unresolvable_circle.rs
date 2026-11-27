@@ -302,18 +302,28 @@ mod tests {
     use crate::system::System;
     use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
+    use crate::system::type_classes::TypesTables;
 
     /// The arc of `x2_comsol_model1` (step 762): the circle 1, its centre point 2 with a CONCENTRIC, the line 3
     /// through the centre (a COINCIDENT of the centre), the tangent line 4, and the point 5 on the circle and on the
     /// line 3. The result is the system, the nodes, and the three bonds of the stack (the bond of the centre point to
     /// the line 3, the bond of the circle to the line 4, and the bond of the circle to the point 5).
     fn arc() -> (System<TestApp>, [Id<GNode>; 5], [Id<Bond>; 3]) {
+        arc_with([
+            Shape::Circle([1.8, 1.05], 0.6),
+            Shape::Point([1.8, 1.05]),
+            Shape::Line([1.8, 1.05], [0.17, 0.98]),
+            Shape::Line([2.0, 0.0], [0.39, 0.92]),
+            Shape::Point([1.9, 1.64]),
+        ])
+    }
+
+    /// The nodes and the constraints of [`arc`] with the five shapes `shapes` (the circle 1 to the point 5).
+    fn arc_with(shapes: [Shape; 5]) -> (System<TestApp>, [Id<GNode>; 5], [Id<Bond>; 3]) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
-        s.app.shapes.insert(1, Shape::Circle([1.8, 1.05], 0.6));
-        s.app.shapes.insert(2, Shape::Point([1.8, 1.05]));
-        s.app.shapes.insert(3, Shape::Line([1.8, 1.05], [0.17, 0.98]));
-        s.app.shapes.insert(4, Shape::Line([2.0, 0.0], [0.39, 0.92]));
-        s.app.shapes.insert(5, Shape::Point([1.9, 1.64]));
+        for (a, shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
         let n = [1, 2, 3, 4, 5].map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"));
         let add = |s: &mut System<TestApp>, a: usize, kind: DType, x: Id<GNode>, y: Id<GNode>| {
             s.app.dimensions.insert(a, (kind, 0.0));
@@ -327,6 +337,73 @@ mod tests {
         let point = add(&mut s, 13, DType::Coincident, n[0], n[4]);
         let _ = add(&mut s, 14, DType::Coincident, n[4], n[2]);
         (s, n, [centre, tangent, point])
+    }
+
+    /// The arc with the line 3 of the centre on the x axis, the tangent line 4 through the origin at 45 degrees, and
+    /// the point 5 at `p`. A circle with its centre (t, 0) on the line 3 and tangent to the line 4 has the radius
+    /// |t|·sin 45°. Through (x, y) the condition is t²/2 − 2x·t + x² + y² = 0, with the discriminant 2x² − 2y². Thus
+    /// a circle exists only if |y| ≤ |x|. The circle and its centre point have one identity class, as in
+    /// `x2_comsol_model1`: thus only the bond of the centre is to the centre (+129). The roots of the three d nodes are
+    /// 0, with the signs (0, 0, 1): thus the two signed distances of `DCM2_r_cp_pl_l` are 0 and do not move the circle.
+    fn crossing(p: [f64; 2]) -> (System<TestApp>, [Id<GNode>; 5], [Id<Bond>; 3]) {
+        let half = std::f64::consts::FRAC_1_SQRT_2;
+        let (mut s, n, h) = arc_with([
+            Shape::Circle([1.0, 0.0], half),
+            Shape::Point([1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [half, half]),
+            Shape::Point(p),
+        ]);
+        s.g_nodes[n[0]].identity_class = 3;
+        s.g_nodes[n[1]].identity_class = 3;
+        for x in h {
+            let d = s.bonds[x].d_node;
+            s.d_nodes[d].circle_roots = [0; 2];
+        }
+        (s, n, h)
+    }
+
+    #[test]
+    fn the_code_615468_gives_true_only_without_a_circle() {
+        // The code 615468: the centre to the line 3 (614656 + 784), the tangent line 4 (28), and the point 5 (0).
+        // The lines are not perpendicular, thus `cp_pl_l_unresolvable` is false and the root decides.
+        let (mut s, n, h) = crossing([0.5, 0.2]);
+        assert!(s.would_be_to_circle_centre(h[0], n[0]));
+        assert!(!s.would_be_to_circle_centre(h[1], n[0]) && !s.would_be_to_circle_centre(h[2], n[0]));
+        assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
+        // The root is 4 + 1, plus 1 if the second centre is not farther from (1, 0) than the first. The two centres
+        // (1 ± √0.42, 0) are at the same distance, thus only the rounding selects 5 or 6. (f1 − c) · u3 = −0.5 and
+        // (m2 − f2) × u2 = √½ do not add 8 or 16.
+        let root = s.variable_circle_set_g_g_g_root(n[0], h, true);
+        assert!(matches!(root, 5 | 6), "{root}");
+        assert!(!s.unresolvable_circle(n[0], h));
+        // The point (0.2, 1): |y| > |x|, thus no circle, the root −1, and an unresolvable circle.
+        let (mut s, n, h) = crossing([0.2, 1.0]);
+        assert_eq!(s.variable_circle_set_g_g_g_root(n[0], h, true), -1);
+        assert!(s.unresolvable_circle(n[0], h));
+        // An EQUAL_RADIUS d node gives `false` before the code.
+        let (mut s, n, h) = crossing([0.2, 1.0]);
+        let d = s.bonds[h[2]].d_node;
+        s.d_nodes[d].kind = ConstraintKind(12);
+        assert!(!s.unresolvable_circle(n[0], h));
+    }
+
+    #[test]
+    fn the_direction_class_of_a_make_that_stopped_is_an_error() {
+        let (mut s, n, _) = arc();
+        assert_eq!(s.direction_class(n[2]), Ok(None));
+        let p = s.partition_of(n[2]);
+        let tt = s.active_tt(p);
+        let tables = TypesTables {
+            unported: Some("a case of the make (0x1, task X.1)".to_owned()),
+            ..TypesTables::default()
+        };
+        s.type_classes.tables.insert((p, tt), tables);
+        let reason = s.direction_class(n[2]).expect_err("the make stopped");
+        assert!(
+            reason.contains("direction_class (0xb37320)") && reason.contains("a case of the make (0x1, task X.1)"),
+            "{reason}"
+        );
     }
 
     #[test]

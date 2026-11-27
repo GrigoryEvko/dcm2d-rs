@@ -365,6 +365,32 @@ mod tests {
     }
 
     #[test]
+    fn a_bond_of_a_different_node_keeps_its_geometry_that_moves() {
+        let (mut s, c, [centre, point, _]) = arc(model1_tangent());
+        let p = s.bonds[centre].g_node;
+        assert_ne!(p, c);
+        // The bond of the centre point with the circle as c: the point moves, and with the identity class of the
+        // circle the code reads `to_circle_centre`, which is `true` for a node that is not a circle.
+        let (b, ok) = s.load_into_bond_with_node(centre, c, true);
+        let (plain, plain_ok) = s.load_into_bond(centre, true);
+        assert_eq!(ok, plain_ok);
+        assert_eq!(b.moving, plain.moving);
+        assert_eq!(b.moving_kind, GeometryKind::POINT);
+        assert!(b.to_centre && b.value_valid == ok);
+        assert_eq!(b.solved_value.to_bits(), 0.0_f64.to_bits());
+        // A point in a different identity class: +129 is 1 without `to_circle_centre`.
+        s.g_nodes[p].identity_class = 2;
+        assert!(s.load_into_bond_with_node(centre, c, false).0.to_centre);
+        // The bond of the circle to the point 5 with the circle class: `to_circle_centre` of a COINCIDENT is `false`.
+        assert!(!s.load_into_bond_with_node(point, c, true).0.to_centre);
+        // The centre point as c (not a circle): the bond of the null node.
+        assert_eq!(
+            s.load_into_bond_with_node(point, p, true),
+            s.load_into_bond(point, true)
+        );
+    }
+
+    #[test]
     fn a_root_of_minus_one_gives_the_case_0() {
         // A tangent line through the point, perpendicular to the line of the centre: u2 · u3 = 0 and k = 0, thus
         // L > |k| gives the root −1 (refer to `two_perpendicular_lines_through_the_point_give_minus_one` of

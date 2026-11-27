@@ -395,6 +395,7 @@ fn cp_pl_l_root(a1: &BondData, f1: Vec2, u3: Vec2, p: [Vec2; 2], base: i32) -> i
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::construct::bond::BondGlobals;
     use crate::construct::bond::tests::{circle, data, globals, line, point};
     use crate::construct::dispatch::SolverGeometry;
     use crate::model::kinds::ConstraintKind;
@@ -573,13 +574,56 @@ mod tests {
         assert_eq!(parallel_centres(&b2, f, u, [0.0, 0.0, 1.0]), None);
     }
 
+    /// The three bonds of the first s index of `x2_comsol_circles` (step 896, measured with `gdb` at 0x2e81c0,
+    /// 0x2e82e9, and 0x2e836c), in the order of `DCM2_r_cp_pl_l` for the code 21981: the circle through the point
+    /// (−0.5, 1.1) (the root 79), the circle with the TANGENT line y = 0 (the root 79), and the centre on the line
+    /// y = 1.1 (to the centre). The circle has the centre (0.3, 1.1) and the radius 0.8. Lg is 0x3d2911f989c4ee58.
+    fn circles() -> [BondData<'static>; 3] {
+        let globals = BondGlobals {
+            accuracy: f64::from_bits(0x3d29_11f9_89c4_ee58),
+            ..globals()
+        };
+        let (cx, cy) = bits(0x3fd3_3333_3333_3333, 0x3ff1_9999_9999_999a);
+        let r = f64::from_bits(0x3fe9_9999_9999_999a);
+        let make = |moving, fixed, kind, root, to_centre| {
+            let mut b = BondData::with_root(
+                Some(moving),
+                Some(fixed),
+                Some(data(kind, 0.0)),
+                false,
+                root,
+                0.0,
+                globals,
+            );
+            b.to_centre = to_centre;
+            b
+        };
+        let coincident = ConstraintKind::COINCIDENT;
+        [
+            make(circle(cx, cy, r), point(-0.5, cy), coincident, 79, false),
+            make(
+                circle(cx, cy, r),
+                line((-0.5, 0.0), (1.0, 0.0)),
+                ConstraintKind::TANGENT,
+                79,
+                false,
+            ),
+            make(point(cx, cy), line((cx, cy), (1.0, 0.0)), coincident, 0, true),
+        ]
+    }
+
     #[test]
-    fn two_parallel_lines_give_a_root() {
-        let [mut b0, b1, b2] = model1();
-        let u = b1.gm_direction_f();
-        b0.fixed = Some(line((0.0, 0.0), (u.x, u.y)));
-        let root = r_cp_pl_l(&b2, &b1, &b0);
-        assert!(root == -1 || (1..=31).contains(&root), "{root}");
+    fn two_parallel_lines_give_the_root_of_the_original() {
+        let [a1, a2, a3] = circles();
+        // Measured at 0x2e83b7 and 0x2e83c5.
+        assert_eq!(current_signed_distance(&a1).to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(current_signed_distance(&a2).to_bits(), 0x3fd3_3333_3333_3334);
+        // Measured at 0x58d7e8: the root 2.
+        assert_eq!(r_cp_pl_l(&a1, &a2, &a3), 2);
+        // In the order of the s index (the centre, the point, and the tangent line), the code is 21981.
+        let mut solver = GeometrySolver::new(vec![a3, a1, a2]);
+        assert_eq!(solver.three_bond_code(), CP_LP_L);
+        assert_eq!(solver.variable_circle_root_from_three(), 2);
     }
 
     #[test]
