@@ -8,7 +8,7 @@ use d3u::geom::Vec2;
 use d3u::maths;
 use dcm_frustum::app::Application;
 
-use super::process::angle_component;
+use super::process::{MatrixRow, angle_component};
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::model::arena::Id;
@@ -16,7 +16,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::options::keys::ALLOW_ZERO_RADIUS;
 use crate::system::System;
-use crate::system::nodes::{GNode, VNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on, `jiggle_and_restart` does nothing.
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -32,6 +32,20 @@ const FACTOR_STEP: f64 = 0.179_238_475;
 
 /// The number of components of the increment array of `modify_geometries` (48 bytes).
 const MAX_COMPONENTS: usize = 6;
+
+/// Return the d node of a row whose vtable offset 368 (slot 46) is `DCM2_dimension_row::update_bonds` (0x6d0df0):
+/// the dynamic root update of that d node. Else `None`. O(1).
+///
+/// Only a dimension row (vtable 0xde8f90) has that function. The offset 368 of a radius row (0xde9250), of a
+/// singular tangent row (0xdea860), of a pattern row (0xdea2e0), and of a `DCM2_pp_on_l_row` (0xdeab20) is
+/// `DCM2_matrix_row::lock_parameters` (0x6cf370, one `retn`), measured in the relocations of the vtables.
+#[must_use]
+pub(crate) fn update_bonds_d_node(row: &MatrixRow) -> Option<Id<DNode>> {
+    match row.d {
+        VNode::D(d) if row.singular.is_none() && row.pattern.is_none() && row.pp_on_l.is_none() => Some(d),
+        _ => None,
+    }
+}
 
 /// Return the jiggle vector of `jiggle_and_restart` (0x761b90) for `n` unknowns: J = (factor·0.01)·size, the
 /// unknown 0 gets 0.2·J, and the unknown i ≥ 1 gets J·a. The value a starts at 0.379238475 and increases by
@@ -200,8 +214,9 @@ impl<F: Application> System<F> {
     ///    angle component. Then `canonical_modify` (slot 1984, [`Self::canonical_modify`]).
     /// 3. The linear accuracy (g2 +88) becomes min(Lg, E·S_o) for the regeneration of the members with active
     ///    dependees (the types 4 to 6, not in the slice), and then gets its old value back.
-    /// 4. For each row from the head of the list: slot 640 and slot 352 (empty for a dimension row and for a radius
-    ///    row), and slot 368 (`update_bonds`, 0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row.
+    /// 4. For each row from the head of the list: the vtable offsets 640 and 352 (empty for each row class), and the
+    ///    offset 368. For a dimension row, the offset 368 is `update_bonds` (0x6d0df0): `DCM2_dynamic_root_update` of
+    ///    the d node of the row. For the other row classes, it is the empty `lock_parameters` (0x6cf370).
     ///
     /// # Panics
     ///
@@ -244,13 +259,8 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "safe_regenerate in modify_geometries (0x761600) is not in the slice"
         );
-        // Slot 368 of a radius row (0xde9250), of a singular tangent row (0xdea860), and of a pattern row (0xdea2e0,
-        // 0x6cf370) is an empty function.
         for row in s.rows.iter().rev() {
-            if let VNode::D(d) = row.d
-                && row.singular.is_none()
-                && row.pattern.is_none()
-            {
+            if let Some(d) = update_bonds_d_node(row) {
                 self.d_dynamic_root_update(d);
             }
         }
@@ -383,6 +393,41 @@ mod tests {
         assert_eq!(v[2].to_bits(), (0.01 * a2).to_bits());
         assert_eq!(v[3].to_bits(), (0.01 * (a2 + FACTOR_STEP)).to_bits());
         assert!(jiggle_vector(0, 1.0, 1.0).is_empty());
+    }
+
+    /// The offset 368 of a `DCM2_pp_on_l_row` is the empty `lock_parameters` (0x6cf370): the dynamic root update of
+    /// a dimension row removes the flags 0x70000 of its d node, and the same row as a `DCM2_pp_on_l_row` keeps them.
+    #[test]
+    fn modify_geometries_updates_the_roots_only_of_a_dimension_row() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        assert!(s.process_for_resolve(&mut sub, false));
+        let i = sub
+            .rows
+            .iter()
+            .position(|row| matches!(row.d, VNode::D(_)) && row.singular.is_none() && row.pattern.is_none())
+            .expect("a dimension row");
+        let VNode::D(d) = sub.rows[i].d else {
+            unreachable!("the row has a d node")
+        };
+        let zero = vec![0.0; usize::try_from(sub.n).expect("n is not negative")];
+        s.d_nodes[d].data.flags |= 0x4_0000;
+        s.modify_geometries(&mut sub, &zero);
+        assert_eq!(s.d_nodes[d].data.flags & 0x4_0000, 0, "a dimension row");
+        let point = sub.g[0].node;
+        sub.rows[i].pp_on_l = Some(crate::numeric::pp_on_l::PpOnL {
+            p1: point,
+            p2: point,
+            line: point,
+            last_chance: false,
+            root: -1,
+        });
+        s.d_nodes[d].data.flags |= 0x4_0000;
+        s.modify_geometries(&mut sub, &zero);
+        assert_eq!(s.d_nodes[d].data.flags & 0x4_0000, 0x4_0000, "a pp_on_l row");
     }
 
     /// The jiggle moves each member of the free angle lines and sets +178.

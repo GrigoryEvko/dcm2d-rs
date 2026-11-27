@@ -1263,6 +1263,18 @@ impl<F: Application> System<F> {
         }
         let old = self.g_nodes[g].resolvable_type;
         let (code, mut stack) = self.resolvable(g, true, true);
+        // Slot 174 of a symmetry star (0xae23e0) and of a pattern star (0x7a5990) is `resolve_common` and
+        // `move_supports`, with the result `true` and no resolvable test. The other stars use this function.
+        let own = self.g_nodes[g].star.as_ref().map(|data| data.kind);
+        assert!(
+            code != 0
+                || !matches!(
+                    own,
+                    Some(super::star::StarKind::Symmetry | super::star::StarKind::Pattern)
+                ),
+            "DCM2_symmetry_star::resolve (0xae23e0) and DCM2_pattern_star::resolve (0x7a5990) of a star with an \
+             active bond come with task B.4"
+        );
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
             return false;
