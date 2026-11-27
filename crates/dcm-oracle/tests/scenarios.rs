@@ -135,6 +135,71 @@ fn query_callbacks_do_not_change_the_log() {
     }
 }
 
+/// The scenarios that measure and move nothing. In each of them, a variable distance (`DCM_add_vd`) measures the
+/// distance between two fixed points. The solve gives the value of the variable, and no geometry moves. COMSOL 6.4 makes
+/// such a temporary dimension system in `CGDistance::measureDimension` (task X.7).
+const MEASURE_ONLY: &[&str] = &["x2_comsol_measure"];
+
+/// Make sure that the solve of the scenario or variant `name` has an effect in its log on the original. A scenario of
+/// [`MEASURE_ONLY`] (and its variant) must have no `transform` callback and a `DCM_value` with a finite result that is
+/// not 0.0. Each other scenario must have a `transform` callback. The error is the message of the failure. O(n) in the
+/// entries.
+fn the_solve_has_an_effect(name: &str, log: &Log) -> Result<(), String> {
+    let base = name.strip_suffix(QUERIES_SUFFIX).unwrap_or(name);
+    let moves = log.callbacks_named("transform").count() > 0;
+    if !MEASURE_ONLY.contains(&base) {
+        return if moves {
+            Ok(())
+        } else {
+            Err(format!("{name} moves nothing"))
+        };
+    }
+    if moves {
+        return Err(format!("{name} is in MEASURE_ONLY, but it moves a geometry"));
+    }
+    let measures = log.entries.iter().any(|entry| {
+        matches!(entry, Entry::Return { name, result: Some(Value::F64(F64(bits))), .. }
+            if name == "DCM_value" && f64::from_bits(*bits).is_finite() && f64::from_bits(*bits) != 0.0)
+    });
+    if measures {
+        Ok(())
+    } else {
+        Err(format!(
+            "{name} is in MEASURE_ONLY, but no DCM_value gives a finite value that is not 0.0"
+        ))
+    }
+}
+
+/// A scenario must move a geometry, and a scenario of [`MEASURE_ONLY`] must measure a value and move nothing.
+#[test]
+fn a_measure_only_scenario_measures_and_moves_nothing() {
+    let transform = Entry::Callback {
+        name: "transform".to_owned(),
+        args: Vec::new(),
+        out: Vec::new(),
+        result: None,
+    };
+    let value = |result: f64| Entry::Return {
+        name: "DCM_value".to_owned(),
+        out: Vec::new(),
+        result: Some(Value::F64(F64(result.to_bits()))),
+    };
+    let log = |entries: Vec<Entry>| Log {
+        scenario: "test".to_owned(),
+        library: "test".to_owned(),
+        callbacks: Vec::new(),
+        entries,
+    };
+    assert!(the_solve_has_an_effect("two_points", &log(vec![transform.clone()])).is_ok());
+    assert!(the_solve_has_an_effect("two_points", &log(vec![value(1.5)])).is_err());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(1.5)])).is_ok());
+    assert!(the_solve_has_an_effect("x2_comsol_measure_with_queries", &log(vec![value(1.5)])).is_ok());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(1.5), transform])).is_err());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(0.0)])).is_err());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &log(vec![value(f64::NAN)])).is_err());
+    assert!(the_solve_has_an_effect("x2_comsol_measure", &log(Vec::new())).is_err());
+}
+
 /// Each scenario and each variant give the same log on two new systems in one process, and the JSON form of the log
 /// gives the same log.
 #[test]
@@ -144,11 +209,9 @@ fn each_scenario_gives_the_same_log_two_times() {
     };
     for scenario in scenarios_and_variants() {
         let first = play(&oracle, &scenario);
-        assert!(
-            first.callbacks_named("transform").count() > 0,
-            "{} moves nothing:\n{first}",
-            scenario.name
-        );
+        if let Err(message) = the_solve_has_an_effect(&scenario.name, &first) {
+            panic!("{message}:\n{first}");
+        }
         let second = play(&oracle, &scenario);
         if let Some(difference) = first_difference(&first, &second) {
             panic!("two runs of {} give different logs: {difference}", scenario.name);

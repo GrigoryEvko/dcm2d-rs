@@ -183,6 +183,7 @@ macro_rules! for_each_scenario {
             x2_comsol_circles,
             x2_comsol_erase,
             x2_comsol_fillet,
+            x2_comsol_measure,
             x2_comsol_mirror,
             x2_comsol_model1,
             x2_comsol_model2,

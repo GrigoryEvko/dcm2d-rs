@@ -162,10 +162,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
+    /// For the panics of [`Self::d_measured_value_in_present_state`].
+    pub fn d_measured_value(&mut self, d: Id<DNode>) -> (bool, f64) {
+        let old = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let result = self.d_measured_value_in_present_state(d);
+        self.globals.apply_state = old;
+        result
+    }
+
+    /// `DCM2_d_node::measured_value(&m, null, null)` (slot 92, 0x409f90) in the present apply state: the steps 1 and 2
+    /// of [`Self::d_measured_value`]. The function itself does not change the view model mode. Its caller
+    /// `initialise_value` (0xb7d8d0) sets the mode 0, and `DCM2_v_node::required_value` (0xb85640) does not. O(1).
+    ///
+    /// # Panics
+    ///
     /// For an offset tree (`measure_offset_dimension`, 0x409f90), the type 46 (`relaxed_parameter_value`), an
     /// effective type ANGLE (`DCM2_dm_measured_angle`), and a directed record (`DCM2_dm_measured_directed_distance`):
     /// these come with task K.6. Also for the panics of [`dm_distance`].
-    pub fn d_measured_value(&mut self, d: Id<DNode>) -> (bool, f64) {
+    pub fn d_measured_value_in_present_state(&mut self, d: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[d];
         let kind = node.kind;
         let directed = matches!(kind.0, 0 | TYPE_38) && node.data.directed.is_some();
@@ -183,27 +198,21 @@ impl<F: Application> System<F> {
         let [h1, h2] = node.bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let root = node.circle_roots[1];
-        let old = self.globals.apply_state;
-        self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let result = {
-            let globals = self.bond_globals();
-            let view = globals.view;
-            let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
-            let data = &self.d_nodes[d].data;
-            let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
-            if points && root == 0 && !data.help_points[0] && !data.help_points[1] {
-                (true, (a.value(&view) - b.value(&view)).length())
-            } else {
-                let tol = PointTolerances {
-                    linear: globals.linear,
-                    accuracy: globals.accuracy,
-                    prepare_undone: self.globals.prepare_undone,
-                };
-                dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
-            }
-        };
-        self.globals.apply_state = old;
-        result
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let data = &self.d_nodes[d].data;
+        let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
+        if points && root == 0 && !data.help_points[0] && !data.help_points[1] {
+            (true, (a.value(&view) - b.value(&view)).length())
+        } else {
+            let tol = PointTolerances {
+                linear: globals.linear,
+                accuracy: globals.accuracy,
+                prepare_undone: self.globals.prepare_undone,
+            };
+            dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
+        }
     }
 
     /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(b) in the bonds of the
