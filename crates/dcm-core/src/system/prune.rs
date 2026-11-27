@@ -314,7 +314,7 @@ impl<F: Application> System<F> {
         // The tests of the lines 1787 to 1845, `DCM2_rt_spider` (line 1851), the tests of the lines 1858 to 1921,
         // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
         // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
-        // of the lines 1935 to 2191.
+        // of the lines 1935 to 2191, with the p node rules after the line 2093 (`p_node_rules_at_prune_end`).
         if self.abort_tests(7) {
             return false;
         }
@@ -336,7 +336,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_pattern_implies_coincident(p);
-        if self.abort_tests(17 + usize::from(!best) + 29) {
+        if self.abort_tests(17 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);

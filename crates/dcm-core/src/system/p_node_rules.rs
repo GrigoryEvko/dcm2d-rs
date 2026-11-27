@@ -6,18 +6,16 @@
 //! | 1003 | `DCM2_equal_para_imply::imply` (0x46a320) | [`System::equal_para_imply`] |
 //! | 1477, 2106 | `DCM2_add_offset_equal_parameters` (0x46b680) | [`System::add_offset_equal_parameters`] |
 //! | 1915 | `DCM2_prune_part_symmetries` (0xa9b8d0), which calls `prune_fixed_p_node_symmetries` (0xa90120) | [`System::prune_part_symmetries`] |
-//! | 2095 | `DCM2_equal_para_imply::prune_redundant_equal_d_nodes` (0x469840) | not read |
-//! | 2110 | `mark_effectively_fixed_p_nodes` (0x855c00) | not ported |
-//! | 2115 | `DCM2_process_equal_parameters` (0x46c5d0) | not read |
-//! | 2168 | `DCM2_process_equal_para_fixed_norm` (0x46c510) | not read |
+//! | 2095 | `DCM2_equal_para_imply::prune_redundant_equal_d_nodes` (0x469840) | [`System::prune_redundant_equal_d_nodes`] |
+//! | 2110 | `mark_effectively_fixed_p_nodes` (0x855c00) | [`System::mark_effectively_fixed_p_nodes`] |
+//! | 2115 | `DCM2_process_equal_parameters` (0x46c5d0) | [`System::process_equal_parameters`] |
+//! | 2120 | `DCM2_prune_fixed_pnode_identities` (0xa20fb0) | [`System::prune_fixed_pnode_identities`] |
+//! | 2127 | `DCM2_prune_equal_derivative_cases` (0x4613d0) | [`System::prune_equal_derivative_cases`] |
+//! | 2168 | `DCM2_process_equal_para_fixed_norm` (0x46c510) | [`System::process_equal_para_fixed_norm`] |
 //!
-//! `gdb` measured each call of the table in the solve of `e2_p_node_term` (step 23), in the sequence of the table.
-//!
-//! The reads of `mark_effectively_fixed_p_nodes` for the next task: each g node of the unknown list with
-//! `an_alias_parametric` (0x591380) gets `mark_effectively_fixed_p_nodes_case_1` (0x8550a0) and `case_2`
-//! (0x8555d0). The two cases first collect the active COINCIDENT (6) and TANGENT (7) bonds with `store_all_active`.
-//! Case 1 returns for a node that is not fixed (+140 of its offset base) and for no TANGENT or no COINCIDENT bond.
-//! Case 2 returns for no COINCIDENT or no TANGENT bond.
+//! `gdb` measured each call of the table in the solve of `e2_p_node_term` (step 23) and of `b3_comsol_spline` (step
+//! 19), in the sequence of the table. Each rule after the line 1915 changes nothing in the two scenarios. The port of
+//! each rule is the path of the measure, and a named stop where the rule can act.
 
 use std::collections::HashSet;
 
@@ -34,6 +32,10 @@ use crate::model::list::nodes_of;
 const SYMMETRY_STAR: i32 = 41;
 /// The d node type 40: a symmetry bond (a bond of a geometry to the star of a symmetry).
 const SYMMETRY_BOND: i32 = 40;
+/// The type bits of a set geometry (0x4000380).
+const SET_TYPE_BITS: u32 = 0x0400_0380;
+/// The bit 0x40 of the d node flag word +296: an equal parameter bond (`prune_equal_parameter_bonds`, 0x4078c0).
+const EQUAL_PARAMETER_BOND: u32 = 0x40;
 
 impl<F: Application> System<F> {
     /// `DCM2_equal_para_imply::imply(global_data)` (0x46a320) of the partition `p` (decompiled line 1003 of
@@ -207,6 +209,297 @@ impl<F: Application> System<F> {
             .get(&h)
             .is_some_and(|&pn| self.p_nodes.nodes[pn].fixed == FixedState::FIXED)
     }
+
+    /// The last 22 of the 29 abort tests of the decompiled lines 2064 to 2191 of `prune_overconstrained` (the tests of
+    /// the lines 2097 to 2191), with the p node rules between them. The caller does the first seven tests (the lines
+    /// 2064 to 2093). The result is `true` at an abort, and the tests and rules after it do not occur. O(n (n + b)) in
+    /// the nodes of `unknown_list` and their bonds.
+    ///
+    /// The sequence of the original: [`Self::prune_redundant_equal_d_nodes`] (line 2095), 2 tests,
+    /// [`Self::add_offset_equal_parameters`] (line 2106), 1 test, [`Self::mark_effectively_fixed_p_nodes`] (line
+    /// 2110), 1 test, [`Self::process_equal_parameters`] (line 2115, without t nodes), 1 test,
+    /// [`Self::prune_fixed_pnode_identities`] (line 2120), 1 test, [`Self::prune_equal_derivative_cases`] (line 2127,
+    /// without t nodes), 10 tests, [`Self::process_equal_para_fixed_norm`] (line 2168), and 6 tests. The other rules of
+    /// these lines are not p node rules: the port does only their abort tests.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the rules, and if [`Self::prune_fixed_pnode_identities`] gives `true`: then the original
+    /// does `prune_identity` again (line 2121), which comes with task B.2 (part r).
+    pub(crate) fn p_node_rules_at_prune_end(&mut self, p: Id<Partition>) -> bool {
+        let tests = |s: &mut Self, n: usize| (0..n).any(|_| s.user_abort(false));
+        self.prune_redundant_equal_d_nodes(p);
+        if tests(self, 2) {
+            return true;
+        }
+        let _ = self.add_offset_equal_parameters(p);
+        if tests(self, 1) {
+            return true;
+        }
+        self.mark_effectively_fixed_p_nodes(p);
+        if tests(self, 1) {
+            return true;
+        }
+        if !self.use_t_nodes(p) {
+            self.process_equal_parameters(p);
+        }
+        if tests(self, 1) {
+            return true;
+        }
+        assert!(
+            !self.prune_fixed_pnode_identities(p),
+            "prune_identity after DCM2_prune_fixed_pnode_identities (0xa20fb0) comes with task B.2 (part r)"
+        );
+        if tests(self, 1) {
+            return true;
+        }
+        if !self.use_t_nodes(p) {
+            let _ = self.prune_equal_derivative_cases(p);
+        }
+        if tests(self, 10) {
+            return true;
+        }
+        let _ = self.process_equal_para_fixed_norm(p);
+        tests(self, 6)
+    }
+
+    /// Return the active bonds of `g` with the constraint type `kind`: `DCM2_g_node::store_all_active(kind, stack,
+    /// null)` (0x5ea880). O(n + b) in the identicals of `g`.
+    fn active_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<Bond>> {
+        let mut out = Vec::new();
+        self.store_active_bonds_of_kind(g, kind, None, &mut out);
+        out
+    }
+
+    /// Return the nodes of the unknown list of the partition `p`, from the head. O(n).
+    fn unknown_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
+        nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+    }
+
+    /// `DCM2_equal_para_imply::prune_redundant_equal_d_nodes()` (0x469840, decompiled line 2095 of
+    /// `prune_overconstrained`) of the partition `p`. O(1).
+    ///
+    /// The function takes the d nodes of the stack +1032 of the `DCM2_equal_para_imply` object, and gives slot 58
+    /// (the status 14) to the paired d node of each one with the status 14. Only `imply` (0x46a320) fills the stack,
+    /// and [`Self::equal_para_imply`] stops for each partition with an EQUAL_PARAMETER d node. `gdb` measured an empty
+    /// stack in `e2_p_node_term` and `b3_comsol_spline`.
+    ///
+    /// # Panics
+    ///
+    /// If the global data count +68 (the EQUAL_PARAMETER d nodes) is not 0.
+    pub fn prune_redundant_equal_d_nodes(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.equal_parameters != 0 {
+            not_ported(
+                "DCM2_equal_para_imply::prune_redundant_equal_d_nodes of a partition with EQUAL_PARAMETER d nodes",
+                0x46_9840,
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::mark_effectively_fixed_p_nodes(unknown_list)` (0x855c00, decompiled line 2110 of
+    /// `prune_overconstrained`) of the partition `p`. O(n + b) in the nodes of `unknown_list` and their bonds.
+    ///
+    /// Each g node of `unknown_list` with `an_alias_parametric` (0x591380) gets `mark_effectively_fixed_p_nodes_case_1`
+    /// (0x8550a0) and `mark_effectively_fixed_p_nodes_case_2` (0x8555d0):
+    ///
+    /// - Case 1 returns if the fixed state of the offset base (+140) is not 0, if the node has no active TANGENT, or
+    ///   if it has no active COINCIDENT.
+    /// - Case 2 returns if the node has no active COINCIDENT, or if it has no active TANGENT.
+    ///
+    /// `gdb` measured the two cases on the ellipse of `e2_p_node_term` and on the spline of `b3_comsol_spline`: no
+    /// TANGENT bond.
+    ///
+    /// # Panics
+    ///
+    /// For an alias parametric with an active TANGENT and an active COINCIDENT: the walks of the two cases have no
+    /// port.
+    pub fn mark_effectively_fixed_p_nodes(&self, p: Id<Partition>) {
+        for g in self.unknown_nodes(p) {
+            if !self.an_alias_parametric(g) {
+                continue;
+            }
+            let _ = self.offset_base(g);
+            let tangents = self.active_of_kind(g, ConstraintKind::TANGENT);
+            let coincidents = self.active_of_kind(g, ConstraintKind::COINCIDENT);
+            if !tangents.is_empty() && !coincidents.is_empty() {
+                not_ported(
+                    "mark_effectively_fixed_p_nodes of an alias parametric with a TANGENT and a COINCIDENT",
+                    0x85_5c00,
+                );
+            }
+        }
+    }
+
+    /// `DCM2_process_equal_parameters(system)` (0x46c5d0, decompiled line 2115 of `prune_overconstrained`, only if
+    /// `use_t_nodes` is false) of the partition `p`. O(n (n + b)) in the nodes of `unknown_list` and their bonds.
+    ///
+    /// The function returns at once if the global data counts +16, +20, +28, and +32 (the ellipses, the parametric
+    /// curves, the splines, and the conics) are all 0. Else it has four walks of `unknown_list`:
+    ///
+    /// 1. Each node of the geometry type 4 to 6 (a parametric curve, a spline, or a conic) walks its COINCIDENT bonds
+    ///    to points (`store_all_bonds(6)`). A passive bond to a dependee, or an active bond with the bit 0x20 or 0x40
+    ///    of d +296, gets `enquire_help_parameter`, and the active COINCIDENT bonds of the point to lines get
+    ///    `tangent_to`. With no such line, nothing changes.
+    /// 2. Each node whose offset base has the alias 3 gets `add_implied_equal_para` (0x467500). For an ellipse, it
+    ///    first needs two active TANGENT bonds. Then each active COINCIDENT bond to a point walks the active TANGENT
+    ///    bonds of the node. A set walks its members.
+    /// 3. Each alias parametric walks its active COINCIDENT bonds to points with the bit 0x40 of d +296 (the equal
+    ///    parameter bonds), and gives them `parameter_node` and `equal_parameter`.
+    /// 4. Each node with no flag and with slot 272 (`DCM2_g_node::equal_para`, 0x277550) goes onto a stack. Slot 272
+    ///    has no override in the library (measured in the relocations), and the base function gives 0. Thus the stack
+    ///    is empty, and the heap of the equal parameters does not occur.
+    ///
+    /// `gdb` measured `e2_p_node_term` (step 23): no node of walk 1, `add_implied_equal_para` of the ellipse with the
+    /// result 0, and no `parameter_node` in walk 3. `b3_comsol_spline` (step 19): two `enquire_help_parameter` in walk
+    /// 1 (the COINCIDENT bonds of the spline to its two end points, with the bit 0x20 of the parameter bond), then
+    /// `add_implied_equal_para` of the spline with the result 0, and no `parameter_node` in walk 3.
+    ///
+    /// # Panics
+    ///
+    /// Where a walk can act: a line on a point of walk 1, an ellipse with two active TANGENT bonds, a node with an
+    /// active TANGENT and an active COINCIDENT to a point in walk 2, a set in walk 2, and an equal parameter bond in
+    /// walk 3.
+    pub fn process_equal_parameters(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.ellipses == 0 && data.parametrics == 0 && data.splines + data.conics == 0 {
+            return;
+        }
+        let nodes = self.unknown_nodes(p);
+        let point = |s: &Self, h: Id<Bond>| s.geometry(s.other_node(h)).kind == GeometryKind::POINT;
+        for &g in &nodes {
+            if !matches!(self.geometry(g).kind.0, 4..=6) {
+                continue;
+            }
+            let mut coincidents = Vec::new();
+            self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut coincidents);
+            for &h in coincidents.iter().filter(|&&h| point(self, h)) {
+                let on_line = self
+                    .active_of_kind(self.other_node(h), ConstraintKind::COINCIDENT)
+                    .into_iter()
+                    .any(|k| self.geometry(self.other_node(k)).kind == GeometryKind::LINE);
+                if on_line {
+                    not_ported(
+                        "the tangent_to of a point on a line in walk 1 of DCM2_process_equal_parameters",
+                        0x46_c5d0,
+                    );
+                }
+            }
+        }
+        for &g in &nodes {
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                not_ported("the members of a set in DCM2_process_equal_parameters", 0x46_c5d0);
+            }
+            if self.geometry(self.offset_base(g)).kind.class_alias() != GeometryKind::ELLIPSE {
+                continue;
+            }
+            let tangents = self.active_of_kind(g, ConstraintKind::TANGENT);
+            let ellipse = self.geometry(g).kind == GeometryKind::ELLIPSE;
+            let on_points = self
+                .active_of_kind(g, ConstraintKind::COINCIDENT)
+                .into_iter()
+                .any(|h| point(self, h));
+            if (ellipse && tangents.len() > 1) || (!tangents.is_empty() && on_points) {
+                not_ported(
+                    "add_implied_equal_para of a node with a TANGENT in DCM2_process_equal_parameters",
+                    0x46_7500,
+                );
+            }
+        }
+        for &g in &nodes {
+            if !self.an_alias_parametric(g) {
+                continue;
+            }
+            let equal = self
+                .active_of_kind(g, ConstraintKind::COINCIDENT)
+                .into_iter()
+                .any(|h| point(self, h) && self.d_nodes[self.bonds[h].d_node].flags & EQUAL_PARAMETER_BOND != 0);
+            if equal {
+                not_ported(
+                    "the equal parameter bonds in walk 3 of DCM2_process_equal_parameters",
+                    0x46_c5d0,
+                );
+            }
+        }
+    }
+
+    /// `DCM2_prune_fixed_pnode_identities(unknown_list, global_data)` (0xa20fb0, decompiled line 2120 of
+    /// `prune_overconstrained`) of the partition `p`. The result `true` makes the caller do `prune_identity` again. O(n
+    /// + b) in the nodes of `unknown_list` and their bonds.
+    ///
+    /// Each node of `unknown_list` with no flag whose offset base has the alias 3 gets `identity_case_1` (0xa11ca0) and
+    /// `identity_case_2` (0xa208d0), and then the flag. The result is `true` if the sum of the two cases is more than
+    /// 0. The two cases give 0 if the node has one active PARAMETER_VALUE bond or less. `identity_case_1` also needs
+    /// `use_t_nodes` to be false. `gdb` measured the count 0 and the results 0 on the ellipse of `e2_p_node_term` and
+    /// on the spline of `b3_comsol_spline`.
+    ///
+    /// # Panics
+    ///
+    /// For a node with two or more active PARAMETER_VALUE bonds, or for a partition that uses t nodes.
+    pub fn prune_fixed_pnode_identities(&self, p: Id<Partition>) -> bool {
+        for g in self.unknown_nodes(p) {
+            if self.geometry(self.offset_base(g)).kind.class_alias() != GeometryKind::ELLIPSE {
+                continue;
+            }
+            if self.use_t_nodes(p) || self.active_of_kind(g, ConstraintKind::PARAMETER_VALUE).len() > 1 {
+                not_ported(
+                    "identity_case_1 and identity_case_2 of a node with PARAMETER_VALUE bonds in \
+                     DCM2_prune_fixed_pnode_identities",
+                    0xa2_0fb0,
+                );
+            }
+        }
+        false
+    }
+
+    /// `DCM2_prune_equal_derivative_cases(unknown_list, system_dimension_list, global_data)` (0x4613d0, decompiled line
+    /// 2127 of `prune_overconstrained`, only if `use_t_nodes` is false) of the partition `p`. The result is `false` if
+    /// the global data count +76 (the constraints of equal derivatives) is 0. `gdb` measured the count 0 in
+    /// `e2_p_node_term` and `b3_comsol_spline`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the count +76 is not 0: `remove_occ_equal_derivatives` and `equal_derivative_tangent_case` have no port.
+    pub fn prune_equal_derivative_cases(&self, p: Id<Partition>) -> bool {
+        if self.partitions[p].global_data.equal_derivatives != 0 {
+            not_ported(
+                "DCM2_prune_equal_derivative_cases of a partition with equal derivatives",
+                0x46_13d0,
+            );
+        }
+        false
+    }
+
+    /// `DCM2_process_equal_para_fixed_norm(unknown_list, system_dimension_list, global_data)` (0x46c510, decompiled
+    /// line 2168 of `prune_overconstrained`) of the partition `p`. O(n).
+    ///
+    /// The result is `false` if the global data counts +20, +28, and +44 (the parametric curves, the splines, and the
+    /// TANGENT constraints) are all 0. Else each node of `unknown_list` with a member list (slot 26) gets the function
+    /// on its members. Each other node of the geometry type 4 to 6 with the fixed state 0 (+140) gets the static
+    /// `process_equal_para_fixed_norm` (0x46bd20). `gdb` measured the counts (0, 0, 0) in `e2_p_node_term`, and (0, 1,
+    /// 0) in `b3_comsol_spline` with no call of 0x46bd20: the spline is not fixed.
+    ///
+    /// # Panics
+    ///
+    /// For a set (the port has no member list), and for a fixed node of the type 4 to 6: 0x46bd20 has no port.
+    pub fn process_equal_para_fixed_norm(&self, p: Id<Partition>) -> bool {
+        let data = &self.partitions[p].global_data;
+        if data.parametrics == 0 && data.splines == 0 && data.tangents == 0 {
+            return false;
+        }
+        for g in self.unknown_nodes(p) {
+            let geometry = self.geometry(g);
+            if geometry.type_bit & SET_TYPE_BITS != 0 {
+                not_ported("the members of a set in DCM2_process_equal_para_fixed_norm", 0x46_c510);
+            }
+            if matches!(geometry.kind.0, 4..=6) && self.g_nodes[g].fixed == FixedState::FIXED {
+                not_ported(
+                    "process_equal_para_fixed_norm of a fixed parametric curve, spline, or conic",
+                    0x46_bd20,
+                );
+            }
+        }
+        false
+    }
 }
 
 #[cfg(test)]
@@ -217,6 +510,7 @@ mod tests {
     use crate::model::arena::Id;
     use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::move_to_list;
+    use crate::system::nodes::FixedState;
     use crate::system::test_app::{Shape, TestApp};
     use crate::system::{Partition, System};
 
@@ -313,6 +607,87 @@ mod tests {
     fn a_tangent_with_a_fixed_p_node_stops_the_p_node_symmetries() {
         let (s, p) = tangent_system(true);
         let _ = s.prune_fixed_p_node_symmetries(p);
+    }
+
+    #[test]
+    fn the_p_node_rules_at_the_prune_end_change_nothing_on_an_ellipse_with_no_tangent() {
+        let (mut s, p) = system();
+        unknown(&mut s, p);
+        let flags: Vec<u32> = s.d_nodes.iter().map(|(_, d)| d.flags).collect();
+        assert!(!s.p_node_rules_at_prune_end(p), "no abort");
+        assert!(!s.prune_fixed_pnode_identities(p));
+        assert!(!s.prune_equal_derivative_cases(p));
+        assert!(
+            !s.process_equal_para_fixed_norm(p),
+            "the counts +20, +28, and +44 are 0"
+        );
+        assert_eq!(flags, s.d_nodes.iter().map(|(_, d)| d.flags).collect::<Vec<_>>());
+    }
+
+    #[test]
+    #[should_panic(expected = "mark_effectively_fixed_p_nodes of an alias parametric with a TANGENT and a COINCIDENT")]
+    fn a_tangent_and_a_coincident_stop_the_effectively_fixed_p_nodes() {
+        let (s, p) = tangent_system(false);
+        s.mark_effectively_fixed_p_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "add_implied_equal_para of a node with a TANGENT in DCM2_process_equal_parameters")]
+    fn a_tangent_and_a_coincident_stop_the_implied_equal_parameters() {
+        let (s, p) = tangent_system(false);
+        s.process_equal_parameters(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "the equal parameter bonds in walk 3 of DCM2_process_equal_parameters")]
+    fn an_equal_parameter_bond_stops_walk_3_of_the_equal_parameters() {
+        let (mut s, p) = system();
+        unknown(&mut s, p);
+        s.process_equal_parameters(p);
+        let d = s.d_nodes.iter().map(|(d, _)| d).next().expect("the coincident");
+        s.d_nodes[d].flags |= super::EQUAL_PARAMETER_BOND;
+        s.process_equal_parameters(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "identity_case_1 and identity_case_2 of a node with PARAMETER_VALUE bonds")]
+    fn t_nodes_stop_the_fixed_p_node_identities() {
+        let (mut s, p) = system();
+        unknown(&mut s, p);
+        s.partitions[p].global_data.t_nodes = 1;
+        let _ = s.prune_fixed_pnode_identities(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_equal_derivative_cases of a partition with equal derivatives")]
+    fn an_equal_derivative_count_stops_the_equal_derivative_cases() {
+        let (mut s, p) = system();
+        s.partitions[p].global_data.equal_derivatives = 1;
+        let _ = s.prune_equal_derivative_cases(p);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "DCM2_equal_para_imply::prune_redundant_equal_d_nodes of a partition with EQUAL_PARAMETER"
+    )]
+    fn an_equal_parameter_count_stops_the_redundant_equal_d_nodes() {
+        let (mut s, p) = system();
+        s.partitions[p].global_data.equal_parameters = 1;
+        s.prune_redundant_equal_d_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "process_equal_para_fixed_norm of a fixed parametric curve, spline, or conic")]
+    fn a_fixed_parametric_curve_stops_the_fixed_norm() {
+        let (mut s, p) = system();
+        unknown(&mut s, p);
+        let ellipse = s.g_nodes.iter().map(|(g, _)| g).next().expect("the ellipse");
+        s.partitions[p].global_data.parametrics = 1;
+        s.geometry_mut(ellipse).kind = GeometryKind::PARAMETRIC;
+        s.g_nodes[ellipse].fixed = FixedState::FREE;
+        assert!(!s.process_equal_para_fixed_norm(p), "a free curve");
+        s.g_nodes[ellipse].fixed = FixedState::FIXED;
+        let _ = s.process_equal_para_fixed_norm(p);
     }
 
     #[test]
