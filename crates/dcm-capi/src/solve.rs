@@ -81,8 +81,9 @@ pub unsafe extern "C" fn DCM_undo_evaluation(ds: *mut ffi::dimension_system, und
         });
         system.undo_evaluation(mode);
     };
+    let journalled = |s: &mut System<CApp>| journal::undo_evaluation(s, undo_mode.0, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// Return the elements of a C array of `n` elements as a slice. A count of 0 or less gives an empty slice.
@@ -167,7 +168,43 @@ pub unsafe extern "C" fn DCM_dynamic_evaluateg(
         if let Some(out) = unsafe { dragging_result.as_mut() } {
             *out = outcome.into();
         }
-        result.into()
+        (
+            ffi::DCM_evaluation_type::from(result).0,
+            ffi::DCM_dragging_result::from(outcome).0,
+        )
+    };
+    let journalled = |s: &mut System<CApp>| {
+        // SAFETY: the caller guarantees `n` elements in each array.
+        let (nodes, matrices, values, kinds) = unsafe {
+            (
+                elements(NAME, "g nodes", gns, n),
+                elements(NAME, "matrices", mats, n),
+                elements(NAME, "values", values, n),
+                elements(NAME, "dragging transformations", dragging_transformation, n),
+            )
+        };
+        let rows: Vec<[[f64; 3]; 3]> = matrices
+            .iter()
+            .map(|&matrix| {
+                if matrix.is_null() {
+                    fatal(NAME, "a matrix is null, and the original reads it");
+                }
+                // SAFETY: the caller guarantees that each matrix pointer points to three rows of three values.
+                unsafe { matrix.cast::<[[f64; 3]; 3]>().read_unaligned() }
+            })
+            .collect();
+        let addresses: Vec<usize> = nodes.iter().map(|node| node.addr()).collect();
+        let kinds: Vec<i32> = kinds.iter().map(|kind| kind.0).collect();
+        let args = journal::DragArguments {
+            nodes: &addresses,
+            matrices: &rows,
+            values,
+            transformations: &kinds,
+            result: dragging_result.addr(),
+            option: dragging_option.0,
+            mode: solving_mode.0,
+        };
+        ffi::DCM_evaluation_type(journal::dynamic_evaluate(s, &args, work).0)
     };
     // `dynamic_evaluate_internal` (0x69d330) writes `DCM_DRAG_FAILED` first. Thus a failed system gives that result.
     // SAFETY: the caller guarantees that a pointer that is not null is writable.
@@ -175,5 +212,5 @@ pub unsafe extern "C" fn DCM_dynamic_evaluateg(
         *out = DraggingResult::Failed.into();
     }
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ABORTED, work) }
+    unsafe { with_system(ds, NAME, ABORTED, journalled) }
 }

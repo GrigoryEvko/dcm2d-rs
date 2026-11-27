@@ -20,7 +20,9 @@ use dcm_types::texts;
 use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text.
-pub const PORTED_API: [&str; 19] = [
+pub const PORTED_API: [&str; 21] = [
+    "DCM_dynamic_evaluateg",
+    "DCM_undo_evaluation",
     "DCM_add_d",
     "DCM_add_d3",
     "DCM_add_d4",
@@ -646,6 +648,86 @@ pub fn re_evaluate<F>(
         l.returning();
         enumeration(l, texts::DCM_evaluation_type, result);
     })
+}
+
+/// The arguments of `dimension_system::dynamic_evaluate` for its journal lines.
+#[derive(Clone, Copy, Debug)]
+pub struct DragArguments<'a> {
+    /// The C pointers of the dragged g nodes
+    pub nodes: &'a [usize],
+    /// The transform of each g node
+    pub matrices: &'a [[[f64; 3]; 3]],
+    /// The value of each drag
+    pub values: &'a [f64],
+    /// The `DCM_dragging_transformation` of each drag
+    pub transformations: &'a [i32],
+    /// The address of the output `DCM_dragging_result`
+    pub result: usize,
+    /// The `DCM_dragging_option`
+    pub option: i32,
+    /// The `DCM_solving_mode`
+    pub mode: i32,
+}
+
+/// `dimension_system::dynamic_evaluate(int, g_node **, double (**)[3], double *, DCM_dragging_transformation *,
+/// DCM_dragging_result *, DCM_dragging_option, DCM_solving_mode)` (0x3a7540): the entry `DCM_dynamic_evaluateg`. The
+/// work gives the `DCM_evaluation_type` and the `DCM_dragging_result` values. O(n) in the drags.
+///
+/// # Panics
+///
+/// For a null output of the dragging result: its lines are not measured (task B.7).
+pub fn dynamic_evaluate<F>(
+    s: &mut System<F>,
+    args: &DragArguments<'_>,
+    work: impl FnOnce(&mut System<F>) -> (i32, i32),
+) -> (i32, i32) {
+    assert!(
+        args.result != 0 || !s.app.journaller().is_open(),
+        "the journal of dynamic_evaluate with a null dragging result is not measured (task B.7)"
+    );
+    let count = i32::try_from(args.nodes.len()).unwrap_or(i32::MAX);
+    let inputs = |l: &mut Line<'_>| {
+        l.int(count).token("[");
+        for &node in args.nodes {
+            l.pointer(node);
+        }
+        l.token("]").token("[");
+        for matrix in args.matrices {
+            l.transform(matrix);
+        }
+        l.token("]").token("[");
+        for &value in args.values {
+            l.double(value);
+        }
+        l.token("]").token("[");
+        for &kind in args.transformations {
+            enumeration(l, texts::DCM_dragging_transformation, kind);
+        }
+        l.token("]");
+    };
+    let tail = |l: &mut Line<'_>| {
+        enumeration(l, texts::DCM_dragging_option, args.option);
+        enumeration(l, texts::DCM_solving_mode, args.mode);
+    };
+    let first = |l: &mut Line<'_>| {
+        inputs(l);
+        l.pointer(args.result);
+        tail(l);
+    };
+    api(s, "DCM_dynamic_evaluateg", first, work, |l, &(result, outcome)| {
+        inputs(l);
+        l.contents_enum(texts::DCM_dragging_result(outcome), outcome);
+        tail(l);
+        l.returning();
+        enumeration(l, texts::DCM_evaluation_type, result);
+    })
+}
+
+/// `dimension_system::undo_evaluation(DCM_undo_mode)` (0x3aabc0): `DCM_undo_evaluation ( DCM_UNDO_TO_INITIAL )` in
+/// the two lines (measured).
+pub fn undo_evaluation<F>(s: &mut System<F>, mode: i32, work: impl FnOnce(&mut System<F>)) {
+    let write = |l: &mut Line<'_>| enumeration(l, texts::DCM_undo_mode, mode);
+    api(s, "DCM_undo_evaluation", write, work, |l, ()| write(l));
 }
 
 /// `dimension_system::constraint_balance(int *, int *, int *)`. `outputs` gives the three output pointers. The work

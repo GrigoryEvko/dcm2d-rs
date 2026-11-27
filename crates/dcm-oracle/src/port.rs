@@ -2486,13 +2486,36 @@ impl PortPlay {
         args.push(Value::Int(option.into()));
         args.push(Value::Int(mode.into()));
         self.call("DCM_dynamic_evaluateg", args);
-        let solved = self.guarded(|system| system.dynamic_evaluate(&input, option, solving_mode));
-        let (result, outcome) = match solved {
+        let solved = self.guarded(|system| {
+            let nodes: Vec<usize> = input
+                .iter()
+                .map(|drag| journal_pointer(system, g_handle(drag.node)).addr())
+                .collect();
+            let matrices: Vec<[[f64; 3]; 3]> = input.iter().map(|drag| drag.matrix).collect();
+            let values: Vec<f64> = input.iter().map(|drag| drag.value).collect();
+            let kinds: Vec<i32> = input.iter().map(|drag| drag.transformation).collect();
+            let output = [0_i32; 1];
+            let args = journal::DragArguments {
+                nodes: &nodes,
+                matrices: &matrices,
+                values: &values,
+                transformations: &kinds,
+                result: output.as_ptr().addr(),
+                option,
+                mode,
+            };
+            journal::dynamic_evaluate(system, &args, |s| {
+                let (result, outcome) = s.dynamic_evaluate(&input, option, solving_mode);
+                (
+                    ffi::DCM_evaluation_type::from(result).0,
+                    ffi::DCM_dragging_result::from(outcome).0,
+                )
+            })
+        });
+        let (code, outcome) = match solved {
             Ok(solved) => solved,
             Err(cause) => return Ok(Err(cause)),
         };
-        let code = ffi::DCM_evaluation_type::from(result).0;
-        let outcome = ffi::DCM_dragging_result::from(outcome).0;
         self.system.app.push(Entry::Return {
             name: "DCM_dynamic_evaluateg".to_owned(),
             out: vec![Value::Int(outcome.into())],
@@ -2507,7 +2530,7 @@ impl PortPlay {
         let undo = UndoMode::try_from(ffi::DCM_undo_mode(mode))
             .map_err(|_| format!("the port has no undo for the DCM_undo_mode value {mode}"))?;
         self.call("DCM_undo_evaluation", vec![Value::Int(mode.into())]);
-        self.guarded(|system| system.undo_evaluation(undo))?;
+        self.guarded(|system| journal::undo_evaluation(system, mode, |s| s.undo_evaluation(undo)))?;
         self.finish_return("DCM_undo_evaluation", None);
         Ok(())
     }

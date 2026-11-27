@@ -3,19 +3,26 @@
 //! The journal is a text file. Each API call and each frustum call gives lines. All facts come
 //! from the Linux build 78.3.0 and are measured, unless a comment says "interpretation".
 //!
-//! Grammar of one line:
+//! Grammar of one line, after [`join_wrapped`]:
 //!
 //! ```text
 //! line     = indent ( comment | entry ) "\n"
 //! indent   = "" | "    " | "        " | "            " | "                "
 //! comment  = "# " text
-//! entry    = token { " " token }
+//! entry    = number [ " " pointer " ->" ] " " name " (" { " " token } end
+//! end      = " )" [ " " time ] | " ) :" " " result [ " " time ]
+//! time     = "(" %f ")"
 //! ```
 //!
-//! A frustum call gives two entries: the inputs before the call, and the outputs and the
-//! result after the call. The text `) :` (written by `returning`, 0xb6d1a0) comes before
-//! the result. The second entry can end with the time of the call as `(%f)` (`jendl`,
-//! 0xb6d290).
+//! An API call and a frustum call each give two entries with the same line number: the inputs
+//! before the call, and the outputs and the result after the call. An API entry has the address
+//! of the system and `->`. The text `) :` (written by `returning`, 0xb6d1a0) comes before the
+//! result. The second entry always ends with the time of the call as `(%f)` (`jendl`, 0xb6d290),
+//! and the first entry has no time.
+//!
+//! The line wrapper (`D3U_line_wrapper::write`, 0xb6b3e0) breaks a line of more than 119
+//! characters: the part before the break ends with `\`. Join the parts with [`join_wrapped`]
+//! before [`parse_line`].
 //!
 //! A journal can hold transmit sections. Refer to [`XmitSection`].
 
@@ -271,7 +278,37 @@ impl core::fmt::Display for ParseError {
 
 impl std::error::Error for ParseError {}
 
-/// Return the kind of one line of a journal, without its end-of-line characters.
+/// Return the lines of a journal with each wrapped line joined to its next line: the `\` at the end of a part goes
+/// away. A part of a comment line continues with `# `, and that text also goes away. A transmit section does not go
+/// through the wrapper, but its lines never end with `\`. O(n) in the bytes.
+#[must_use]
+pub fn join_wrapped(text: &str) -> Vec<String> {
+    let mut lines = Vec::new();
+    let mut pending: Option<String> = None;
+    for line in text.lines() {
+        let line = match pending.take() {
+            Some(mut start) => {
+                let comment = start.trim_start().starts_with('#');
+                start.push_str(if comment {
+                    line.strip_prefix("# ").unwrap_or(line)
+                } else {
+                    line
+                });
+                start
+            }
+            None => line.to_owned(),
+        };
+        match line.strip_suffix('\\') {
+            Some(start) => pending = Some(start.to_owned()),
+            None => lines.push(line),
+        }
+    }
+    lines.extend(pending);
+    lines
+}
+
+/// Return the kind of one line of a journal, without its end-of-line characters. Join the wrapped lines first with
+/// [`join_wrapped`].
 ///
 /// # Errors
 ///
@@ -386,6 +423,20 @@ mod tests {
         assert_eq!(parse_pointer("1.5"), Err("1.5"));
         assert_eq!(parse_pointer("%"), Err("%"));
         assert_eq!(parse_pointer("%0x"), Err("%0x"));
+    }
+
+    #[test]
+    fn a_wrapped_entry_becomes_one_line() {
+        let text = "42 %0x5555557066a0 -> DCM_add_d3 ( %0xdc000b0 ) : %0x55555572fed0 \\\n(0.000008)\n# a \\\n# b\n";
+        let lines = join_wrapped(text);
+        assert_eq!(
+            lines,
+            [
+                "42 %0x5555557066a0 -> DCM_add_d3 ( %0xdc000b0 ) : %0x55555572fed0 (0.000008)",
+                "# a b"
+            ]
+        );
+        assert!(matches!(parse_line(1, &lines[0]), Ok(Line::Entry { indent: 0, .. })));
     }
 
     #[test]

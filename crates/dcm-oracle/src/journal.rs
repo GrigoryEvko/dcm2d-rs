@@ -43,33 +43,8 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
 /// The entries whose first quoted text is a file name.
 const FILE_ENTRIES: [&str; 3] = ["DCM_journal_by_name", "DCM_journal2", "DCM_debug_xmit"];
 
-/// Return the lines of a journal with each wrapped line joined to its next line. On a comment line, the `# ` at the
-/// start of the next line also goes away. O(n) in the bytes.
-#[must_use]
-pub fn join_wrapped(text: &str) -> Vec<String> {
-    let mut lines = Vec::new();
-    let mut pending: Option<String> = None;
-    for line in text.lines() {
-        let line = match pending.take() {
-            Some(mut start) => {
-                let comment = start.trim_start().starts_with('#');
-                start.push_str(if comment {
-                    line.strip_prefix("# ").unwrap_or(line)
-                } else {
-                    line
-                });
-                start
-            }
-            None => line.to_owned(),
-        };
-        match line.strip_suffix('\\') {
-            Some(start) => pending = Some(start.to_owned()),
-            None => lines.push(line),
-        }
-    }
-    lines.extend(pending);
-    lines
-}
+/// The join of the wrapped lines of `dcm-io`, the step 1 of the normal form.
+pub use dcm_io::journal::join_wrapped;
 
 /// Return the tokens of an entry line: the parts between single spaces. A quoted text with spaces stays one token.
 /// O(n) in the bytes.
