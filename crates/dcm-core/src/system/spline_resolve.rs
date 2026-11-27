@@ -13,13 +13,17 @@ use super::System;
 use super::nodes::{FixedState, GNode};
 use super::resolve::{RESOLVED, ResolvingUtil};
 use crate::model::arena::Id;
-use crate::model::list::nodes_of;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, nodes_of};
 
 /// The status 14 of a d node that `a_regenerated_parametric` (0x7953c0) skips in its walk of the bonds.
 const STATUS_14: i32 = 14;
 
 /// The code 24 of `parametric_resolvable` (0x909f40): a curve that only its dependees define.
 pub const DEPENDENT_CURVE: i32 = 24;
+
+/// The internal status `UNDER_DEF`: `add_dependent_parametrics_to_stack` (0xb47ab0) pushes only a node with it.
+const UNDER_DEF: i32 = 13;
 
 /// The `DCM_bs_rigidity` value `RIGID`: `DCM2_spline_g_node_data::rigid()` (0x2951c0) tests the node data +36 for 0.
 const RIGID: i32 = 0;
@@ -74,6 +78,96 @@ impl<F: Application> System<F> {
                 let node = &self.d_nodes[d];
                 self.d_status(d) != STATUS_14 && matches!(node.kind.0, 15 | 24) && self.bonds[node.bonds[0]].g_node == g
             })
+    }
+
+    /// `DCM2_spline_g_node_data::stack_all_defining_dependees(stack, flag, true)` (slot 16 of the node data,
+    /// 0xb4aa20) of the spline `g`: the dependees that define the curve. O(n²) in the n control points (the flag test
+    /// is a search of the result).
+    ///
+    /// With the argument `true`, the function calls itself with `false` on the node data of the root curve (slot 5,
+    /// `DCM2_g_node_data::root_curve`, 0x5df4d0: the curve itself if slot 62 gives the curve). The dependence 0 (the
+    /// node data +40) then pushes the g node of each control point `i` (slot 33, [`Self::control_point`]), from 0,
+    /// that does not have the flag. The result is in the sequence of the pushes.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a spline (slot 16 of the other node data), for a curve that is not its own root
+    /// curve, and for a dependence that is not 0 (`DCM2_g_node_data::stack_all_defining_dependees`): task B.3.
+    #[must_use]
+    pub fn stack_all_defining_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        assert!(
+            self.geometry(g).kind == GeometryKind::SPLINE,
+            "stack_all_defining_dependees (slot 16 of the node data) of the geometry type {} comes with task B.3",
+            self.geometry(g).kind.0
+        );
+        assert!(
+            self.offset_base(g) == g,
+            "DCM2_g_node_data::root_curve (0x5df4d0) of an offset curve in stack_all_defining_dependees comes with \
+             task B.3"
+        );
+        let spline = self.spline(g);
+        assert!(
+            spline.dependence == 0,
+            "DCM2_g_node_data::stack_all_defining_dependees of a spline with the dependence {} comes with task B.3",
+            spline.dependence
+        );
+        let mut stack = Vec::new();
+        for i in 0..spline.control_nodes.len() {
+            if let Some(cp) = self.control_point(g, i)
+                && !stack.contains(&cp)
+            {
+                stack.push(cp);
+            }
+        }
+        stack
+    }
+
+    /// `add_dependent_parametrics_to_stack(g, stack)` (0xb47ab0) in `set_solved_statuses`: a node that is not on the
+    /// stack gets [`Self::stack_all_defining_dependees`]. The dependees come off that stack from its top (the last
+    /// push first), and a regenerated parametric of them first adds its own dependents. Then `g` goes onto `stack` if
+    /// its internal status is 13. O(n²) in the n nodes of the stack.
+    ///
+    /// The stack of the port keeps the sequence of the pushes. The original then calls slot 102 on the stack from its
+    /// bottom, thus in the same sequence.
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric dependee (the recursion, task B.3), and for the panics of
+    /// [`Self::stack_all_defining_dependees`].
+    pub fn add_dependent_parametrics_to_stack(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
+        if stack.contains(&g) {
+            return;
+        }
+        for &dependee in self.stack_all_defining_dependees(g).iter().rev() {
+            assert!(
+                !self.a_regenerated_parametric(dependee, false),
+                "add_dependent_parametrics_to_stack (0xb47ab0) of a regenerated parametric dependee comes with task \
+                 B.3"
+            );
+        }
+        if self.g_status(g) == UNDER_DEF {
+            stack.push(g);
+        }
+    }
+
+    /// `set_dependent_statuses(list)` (0xb46ce0) in `set_solved_statuses`: each node of `list` from the head. O(b·n) in
+    /// the n nodes and their b bonds.
+    ///
+    /// Slot 111 (`a_non_rigid_set`) gives `true` only for a `DCM2_non_rigid_set`, which the port does not make. Thus
+    /// only a regenerated parametric ([`Self::a_regenerated_parametric`] with `false`) with the internal status 12 or
+    /// 13 acts.
+    ///
+    /// # Panics
+    ///
+    /// For a regenerated parametric with the internal status 12 or 13: `n_offsets`, `gather_offset_tree`, and the walk
+    /// of slot 48 come with task B.3.
+    pub fn set_dependent_statuses(&self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                !(self.a_regenerated_parametric(g, false) && matches!(self.g_status(g), 12 | 13)),
+                "set_dependent_statuses (0xb46ce0) of a regenerated parametric comes with task B.3"
+            );
+        }
     }
 
     /// `DCM2_g_node::all_fixed_shapes_resolved()` (0x796550) of `g`: the original of `g` (slot 62) and each of its
@@ -219,6 +313,31 @@ mod tests {
         assert!(!s.all_fixed_shapes_resolved(g));
         s.set_node_status(g, RESOLVED);
         assert!(s.all_fixed_shapes_resolved(g));
+    }
+
+    #[test]
+    fn an_under_defined_free_spline_goes_onto_the_stack_after_its_control_points() {
+        let (mut s, p, g, points) = processed(3);
+        assert_eq!(s.stack_all_defining_dependees(g), points, "the control points from 0");
+        let mut stack = Vec::new();
+        s.set_node_status(g, 12);
+        s.add_dependent_parametrics_to_stack(g, &mut stack);
+        assert!(stack.is_empty(), "the status 12 does not go onto the stack");
+        s.set_node_status(g, UNDER_DEF);
+        s.add_dependent_parametrics_to_stack(g, &mut stack);
+        s.add_dependent_parametrics_to_stack(g, &mut stack);
+        assert_eq!(stack, vec![g], "a node goes onto the stack one time");
+        // The resolved spline with the status 11 does not act in set_dependent_statuses.
+        s.set_node_status(g, RESOLVED);
+        s.set_dependent_statuses(s.partitions[p].unknown);
+    }
+
+    #[test]
+    #[should_panic(expected = "set_dependent_statuses (0xb46ce0) of a regenerated parametric")]
+    fn set_dependent_statuses_of_an_under_defined_spline_stops() {
+        let (mut s, p, g, _) = processed(3);
+        s.set_node_status(g, UNDER_DEF);
+        s.set_dependent_statuses(s.partitions[p].unknown);
     }
 
     #[test]

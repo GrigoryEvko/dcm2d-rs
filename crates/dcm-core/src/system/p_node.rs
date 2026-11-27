@@ -1286,9 +1286,11 @@ mod tests {
         assert!(s.p_nodes.nodes[p].terms.is_empty());
     }
 
+    /// The p node statuses of `set_solved_statuses` have a port for a spline only: the solve of an ellipse with a p
+    /// node stops in `values_differ`.
     #[test]
-    #[should_panic(expected = "set_p_node_solved_status in set_solved_statuses of a partition with p nodes (0xb476e0)")]
-    fn a_solve_with_a_p_node_stops_after_the_prune() {
+    #[should_panic(expected = "DCM2_p_node::values_differ of a p node on the geometry type 3 (0x8534c0)")]
+    fn a_solve_with_a_p_node_on_an_ellipse_stops_in_values_differ() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.
