@@ -71,7 +71,10 @@ impl<F: Application> System<F> {
     ///
     /// With bit 2 of +488 set in the other states: the rigid set test (slot 217 and `DCM2_rig::rigid_set`, which give
     /// the status 6, 7, or 8) comes with task G.7.
-    fn invalid_radius(&mut self, g: Id<GNode>, r: Id<crate::system::nodes::RNode>) -> TStatus {
+    ///
+    /// `DCM2_g_node::apply_ellipse_internals` (0x8fd1a0) has the same path for a radius with L > |v|, but it does not
+    /// use the result.
+    pub(crate) fn invalid_radius(&mut self, g: Id<GNode>, r: Id<crate::system::nodes::RNode>) -> TStatus {
         /// `CSWTCH.180` (0xba4070): the states 2 thru 13 that set the status 8 at once.
         const STATUS_8_STATES: [bool; 12] = [
             true, false, false, true, true, false, false, false, false, false, true, true,

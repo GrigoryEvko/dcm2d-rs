@@ -9,12 +9,16 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::nodes::{Bond, DNode, GNode, VNode};
+use super::edit::status_slot;
+use super::nodes::{Bond, DNode, GNode, RNode, VNode};
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::list::nodes_of;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`).
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -487,6 +491,146 @@ impl<F: Application> System<F> {
             minor_radius: geometry.ellipse_minor_radius(&ctx, true),
         }
     }
+
+    /// The major radius of the ellipse g node `g`: slot 57, `DCM2_ellipse::ellipse_major_radius(transformed)`
+    /// (0x43ef80). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an ellipse, and for a scale of a kind other than 0 (task B.3).
+    #[must_use]
+    pub(crate) fn ellipse_major_radius(&self, g: Id<GNode>, transformed: bool) -> f64 {
+        let ctx = self.bond_globals().view;
+        self.bond_geometry(g).ellipse_major_radius(&ctx, transformed)
+    }
+
+    /// The minor radius of the ellipse g node `g`: slot 58, `DCM2_ellipse::ellipse_minor_radius(transformed)`
+    /// (0x43f0a0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is not an ellipse, and for a scale of a kind other than 0 (task B.3).
+    #[must_use]
+    pub(crate) fn ellipse_minor_radius(&self, g: Id<GNode>, transformed: bool) -> f64 {
+        let ctx = self.bond_globals().view;
+        self.bond_geometry(g).ellipse_minor_radius(&ctx, transformed)
+    }
+
+    /// The radii of the ellipse g node `g` in `DCM2_gm_apply_transform` (0x5c1e40, decompiled lines 62 to 80), with
+    /// `t` the transform of the apply-transforms state. O(1).
+    ///
+    /// 1. If offset 1 of `t` is not zero to the linear accuracy (g2 globals +88): the callback `set_major_radius`
+    ///    with slot 57 (`ellipse_major_radius(true)`), from `DCM2_frustum_wrapper::set_major_radius` (0x55d020).
+    /// 2. Then, if offset 2 is not zero to the same tolerance: the callback `set_minor_radius` with slot 58, from
+    ///    `DCM2_frustum_wrapper::set_minor_radius` (0x55d0f0).
+    ///
+    /// The type bit of an ellipse (0x8) has no bit of 0x404, thus no `set_radius`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::ellipse_major_radius`].
+    pub(crate) fn output_ellipse_radii(&self, g: Id<GNode>, t: &Transform2d) {
+        let tol_l = self.globals.linear_accuracy;
+        let app = self.geometry(g).app;
+        if !t.am_i_zero_offset_1(tol_l) {
+            self.app.set_major_radius(app, self.ellipse_major_radius(g, true));
+        }
+        if !t.am_i_zero_offset_2(tol_l) {
+            self.app.set_minor_radius(app, self.ellipse_minor_radius(g, true));
+        }
+    }
+
+    /// The case 3 of `DCM2_gm_jiggle` (0x5c25c0, the instructions 0x5c2690 thru 0x5c27db): the two offsets of the
+    /// jiggle of the ellipse g node `g`, after the transform. O(1).
+    ///
+    /// 1. With a = slot 57 (`ellipse_major_radius(true)`): `then_offset_1((a + o1) − a)`. The second read of a comes
+    ///    after the add.
+    /// 2. Then, with b = slot 58 (`ellipse_minor_radius(true)`): `then_offset_2((b + o2) − b)`. The offset 1 of step
+    ///    1 has no effect on b.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::ellipse_major_radius`], and for a slot with a scale of a kind other than 0 (task
+    /// B.5).
+    pub(crate) fn jiggle_ellipse_offsets(&mut self, g: Id<GNode>, offset_1: f64, offset_2: f64) {
+        let sum = self.ellipse_major_radius(g, true) + offset_1;
+        let delta = sum - self.ellipse_major_radius(g, true);
+        self.then_offset_1(g, delta);
+        let sum = self.ellipse_minor_radius(g, true) + offset_2;
+        let delta = sum - self.ellipse_minor_radius(g, true);
+        self.then_offset_2(g, delta);
+    }
+
+    /// `DCM2_g_node::apply_ellipse_internals()` (0x8fd1a0), which `apply_internal` (slot 188, 0x8fd530) calls for an
+    /// ellipse g node `g`. O(1): an ellipse has a maximum of two active radius bonds.
+    ///
+    /// 1. No radius bond list (+176), or an active count (+16 of the list) of 0 or less, gives 2. A count more than 2
+    ///    gives 0.
+    /// 2. For each active radius bond from the head: slot 158 of the r node (`DCM2_r_node::effective_value`,
+    ///    0x93e070) gives the type (dimension data +8) and the value v. If L > |v| (`comisd` with `jbe`, thus a NaN
+    ///    passes), the r node gets the status 8 as in `invalid_radius`. Then the result becomes the worse of the result
+    ///    and slot 96 (`DCM2_v_node::value_t_status`, 0xb856d0). Slot 96 gives 2 for an r node with no variable
+    ///    (+128), and an r node of the port has no variable.
+    /// 3. Two radii of the same type give 0.
+    /// 4. For each active radius bond from the head, with an r node status that is not 6 thru 9
+    ///    (`DCM2_not_consistent`, 0x7310c0): a MAJOR_RADIUS (10) gives `then_offset_1(v − a)` with a = slot 57
+    ///    (`ellipse_major_radius(true)`). A MINOR_RADIUS (11) gives `then_offset_2(v − b)` with b = slot 58.
+    ///
+    /// # Panics
+    ///
+    /// For the rigid set test of a value that L > |v| (task G.7, refer to `invalid_radius`), and for the panics of
+    /// [`Self::ellipse_major_radius`].
+    pub(crate) fn apply_ellipse_internals(&mut self, g: Id<GNode>) -> TStatus {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return TStatus::Exact;
+        };
+        let count = node.radius_bond_counts.0[0];
+        if count > 2 {
+            return TStatus::Failed;
+        }
+        let rs: Vec<Id<RNode>> = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(usize::try_from(count).unwrap_or(0))
+            .map(|h| self.radius_bonds[h].r_node)
+            .collect();
+        if rs.is_empty() {
+            return TStatus::Exact;
+        }
+        let linear = self.globals.resolutions.linear;
+        let mut values = Vec::with_capacity(rs.len());
+        for &r in &rs {
+            let data = &self.r_nodes[r].data;
+            let (kind, v) = (data.kind.0, data.value());
+            if !jbe(linear, v.abs()) {
+                let _ = self.invalid_radius(g, r);
+            }
+            values.push((kind, v));
+        }
+        if let [(k1, _), (k2, _)] = values[..]
+            && k1 == k2
+        {
+            return TStatus::Failed;
+        }
+        let k = status_slot(self.globals.apply_state.0);
+        for (&r, &(kind, v)) in rs.iter().zip(&values) {
+            if (6..=9).contains(&self.r_nodes[r].s_status[k]) {
+                continue;
+            }
+            match kind {
+                10 => {
+                    let delta = v - self.ellipse_major_radius(g, true);
+                    self.then_offset_1(g, delta);
+                }
+                11 => {
+                    let delta = v - self.ellipse_minor_radius(g, true);
+                    self.then_offset_2(g, delta);
+                }
+                _ => {}
+            }
+        }
+        TStatus::Exact
+    }
 }
 
 /// Make a vector of a callback answer.
@@ -833,6 +977,147 @@ mod tests {
         // A second MAJOR_RADIUS gives 0.
         s.add_r(AppPtr::from_addr(13), e).expect("a major radius");
         assert_eq!(s.ellipse_resolvable(e), 0);
+    }
+
+    #[test]
+    fn the_jiggle_of_an_ellipse_adds_the_two_offsets_after_the_transform() {
+        use crate::model::view::ApplyState;
+        use crate::system::jiggle::{Jiggler, PerturbationGenerator};
+        let mut s = system();
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        s.app.take_log();
+        s.globals.apply_state = ApplyState(12);
+        let mut j = Jiggler::new(10);
+        assert!(s.jiggle_g_node(e, &mut j, 1.0, true));
+        let (t, o1, o2) = PerturbationGenerator::new(&s.globals, 1.0, true).make_transform4(0.1);
+        let slot = s.geometry(e).slots.slots[2];
+        assert_eq!((slot.c, slot.s, slot.tx, slot.ty), (t.c, t.s, t.tx, t.ty));
+        assert_eq!(slot.offset_1.to_bits(), ((3.0 + o1) - 3.0).to_bits());
+        assert_eq!(slot.offset_2.to_bits(), ((1.5 + o2) - 1.5).to_bits());
+        assert_ne!(slot.offset_1, slot.offset_2);
+        // The reads in the state give the radii with the offsets. The state 0 gives the cached radii.
+        assert_eq!(s.ellipse_major_radius(e, true), slot.offset_1 + 3.0);
+        assert_eq!(s.ellipse_minor_radius(e, true), slot.offset_2 + 1.5);
+        assert_eq!(s.ellipse_major_radius(e, false), 3.0);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    /// The system with the ellipse 1, a MAJOR_RADIUS 11 of `major`, and a MINOR_RADIUS 12 of 2.5, in the state 4.
+    fn system_with_radii(major: f64) -> (System<TestApp>, Id<GNode>, [Id<RNode>; 2]) {
+        use crate::model::view::ApplyState;
+        use dcm_types::enums::DType;
+        let mut s = system();
+        s.app.dimensions.insert(11, (DType::MajorRadius, major));
+        s.app.dimensions.insert(12, (DType::MinorRadius, 2.5));
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let r1 = s.add_r(AppPtr::from_addr(11), e).expect("a major radius");
+        let r2 = s.add_r(AppPtr::from_addr(12), e).expect("a minor radius");
+        s.globals.apply_state = ApplyState(4);
+        s.app.take_log();
+        (s, e, [r1, r2])
+    }
+
+    #[test]
+    fn the_internals_of_an_ellipse_take_the_values_of_its_radius_nodes() {
+        let (mut s, e, _) = system_with_radii(4.0);
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let slot = s.geometry(e).slots.slots[s.globals.apply_state.slot()];
+        assert_eq!((slot.offset_1, slot.offset_2), (4.0 - 3.0, 2.5 - 1.5));
+        assert_eq!(
+            (s.ellipse_major_radius(e, true), s.ellipse_minor_radius(e, true)),
+            (4.0, 2.5)
+        );
+        // A second call changes nothing: the reads include the offsets.
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let again = s.geometry(e).slots.slots[s.globals.apply_state.slot()];
+        assert_eq!((again.offset_1, again.offset_2), (1.0, 1.0));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_internals_after_the_jiggle_give_the_bits_of_the_original() {
+        // Measured with gdb in step 14 of b3_ellipse_point_radii (the radii 3 and 2): the jiggle of the state 5 gives
+        // the deltas at 0x5c2733 and 0x5c27db. Then 0x8fd4cf and 0x8fd47f give the deltas of the minor radius, then
+        // of the major radius.
+        use crate::model::view::ApplyState;
+        let mut s = system();
+        s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        s.app.dimensions.insert(11, (dcm_types::enums::DType::MajorRadius, 4.0));
+        s.app.dimensions.insert(12, (dcm_types::enums::DType::MinorRadius, 2.5));
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        s.add_r(AppPtr::from_addr(11), e).expect("a major radius");
+        s.add_r(AppPtr::from_addr(12), e).expect("a minor radius");
+        s.globals.apply_state = ApplyState(5);
+        let k = s.globals.apply_state.slot();
+        let (j1, j2) = (
+            f64::from_bits(0x3F53_D013_405C_3000),
+            f64::from_bits(0x3F50_12AD_FEE1_2000),
+        );
+        s.then_offset_1(e, j1);
+        s.then_offset_2(e, j2);
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let slot = s.geometry(e).slots.slots[k];
+        let (d1, d2) = (
+            f64::from_bits(0x3FEF_F617_F65F_D1E8),
+            f64::from_bits(0x3FDF_EFED_5201_1EE0),
+        );
+        assert_eq!((4.0 - (j1 + 3.0)).to_bits(), d1.to_bits());
+        assert_eq!((2.5 - (j2 + 2.0)).to_bits(), d2.to_bits());
+        assert_eq!(
+            (slot.offset_1.to_bits(), slot.offset_2.to_bits()),
+            ((j1 + d1).to_bits(), (j2 + d2).to_bits())
+        );
+    }
+
+    #[test]
+    fn the_output_sends_each_radius_with_an_offset() {
+        let (mut s, e, [r1, r2]) = system_with_radii(4.0);
+        // No offset: no callback.
+        let k = s.globals.apply_state.slot();
+        let t = s.geometry(e).slots.slots[k];
+        s.output_ellipse_radii(e, &t);
+        assert!(s.app.take_log().is_empty());
+        // The two radius nodes are not satisfied before the internals, and satisfied after them.
+        assert!(!s.r_node_satisfied(r1) && !s.r_node_satisfied(r2));
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        assert!(s.r_node_satisfied(r1) && s.r_node_satisfied(r2));
+        let t = s.geometry(e).slots.slots[k];
+        s.output_ellipse_radii(e, &t);
+        assert_eq!(s.app.take_log(), ["set_major_radius(1, 4)", "set_minor_radius(1, 2.5)"]);
+        // Only offset 2: only the minor radius.
+        s.geometry_mut(e).slots.slots[k].offset_1 = 0.0;
+        let t = s.geometry(e).slots.slots[k];
+        s.output_ellipse_radii(e, &t);
+        assert_eq!(s.app.take_log(), ["set_minor_radius(1, 2.5)"]);
+    }
+
+    #[test]
+    fn a_radius_node_that_is_not_consistent_does_not_move_the_ellipse() {
+        let (mut s, e, [r1, _]) = system_with_radii(4.0);
+        let k = status_slot(s.globals.apply_state.0);
+        s.r_nodes[r1].s_status[k] = 7;
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let slot = s.geometry(e).slots.slots[s.globals.apply_state.slot()];
+        assert_eq!((slot.offset_1, slot.offset_2), (0.0, 1.0));
+    }
+
+    #[test]
+    fn a_zero_radius_gives_the_status_8_and_two_radii_of_one_type_fail() {
+        let (mut s, e, [r1, r2]) = system_with_radii(0.0);
+        // The state 2 is in CSWTCH.180, thus the status 8 with no rigid set test.
+        s.globals.apply_state = crate::model::view::ApplyState(2);
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let k = status_slot(2);
+        assert_eq!(s.r_nodes[r1].s_status[k], 8);
+        let slot = s.geometry(e).slots.slots[s.globals.apply_state.slot()];
+        assert_eq!((slot.offset_1, slot.offset_2), (0.0, 1.0));
+        // Two radii of the same type give 0.
+        s.r_nodes[r2].data.kind = s.r_nodes[r1].data.kind;
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Failed);
+        // No radius node gives 2.
+        let mut plain = system();
+        let g = plain.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        assert_eq!(plain.apply_ellipse_internals(g), TStatus::Exact);
     }
 
     #[test]
