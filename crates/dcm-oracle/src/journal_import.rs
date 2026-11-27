@@ -801,7 +801,7 @@ impl Importer {
             "DCM_add_v" | "DCM_add_vd" | "DCM_add_vr" => Some(self.add_variable(entries, children, entry)?),
             "DCM_add_e" => Some(self.add_equation(entries, children, entry)?),
             "DCM_add_v_to_e" | "DCM_add_g_to_e" => Some(self.add_term(entries, children, entry)?),
-            "DCM_erase_v" | "DCM_erase_e" => {
+            "DCM_erase_g" | "DCM_erase_d" | "DCM_erase_r" | "DCM_erase_v" | "DCM_erase_e" | "DCM_erase_p" => {
                 let id = self.node(args.first())?;
                 self.nodes.retain(|_, known| *known != id);
                 Some(Step::Erase { id })
@@ -831,6 +831,17 @@ impl Importer {
             self.steps.push(step);
             self.counts[0] += 1;
         }
+        Ok(())
+    }
+
+    /// Forget the node pointer and the application pointer of an `erased_node ( TYPE node app )`.
+    ///
+    /// COMSOL erases the nodes of a feature before it builds the feature again. Then it gives the same application
+    /// pointers to the new adds, and the library can give the same node pointers. Thus a subsequent add of the
+    /// pointer gets a new id, and the scenario has a new node for it.
+    fn forget(&mut self, args: &[Item]) -> Result<(), String> {
+        self.nodes.remove(token(args.get(1), "node pointer")?);
+        self.apps.remove(token(args.get(2), "application pointer")?);
         Ok(())
     }
 
@@ -1200,7 +1211,7 @@ impl Importer {
                 let field = &mut self.term_of(&ids)?.coefficient;
                 Self::equation_answer(first, key, field, value, |a, b| a.to_bits() == b.to_bits())?;
             }
-            "erased_node" => {}
+            "erased_node" => self.forget(args)?,
             "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
             "abort_dcm" if result == Some("FALSE") => {}
             // The library gives a null output for a geometry with no half space, for example a point.
@@ -1400,14 +1411,16 @@ pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error
 /// open, the journal calls, the registration, and the delete), with no line numbers, no times, and no pointer values.
 ///
 /// An application pointer becomes `app#k`, with k the sequence of its add from 1. A node pointer becomes `node#k`, with
-/// k the sequence of the add that gives it. A different pointer (the system and the output buffers) becomes `%OUT`, and
-/// a text in quotes becomes `"TEXT"`. A callback line starts with two spaces, and the line of a default function of the
-/// library ends with `[default]`. Thus the journal of COMSOL and the journal of a play of its scenario agree line by
-/// line. O(n) in the entries.
+/// k the sequence of the add that gives it. After an `erased_node` callback, its two pointers have no number. Thus a
+/// subsequent add that gives the same pointers to a new node gives new numbers, as the play of the scenario does. A
+/// different pointer (the system and the output buffers) becomes `%OUT`, and a text in quotes becomes `"TEXT"`. A
+/// callback line starts with two spaces, and the line of a default function of the library ends with `[default]`. Thus
+/// the journal of COMSOL and the journal of a play of its scenario agree line by line. O(n) in the entries.
 #[must_use]
 pub fn normal_form(entries: &[Entry]) -> Vec<String> {
     let mut apps: HashMap<&str, usize> = HashMap::new();
     let mut nodes: HashMap<&str, usize> = HashMap::new();
+    let (mut app_count, mut node_count) = (0, 0);
     let mut lines = Vec::new();
     let mut skip: HashSet<usize> = HashSet::new();
     for (index, entry) in entries.iter().enumerate() {
@@ -1420,13 +1433,17 @@ pub fn normal_form(entries: &[Entry]) -> Vec<String> {
             continue;
         }
         if entry.parent.is_none() && entry.name.starts_with("DCM_add_") {
-            if let Some(app) = entry.input.first().and_then(Item::token) {
-                let next = apps.len() + 1;
-                apps.entry(app).or_insert(next);
+            if let Some(app) = entry.input.first().and_then(Item::token)
+                && !apps.contains_key(app)
+            {
+                app_count += 1;
+                apps.insert(app, app_count);
             }
-            if let Some(node) = entry.result_token().filter(|node| node.starts_with('%')) {
-                let next = nodes.len() + 1;
-                nodes.entry(node).or_insert(next);
+            if let Some(node) = entry.result_token().filter(|node| node.starts_with('%'))
+                && !nodes.contains_key(node)
+            {
+                node_count += 1;
+                nodes.insert(node, node_count);
             }
         }
         let rename = |text: &str| -> String {
@@ -1468,6 +1485,12 @@ pub fn normal_form(entries: &[Entry]) -> Vec<String> {
             line.push_str(" [no second line]");
         }
         lines.push(line);
+        if entry.name == "DCM_erased_node"
+            && let [_, node, app] = args.as_slice()
+        {
+            nodes.remove(node.token().unwrap_or_default());
+            apps.remove(app.token().unwrap_or_default());
+        }
     }
     lines
 }
@@ -1638,7 +1661,7 @@ mod tests {
         let wrong = journal().replace("DCM_status_g ( %0xb1 )", "DCM_status_g ( %0xb9 )");
         let error = import(&wrong, "t", "d").unwrap_err().to_string();
         assert!(error.contains("journal line") && error.contains("%0xb9"), "{error}");
-        let wrong = journal().replace("DCM_status_g", "DCM_erase_g");
+        let wrong = journal().replace("DCM_status_g", "DCM_enquire_spline");
         assert!(import(&wrong, "t", "d").unwrap_err().to_string().contains("no rule"));
         let not_empty = format!("{NOT_EMPTY_COMMENT}\n{}", journal());
         assert!(import(&not_empty, "t", "d").is_err());
@@ -1817,6 +1840,43 @@ mod tests {
                     26 DCM_dimension_point ( &( 0 0 ) %0xa3 %0xa1 ) : TRUE (0.000001)\n";
         let twice = journal().replace(read, &format!("{same}{point}{read}"));
         assert!(import(&twice, "t", "d").is_err());
+    }
+
+    /// The journal of [`journal`], then an erase of the point (with its coincidence), and an add of a new point with
+    /// the same application pointer and the same node pointer, as COMSOL does when it builds a feature again.
+    fn journal_with_erase() -> String {
+        journal()
+            + "50 %0x7f01 -> DCM_erase_g ( %0xb1 )\n\
+               \x20   51 DCM_erased_node ( DCM_D_NODE %0xb3 %0xa3 )\n\
+               \x20   51 DCM_erased_node ( DCM_D_NODE %0xb3 %0xa3 ) (0.000001)\n\
+               \x20   52 DCM_erased_node ( DCM_G_NODE %0xb1 %0xa1 )\n\
+               \x20   52 DCM_erased_node ( DCM_G_NODE %0xb1 %0xa1 ) (0.000001)\n\
+               50 %0x7f01 -> DCM_erase_g ( %0xb1 ) (0.000060)\n\
+               53 %0x7f01 -> DCM_add_g ( %0xa1 )\n\
+               \x20   54 DCM_g_identify ( %0xa1 )\n\
+               \x20   54 DCM_g_identify ( %0xa1 ) : DCM_POINT (0.000001)\n\
+               \x20   55 DCM_point_point ( %0x7ffe %0xa1 )\n\
+               \x20   55 DCM_point_point ( &( 5 6 ) %0xa1 ) (0.000002)\n\
+               53 %0x7f01 -> DCM_add_g ( %0xa1 ) : %0xb1 (0.000051)\n\
+               56 %0x7f01 -> DCM_status_g ( %0xb1 )\n\
+               56 %0x7f01 -> DCM_status_g ( %0xb1 ) : G_UNKNOWN (0.000005)\n"
+    }
+
+    #[test]
+    fn an_add_after_an_erase_gives_a_new_id_and_new_numbers() {
+        let scenario = import(&journal_with_erase(), "t", "d").unwrap().scenario;
+        let last = [Step::Erase { id: 1 }, Step::Add { id: 4 }, Step::Status { id: 4 }];
+        assert!(scenario.steps.ends_with(&last), "{:?}", scenario.steps);
+        assert_eq!(scenario.geometry[2].id, 4);
+        assert_eq!(scenario.geometry[2].shape, Shape::Point([5.0, 6.0]));
+        assert!(Model::from_scenario(&scenario).is_ok());
+        let lines = normal_form(&parse_journal(&journal_with_erase()).unwrap());
+        assert!(lines.contains(&"  DCM_erased_node ( DCM_G_NODE node#1 app#1 )".to_owned()));
+        assert!(lines.contains(&"DCM_add_g ( app#4 ) : node#4".to_owned()));
+        assert_eq!(lines.last().unwrap(), "DCM_status_g ( node#4 ) : G_UNKNOWN");
+        let live = journal().replace("10 %0x7f01 -> DCM_add_g ( %0xa2 )", "10 %0x7f01 -> DCM_add_g ( %0xa1 )");
+        let error = import(&live, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("second add"), "{error}");
     }
 
     #[test]
