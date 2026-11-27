@@ -225,7 +225,9 @@ impl<F: Application> System<F> {
     /// node that is not in a numerical set (`in_numerical_set`: a record of the types 7 to 10), the component c is
     /// [`Self::internal_freedom_component`]. If the record has more than c components and c is free (fixed type 0),
     /// `J[row][column]` increases by 1.0. The r node has no variable g node, thus `write_variable_derivative`
-    /// (0x7098d0) does nothing. The row writes no step limit.
+    /// (0x7098d0) does nothing: the port cannot make the variable of an r node, because `DCM_add_vr` (0x39a820)
+    /// stops with a named panic (task B.2). The same is true for each r node path of `numeric/pattern_rows.rs`. The
+    /// row writes no step limit.
     ///
     /// # Panics
     ///

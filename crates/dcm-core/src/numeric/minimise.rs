@@ -483,8 +483,9 @@ impl<F: Application> System<F> {
     ///
     /// For each component with a row number of 0 or more: [`dm_minimum_derivatives`] of the two ends. The byte +379
     /// (`snap_special_case`) is clear. The effective type of a DISTANCE is not an angle, and the two ends are points,
-    /// thus no centre derivative goes to 0. Then `write_derivative_terms` (0x708cb0) of the two ends. The minimum d
-    /// node has no variable and no internal equal dimension.
+    /// thus no centre derivative goes to 0. Then `write_derivative_terms` (0x708cb0) of the two ends, and
+    /// [`Self::write_variable_derivative`] (0x7098d0) of the variable of the d node, as for each dimension row (the
+    /// minimum path goes to LABEL_6 of 0x709c50). The minimum d node has no internal equal dimension.
     pub fn write_minimum_derivative(&self, s: &Subdiagram, row: &MatrixRow, d: &mut Matrix, limits: &mut [f64]) {
         let [g1, g2] = self.minimum_ends(row);
         let r1 = Self::numeric_record(s, g1).expect("each end of a row has a record");
@@ -498,6 +499,7 @@ impl<F: Application> System<F> {
             let [d1, d2] = dm_minimum_derivatives(&ng1, &ng2, res.linear, res.angular);
             self.write_derivative_terms(r1, number, &d1, d, limits);
             self.write_derivative_terms(r2, number, &d2, d, limits);
+            self.write_variable_derivative(s, self.v_variable_g(row.d), number, d);
         }
     }
 

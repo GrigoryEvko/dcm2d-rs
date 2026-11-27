@@ -349,7 +349,8 @@ impl<F: Application> System<F> {
     ///
     /// [`dm_ppd_on_l_derivatives`] of the numeric geometries of the two points and the line, then
     /// `write_derivative_terms` (0x708cb0) for the first point, the second point, and the line, in this order, at
-    /// the first row number. The d node has no variable g node (`write_variable_derivative` does nothing).
+    /// the first row number. Then `variable_g` and [`Self::write_variable_derivative`] (0x7098d0) at the same row
+    /// (the last two calls of 0x70b710).
     ///
     /// # Panics
     ///
@@ -400,6 +401,7 @@ impl<F: Application> System<F> {
         for (record, derivative) in records.iter().zip(&derivatives) {
             self.write_derivative_terms(record, number, derivative, j, limits);
         }
+        self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
     }
 
     /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0).

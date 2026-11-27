@@ -105,15 +105,14 @@ impl<F: Application> System<F> {
     /// - 3: the effective type 0 (DISTANCE) between two lines, and `any` or no variable (d +128).
     /// - 4: the bit 2 of +296, and `any` or no variable.
     ///
-    /// The port has no variable at d +128.
+    /// The variable at d +128 is a public variable or the variable g node of a chain ([`Self::v_variable_g`]).
     #[must_use]
     pub fn resolvable_set_bond(&self, d: Id<DNode>, kind: i32, any: bool) -> bool {
         let node = &self.d_nodes[d];
         let (a, b) = self.set_bond_ends(d);
         let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
-        // `any`, or no variable at d +128. The port has no variable, thus the result does not depend on `any`.
-        let _ = any;
-        let no_variable = true;
+        // `any`, or no variable at d +128.
+        let no_variable = any || self.v_variable_g(super::nodes::VNode::D(d)).is_none();
         match kind {
             0 if node.kind.0 == 2 => {
                 if ta == 3 || tb == 3 {
@@ -328,8 +327,12 @@ impl<F: Application> System<F> {
                 if u32::try_from(t).is_ok_and(|t| t <= 41 && NOT_SET_TYPES >> t & 1 != 0) {
                     return false;
                 }
-                // d +128 (a variable) and d +288 (an internal equal dimension) are null in the port.
-                if self.applies_to_resolvable_set(d, kind) && self.internal_to_resolvable_set(d, kind) == 0 {
+                // A d node with a variable (d +128) adds no rows (0x8ff560, the decompiled line 131). d +288 (an
+                // internal equal dimension) is null in the port.
+                if self.applies_to_resolvable_set(d, kind)
+                    && self.v_variable_g(super::nodes::VNode::D(d)).is_none()
+                    && self.internal_to_resolvable_set(d, kind) == 0
+                {
                     rows += self.d_rows(d);
                     if freedoms < rows {
                         return false;
