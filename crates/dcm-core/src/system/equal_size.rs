@@ -766,9 +766,13 @@ pub(crate) mod tests {
     /// `b4_equal_distance`, measured with `gdb` at `DCM2_equal_scalar::set_solved_status` (0xb4be10): the start value,
     /// slot 0 of the compute in the state 4, and slot 1 of the reset of the state 4. The value of the state 13 (slot 2,
     /// the compute in the state 12) is 3.9999999999999996 (0x400fffffffffffff) in the original. The port measures 4.0
-    /// in that state, because it measures the distance with `dm_measured_value` and not with `DCM2_m_1d` (refer to
-    /// `equal_dist_sensible_value_with`). The two differences are less than the threshold, thus the status is 12 and
-    /// +508 is 0.
+    /// in that state. The cause is not measured: the port measures the distance with `dm_measured_value` and not with
+    /// `DCM2_m_1d` (refer to `equal_dist_sensible_value_with`), or the jiggled point 2 is different. The two
+    /// differences are less than the threshold, thus the status is 12 and +508 is 0.
+    ///
+    /// Also measured, but not in this test: in the second solve of the scenario (the distance 5.0), the original and
+    /// the port give the transforms [2.9384471871911693, −0.96922359359558463, 2.9384471871911693, 0, 0]. The slot 239
+    /// of the equal size runs only in the first solve.
     #[test]
     fn the_solved_status_of_the_equal_size_compares_the_values_of_two_states() {
         let (mut s, _, _, _) = model(B4, &[0, 2]);
