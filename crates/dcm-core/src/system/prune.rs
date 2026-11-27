@@ -383,11 +383,14 @@ impl<F: Application> System<F> {
         self.pseudo_fixed_line_reads(p);
         self.aborts(1)?;
         again(self.strip_zero_triangles(p, fixed_ne.list))?;
-        // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
+        // The tests of the lines 976 to 1020 with `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (line 983)
+        // after the first and `DCM2_equal_para_imply::imply` (line 1003) after the third,
         // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
         // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
         // `DCM2_equal_para_imply::imply` gives only `false`.
-        self.aborts(3)?;
+        self.aborts(1)?;
+        again(self.prune_imply_perpendiculars(p, true))?;
+        self.aborts(2)?;
         again(self.equal_para_imply(p))?;
         self.aborts(2)?;
         abort_if(self.self_symmetry_triangles(p, true))?;

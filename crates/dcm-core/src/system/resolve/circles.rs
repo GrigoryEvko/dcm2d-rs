@@ -203,31 +203,52 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::implied_zero_radius()` (0x9171f0) of the circle `g`: the centre of `g` is on a line that is
+    /// tangent to `g`, thus the radius must be 0. O(n + b) in the nodes and bonds of the walks.
+    ///
+    /// 1. `concentric_point(false)` ([`Self::concentric_point`]) gives the centre point. With no centre, or with a
+    ///    resolved centre (`DCM2_s_node::resolved`, the status 6 thru 15), the result is `false`.
+    /// 2. Each bond of the bond list (+168) of `g` from the head, also a passive bond, with a TANGENT d node to a
+    ///    line that is not resolved: if the line has a COINCIDENT to the identity class of the centre
+    ///    ([`Self::all_coincident_to`]), the result is `true`.
+    /// 3. Else `false`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model1` (the tenth `re_evaluate`): `add_implied_perpendicular` (0x9d978d)
+    /// calls it for the circle of the arc, and the result is `false`.
+    #[must_use]
+    pub(crate) fn implied_zero_radius(&self, g: Id<GNode>) -> bool {
+        let resolved = |x: Id<GNode>| (6..=15).contains(&self.g_status(x));
+        let Some(centre) = self.concentric_point(g, false) else {
+            return false;
+        };
+        if resolved(centre) {
+            return false;
+        }
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| {
+                let line = self.other_node(h);
+                self.d_nodes[self.bonds[h].d_node].kind.0 == TANGENT
+                    && self.geometry(line).kind == GeometryKind::LINE
+                    && !resolved(line)
+                    && self.all_coincident_to(line, centre)
+            })
+    }
+
     /// The circle rule of `determine_resolve_level` for the code 2 (0x908a00, the decompiled lines 47 thru 63 and
     /// 188 thru 222, notes section 104.1). O(n) in the bonds.
     ///
-    /// 1. With option 10050 off: 0 if `implied_zero_radius` (0x9171f0) is true. That function gives false for a
-    ///    circle with no concentric point.
+    /// 1. With option 10050 off: 0 if [`Self::implied_zero_radius`] (0x9171f0) is true.
     /// 2. With an active count of 0 or less: 1.
     /// 3. With the manager globals byte +19 clear: the first active bond with the type `COINCIDENT`, or 1 if none.
     /// 4. 3 if `resolvable` (slot 165) of the node at the other end of that bond gives a code that is not 0, else 1.
     ///
     /// # Panics
     ///
-    /// For a concentric point (`concentric_point`, then `all_coincident_to`) and for the byte +19 set (the
-    /// `to_circle_centre` loop): open items of task G.7.
+    /// For the byte +19 set (the `to_circle_centre` loop): an open item of task G.7.
     pub(super) fn circle_resolve_level(&mut self, g: Id<GNode>) -> i32 {
-        if !self.globals.options.flag(ALLOW_ZERO_RADIUS) {
-            let concentric_point = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                .into_iter()
-                .any(|h| {
-                    self.d_nodes[self.bonds[h].d_node].kind.0 == CONCENTRIC
-                        && self.geometry(self.other_node(h)).kind == GeometryKind::POINT
-                });
-            assert!(
-                !concentric_point,
-                "implied_zero_radius (0x9171f0) of a circle with a concentric point comes with task G.7"
-            );
+        if !self.globals.options.flag(ALLOW_ZERO_RADIUS) && self.implied_zero_radius(g) {
+            return 0;
         }
         let bonds = self.active_bonds(g);
         if bonds.is_empty() {

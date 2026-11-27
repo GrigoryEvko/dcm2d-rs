@@ -8,6 +8,9 @@
 //! - `parameter_bonds`: the prune of a d node with a fixed parameter (`DCM2_d_node::prune_fixed_parameter_bonds`,
 //!   0x4077d0, and `prune_without_equal_parameter`, 0x407e00).
 //! - `spline_controls`: `DCM2_imply_spline_control_constraints` (0x9ab940, decompiled lines 1061 and 1801).
+//! - `implied_perpendiculars`: `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690, decompiled lines
+//!   983 and 1683).
 
+mod implied_perpendiculars;
 mod parameter_bonds;
 mod spline_controls;
