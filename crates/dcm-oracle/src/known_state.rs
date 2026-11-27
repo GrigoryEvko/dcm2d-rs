@@ -25,7 +25,11 @@
 //! | `SPLIT_CHILD_STATUS` | 1 (removed) |
 //! | `PP_ALIGNMENT_FREE_STAGE` | 6 (removed) |
 //! | `CHAIN_VARIABLE_SOLVED_STATUS` | 4 (removed) |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0 |
+//! | `IDENTITY_COUNT` | 16 (removed) |
+//! | [`VARIABLE_ORDER`] | 2 |
+//! | `DATA_ROOTS_RESET` | 6 (removed) |
+//! | [`EQUAL_DISTANCE_START_VALUE`] | 8 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -105,6 +109,32 @@
 //! Then the status of the child shows (the original 0, the port 3): `DCM2_g_node_data::set_output_status` (0x5de500)
 //! of a node with a `DCM2_split_child_data` calls `DCM2_split_child_data::set_output_status` (0x9aef50), which gives
 //! the status to the parent. No new row showed.
+//!
+//! The roots (+240, +244) of each d node and the classes (+144, +148, +152) of each g node (task X.6, part e) gave no
+//! row of the roots and 18 rows of the classes. 16 rows of `IDENTITY_COUNT` were the identity class of the split child
+//! of `split_angular` in `x2_comsol_circles`, `fillet`, `mirror`, `model1`, `model2`, `pattern`, `points`, and
+//! `polygon`: the original 11, the port 12 in `x2_comsol_mirror`. The constructor of the child (0x35f1ad thru 0x35f1b6)
+//! gives the counter +2508 of the partition after its increment. `prune_overconstrained` (0x644410, the decompiled line
+//! 535, the store at 0x64488f) writes the result of its `prune_identity` into +2508, and the port did not. The port
+//! writes it, and the 16 rows went away. The 2 rows of [`VARIABLE_ORDER`] stay.
+//!
+//! The roots (+100, +104), the value (+48), the offset (+112), and the help objects (the dim ends +32 and +40) of the
+//! dimension data of each v node gave 20 rows:
+//!
+//! - 6 rows of `DATA_ROOTS_RESET`: the roots of the DISTANCE 10 of `c8_over_defined_rectangle`, `c8_polygon`, and
+//!   `c8_rectangle` (the original [0, 0], the port [2, 2]). Measured with `gdb` in `c8_rectangle`: a drag writes the
+//!   roots 2 (`DCM2_r_p_pl` in the numeric subdiagram), and the `initialise_nodes` of the next `re_evaluate` writes 0
+//!   with `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from `DCM2_v_node::initialise` at 0xb85ccf).
+//!   The port did not do that first step in `System::initialise_d_node_with`. The port does it, and the 6 rows went
+//!   away. No callback changed.
+//! - 8 rows of [`EQUAL_DISTANCE_START_VALUE`] in `b4_comsol`, `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`,
+//!   and `j1_b4_journal`.
+//! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
+//!   port. Not measured. A possible cause is `DCM2_d_node::size` (0x409e20), which reads the scalar freedom of the
+//!   equal size, where the port writes the measured size.
+//! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
+//!   `b3_point_ellipse_distance` (the original 3, the port 1). Not measured. A search of the source code of
+//!   `dcm-core` finds no writer of the bit 0x2 of the flag word of a dim end outside the tests.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -112,10 +142,38 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
+/// The identity class (+144) of the free variable 5 of `e2_comsol`. Measured with `gdb` at the return of each
+/// `prune_identity` (0x632cd0) of the first `DCM_re_evaluate`: after `partition()` the two libraries have the unknown
+/// list [variable 4, point 2, point 1, variable 5]. At `pre_process_constraints` (0x644050) the original has [point 1,
+/// point 2, variable 4, variable 5], and the port has the two variables in the opposite order. Thus the variable 5 gets
+/// the class 4 in the original and 3 in the port. The function that changes the order between `partition()` and
+/// `pre_process_constraints` is not measured.
+pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
+    pre_process_constraints (task X.6, part e)";
+
+/// The value (+48) of the defining internal distance of an EQUAL_DISTANCE: the original has a value, and the port has
+/// 0. Measured with `gdb` in `b4_comsol` at the return of the two calls of `make_eqd_and_merge` (0x465f10): the
+/// creation number 10 has 0x40094c583ada5b53 and the creation number 11 has 0x400465655f122ff7. Thus the original gives
+/// each internal distance a value when it makes it. The port makes the data with the value 0.0
+/// (`System::new_internal_distance`). Then the loop of `DCM2_equal_dist::compute_size` (0x480530 thru 0x480589) writes
+/// `DCM2_d_node::size` (0x480575) into the d node of each hes node except the defining d node, the same as the port.
+/// Thus only the defining d node (the creation number 10) keeps the difference. The writer of the value in
+/// `make_eqd_and_merge` or in the d node constructor is not measured.
+pub const EQUAL_DISTANCE_START_VALUE: &str = "the original gives a value to an internal distance of an EQUAL_DISTANCE \
+    in make_eqd_and_merge, and the port gives 0.0 (task X.6, part e)";
+
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
+    ("e2_comsol", "identity_class after step 17, partition 0, list resolved, position 0, node 5: original Some(4), port Some(3)", VARIABLE_ORDER),
+    ("b4_comsol", "data_value after step 9, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("b4e_comsol_shared_end", "data_value after step 8, partition 1, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("b4e_comsol_equal_lengths", "data_value after step 9, partition 0, list system_dimensions, position 1, node 0: original 0x400752e50db3a3a1, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("j1_b4_journal", "data_value after step 10, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", NOT_MEASURED),
+    ("b3_ellipse_point_radii", "help_point after step 24, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
+    ("b3_point_ellipse_distance", "help_point after step 20, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

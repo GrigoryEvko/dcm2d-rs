@@ -18,6 +18,14 @@
 //!   public status at +216, the constraint type at +236, and the dimension data at +112
 //!   (`DCM2_v_node::dimension_data`, 0xb85480). The dimension data holds the application pointer at +24 and the flag
 //!   word at +120.
+//! - A g node holds the identity class at +144, the parallel class at +148, and the concentric class at +152 (the stores
+//!   0x35f198 and 0x35f1b6 of the constructor of `DCM2_angular_g_node`, measured with `gdb` in `x2_comsol_mirror`).
+//! - A d node holds the circle roots at +240 and +244 (the stores 0x405b98 and 0x405b6a of `set_circle_root`, measured
+//!   with `gdb` in `x2_comsol_mirror` for the d node with the creation number 203).
+//! - The dimension data holds the value at +48, the roots at +100 and +104, the offset at +112, and the two dim ends
+//!   at +32 and +40 (notes section 94.5). A dim end holds its geometry at +16, its help object at +24 (null, a help
+//!   vector, or a help parameter, told apart by the vtable), its status at +32, and its flag word at +36. Measured with
+//!   `gdb` in `x2_comsol_mirror` at the return of the first `DCM_re_evaluate`, and in `b4_comsol`.
 //!
 //! The comparison matches the nodes of a list by their position. If the scenario ids at one position are different, it
 //! gives an order difference, and it compares no more nodes of that list.
@@ -26,6 +34,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use dcm_core::model::arena::Id;
+use dcm_core::model::dimension::DimensionData;
 use dcm_core::model::list::{NodeList, nodes_of};
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::{Partition, System};
@@ -101,6 +110,51 @@ pub struct NodeState {
     pub underdefined: Option<i32>,
     /// The flag word of the dimension data (+120) of a v node, or `None` for a g node
     pub data_flags: Option<u32>,
+    /// The circle roots of the chiralities 0 and 1 (+240, +244) of a d node, or `None` for a g node and an r node (the
+    /// +240 of an r node is its g node). `DCM2_d_node::set_circle_root` (0x407160 and 0x405b40) writes them.
+    pub roots: Option<[i32; 2]>,
+    /// The identity class (+144), the parallel class (+148), and the concentric class (+152) of a g node, or `None` for
+    /// a v node. `prune_identity` (0x632cd0) writes +144, and `DCM2_g_node::equivalent` (0x48cd40) reads +148 and +152.
+    pub classes: Option<[i32; 3]>,
+    /// The roots of the chiralities 0 and 1 of the dimension data (+100, +104) of a v node, or `None` for a g node.
+    /// `DCM2_dimension_data::set_root` writes them (for example the calls 0x85ca2d and 0x85cab8 of `set_roots`).
+    pub data_roots: Option<[i32; 2]>,
+    /// The bits of the value V (+48) and of the offset O (+112) of the dimension data of a v node, or `None` for a g
+    /// node
+    pub data_values: Option<[u64; 2]>,
+    /// The help object of each end of the dimension data of a v node: the `DCM2_dim_end` at +32 and +40, and its help
+    /// object at +24. `None` for an end with no help object, and for a g node.
+    pub help: [Option<HelpState>; 2],
+}
+
+/// The class of a help object: the vtable of the original (the constructor stores the address 0xDE2520 or 0xDE26A0).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum HelpKind {
+    /// `DCM2_help_vector` (168 bytes, vtable 0xDE2520, constructor 0x61c530)
+    Vector,
+    /// `DCM2_help_parameter` (0x88 bytes, vtable 0xDE26A0, made in `DCM2_new_help_point` at 0x61c67c)
+    Parameter,
+    /// A help object of a different class. The port has no such help object.
+    Other,
+}
+
+/// The state of the help object of one end of the dimension data.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct HelpState {
+    /// The class of the help object
+    pub kind: HelpKind,
+    /// The words of the end and of the help object:
+    ///
+    /// - 0, 1: the status (+32) and the flag word (+36) of the dim end
+    /// - 2, 3, 4: the byte +24 (`undo_for_dynamic`), +28, and +32 of the help object
+    /// - 5: the reset state: +160 of a help vector, or +72 of a help parameter
+    /// - 6, 7: the parametric end (+76) and the byte +128 (`unmapped`) of a help parameter, or 0
+    pub words: [i32; 8],
+    /// The bits of the values of the help object, or 0:
+    ///
+    /// - a help vector: the base vector (+64) and the vector of each transform slot (+80 + 16·k), x before y
+    /// - a help parameter: the base parameter (+120) and the parameter of each transform slot (+80 + 8·k)
+    pub values: [u64; 12],
 }
 
 /// The nodes of each list of [`LISTS`] of one partition, from the head.
@@ -140,6 +194,26 @@ pub enum Field {
     Underdefined,
     /// [`NodeState::data_flags`]
     DataFlags,
+    /// [`NodeState::roots`]
+    Roots,
+    /// The identity class: [`NodeState::classes`] 0 (+144)
+    IdentityClass,
+    /// The parallel class: [`NodeState::classes`] 1 (+148)
+    ParallelClass,
+    /// The concentric class: [`NodeState::classes`] 2 (+152)
+    ConcentricClass,
+    /// [`NodeState::data_roots`]
+    DataRoots,
+    /// The value: [`NodeState::data_values`] 0 (+48)
+    DataValue,
+    /// The offset: [`NodeState::data_values`] 1 (+112)
+    DataOffset,
+    /// The class and the words of a help object ([`HelpState::kind`] and [`HelpState::words`]) of [`NodeState::help`]
+    HelpPoint,
+    /// The values of a help vector ([`HelpState::values`])
+    HelpVector,
+    /// The values of a help parameter ([`HelpState::values`])
+    HelpParameter,
 }
 
 impl Field {
@@ -158,6 +232,16 @@ impl Field {
             Self::Status => "status",
             Self::Underdefined => "underdefined",
             Self::DataFlags => "data_flags",
+            Self::Roots => "roots",
+            Self::IdentityClass => "identity_class",
+            Self::ParallelClass => "parallel_class",
+            Self::ConcentricClass => "concentric_class",
+            Self::DataRoots => "data_roots",
+            Self::DataValue => "data_value",
+            Self::DataOffset => "data_offset",
+            Self::HelpPoint => "help_point",
+            Self::HelpVector => "help_vector",
+            Self::HelpParameter => "help_parameter",
         }
     }
 }
@@ -307,11 +391,64 @@ fn compare_nodes(a: &NodeState, b: &NodeState, location: Location, first: &mut F
             format!("{:?}", b.underdefined),
         ),
         (Field::DataFlags, flags(a.data_flags), flags(b.data_flags)),
+        (Field::Roots, format!("{:?}", a.roots), format!("{:?}", b.roots)),
+        (
+            Field::DataRoots,
+            format!("{:?}", a.data_roots),
+            format!("{:?}", b.data_roots),
+        ),
     ];
-    for (field, x, y) in fields {
+    let class = |n: &NodeState, k: usize| format!("{:?}", n.classes.map(|c| c[k]));
+    let bits = |n: &NodeState, k: usize| {
+        n.data_values
+            .map_or_else(|| "none".to_owned(), |v| format!("{:#x}", v[k]))
+    };
+    let more = [
+        (Field::IdentityClass, class(a, 0), class(b, 0)),
+        (Field::ParallelClass, class(a, 1), class(b, 1)),
+        (Field::ConcentricClass, class(a, 2), class(b, 2)),
+        (Field::DataValue, bits(a, 0), bits(b, 0)),
+        (Field::DataOffset, bits(a, 1), bits(b, 1)),
+    ];
+    for (field, x, y) in fields.into_iter().chain(more) {
         if x != y {
             add(first, field, location, x, y);
         }
+    }
+    for (end, (x, y)) in a.help.iter().zip(&b.help).enumerate() {
+        compare_help(end, x.as_ref(), y.as_ref(), location, first);
+    }
+}
+
+/// Compare the help objects of the end `end` of two nodes: the class and the words ([`Field::HelpPoint`]), then the
+/// values of the help objects of one class ([`Field::HelpVector`] or [`Field::HelpParameter`]). A value difference gives
+/// the index of the first different value. O(1).
+fn compare_help(
+    end: usize,
+    a: Option<&HelpState>,
+    b: Option<&HelpState>,
+    location: Location,
+    first: &mut FirstDifferences,
+) {
+    let words = |h: Option<&HelpState>| format!("end {end}: {:?}", h.map(|h| (h.kind, h.words)));
+    let (x, y) = (words(a), words(b));
+    if x != y {
+        add(first, Field::HelpPoint, location, x, y);
+    }
+    let (Some(a), Some(b)) = (a, b) else {
+        return;
+    };
+    let field = match a.kind {
+        HelpKind::Vector => Field::HelpVector,
+        HelpKind::Parameter => Field::HelpParameter,
+        HelpKind::Other => Field::HelpPoint,
+    };
+    if a.kind != b.kind {
+        return;
+    }
+    if let Some(k) = (0..a.values.len()).find(|&k| a.values[k] != b.values[k]) {
+        let value = |h: &HelpState| format!("end {end} [{k}] {:#x}", h.values[k]);
+        add(first, field, location, value(a), value(b));
     }
 }
 
@@ -325,7 +462,17 @@ const CREATION_NUMBER: &str = "_ZNK11DCM2_g_node15creation_numberEv";
 pub struct StateReader {
     /// [`CREATION_NUMBER`]
     creation_number: unsafe extern "C" fn(*const c_void) -> i32,
+    /// The loaded addresses of the vtables of a help vector ([`VECTOR_VTABLE`]) and of a help parameter
+    /// ([`PARAMETER_VTABLE`])
+    help_vtables: [usize; 2],
 }
+
+/// The public function that gives the base of the original: `DCM_dimension_system1` is at 0x39a510.
+const BASE_SYMBOL: (&str, usize) = ("DCM_dimension_system1", 0x39_a510);
+/// The vtable of `DCM2_help_vector`, which its constructor (0x61c532) stores at +0
+const VECTOR_VTABLE: usize = 0xDE_2520;
+/// The vtable of `DCM2_help_parameter`, which `DCM2_new_help_point` (0x61c67c) stores at +0
+const PARAMETER_VTABLE: usize = 0xDE_26A0;
 
 /// Read the dword at `base + offset`.
 ///
@@ -355,10 +502,12 @@ impl StateReader {
     /// If the `.symtab` cannot be read, or if the symbol is missing.
     pub fn load(oracle: &Oracle) -> Result<Self, Error> {
         let l = Locator::get(oracle)?;
+        let base = l.address(BASE_SYMBOL.0)? - BASE_SYMBOL.1;
         // SAFETY: the signature comes from the disassembly of the function (one pointer argument, a dword result).
         unsafe {
             Ok(Self {
                 creation_number: l.function(CREATION_NUMBER)?,
+                help_vtables: [base + VECTOR_VTABLE, base + PARAMETER_VTABLE],
             })
         }
     }
@@ -383,7 +532,7 @@ impl StateReader {
                             .into_iter()
                             .map(|node| match spec.kind {
                                 NodeKind::G => self.g_state(node, added(node.cast())),
-                                NodeKind::D | NodeKind::R => v_state(node, added(node.cast())),
+                                NodeKind::D | NodeKind::R => self.v_state(node, spec.kind, added(node.cast())),
                             })
                             .collect()
                     })
@@ -421,9 +570,112 @@ impl StateReader {
                 status: dword(g, 496),
                 underdefined: Some(dword(g, 508)),
                 data_flags: None,
+                roots: None,
+                classes: Some([dword(g, 144), dword(g, 148), dword(g, 152)]),
+                data_roots: None,
+                data_values: None,
+                help: [None, None],
             }
         }
     }
+
+    /// Read the state of a v node (a d node or an r node) of the original. `kind` is [`NodeKind::D`] or
+    /// [`NodeKind::R`], and `added` is `true` for a node that the scenario added.
+    ///
+    /// # Safety
+    ///
+    /// `v` must be an active v node of the original, of the kind `kind`.
+    ///
+    /// # Panics
+    ///
+    /// If the node has no dimension data (+112). The constructors of the d node (0x405980) and of the r node
+    /// (0x9401d0) make it.
+    unsafe fn v_state(&self, v: *const u8, kind: NodeKind, added: bool) -> NodeState {
+        // SAFETY: the caller guarantees the node.
+        unsafe {
+            let data = field(v, 112);
+            assert!(
+                !data.is_null(),
+                "the v node {v:p} of the original has no dimension data (+112, 0xb85480)"
+            );
+            NodeState {
+                id: scenario_id(added, field(data, 24)),
+                kind: dword(v, 236),
+                creation_number: dword(v, 148),
+                application: !field(data, 24).is_null(),
+                s_status: s_status(v),
+                status: dword(v, 216),
+                underdefined: None,
+                data_flags: Some(data.add(120).cast::<u32>().read_unaligned()),
+                roots: (kind == NodeKind::D).then(|| [dword(v, 240), dword(v, 244)]),
+                classes: None,
+                data_roots: Some([dword(data, 100), dword(data, 104)]),
+                data_values: Some([qword(data, 48), qword(data, 112)]),
+                help: [self.help_state(field(data, 32)), self.help_state(field(data, 40))],
+            }
+        }
+    }
+
+    /// Read the help object of a `DCM2_dim_end` of the original (+24), or `None` for a null end or a null help object.
+    ///
+    /// # Safety
+    ///
+    /// `end` must be null or an active `DCM2_dim_end` of the original.
+    unsafe fn help_state(&self, end: *const u8) -> Option<HelpState> {
+        if end.is_null() {
+            return None;
+        }
+        // SAFETY: the caller guarantees the end. A help object of a class of `help_vtables` has the size of its class.
+        unsafe {
+            let help = field(end, 24);
+            if help.is_null() {
+                return None;
+            }
+            let vtable = field(help, 0).addr();
+            let kind = match self.help_vtables.iter().position(|&v| v == vtable) {
+                Some(0) => HelpKind::Vector,
+                Some(_) => HelpKind::Parameter,
+                None => HelpKind::Other,
+            };
+            let byte = |offset: usize| i32::from(help.add(offset).read());
+            let mut words = [dword(end, 32), dword(end, 36), 0, 0, 0, 0, 0, 0];
+            let mut values = [0; 12];
+            match kind {
+                HelpKind::Vector => {
+                    words[2..6].copy_from_slice(&[byte(24), dword(help, 28), dword(help, 32), dword(help, 160)]);
+                    for (k, value) in values.iter_mut().enumerate() {
+                        *value = qword(help, 64 + 8 * k);
+                    }
+                }
+                HelpKind::Parameter => {
+                    words[2..8].copy_from_slice(&[
+                        byte(24),
+                        dword(help, 28),
+                        dword(help, 32),
+                        dword(help, 72),
+                        dword(help, 76),
+                        byte(128),
+                    ]);
+                    values[0] = qword(help, 120);
+                    for k in 0..5 {
+                        values[1 + k] = qword(help, 80 + 8 * k);
+                    }
+                }
+                HelpKind::Other => {}
+            }
+            Some(HelpState { kind, words, values })
+        }
+    }
+}
+
+/// Read the bits of the qword at `base + offset`.
+///
+/// # Safety
+///
+/// `base + offset` must be a readable qword.
+unsafe fn qword(base: *const u8, offset: usize) -> u64 {
+    // SAFETY: the caller guarantees the field.
+    unsafe { base.add(offset).cast::<u64>().read_unaligned() }
 }
 
 /// The vtable slot of `geometry_freedom()` of a geometry (slot 20). `DCM2_geometry_freedom::geometry_freedom`
@@ -456,36 +708,71 @@ fn scenario_id(added: bool, app: *const u8) -> u32 {
     }
 }
 
-/// Read the state of a v node (a d node or an r node) of the original. `added` is `true` for a node that the scenario
-/// added.
-///
-/// # Safety
-///
-/// `v` must be an active v node of the original.
-///
-/// # Panics
-///
-/// If the node has no dimension data (+112). The constructors of the d node (0x405980) and of the r node (0x9401d0)
-/// make it.
-unsafe fn v_state(v: *const u8, added: bool) -> NodeState {
-    // SAFETY: the caller guarantees the node.
-    unsafe {
-        let data = field(v, 112);
-        assert!(
-            !data.is_null(),
-            "the v node {v:p} of the original has no dimension data (+112, 0xb85480)"
-        );
-        NodeState {
-            id: scenario_id(added, field(data, 24)),
-            kind: dword(v, 236),
-            creation_number: dword(v, 148),
-            application: !field(data, 24).is_null(),
-            s_status: s_status(v),
-            status: dword(v, 216),
-            underdefined: None,
-            data_flags: Some(data.add(120).cast::<u32>().read_unaligned()),
+/// Return the help object of the end `end` of the dimension data of the port, with the fields of [`HelpState`]. A help
+/// point with no help vector and no help parameter gives [`HelpKind::Other`]. O(1).
+fn port_help(data: &DimensionData, end: usize) -> Option<HelpState> {
+    let flag = |b: bool| i32::from(b);
+    let mut values = [0; 12];
+    if let Some(v) = &data.vectors[end] {
+        let h = &v.help;
+        for (k, point) in std::iter::once(h.base).chain(h.slots).enumerate() {
+            values[2 * k] = point.x.to_bits();
+            values[2 * k + 1] = point.y.to_bits();
         }
+        let words = [
+            v.status,
+            i32::from_ne_bytes(v.mask.to_ne_bytes()),
+            flag(v.undo_for_dynamic),
+            v.dword_28,
+            v.dword_32,
+            v.reset_state,
+            0,
+            0,
+        ];
+        return Some(HelpState {
+            kind: HelpKind::Vector,
+            words,
+            values,
+        });
     }
+    if let Some(p) = &data.parameters[end] {
+        let h = &p.help;
+        for (k, t) in std::iter::once(h.base).chain(h.slots).enumerate() {
+            values[k] = t.to_bits();
+        }
+        let words = [
+            p.status,
+            i32::from_ne_bytes(p.mask.to_ne_bytes()),
+            flag(h.undo_for_dynamic),
+            h.dword_28,
+            h.dword_32,
+            h.reset_state,
+            h.parametric_end,
+            flag(h.unmapped),
+        ];
+        return Some(HelpState {
+            kind: HelpKind::Parameter,
+            words,
+            values,
+        });
+    }
+    data.help_points[end].then_some(HelpState {
+        kind: HelpKind::Other,
+        words: [0; 8],
+        values,
+    })
+}
+
+/// The fields [`NodeState::data_roots`], [`NodeState::data_values`], and [`NodeState::help`] of a v node.
+type DataFields = (Option<[i32; 2]>, Option<[u64; 2]>, [Option<HelpState>; 2]);
+
+/// Return the roots, the values, and the help objects of the dimension data of a v node of the port. O(1).
+fn port_data(data: &DimensionData) -> DataFields {
+    (
+        Some(data.roots),
+        Some([data.value.to_bits(), data.offset.to_bits()]),
+        [port_help(data, 0), port_help(data, 1)],
+    )
 }
 
 /// Return the scenario id of an application pointer of the port, or [`NO_ID`].
@@ -506,12 +793,18 @@ fn port_g_state(system: &System<PortApp>, g: Id<GNode>) -> NodeState {
         status: node.status,
         underdefined: Some(node.underdefined),
         data_flags: None,
+        roots: None,
+        classes: Some([node.identity_class, node.classes[0], node.classes[1]]),
+        data_roots: None,
+        data_values: None,
+        help: [None, None],
     }
 }
 
 /// Return the state of a d node of the port.
 fn port_d_state(system: &System<PortApp>, d: Id<DNode>) -> NodeState {
     let node = &system.d_nodes[d];
+    let (data_roots, data_values, help) = port_data(&node.data);
     NodeState {
         id: port_id(node.app),
         kind: node.kind.0,
@@ -521,12 +814,18 @@ fn port_d_state(system: &System<PortApp>, d: Id<DNode>) -> NodeState {
         status: node.status,
         underdefined: None,
         data_flags: Some(node.data.flags),
+        roots: Some(node.circle_roots),
+        classes: None,
+        data_roots,
+        data_values,
+        help,
     }
 }
 
 /// Return the state of an r node of the port.
 fn port_r_state(system: &System<PortApp>, r: Id<RNode>) -> NodeState {
     let node = &system.r_nodes[r];
+    let (data_roots, data_values, help) = port_data(&node.data);
     NodeState {
         id: port_id(node.app),
         kind: node.kind.0,
@@ -536,6 +835,11 @@ fn port_r_state(system: &System<PortApp>, r: Id<RNode>) -> NodeState {
         status: node.status,
         underdefined: None,
         data_flags: Some(node.data.flags),
+        roots: None,
+        classes: None,
+        data_roots,
+        data_values,
+        help,
     }
 }
 
@@ -617,6 +921,11 @@ mod tests {
             status: 11,
             underdefined: None,
             data_flags: Some(0x2200_0000),
+            roots: Some([0, 0]),
+            classes: None,
+            data_roots: Some([0, 0]),
+            data_values: Some([0; 2]),
+            help: [None, None],
         }
     }
 
@@ -665,6 +974,50 @@ mod tests {
             first[&Field::NodeCounter].to_string(),
             "node_counter after step 57: original 15, port 14"
         );
+    }
+
+    #[test]
+    fn a_help_object_gives_its_words_and_the_first_different_value() {
+        let help = |kind: HelpKind, mask: i32, value: u64| HelpState {
+            kind,
+            words: [2, mask, 0, 0, 0, 2, 0, 0],
+            values: [0, 0, value, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        };
+        let mut original = node(9, 1);
+        original.help = [
+            Some(help(HelpKind::Parameter, 3, 7)),
+            Some(help(HelpKind::Vector, 1, 5)),
+        ];
+        let mut port = original;
+        port.help = [
+            Some(help(HelpKind::Parameter, 1, 8)),
+            Some(help(HelpKind::Vector, 1, 6)),
+        ];
+        let mut first = FirstDifferences::new();
+        compare(4, &system(vec![original]), &system(vec![port]), &mut first);
+        let text = |field: Field| (first[&field].original.clone(), first[&field].port.clone());
+        assert_eq!(
+            text(Field::HelpPoint),
+            (
+                "end 0: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0]))".to_owned(),
+                "end 0: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))".to_owned()
+            )
+        );
+        assert_eq!(
+            text(Field::HelpParameter),
+            ("end 0 [2] 0x7".to_owned(), "end 0 [2] 0x8".to_owned())
+        );
+        assert_eq!(
+            text(Field::HelpVector),
+            ("end 1 [2] 0x5".to_owned(), "end 1 [2] 0x6".to_owned())
+        );
+        port.help = [None, original.help[1]];
+        port.data_values = Some([1, 0]);
+        let mut first = FirstDifferences::new();
+        compare(4, &system(vec![original]), &system(vec![port]), &mut first);
+        assert_eq!(first[&Field::HelpPoint].port, "end 0: None");
+        assert_eq!(first[&Field::DataValue].port, "0x1");
+        assert!(!first.contains_key(&Field::HelpParameter) && !first.contains_key(&Field::DataOffset));
     }
 
     #[test]
@@ -739,6 +1092,16 @@ mod tests {
             Field::Status,
             Field::Underdefined,
             Field::DataFlags,
+            Field::Roots,
+            Field::IdentityClass,
+            Field::ParallelClass,
+            Field::ConcentricClass,
+            Field::DataRoots,
+            Field::DataValue,
+            Field::DataOffset,
+            Field::HelpPoint,
+            Field::HelpVector,
+            Field::HelpParameter,
         ];
         let mut names: Vec<&str> = fields.iter().map(|f| f.name()).collect();
         names.sort_unstable();
