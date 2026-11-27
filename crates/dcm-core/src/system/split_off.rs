@@ -11,7 +11,7 @@
 //! `DCM2_split_reducible` (0x9c2ea0) tests each marker with `verify` (slot 369). A marker that fails the test goes
 //! away with `unsplit_and_erase` (slot 371), which also undoes the split.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use dcm_frustum::app::Application;
 
@@ -65,6 +65,33 @@ pub struct SplitNodes {
     pub renormalised: BTreeMap<Id<DNode>, Renormalised>,
     /// The one-point markers (`split_one_point.rs`)
     pub one_point_markers: BTreeMap<Id<GNode>, OnePointMarker>,
+    /// The original (+312) of each `DCM2_copy_d_node` (0x140 bytes, constructor 0x40d2d0) that `copy_bond` (0x9b52f0)
+    /// makes. The vtable 0xdb8a70 overrides only slot 43 (`set_output_status`, 0x3fe390) and slot 160 (`original`,
+    /// 0x3fe380). Refer to [`System::d_original`].
+    pub copies: BTreeMap<Id<DNode>, Id<DNode>>,
+}
+
+/// The state of one top-level call of `split_all_equivalent` (0x9c0cd0): the nodes of the path, which have the flag
+/// of the call (g node +32), and the d nodes with the flag of `DCM2_d_node::second_visit` (0x405b00). The first visit
+/// of a d node gives the flag, and the second visit removes it.
+#[derive(Debug, Default)]
+struct EquivalentWalk {
+    /// The nodes of the path, from the root
+    path: Vec<Id<GNode>>,
+    /// The d nodes with the flag
+    visited: BTreeSet<Id<DNode>>,
+}
+
+impl EquivalentWalk {
+    /// `DCM2_d_node::second_visit(flag)` (0x405b00): toggle the flag of `d` (slot 16, `toggle_flag`). The result is
+    /// `true` if `d` had the flag. O(log n).
+    fn second_visit(&mut self, d: Id<DNode>) -> bool {
+        if self.visited.remove(&d) {
+            return true;
+        }
+        self.visited.insert(d);
+        false
+    }
 }
 
 /// The two sets of flagged nodes that `DCM2_split_reducible` (0x9c2ea0, decompiled lines 1812 to 1819) gives to
@@ -76,6 +103,9 @@ const D_BETWEEN_FIXED: u32 = 2;
 /// The bit 16 of the d node flag word +296 (bit 0 of the byte +298): a drag construction d node
 /// (`DCM2_d_node::drag_construction`, slot 88).
 const D_DRAG_CONSTRUCTION: u32 = 0x1_0000;
+/// The bit 3 of the d node flag word +296: `add_required_parallels` (0x5fdd30) sets it on each new PARALLEL. The
+/// reader is not known.
+const D_REQUIRED_PARALLEL: u32 = 8;
 /// The virtual bond type 3 of `virtual_bond_type` (0x9beff0): the pair is not splittable.
 pub const NOT_SPLITTABLE_BOND: i32 = 3;
 /// The virtual bond type 43 of `virtual_bond_type` (0x9beff0) for two points or circles of an object that permits
@@ -653,16 +683,26 @@ impl<F: Application> System<F> {
         child
     }
 
-    /// `DCM2_split::split_all_equivalent(g, flag, null)` (0x9c0cd0) with no splitting equivalence at `g`: the split
-    /// child of `g`, which gets the flag of each flag object that `g` has, and a copy of the flag word of `g`. O(b) in
-    /// the bonds of `g`.
+    /// `DCM2_split::split_all_equivalent(g, flag, null)` (0x9c0cd0): the split child of `g` and of each node that a
+    /// chain of active splitting equivalences joins to `g`, with a copy of each such equivalence between the children.
+    /// Return the child of `g`. O(n·b) in the nodes and the bonds of the class.
     ///
-    /// The flag word of the port has only the flag of `DCM2_split_reducible` ([`SplitFlags`]).
+    /// 1. `g` gets the flag of the call (`set_flag`), then its split child ([`Self::make_split_child`]). The node data
+    ///    of the slice has no offset (slot 96 of the node data +120 gives 0), thus no second node gets the flag.
+    /// 2. The walk over the bonds ([`Self::split_equivalent_partners`]).
+    /// 3. `g` loses the flag of the call (`reset_flag`). Then the child gets the flag of each flag object that `g`
+    ///    has, and a copy of the flag word of `g` (`copy_flags`). The flag word of the port has only the flag of
+    ///    `DCM2_split_reducible` ([`SplitFlags`]).
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the split of the pair of the points cn 3 and cn 2 gives
+    /// the child cn 27 of cn 2, then the child cn 28 of cn 11 with the copy cn 67 of the COINCIDENT cn 11, then the
+    /// child cn 29 of cn 12 with the copy cn 68 of the COINCIDENT cn 12.
     ///
     /// # Panics
     ///
-    /// For an active bond of `g` with a splitting equivalence (`second_visit`, `copy_bond` 0x9b52f0, and the
-    /// recursion, task B.5).
+    /// If a d node keeps the flag of `second_visit` after the walk: each call of the original uses a new flag, but a
+    /// flag that stays on a d node changes the next walk that gets the same bit. This occurs if a splitting
+    /// equivalence has a passive bond at one end, and no scenario of the port has such an equivalence.
     pub(super) fn split_all_equivalent(
         &mut self,
         p: Id<Partition>,
@@ -671,17 +711,147 @@ impl<F: Application> System<F> {
         flags: &mut SplitFlags,
     ) -> Id<GNode> {
         let child = self.make_split_child(p, g, g_new);
-        if self
-            .split_active_bonds(g)
-            .into_iter()
-            .any(|h| self.splitting_equivalence(self.bonds[h].d_node))
-        {
-            not_ported("split_all_equivalent of a splitting equivalence (copy_bond)", 0x9c_0cd0);
+        let mut walk = EquivalentWalk::default();
+        self.split_equivalent_partners(p, g, g_new, flags, &mut walk);
+        if !walk.visited.is_empty() {
+            not_ported(
+                "split_all_equivalent with a d node that keeps the flag of second_visit",
+                0x9c_0cd0,
+            );
         }
         if flags.contains(g) {
             flags.push(child);
         }
         child
+    }
+
+    /// The walk of `split_all_equivalent` (0x9c0cd0, decompiled lines 68 to 122) over the active bonds of `g`, with
+    /// the recursion `split_all_equivalent(partner, flag, h)`. O(n·b) in the nodes and the bonds of the class.
+    ///
+    /// The walk starts at the last active bond and goes to the head of the bond list (+24, the previous node). A bond
+    /// whose d node is a splitting equivalence, gets no second visit ([`EquivalentWalk::second_visit`]), and has a
+    /// partner with no flag of the call, gives these steps:
+    ///
+    /// 1. The split child of the partner ([`Self::make_split_child`]). The child gets the flag of each flag object
+    ///    that the partner has, and a copy of the flag word of the partner.
+    /// 2. [`Self::copy_bond`] of the d node between the children of the g nodes of its first bond and of its second
+    ///    bond (`child(0)`, the last child of each one).
+    /// 3. The walk of the partner, with a copy of the flag. The recursion makes no child for the partner and gives no
+    ///    flag to the child at its end: step 1 did these.
+    ///
+    /// The walk on the partner meets the bond back to `g`, and the second visit of its d node removes the flag.
+    ///
+    /// # Panics
+    ///
+    /// For a partner that has the flag of the call (a cycle of splitting equivalences: no scenario of the port has
+    /// one), and where [`Self::copy_bond`] panics.
+    fn split_equivalent_partners(
+        &mut self,
+        p: Id<Partition>,
+        g: Id<GNode>,
+        g_new: Id<NodeList<GNode>>,
+        flags: &mut SplitFlags,
+        walk: &mut EquivalentWalk,
+    ) {
+        walk.path.push(g);
+        for h in self.split_active_bonds(g).into_iter().rev() {
+            let d = self.bonds[h].d_node;
+            if !self.splitting_equivalence(d) || walk.second_visit(d) {
+                continue;
+            }
+            let partner = self.bond_partner_g(h);
+            if walk.path.contains(&partner) {
+                not_ported("split_all_equivalent with a cycle of splitting equivalences", 0x9c_0cd0);
+            }
+            let child = self.make_split_child(p, partner, g_new);
+            if flags.contains(partner) {
+                flags.push(child);
+            }
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let [a, b] = [h1, h2].map(|x| {
+                self.split_child(self.bonds[x].g_node)
+                    .expect("each end of a splitting equivalence has a split child (split_all_equivalent, 0x9c0cd0)")
+            });
+            self.copy_bond(p, d, a, b);
+            self.split_equivalent_partners(p, partner, g_new, flags, walk);
+        }
+        walk.path.pop();
+    }
+
+    /// `DCM2_d_node::original()` (slot 160): the original (+312) of a `DCM2_copy_d_node` (0x3fe380), else `d`
+    /// (`DCM2_d_node::original`, 0x3fe250). O(log n).
+    #[must_use]
+    pub fn d_original(&self, d: Id<DNode>) -> Id<DNode> {
+        self.split_nodes.copies.get(&d).copied().unwrap_or(d)
+    }
+
+    /// `DCM2_d_node::parallel_as_well(true)` (0x408770): [`Self::parallel_as_well`] (the search in the active bonds of
+    /// the first end), then the same search in the active bonds of the second end, from the head, for a PARALLEL
+    /// other than `d` to the first end. O(b) in the bonds of the two ends.
+    fn split_parallel_as_well(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if !self.an_angular_geometry(g1) || !self.an_angular_geometry(g2) {
+            return None;
+        }
+        self.parallel_as_well(d).or_else(|| {
+            self.active_bonds(g2).into_iter().find_map(|h| {
+                let other = self.bonds[h].d_node;
+                (other != d && self.bond_partner_g(h) == g1 && self.d_nodes[other].kind == ConstraintKind::PARALLEL)
+                    .then_some(other)
+            })
+        })
+    }
+
+    /// `copy_bond(d, a, b, D)` (0x9b52f0): a copy of the splitting equivalence `d` between the split children `a` and
+    /// `b`, at the head of the system dimension list (split +144) of `p`. Return the copy. O(b) in the bonds of the
+    /// two ends of `d`.
+    ///
+    /// 1. The original o of `d` ([`Self::d_original`], slot 160). A system d node o (slot 129, `system(false)`)
+    ///    gives a plain `DCM2_d_node` (0x138 bytes, the constructor 0x405980 with no dimension) of the type of o. Else
+    ///    the copy is a `DCM2_copy_d_node` (0x40d2d0) of o: the port keeps o in [`SplitNodes::copies`]. The two
+    ///    constructors make the bond of `a` first, then the bond of `b`, and the copy gets the next creation number.
+    /// 2. Slot 39 (`just_constructed`) and slot 51 (`initialise(0, 1, 0)`) of the copy, as
+    ///    [`Self::make_unpruned_constraint`] does.
+    /// 3. If o is a drag construction (bit 16 of +296), `set_drag_construction` of the copy.
+    /// 4. Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the caches that the port does not keep.
+    /// 5. If `collect_constraint_loops(0)` is true, a `DCM2_constraint_loop(system, "copy_bond")` with `d` and the
+    ///    implied copy ([`super::plan::PlanState::copy_bond_loops`]).
+    /// 6. A `DCM2_temp_view_model_mode(3, true)` for the steps 7 and 8.
+    /// 7. `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured): no d node seed.
+    /// 8. `parallel_as_well(o, true)` ([`Self::split_parallel_as_well`]) gives `None` (measured), thus no copy of a
+    ///    PARALLEL.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the COINCIDENT cn 11 and cn 12 between two points (the
+    /// copies cn 67 and cn 68 with 2 rows, the property bits 7, and the flag word 0x101), the copy cn 68 of a copy
+    /// (its original is cn 12), and the system COINCIDENT cn 62 between two lines (the plain d node cn 71 with 1 row,
+    /// the property bits 5, and the flag word 0x101). `collect_constraint_loops(0)` is true each time.
+    ///
+    /// # Panics
+    ///
+    /// For the steps that no scenario of the port measured: an original with the drag construction bit, and an
+    /// original with a PARALLEL as well (the copy of the PARALLEL and the loop "copy_parallel").
+    fn copy_bond(&mut self, p: Id<Partition>, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> Id<DNode> {
+        let original = self.d_original(d);
+        let kind = self.d_nodes[original].kind;
+        let list = self.partitions[p].system_dimensions;
+        let copy = self.make_unpruned_constraint(a, b, kind, list);
+        if !self.d_system(original) {
+            self.split_nodes.copies.insert(copy, original);
+        }
+        if self.d_nodes[original].flags & D_DRAG_CONSTRUCTION != 0 {
+            not_ported("copy_bond of a drag construction", 0x9b_52f0);
+        }
+        if self.collect_constraint_loops(p, 0) {
+            self.partitions[p].plan.copy_bond_loops.push([d, copy]);
+        }
+        if self.split_parallel_as_well(original).is_some() {
+            not_ported(
+                "copy_bond of a d node with a PARALLEL as well (copy_parallel)",
+                0x9b_52f0,
+            );
+        }
+        copy
     }
 
     /// `DCM2_split::replace_edge(e, a, b)` (0x9c00c0): the bond of the edge `e` at the end `a` or `b` moves to the
@@ -736,16 +906,17 @@ impl<F: Application> System<F> {
         d
     }
 
-    /// `DCM2_g_node::check_split_equivalents(g_new)` (0x5ff0b0) of a parent after the split. O(n) in the class of
+    /// `DCM2_g_node::check_split_equivalents(g_new)` (0x5ff0b0) of a parent after the split. O(n·b) in the class of
     /// `g`.
     ///
     /// A point gets `check_identical_circle_radii` (0x5fca60), which acts only on the circles of the splitting
-    /// equivalence class of the point.
+    /// equivalence class of the point. A line gets [`Self::check_line_set_parallels`].
     ///
     /// # Panics
     ///
-    /// For a line (`check_line_set_parallels`, 0x5fedd0), a circle, or a circle in the class of a point: task B.5.
-    pub(super) fn check_split_equivalents(&self, g: Id<GNode>) {
+    /// For a circle, or a circle in the class of a point: task B.5. Also where
+    /// [`Self::check_line_set_parallels`] panics.
+    pub(super) fn check_split_equivalents(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
             0 => {
                 if self
@@ -756,10 +927,154 @@ impl<F: Application> System<F> {
                     not_ported("check_identical_circle_radii of a circle", 0x5f_ca60);
                 }
             }
-            1 => not_ported("check_line_set_parallels in check_split_equivalents", 0x5f_edd0),
+            1 => self.check_line_set_parallels(g),
             2 | 12 => not_ported("check_identical_circle_radii in check_split_equivalents", 0x5f_ca60),
             _ => {}
         }
+    }
+
+    /// `DCM2_g_node::check_line_set_parallels(g_new, true)` (0x5fedd0) of a split line `g`: if the splitting
+    /// equivalence class of `g` (`get_splitting_equivalent`, [`Self::split_equivalent_class`]) has more than one node,
+    /// [`Self::add_required_parallels`] on `g` and then on its last child (`child(0)`), with the system dimension list
+    /// (+144) of the partition of `g`. O(n·b) in the class.
+    ///
+    /// The argument a2 is `true` in the call of `check_split_equivalents`, thus the part of a2 = `false`
+    /// (`collect_system_parallels` and the erase of the system PARALLEL d nodes) does not occur.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the line cn 22 in the class of the line cn 1.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::add_required_parallels`] panics.
+    fn check_line_set_parallels(&mut self, g: Id<GNode>) {
+        if self.split_equivalent_class(g).len() == 1 {
+            return;
+        }
+        let p = self.partition_of(g);
+        let list = self.partitions[p].system_dimensions;
+        self.add_required_parallels(p, g, list);
+        let child = self
+            .split_child(g)
+            .expect("a split line has its child (check_line_set_parallels, 0x5fedd0)");
+        self.add_required_parallels(p, child, list);
+    }
+
+    /// `add_required_parallels(g, D)` (0x5fdd30): a PARALLEL between two lines of the splitting equivalence class of
+    /// `g` that no chain of angle d nodes joins. The new d nodes go to the head of `list`. O(n·b) in the class.
+    ///
+    /// 1. The class: `g`, then a walk in depth first over the active splitting equivalences from the head of each bond
+    ///    list ([`Self::split_equivalent_class`]). The stack of the original holds the last node at its top (index
+    ///    0). A class of one node stops the function.
+    /// 2. A new flagged set gets the top node, and [`Self::flood_equivalence_angles_from`] floods the set from it.
+    /// 3. For each node x below the top, from the index 1: if x has no flag of the set,
+    ///    `make_constraint(x, y, PARALLEL, D, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) with the node y above
+    ///    x in the stack ([`Self::make_constraint`]). The new PARALLEL gets the bit 3 of +296. Then x gets the flag,
+    ///    and the flood starts from x.
+    /// 4. For each new PARALLEL: `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured), thus no
+    ///    d node seed. The last command (+2800) is 1 (measured), thus the circle root comes from the pp alignment
+    ///    classes (+164) of the two ends, or of their split parents (slot 48, `parent`). The classes are 0 (measured),
+    ///    thus `set_circle_root` does not occur.
+    /// 5. With a new PARALLEL, `collect_constraint_loops(2)` gives `false` (measured), thus no loop
+    ///    ("add_required_parallels") and no `collect_line_line_cois`.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the line cn 22 gives no PARALLEL, because the flood
+    /// from cn 1 gets to cn 22. Its child cn 30 gives the PARALLEL cn 76 between cn 30 and cn 31 (the child of cn 1).
+    /// The second split of cn 22 gives the PARALLEL cn 78 between cn 22 and cn 1.
+    ///
+    /// # Panics
+    ///
+    /// For the steps that no scenario of the port measured: the last commands 4 and 7 (the angle paths to the fixed
+    /// lines), two equal pp alignment classes that are not 0 (`set_circle_root`), an end that is an angular child, and
+    /// `collect_constraint_loops(2)` with a new PARALLEL.
+    pub(crate) fn add_required_parallels(&mut self, p: Id<Partition>, g: Id<GNode>, list: Id<NodeList<DNode>>) {
+        let mut stack = self.split_equivalent_class(g);
+        if stack.len() == 1 {
+            return;
+        }
+        stack.reverse();
+        let mut flagged = vec![stack[0]];
+        self.flood_equivalence_angles_from(stack[0], &mut flagged, None);
+        let mut made = 0;
+        for i in 1..stack.len() {
+            let x = stack[i];
+            if flagged.contains(&x) {
+                continue;
+            }
+            let d = self.make_constraint(x, stack[i - 1], ConstraintKind::PARALLEL, list);
+            self.d_nodes[d].flags |= D_REQUIRED_PARALLEL;
+            if matches!(self.partitions[p].last_command, 4 | 7) {
+                not_ported("add_required_parallels with the last command 4 or 7", 0x5f_dd30);
+            }
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let classes = [h1, h2].map(|h| {
+                let end = self.bonds[h].g_node;
+                if self.g_nodes[end].angular.is_some() {
+                    not_ported("slot 48 of an angular child in add_required_parallels", 0x5f_dd30);
+                }
+                let parent = self.split_nodes.parent.get(&end).copied().unwrap_or(end);
+                self.g_nodes[parent].pp_class
+            });
+            if classes[0] != 0 && classes[1] != 0 && classes[0] & !3 == classes[1] & !3 {
+                not_ported("set_circle_root of a required PARALLEL", 0x5f_dd30);
+            }
+            made += 1;
+            flagged.push(x);
+            self.flood_equivalence_angles_from(x, &mut flagged, None);
+        }
+        if made > 0 && self.collect_constraint_loops(p, 2) {
+            not_ported("the constraint loop of add_required_parallels", 0x5f_dd30);
+        }
+    }
+
+    /// `DCM2_g_node::flood_equivalence_angles(set, h)` (0x5e09f0, the part after the push of `g`): each node that a
+    /// chain of PARALLEL (4) and PERPENDICULAR (5) d nodes joins to `g` gets the flag of the set `flagged`. O(n·b) in
+    /// the nodes and the bonds of the flood.
+    ///
+    /// The walk reads all bonds of `g` from the head, other than the bond `from`. A passive bond (+52) of a d node with
+    /// no bit 2 of +296 goes to the next bond. A d node with a type that is not 4 or 5 also goes. A partner with the
+    /// flag gives the result `true` (a loop of angles), which `add_required_parallels` does not read. A partner with
+    /// no flag gets it, and the flood continues from it with the other bond of the d node as `from`.
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node of the type 4 or 5 (slot 82 is 1, and slot 270 of `DCM2_renormalise_d_node` is not
+    /// measured).
+    fn flood_equivalence_angles_from(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut Vec<Id<GNode>>,
+        from: Option<Id<Bond>>,
+    ) -> bool {
+        let mut looped = false;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if Some(h) == from {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].flags & D_BETWEEN_FIXED == 0 && self.bonds[h].passive {
+                continue;
+            }
+            if !matches!(self.d_nodes[d].kind.0, 4 | 5) {
+                continue;
+            }
+            if self.split_nodes.renormalised.contains_key(&d) {
+                not_ported(
+                    "flood_equivalence_angles over a renormalised d node of the type 4 or 5",
+                    0x5e_09f0,
+                );
+            }
+            let pair = self.bonds[h]
+                .pair
+                .expect("a bond of a d node has the other bond of the d node (+64)");
+            let partner = self.bonds[pair].g_node;
+            if flagged.contains(&partner) {
+                looped = true;
+                continue;
+            }
+            flagged.push(partner);
+            looped |= self.flood_equivalence_angles_from(partner, flagged, Some(pair));
+        }
+        looped
     }
 
     /// `DCM2_split::split_off_two_point(c)` (0x9c1cf0) for the split object `s` of the partition `p`. O(e + b) in
@@ -922,7 +1237,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For 2 constraints (the double bond branch, task B.5).
+    /// For 2 constraints: the double bond branch needs `&mut self`, thus it is in
+    /// [`Self::verify_double_bond_in`].
     #[must_use]
     pub fn verify_double_bond(&self, marker: Id<GNode>) -> i32 {
         if self.split_nodes.one_point_markers.contains_key(&marker) {
@@ -933,6 +1249,59 @@ impl<F: Application> System<F> {
             return 0;
         }
         not_ported("verify_double_bond of a double bond", 0x9b_1570)
+    }
+
+    /// Slot 370 (`verify_double_bond`) of a marker of the partition `p`, with the double bond branch of
+    /// `DCM2_two_point_marker::verify_double_bond()` (0x9b1570). O(n) for `mark_resolved`.
+    ///
+    /// A marker with no double bond gives the result of [`Self::verify_double_bond`]. For an R2 with 2 constraints:
+    /// c1 and c2 are the ends of R2, and p1 and p2 are the ends of its partner R1 (slot 162).
+    ///
+    /// 1. `try_to_free_radius(c1)` (0x9b13f0), the walk of `split_check_free_radius`.
+    /// 2. Two active bonds of c1 to c2 of the type 43, from the head, give 2 (R2 is one of them). Else the same count
+    ///    for p1 and p2.
+    /// 3. Else `resolvable_if_split(c1)` or `resolvable_if_split(p1)` (0x903920, with an alt:
+    ///    [`Self::mark_resolved_with_alt`]) gives 1.
+    /// 4. Else the result is 2 minus `DCM2_scale_or_affine(c1, p1, null, null, null, null)`.
+    /// 5. `reset_freed_radius(c1)`, which has the walk of step 1.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2651): the R2 cn 90 between cn 45 and cn 48, and the R2 cn 82
+    /// between cn 39 and cn 40, of the type 43 with 2 rows. For each one, no count gives 2,
+    /// `resolvable_if_split(c1)` gives `false`, and `resolvable_if_split(p1)` gives `true`, thus the result is 1.
+    ///
+    /// # Panics
+    ///
+    /// For the steps that no scenario of the port measured: two bonds of the type 43 (the result 2 of step 2) and
+    /// `DCM2_scale_or_affine` (step 4). Also where [`Self::mark_resolved_with_alt`] panics.
+    pub fn verify_double_bond_in(&mut self, p: Id<Partition>, marker: Id<GNode>) -> i32 {
+        if self.split_nodes.one_point_markers.contains_key(&marker) {
+            return 0;
+        }
+        let r2 = self.split_nodes.markers[&marker].split;
+        if self.d_nodes[r2].rows != 2 {
+            return 0;
+        }
+        let r1 = self.split_nodes.renormalised[&r2].partner;
+        let (c1, c2) = self.split_d_ends(r2);
+        let (p1, p2) = self.split_d_ends(r1);
+        self.split_check_free_radius(c1);
+        let two_translation_bonds = |this: &Self, a: Id<GNode>, b: Id<GNode>| {
+            this.split_active_bonds(a)
+                .into_iter()
+                .filter(|&h| {
+                    this.bond_partner_g(h) == b && this.d_nodes[this.bonds[h].d_node].kind.0 == TRANSLATION_BOND
+                })
+                .nth(1)
+                .is_some()
+        };
+        if two_translation_bonds(self, c1, c2) || two_translation_bonds(self, p1, p2) {
+            not_ported("verify_double_bond with two bonds of the type 43", 0x9b_1570);
+        }
+        if !self.resolvable_if_split(p, c1) && !self.resolvable_if_split(p, p1) {
+            not_ported("DCM2_scale_or_affine in verify_double_bond", 0x9b_1570);
+        }
+        self.split_check_free_radius(c1);
+        1
     }
 
     /// The type that `DCM2_d_node::measured_value` (slot 92, 0x409f90) measures for the d node `d`: DISTANCE for a
@@ -965,38 +1334,60 @@ impl<F: Application> System<F> {
         (self.bonds[h1].g_node, self.bonds[h2].g_node)
     }
 
-    /// `try_to_free_radius(g, flag)` (0x9b13f0) and `reset_freed_radius(g, flag)` (0x9b1270) in the slice: the flag
-    /// walk over the splitting equivalences of `g` frees no radius, because the slice has no radius bond on a node
-    /// of the split. O(b) in the bonds of `g`.
+    /// `try_to_free_radius(g, flag)` (0x9b13f0) and `reset_freed_radius(g, flag)` (0x9b1270) in the slice. O(n·b) in
+    /// the nodes and the bonds of the class of `g`.
+    ///
+    /// The two functions have the same walk: `g` gets the flag of the call, then each active radius bond (+176) whose
+    /// r node is renormalised (slot 82) gets slot 164 (free the radius) or slot 165 (reset it). Then each active bond
+    /// from the head with a splitting equivalence, no second visit ([`EquivalentWalk::second_visit`]), and a partner
+    /// with no flag of the call gives the walk of the partner. The walk frees no radius, because no node of the class
+    /// has a radius bond.
     ///
     /// # Panics
     ///
-    /// For a node with radius bonds, or with an active splitting equivalence (`second_visit` and the recursion, task
-    /// B.5).
+    /// For a node of the class with radius bonds, and for a d node that keeps the flag of `second_visit` after the
+    /// walk (refer to [`Self::split_all_equivalent`]): task B.5.
     fn split_check_free_radius(&self, g: Id<GNode>) {
+        let mut walk = EquivalentWalk::default();
+        self.split_free_radius_walk(g, &mut walk);
+        if !walk.visited.is_empty() {
+            not_ported(
+                "try_to_free_radius with a d node that keeps the flag of second_visit",
+                0x9b_13f0,
+            );
+        }
+    }
+
+    /// The recursion of [`Self::split_check_free_radius`]. O(n·b) in the class.
+    fn split_free_radius_walk(&self, g: Id<GNode>, walk: &mut EquivalentWalk) {
         if self.g_nodes[g].radius_bond_counts.0[1] != 0 {
             not_ported("try_to_free_radius of a node with a radius bond", 0x9b_13f0);
         }
-        if self
-            .split_active_bonds(g)
-            .into_iter()
-            .any(|h| self.splitting_equivalence(self.bonds[h].d_node))
-        {
-            not_ported("try_to_free_radius of a splitting equivalence", 0x9b_13f0);
+        walk.path.push(g);
+        for h in self.split_active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if !self.splitting_equivalence(d) || walk.second_visit(d) {
+                continue;
+            }
+            let partner = self.bond_partner_g(h);
+            if !walk.path.contains(&partner) {
+                self.split_free_radius_walk(partner, walk);
+            }
         }
+        walk.path.pop();
     }
 
     /// `DCM2_g_node::resolvable_if_split()` (0x903920). O(n) for `mark_resolved`.
     ///
     /// `worth_splitting` (slot 179, 0x8fed00) gives 1. The result is `false` if `mark_resolved(&alt, false, true)`
-    /// (slot 178) gives 0, or if the resolvable type (+288) is 2. Then, with `resolve_singular_subsystems` and the
-    /// manager globals byte +251 at 0, the result is `true`.
+    /// (slot 178, with an alt: [`Self::mark_resolved_with_alt`]) gives 0, or if the resolvable type (+288) is 2.
+    /// Then, with `resolve_singular_subsystems` and the manager globals byte +251 at 0, the result is `true`.
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5 (the s index test, task B.5).
+    /// In the modes 4 and 5 (the s index test, task B.5), and where [`Self::mark_resolved_with_alt`] panics.
     fn resolvable_if_split(&mut self, p: Id<Partition>, g: Id<GNode>) -> bool {
-        if self.mark_resolved(p, g, false, true) == 0 || self.g_nodes[g].resolvable_type == 2 {
+        if self.mark_resolved_with_alt(p, g, false, true) == 0 || self.g_nodes[g].resolvable_type == 2 {
             return false;
         }
         if !self.split_resolve_singular(g) {
@@ -1021,14 +1412,15 @@ impl<F: Application> System<F> {
     /// 1. If a is split and c1 is not p1: `resolvable_at_split(c1, p1)`. A `true` result gives `true` if b is not
     ///    split or if it is the second result. Else, if b is split and c2 is not p2: `resolvable_at_split(c2, p2)`.
     /// 2. With no `true` result (`LABEL_11`): `DCM2_scale_or_affine(c1, p1, c2, p2, sets)`. A `false` result gives
-    ///    `false` if a split node (+552 or +560) is c1 or c2, else `true`.
-    /// 3. `LABEL_22` with a list: `move_splitting_equivalent` on the nodes of each split side (task B.5).
+    ///    `false` if a split node (+552 or +560) is c1 or c2, else `true`, and the function returns at once.
+    /// 3. `LABEL_22` with a list: [`Self::move_splitting_equivalent`] on c1 and p1 if a is split, then on c2 and p2 if
+    ///    b is split. The result is `true`.
     ///
     /// The regenerated parametric tests give `false` in the slice.
     ///
     /// # Panics
     ///
-    /// For `move_splitting_equivalent` with a list (task B.5), and where the called functions panic.
+    /// Where the called functions panic.
     pub fn verify_two_point(
         &mut self,
         p: Id<Partition>,
@@ -1041,8 +1433,7 @@ impl<F: Application> System<F> {
         let (c1, c2) = self.split_d_ends(m.split);
         let (p1, p2) = self.split_d_ends(r1);
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
-        let mut result = line(m.a) && line(m.b);
-        if !result {
+        if !(line(m.a) && line(m.b)) {
             let mut found = None;
             if m.split_a && p1 != c1 {
                 let first = self.resolvable_at_split(p, c1, p1);
@@ -1056,23 +1447,27 @@ impl<F: Application> System<F> {
                 Some(found) => found,
                 None => self.resolvable_at_split(p, c2, p2),
             };
-            result = found || {
+            if !found {
                 self.split_check_free_radius(c1);
                 self.split_check_free_radius(c2);
-                if self.scale_or_affine([c1, p1, c2, p2], sets) {
-                    true
-                } else {
+                if !self.scale_or_affine([c1, p1, c2, p2], sets) {
+                    // The return of the decompiled lines 133 to 144: no move of the classes.
                     let hit = |x: Id<GNode>| x == c2 || x == c1;
                     let a_off = !m.split_a || hit(m.a);
-                    !(a_off && (!m.split_b || hit(m.b)))
+                    return !(a_off && (!m.split_b || hit(m.b)));
                 }
-            };
-            if !result {
-                return false;
             }
         }
-        if list.is_some() && (m.split_a || m.split_b) {
-            not_ported("move_splitting_equivalent in verify", 0x9b_1120);
+        // `LABEL_22`: with a list, the classes of the split side go to the list.
+        if let Some(list) = list {
+            if m.split_a {
+                self.move_splitting_equivalent(c1, list);
+                self.move_splitting_equivalent(p1, list);
+            }
+            if m.split_b {
+                self.move_splitting_equivalent(c2, list);
+                self.move_splitting_equivalent(p2, list);
+            }
         }
         true
     }
@@ -1116,68 +1511,149 @@ impl<F: Application> System<F> {
         self.erase_plain_g_node(marker);
     }
 
-    /// `DCM2_split_child_data::unsplit(parent)` (0x9af9e0) of `child`, for a child with no splitting equivalence and
-    /// no child of its own. O(b) in the bonds of the child.
+    /// `DCM2_split_child_data::unsplit(parent)` (0x9af9e0) of `child`: the nodes of the splitting equivalence class of
+    /// the child go back into the nodes of the class of `parent`. O(n·b) in the nodes and the bonds of the two
+    /// classes.
     ///
-    /// The child is free (+140 is 2), thus the fixed state of the parent does not change. The old head of the bond
-    /// list of the parent is remembered if the parent has an active bond. Each bond at the head of the list of the
-    /// child moves to the parent (`DCM2_split::move_h_to_g_node`, 0x9bef00, which is `move_to_g_node` after
-    /// `replace_ref`). Then the remembered bond goes to the head again. The child leaves the children of the parent,
-    /// and the erase (slot 21) removes it. `flood_equivalence_angles` follows on the parent.
+    /// 1. If `parent` is not the parent of the child (the split data +24), the original (slot 62) of the parent of
+    ///    the child and the original of `parent` must be the same node, else nothing occurs. A later split can move
+    ///    the bond of R1 from the parent to a child of the parent, thus R1 can give such a node (measured in
+    ///    `x2_comsol_polygon`, step 538: the child cn 42 of cn 29 goes back into cn 45, a child of cn 29).
+    /// 2. The child is free (+140 is 2), thus the fixed state of `parent` does not change.
+    /// 3. The two classes (`get_splitting_equivalent`, [`Self::split_equivalent_class`]) are two stacks with the
+    ///    last node at the top. The top node c of the class of the child and the top node p of the class of `parent`
+    ///    go off the stacks, and c goes back into p ([`Self::unsplit_member`]). The walk stops when one stack is
+    ///    empty.
+    /// 4. The flood of `flood_equivalence_angles(flag, false, null)` (0x5edbc0) from the last p, then the same flood
+    ///    with `true`, which removes the flags. A loop of angles in the flood gives `check_line_set_parallels(p,
+    ///    list, false)`.
     ///
     /// # Panics
     ///
-    /// For a child of a set, a child with its own children, a child with a splitting equivalence or a radius bond,
-    /// and for the erase of a PARALLEL system d node (decompiled lines 54 to 77): task B.5.
+    /// For a child of a set, a frozen child (`set_fixed_state`), a node p with an original that is not the original
+    /// of c (the search in the stack of `parent`), a loop of angles in the flood (`check_line_set_parallels` with
+    /// `false`), and where [`Self::unsplit_member`] panics: task B.5.
     fn unsplit_child(&mut self, child: Id<GNode>, parent: Id<GNode>) {
-        if self.split_nodes.children.get(&child).is_some_and(|c| !c.is_empty()) {
-            not_ported("DCM2_split_child_data::unsplit of a child with children", 0x9a_f9e0);
+        let direct = *self
+            .split_nodes
+            .parent
+            .get(&child)
+            .expect("a split child has its parent (DCM2_split_child_data +24)");
+        if self.g_nodes[child].set.is_some() {
+            not_ported("DCM2_split_child_data::unsplit_set", 0x9a_f9e0);
         }
-        if self.split_equivalent_class(child).len() != 1 || self.split_equivalent_class(parent).len() != 1 {
-            not_ported(
-                "DCM2_split_child_data::unsplit of a splitting equivalence class",
-                0x9a_f9e0,
-            );
+        if parent != direct && self.split_original(direct) != self.split_original(parent) {
+            return;
         }
-        if self.g_nodes[child].radius_bond_counts.0[1] != 0 {
-            not_ported("DCM2_split_child_data::unsplit with a radius bond", 0x9a_f9e0);
+        if self.g_nodes[child].fixed == FixedState::FROZEN {
+            not_ported("DCM2_split_child_data::unsplit of a frozen child", 0x9a_f9e0);
         }
-        let head = if self.g_nodes[parent].bond_counts.0[0] > 0 {
-            self.bond_lists[self.g_nodes[parent].bonds].head()
-        } else {
-            None
-        };
-        while let Some(h) = self.bond_lists[self.g_nodes[child].bonds].head() {
-            let d = self.bonds[h].d_node;
-            if (!self.bonds[h].passive && self.splitting_equivalence(d)) || self.d_nodes[d].kind.0 == 4 {
+        let mut children = self.split_equivalent_class(child);
+        let mut parents = self.split_equivalent_class(parent);
+        let mut last = parent;
+        while let (Some(c), Some(p)) = (children.pop(), parents.pop()) {
+            if self.split_original(c) != self.split_original(p) {
                 not_ported(
-                    "the erase of an equivalence in DCM2_split_child_data::unsplit",
+                    "DCM2_split_child_data::unsplit with a node of a different original",
                     0x9a_f9e0,
                 );
             }
-            self.move_bond_to_g_node(h, parent);
+            self.unsplit_member(c, p);
+            last = p;
+        }
+        if self.flood_equivalence_angles(last) {
+            not_ported("check_line_set_parallels with false after an unsplit", 0x5f_edd0);
+        }
+    }
+
+    /// The step of `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 376 to 551) for one node c of the
+    /// class of the child and its node p of the class of the parent. O(b) in the bonds of c and p.
+    ///
+    /// 1. The head of the bond list of p, if p has an active bond.
+    /// 2. Each bond at the head of the list of c:
+    ///    - An active bond of a splitting equivalence: the d node goes (`DCM2_depth_root_seed_list::erasing`, which
+    ///      has no seed in the port, then slot 21). Measured: the copies of `copy_bond`.
+    ///    - A system PARALLEL with the bit 3 of +296 (`add_required_parallels`), no bit 12, not in the auto dimension
+    ///      list (+2912, empty in the port), and ends of one identity class (+144, not 0): the d node goes.
+    ///    - Each other bond moves to p (`DCM2_split::move_h_to_g_node`, 0x9bef00). The help point references (+256,
+    ///      +264) of the d node have no state in the port.
+    /// 3. The head of step 1 goes to the head again. The radius bonds of c with a renormalised r node: c has none.
+    /// 4. c leaves the children of its parent. Then the erase (slot 21) of c.
+    ///
+    /// # Panics
+    ///
+    /// For c with children (the move of the children to p) or radius bonds, for the erase of a required PARALLEL or of
+    /// an application d node, and for the dependents of a spline (the types 15 and 24): task B.5.
+    fn unsplit_member(&mut self, c: Id<GNode>, p: Id<GNode>) {
+        if self.split_nodes.children.get(&c).is_some_and(|x| !x.is_empty()) {
+            not_ported("DCM2_split_child_data::unsplit of a child with children", 0x9a_f9e0);
+        }
+        if self.g_nodes[c].radius_bond_counts.0[1] != 0 {
+            not_ported("DCM2_split_child_data::unsplit with a radius bond", 0x9a_f9e0);
+        }
+        let head = if self.g_nodes[p].bond_counts.0[0] > 0 {
+            self.bond_lists[self.g_nodes[p].bonds].head()
+        } else {
+            None
+        };
+        while let Some(h) = self.bond_lists[self.g_nodes[c].bonds].head() {
+            let d = self.bonds[h].d_node;
+            if !self.bonds[h].passive && self.splitting_equivalence(d) {
+                if !self.d_nodes[d].app.is_null() {
+                    not_ported(
+                        "the erase of an application splitting equivalence in DCM2_split_child_data::unsplit",
+                        0x9a_f9e0,
+                    );
+                }
+                self.split_nodes.copies.remove(&d);
+                self.erase_between_fixed(d);
+                continue;
+            }
+            if self.split_required_parallel(d) {
+                not_ported(
+                    "the erase of a required PARALLEL in DCM2_split_child_data::unsplit",
+                    0x9a_f9e0,
+                );
+            }
+            if matches!(self.d_nodes[d].kind.0, 15 | 24) {
+                not_ported("DCM2_split_child_data::unsplit of the types 15 and 24", 0x9a_f9e0);
+            }
+            self.move_bond_to_g_node(h, p);
         }
         if let Some(head) = head {
             move_to_head(&mut self.bonds, &mut self.bond_lists, head);
         }
-        if let Some(children) = self.split_nodes.children.get_mut(&parent) {
-            children.retain(|&x| x != child);
+        if let Some(parent) = self.split_nodes.parent.remove(&c)
+            && let Some(children) = self.split_nodes.children.get_mut(&parent)
+        {
+            children.retain(|&x| x != c);
         }
-        self.split_nodes.parent.remove(&child);
-        self.flood_equivalence_angles(parent);
-        self.erase_plain_g_node(child);
+        self.erase_plain_g_node(c);
     }
 
-    /// `DCM2_g_node::flood_equivalence_angles(flag, b, null)` (0x5edbc0), twice, on the parent after an unsplit: the
-    /// walk acts only on the lines of the splitting equivalence class. O(1) for a point.
-    ///
-    /// # Panics
-    ///
-    /// For a line (task B.5).
-    fn flood_equivalence_angles(&self, g: Id<GNode>) {
-        if self.geometry(g).kind == GeometryKind::LINE {
-            not_ported("flood_equivalence_angles of a line", 0x5e_dbc0);
+    /// The test of `DCM2_split_child_data::unsplit` (0x9af9e0, decompiled lines 400 to 416) for a d node that is not
+    /// an active splitting equivalence: a PARALLEL that is a system d node (slot 129), not an auto constraint
+    /// (`auto_constraint`, 0x409de0: the list +2912, which is empty in the port), with ends of one identity class
+    /// (+144, more than 0), with no bit 12 and with the bit 3 of +296. O(1).
+    fn split_required_parallel(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        if node.kind != ConstraintKind::PARALLEL || !self.d_system(d) {
+            return false;
         }
+        let [h1, h2] = node.bonds;
+        let class = self.g_nodes[self.bonds[h1].g_node].identity_class;
+        class > 0
+            && class == self.g_nodes[self.bonds[h2].g_node].identity_class
+            && node.flags & 0x1000 == 0
+            && node.flags & D_REQUIRED_PARALLEL != 0
+    }
+
+    /// `DCM2_g_node::flood_equivalence_angles(flag, false, null)` (0x5edbc0), then the same call with `true`, which
+    /// removes the flags: the flood of [`Self::flood_equivalence_angles_from`] from `g`. The result is `true` if the
+    /// flood gets to a node with the flag (a loop of angles). O(n·b) in the nodes and the bonds of the flood.
+    fn flood_equivalence_angles(&self, g: Id<GNode>) -> bool {
+        let mut flagged = vec![g];
+        self.flood_equivalence_angles_from(g, &mut flagged, None)
     }
 
     /// `DCM2_g_node::erase()` (slot 21, 0x5fb5b0) of a split child or a marker with no bond: the node leaves its
@@ -1207,10 +1683,10 @@ mod tests {
 
     use super::{Split, SplitFlags, SplitKind};
     use crate::model::arena::Id;
-    use crate::model::kinds::GeometryKind;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::{NodeList, nodes_of};
     use crate::system::System;
-    use crate::system::nodes::{Bond, GNode};
+    use crate::system::nodes::{Bond, DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// A square of four points: the fixed corners 1 and 4, the free corners 2 and 3, and the distances 10 (1, 2), 11
@@ -1279,6 +1755,310 @@ mod tests {
             split.add_edge(component, edge);
         }
         split
+    }
+
+    /// The square with the point 5 at the corner 1 and the COINCIDENT 14 between the corner 1 and the point 5, after
+    /// `prepare_for_resolve`. The result is the system, the five points, and the COINCIDENT.
+    fn coincident_square() -> (System<TestApp>, [Id<GNode>; 5], Id<DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Point([0.0, 1.0])),
+            (4, Shape::Point([1.0, 1.0])),
+            (5, Shape::Point([0.0, 0.0])),
+        ]);
+        let dims = [
+            (10, 1, 2, DType::Distance),
+            (11, 2, 4, DType::Distance),
+            (12, 1, 3, DType::Distance),
+            (13, 3, 4, DType::Distance),
+            (14, 1, 5, DType::Coincident),
+        ];
+        app.dimensions
+            .extend(dims.iter().map(|&(a, _, _, kind)| (a, (kind, 1.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, g1, g2, _) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        s.fix(g[3]);
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        let coincident = s.bonds[bond_of(&s, g[4], 14)].d_node;
+        (s, [g[0], g[1], g[2], g[3], g[4]], coincident)
+    }
+
+    #[test]
+    fn the_split_of_a_class_copies_each_splitting_equivalence_between_the_children() {
+        let (mut s, p, coincident) = coincident_square();
+        let main = s.main;
+        assert!(s.splitting_equivalence(coincident));
+        assert_eq!(s.split_equivalent_class(p[0]), [p[0], p[4]]);
+        let g_new = s.g_lists.insert(NodeList::new());
+        s.owner.insert(g_new, main);
+        let (geometries, nodes) = (s.globals.geometry_counter, s.globals.node_counter);
+        let mut flags = SplitFlags::default();
+        flags.push(p[0]);
+        flags.push(p[4]);
+        let child = s.split_all_equivalent(main, p[0], g_new, &mut flags);
+        // The child of the corner 1 comes first, then the child of the point 5 and the copy between the children.
+        let other = s.split_child(p[4]).expect("the point 5 has a split child");
+        assert_eq!(s.split_child(p[0]), Some(child));
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, g_new), [other, child]);
+        assert_eq!(s.globals.geometry_counter, geometries + 2);
+        assert_eq!(s.globals.node_counter, nodes + 1);
+        // The flagged set gets the child of the partner in the walk, and the child of the root at the end.
+        assert_eq!(flags.stack, [p[0], p[4], other, child]);
+        let copy = s.bonds[nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[other].bonds)[0]].d_node;
+        let [h1, h2] = s.d_nodes[copy].bonds;
+        assert_eq!((s.bonds[h1].g_node, s.bonds[h2].g_node), (child, other));
+        assert_eq!(s.d_nodes[copy].kind, ConstraintKind::COINCIDENT);
+        // A COINCIDENT between two points has the property bits 7 (the bit 1 of `a_concentric_geometry`).
+        assert_eq!((s.d_nodes[copy].rows, s.d_nodes[copy].properties), (2, 7));
+        assert_eq!(s.d_nodes[coincident].properties, 7);
+        assert_eq!(s.d_original(copy), coincident);
+        assert_eq!(s.d_original(coincident), coincident);
+        assert!(s.splitting_equivalence(copy));
+        let looped = s.collect_constraint_loops(main, 0);
+        let loops = &s.partitions[main].plan.copy_bond_loops;
+        assert_eq!(loops.clone(), if looped { vec![[coincident, copy]] } else { vec![] });
+        // The split of the child copies the copy: the new copy has the root as its original.
+        let grandchild = s.split_all_equivalent(main, child, g_new, &mut flags);
+        let next = s
+            .split_child(other)
+            .expect("the child of the point 5 has a split child");
+        let second = s.bonds[nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[next].bonds)[0]].d_node;
+        assert_eq!(s.split_original(grandchild), p[0]);
+        assert_eq!(s.d_original(second), coincident);
+        // The slot 43 of a copy is not measured.
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.set_d_output_status(copy, 1)));
+        assert!(stop.is_err());
+    }
+
+    /// Three lines 1, 2, and 3 on the x axis with the application PARALLEL 10 between the lines 1 and 3, and the
+    /// PARALLEL 11 between the lines 3 and 2 if `chain` is set, after `prepare_for_resolve`. Then a system COINCIDENT
+    /// between the lines 1 and 2. The result is the system and the three lines.
+    fn coincident_lines(chain: bool) -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (3, Shape::Line([0.0, 1.0], [1.0, 0.0])),
+        ]);
+        let dims: &[(usize, usize, usize)] = if chain {
+            &[(10, 1, 3), (11, 3, 2)]
+        } else {
+            &[(10, 1, 3)]
+        };
+        app.dimensions
+            .extend(dims.iter().map(|&(a, _, _)| (a, (DType::Parallel, 0.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, g1, g2) in dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        let list = s.partitions[main].system_dimensions;
+        let coincident = s.make_unpruned_constraint(g[0], g[1], ConstraintKind::COINCIDENT, list);
+        assert!(s.splitting_equivalence(coincident));
+        (s, [g[0], g[1], g[2]])
+    }
+
+    /// The d nodes of the type `kind` between the nodes `a` and `b`, in the bonds of `a` from the head. O(n).
+    fn d_nodes_between(s: &System<TestApp>, a: Id<GNode>, b: Id<GNode>, kind: ConstraintKind) -> Vec<Id<DNode>> {
+        nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[a].bonds)
+            .into_iter()
+            .filter(|&h| s.bond_partner_g(h) == b && s.d_nodes[s.bonds[h].d_node].kind == kind)
+            .map(|h| s.bonds[h].d_node)
+            .collect()
+    }
+
+    #[test]
+    fn a_class_of_lines_with_no_chain_of_angles_gets_a_required_parallel() {
+        let (mut s, l) = coincident_lines(false);
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
+        assert!(d_nodes_between(&s, l[0], l[1], ConstraintKind::PARALLEL).is_empty());
+        let nodes = s.globals.node_counter;
+        s.add_required_parallels(main, l[0], list);
+        // The stack has the line 2 at its top: the line 1 gets the PARALLEL to the line 2.
+        let parallel = d_nodes_between(&s, l[0], l[1], ConstraintKind::PARALLEL);
+        assert_eq!(parallel.len(), 1);
+        let d = parallel[0];
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert_eq!((s.bonds[h1].g_node, s.bonds[h2].g_node), (l[0], l[1]));
+        assert_eq!(s.d_lists[list].head(), Some(d));
+        assert_eq!(
+            (s.d_nodes[d].flags, s.d_nodes[d].rows, s.d_nodes[d].properties),
+            (8, 1, 8)
+        );
+        assert_eq!(s.globals.node_counter, nodes + 1);
+        // The new PARALLEL joins the class, thus a second call makes no PARALLEL.
+        s.add_required_parallels(main, l[1], list);
+        assert_eq!(s.globals.node_counter, nodes + 1);
+    }
+
+    #[test]
+    fn a_chain_of_parallels_through_a_third_line_gives_no_required_parallel() {
+        let (mut s, l) = coincident_lines(true);
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
+        let nodes = s.globals.node_counter;
+        let mut flagged = vec![l[1]];
+        s.flood_equivalence_angles_from(l[1], &mut flagged, None);
+        assert_eq!(flagged, [l[1], l[2], l[0]]);
+        s.add_required_parallels(main, l[0], list);
+        assert_eq!(s.globals.node_counter, nodes);
+        assert!(d_nodes_between(&s, l[0], l[1], ConstraintKind::PARALLEL).is_empty());
+        // The flood from the line 1 gets back to the line 1 through no loop: the result is `false`.
+        assert!(!s.flood_equivalence_angles(l[0]));
+        // A required PARALLEL is a system PARALLEL with the bit 3 of +296 between two lines of one identity class.
+        let d = s.make_constraint(l[0], l[1], ConstraintKind::PARALLEL, list);
+        assert!(!s.split_required_parallel(d));
+        s.d_nodes[d].flags |= super::D_REQUIRED_PARALLEL;
+        let class = s.g_nodes[l[0]].identity_class.max(1);
+        s.g_nodes[l[0]].identity_class = class;
+        s.g_nodes[l[1]].identity_class = class;
+        assert!(s.split_required_parallel(d));
+        // The new PARALLEL closes a loop of angles through the line 3.
+        assert!(s.flood_equivalence_angles(l[0]));
+    }
+
+    #[test]
+    fn the_unsplit_of_a_class_erases_the_copies_and_the_children() {
+        let (mut s, p, coincident) = coincident_square();
+        let main = s.main;
+        let before = p.map(|g| bond_apps(&s, g));
+        let g_new = s.g_lists.insert(NodeList::new());
+        s.owner.insert(g_new, main);
+        let child = s.split_all_equivalent(main, p[0], g_new, &mut SplitFlags::default());
+        let other = s.split_child(p[4]).expect("the point 5 has a split child");
+        // The distance 10 of the corner 1 moves to the child, as `replace_edge` does.
+        let h = bond_of(&s, p[0], 10);
+        s.move_bond_to_g_node(h, child);
+        assert!(s.split_nodes.copies.values().all(|&o| o == coincident));
+        s.unsplit_child(child, p[0]);
+        assert!(!s.g_nodes.contains(child) && !s.g_nodes.contains(other));
+        assert!(s.split_nodes.copies.is_empty() && s.split_nodes.parent.is_empty());
+        assert!(s.split_nodes.children.values().all(Vec::is_empty));
+        assert!(nodes_of(&s.g_nodes, &s.g_lists, g_new).is_empty());
+        // The distance 10 goes back to the corner 1, behind the old head of its list.
+        let after = p.map(|g| bond_apps(&s, g));
+        assert_eq!(after[1..], before[1..]);
+        let mut sorted = [after[0].clone(), before[0].clone()];
+        for apps in &mut sorted {
+            apps.sort_unstable();
+        }
+        assert_eq!(sorted[0], sorted[1]);
+        s.g_lists.remove(g_new);
+    }
+
+    #[test]
+    fn the_alt_of_mark_resolved_is_the_head_of_the_set() {
+        // The fixed points 1 and 2, the free point 3 at the DISTANCE 10 and 11 from them, and the free point 4 on the
+        // point 3 (COINCIDENT 12). The head of the set of the points 3 and 4 is the point 3.
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([2.0, 0.0])),
+            (3, Shape::Point([1.0, 1.0])),
+            (4, Shape::Point([1.0, 1.0])),
+        ]);
+        let dims = [
+            (10, 1, 3, DType::Distance),
+            (11, 2, 3, DType::Distance),
+            (12, 3, 4, DType::Coincident),
+        ];
+        app.dimensions
+            .extend(dims.iter().map(|&(a, _, _, kind)| (a, (kind, 1.5))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for &(a, g1, g2, _) in &dims {
+            s.add_d(AppPtr::from_addr(a), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let main = s.main;
+        assert!(s.prepare(main, 6, false));
+        assert!(s.prepare_for_resolve(main, &[]));
+        // The point 3 is the head of its set: the code 6 with the point 3 in the alt.
+        assert_eq!(s.resolvable_with(g[2], false, true, true).0, 6);
+        assert_eq!(s.resolvable_with(g[2], false, true, true).2, g[2]);
+        // The point 4 resolves on the COINCIDENT with the code 4, with the alt or without it.
+        assert_eq!(s.resolvable(g[3], false, true).0, 4);
+        assert_eq!(
+            s.resolvable_with(g[3], false, true, true),
+            (4, s.resolvable(g[3], false, true).1, g[3])
+        );
+        // With the node in the alt, the level is the level of `mark_resolved`.
+        for x in [g[2], g[3]] {
+            let level = s.mark_resolved_with_alt(main, x, false, true);
+            let code = s.g_nodes[x].resolvable_type;
+            assert_eq!(
+                (level, code),
+                (s.mark_resolved(main, x, false, true), s.g_nodes[x].resolvable_type)
+            );
+            assert!(level > 0 && code > 0);
+        }
+    }
+
+    #[test]
+    fn the_last_test_of_a_marker_moves_the_split_sides_to_the_list() {
+        let (mut s, p) = square();
+        let main = s.main;
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
+        let m = s.split_nodes.markers[&marker];
+        // Two lines at +552 and +560 pass the test at once (`LABEL_22`).
+        for g in [m.a, m.b] {
+            s.geometry_mut(g).kind = GeometryKind::LINE;
+        }
+        let list = s.g_lists.insert(NodeList::new());
+        s.owner.insert(list, main);
+        assert!(s.verify_marker(main, marker, Some(list), None));
+        // The child a and the corner 1 go first, then the child b and the corner 4: the corner 4 is the head.
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, list), [p[3], m.b, p[0], m.a]);
+        for g in [m.a, m.b] {
+            s.geometry_mut(g).kind = GeometryKind::POINT;
+        }
+    }
+
+    #[test]
+    fn the_double_bond_of_the_square_stops_at_the_unmeasured_steps() {
+        let (mut s, p) = square();
+        let main = s.main;
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithoutAngles);
+        let r2 = s.split_nodes.markers[&marker].split;
+        assert_eq!((s.d_nodes[r2].kind.0, s.d_nodes[r2].rows), (super::TRANSLATION_BOND, 2));
+        let message = |result: std::thread::Result<i32>| {
+            let payload = result.expect_err("the port stops");
+            payload.downcast_ref::<String>().cloned().unwrap_or_default()
+        };
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond(marker)));
+        assert!(message(stop).contains("verify_double_bond of a double bond"));
+        // No end resolves: the next step is `DCM2_scale_or_affine`.
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond_in(main, marker)));
+        assert!(message(stop).contains("DCM2_scale_or_affine in verify_double_bond"));
+        // A second bond of the type 43 between the children gives the result 2 of the original.
+        let [h1, h2] = s.d_nodes[r2].bonds;
+        let (c1, c2) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
+        let list = s.partitions[main].system_dimensions;
+        s.make_unpruned_constraint(c1, c2, ConstraintKind(super::TRANSLATION_BOND), list);
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond_in(main, marker)));
+        assert!(message(stop).contains("two bonds of the type 43"));
     }
 
     #[test]

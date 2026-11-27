@@ -730,7 +730,16 @@ impl<F: Application> System<F> {
     /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
+    ///
+    /// # Panics
+    ///
+    /// For a `DCM2_copy_d_node` of `copy_bond` (slot 43, 0x3fe390, which calls slot 43 of the original): no scenario
+    /// of the port measured it (task B.5).
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
+        assert!(
+            !self.split_nodes.copies.contains_key(&d),
+            "DCM2_copy_d_node::set_output_status (0x3fe390) comes with task B.5"
+        );
         if self.d_is_directed(d) {
             self.directed_set_output_status(d);
             return;

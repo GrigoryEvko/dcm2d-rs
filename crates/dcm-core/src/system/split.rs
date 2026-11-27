@@ -1056,7 +1056,10 @@ impl Split {
     ///
     /// # Panics
     ///
-    /// For a frond reference (`make_frond_reference`, 0x9bdb30): this comes with task B.5.
+    /// Where the called functions panic.
+    ///
+    /// A frond from the root (the number 1) to the vertex with the number 2 is a frond reference. At the end of the
+    /// walk of the adjacency list, a frond reference gives [`Self::make_frond_reference`] and no multiple bond.
     pub fn split_the_tree(&mut self, v: VertexId) {
         let count = self.vertices[v].adjacency_count;
         let mut frond_reference = false;
@@ -1109,11 +1112,26 @@ impl Split {
             i += 1;
         }
         if count > 0 && frond_reference {
-            not_ported("make_frond_reference in split_the_tree", 0x9b_db30);
+            self.make_frond_reference();
+            return;
         }
         if count > 0 && multiple {
             let w = previous.expect("a multiple bond follows an edge");
             self.make_multiple_bond(v, w);
+        }
+    }
+
+    /// `DCM2_split::make_frond_reference()` (0x9bdb30): a new component of the type 2 (+1120) with the split-off type
+    /// 1 (+1116) and no father edge goes to the head of the component list. Then each edge of ESTACK, from the top,
+    /// goes off ESTACK and onto the component ([`Self::add_edge`]: the count +1112, the component +96 of the edge,
+    /// and the split-off type 2 after the fourth edge). The degrees of the vertices do not change. O(e) in the edges
+    /// of ESTACK.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2651): the line set object, with 3 edges on ESTACK.
+    pub fn make_frond_reference(&mut self) {
+        let c = self.new_component(2);
+        while let Some(e) = self.edge_stack.pop() {
+            self.add_edge(c, e);
         }
     }
 
@@ -1800,7 +1818,7 @@ impl<F: Application> System<F> {
         // object 3, 2 undoes the split, and 0 keeps the marker.
         let mut kept = Vec::new();
         while let Some(m) = markers.pop() {
-            match self.verify_double_bond(m) {
+            match self.verify_double_bond_in(p, m) {
                 1 => {
                     kept.push(m);
                     seeds.push(self.split_seed(m));
@@ -2157,6 +2175,38 @@ mod tests {
         assert!(s.prepare_for_resolve(main, &[]));
         s.passify_all_active(g[2]);
         (s, [g[0], g[1], g[2], g[3]])
+    }
+
+    #[test]
+    fn a_frond_reference_takes_each_edge_of_estack_into_a_new_component() {
+        let (_system, [l1, c2, c3, p4]) = tangent_circles();
+        let mut s = Split::new(SplitKind::LineSet);
+        let v: Vec<_> = [l1, c2, c3, p4].into_iter().map(|g| s.new_vertex(g)).collect();
+        let edges: Vec<_> = [(0, 1), (1, 2), (2, 3), (3, 0)]
+            .into_iter()
+            .map(|(a, b)| s.new_edge(v[a], v[b], None))
+            .collect();
+        let old = s.new_component(1);
+        s.edge_stack.extend(&edges);
+        let degrees: Vec<_> = s.vertices.iter().map(|x| x.degree).collect();
+        s.make_frond_reference();
+        let c = s.component_list[0];
+        assert_ne!(c, old);
+        // The top of ESTACK goes first, thus the first edge is the top of the component.
+        let component = &s.components[c];
+        assert_eq!(component.edges, [edges[3], edges[2], edges[1], edges[0]]);
+        assert_eq!(
+            (component.kind, component.added, component.split_off, component.father),
+            (2, 4, 2, None)
+        );
+        assert!(edges.iter().all(|&e| s.edges[e].component == Some(c)));
+        assert!(s.edge_stack.is_empty());
+        assert_eq!(s.vertices.iter().map(|x| x.degree).collect::<Vec<_>>(), degrees);
+        // Three edges keep the split-off type 1.
+        s.edge_stack.extend(&edges[..3]);
+        s.make_frond_reference();
+        let c = s.component_list[0];
+        assert_eq!((s.components[c].added, s.components[c].split_off), (3, 1));
     }
 
     #[test]
