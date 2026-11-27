@@ -25,6 +25,15 @@
 //! - In the next pass of the rules, `partition_concentrics` (0x48de50) from F goes through the new IDENTICAL to q,
 //!   then through the CONCENTRIC d nodes 1 and 117 to the circle 20. There the CONCENTRIC 31 of the circle and F is
 //!   redundant: `DCM2_d_node::prune(14)` (0x4145f0, with no helper object at +288) gives `true`.
+//! - In `process_statuses` at the abort 5202, the pruned CONCENTRIC 31 has the equivalence chain 117, 1, and 133
+//!   (`correct_pruned_status`, 0x4155b0), through the property bit 1 of the new IDENTICAL.
+//!
+//! The markers of the port and of the original agree from the abort 1 to the abort 5380 (measured with `gdb` on the
+//! original and with temporary prints in the port): the calls of the rule, each `prune_without_t_nodes` (0x4144f0)
+//! with its d node and its status, the estimates of the local `mark_resolved` (0x683c90, for example
+//! 0x3fcf400065cf9e06 at the abort 5002), `end_of_resolve`, `process_statuses`, and each `correct_pruned_status` of a
+//! pruned d node. The calls 3 and 4 of `DCM2_t_c_pl` (0x2e1fd0, at the aborts 5057 and 5134) get the inputs and give
+//! the transforms of the measured calls of the unit test of `construct::non_rigid`, in bits.
 
 use std::collections::HashSet;
 
