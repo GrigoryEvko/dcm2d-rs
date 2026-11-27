@@ -425,13 +425,29 @@ fn a_help_point_at_end_1_with_a_circle_at_end_0_stops() {
 }
 
 #[test]
-#[should_panic(
-    expected = "the transform of the states 4, 5, 8, and 13 in DCM2_dm_help_point (0x38c958) comes with task \
-                           G.7"
-)]
-fn the_help_point_in_the_state_4_stops() {
+fn the_help_point_in_the_state_4_with_identity_transforms_is_the_projection() {
     let (_, c, data) = distance_47(0);
-    let _ = dm_help_point(&c, &data, false, &mut HelpVector::default(), &view(), 0.0);
+    let mut hp = HelpVector::default();
+    assert!(dm_help_point(&c, &data, false, &mut hp, &view(), tolerances().accuracy));
+    assert_eq!(bits(hp.base), (0x3fe4_cff4_04b1_d757, 0x3fdb_bff0_0642_7473));
+}
+
+#[test]
+#[should_panic(expected = "DCM2_transform_2d::apply of DCM2_dm_help_point (0x38c995) comes with task G.7")]
+fn the_help_point_with_a_translation_stops() {
+    let (_, mut c, data) = distance_47(0);
+    c.slots.slots[0] = crate::model::transform::Transform2d {
+        tx: 1.0,
+        ..crate::model::transform::Transform2d::IDENTITY
+    };
+    let _ = dm_help_point(
+        &c,
+        &data,
+        false,
+        &mut HelpVector::default(),
+        &view(),
+        tolerances().accuracy,
+    );
 }
 
 #[test]

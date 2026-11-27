@@ -19,6 +19,7 @@ use crate::measure::help_root::help_turning_point;
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::GeometryKind;
+use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::system::compute::ln_projected_point;
 use crate::system::failure::rig::geometries_concentric;
@@ -469,8 +470,9 @@ const KEEP_END_1: u32 = 0x10_0000;
 ///      takes the byte as 0 (measured 0 in `x2_comsol_params`, step 129), thus v is the base vector. The manager
 ///      globals byte +34 is 0, thus the second read of `vector(true)` does not occur.
 ///   2. In a state that is not 0, T is `transform_from_start` (0x5b4a80): the slot of the state with no composition
-///      (the manager globals byte +33 is 0). If T is not the identity to E and Lg (`am_i_identity`), the original
-///      applies T to v.
+///      (the manager globals byte +33 is 0). The states 4, 5, 8, and 13 use `DCM2_geometry::transform` (the
+///      composition) if the g2 globals byte +136 is clear. If T is not the identity to E and Lg (`am_i_identity`),
+///      the original applies T to v. The port does not get the byte +136, thus it tests the two transforms.
 ///   3. For a circle (the type 2 or 12), the flag 0x20000 with no flag 0x80000 at end 0, or the flag 0x40000 with no
 ///      flag 0x100000 at end 1, mirrors v through the centre: v becomes 2·c − v.
 ///   4. The projection of v onto `g` (`DCM2_gm_projected_point`) replaces v, unless it fails. `hp` gets v.
@@ -479,9 +481,8 @@ const KEEP_END_1: u32 = 0x10_0000;
 ///
 /// - For an end with a help object on an ellipse class (slot 3 gives 3, the help parameter of `dimension_parameter`,
 ///   task B.3), and for an end with a help parameter on a geometry that is not an ellipse (task G.7).
-/// - In the states 4, 5, 8, and 13: `DCM2_geometry::transform` or `transform_from_start` with the g2 globals byte
-///   +136 (task G.7).
-/// - For a transform that is not the identity: `DCM2_transform_2d::apply` (0x38c995, task G.7).
+/// - For a transform that is not the identity: `DCM2_transform_2d::apply` (0x38c995, task G.7). In the states 4, 5,
+///   8, and 13, also if only one of the two transforms is not the identity.
 /// - For the panics of [`gm_projected_point`].
 pub fn dm_help_point(
     g: &BondGeometry,
@@ -505,15 +506,12 @@ pub fn dm_help_point(
     let mut v = vector_end.vector(view.state, false);
     let state = view.state;
     if state.0 != 0 {
-        if state.composes_with_slot_1() {
-            not_ported(
-                "the transform of the states 4, 5, 8, and 13 in DCM2_dm_help_point",
-                0x38_c958,
-                "G.7",
-            );
-        }
-        let t = g.slots.slots[state.slot()];
-        if !t.am_i_identity(view.epsilon, accuracy) {
+        let identity = |t: Transform2d| t.am_i_identity(view.epsilon, accuracy);
+        let from_start = identity(g.slots.slots[state.slot()]);
+        // The states 4, 5, 8, and 13 use `DCM2_geometry::transform` if the g2 globals byte +136 is clear, else
+        // `transform_from_start`. The port does not give the byte here, thus the two transforms must be the identity.
+        let composed = !state.composes_with_slot_1() || identity(g.transform(view));
+        if !(from_start && composed) {
             not_ported("DCM2_transform_2d::apply of DCM2_dm_help_point", 0x38_c995, "G.7");
         }
     }
