@@ -83,6 +83,10 @@ pub struct PlanState {
     /// of P and the line M, and of the COINCIDENT of M and the centre of C. `clean_up_nodes` (0x640850) empties the
     /// loop list.
     pub circle_on_line_loops: Vec<[Id<super::nodes::DNode>; 5]>,
+    /// The `DCM2_constraint_loop` objects ("copy_bond") that `copy_bond` (0x9b52f0) puts into the loop list of the
+    /// partition (+256): the splitting equivalence and its copy (the implied d node). `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub copy_bond_loops: Vec<[Id<super::nodes::DNode>; 2]>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
