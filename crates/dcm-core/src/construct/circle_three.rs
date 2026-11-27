@@ -124,15 +124,17 @@ pub fn current_signed_distance(b: &BondData) -> f64 {
 ///    (k² − (w · w)·(u2 · u3)²): one double root if max(Lg, L²) is more than the discriminant, else −1 for a
 ///    discriminant of 0 or less. Else the one value t = −(w · w)·0.5/k, or −1 if L > |k|.
 /// 5. If e < 0, the two values t change places. The two centres are f1 + (b·u2 − (t + e)·u3)/(u2 × u3).
-/// 6. The root is 4 + 1, plus 1 if the second centre is not farther from c than the first, plus 8 if
-///    (f1 − c) · u3 > −L, plus the 16 of step 1.
+/// 6. For two parallel lines (A > |u2 × u3|): the two centres of `parallel_centres`, or −1. The part 4 of step 7
+///    is then 4 only if the two centres are nearer than L.
+/// 7. The root is 4 + 1, plus 1 if the second centre is not farther from c than the first, plus 8 if
+///    (f1 − c) · u3 > −L, plus the 16 of step 1 (`cp_pl_l_root`).
 ///
-/// Measured with `gdb` in `x2_comsol_model1` (step 762): the root is 14.
+/// Measured with `gdb`: the root is 14 in `x2_comsol_model1` (step 762). In `x2_comsol_circles` (step 896), the two
+/// lines are parallel and the root is 2.
 ///
 /// # Panics
 ///
-/// For two parallel lines (A > |u2 × u3|, decompiled lines 198 to 264): task K.5. Also as
-/// [`current_signed_distance`].
+/// As [`current_signed_distance`], and as `valid_radius` for a radius of about 0 in `parallel_centres`.
 #[must_use]
 pub fn r_cp_pl_l(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
     let globals = a1.globals;
@@ -168,7 +170,11 @@ pub fn r_cp_pl_l(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
     let cosine = u2.dot(u3);
     let sine = u2.cross(u3);
     if !jbe(a, sine.abs()) {
-        not_ported_root("the parallel lines of DCM2_r_cp_pl_l", 0x2e_81c0, "K.5");
+        let Some((p1, p2)) = parallel_centres(a1, [f1, f2, f3], [u2, u3], [v41, d1, d2]) else {
+            return -1;
+        };
+        let close = if l > (p1 - p2).length() { 4 } else { 0 };
+        return cp_pl_l_root(a1, f1, u3, [p1, p2], near + close);
     }
     let b = w3.cross(u3) + v41;
     let e = (d2 - d1) + w2.cross(u2);
@@ -206,11 +212,66 @@ pub fn r_cp_pl_l(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
         f1 + Vec2::new(v.x / sine, v.y / sine)
     };
     let (p1, p2) = (centre(t1), centre(t2));
+    cp_pl_l_root(a1, f1, u3, [p1, p2], near + 4)
+}
+
+/// The two centres of `DCM2_r_cp_pl_l` for two parallel lines (A > |u2 × u3|, 0x2e846b thru 0x2e87cf). The result is
+/// `None` for the root −1. O(1).
+///
+/// The arguments are the partners f, the directions u2 and u3, and the values v41 = (m3 − f3) × u3 (with its sign of
+/// step 2 of [`r_cp_pl_l`]), d1, and d2.
+///
+/// 1. s is 1 if u2 · u3 > 0, else −1. The radius is ρ = v41·s + (f3 − f2) × u2 − d2. If `valid_radius` refuses ρ:
+///    `None`.
+/// 2. With n = (u2.y, −u2.x): k = (f2 × u2) + (d2 + ρ), and q = k·n − f1. With a = −u2 · f1, the discriminant is
+///    x = a² − (q · q − (ρ + d1)²).
+/// 3. If max(Lg²/E, 2·|q × u2|·L) is more than |x|: the one value t = −a. Else `None` for x ≤ 0, and the two values
+///    √x − a and −a − √x.
+/// 4. The two centres are k·n + t·u2.
+///
+/// # Panics
+///
+/// As `valid_radius` for a radius of about 0.
+fn parallel_centres(a1: &BondData, f: [Vec2; 3], u: [Vec2; 2], values: [f64; 3]) -> Option<(Vec2, Vec2)> {
+    let globals = a1.globals;
+    let (l, e, lg) = (globals.linear, globals.epsilon, globals.accuracy);
+    let ([f1, f2, f3], [u2, u3], [v41, d1, d2]) = (f, u, values);
+    let sign = if u2.dot(u3) > 0.0 { 1 } else { -1 };
+    let radius = v41 * f64::from(sign) + (f3 - f2).cross(u2) - d2;
+    if !super::circle_centre::valid_radius(radius, l) {
+        return None;
+    }
+    let k = f2.cross(u2) + (d2 + radius);
+    let a = (-u2).dot(f1);
+    let normal = Vec2::new(u2.y, -u2.x);
+    let q = normal * k - f1;
+    let x = a * a - (q.dot(q) - (radius + d1) * (radius + d1));
+    let along = q.cross(u2).abs();
+    let tolerance = maxsd(lg * lg / e, (along + along) * l);
+    let (t1, t2) = if tolerance > x.abs() {
+        (-a, -a)
+    } else {
+        if jbe(x, 0.0) {
+            return None;
+        }
+        let root = d3u::maths::sqrt(x);
+        (root - a, -a - root)
+    };
+    let centre = |t: f64| normal * k + u2 * t;
+    Some((centre(t1), centre(t2)))
+}
+
+/// The end of `DCM2_r_cp_pl_l` (`LABEL_12`, 0x2e87d3) for the two centres `p` and the part `base` of the root. O(1).
+///
+/// The root is `base + [|p2 − c| ≤ |p1 − c|] + 1 + 8·[(f1 − c) · u3 > −L]`, with c the centre of the circle of `a1`.
+/// The compare of the lengths is `comisd` with `setbe`, thus a NaN gives 1.
+fn cp_pl_l_root(a1: &BondData, f1: Vec2, u3: Vec2, p: [Vec2; 2], base: i32) -> i32 {
+    let l = a1.globals.linear;
     let c = a1.gm_value();
-    let first = (p1 - c).length();
-    let second = (p2 - c).length();
+    let first = (p[0] - c).length();
+    let second = (p[1] - c).length();
     let side = (f1 - c).dot(u3);
-    near + 4 + i32::from(jbe(second, first)) + 1 + 8 * i32::from(side > -l)
+    base + i32::from(jbe(second, first)) + 1 + 8 * i32::from(side > -l)
 }
 
 #[cfg(test)]
@@ -298,12 +359,34 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the parallel lines of DCM2_r_cp_pl_l (0x2e81c0)")]
-    fn two_parallel_lines_are_not_ported() {
+    fn two_parallel_lines_give_the_centres_on_the_line_of_the_centre() {
+        // The tangent line y = 0, the line y = 1 of the centre, the radius 1, and the point (0.6, 1.8): the centres
+        // (1.2, 1) and (0, 1).
+        let [_, _, b2] = model1();
+        let (f, u) = (
+            [Vec2::new(0.6, 1.8), Vec2::ZERO, Vec2::new(0.0, 1.0)],
+            [Vec2::new(1.0, 0.0); 2],
+        );
+        let (p1, p2) = parallel_centres(&b2, f, u, [0.0, 0.0, -2.0]).expect("two centres");
+        assert!((p1 - Vec2::new(1.2, 1.0)).length() < 1.0e-12, "{p1:?}");
+        assert!((p2 - Vec2::new(0.0, 1.0)).length() < 1.0e-12, "{p2:?}");
+        // The point (0, 2) gives one double root, thus the two centres are the same.
+        let f = [Vec2::new(0.0, 2.0), Vec2::ZERO, Vec2::new(0.0, 1.0)];
+        let (p1, p2) = parallel_centres(&b2, f, u, [0.0, 0.0, -2.0]).expect("one centre");
+        assert_eq!((p1, p2), (Vec2::new(0.0, 1.0), Vec2::new(0.0, 1.0)));
+        // The point (0, 3) is too far: no centre. A negative radius: no centre.
+        let f = [Vec2::new(0.0, 3.0), Vec2::ZERO, Vec2::new(0.0, 1.0)];
+        assert_eq!(parallel_centres(&b2, f, u, [0.0, 0.0, -2.0]), None);
+        assert_eq!(parallel_centres(&b2, f, u, [0.0, 0.0, 1.0]), None);
+    }
+
+    #[test]
+    fn two_parallel_lines_give_a_root() {
         let [mut b0, b1, b2] = model1();
         let u = b1.gm_direction_f();
         b0.fixed = Some(line((0.0, 0.0), (u.x, u.y)));
-        let _ = r_cp_pl_l(&b2, &b1, &b0);
+        let root = r_cp_pl_l(&b2, &b1, &b0);
+        assert!(root == -1 || (1..=31).contains(&root), "{root}");
     }
 
     #[test]
