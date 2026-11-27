@@ -28,13 +28,31 @@
 //!    `cargo run -p dcm-oracle --example import_journal -- scenario /tmp/x2/j_m1.0.jou x2_comsol_model1
 //!    crates/dcm-oracle/scenarios/x2_comsol_model1.json "DESCRIPTION"`
 //! 5. Do a check of the scenario. Play it on the original under `gdb` with a journal, and compare the two normal
-//!    forms with `diff`. The `gdb` script (`/tmp/x2/play_journal.gdb`) stops at `DCM_register_frustum_functions`, and
-//!    calls `DCM_journal_by_name((void*)$rdi, "/tmp/x2/play.jou", 1, 0)` (notes, section 125.1):
+//!    forms with `diff`. The `gdb` script (`/tmp/x2/play_journal.gdb`, the script below) stops at
+//!    `DCM_register_frustum_functions`, and starts a journal of the play (notes, section 125.1):
 //!    `gdb -q -batch -x /tmp/x2/play_journal.gdb --args target/debug/examples/play
 //!    crates/dcm-oracle/scenarios/x2_comsol_model1.json`, then
 //!    `cargo run -p dcm-oracle --example import_journal -- normal /tmp/x2/j_m1.0.jou > /tmp/x2/n_comsol.txt`,
 //!    `cargo run -p dcm-oracle --example import_journal -- normal /tmp/x2/play.jou > /tmp/x2/n_play.txt`, and
 //!    `diff /tmp/x2/n_comsol.txt /tmp/x2/n_play.txt`. Do the check again with `DCM_ORACLE_MATHS=libimf`.
+//!
+//!    ```text
+//!    set language c
+//!    set pagination off
+//!    set confirm off
+//!    set breakpoint pending on
+//!    set debuginfod enabled off
+//!    catch load libdcu2d
+//!    run
+//!    delete
+//!    break DCM_register_frustum_functions
+//!    continue
+//!    set $sys = (long)$rdi
+//!    call (int)DCM_journal_by_name((void*)$sys, "/tmp/x2/play.jou", 1, 0)
+//!    delete
+//!    continue
+//!    quit
+//!    ```
 //! 6. Add the name to the list of [`crate::for_each_scenario`], and write the records with
 //!    `DCM_ORACLE_ONLY=x2_ DCM_ORACLE_BLESS=1 cargo test -p dcm-oracle --test scenarios` (and again with
 //!    `DCM_ORACLE_MATHS=libimf`). Then run `cargo test -p dcm-oracle --test port -- --nocapture`, and add the floors.
