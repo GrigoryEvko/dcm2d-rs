@@ -64,6 +64,7 @@ dependencies = [
 name = "dcm-capi"
 version = "0.1.0"
 dependencies = [
+ "d3u",
  "dcm",
  "dcm-core",
  "dcm-frustum",

@@ -86,9 +86,15 @@ fn panic_text(payload: &(dyn Any + Send)) -> String {
 }
 
 /// Run `work`, and return `None` if it panics. The text of the panic goes to the standard error stream.
+///
+/// A panic can stop the core between a record and a send of the read log of the geometries with no cache, which is a
+/// log of the thread (`dcm_core::construct::geometry::record_frustum_read`). The failed system does no more work, but
+/// a different system of the same thread sends the log at its next refresh. Thus the reads of the failed system go,
+/// so that they cannot go to the application of a different system.
 fn caught<R>(name: &str, work: impl FnOnce() -> R) -> Option<R> {
     catch_unwind(AssertUnwindSafe(work))
         .map_err(|payload| {
+            let _ = dcm_core::construct::geometry::take_frustum_reads();
             eprintln!(
                 "dcm-capi: {name}: the port panicked: {}. The system is failed and does no more work.",
                 panic_text(payload.as_ref())
@@ -444,4 +450,39 @@ pub unsafe extern "C" fn dcm2_set_all_numerical(ds: *mut c_void, on: c_int) {
     let work = |system: &mut System<CApp>| system.globals.all_numerical = on != 0;
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds.cast(), "DCM2_set_all_numerical", (), work) }
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+    use dcm_core::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
+    use dcm_types::AppPtr;
+
+    use super::caught;
+
+    #[test]
+    fn a_panic_removes_the_reads_that_the_failed_system_did_not_send() {
+        let _ = take_frustum_reads();
+        let result = caught("a test call", || {
+            record_frustum_read(FrustumRead::LinePoint(AppPtr::from_addr(7), Vec2::new(1.0, 2.0)));
+            panic!("a stop of the port in the middle of a refresh");
+        });
+        assert_eq!(result, None::<()>, "the panic gives no result");
+        assert!(
+            take_frustum_reads().is_empty(),
+            "a different system of the thread must not get the reads of the failed system"
+        );
+    }
+
+    #[test]
+    fn a_call_with_no_panic_keeps_its_reads() {
+        let _ = take_frustum_reads();
+        let read = FrustumRead::LinePoint(AppPtr::from_addr(9), Vec2::new(3.0, 4.0));
+        assert_eq!(caught("a test call", || record_frustum_read(read)), Some(()));
+        assert_eq!(
+            take_frustum_reads(),
+            [read],
+            "the reads of a call with no panic stay for the send"
+        );
+    }
 }
