@@ -11,6 +11,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 use crate::system::System;
+use crate::system::local_subdiagram::new_local_subdiagram_of_kind;
 use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The bit of d node +296 with which the sign of the value follows the root of chirality 1.
@@ -117,21 +118,22 @@ impl<F: Application> System<F> {
     ///    subdiagram of `g`. Each other case stays: without the correct s indices, `a_localised_solving_mode` is
     ///    `false`, thus `disconnector_s_index` does not run.
     ///
-    /// The case 1 of the original: `DCM2_local_subdiagram(system, g, +292, false, false)` (0x6839b0) and
-    /// `mark_resolved(&v, false)` (0x683c90). If the result is 1, v with `set_case_from_value` is the result. Else the
-    /// result is `define_from_single_double(0.0)`.
+    /// The case 1 of the original (decompiled lines 727 to 745): `DCM2_local_subdiagram(system, g, +292, false,
+    /// false)` (0x6839b0, [`new_local_subdiagram_of_kind`]) and `mark_resolved(&v, false)` (0x683c90,
+    /// [`Self::local_mark_resolved`]) with v = 0.0. If the result is 1, v with `set_case_from_value` is the result.
+    /// Else the result is `define_from_single_double(0.0)`, the case 3 with 0.0.
     ///
-    /// Measured with `gdb` (0x58d7e3, 0x910044, and 0x910b56): the bonds of `x2_comsol_model1` (step 762) are the
-    /// centre with a COINCIDENT to a line (+129 = 1), the circle with a COINCIDENT to a point, and the circle with a
-    /// TANGENT to a line. The s index of the solver is the case 1. The local subdiagram has 2 members (the centre and
-    /// the circle), 4 v records, 3 fixed neighbours, n = 3, and m = 3. `mark_resolved` gives 1 and
-    /// 0x3fc822161b75eddd. The seven calls of `x2_comsol_circles` also give the case 1.
+    /// Measured with `gdb` (0x58d7e3, 0x910044, 0x910b33, and 0x910b56): the bonds of `x2_comsol_model1` (step 762)
+    /// are the centre with a COINCIDENT to a line (+129 = 1), the circle with a COINCIDENT to a point, and the circle
+    /// with a TANGENT to a line. The s index of the solver is the case 1. The set bond type of the circle is 0. The
+    /// local subdiagram has 2 members (the centre and the circle), 4 v records, 3 fixed neighbours, n = 3, and
+    /// m = 3. `mark_resolved` gives 1 and 0x3fc822161b75eddd. The seven calls of `x2_comsol_circles` also give the
+    /// case 1.
     ///
     /// # Panics
     ///
-    /// For the correct s indices (task K.5), for the local subdiagram of a node with bonds (task N.3), and as the
-    /// functions of the steps.
-    pub(crate) fn three_bond_s_index(&self, g: Id<GNode>, h: [Id<Bond>; 3]) -> SIndex {
+    /// For the correct s indices (task K.5), and as the functions of the steps.
+    pub(crate) fn three_bond_s_index(&mut self, g: Id<GNode>, h: [Id<Bond>; 3]) -> SIndex {
         if self.geometry(g).kind == GeometryKind::ELLIPSE {
             return SIndex::new(SIndexCase::LARGE);
         }
@@ -149,12 +151,18 @@ impl<F: Application> System<F> {
         let s = solver.s_index(true);
         match s.case {
             SIndexCase::LARGE => SIndex::new(SIndexCase::LARGE),
-            SIndexCase::NO_VALUE => not_in_slice(
-                "DCM2_local_subdiagram::mark_resolved of the s index of a node with bonds \
-                 (DCM2_g_node::collect_local_subdiagram, 0x684c40)",
-                0x91_0b51,
-                "N.3",
-            ),
+            SIndexCase::NO_VALUE => {
+                let mut sub = new_local_subdiagram_of_kind(g, self.g_nodes[g].set_bond_type);
+                let mut estimate = 0.0;
+                let mut index = s;
+                if self.local_mark_resolved(&mut sub, &mut estimate, false) == 1 {
+                    index.value = estimate;
+                    index.set_case_from_value();
+                } else {
+                    index.define_from_single_double(0.0);
+                }
+                index
+            }
             _ => s,
         }
     }
@@ -172,6 +180,7 @@ mod tests {
     use crate::model::kinds::GeometryKind;
     use crate::resolve::s_index::{SIndex, SIndexCase};
     use crate::system::System;
+    use crate::system::local_subdiagram::new_local_subdiagram_of_kind;
     use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
@@ -276,7 +285,7 @@ mod tests {
     fn a_variable_circle_gives_its_geometry_to_the_solver() {
         // The CONCENTRIC is to the centre and the two bonds have 3 rows: `s_index_from_two_non_rigid` gives the case
         // 3 with 1.0, as measured in `c8_radius_drag`.
-        let (s, c) = circle_in_the_heap();
+        let (mut s, c) = circle_in_the_heap();
         assert!(s.a_variable_circle(c));
         let index = s.calculate_s_index(c);
         assert_eq!(index.case, SIndexCase::VALUE);
@@ -350,18 +359,37 @@ mod tests {
     fn the_three_bonds_of_the_arc_go_to_the_local_subdiagram() {
         // The tangent line of `x2_comsol_model1`: the root of the code 21981 is not −1, and |u2 · u3| > A gives the
         // case 1 of `s_cp_pp_l`.
-        let (s, c, h) = arc(model1_tangent());
+        let (mut s, c, h) = arc(model1_tangent());
         let loaded = h.map(|x| s.load_into_bond_with_node(x, c, true).0);
         let rows = loaded.map(|b| (b.kind.0, b.to_centre, b.moving_kind.0));
         // The rows of the `gdb` measure at 0x58d7e3 (+92, +129, and +140).
         assert_eq!(rows, [(6, true, 0), (6, false, 2), (7, false, 2)]);
-        let text = panic_text(|| {
-            let _ = s.three_bond_s_index(c, h);
-        });
-        assert!(
-            text.contains("DCM2_local_subdiagram::mark_resolved") && text.contains("N.3"),
-            "{text}"
-        );
+        // The CONCENTRIC of the circle and its centre, as in `x2_comsol_model1`. Without the concentric classes it is
+        // not a set bond of the kind 0, thus the rows of the circle (4) are more than the limit 3 of the kind 0. The
+        // walk fails, the subdiagram has no member, and the result is the case 3 with 0.0.
+        let centre = s.bonds[h[0]].g_node;
+        s.app.dimensions.insert(13, (DType::Concentric, 0.0));
+        let concentric = s.add_d(AppPtr::from_addr(13), c, centre).expect("add_d gives a node");
+        s.d_nodes[concentric].rows = 2;
+        let index = s.three_bond_s_index(c, h);
+        assert_eq!((index.case, index.value.to_bits()), (SIndexCase::VALUE, 0));
+        // With the concentric classes, the walk goes through the CONCENTRIC to the centre.
+        s.g_nodes[c].classes[1] = 1;
+        s.g_nodes[centre].classes[1] = 1;
+        let mut sub = new_local_subdiagram_of_kind(c, s.g_nodes[c].set_bond_type);
+        assert_eq!(sub.local_kind, Some(0));
+        let mut estimate = 0.0;
+        assert_eq!(s.local_mark_resolved(&mut sub, &mut estimate, false), 1);
+        let shape = (sub.n, sub.m, sub.side, sub.g.len(), sub.v.len(), sub.fixed.len());
+        assert_eq!(shape, (3, 3, 3, 2, 4, 3));
+        assert_eq!((sub.g[0].node, sub.g[1].node), (centre, c));
+        // The rank test restores the geometries, thus the case 1 of the solver gives the same estimate again.
+        let index = s.three_bond_s_index(c, h);
+        assert_eq!(index.value.to_bits(), estimate.to_bits());
+        let mut expected = SIndex::new(SIndexCase::NO_VALUE);
+        expected.value = estimate;
+        expected.set_case_from_value();
+        assert_eq!(index, expected);
     }
 
     #[test]
@@ -397,7 +425,7 @@ mod tests {
         // `construct::circle_three`), and the s index is the case 0. With the geometry of the bond 0 (a point), the
         // solver gives the case 1 with no root.
         let v = CENTRE_LINE.map(bits);
-        let (s, c, h) = arc((POINT.map(bits), [v[1], -v[0]]));
+        let (mut s, c, h) = arc((POINT.map(bits), [v[1], -v[0]]));
         let index = s.three_bond_s_index(c, h);
         assert_eq!(index, SIndex::new(SIndexCase::NOT_RESOLVABLE));
         assert_eq!(index.value.to_bits(), (-1.0_f64).to_bits());
@@ -421,6 +449,29 @@ mod tests {
             text.contains("add_support_relationships") && text.contains("K.5"),
             "{text}"
         );
+    }
+
+    /// The codes 22, 23, 28, and 29 give `define_from_single_double` of the value of the s index data of the node, which
+    /// the local subdiagram of `determine_resolve_level` writes. The bonds do not count.
+    #[test]
+    fn the_code_23_gives_the_s_index_of_the_node() {
+        let (mut s, c, _) = circle();
+        s.g_nodes[c].resolvable_type = 23;
+        s.g_nodes[c].s_index = bits(0x3fd8_7221_91a0_2d5f);
+        let index = s.calculate_s_index(c);
+        assert_eq!(
+            (index.case, index.value.to_bits()),
+            (SIndexCase::VALUE, 0x3fd8_7221_91a0_2d5f)
+        );
+        s.g_nodes[c].resolvable_type = 22;
+        s.g_nodes[c].s_index = -0.5;
+        assert_eq!(s.calculate_s_index(c).case, SIndexCase::NOT_RESOLVABLE);
+        s.g_nodes[c].s_index = 1.75;
+        let large = SIndex {
+            value: 1.75,
+            case: SIndexCase::LARGE,
+        };
+        assert_eq!(s.calculate_s_index(c), large);
     }
 
     #[test]

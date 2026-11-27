@@ -109,11 +109,27 @@ impl<F: Application> System<F> {
     /// For an alias parametric seed (the freedom counter a7 of the original), and for the panics of the walk.
     #[must_use]
     pub fn collect_local_data(&self, seed: Id<GNode>) -> Option<LocalData> {
+        let kind = if self.geometry(seed).kind.0 == 1 { 3 } else { 1 };
+        self.collect_local_data_of_kind(seed, kind)
+    }
+
+    /// The walk of [`Self::collect_local_data`] with the set bond type `kind` (+3680) of the constructor 0x6839b0.
+    /// The two bytes +3674 and +3678 of that constructor are 0 for its only caller (`calculate_s_index`, 0x910b33),
+    /// thus the walk is the walk of the constructor 0x683910 with a different kind. O(n²) as the walk.
+    ///
+    /// The kind 0 (the CONCENTRIC sets) gives the limit 3 for each node of the walk. Measured with `gdb` in
+    /// `x2_comsol_model1` (step 762): the circle with the kind 0 gives the members (the centre point, the circle) and
+    /// three fixed neighbours (two lines, a point).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::collect_local_data`].
+    #[must_use]
+    pub fn collect_local_data_of_kind(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
         assert!(
             !self.an_alias_parametric(seed),
             "DCM2_g_node::collect_local_subdiagram (0x684c40) of an alias parametric seed comes with task N.3"
         );
-        let kind = if self.geometry(seed).kind.0 == 1 { 3 } else { 1 };
         let mut data = LocalData::default();
         self.local_walk(seed, seed, &mut data, kind, 0, None).then_some(data)
     }
@@ -146,9 +162,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that the scenarios do not reach: a node with offsets (`n_offsets`), a partner of the star type
-    /// 15, an internal equal dimension (d +288), a variable of a chain, a variable r node, the FOA solve
-    /// (`solving_for_foa`), and the panics of `count_v`.
+    /// For the paths that the scenarios do not reach: a partner of the star type 15, an internal equal dimension
+    /// (d +288), a variable of a chain, and the panics of `count_v`. The port has no variable r node and no FOA solve
+    /// (`solving_for_foa` is false), thus the walk does not test them.
+    ///
+    /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
+    /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
+    /// example the type 19). Thus the walk does not test them.
     fn local_walk(
         &self,
         seed: Id<GNode>,
@@ -453,6 +473,30 @@ mod tests {
         let [d3, ..] = m.d;
         m.s.dimension_variables.remove(&d3);
         assert!(m.s.collect_local_data(m.point).is_none());
+    }
+
+    /// The kind 0 of the constructor 0x6839b0 gives the limit 3 for each node. Thus the point with three rows of its own
+    /// fails with the kind 1 (its two freedoms) and succeeds with the kind 0. A subdiagram of that kind walks with it.
+    #[test]
+    fn the_kind_0_gives_the_limit_3() {
+        let mut m = point_model();
+        let [d3, d6, d8] = m.d;
+        m.s.dimension_variables.remove(&d3);
+        assert!(m.s.collect_local_data_of_kind(m.point, 1).is_none());
+        let data =
+            m.s.collect_local_data_of_kind(m.point, 0)
+                .expect("the walk with the limit 3 succeeds");
+        let v = |d| LocalV::V(VNode::D(d));
+        assert_eq!(
+            (data.members.clone(), data.v.clone()),
+            (vec![m.point], vec![v(d8), v(d6), v(d3)])
+        );
+        let mut sub = super::super::new_local_subdiagram_of_kind(m.point, 0);
+        m.s.collect_local_members(&mut sub);
+        assert_eq!((sub.g.len(), sub.v.len(), sub.fixed.len()), (1, 3, 3));
+        let mut plain = super::super::new_local_subdiagram(m.point);
+        m.s.collect_local_members(&mut plain);
+        assert!(plain.g.is_empty() && plain.local_kind.is_none());
     }
 
     /// A fixed partner is a fixed neighbour, and a fixed seed gives no member.

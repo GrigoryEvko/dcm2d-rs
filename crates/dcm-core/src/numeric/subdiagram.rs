@@ -321,6 +321,10 @@ pub struct Subdiagram {
     /// `DCM2_set_force_min_dist_drag`, 0 in the port), or slot 64 of a subdiagram class with a different function.
     /// With it, `second_derivatives` (0x6f2fb0) adds the second derivatives of the rows.
     pub flag_359: bool,
+    /// The set bond type (+3680) of a `DCM2_local_subdiagram` of the constructor 0x6839b0, which gives the kind of
+    /// the walk of `collect_members` (slot 96, 0x686440). `None` for the constructor 0x683910, which writes 3 for a
+    /// line seed and 1 for each other seed, and for each other subdiagram.
+    pub local_kind: Option<i32>,
 }
 
 impl Subdiagram {
@@ -378,6 +382,7 @@ impl Subdiagram {
             partition: None,
             min_rows: Vec::new(),
             flag_359: false,
+            local_kind: None,
         }
     }
 

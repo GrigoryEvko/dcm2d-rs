@@ -53,23 +53,14 @@
 /// (lock of 13, lock of 21) makes the internal line of 21 first, and the unknown list before the first resolve is
 /// (internal line, 21, 7, 6, 4, 1, 9, internal line, 13, 2). Measured with `gdb` in `empty_unknown_list` (0x640260).
 ///
-/// The two rows of `x2_comsol_measure` (task X.7): in the first resolve, the original gives two plain g nodes the local
-/// subdiagram path of `DCM2_g_node::determine_resolve_level` (0x908a00). There, `DCM2_local_subdiagram::mark_resolved`
-/// (0x683c90) calls `DCM2_subdiagram::resolvable` two times, and each call asks `abort_dcm` two times (measured with
-/// `gdb`). The port resolves the two g nodes on the usual path, thus its solve has 4 `abort_dcm` callbacks fewer. The
-/// other callers of `abort_dcm` give the same counts in the two solves.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "x2_comsol_measure",
-        371,
-        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
-    ),
-    (
-        "x2_comsol_measure_with_queries",
-        371,
-        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
-    ),
-];
+/// Task N.3 part x removed the two rows of `x2_comsol_measure`. In the first resolve, the original gives the two free
+/// points the local subdiagram path of `DCM2_g_node::determine_resolve_level` (0x908a00), where
+/// `DCM2_local_subdiagram::mark_resolved` (0x683c90) asks `abort_dcm` two times for each point. The cause of the
+/// difference was the count V of the resolving util: `check_set_resolvable` (0x900300) writes the count of the active
+/// bonds of the members with a variable (v61), and the port wrote 0. With V = 1 (the DISTANCE with its variable),
+/// `locally_numerical_resolvable` (0x909090) gives the code 23, as in the original (measured with `gdb`: LABEL_120 of
+/// `resolvable`, 0x90a110, then `locally_resolvable`).
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
 /// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers
@@ -77,34 +68,30 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
 /// Each line from the known line must have this offset, and the normal forms with no line numbers must agree in full
 /// (refer to `tests/journal.rs`).
 ///
-/// The rows of `j7_comsol_variable_journal` (task N.3): the measure system of `x2_comsol_measure` with no
-/// `DCM_OP_ABORT_ON`. In the first resolve, `DCM2_local_subdiagram::mark_resolved` (0x683c90) of the original calls
+/// Task N.3 part x removed the two rows of `j7_comsol_variable_journal`, the measure system of `x2_comsol_measure` with
+/// no `DCM_OP_ABORT_ON`. In the first resolve, `DCM2_local_subdiagram::mark_resolved` (0x683c90) calls
 /// `DCM2_subdiagram::resolvable`, whose `DCM2_matrix_rank` calls `DCM2_internal_maths_frustum::form_nr_svd` two times.
 /// Each call takes a journal line number (`D3U_journaller::next_line`, 0xb6aff0) and writes no line, because the
-/// journal has no `DCM_JOU_OPT_MATHS_FRU_ON` (measured with `gdb`: the numbers 58 and 59). The port resolves the g nodes
-/// on the usual path, thus each line number after them is 2 less.
-pub const KNOWN_JOURNAL_DIFFERENCES: &[(&str, usize, usize, i32, &str)] = &[
-    (
-        "j7_comsol_variable_journal",
-        0,
-        128,
-        2,
-        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
-    ),
-    (
-        "j7_comsol_variable_journal_with_queries",
-        0,
-        128,
-        2,
-        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
-    ),
-];
+/// journal has no `DCM_JOU_OPT_MATHS_FRU_ON` (measured with `gdb`: the numbers 58 and 59). The port takes these
+/// numbers in the rank of a subdiagram, and it gives the two points the local subdiagram path (refer to
+/// [`KNOWN_DIFFERENCES`]).
+pub const KNOWN_JOURNAL_DIFFERENCES: &[(&str, usize, usize, i32, &str)] = &[];
 
 /// The known difference of the journal `k` of a scenario variant: the line, the offset of the line numbers, and the
 /// task, or `None`. O(n) in the length of the list.
 #[must_use]
 pub fn known_journal_difference(scenario: &str, k: usize) -> Option<(usize, i32, &'static str)> {
-    KNOWN_JOURNAL_DIFFERENCES
+    journal_difference_in(KNOWN_JOURNAL_DIFFERENCES, scenario, k)
+}
+
+/// The row of the journal `k` of a scenario variant in the list `known`, as [`known_journal_difference`] reads it.
+/// O(n) in the length of the list.
+fn journal_difference_in(
+    known: &[(&str, usize, usize, i32, &'static str)],
+    scenario: &str,
+    k: usize,
+) -> Option<(usize, i32, &'static str)> {
+    known
         .iter()
         .find(|(name, index, ..)| *name == scenario && *index == k)
         .map(|&(_, _, line, offset, task)| (line, offset, task))
@@ -132,7 +119,7 @@ pub const fn capi_index(index: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use super::{capi_index, known_difference, known_journal_difference};
+    use super::{capi_index, journal_difference_in, known_difference, known_journal_difference};
 
     #[test]
     fn a_known_difference_has_its_index_in_the_two_logs() {
@@ -143,11 +130,13 @@ mod tests {
 
     #[test]
     fn a_known_journal_difference_is_for_one_journal_of_a_variant() {
+        let known = [("j7_comsol_variable_journal", 0, 128, 2, "a task")];
         assert_eq!(
-            known_journal_difference("j7_comsol_variable_journal", 0).map(|(line, offset, _)| (line, offset)),
+            journal_difference_in(&known, "j7_comsol_variable_journal", 0).map(|(line, offset, _)| (line, offset)),
             Some((128, 2))
         );
-        assert_eq!(known_journal_difference("j7_comsol_variable_journal", 1), None);
-        assert_eq!(known_journal_difference("j1_b4_journal", 0), None);
+        assert_eq!(journal_difference_in(&known, "j7_comsol_variable_journal", 1), None);
+        assert_eq!(journal_difference_in(&known, "j1_b4_journal", 0), None);
+        assert_eq!(known_journal_difference("j7_comsol_variable_journal", 0), None);
     }
 }
