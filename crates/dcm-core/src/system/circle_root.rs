@@ -151,12 +151,12 @@ impl<F: Application> System<F> {
     /// are the geometries of the two ends, and `second` exchanges them. O(1).
     ///
     /// Two geometries with no radius give the root 0 before the help points (`measured_circle_root` tests the type bits
-    /// 0x404 first), also for an end with a help point, for example a point and an ellipse.
+    /// 0x404 first), also for an end with a help point, for example a point and an ellipse. A d node with a help point
+    /// gets [`crate::measure::help_root::measured_circle_root_with_help`].
     ///
     /// # Panics
     ///
-    /// For a dimension end with a help point and a geometry with a radius: the help-point branch needs
-    /// `DCM2_gm_turning_point` with the help points of the ends (task G.7, an open item).
+    /// For the panics of [`crate::measure::help_root::measured_circle_root_with_help`].
     #[must_use]
     pub fn dm_circle_root(&self, d: Id<DNode>, second: bool) -> CircleRoot {
         let node = &self.d_nodes[d];
@@ -166,14 +166,19 @@ impl<F: Application> System<F> {
         if !radius(g1) && !radius(g2) {
             return CircleRoot(0);
         }
-        assert!(
-            node.data.help_points == [false, false],
-            "the help-point branch of measured_circle_root (0x2b7070) comes with task G.7"
-        );
         if second {
             (g1, g2) = (g2, g1);
         }
         let globals = self.bond_globals();
+        if node.data.help_points != [false, false] {
+            return crate::measure::help_root::measured_circle_root_with_help(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                &node.data,
+                second,
+                &globals,
+            );
+        }
         measured_circle_root(
             &self.bond_geometry(g1),
             &self.bond_geometry(g2),

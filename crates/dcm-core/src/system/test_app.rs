@@ -65,6 +65,9 @@ pub struct TestApp {
     /// The code of `relative_transform_transform` for each relative transform pointer. A pointer with no code gets 0
     /// (specified).
     pub relative_transform_codes: HashMap<usize, i32>,
+    /// The help point of each (dimension pointer, geometry pointer): the answer of `dimension_point`. A pair with no
+    /// point gives `DCM_FALSE`. `dimension_point_update` changes it.
+    pub dimension_points: RefCell<HashMap<(usize, usize), [f64; 2]>>,
 }
 
 impl TestApp {
@@ -161,7 +164,7 @@ impl DimensionRead for TestApp {
     }
     fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]> {
         self.record(format!("dimension_point({}, {})", d.addr(), g.addr()));
-        None
+        self.dimension_points.borrow().get(&(d.addr(), g.addr())).copied()
     }
     fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
         self.record(format!("directed_distance({})", d.addr()));
@@ -226,6 +229,7 @@ impl HelpParameters for TestApp {
     }
     fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
         self.record(format!("dimension_point_update({}, {}, {point:?})", d.addr(), g.addr()));
+        self.dimension_points.borrow_mut().insert((d.addr(), g.addr()), point);
     }
     fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
         self.record(format!(

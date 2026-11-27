@@ -57,11 +57,14 @@ impl<F: Application> System<F> {
     ///
     /// The port has no equal derivative d node, thus the d node function goes to the v node function. That function
     /// calls `DCM2_dimension_data::set_undo_hp_for_dynamic(on)` (0x3871f0): the help object of each end gets +24 = `on`.
-    /// The port keeps the flag only for a help parameter. No function of the port reads the flag of a help vector,
-    /// because the reset of a help vector stops (task G.7).
+    /// The help parameter and the help vector keep the flag (`reset_for_compute` reads it in the states 4, 5, and 8).
     pub(crate) fn set_v_undo_for_dynamic(&mut self, v: VNode, on: bool) {
-        for end in self.data_mut(v).parameters.iter_mut().flatten() {
+        let data = self.data_mut(v);
+        for end in data.parameters.iter_mut().flatten() {
             end.help.undo_for_dynamic = on;
+        }
+        for end in data.vectors.iter_mut().flatten() {
+            end.undo_for_dynamic = on;
         }
     }
 

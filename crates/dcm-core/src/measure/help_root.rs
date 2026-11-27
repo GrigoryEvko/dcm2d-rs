@@ -1,0 +1,312 @@
+//! The measured circle root of a constraint with a help point (task G.7, part d):
+//! `DCM2_dimension_data::measured_circle_root(g1, g2, second)` (0x2b7070, notes section 100.5) when an end has a help
+//! object, with `DCM2_dim_end::dm_help_point(hp)` (0x38c0c0), the turning points of `DCM2_gm_turning_point`
+//! (0x5cf0e0), and `non_minimum_distance_root` (0x2b5db0).
+//!
+//! The function reads the geometry in the present view, as the constructions do. Each branch that no scenario reaches
+//! stops with the name of its original.
+
+use d3u::geom::Vec2;
+
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse::plain_end_help_point;
+use crate::construct::geometry::BondGeometry;
+use crate::measure::correct_points::hp_ref_vector;
+use crate::measure::dimension_points::{HelpVector, gm_near_point, gm_projected_point};
+use crate::measure::roots::CircleRoot;
+use crate::model::dimension::DimensionData;
+use crate::model::help_vector::VectorEnd;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+
+/// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
+const RADIUS_TYPE_BITS: u32 = 0x404;
+
+/// Stop for a branch that no scenario reaches yet.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// Return `true` if the geometry has a radius: a type bit of 0x404.
+fn has_radius(g: &BondGeometry) -> bool {
+    g.type_bit() & RADIUS_TYPE_BITS != 0
+}
+
+/// Return `true` for a circle or a fixed-radius circle.
+fn is_circle(g: &BondGeometry) -> bool {
+    matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
+}
+
+/// `DCM2_dim_end::dm_help_point(hp)` (0x38c0c0) for an end with a help vector on the geometry `g`. The result is the
+/// help point `hp` of the caller. The original gives 1. O(1).
+///
+/// 1. v is `vector(true)` (slot 3) of the help vector of the end, in the present state.
+/// 2. The manager globals byte +34 is 0 (the constructor writes 0, and the port has no write of it). Thus:
+///    - In a state that is not 0, T is the transform of `g` (`DCM2_geometry::transform`). If T is not the identity to
+///      E (manager globals +104) and Lg (the g2 globals +88 of `g`), the original applies T to v.
+///    - The projection of v onto `g` (`DCM2_gm_projected_point`) replaces v, unless the projection fails.
+/// 3. `hp.new_vector(v)` (slot 7).
+///
+/// # Panics
+///
+/// For a transform of `g` that is not the identity (`DCM2_transform_2d::apply` at 0x38c31d, task G.7), and for the
+/// panics of [`gm_projected_point`].
+#[must_use]
+pub fn vector_end_help_point(end: &VectorEnd, g: &BondGeometry, globals: &BondGlobals) -> HelpVector {
+    let view = &globals.view;
+    let mut v = end.vector(view.state, true);
+    if view.state.0 != 0 && !g.transform(view).am_i_identity(globals.epsilon, globals.accuracy) {
+        not_ported(
+            "DCM2_transform_2d::apply of DCM2_dim_end::dm_help_point",
+            0x38_c31d,
+            "G.7",
+        );
+    }
+    let (p, failed) = gm_projected_point(v, g, view);
+    if !failed {
+        v = p;
+    }
+    let mut hp = HelpVector::default();
+    hp.new_vector(v);
+    hp
+}
+
+/// The help point of the end `i` of the dimension data on the geometry `g`, and the result of
+/// `DCM2_dim_end::dm_help_point(hp)` (0x38c0c0): `true` for an end with a help object. O(1).
+///
+/// An end with a help vector gives [`vector_end_help_point`]. An end with no help object gives the value of `g`
+/// ([`plain_end_help_point`]) and `false`.
+///
+/// # Panics
+///
+/// For an end with a help parameter (the ellipse path of 0x38c0c0, `dimension_parameter`, task B.3), and for the
+/// panics of the two functions.
+fn end_help_point(data: &DimensionData, i: usize, g: &BondGeometry, globals: &BondGlobals) -> (HelpVector, bool) {
+    if let Some(end) = data.vectors[i] {
+        return (vector_end_help_point(&end, g, globals), true);
+    }
+    if data.parameters[i].is_some() {
+        not_ported("the help parameter of DCM2_dim_end::dm_help_point", 0x38_c0c0, "B.3");
+    }
+    (plain_end_help_point(data, i == 0, g, &globals.view), false)
+}
+
+/// The turning point of a circle and a point with help points: the case of a point of `circle_turning_point(circle,
+/// hc, point, hp, hc, hp, nr)` (0x5ce3b0, the decompiled lines 273 to 301). The help point `h_circle` is an input and
+/// an output, and `h_point` is an output. O(1).
+///
+/// With c the centre (slot 53) and h = `h_circle.vector(true)`: `h_point` gets the point (slot 50), and p is
+/// `h_point.vector(true)`. With r the radius (slot 54), s = c + r·`D3U_normalise(p − c)` and m = 2c − s. `h_circle`
+/// gets m if |s − h| > |m − h|, else s (a NaN gives s).
+///
+/// `DCM2_gm_turning_point(point, …)` goes to `point_turning_point` (0x5cf2e0), which calls `DCM2_gm_turning_point`
+/// again with the circle first. Thus the two orders give this function. The function does not change the `nr_info`.
+fn circle_point_turning_point(
+    circle: &BondGeometry,
+    h_circle: &mut HelpVector,
+    point: &BondGeometry,
+    h_point: &mut HelpVector,
+    globals: &BondGlobals,
+) {
+    let view = &globals.view;
+    let c = circle.value(view);
+    let h = h_circle.vector(view.state, true);
+    h_point.new_vector(point.value(view));
+    let p = h_point.vector(view.state, true);
+    let u = (p - c).normalised();
+    let s = c + u * circle.radius(view);
+    let m = c * 2.0 - s;
+    h_circle.new_vector(if (s - h).length() > (m - h).length() { m } else { s });
+}
+
+/// `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, nr)` (0x5cf0e0) of the measured circle root: the help points are
+/// the inputs and the outputs. O(1).
+///
+/// # Panics
+///
+/// For each pair that is not a point and a circle: the line (the case 1 of 0x5cf0e0 and of `circle_turning_point`),
+/// two circles (`circle_turning_point` with the option 17401), and the curves (tasks B.3 and B.4).
+fn help_turning_point(
+    g1: &BondGeometry,
+    h1: &mut HelpVector,
+    g2: &BondGeometry,
+    h2: &mut HelpVector,
+    globals: &BondGlobals,
+) {
+    if g1.kind == GeometryKind::POINT && is_circle(g2) {
+        circle_point_turning_point(g2, h2, g1, h1, globals);
+    } else if is_circle(g1) && g2.kind == GeometryKind::POINT {
+        circle_point_turning_point(g1, h1, g2, h2, globals);
+    } else {
+        panic!(
+            "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types {} and {} comes with task G.7",
+            g1.kind.0, g2.kind.0
+        );
+    }
+}
+
+/// The root of a measure with a help point: `non_minimum_distance_root(t1, t2, p1, p2, L, Lg, ref)` (0x2b5db0, notes
+/// section 100.5). O(1).
+///
+/// A null `ref` becomes [`hp_ref_vector`]`(t1, t2, p1, p2, L, Lg)`. Each pair gives a code `8·[L > |v|] | [v·ref > k]`:
+/// v = t1 − p1 and v = t2 − p2 with k = −L, and v = p1 − p2 with k = L. The root is
+/// `code1 + 2·code2 + 64 + 4·code3`. Each compare is `comisd` with `setnbe` or `cmova`: a NaN gives 0.
+#[must_use]
+pub fn non_minimum_distance_root(
+    t1: Vec2,
+    t2: Vec2,
+    p1: Vec2,
+    p2: Vec2,
+    linear: f64,
+    accuracy: f64,
+    reference: Option<Vec2>,
+) -> CircleRoot {
+    let r = reference.unwrap_or_else(|| hp_ref_vector(t1, t2, p1, p2, linear, accuracy));
+    let code = |v: Vec2, k: f64| (8 * i32::from(linear > v.length())) | i32::from(v.dot(r) > k);
+    CircleRoot(code(t1 - p1, -linear) + 2 * code(t2 - p2, -linear) + 64 + 4 * code(p1 - p2, linear))
+}
+
+/// The measured root of two geometries with a help object at an end: `DCM2_dimension_data::measured_circle_root(g1,
+/// g2, second)` (0x2b7070). `data` is the dimension data, and `second` selects the end +40 for g1 (E1) and the end
+/// +32 for g2 (E2). O(1).
+///
+/// R1 and R2 tell if g1 and g2 have a radius. With neither, the result is 0. Else:
+///
+/// 1. p1 and p2 are the values (slot 169). h1 and h2 are the stack help points of E1 and E2 (`dm_help_point`: an end
+///    with a help vector gives [`vector_end_help_point`], and an end with no help object gives the value of the
+///    geometry). An end with a help object gives p = h.vector(true).
+/// 2. A geometry with a radius gives its radius r and its centre p (slots 54 and 53). A geometry with no radius gives
+///    r = 0.
+/// 3. With a help point only at E2: p1 = `DCM2_gm_projected_point(p2, g1)` goes into h1. With a help point only at
+///    E1: p2 = `DCM2_gm_projected_point(p1, g2)` goes into h2. With neither: the near points `DCM2_gm_near_point(g2,
+///    g1)` go into h1 and h2.
+/// 4. The turning point of g1 and g2 (`DCM2_gm_turning_point`) writes h1 and h2. t1 and t2 are their vectors, and they
+///    replace p1 and p2 of a geometry with no radius.
+/// 5. For a TANGENT, an end with no radius does not count as an end with a help point.
+/// 6. With no help point that counts: [`CircleRoot::minimum_distance`] of |p1 − p2|, r1, r2, and L. Else
+///    [`non_minimum_distance_root`] of t1, t2, p1, p2, L, and Lg, with no reference vector.
+///
+/// The `nr_info` of the turning point has the solver 0 (`DCM2_nr_info(this, 0, null, null)`, 0x74c350). With the
+/// solver 0, `hit_maximum` (0x74c620) and `hit_minimum` (0x74c4a0) give `false` for each geometry, thus the
+/// reference vector of step 6 is always null.
+///
+/// # Panics
+///
+/// For an end with a help parameter (the ellipse path of 0x38c0c0, task B.3), for a turning point of a pair that is
+/// not a point and a circle (task G.7), and for the panics of [`vector_end_help_point`], [`gm_projected_point`], and
+/// [`gm_near_point`].
+#[must_use]
+pub fn measured_circle_root_with_help(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    second: bool,
+    globals: &BondGlobals,
+) -> CircleRoot {
+    let (radius1, radius2) = (has_radius(g1), has_radius(g2));
+    if !radius1 && !radius2 {
+        return CircleRoot(0);
+    }
+    let view = &globals.view;
+    let state = view.state;
+    let mut p1 = g1.value(view);
+    let mut p2 = g2.value(view);
+    let (e1, e2) = (usize::from(second), usize::from(!second));
+    let (mut h1, mut help1) = end_help_point(data, e1, g1, globals);
+    if help1 {
+        p1 = h1.vector(state, true);
+    }
+    let r1 = if radius1 {
+        p1 = g1.value(view);
+        g1.radius(view)
+    } else {
+        0.0
+    };
+    let (mut h2, mut help2) = end_help_point(data, e2, g2, globals);
+    if help2 {
+        p2 = h2.vector(state, true);
+    }
+    let r2 = if radius2 {
+        p2 = g2.value(view);
+        g2.radius(view)
+    } else {
+        0.0
+    };
+    match (help1, help2) {
+        (false, true) => {
+            p1 = gm_projected_point(p2, g1, view).0;
+            h1.new_vector(p1);
+        }
+        (true, false) => {
+            p2 = gm_projected_point(p1, g2, view).0;
+            h2.new_vector(p2);
+        }
+        (false, false) => {
+            let (on1, on2, _) = gm_near_point(g2, g1, view, globals.linear);
+            h1.new_vector(on1);
+            h2.new_vector(on2);
+        }
+        (true, true) => {}
+    }
+    help_turning_point(g1, &mut h1, g2, &mut h2, globals);
+    let (t1, t2) = (h1.vector(state, true), h2.vector(state, true));
+    if !radius1 {
+        p1 = t1;
+    }
+    if !radius2 {
+        p2 = t2;
+    }
+    if data.kind == ConstraintKind::TANGENT {
+        help1 &= radius1;
+        help2 &= radius2;
+    }
+    if !help1 && !help2 {
+        return CircleRoot::minimum_distance((p1 - p2).length(), r1, r2, globals.linear);
+    }
+    non_minimum_distance_root(t1, t2, p1, p2, globals.linear, globals.accuracy, None)
+}
+
+/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle (the type 2 or 12) at an
+/// end. The result is `true` if the root measures as a minimum distance. O(1).
+///
+/// 1. A minimum-distance root (`DCM2_dm_is_min_dist_root`, bit 6 clear) gives `true`.
+/// 2. With t1 and t2 the types of g1 and g2: the larger type, and a type of 1 or less (an unsigned compare) at the
+///    other end with the type 2 at the end of the larger type, select the sign test (the decompiled lines 193 to
+///    220). Then, with the signs (s1, s2, s3) of the root (`DCM2_dm_circle_signs`): a circle g1 gives s1 + s3 = 0 if
+///    t2 is not 2, else `false`. A g1 that is not a circle gives s2 = s3.
+///
+/// # Panics
+///
+/// For an ellipse at an end (slots 108 and 109, task B.3), and for the pairs that go to the help points and the
+/// turning point (the decompiled label 27, for example two circles or a fixed-radius circle, task G.7).
+#[must_use]
+pub fn circle_like_minimum_distance(g1: &BondGeometry, g2: &BondGeometry, root: CircleRoot) -> bool {
+    if root.is_minimum_distance() {
+        return true;
+    }
+    let (t1, t2) = (g1.kind.0, g2.kind.0);
+    if t1 == 3 || t2 == 3 {
+        not_ported(
+            "DCM2_dm_like_minimum_distance of an ellipse and a circle",
+            0x39_1440,
+            "B.3",
+        );
+    }
+    let low = |t: i32| u32::try_from(t).is_ok_and(|t| t <= 1);
+    let signs_test = if t2 > t1 {
+        low(t1) && t2 == 2
+    } else {
+        low(t2) && t1 == 2
+    };
+    if !signs_test {
+        not_ported(
+            "the help points of DCM2_dm_like_minimum_distance with a circle",
+            0x39_1440,
+            "G.7",
+        );
+    }
+    let [s1, s2, s3] = root.signs();
+    if t1 == 2 { t2 != 2 && s1 + s3 == 0 } else { s2 == s3 }
+}
+
+#[cfg(test)]
+mod tests;

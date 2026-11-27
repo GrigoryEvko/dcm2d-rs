@@ -564,11 +564,12 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
-        if self.d_nodes[d].data.parameters != [None, None] {
+        let data = &self.d_nodes[d].data;
+        if data.parameters != [None, None] || data.vectors != [None, None] {
             let Some(a1) = a1 else {
                 panic!(
-                    "DCM2_dimension_data::initialise (0x384ae0) of a help parameter in DCM2_v_node::initialise \
-                     (0xb85c00) comes with task B.3"
+                    "DCM2_dimension_data::initialise (0x384ae0) of a help parameter or a help vector in \
+                     DCM2_v_node::initialise (0xb85c00) comes with task B.3"
                 )
             };
             self.initialise_dimension_ends(super::nodes::VNode::D(d), a1);
@@ -1116,24 +1117,26 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_dimension_data::initialise_help_point_transforms` (0x387250) calls
     /// `DCM2_dim_end::initialise_help_point_transforms` (0x389340) on the two ends: slot 22 of the help object. For a
-    /// help parameter, that is `initialise` (0x619c20, [`crate::model::help_parameter::HelpParameter::initialise`]).
-    /// An end with no help object does nothing. O(n).
+    /// help parameter, that is `initialise` (0x619c20, [`crate::model::help_parameter::HelpParameter::initialise`]),
+    /// and for a help vector `initialise` (0x619fc0, [`crate::model::help_vector::VectorEnd::initialise_help`]). An end
+    /// with no help object does nothing. O(n).
     ///
     /// Slot 115 of EQUAL_DISTANCE (0x465740) does the same step on the internal dimension data (+328) after the base
     /// step.
     ///
     /// # Panics
     ///
-    /// For an end with a help vector (task G.7).
+    /// For a help point bit with no help object (task G.7).
     pub fn initialise_help_point_transforms(&mut self, p: Id<Partition>) {
         let dimensions = self.partitions[p].dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             let node = &mut self.d_nodes[d];
             for data in core::iter::once(&mut node.data).chain(node.internal.as_deref_mut()) {
                 for i in 0..2 {
-                    match data.parameters[i].as_mut() {
-                        Some(end) => end.help.initialise(),
-                        None => assert!(!data.help_points[i], "the help point transforms come with task G.7"),
+                    match (data.parameters[i].as_mut(), data.vectors[i].as_mut()) {
+                        (Some(end), _) => end.help.initialise(),
+                        (None, Some(end)) => end.initialise_help(),
+                        (None, None) => assert!(!data.help_points[i], "the help point transforms come with task G.7"),
                     }
                 }
             }

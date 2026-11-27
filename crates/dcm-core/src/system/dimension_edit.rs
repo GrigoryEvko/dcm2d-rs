@@ -169,6 +169,7 @@ impl<F: Application> System<F> {
         for (i, g) in [g1, g2].into_iter().enumerate() {
             if data.help_points[i] {
                 data.parameters[i] = self.new_parameter_end(kind, g);
+                data.vectors[i] = self.new_vector_end(g);
             }
         }
         self.globals.node_counter = self.globals.node_counter.wrapping_add(1);

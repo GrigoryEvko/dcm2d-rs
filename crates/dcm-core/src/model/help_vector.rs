@@ -110,15 +110,18 @@ impl VectorEnd {
         );
     }
 
-    /// `DCM2_dim_end::initialise()` (0x3892f0) of the end: slot 22 of the help object (`initialise`, 0x619fc0), then
-    /// +32 of the end = 0, and bit 2 and bit 1 of +36 get bit 0. O(1).
-    ///
-    /// Slot 22 writes (0, 0) into the vector of each slot and 3 into +160. The vector of slot 3 stays only if the byte
-    /// +23 of the manager globals is set, which the port takes as 0 (as `HelpParameter::initialise` does). The base
-    /// vector does not change.
-    pub fn initialise(&mut self) {
+    /// `initialise(globals)` (slot 22, 0x619fc0) of the help object: (0, 0) goes into the vector of each slot and 3
+    /// into +160. The vector of slot 3 stays only if the byte +23 of the manager globals is set, which the port takes
+    /// as 0 (as `HelpParameter::initialise` does). The base vector does not change. O(1).
+    pub fn initialise_help(&mut self) {
         self.help.slots = [Vec2::ZERO; 5];
         self.reset_state = 3;
+    }
+
+    /// `DCM2_dim_end::initialise()` (0x3892f0) of the end: slot 22 of the help object ([`Self::initialise_help`]),
+    /// then +32 of the end = 0, and bit 2 and bit 1 of +36 get bit 0. O(1).
+    pub fn initialise(&mut self) {
+        self.initialise_help();
         self.status = 0;
         self.mask = initialised_end_mask(self.mask);
     }
