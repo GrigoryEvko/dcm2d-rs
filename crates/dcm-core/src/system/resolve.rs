@@ -23,6 +23,7 @@ use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
+mod centre_test;
 mod circle_s_index;
 mod circles;
 mod concentric;
@@ -1052,8 +1053,12 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
-        if is_circle(t) && self.centre_test_reached(g, e1, e2) {
-            not_in_slice("the centre test of resolve_level with a help point", 0x91_618b, "G.7");
+        if is_circle(t) && self.centre_test(g, e1, e2) {
+            not_in_slice(
+                "the level 2 (0x914cd0) of the centre test of resolve_level",
+                0x91_62cb,
+                "G.7",
+            );
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {
