@@ -1674,12 +1674,13 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
-    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the
-    /// panics of `three_bond_s_index` (for example the local subdiagram of the case 1, task N.3). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
-    /// indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a variable circle
-    /// (`s_index_from_two_non_rigid`, task G.7).
+    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s
+    /// index (1 to 3, 5, 7 to 15, 24 to 27, 30, and 31, task B.4). For three bonds: the panics of `three_bond_s_index` (for example
+    /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
+    /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
+    /// variable circle (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
-    pub fn calculate_s_index(&self, g: Id<GNode>) -> SIndex {
+    pub fn calculate_s_index(&mut self, g: Id<GNode>) -> SIndex {
         let node = &self.g_nodes[g];
         if node.chain.is_some() {
             return self.chain_s_index(g);
@@ -1692,7 +1693,15 @@ impl<F: Application> System<F> {
             "DCM2_variable_g_node::calculate_s_index (0xb7e3f0) comes with task K.6c"
         );
         match node.resolvable_type {
-            1 | 2 | 3 | 5 | 7..=15 | 22..=31 => {
+            // The decompiled lines 221 thru 226: `define_from_single_double(*(+256))`, the value of the s index data of
+            // the node. For the codes 22 and 23, `determine_resolve_level` (0x908a00) wrote the estimate of the local
+            // subdiagram there (refer to `local_subdiagram_level_want`).
+            22 | 23 | 28 | 29 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(node.s_index);
+                return index;
+            }
+            1 | 2 | 3 | 5 | 7..=15 | 24..=27 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
             _ => {}

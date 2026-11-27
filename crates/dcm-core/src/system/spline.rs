@@ -282,6 +282,38 @@ impl SplineGeometry {
             conditions: Vec::new(),
         }
     }
+
+    /// `DCM2_spline::update_spline_geometry(periodic, rational, order, n, points, weights, knots, scale, reload)`
+    /// (0x5dbd20) of a spline that is not periodic: `DCM2_spl_2d::define_from` (0x984de0) makes the curve with the
+    /// control points (w x, w y, w), and `update_dcm_spline_geometry(reload)` (0x5db6f0) writes the limits (the knots
+    /// p and n − p − 1, `limited` = not periodic). `reload` copies the curve into "previous" and "inter". O(n) in the
+    /// control points.
+    pub(crate) fn update_spline_geometry(
+        &mut self,
+        degree: usize,
+        knots: Vec<f64>,
+        vectors: &[[f64; 2]],
+        weights: &[f64],
+        reload: bool,
+    ) {
+        self.periodic = false;
+        let points = vectors
+            .iter()
+            .zip(weights)
+            .map(|([x, y], &w)| [w * x, w * y, w])
+            .collect();
+        self.curve = BsCurve::new(degree, knots, points);
+        let k = &self.curve.knots;
+        self.limits = ParametricLimits {
+            limited: !self.periodic,
+            hi: k[k.len() - degree - 1],
+            lo: k[degree],
+        };
+        if reload {
+            self.previous = self.curve.clone();
+            self.inter = self.curve.clone();
+        }
+    }
 }
 
 impl<F: Application> System<F> {
@@ -296,8 +328,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// These parts come with task B.3: the spline solver of the interpolation form
-    /// (`write_interp_spline_data` of [`super::spline_interp`]), control g nodes with no `CP_N`, a v node of a
+    /// These parts come with task B.3: the stops of the interpolation form (`write_interp_spline_data` of
+    /// [`super::spline_interp`], for example a solve that is not `SOLVED`), control g nodes with no `CP_N`, a v node of a
     /// condition that is not null, a periodic spline, `CP_FREEDOMS`, a null control g node, control g nodes with control
     /// vectors, an internal control point, and a scalable spline (the scaling centre). The interpolation g nodes merge
     /// their partitions (`merge_interp_partitions`).
@@ -655,7 +687,8 @@ impl<F: Application> System<F> {
     /// 2. A spline that is not a split child (slot 62, `original`) copies its current curve into "previous" and
     ///    "inter" (`previous_eq_current`, `inter_eq_current`). `DCM2_spl_2d::reload` (0x985b40) calls `init(spline,
     ///    1)` (0x9856d0), which reads the curve through the getters of the spline. The port copies the curve.
-    /// 3. `DCM2_ic_node::initialise` of each interpolation condition: the port has none.
+    /// 3. `DCM2_ic_node::initialise` of each interpolation condition, in the sequence of the list
+    ///    ([`super::spline_interp::InterpCondition::initialise`]).
     /// 4. The base `DCM2_g_node_data::initialise` (0x5de470) writes the node data +16 and +24, which the port does not
     ///    keep.
     ///
@@ -671,10 +704,7 @@ impl<F: Application> System<F> {
             !self.split_nodes.parent.contains_key(&g),
             "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
         );
-        assert!(
-            self.spline(g).conditions.is_empty(),
-            "DCM2_ic_node::initialise in DCM2_spline_g_node_data::initialise (0x999790) comes with task B.3"
-        );
+        let (iteration, last_command) = (self.solve_iteration, self.partitions[self.partition_of(g)].last_command);
         let spline = self
             .geometry_mut(g)
             .spline
@@ -682,6 +712,9 @@ impl<F: Application> System<F> {
             .expect("the g node is a spline");
         spline.previous = spline.curve.clone();
         spline.inter = spline.curve.clone();
+        for c in &mut spline.conditions {
+            c.initialise(iteration, last_command);
+        }
     }
 
     /// The case 5 of `DCM2_gm_box(geometry, box, true)` (0x5bf330): add five points of the spline `g` to the box. O(p²)
@@ -781,8 +814,9 @@ impl<F: Application> System<F> {
     /// 2. The flag 0x20 of g node +488 (`move_and_evaluate`) asks `will_call_application_spline_update` (0x999410).
     /// 3. With option 17701 (`FV77_CP_VECTORS`, 1 by default), the geometry +32 not 8 (the port writes only 0 and 1),
     ///    and a spline that is not a system node, the function makes the update mask of `spline_update_int`
-    ///    (0x997ff0). `interppolation_conditions_update` (0x9995c0) adds nothing, because the port has no
-    ///    interpolation condition. A rational spline that is not rigid adds 0x800 (slot 139, `spline_rational`).
+    ///    (0x997ff0). A spline that is not rigid (`shape_is_rigid`) adds the bits of
+    ///    [`super::spline_interp::interp_conditions_update`] (0x9995c0), and 0x800 if it is rational (slot 139,
+    ///    `spline_rational`).
     ///    `cp_vectors_update` (0x999950) adds 0x400 if the mask has `CP_VECTORS` and a control point is null or a
     ///    system node. The original does not read the result of [`Self::spline_update_int`].
     /// 4. [`Self::synchronise_control_points`].
@@ -804,15 +838,18 @@ impl<F: Application> System<F> {
             "will_call_application_spline_update (0x999410) in DCM2_spline_g_node_data::update_cache (0x999e80) comes \
              with task B.3"
         );
-        assert!(
-            self.spline(g).conditions.is_empty(),
-            "interppolation_conditions_update (0x9995c0) in DCM2_spline_g_node_data::update_cache (0x999e80) comes with \
-             task B.3"
-        );
         if self.globals.options.flag(CP_VECTOR_RULES) && !self.system_node(g) {
             let mut update = 0;
-            if !self.spline_shape_is_rigid(g) && self.spline(g).curve.rational {
-                update |= 0x800;
+            if !self.spline_shape_is_rigid(g) {
+                assert!(
+                    self.spline(g).conditions.is_empty() || !self.split_nodes.parent.contains_key(&g),
+                    "DCM2_split_child_data::n_interp_conditions in interppolation_conditions_update (0x9995c0) comes \
+                     with task B.3"
+                );
+                update |= super::spline_interp::interp_conditions_update(&self.spline(g).conditions);
+                if self.spline(g).curve.rational {
+                    update |= 0x800;
+                }
             }
             let spline = self.spline(g);
             if spline.mask & CP_VECTORS != 0
@@ -1459,11 +1496,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the first loop of underdefined_system_nodes (0x636420) of a spline")]
+    #[should_panic(
+        expected = "splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0) of a spline"
+    )]
     fn the_stop_at_the_splines_names_its_step() {
         let mut s = system();
         let _ = s.add_spline_g(AppPtr::from_addr(9), &vectors());
-        s.stop_at_splines("the first loop of underdefined_system_nodes (0x636420)");
+        s.stop_at_splines("splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0)");
     }
 
     #[test]

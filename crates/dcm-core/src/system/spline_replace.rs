@@ -25,9 +25,7 @@ use super::spline::bits::*;
 use super::spline::{SplineChange, SplineInput};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::help_parameter::ParametricLimits;
 use crate::model::kinds::GeometryKind;
-use crate::model::spline::BsCurve;
 
 /// The three callers of the copy of the data into the node data.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -387,23 +385,7 @@ impl<F: Application> System<F> {
         } else {
             spline.mask | m
         };
-        spline.periodic = false;
-        let points = vectors
-            .iter()
-            .zip(&weights)
-            .map(|([x, y], &w)| [w * x, w * y, w])
-            .collect();
-        spline.curve = BsCurve::new(degree, knots, points);
-        let k = &spline.curve.knots;
-        spline.limits = ParametricLimits {
-            limited: !spline.periodic,
-            hi: k[k.len() - degree - 1],
-            lo: k[degree],
-        };
-        if kind == DataChange::Add {
-            spline.previous = spline.curve.clone();
-            spline.inter = spline.curve.clone();
-        }
+        spline.update_spline_geometry(degree, knots, &vectors, &weights, kind == DataChange::Add);
         self.geometry_mut(g).spline = Some(Box::new(spline));
     }
 
