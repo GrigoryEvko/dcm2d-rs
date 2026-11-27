@@ -40,14 +40,17 @@
 ///
 /// The eight rows of `x2_comsol_model1`, `x2_comsol_model2`, `x2_comsol_polygon`, and `x2_comsol_fillet` are the abort
 /// tests of `prune_overconstrained` (0x644410) in the first solve after the add of the horizontal line. The port gives
-/// fewer `abort_dcm` callbacks than the original before the first `transform` (40 in `x2_comsol_model2`). Measured
-/// with `gdb` in the four scenarios: in the original, the static `strip_zero_triangles`
-/// (0xa288e0) of "d_fixed_ne" gives `true` (a rule of the COINCIDENT with no application pointer in that list acts).
-/// Then the system dimension list has a second COINCIDENT with no application pointer, and the rules of the prune run
-/// again. Thus the first prune of `x2_comsol_model2` has 222 abort tests, and the port, which gives `false` for each
-/// rule, has 178. In `x2_comsol_model3`, the function gives `false` before the first split, and the port does all
-/// steps with no difference. The split of the line (task G.7, part c) comes after this prune. Before that task, the
-/// port stopped at the split, in the middle of the same `abort_dcm` entries, thus no compare found the difference.
+/// fewer `abort_dcm` callbacks than the original before the first `transform` (38 in `x2_comsol_model2`: the entry
+/// 1563 of the record and the entry 1525 of the port). Measured with `gdb` in the four scenarios: in the original, the
+/// static `strip_zero_triangles` (0xa288e0) of "d_fixed_ne" gives `true` (a rule of the COINCIDENT with no
+/// application pointer in that list acts). Then the system dimension list has a second COINCIDENT with no application
+/// pointer, and the rules of the prune run again. Thus the first prune of `x2_comsol_model2` has 222 abort tests, and
+/// the port, which gives `false` for each rule, has 178. This rule is the primary measured cause: the resolve loop of
+/// the solve also gives a different number of abort tests (9 and 8 in the original, 7 and 11 in the port, before and
+/// after the first split), which can come from the second COINCIDENT. In `x2_comsol_model3`, the function gives
+/// `false` before the first split, and the port does all steps with no difference. The split of the line (task G.7,
+/// part c) comes after this prune. Before that task, the port stopped at the split, in the middle of the same
+/// `abort_dcm` entries, thus no compare found the difference. The coordinator must confirm the task names of the rows.
 ///
 /// The two rows of `vt_rectangle_sides` are the sequence of the `transform` callbacks of the first solve. The values
 /// agree in bits, but the original sends the line 21 before the points 1 and 9. Measured with `gdb` in

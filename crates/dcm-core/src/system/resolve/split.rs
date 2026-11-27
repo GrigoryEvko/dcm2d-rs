@@ -235,7 +235,8 @@ impl<F: Application> System<F> {
     /// occurs. Each d node that is still on the bond list of the child is erased first. Then the child leaves its list,
     /// and the erase frees the bond list, the copy geometry (slot 2 of the copy, which does not touch the original),
     /// and the node. The child has no origins, no radius bonds, and no p list. The type nodes of an angular child
-    /// leave the member lists of their classes (the delete of the g type class data +440). O(k) in the type nodes.
+    /// leave the member lists of their classes. Interpretation, not measured and not read: the erase deletes the g
+    /// type class data (+440), and the destructor of each type node takes it from its class. O(k) in the type nodes.
     ///
     /// # Panics
     ///
