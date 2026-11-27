@@ -57,9 +57,8 @@
 //! scenarios): `set_p_node_statuses`, `set_p_node_compute_statuses`, `mark_effectively_fixed_p_nodes`,
 //! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. The walk of `partition()` is in
 //! the module `partition::p_nodes`, the initialise and the preprocess are in the module `p_node_solve`, and the first
-//! p node rules of `prune_overconstrained` are in the module `p_node_rules`. The p node symmetries and the steps after
-//! them have no port. Thus `prune_overconstrained` stops at `DCM2_prune_part_symmetries` with `stop_at_p_nodes_in`
-//! for a partition with a p node.
+//! p node rules of `prune_overconstrained` and the p node symmetries are in the module `p_node_rules`. The steps after
+//! the prune stop with `stop_at_p_nodes_in` for a partition with a p node where they have no port.
 
 use std::collections::HashMap;
 
@@ -1288,11 +1287,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "prune_fixed_p_node_symmetries in DCM2_prune_part_symmetries (0xa9b8d0) of a partition with p nodes \
-                    (0xa90120)"
-    )]
-    fn a_solve_with_a_p_node_stops_at_the_p_node_symmetries() {
+    #[should_panic(expected = "DCM2_artificially_fixed::fix_p_nodes in do_fix of a partition with p nodes (0xb41320)")]
+    fn a_solve_with_a_p_node_stops_after_the_prune() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.

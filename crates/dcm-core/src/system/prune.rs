@@ -323,7 +323,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(7) {
             return false;
         }
-        self.stop_at_p_node_symmetries(p);
+        let _ = self.prune_part_symmetries(p);
         if self.abort_tests(1) {
             return false;
         }
