@@ -1,17 +1,20 @@
-//! The p nodes in the steps of a solve after the prune: `DCM2_artificially_fixed::fix_p_nodes` (0xb41320) in
-//! `do_fix`, and the statuses of the p nodes.
+//! The p nodes in the steps of a solve after the prune. The module has `DCM2_artificially_fixed::fix_p_nodes`
+//! (0xb41320) of `do_fix` (0xb43ef0) in `resolve_geometries` (0x64f210).
 //!
-//! `gdb` measured the sequence of these functions in the solve of `e2_p_node_term` (step 23) and of
-//! `b3_comsol_spline` (step 19):
+//! `gdb` measured the callers of the next p node steps in the solve of `e2_p_node_term` (step 23) and of
+//! `b3_comsol_spline` (step 19). These steps have no port:
 //!
-//! 1. `fix_p_nodes` in `DCM2_artificially_fixed::do_fix` (0xb43ef0) of `resolve_geometries` (0x64f210).
-//! 2. `DCM2_g_node::set_p_node_compute_statuses` (0x8563d0) in `DCM2_g_node::compute` of each computed node.
-//! 3. `set_p_node_solved_status` (0xb476e0) in `set_solved_statuses` (0xb4ca80), with `DCM2_p_node::values_differ`
-//!    (0x8534c0) for each p node of the node.
-//! 4. `DCM2_d_node::find_pnodes` (0x8564b0) and `DCM2_p_node::check_solved_status` (0xb4b560).
-//! 5. `set_p_node_statuses` (0x62e1e0) in `process_g_node_statuses` and in `process_statuses`, with
-//!    `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node.
-//! 6. `DCM2_p_node_list::output_status` (0x8546e0) in `DCM2_g_node_data::output_status` of `output_all_g_statuses`.
+//! - `DCM2_g_node::set_p_node_compute_statuses` (0x8563d0) in `DCM2_g_node::compute` (from `compute_node`). The port
+//!   stops for a g node with p nodes in `restore_graph` (the module `compute`).
+//! - `set_p_node_solved_status` (0xb476e0) in `set_solved_statuses` (0xb4ca80), with `DCM2_p_node::values_differ`
+//!   (0x8534c0) for each p node of the node. The port stops for a partition with p nodes (the module `statuses`).
+//! - `DCM2_d_node::find_pnodes` (0x8564b0) and `DCM2_p_node::check_solved_status` (0xb4b560) in
+//!   `set_solved_statuses`.
+//! - `set_p_node_statuses` (0x62e1e0) in `process_g_node_statuses` and in `process_statuses` (from `tidy_up`), with
+//!   `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node.
+//! - `DCM2_p_node_list::output_status` (0x8546e0) in `DCM2_g_node_data::output_status` of `output_all_g_statuses`.
+//!
+//! `e2_p_node_term` has two calls of `fix_p_nodes` in each solve, both from `do_fix`.
 
 use dcm_frustum::app::Application;
 

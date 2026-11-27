@@ -341,10 +341,11 @@ impl<F: Application> System<F> {
     ///    of d +296, gets `enquire_help_parameter`, and the active COINCIDENT bonds of the point to lines get
     ///    `tangent_to`. With no such line, nothing changes.
     /// 2. Each node whose offset base has the alias 3 gets `add_implied_equal_para` (0x467500). For an ellipse, it
-    ///    first needs two active TANGENT bonds. Then each active COINCIDENT bond to a point walks the active TANGENT
-    ///    bonds of the node. A set walks its members.
-    /// 3. Each alias parametric walks its active COINCIDENT bonds to points with the bit 0x40 of d +296 (the equal
-    ///    parameter bonds), and gives them `parameter_node` and `equal_parameter`.
+    ///    first needs two active TANGENT bonds. Then each COINCIDENT bond of the bond list (+168, also the passive
+    ///    bonds) to a point walks the active TANGENT bonds of the node. A set walks its members.
+    /// 3. Each alias parametric walks the COINCIDENT bonds of its bond list (+168) to points with the bit 0x40 of d
+    ///    +296 (the equal parameter bonds). A bond with an active side, or to a dependee, gets `parameter_node` and
+    ///    `equal_parameter`.
     /// 4. Each node with no flag and with slot 272 (`DCM2_g_node::equal_para`, 0x277550) goes onto a stack. Slot 272
     ///    has no override in the library (measured in the relocations), and the base function gives 0. Thus the stack
     ///    is empty, and the heap of the equal parameters does not occur.
@@ -357,8 +358,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// Where a walk can act: a line on a point of walk 1, an ellipse with two active TANGENT bonds, a node with an
-    /// active TANGENT and an active COINCIDENT to a point in walk 2, a set in walk 2, and an equal parameter bond in
-    /// walk 3.
+    /// active TANGENT and a COINCIDENT to a point in walk 2, a set in walk 2, and an equal parameter bond in walk 3
+    /// (also a passive one, because the port does not test for a dependee).
     pub fn process_equal_parameters(&self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
         if data.ellipses == 0 && data.parametrics == 0 && data.splines + data.conics == 0 {
@@ -366,6 +367,13 @@ impl<F: Application> System<F> {
         }
         let nodes = self.unknown_nodes(p);
         let point = |s: &Self, h: Id<Bond>| s.geometry(s.other_node(h)).kind == GeometryKind::POINT;
+        // The COINCIDENT bonds of the bond list (+168) of a node to points, also the passive bonds.
+        let on_points = |s: &Self, g: Id<GNode>| {
+            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+                .into_iter()
+                .filter(|&h| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT && point(s, h))
+                .collect::<Vec<_>>()
+        };
         for &g in &nodes {
             if !matches!(self.geometry(g).kind.0, 4..=6) {
                 continue;
@@ -394,11 +402,7 @@ impl<F: Application> System<F> {
             }
             let tangents = self.active_of_kind(g, ConstraintKind::TANGENT);
             let ellipse = self.geometry(g).kind == GeometryKind::ELLIPSE;
-            let on_points = self
-                .active_of_kind(g, ConstraintKind::COINCIDENT)
-                .into_iter()
-                .any(|h| point(self, h));
-            if (ellipse && tangents.len() > 1) || (!tangents.is_empty() && on_points) {
+            if (ellipse && tangents.len() > 1) || (!tangents.is_empty() && !on_points(self, g).is_empty()) {
                 not_ported(
                     "add_implied_equal_para of a node with a TANGENT in DCM2_process_equal_parameters",
                     0x46_7500,
@@ -409,10 +413,9 @@ impl<F: Application> System<F> {
             if !self.an_alias_parametric(g) {
                 continue;
             }
-            let equal = self
-                .active_of_kind(g, ConstraintKind::COINCIDENT)
+            let equal = on_points(self, g)
                 .into_iter()
-                .any(|h| point(self, h) && self.d_nodes[self.bonds[h].d_node].flags & EQUAL_PARAMETER_BOND != 0);
+                .any(|h| self.d_nodes[self.bonds[h].d_node].flags & EQUAL_PARAMETER_BOND != 0);
             if equal {
                 not_ported(
                     "the equal parameter bonds in walk 3 of DCM2_process_equal_parameters",
