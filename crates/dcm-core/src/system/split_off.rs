@@ -1695,6 +1695,20 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The member of `passify_transient_bonds` (slot 271, 0x401c40) and of `restore_subgraph` (slot 62, 0x402240) of
+    /// the renormalised d node `d`: `d` if it is `defining` (slot 164, 0x3fe4e0 reads the byte +320), else its
+    /// partner (+312, slot 162) if the partner is `defining`, else `None`. Then the slot 271 makes the two bonds of the
+    /// member passive, and the slot 62 makes them active (slot 53, the base `make_active`). O(1).
+    #[must_use]
+    pub fn renormalised_transient_member(&self, d: Id<DNode>) -> Option<Id<DNode>> {
+        let ring = &self.split_nodes.renormalised;
+        if ring[&d].active {
+            return Some(d);
+        }
+        let partner = ring[&d].partner;
+        ring[&partner].active.then_some(partner)
+    }
+
     /// `DCM2_renormalise_d_node::free_subgraph()` (slot 61, 0x3fe470) of the renormalised d node `d`: the byte +320
     /// becomes 0. If exactly one other member of the ring has the byte +320, that member gets slot 58
     /// (`DCM2_d_node::prune(11)`, 0x4145f0): with no helper object (+288) and no t nodes, the status 11 and two
@@ -2263,6 +2277,13 @@ mod tests {
             crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(parked), None);
         }
         assert_eq!(s.active_ring_members(r2, r2), vec![r1]);
+        // The slots 62 and 271 of R2 act on R1, the defining member of the ring.
+        assert_eq!(s.renormalised_transient_member(r2), Some(r1));
+        assert_eq!(s.renormalised_transient_member(r1), Some(r1));
+        s.restore_subgraph(r2);
+        assert!(s.d_nodes[r1].bonds.iter().all(|&h| !s.bonds[h].passive));
+        s.d_passify_transient_bonds(r2);
+        assert!(s.d_nodes[r1].bonds.iter().all(|&h| s.bonds[h].passive));
         // The ends of the split square are not resolvable, thus slot 177 does not move them.
         let resolvable: Vec<_> = ends.into_iter().filter(|&g| s.resolvable_code(g) != 0).collect();
         s.renormalised_move_dependent(main, r2, unknown);
@@ -2270,6 +2291,7 @@ mod tests {
         assert!(ends.iter().all(|g| moved.contains(g) == resolvable.contains(g)));
         s.split_nodes.renormalised.get_mut(&r1).expect("R1").active = false;
         assert!(s.active_ring_members(r2, r2).is_empty());
+        assert_eq!(s.renormalised_transient_member(r2), None);
         for g in ends {
             crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(parked), None);
         }

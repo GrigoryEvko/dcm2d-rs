@@ -172,13 +172,14 @@ pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value o
 /// 4 less one unit in the last place, the port 4. Measured with `gdb` (breakpoints on `DCM2_dimension_data::set_value`,
 /// 0x3849a0): the step has two `compute_size` (0x4803e0) calls. The first measures 0x4010000000000000 in the two
 /// libraries. The second measures the defining pair (1, 2) again, with the point 2 at (3.7943189993629596,
-/// 1.2661529651164845) in the port. The original gives 0x400fffffffffffff (`DCM2_m_1d` through `DCM2_dm_distance`,
-/// 0x395570), and the port gives 0x4010000000000000 (`dm_measured_value`). Then `effective_value` (0x46edb0) writes
-/// the same value again. The full count V of `count_active` (task B.4, part w) gives the local solve of the point 2,
-/// with the same targets and residuals as the original, and the row stays. The point of the original in the second
-/// measure is not measured.
-pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step measures the defining pair with \
-    DCM2_m_1d, which gives one unit in the last place less than dm_measured_value of the port (task B.4)";
+/// 1.2661529651164845) in the port. The original writes 0x400fffffffffffff, and the port writes 0x4010000000000000
+/// (`dm_measured_value`). Then `effective_value` (0x46edb0) writes the same value again. The full count V of
+/// `count_active` (task B.4, part w) gives the local solve of the point 2, with the same targets and residuals as the
+/// original, and the row stays. The point of the original in the second measure is not measured. Thus the cause is
+/// the measure (`DCM2_m_1d` through `DCM2_dm_distance`, 0x395570, probable) or one unit in the last place of the
+/// point.
+pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step writes one unit in the last place less \
+    in the original: the measure DCM2_m_1d (probable) or the point of the measure (task B.4)";
 
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.

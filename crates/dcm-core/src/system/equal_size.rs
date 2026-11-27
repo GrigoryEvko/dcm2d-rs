@@ -546,6 +546,13 @@ impl<F: Application> System<F> {
     /// node is that of the internal distance (1, 2), thus the two bonds of the internal distance (1, 2) become active
     /// at the head of the bond lists of the points 1 and 2.
     pub fn restore_subgraph(&mut self, d: Id<DNode>) {
+        // Slot 62 of a renormalised d node (0x402240) activates the bonds of the defining member of its ring.
+        if self.split_nodes.renormalised.contains_key(&d) {
+            if let Some(x) = self.renormalised_transient_member(d) {
+                self.make_active_internal(x);
+            }
+            return;
+        }
         let Some(size) = self.helper_equal_size(d) else {
             return;
         };
@@ -563,12 +570,21 @@ impl<F: Application> System<F> {
     /// If `d` has a helper object (+288) and its hes node is the defining hes node of its equal size, the first bond
     /// (+120) and then its pair become passive ([`Self::passify_bond`]). Each other d node does not change.
     pub fn d_passify_transient_bonds(&mut self, d: Id<DNode>) {
-        let Some(size) = self.helper_equal_size(d) else {
-            return;
+        // Slot 271 of a renormalised d node (0x401c40) passifies the bonds of the defining member of its ring.
+        let d = if self.split_nodes.renormalised.contains_key(&d) {
+            let Some(x) = self.renormalised_transient_member(d) else {
+                return;
+            };
+            x
+        } else {
+            let Some(size) = self.helper_equal_size(d) else {
+                return;
+            };
+            if self.equal_size_defining(size) != Some(d) {
+                return;
+            }
+            d
         };
-        if self.equal_size_defining(size) != Some(d) {
-            return;
-        }
         let h1 = self.d_nodes[d].bonds[0];
         self.passify_bond(h1);
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");

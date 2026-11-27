@@ -352,9 +352,17 @@ impl<F: Application> System<F> {
                     "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
                      K.6c"
                 );
-                // `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle` (0x406160) come after the test of
-                // the internal equal dimension, and they give `false` in the port.
-                self.an_internal_equal_dimension(d) || node.rigid
+                if self.an_internal_equal_dimension(d) {
+                    return true;
+                }
+                // `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle` (0x406160) give `false` for a d
+                // node that is not a renormalised d node of a split.
+                assert!(
+                    !self.split_nodes.renormalised.contains_key(&d),
+                    "numerical_occ_rigid_renormalised_distance (0x4060f0) of a renormalised d node in \
+                     DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task B.5"
+                );
+                node.rigid
             }
         }
     }
