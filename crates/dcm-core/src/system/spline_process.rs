@@ -367,9 +367,12 @@ impl<F: Application> System<F> {
     /// `activate`, `set_root_number`, and `DCM2_rigid_set_g_root`), then `DCM2_p_node::fix`, then
     /// `make_parameter_bond`.
     ///
+    /// In slot 51, `DCM2_r_pa_p` of the spline ([`crate::construct::spline_root`]) gives the root 1 at the two ends
+    /// (measured).
+    ///
     /// # Panics
     ///
-    /// In slot 51: `DCM2_r_pa_p` of a spline comes with task G.7.
+    /// For the panics of the root of a spline in slot 51 (task B.3).
     fn make_implied_coincident(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>) {
         let node = self.construct_plain_d_node(g, cp, ConstraintKind::COINCIDENT, d);
         self.just_constructed(node);
@@ -591,10 +594,30 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_r_pa_p (0x789d00) of the geometry type 5 comes with task G.7")]
-    fn the_clamped_spline_of_comsol_stops_in_the_root_of_its_first_coincident() {
-        let (mut s, p, _, _) = comsol(&CLAMPED);
-        s.process_spline_g_nodes(p);
+    fn the_clamped_spline_of_comsol_gets_two_coincidents_with_the_root_1() {
+        // Measured with gdb: DCM2_r_pa_p gives the root 1 at the two ends, and the list holds from the head the types
+        // 46, 6, 46, and 6 with the creation numbers 9, 8, 7, and 6, then the four DEPENDENCE nodes.
+        let (mut s, p, g, points) = comsol(&CLAMPED);
+        assert!(s.process_spline_g_nodes(p));
+        assert!(s.app.take_log().is_empty());
+        let list = s.partitions[p].system_dimensions;
+        let d = nodes_of(&s.d_nodes, &s.d_lists, list);
+        let heads: Vec<_> = d
+            .iter()
+            .map(|&x| (s.d_nodes[x].kind.0, s.d_nodes[x].creation_number))
+            .collect();
+        let n = heads[3].1;
+        assert_eq!(&heads[..4], &[(46, n + 3), (6, n + 2), (46, n + 1), (6, n)]);
+        assert!(heads[4..].iter().all(|&(kind, _)| kind == 15));
+        for (&x, (end, point)) in [d[3], d[1]].iter().zip([(0.0, points[0]), (1.0, points[3])]) {
+            let node = &s.d_nodes[x];
+            assert_eq!(s.bonds[node.bonds[1]].g_node, point);
+            assert_eq!(s.bonds[node.bonds[0]].g_node, g);
+            assert_eq!(node.data.roots, [1, 1]);
+            assert_eq!(node.flags & 0x30, 0x30);
+            let help = node.data.parameters[0].expect("a help parameter on the spline").help;
+            assert_eq!(help.parameter(s.globals.apply_state, true).to_bits(), f64::to_bits(end));
+        }
     }
 
     #[test]

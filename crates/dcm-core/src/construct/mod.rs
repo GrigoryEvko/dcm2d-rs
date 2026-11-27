@@ -28,4 +28,5 @@ pub mod pattern_2d;
 pub mod points_lines;
 pub mod relative_transform;
 pub mod s_index;
+pub mod spline_root;
 pub mod three_ended;

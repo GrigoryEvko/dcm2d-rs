@@ -417,6 +417,9 @@ pub fn dm_relax_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
+    if curve.kind == GeometryKind::SPLINE {
+        return super::spline_root::dm_relax_parameter(data, first, curve, other, globals);
+    }
     let state = globals.view.state;
     let unmapped = |i: usize| data.parameters[i].is_some_and(|e| e.help.unmapped);
     let mut he = HelpParameter::new(unmapped(end_index(first)));
@@ -468,6 +471,9 @@ pub fn dm_get_parameter(
     other: &BondGeometry,
     globals: &BondGlobals,
 ) -> (bool, f64) {
+    if curve.kind == GeometryKind::SPLINE {
+        return super::spline_root::dm_get_parameter(data, first, curve, other, globals);
+    }
     let unmapped = data.parameters[end_index(first)].is_some_and(|e| e.help.unmapped);
     let mut hp = HelpParameter::new(unmapped);
     if parameter_end_help_point(data, first, &mut hp, globals) {
@@ -476,8 +482,9 @@ pub fn dm_get_parameter(
     dm_relax_parameter(data, first, curve, other, globals)
 }
 
-/// The root of a point with a parametric partner: `DCM2_r_p_pa(b)` (0x7892f0) for an ellipse partner. The result is
-/// 0. O(k) in the iterations of the projection.
+/// The root of a point with a parametric partner: `DCM2_r_p_pa(b)` (0x7892f0) for an ellipse or a spline partner. The
+/// result is 0. O(k) in the iterations of the projection. A spline uses the functions of
+/// [`super::spline_root`] for the parameter and the evaluator.
 ///
 /// 1. The side of the partner (`pn_discon_side_f`): 2 with no dimension data or with the bit 0x10 of the mask of the
 ///    end of the partner clear. Else `mask & 0x20 == 0`.
@@ -492,14 +499,14 @@ pub fn dm_get_parameter(
 ///
 /// # Panics
 ///
-/// For a partner that is not an ellipse (task G.7), for a bond with no dimension data (the current parameter of no
-/// dimension end), and for the panics of [`dm_get_parameter`].
+/// For a partner that is not an ellipse or a spline (task G.7), for a bond with no dimension data (the current
+/// parameter of no dimension end), and for the panics of [`dm_get_parameter`] and of the evaluator.
 pub fn r_p_pa(b: &mut BondData) -> i32 {
     let globals = b.globals;
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE,
+        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
         "DCM2_r_p_pa (0x7892f0) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -516,13 +523,13 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     } else {
         current()
     };
-    let e = curve.ellipse_evaluator(&ctx, t, true);
+    let (point, first) = super::spline_root::parametric_point(&curve, &ctx, t, side);
     let mut p = p;
     let l = globals.linear;
-    if l > (e.point - p).length() && b.f_a_circle() {
+    if l > (point - p).length() && b.f_a_circle() {
         p = p * 2.0 - b.dimension_point();
     }
-    let v5 = (p - e.point).cross(e.first);
+    let v5 = (p - point).cross(first);
     b.set_root(i32::from(0.0 > v5) + 1);
     let w = b.gm_value() - b.dimension_point();
     if crate::branch::jbe(w.length(), l) {
@@ -531,14 +538,16 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
         b.set_alignment_on_dim_data(side, false);
     } else {
         let n = Vec2::new(w.y, -w.x).normalised();
-        let side = n.dot(e.first.normalised()) > (-l) * l;
+        let side = n.dot(first.normalised()) > (-l) * l;
         b.set_alignment_on_dim_data(side, false);
     }
     0
 }
 
-/// The root of a parametric geometry that moves with a point partner: `DCM2_r_pa_p(b)` (0x789d00) for an ellipse.
-/// The result is 0. O(k) in the iterations of the projection.
+/// The root of a parametric geometry that moves with a point partner: `DCM2_r_pa_p(b)` (0x789d00) for an ellipse or
+/// a spline. The result is 0. O(k) in the iterations of the projection. Slot 61 gets the side of step 1, and
+/// `anti_aligned_offset` (0x785540) is `false` for a geometry that is not an offset of an ellipse (slot 114 of the type
+/// 3).
 ///
 /// 1. q is the value of the partner (`gm_value_f`). The side of the end of the ellipse ([`pn_discon_side`]) 2 gives t
 ///    of [`dm_relax_parameter`] on that end. The original does not read the success, and the discontinuity of the
@@ -552,14 +561,14 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
 ///
 /// # Panics
 ///
-/// For a geometry that moves that is not an ellipse (task G.7), for a bond with no dimension data, and for the panics
-/// of [`dm_relax_parameter`] and [`current_parameter_f`].
+/// For a geometry that moves that is not an ellipse or a spline (task G.7), for a bond with no dimension data, and for
+/// the panics of [`dm_relax_parameter`], [`current_parameter_f`], and the evaluator.
 pub fn r_pa_p(b: &mut BondData) -> i32 {
     let globals = b.globals;
     let ctx = globals.view;
     let curve = *b.moving();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE,
+        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
         "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
         curve.kind.0
     );
@@ -568,17 +577,18 @@ pub fn r_pa_p(b: &mut BondData) -> i32 {
         .dimension
         .expect("DCM2_r_pa_p (0x789d00) of a bond with no dimension data comes with task B.3");
     let moving_first = b.order;
-    let t = if pn_discon_side(b) == 2 {
+    let side = pn_discon_side(b);
+    let t = if side == 2 {
         dm_relax_parameter(&data, moving_first, &curve, b.fixed(), &globals).1
     } else {
         current_parameter_f(&data, moving_first, &ctx)
     };
-    let e = curve.ellipse_evaluator(&ctx, t, true);
+    let (point, first) = super::spline_root::parametric_point(&curve, &ctx, t, side);
     let l = globals.linear;
-    if l > (e.point - q).length() && b.f_a_circle() {
+    if l > (point - q).length() && b.f_a_circle() {
         q = q * 2.0 - b.dimension_point_f();
     }
-    let v = (q - e.point).cross(e.first);
+    let v = (q - point).cross(first);
     b.set_alignment_on_dim_data((-l) * l > v, false);
     b.set_root(i32::from(v < 0.0) + 1);
     0
@@ -1013,6 +1023,9 @@ pub fn dm_like_minimum_distance(
     let circle = |k: GeometryKind| k == GeometryKind::CIRCLE || k == GeometryKind::FIXED_RADIUS_CIRCLE;
     if circle(g1.kind) || circle(g2.kind) {
         not_ported("DCM2_dm_like_minimum_distance of a circle", 0x39_1440, "G.7");
+    }
+    if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
+        return super::spline_root::dm_like_minimum_distance(g1, g2, data, globals);
     }
     if (g1.kind, g2.kind) != (GeometryKind::POINT, GeometryKind::ELLIPSE) {
         panic!(
