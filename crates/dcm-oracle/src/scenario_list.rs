@@ -100,6 +100,7 @@ macro_rules! for_each_scenario {
             k6_triangle,
             k6_two_points,
             k7_lines_and_circle_abort,
+            l6_add_circle_line,
             l6_add_distance,
             l6_add_free_point,
             l6_comsol_position,
