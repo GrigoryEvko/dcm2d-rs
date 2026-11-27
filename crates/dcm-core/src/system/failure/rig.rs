@@ -15,6 +15,7 @@ use dcm_frustum::app::Application;
 
 use crate::branch;
 use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::construct::identical::identical;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
@@ -29,9 +30,6 @@ use crate::system::prepare::maxsd;
 const PAIR_TYPES: [u8; 28] = [
     1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 0, 1, 0, 0, 0, 0, 0, 1, 1, 1, 1, 0, 0, 0, 0, 0, 0,
 ];
-
-/// The type bits of the two circle types (0x404): `CIRCLE` (bit 2) and `FIXED_RADIUS_CIRCLE` (bit 10).
-const CIRCLE_TYPE_BITS: u32 = 0x404;
 
 /// `DCM2_transform_id` 0: the transform slot 0 (+56), which the state 1 reads.
 const STATE_1_SLOT: usize = 0;
@@ -119,50 +117,6 @@ pub(crate) fn geometries_parallel(g1: &BondGeometry, g2: &BondGeometry, angular:
 pub(crate) fn geometries_perpendicular(g1: &BondGeometry, g2: &BondGeometry, angular: f64, ctx: &ViewContext) -> bool {
     let (d2, d1) = (g2.direction(ctx), g1.direction(ctx));
     !branch::jbe(angular, d1.dot(d2).abs())
-}
-
-/// The distance of a point from a line: `DCM2_gm_distance_to_point(p, line)` (0x5c2ec0, case 1). The result is
-/// |(p − b) × d|, with b the base point (slot 51 with `true`) and d the direction (slot 52 with `(true, true)`) of the
-/// line in the view. O(1).
-fn distance_to_line(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> f64 {
-    let d = line.line_direction(ctx, true, true);
-    let b = line.line_base_point(ctx);
-    (p - b).cross(d).abs()
-}
-
-/// `DCM2_geometry::identical(other, L, A, false)` (0x5c35e0) for the points, the lines, and the circles. O(1).
-///
-/// `copy_base` (slot 121, 0x5d3c10) gives the geometry itself, and `a_copy_parametric` (slot 123, 0x274340) gives
-/// `false`. Thus:
-///
-/// 1. Two different types give `false`, unless the two type bits have a bit of 0x404 (two circles).
-/// 2. Two lines (case 1): `geometries_parallel`, then L > `distance_to_line(b1, g2)`, with b1 the base point of g1
-///    (slot 51 with `true`). A NaN gives `false`.
-///
-/// # Panics
-///
-/// For the other cases of the switch (0x5c3688). `consistency_check` calls this function only if one geometry is a
-/// line. Thus the cases of a point or a circle do not occur.
-pub(crate) fn identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
-    let circles = g1.type_bit() & CIRCLE_TYPE_BITS != 0 && g2.type_bit() & CIRCLE_TYPE_BITS != 0;
-    if g1.kind != g2.kind && !circles {
-        return false;
-    }
-    match g1.kind {
-        GeometryKind::LINE => {
-            geometries_parallel(g1, g2, angular, ctx)
-                && !branch::jbe(linear, distance_to_line(g1.line_base_point(ctx), g2, ctx))
-        }
-        GeometryKind::POINT | GeometryKind::CIRCLE => panic!(
-            "the case {} of DCM2_geometry::identical (0x5c35e0) does not occur: consistency_check uses \
-             DCM2_geometries_concentric for two points or circles",
-            g1.kind
-        ),
-        kind => panic!(
-            "the case {kind} of DCM2_geometry::identical (0x5c35e0) comes with task {}",
-            owner_task(kind)
-        ),
-    }
 }
 
 /// `DCM2_rig::rigidly_symmetric_connected(a1, a2, b1, b2, L)` (0x92e710): `true` if the relation of the bodies a and b
@@ -392,7 +346,7 @@ impl<F: Application> System<F> {
             if concentric {
                 geometries_concentric(&ga, &gb, r.linear, ctx)
             } else {
-                identical(&ga, &gb, r.linear, r.angular, ctx)
+                identical(&ga, &gb, r.linear, r.angular, false, ctx)
             }
         };
         let result = |consistent: bool, identical: bool, parallel: bool| Consistency {
@@ -560,6 +514,7 @@ mod tests {
     use dcm_types::AppPtr;
 
     use super::*;
+    use crate::construct::identical::distance_to_line;
     use crate::system::nodes::FixedState;
     use crate::system::test_app::{Shape, TestApp};
 
@@ -769,9 +724,9 @@ mod tests {
         assert!(geometries_perpendicular(&g(l1), &g(l5), r.angular, &ctx));
         assert!(!geometries_parallel(&g(l5), &g(l2), r.angular, &ctx));
         assert_eq!(distance_to_line(Vec2::new(1.0, -4.0), &g(l1), &ctx), 4.0);
-        assert!(!identical(&g(l1), &g(l2), r.linear, r.angular, &ctx));
-        assert!(!identical(&g(l1), &g(p), r.linear, r.angular, &ctx));
-        assert!(!identical(&g(p), &g(l1), r.linear, r.angular, &ctx));
+        assert!(!identical(&g(l1), &g(l2), r.linear, r.angular, false, &ctx));
+        assert!(!identical(&g(l1), &g(p), r.linear, r.angular, false, &ctx));
+        assert!(!identical(&g(p), &g(l1), r.linear, r.angular, false, &ctx));
         assert!(geometries_concentric(&g(p), &g(c), r.linear, &ctx));
         assert!(!geometries_concentric(&g(p), &g(l2), r.linear, &ctx));
     }

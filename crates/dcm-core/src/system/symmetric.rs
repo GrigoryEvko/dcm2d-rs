@@ -290,7 +290,7 @@ pub fn geometries_symmetric_lines(
         crate::model::kinds::GeometryKind::LINE,
         crate::model::geometry::GeometryValue::Line { point, direction },
     );
-    super::failure::rig::identical(a, &reflected, linear, angular, view)
+    crate::construct::identical::identical(a, &reflected, linear, angular, false, view)
 }
 
 /// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`

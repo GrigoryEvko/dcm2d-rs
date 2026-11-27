@@ -861,21 +861,14 @@ pub fn t_l_l_d(b: &BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
-/// Return `true` if the geometries that the two bonds move are identical: `DCM2_geometry::identical(g1, g2, L, A,
-/// false)` (0x5c35e0), for the case of the slice.
+/// Return `true` if the geometries that the two bonds move are identical in the view: `DCM2_geometry::identical(g1,
+/// g2, L, A, false)` (0x5c35e0) from `DCM2_t_1d_1a` (0xb2600d). L and A are the manager globals +88 and +96. O(1).
 ///
-/// The two bonds of one node move copies of the same geometry with the same transforms. Equal values give
-/// `true`, as the original gives for two copies of one geometry.
-///
-/// # Panics
-///
-/// For two different geometries: the full test of the original comes with the rigid sets (task B.5).
+/// The geometries can be two different copies. In `lk_vertical`, the two bonds of a rigid set move the copies of
+/// two coincident lines.
 fn identical(a: &BondData, b: &BondData) -> bool {
-    assert!(
-        a.moving() == b.moving(),
-        "DCM2_geometry::identical (0x5c35e0) of two different geometries comes with task B.5"
-    );
-    true
+    let g = a.globals;
+    super::super::identical::identical(a.moving(), b.moving(), g.linear, g.angular, false, a.view())
 }
 
 /// Move a geometry to a distance and an angle: `DCM2_t_1d_1a(DCM2_bond_data *D, DCM2_bond_data *A, T,
@@ -1091,6 +1084,29 @@ mod tests {
         let dir = q1 - q0;
         assert!(dir.x.abs() < 1.0e-15 && (dir.y.abs() - 1.0).abs() < 1.0e-15);
         assert!((((Vec2::ZERO - q0).cross(dir)).abs() - 1.0).abs() < 1.0e-15);
+    }
+
+    #[test]
+    fn two_coincident_lines_that_move_take_the_first_path_of_t_1d_1a() {
+        // The form of lk_vertical: the distance bond moves one line, and the angle bond moves a different line on it.
+        let l1 = line((0.0, 1.0), (1.0, 0.0));
+        let l2 = line((7.0, 1.0), (-2.0, 0.0));
+        let mut d = bond(l1, point(0.0, 0.0), ConstraintKind::DISTANCE, 1.0);
+        super::super::r_l_p(&mut d);
+        let a = bond(l2, line((5.0, 5.0), (0.0, 1.0)), ConstraintKind::ANGLE, 0.0);
+        assert!(super::identical(&d, &a));
+        let mut t = Transform2d::IDENTITY;
+        assert_eq!(t_1d_1a(&d, &a, &mut t, None), TStatus::Exact);
+        let dir = t.apply(Vec2::new(1.0, 1.0)) - t.apply(Vec2::new(0.0, 1.0));
+        assert!(dir.x.abs() < 1.0e-15 && (dir.y.abs() - 1.0).abs() < 1.0e-15);
+        // A parallel line at the distance 1 is not identical.
+        let offset = bond(
+            line((0.0, 2.0), (1.0, 0.0)),
+            line((5.0, 5.0), (0.0, 1.0)),
+            ConstraintKind::ANGLE,
+            0.0,
+        );
+        assert!(!super::identical(&d, &offset));
     }
 
     #[test]

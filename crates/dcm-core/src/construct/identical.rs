@@ -1,0 +1,269 @@
+//! The identity test of two geometries: `DCM2_geometry::identical(other, L, A, both)` (0x5c35e0).
+//!
+//! The test reads the two geometries in one view. L is the linear resolution and A is the angular resolution. The
+//! constructions (for example `DCM2_t_1d_1a`, 0xb25c70), the rigid sets (`DCM2_rig::consistency_check`, 0x92f4a0),
+//! and the symmetry tests call it.
+//!
+//! The port has the cases of the points, the lines, the circles, and the types that give `true` with no read. The
+//! other cases stop with a panic that gives the task.
+
+use d3u::geom::Vec2;
+
+use crate::branch;
+use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::system::failure::rig::{geometries_concentric, geometries_parallel};
+
+/// The type bits of the two circle types (0x404): `CIRCLE` and `FIXED_RADIUS_CIRCLE`. Two geometries of different
+/// types are identical only if the two type bits have a bit of this mask.
+const CIRCLE_TYPE_BITS: u32 = 0x404;
+
+/// The distance of a point from a line: `DCM2_gm_distance_to_point(p, line)` (0x5c2ec0, case 1). O(1).
+///
+/// The result is |(p − b) × d|. The direction d (slot 52 with `(true, true)`) comes first, then the base point b
+/// (slot 51 with `true`) of the line in the view.
+#[must_use]
+pub fn distance_to_line(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> f64 {
+    let d = line.line_direction(ctx, true, true);
+    let b = line.line_base_point(ctx);
+    (p - b).cross(d).abs()
+}
+
+/// `DCM2_equal_radii(g1, g2, L)` (0x5c0600) for the two circle types: L > |r1 − r2|, with r the radius of each
+/// geometry in the view (slot 54 with `true`, g1 first). `comisd` with `setnbe`: a NaN gives `false`. O(1).
+fn equal_radii(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
+    let (r1, r2) = (g1.radius(ctx), g2.radius(ctx));
+    !branch::jbe(linear, (r1 - r2).abs())
+}
+
+/// Return `true` if the two lines are identical: case 1 of `DCM2_geometry::identical` (0x5c3ee9). O(1).
+///
+/// 1. `geometries_parallel(g1, g2, L, A)` gives `false`: `false`. With `both`, the code makes the same test inline
+///    (0x5c4168): A > |d1 × d2|, with d2 read first (`jbe`: a NaN gives `false`).
+/// 2. L > `distance_to_line(b1, g2)`, with b1 the base point of g1 (slot 51 with `true`), gives `true`.
+/// 3. Else, without `both`: `false`. With `both`: L > `distance_to_line(b2, g1)`, with b2 the base point of g2.
+///
+/// Each compare is `comisd` with `ja` or `setnbe`: a NaN distance does not give `true`.
+fn lines_identical(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    linear: f64,
+    angular: f64,
+    both: bool,
+    ctx: &ViewContext,
+) -> bool {
+    if !geometries_parallel(g1, g2, angular, ctx) {
+        return false;
+    }
+    if !branch::jbe(linear, distance_to_line(g1.line_base_point(ctx), g2, ctx)) {
+        return true;
+    }
+    both && !branch::jbe(linear, distance_to_line(g2.line_base_point(ctx), g1, ctx))
+}
+
+/// `DCM2_geometry::identical(g1, g2, L, A, both)` (0x5c35e0): `true` if g1 and g2 are the same geometry in the view.
+/// O(1).
+///
+/// 1. Two different types give `false`, unless the two type bits have a bit of 0x404 (two circles). The original
+///    compares the types of `copy_base` (slot 121). The base of a copy has the type of the copy.
+/// 2. Slot 123 (`a_copy_parametric`) gives `true` only for a `DCM2_copy_parametric` (0x5d3d00). Then the code goes
+///    to the parametric case (0x5c3699). The types of a parametric copy stop at step 3, thus the port does not read
+///    slot 123.
+/// 3. The switch (0x5c3688) on the type of g1:
+///    - A point (0): L > |v1 − v2|, with v the value (slot 169) and v2 read first.
+///    - A line (1): `geometries_parallel(g1, g2, L, A)` (the same test inline with `both`), then L >
+///      `distance_to_line(b1, g2)`, with b1 the base point of g1. Else, only with `both`: L >
+///      `distance_to_line(b2, g1)`, with b2 the base point of g2.
+///    - A circle (2 and 12): L > |c1 − c2|, as for a point. Then `DCM2_equal_radii(g1, g2, L)` (0x5c0600).
+///    - The types 11, 13, 14, 24, and 27: `true`.
+///    - The types 15, 22, 23, and each type that is not in the range 0 thru 27: `false`.
+///
+/// # Panics
+///
+/// For the other types: the curves (3, 4, 5, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
+/// patterns and the relative transform (16, 17, 25, and 26, task B.4). Also if a value does not agree with its type.
+#[must_use]
+pub fn identical(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    linear: f64,
+    angular: f64,
+    both: bool,
+    ctx: &ViewContext,
+) -> bool {
+    let circles = g1.type_bit() & CIRCLE_TYPE_BITS != 0 && g2.type_bit() & CIRCLE_TYPE_BITS != 0;
+    if g1.kind != g2.kind && !circles {
+        return false;
+    }
+    let (case, task) = match g1.kind.0 {
+        0 => return geometries_concentric(g1, g2, linear, ctx),
+        1 => return lines_identical(g1, g2, linear, angular, both, ctx),
+        2 | 12 => return geometries_concentric(g1, g2, linear, ctx) && equal_radii(g1, g2, linear, ctx),
+        11 | 13 | 14 | 24 | 27 => return true,
+        3 => ("the ellipse (0x5c3f66, DCM2_equal_radii)", "B.3"),
+        6 => ("the conic (0x5c39bd, slots 152, 156, 158, and 159)", "B.3"),
+        4 => (
+            "the parametric case (0x5c3699, DCM2_geometry::parametrics_identical)",
+            "B.3",
+        ),
+        5 => ("DCM2_splines_identical (0x5c3f4a)", "B.3"),
+        18..=21 => ("the offset curves (0x5c3b20, slots 114 and 129)", "B.3"),
+        7..=10 => ("the sets (0x5c3af8, DCM2_geometry::same_transform)", "B.5"),
+        16 | 17 => ("the patterns (0x5c3c47 and 0x5c3d00, slot 86)", "B.4"),
+        25 => ("the 2D pattern (0x5c4004, slots 91 and 87)", "B.4"),
+        26 => (
+            "the relative transform (0x5c3db5, DCM2_geometry::relative_transform)",
+            "B.4",
+        ),
+        _ => return false,
+    };
+    panic!(
+        "{case} of DCM2_geometry::identical (0x5c35e0) for the type {} comes with task {task}",
+        g1.kind
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::GeometryKind;
+    use crate::model::view::ApplyState;
+
+    /// The linear resolution and the angular resolution of the profile `comsol_batch` (the bits
+    /// 0x3e45798ee2308c3a and 0x3da5fd7fe1796496).
+    const L: f64 = 1.0e-8;
+    const A: f64 = 1.0e-11;
+
+    /// The view of the state 0: the cached values with no transform.
+    fn view() -> ViewContext {
+        ViewContext {
+            state: ApplyState(0),
+            angular: A,
+            epsilon: 1.0e-13,
+            renorm: false,
+        }
+    }
+
+    fn line(p: [f64; 2], d: [f64; 2]) -> BondGeometry {
+        BondGeometry::new(
+            GeometryKind::LINE,
+            GeometryValue::Line {
+                point: Vec2::new(p[0], p[1]),
+                direction: Vec2::new(d[0], d[1]),
+            },
+        )
+    }
+
+    fn point(p: [f64; 2]) -> BondGeometry {
+        BondGeometry::new(
+            GeometryKind::POINT,
+            GeometryValue::Point {
+                position: Vec2::new(p[0], p[1]),
+            },
+        )
+    }
+
+    fn circle(kind: GeometryKind, c: [f64; 2], radius: f64) -> BondGeometry {
+        BondGeometry::new(
+            kind,
+            GeometryValue::Circle {
+                centre: Vec2::new(c[0], c[1]),
+                radius,
+            },
+        )
+    }
+
+    /// The result for the two values of the last argument.
+    fn both_ways(g1: &BondGeometry, g2: &BondGeometry) -> (bool, bool) {
+        (
+            identical(g1, g2, L, A, false, &view()),
+            identical(g1, g2, L, A, true, &view()),
+        )
+    }
+
+    #[test]
+    fn two_coincident_lines_are_identical() {
+        // The lines of lk_vertical: one base point and the direction (0, 1), with a different length and sign.
+        let a = line([0.1, -0.05], [0.0, 1.0]);
+        let b = line([0.1, 3.0], [0.0, -2.0]);
+        assert_eq!(both_ways(&a, &b), (true, true));
+        assert_eq!(both_ways(&b, &a), (true, true));
+    }
+
+    #[test]
+    fn parallel_lines_at_a_distance_and_lines_at_an_angle_are_not_identical() {
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        assert_eq!(both_ways(&a, &line([0.0, 1.0e-6], [1.0, 0.0])), (false, false));
+        assert_eq!(both_ways(&a, &line([0.0, 0.0], [1.0, 1.0e-9])), (false, false));
+    }
+
+    #[test]
+    fn the_second_base_point_counts_only_with_the_last_argument() {
+        // The cross product of the directions is 1e-12 < A. The base point of g1 is 1e-7 from g2, but the base
+        // point of g2 is on g1.
+        let g1 = line([1.0e5, 0.0], [1.0, 0.0]);
+        let g2 = line([0.0, 0.0], [1.0, 1.0e-12]);
+        assert!(distance_to_line(Vec2::new(1.0e5, 0.0), &g2, &view()) > L);
+        assert_eq!(both_ways(&g1, &g2), (false, true));
+        assert_eq!(both_ways(&g2, &g1), (true, true));
+    }
+
+    #[test]
+    fn a_nan_base_point_is_not_identical() {
+        let a = line([0.0, 0.0], [1.0, 0.0]);
+        assert_eq!(both_ways(&a, &line([f64::NAN, 0.0], [1.0, 0.0])), (false, false));
+        assert_eq!(both_ways(&line([f64::NAN, 0.0], [1.0, 0.0]), &a), (false, false));
+        // `D3U_normalise` (0xb5f8e0) gives (1, 0) for a NaN direction. Thus that line is along the x axis.
+        assert_eq!(both_ways(&a, &line([0.0, 0.0], [f64::NAN, 0.0])), (true, true));
+        assert_eq!(
+            both_ways(&line([0.0, 0.0], [0.0, 1.0]), &line([0.0, 0.0], [f64::NAN, 0.0])),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn points_and_circles_compare_the_value_and_the_radius() {
+        assert_eq!(both_ways(&point([1.0, 2.0]), &point([1.0, 2.0 + 1.0e-9])), (true, true));
+        assert_eq!(both_ways(&point([1.0, 2.0]), &point([1.0, 2.1])), (false, false));
+        let c = circle(GeometryKind::CIRCLE, [0.0, 0.0], 2.0);
+        let fixed = circle(GeometryKind::FIXED_RADIUS_CIRCLE, [0.0, 0.0], 2.0);
+        assert_eq!(both_ways(&c, &fixed), (true, true));
+        assert_eq!(both_ways(&fixed, &c), (true, true));
+        let larger = circle(GeometryKind::CIRCLE, [0.0, 0.0], 3.0);
+        assert_eq!(both_ways(&c, &larger), (false, false));
+        assert_eq!(
+            both_ways(&c, &circle(GeometryKind::CIRCLE, [0.0, 1.0], 2.0)),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn different_types_are_not_identical() {
+        let l = line([0.0, 0.0], [1.0, 0.0]);
+        let p = point([0.0, 0.0]);
+        assert_eq!(both_ways(&l, &p), (false, false));
+        assert_eq!(both_ways(&p, &l), (false, false));
+        assert_eq!(
+            both_ways(&p, &circle(GeometryKind::CIRCLE, [0.0, 0.0], 1.0)),
+            (false, false)
+        );
+    }
+
+    #[test]
+    fn the_types_with_no_read_give_a_constant() {
+        let of_kind = |k: i32| BondGeometry::new(GeometryKind(k), GeometryValue::Point { position: Vec2::ZERO });
+        for k in [11, 13, 14, 24, 27] {
+            assert_eq!(both_ways(&of_kind(k), &of_kind(k)), (true, true), "the type {k}");
+        }
+        for k in [15, 22, 23, 28, -1] {
+            assert_eq!(both_ways(&of_kind(k), &of_kind(k)), (false, false), "the type {k}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_splines_identical (0x5c3f4a) of DCM2_geometry::identical (0x5c35e0)")]
+    fn a_spline_stops_at_its_task() {
+        let s = BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Point { position: Vec2::ZERO });
+        let _ = identical(&s, &s, L, A, false, &view());
+    }
+}
