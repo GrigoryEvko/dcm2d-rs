@@ -84,8 +84,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_pre_solve::execute()` (0x871360): the result is the strategy of `matrix_rank`. O(n + m) and
     /// the cost of the solve.
     ///
-    /// 1. `solve_external_equal_dists` (0x86d980) runs only if the dword +212 of the types tables of the partition
-    ///    (+2400) is not 0. The numeric scenarios have no equal distance, and the probe measures no change.
+    /// 1. [`System::solve_external_equal_dists`] (0x86d980): it changes only a fixed `DCM2_external_equal_dist`,
+    ///    which the port does not have. The probe measures no change in the numeric scenarios.
     /// 2. The mode 1 calls `solve_constraints(0, true)`, the mode 2 gives 0, and the mode 0 calls `full_pre_solve`.
     /// 3. If the result is 0 (not for the mode 2): the restore of the own cache with the detail 1, the regeneration
     ///    of the members with active dependees (the types 4 to 6), and the delete of the own cache.
@@ -95,14 +95,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with an equal link (+288 or +336): `solve_external_equal_dists` comes with task B.4. Also for
-    /// the panics of [`Self::full_pre_solve`] and of [`Self::solve_constraints`].
+    /// For the panics of [`System::solve_external_equal_dists`], of [`Self::full_pre_solve`], and of
+    /// [`Self::solve_constraints`].
     pub fn execute_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram, main: &StateCache) -> bool {
-        assert!(
-            self.d_nodes.iter().all(|(_, d)| d.equal.is_none()),
-            "solve_external_equal_dists (0x86d980) of DCM2_subdiagram_pre_solve::execute (0x871360) comes with task \
-             B.4"
-        );
+        self.solve_external_equal_dists(s);
         let result = match pre.mode {
             MODE_NONE => return false,
             MODE_SOLVE => self.solve_constraints(s, 0, true),
