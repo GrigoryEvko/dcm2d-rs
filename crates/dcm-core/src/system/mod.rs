@@ -85,6 +85,7 @@ pub mod spline;
 pub mod spline_interp;
 pub mod spline_process;
 pub mod spline_replace;
+pub mod spline_solver;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
@@ -178,6 +179,10 @@ pub struct Globals {
     /// the defaults at 0xb98680 give 0. `check_constraints_satisfied` (0x6389b0) tests the constraints only if it is
     /// set.
     pub please_check_constraints: bool,
+    /// The two doubles of the manager globals +296 and +304: the constructor writes (1.0, 1.0), and
+    /// `DCM2_spline_solver::solve` (0x2cf930) writes s / 2π and s² / 100 for the size s of the control points
+    /// ([`spline_solver::SolveOutcome::scale`]). The tangent rows of the spline solver read them (0x2cb300).
+    pub spline_scale: [f64; 2],
 }
 
 impl Globals {
@@ -210,6 +215,7 @@ impl Globals {
             decompose_before_numeric: true,
             allow_num_occ: true,
             please_check_constraints: false,
+            spline_scale: [1.0, 1.0],
         }
     }
 }
