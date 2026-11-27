@@ -1008,10 +1008,8 @@ impl<F: Application> System<F> {
     /// tangent.
     fn d_node_row(&self, d: Id<DNode>) -> usize {
         let node = &self.d_nodes[d];
-        // The type 43 of a renormalised d node of the split has no case of the switch (decompiled line 154): the
-        // default case makes a dimension row with `n_constraints` rows.
         assert!(
-            matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7 | 43),
+            matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
             "d_node_row (0xab1720) of the type {} is not in the slice",
             node.kind.0
         );
@@ -1122,10 +1120,8 @@ impl<F: Application> System<F> {
             }
             return Some(self.d_node_row(d));
         }
-        // The type 43 of a renormalised d node of the split (`TRANSLATION_BOND`) is more than 41 and is not 71, thus it
-        // goes to LABEL_17, as an angle does (decompiled lines 59 to 69).
         assert!(
-            matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 43),
+            matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6),
             "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
             kind.0
         );
