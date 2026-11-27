@@ -326,7 +326,9 @@ impl<F: Application> System<F> {
     /// Each node of the resolved list with the internal status 11, 12, or 13 gets [`Self::set_solved_status`] with
     /// the flag of [`Self::solved_box_flag`] and the state of [`jiggled_state`]. The byte +2785 becomes 1.
     ///
-    /// The steps that have no effect in the slice: `set_p_node_solved_status` (no p nodes), `a_regenerated_parametric`
+    /// The port stops for a partition with p nodes: `set_p_node_solved_status` (0xb476e0) has no port.
+    ///
+    /// The steps that have no effect in the slice: `a_regenerated_parametric`
     /// (no parametric), `set_dependent_statuses` (no non-rigid set), slot 104 (a debug label), `check_solved_status`
     /// of the p nodes, and `DCM2_uds_check_under_defined_status` (option 10250 is 0). The well-defined object at
     /// +304 and `group_status_correction_1` act only through a numeric computing object
@@ -336,6 +338,7 @@ impl<F: Application> System<F> {
     ///
     /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2), and for the panics of [`Self::numeric_status_corrections`].
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
+        self.stop_at_p_nodes_in(p, "set_p_node_solved_status in set_solved_statuses", 0xb4_76e0);
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
         if !nodes.is_empty() {
@@ -517,9 +520,10 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
     /// for the application nodes, then the same two lists for the system nodes. O(n).
     ///
-    /// The slot 256 of the sets and `set_p_node_statuses` have no effect in the slice: no node is a set, and no node has
-    /// p nodes.
+    /// The slot 256 of the sets has no effect in the slice: no node is a set. `set_p_node_statuses` (0x62e1e0) has no
+    /// port, thus the function stops for a partition with p nodes.
     pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
+        self.stop_at_p_nodes_in(p, "set_p_node_statuses in process_g_node_statuses", 0x62_e1e0);
         let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
         for system in [false, true] {
             self.set_list_output_statuses_g(unresolved, system);

@@ -151,8 +151,8 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return true;
         }
-        self.stop_at_p_nodes_in(main, "the walk of partition()", 0x6a_c5a0);
         let numbers = self.number_groups();
+        self.end_p_node_walk();
         if numbers.count > 0 {
             let mut array = Vec::with_capacity(usize::try_from(numbers.count).unwrap_or(0));
             match numbers.reuse {
@@ -500,6 +500,7 @@ impl<F: Application> System<F> {
                 // The cf list (+344) of a geometry holds its g node terms.
                 self.fill_equation(e, group, stack);
             }
+            self.fill_p_nodes_of_g(x, group, stack);
             for i in 0..self.g_nodes[x].app_r_nodes.len() {
                 let r = self.g_nodes[x].app_r_nodes[i];
                 if !self.r_nodes[r].walk {
@@ -535,10 +536,16 @@ impl<F: Application> System<F> {
         if let Some(&v) = self.dimension_variables.get(&d) {
             found(&mut self.g_nodes, v, stack);
         }
+        // Slot 118 of an EQUAL_PARAMETER d node (0x6a9310) also adds the two geometries +312 and +320.
+        if let Some(equal) = self.p_nodes.equal_parameters.get(&d).copied() {
+            for g in equal.geometries {
+                found(&mut self.g_nodes, g, stack);
+            }
+        }
     }
 
     /// The add of an e node to the v stack and `DCM2_e_node::associated` (0x6a94f0): the g node of each term, the
-    /// newest term first. The port has no p node term (the stack +248). O(t) in the terms.
+    /// newest term first, then the p node of each p node term (the stack +248, module `p_nodes`). O(t) in the terms.
     fn fill_equation(&mut self, e: Id<ENode>, group: &mut Group, stack: &mut Vec<Id<GNode>>) {
         if self.e_nodes[e].walk {
             return;
@@ -548,6 +555,7 @@ impl<F: Application> System<F> {
         for i in 0..self.e_nodes[e].terms.len() {
             found(&mut self.g_nodes, self.e_nodes[e].terms[i].variable, stack);
         }
+        self.fill_p_terms_of_e(e, group, stack);
     }
 
     /// `DCM2_g_node_util::possible_partition_split_node` (0x603a50): a fixed line in no set, with no part parent,
@@ -785,6 +793,7 @@ mod between_fixed;
 mod e_list;
 mod identity;
 pub mod measures;
+mod p_nodes;
 pub mod part_child;
 #[cfg(test)]
 mod tests;

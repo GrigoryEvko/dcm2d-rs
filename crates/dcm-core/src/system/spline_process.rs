@@ -354,21 +354,35 @@ impl<F: Application> System<F> {
     /// `set_parametric_end(0)`. `gdb` measured the two calls of `b3_comsol_spline`: (point 1, 0.0) and (point 4,
     /// 1.0).
     ///
-    /// The p node of `make_parameter_node` is in the port (`System::make_parameter_node`). The steps that are not:
-    /// the `DCM2_help_point_dimension` d node in `D`, `use_t_nodes` (0x85a5a0), `DCM2_p_node::fix(0)` (0x853ef0),
-    /// `initialise_before_preprocess` (0x858500) with `lock_help_points` and `make_parameter_bond` (0x858440, the
-    /// PARAMETER_VALUE d node), and the solve steps of the p nodes after the pre-process.
+    /// The port makes the d node with no dimension (`construct_plain_d_node`) and `just_constructed`. Then the end of
+    /// the spline (the first bond) gets the help point of the dimension: `ParameterEnd::new(false)` with
+    /// `new_parameter(t)` in the parametric limits of the spline. Then slot 51 (`initialise_new_d_node`). The port has
+    /// no internal help point dimension. With the help point before `just_constructed`, its `update_hp_cache` asks
+    /// the application for the parameter with a null dimension pointer, which the original does not do. The port
+    /// keeps no bit 0x200 of +228 (only the constraint loops read it). The fixed parameter is
+    /// [`Self::make_fixed_parameter`]. The test of `inside_set` that follows changes nothing, because the port has no
+    /// set. O(n) in the p nodes of `g`.
+    ///
+    /// `gdb` measured the sequence of the two calls in `b3_comsol_spline`: `DCM2_r_pa_p` (0x789d00, from slot 51,
+    /// `activate`, `set_root_number`, and `DCM2_rigid_set_g_root`), then `DCM2_p_node::fix`, then
+    /// `make_parameter_bond`.
     ///
     /// # Panics
     ///
-    /// Always: the help point COINCIDENT and the fixed parameter of its p node come with task B.2 (part p).
+    /// In slot 51: `DCM2_r_pa_p` of a spline comes with task G.7.
     fn make_implied_coincident(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>) {
-        let _ = (g, cp, d);
-        panic!(
-            "make_coincident (0x9a0300) of a clamped spline end at the parameter {t} (the help point COINCIDENT, \
-             DCM2_p_node::fix 0x853ef0, and make_parameter_bond 0x858440 of make_fixed_parameter, 0x85a5a0) comes with \
-             task B.2 (part p)"
-        );
+        let node = self.construct_plain_d_node(g, cp, ConstraintKind::COINCIDENT, d);
+        self.just_constructed(node);
+        let limits = self.spline(g).limits;
+        let tol = self.globals.resolutions.relative;
+        let data = &mut self.d_nodes[node].data;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help.new_parameter(t, limits, tol);
+        data.parameters[0] = Some(end);
+        data.help_points[0] = true;
+        self.initialise_new_d_node(node);
+        let h = self.d_nodes[node].bonds[0];
+        self.make_fixed_parameter(h, 0);
     }
 
     /// `DCM2_spline_g_node_data::create_parametric_dependence_bonds(D)` (0x98c6e0) of the spline `g`: each g node that
@@ -551,8 +565,34 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "make_coincident (0x9a0300) of a clamped spline end at the parameter 0")]
-    fn the_clamped_spline_of_comsol_stops_at_its_first_end() {
+    fn the_fixed_parameter_of_a_spline_coincident_gives_a_p_node_and_a_parameter_value() {
+        // The steps of `make_implied_coincident` without slot 51, which stops in `DCM2_r_pa_p` of a spline.
+        let (mut s, p, g, points) = comsol(&CLAMPED);
+        let list = s.partitions[p].system_dimensions;
+        let node = s.construct_plain_d_node(g, points[0], ConstraintKind::COINCIDENT, list);
+        s.just_constructed(node);
+        let limits = s.spline(g).limits;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help.new_parameter(0.0, limits, s.globals.resolutions.relative);
+        s.d_nodes[node].data.parameters[0] = Some(end);
+        s.d_nodes[node].data.help_points[0] = true;
+        let h = s.d_nodes[node].bonds[0];
+        let pn = s.make_fixed_parameter(h, 0);
+        assert_eq!(s.parametric(pn), g);
+        assert_eq!(s.p_nodes.nodes[pn].fixed, crate::system::nodes::FixedState::FIXED);
+        assert_eq!(s.d_nodes[node].flags & 0x30, 0x30);
+        let heads: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .take(2)
+            .map(|d| (s.d_nodes[d].kind.0, s.d_nodes[d].creation_number))
+            .collect();
+        let n = s.d_nodes[node].creation_number;
+        assert_eq!(heads, vec![(46, n + 1), (6, n)]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_r_pa_p (0x789d00) of the geometry type 5 comes with task G.7")]
+    fn the_clamped_spline_of_comsol_stops_in_the_root_of_its_first_coincident() {
         let (mut s, p, _, _) = comsol(&CLAMPED);
         s.process_spline_g_nodes(p);
     }

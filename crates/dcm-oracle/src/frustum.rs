@@ -736,8 +736,8 @@ const IDENTITY: [f64; 9] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0];
 /// `DCM_relative_transform_transform`: write the transform of a relative transform node and give 0
 /// (`DCM_RELATIVE_TRANSFORM_TRANSFORM_SPECIFIED`), or write nothing and give 1 (`..._IDENTITY`).
 ///
-/// With [`Profile::Comsol`], the callback always writes a transform (the identity if the scenario gives none) and
-/// gives 0, as `BasicCGHandler::DCM_relative_transform_transform` (BCH 0x46960) does.
+/// With a profile of COMSOL ([`Profile::is_comsol`]), the callback always writes a transform (the identity if the
+/// scenario gives none) and gives 0, as `BasicCGHandler::DCM_relative_transform_transform` (BCH 0x46960) does.
 unsafe extern "C" fn relative_transform_transform(
     matrix: *mut [f64; 3],
     pointer: *mut c_void,
@@ -745,7 +745,7 @@ unsafe extern "C" fn relative_transform_transform(
     let code = callback("relative_transform_transform", 1, |session| {
         let id = app(pointer)?;
         let record = Record::args(vec![Value::App(id)]);
-        let comsol = session.model.profile() == Profile::Comsol;
+        let comsol = session.model.profile().is_comsol();
         let given = session.model.pattern(id)?.matrix;
         let Some(m) = given.or_else(|| comsol.then_some(IDENTITY)) else {
             return Ok((record.result(Value::Int(1)), 1));
@@ -1121,8 +1121,9 @@ unsafe extern "C" fn normal_alignment(
 /// As the default of the library (`default_half_space`), the callback does not change the two outputs. The log
 /// records the values that the outputs hold.
 ///
-/// With [`Profile::Comsol`], the callback writes 0 (`DCM_HALF_SPACE_NOT_SPECIFIED`) into each output that is not
-/// null, as `CGDimension::half_space` (BCH 0x6a460) and the 5-argument `CGDistance` (BCH 0x6f900) do.
+/// With a profile of COMSOL ([`Profile::is_comsol`]), the callback writes 0 (`DCM_HALF_SPACE_NOT_SPECIFIED`) into
+/// each output that is not null, as `CGDimension::half_space` (BCH 0x6a460) and the 5-argument `CGDistance` (BCH
+/// 0x6f900) do.
 unsafe extern "C" fn dimension_half_space(
     pointer1: *mut c_void,
     pointer2: *mut c_void,
@@ -1136,7 +1137,7 @@ unsafe extern "C" fn dimension_half_space(
             session.pointer(pointer2),
             session.pointer(pointer3),
         ];
-        if session.model.profile() == Profile::Comsol {
+        if session.model.profile().is_comsol() {
             for h in [half_space1, half_space2] {
                 if !h.is_null() {
                     // SAFETY: the library gives a pointer to one of its `DCM_half_space` variables, or null.
@@ -1187,14 +1188,25 @@ unsafe extern "C" fn directed_distance(
     )
 }
 
-/// `DCM_dimension_point`: tell if the application has a help point. The answer is always `DCM_FALSE`.
-unsafe extern "C" fn dimension_point(_values: *mut f64, pointer1: *mut c_void, pointer2: *mut c_void) -> c_longlong {
+/// `DCM_dimension_point`: tell if the application has a help point of the dimension `pointer1` on the geometry
+/// `pointer2`. For a geometry in the help points of the dimension ([`Model::help_point`]), the callback writes the
+/// point and gives `DCM_TRUE`, as `CGDimension::dimension_point` of COMSOL (BCH 0x6b830) does. For a different
+/// geometry, it gives `DCM_FALSE` and does not change the buffer.
+unsafe extern "C" fn dimension_point(values: *mut f64, pointer1: *mut c_void, pointer2: *mut c_void) -> c_longlong {
     // The library has no default for this field, and it calls it in `DCM_add_d` for a tangent (measured).
-    // The buffer does not change.
     callback("dimension_point", 0, |session| {
         let first = session.pointer(pointer1);
         let second = session.pointer(pointer2);
-        Ok((Record::args(vec![first, second]).result(Value::Int(0)), 0))
+        let known = app_id(pointer1)
+            .zip(app_id(pointer2))
+            .and_then(|(d, g)| session.model.help_point(d, g));
+        let record = Record::args(vec![first, second]);
+        let Some(point) = known else {
+            return Ok((record.result(Value::Int(0)), 0));
+        };
+        // SAFETY: the library gives room for two values (the journal writes them with `vector2`).
+        unsafe { write_out(values, point)? };
+        Ok((record.out(vec![Value::doubles(&point)]).result(Value::Int(1)), 1))
     })
 }
 
@@ -1348,11 +1360,15 @@ unsafe extern "C" fn equal_distance_dimension_point(
 ///
 /// `CGDimension::dimension_point_update` of COMSOL (BCH 0x6b8c0) writes the point into the entry (geometry id, -1) of
 /// the map at +0x40 of the dimension. If the map has no such entry, it throws `flbase::Exception` through the library.
-/// The callback keeps no point, thus `dimension_point` stays `DCM_FALSE`.
+/// The callback changes a help point of the model ([`Model::update_help_point`]) only. For a geometry with no help
+/// point, it keeps no point, thus `dimension_point` stays `DCM_FALSE`.
 unsafe extern "C" fn dimension_point_update(values: *mut f64, d: *mut c_void, g: *mut c_void) -> c_int {
     callback("dimension_point_update", 0, |session| {
         // SAFETY: the library gives the two values of the help point.
         let point = unsafe { read_in::<2>(values) };
+        if let (Value::Doubles(xy), Some(d), Some(g)) = (&point, app_id(d), app_id(g)) {
+            session.model.update_help_point(d, g, [xy[0].value(), xy[1].value()]);
+        }
         let mut args = vec![point];
         args.extend(pointers(session, [d, g]));
         Ok((Record::args(args), 0))
@@ -2009,8 +2025,13 @@ pub fn in_base_set(profile: Profile, name: &str) -> bool {
     match profile {
         Profile::Oracle => CALLBACKS.iter().any(|info| !info.optional && info.name == name),
         Profile::Comsol => COMSOL_CALLBACKS.contains(&name),
+        Profile::ComsolBatch => COMSOL_BATCH_CALLBACKS.contains(&name),
     }
 }
+
+/// The 55 fields that COMSOL 6.4 registers in batch mode: the fields of `BasicCGHandler::registerFrustum` (BCH
+/// 0x3e9b0), with no transform bias field (measured in the journals of `comsol batch`, task X.2).
+pub const COMSOL_BATCH_CALLBACKS: &[&str] = COMSOL_CALLBACKS.split_at(55).0;
 
 /// Make the callback table: the base set of `profile` and the callbacks in `optional`.
 ///
@@ -2120,6 +2141,17 @@ mod tests {
         );
         let (_, with_normal) = super::table(Profile::Comsol, &["normal_alignment".to_owned()]).unwrap();
         assert_eq!(with_normal.len(), 58);
+    }
+
+    #[test]
+    fn the_batch_profile_registers_the_55_fields_of_register_frustum_and_no_bias() {
+        let (table, names) = table(Profile::ComsolBatch, &[]).unwrap();
+        assert_eq!(names.len(), 55);
+        assert_eq!(COMSOL_BATCH_CALLBACKS.len(), 55);
+        assert!(names.iter().all(|name| COMSOL_BATCH_CALLBACKS.contains(&name.as_str())));
+        assert!(table.g_transform_bias.is_none() && table.v_transform_bias.is_none());
+        assert!(table.dimension_point.is_some() && table.integration_debug_message.is_some());
+        assert!(super::table(Profile::ComsolBatch, &["g_transform_bias".to_owned()]).is_ok());
     }
 
     #[test]

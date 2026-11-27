@@ -59,9 +59,7 @@ use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
-use crate::scenario::{
-    OUT_SENTINEL, PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER,
-};
+use crate::scenario::{OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -500,7 +498,7 @@ impl GeometryProperty for PortApp {
             identity,
             |state| {
                 let id = app(r)?;
-                let comsol = state.model.profile() == Profile::Comsol;
+                let comsol = state.model.profile().is_comsol();
                 let given = state.model.pattern(id)?.matrix;
                 let args = vec![Value::App(id)];
                 let Some(m) = given.or_else(|| comsol.then_some(IDENTITY_VALUES)) else {
@@ -571,8 +569,16 @@ impl DimensionRead for PortApp {
             || None,
             None,
             |state| {
+                // As the C callback: `DCM_TRUE` and the point for a help point of the model, if not `DCM_FALSE`.
+                let known = app(d)
+                    .ok()
+                    .zip(app(g).ok())
+                    .and_then(|(d, g)| state.model.help_point(d, g));
                 let args = vec![state.pointer(d), state.pointer(g)];
-                Ok(((args, Vec::new(), Some(Value::Int(0))), None))
+                Ok(match known {
+                    Some(point) => ((args, vec![Value::doubles(&point)], Some(Value::Int(1))), Some(point)),
+                    None => ((args, Vec::new(), Some(Value::Int(0))), None),
+                })
             },
         )
     }
@@ -872,7 +878,19 @@ impl HelpParameters for PortApp {
     }
 
     fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
-        self.update("dimension_point_update", Value::doubles(&point), &[d, g]);
+        // As the C callback: the model changes a help point that it has, and it keeps no new point.
+        self.callback(
+            "dimension_point_update",
+            || (),
+            (),
+            |state| {
+                if let (Ok(d), Ok(g)) = (app(d), app(g)) {
+                    state.model.update_help_point(d, g, point);
+                }
+                let args = vec![Value::doubles(&point), state.pointer(d), state.pointer(g)];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
     }
 
     fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
@@ -3083,6 +3101,56 @@ mod tests {
         assert_eq!(c_answers.0, 1, "COMSOL gives DCM_ALLOW_ZERO_RADIUS_OFF");
         assert_eq!(port.state.borrow().entries, c_entries);
         assert_eq!(c_entries.len(), 24);
+    }
+
+    /// The C callbacks and the methods of `PortApp` give the same help points, and `dimension_point_update` changes
+    /// only a help point of the model.
+    #[test]
+    fn the_help_points_of_the_c_callbacks_and_the_port_agree() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "profile": "comsol_batch",
+                 "geometry": [ { "id": 1, "circle": { "center": [0, 0], "radius": 1 } }, { "id": 3, "point": [3, 4] } ],
+                 "dimensions": [ { "id": 2, "type": "DCM_TANGENT", "geometry": [1, 3], "help_points": { "1": [0, 0] } } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        let (table, registered) = frustum::table(scenario.profile, &[]).expect("make the table");
+        let p = app_pointer;
+        let active = crate::frustum::ActiveSession::start(crate::frustum::Session::new(
+            Model::from_scenario(&scenario).expect("make the model"),
+        ))
+        .expect("start the session");
+        let (point, mut first, mut second, mut third) = ([5.0, 6.0], [9.0; 2], [9.0; 2], [9.0; 2]);
+        // SAFETY: each field has the C callback of the oracle, and each buffer has room for two values.
+        let c_answers = unsafe {
+            let point_of = table.dimension_point.unwrap();
+            let update = table.dimension_point_update.unwrap();
+            let answers = (
+                point_of(first.as_mut_ptr(), p(2), p(1)),
+                point_of(second.as_mut_ptr(), p(2), p(3)),
+            );
+            update(point.as_ptr().cast_mut(), p(2), p(1));
+            update(point.as_ptr().cast_mut(), p(2), p(3));
+            (
+                answers.0,
+                answers.1,
+                point_of(third.as_mut_ptr(), p(2), p(1)),
+                point_of(second.as_mut_ptr(), p(2), p(3)),
+            )
+        };
+        assert_eq!(c_answers, (1, 0, 1, 0));
+        assert_eq!((first, second, third), ([0.0, 0.0], [9.0, 9.0], point));
+        let c_entries = active.finish().expect("finish the session").entries;
+        let port = PortApp::new(Model::from_scenario(&scenario).expect("make the model"), &registered);
+        let a = |id| AppPtr::from_raw(p(id));
+        assert_eq!(port.dimension_point(a(2), a(1)), Some([0.0, 0.0]));
+        assert_eq!(port.dimension_point(a(2), a(3)), None);
+        port.dimension_point_update(a(2), a(1), point);
+        port.dimension_point_update(a(2), a(3), point);
+        assert_eq!(port.dimension_point(a(2), a(1)), Some(point));
+        assert_eq!(port.dimension_point(a(2), a(3)), None);
+        assert_eq!(port.state.borrow().entries, c_entries);
+        assert_eq!(c_entries.len(), 6);
     }
 
     #[test]

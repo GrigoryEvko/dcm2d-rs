@@ -524,6 +524,7 @@ impl<F: Application> System<F> {
             FixedState::FROZEN => data.frozen += 1,
             _ => {}
         }
+        self.initialise_p_nodes_of_g(g);
         // The node data initialise (slot 45): only the spline node data has its own function in the port.
         if self.geometry(g).spline.is_some() {
             self.initialise_spline(g);
@@ -697,7 +698,8 @@ impl<F: Application> System<F> {
     ///   `initialise_r_nodes`. The e node list (+184) gets [`Self::initialise_equations`], and each public variable
     ///   gets `initialise_value` after the base of the g node.
     /// - `consider_t_nodes` (0xaf7ba0): the partition +3280 is null and option 1038100 is off.
-    /// - `initialise_before_preprocess` (slot 196, 0x5e81e0): no node has a p-node list (+184).
+    /// - `initialise_before_preprocess` (slot 196, 0x5e81e0) acts only on the p nodes: refer to
+    ///   `p_nodes_before_preprocess` (module `p_node_solve`).
     /// - `propagate_resolving_bias_data` (0x727680): only variable nodes (slot 310) propagate. A public variable
     ///   has no bias in the port (not read).
     /// - `determine_resolution` (slot 265): the slot of `DCM2_g_node` is empty (0x5e8270). Slot 197 of
@@ -712,7 +714,6 @@ impl<F: Application> System<F> {
     /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
     /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
-        self.stop_at_p_nodes_in(p, "DCM2_p_node::initialise in initialise_nodes", 0x85_6fd0);
         self.partitions[p].global_data.zero();
         let unknown = self.partitions[p].unknown;
         self.initialise_for_resolve(unknown, false);
@@ -732,6 +733,7 @@ impl<F: Application> System<F> {
         }
         self.initialise_r_nodes(p);
         self.initialise_equations(p);
+        self.p_nodes_before_preprocess(p);
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }

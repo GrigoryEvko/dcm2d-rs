@@ -54,6 +54,8 @@ pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod p_node;
+pub mod p_node_rules;
+pub mod p_node_solve;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
