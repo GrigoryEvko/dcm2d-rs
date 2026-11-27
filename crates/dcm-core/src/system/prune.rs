@@ -338,8 +338,12 @@ impl<F: Application> System<F> {
             self.add_simple_constraints(fixed_ne);
         }
         // `DCM2_make_t_node_implications(1)` (line 601) gives `false` with no t node. After a start again,
-        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node.
+        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node. Its guard
+        // stops where it can act.
         flags.simple_constraints = false;
+        if flags.alignments {
+            self.guard_tan_tan_par_alignments(p);
+        }
         self.prune_identical_parameter_equations(p);
         self.aborts(1)?;
         if !flags.equivalents {
@@ -371,7 +375,7 @@ impl<F: Application> System<F> {
         self.aborts(9)?;
         self.pseudo_fixed_line_reads(p);
         self.aborts(1)?;
-        self.strip_zero_triangles(p, fixed_ne.list);
+        again(self.strip_zero_triangles(p, fixed_ne.list))?;
         // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
         // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
         // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
@@ -514,20 +518,10 @@ impl<F: Application> System<F> {
     /// each d node of the list, also before a passive one, and an abort stops the list. Then
     /// `strip_zero_circle_line_point_triangle` runs with no abort test.
     ///
-    /// Not ported: the rules of the d nodes (`zero_triangle`, `zero_tangent_triangle`,
-    /// `DCM2_imply_symmetry_identicals`, `DCM2_symmetry_triangle`, and `DCM2_pattern_identical`). The port uses the
-    /// result `false`, as for the other rules. After the abort test of each d node,
-    /// [`Self::guard_pattern_identical`] stops where `DCM2_pattern_identical` (0x7d72b0) can act.
-    fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
-        let q = &self.partitions[p];
-        for list in [fixed_ne, q.dimensions, q.system_dimensions] {
-            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                if self.user_abort(false) {
-                    break;
-                }
-                self.guard_pattern_identical(d);
-            }
-        }
+    /// The rules of the d nodes are in the module `zero_triangles` ([`Self::strip_all_zero_triangles`]). The result is
+    /// `true` if a rule acts: the rules start again (`LABEL_335`).
+    fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) -> bool {
+        self.strip_all_zero_triangles(p, fixed_ne)
     }
 
     /// The abort test of `DCM2_strip_zero_diamonds(unknown_list, system_dimension_list, a3)` (0x37d230) for the

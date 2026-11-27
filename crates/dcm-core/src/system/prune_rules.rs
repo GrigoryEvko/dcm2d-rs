@@ -118,14 +118,8 @@
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
 //! 14 (`esi` 14 at 0x4145f0, measured). From reading, the IDENTICAL joins the line of the COINCIDENT and a parallel line
 //! with a COINCIDENT to the same point. 0x5f12d0 calls 0x5f0ff0, thus each call gives three hits. The other functions of
-//! `strip_zero_triangles` give no hit. The port has no such rule. The start of the rules again is the function
-//! `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
-//!
-//! In `model1`, `model2`, `polygon`, and `fillet`, the first `zero_triangle` occurs in the prune of the `re_evaluate`
-//! where the port stops at `split_angular` (task G.7). Thus the port stops before the difference becomes visible.
-//! After task G.7, the difference becomes visible. A named panic in `zero_triangle` stops the port before the abort
-//! tests that follow line 969, thus it decreases the compared entries below the floor. The rule needs a port with the
-//! start of the rules again.
+//! `strip_zero_triangles` give no hit. The module `zero_triangles` has the rule. The start of the rules again is the
+//! function `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
 //!
 //! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). These rules have no
 //! port and no guard. A guard of each rule needs most of its tests, because the body runs also in scenarios that the
@@ -193,7 +187,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_manager_globals::use_type_classes()` (0x62fa30 and its caller): the manager globals byte +16, option
     /// 1038100, or option 10510 more than 0. The port has no backdoor for the byte +16, thus the byte is 0. O(1).
-    fn use_type_classes(&self) -> bool {
+    pub(crate) fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
     }

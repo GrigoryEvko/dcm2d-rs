@@ -1,0 +1,813 @@
+//! The zero triangles of `prune_overconstrained` (0x644410): `DCM2_strip_zero_triangles` (0xa3dc60, decompiled line
+//! 969) and the rule `DCM2_tan_tan_par_alignments` (0x267a60, line 608) of the pass after a start of the rules again.
+//!
+//! Measured with `gdb` in `x2_comsol_model2`: "d_fixed_ne" holds a between-fixed COINCIDENT of a fixed point and a
+//! fixed internal line (no application pointer). The point also has a COINCIDENT of the application to a free line
+//! that is parallel to the internal line (the parallel class +148). `zero_triangle` makes a COINCIDENT of the two
+//! lines (the type 8 of `make_constraint` becomes 6) at the head of `system_dimension_list`, and prunes the COINCIDENT
+//! of the application with the status 14. Thus the function gives `true`, and the rules start again.
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{Bond, DNode, GNode};
+use super::type_classes::{GComp, sub_class};
+use super::{Partition, System};
+use crate::branch::jbe;
+use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::NodeStatus;
+
+/// The bit 0 of d node +296: an identity.
+const D_IDENTITY: u32 = 1;
+/// The bit 1 of d node +296: a d node between two fixed geometries.
+const D_BETWEEN_FIXED: u32 = 2;
+/// The internal type 40: a star d node of a symmetry star.
+const SYMMETRY_STAR_D: i32 = 40;
+/// The internal type 72 of `prune_identity_class`: an identity with no bit 0.
+const IDENTITY_TYPE: i32 = 72;
+/// The index of the types table of the circles (the mask 514): the list +40 of `DCM2_types_tables`.
+const CIRCLE_TABLE: usize = 3;
+
+/// The end of a bond of a d node of `strip_zero_triangles`: the bond and its g node.
+#[derive(Clone, Copy)]
+struct End {
+    /// The bond
+    bond: Id<Bond>,
+    /// The g node of the bond
+    g: Id<GNode>,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_strip_zero_triangles(dimension_list, system_dimension_list, d_fixed_ne)` (0xa3dc60, decompiled line 969
+    /// of `prune_overconstrained`). The result is `true` if a rule acts: the rules start again (`LABEL_335`). O(d) walks
+    /// of [`Self::strip_zero_triangles_of`].
+    ///
+    /// The function walks "d_fixed_ne", then `dimension_list`, then `system_dimension_list`. Each walk puts its new
+    /// d nodes into `system_dimension_list`. The result is `true` if one of the three walks gives `true`. Else it is
+    /// the result of [`Self::strip_zero_circle_line_point_triangle`], which runs after the three walks in each case.
+    pub(crate) fn strip_all_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) -> bool {
+        let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
+        let between_fixed = self.strip_zero_triangles_of(fixed_ne, system);
+        let dimension = self.strip_zero_triangles_of(dimensions, system);
+        let own = self.strip_zero_triangles_of(system, system);
+        let circle_line_point = self.strip_zero_circle_line_point_triangle(p);
+        between_fixed || dimension || own || circle_line_point
+    }
+
+    /// The static `strip_zero_triangles(list, system_dimension_list)` (0xa288e0): the rules of the zero triangles of
+    /// each d node of `list` with an active first bond (+120, +52 is not 1). The result is `true` if a rule acts.
+    /// O(d) rules.
+    ///
+    /// The walk does one abort test before each d node, also before a passive one, and an abort gives `false`. It
+    /// reads the next d node after the rule, and it stops when the next d node is the head of the list. A rule puts its
+    /// new d node at the head of `system_dimension_list`, thus a walk of that list does not see the new d node.
+    ///
+    /// | Type | Ends | Rule |
+    /// |---|---|---|
+    /// | 6 (COINCIDENT) | a point and a line | [`Self::zero_triangle`] on the bond of the point |
+    /// | 7 (TANGENT) | a line and a circle | `zero_tangent_triangle` (0xa27cf0) on the bond of the circle |
+    /// | 40 | | `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle` |
+    /// | 42 | | `DCM2_pattern_identical`: refer to [`Self::guard_pattern_identical`] |
+    ///
+    /// # Panics
+    ///
+    /// For a TANGENT of a line and a circle, and for the type 40: task B.5.
+    pub(crate) fn strip_zero_triangles_of(&mut self, list: Id<NodeList<DNode>>, system: Id<NodeList<DNode>>) -> bool {
+        let Some(mut d) = self.d_lists[list].head() else {
+            return false;
+        };
+        let mut count = 0;
+        loop {
+            if self.user_abort(false) {
+                return false;
+            }
+            let h1 = self.d_nodes[d].bonds[0];
+            if !self.bonds[h1].passive {
+                let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+                let (a, b) = (
+                    End {
+                        bond: h1,
+                        g: self.bonds[h1].g_node,
+                    },
+                    End {
+                        bond: h2,
+                        g: self.bonds[h2].g_node,
+                    },
+                );
+                count += self.zero_triangle_rule(d, a, b, system);
+            }
+            d = self.d_nodes[d]
+                .links
+                .next()
+                .expect("a d node of a circular list has a next node");
+            if self.d_lists[list].head() == Some(d) {
+                return count > 0;
+            }
+        }
+    }
+
+    /// The rule of one d node of [`Self::strip_zero_triangles_of`], by its type and the types of its ends `a` (the
+    /// bond +120) and `b`. The result is the count that the rule adds. O(1) plus the rule.
+    fn zero_triangle_rule(&mut self, d: Id<DNode>, a: End, b: End, system: Id<NodeList<DNode>>) -> i32 {
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
+        let (ka, kb) = (kind(self, a.g), kind(self, b.g));
+        match self.d_nodes[d].kind.0 {
+            6 if ka == 0 && kb == 1 => self.zero_triangle(a.bond, system),
+            6 if ka == 1 && kb == 0 => self.zero_triangle(b.bond, system),
+            7 if ka == 1 && matches!(kb, 2 | 12) => self.guard_zero_tangent_triangle(b.bond),
+            7 if matches!(ka, 2 | 12) && kb == 1 => self.guard_zero_tangent_triangle(a.bond),
+            // `DCM2_imply_symmetry_identicals` and `DCM2_symmetry_triangle` of the type 40 are a part of the symmetry
+            // rules, which the port does not have: the result is 0.
+            SYMMETRY_STAR_D => 0,
+            _ => {
+                self.guard_pattern_identical(d);
+                0
+            }
+        }
+    }
+
+    /// The condition of the graph for an item of [`Self::strip_zero_circle_line_point_triangle`]: a point that joins
+    /// the centre of a circle of the unknown list of `p` has an active COINCIDENT to a line. O(n + b).
+    ///
+    /// The walk starts at each circle. From a circle, it follows the active CONCENTRIC bonds and identities. From a
+    /// point, it also follows the active COINCIDENT bonds to points. Interpretation from reading: the position class
+    /// (512) of a circle holds the circle and the nodes that these bonds join to its centre. A COINCIDENT of a point
+    /// and a circle puts the point on the circle, not on the centre. Thus, without such a point, the class has no
+    /// COINCIDENT item to a line class.
+    fn centre_point_on_line(&self, p: Id<Partition>) -> bool {
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
+        let mut seen = std::collections::HashSet::new();
+        let mut stack: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
+            .into_iter()
+            .filter(|&g| matches!(kind(self, g), 2 | 12))
+            .collect();
+        while let Some(g) = stack.pop() {
+            if !seen.insert(g) {
+                continue;
+            }
+            let point = kind(self, g) == 0;
+            for h in self.active_bonds(g) {
+                let node = &self.d_nodes[self.bonds[h].d_node];
+                let other = self.other_node(h);
+                let coincident = node.kind == ConstraintKind::COINCIDENT;
+                match kind(self, other) {
+                    1 if point && coincident => return true,
+                    0 | 2 | 12
+                        if node.kind == ConstraintKind::CONCENTRIC
+                            || node.flags & D_IDENTITY != 0
+                            || (point && coincident && kind(self, other) == 0) =>
+                    {
+                        stack.push(other);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        false
+    }
+
+    /// The guard of `zero_tangent_triangle(h, system_dimension_list)` (0xa27cf0, static): `h` is the bond of the
+    /// circle C of a TANGENT to the line L. The result is 0. O(b) for b bonds of C.
+    ///
+    /// The rule reads `store_all_active(7)` of C, `fixed_set(C)`, `coincident_fixed_point_on_circle`, and `my_set(L)`.
+    /// Then, for each bond of the stack that is not `h`, to a line M that is parallel to L (the class +148), with an
+    /// identity class (+144) of M that is 0 or less or not the class of L, it reads the fixed states and can act.
+    /// Each other bond goes to the next bond with no change.
+    ///
+    /// # Panics
+    ///
+    /// For such a line M: the rule comes with task B.5.
+    fn guard_zero_tangent_triangle(&self, h: Id<Bond>) -> i32 {
+        let (circle, line) = (self.bonds[h].g_node, self.other_node(h));
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(circle, ConstraintKind::TANGENT, None, &mut stack);
+        let acts = stack.into_iter().filter(|&t| t != h).any(|t| {
+            let other = self.other_node(t);
+            let class = self.g_nodes[other].identity_class;
+            self.geometry(other).kind == GeometryKind::LINE
+                && self.g_parallel(other, line)
+                && !(class > 0 && self.g_nodes[line].identity_class == class)
+        });
+        assert!(
+            !acts,
+            "zero_tangent_triangle (0xa27cf0) of two parallel lines with a TANGENT to one circle comes with task B.5"
+        );
+        0
+    }
+
+    /// `zero_triangle(h, system_dimension_list)` (0xa261c0, static): the point P of the bond `h` has a COINCIDENT to
+    /// the line L at the other end. For each other COINCIDENT of P to a line M that is parallel to L, the two lines are
+    /// one line. The result is the count of the new COINCIDENT d nodes of L and M. O(b) for b bonds of P.
+    ///
+    /// The steps, measured with `gdb` in `x2_comsol_model2` where the scenario reaches them:
+    ///
+    /// 1. `my_set(L)`, then `store_all_active(6)` of P ([`Self::store_active_bonds_of_kind`]), read from the last
+    ///    push. A position class of P (`point_class`) with a contradiction gives 0.
+    /// 2. Each bond of the stack that is not of the d node of `h`, to the node M: M is parallel to L (the class +148,
+    ///    [`Self::g_parallel`]) and is a line. The identity class (+144) of M is 0 or less, or it is not the class of
+    ///    L. One of the two lines is not fixed (+140), and [`Self::allowed_implication`] of L and M is `true`.
+    /// 3. The direction class of L and the line classes of L and M have no contradiction. `constraint_not_of_type(M,
+    ///    L, PARALLEL)` is not a PERPENDICULAR with no variable (+128). A set of L (`my_set`) is not the set of M.
+    /// 4. The fixed infos of `DCM2_effectively_fixed` (0x63ca60): refer to [`Self::zero_triangle_fixed_infos`].
+    /// 5. The distance test of a fixed line (`LABEL_33`): refer to [`Self::zero_triangle_distances`].
+    /// 6. `causes_tc_contradiction(L, M, IDENTICAL)` ([`Self::causes_identical_contradiction`]) is `false`.
+    /// 7. `collect_constraint_loops(0)`: with `true`, a `DCM2_constraint_loop` (kind 4, "prune_zero_triangle") of the
+    ///    two COINCIDENT d nodes and the new d node goes into the loop list of the partition
+    ///    ([`super::plan::PlanState::zero_triangle_loops`]).
+    /// 8. `make_constraint(L, IDENTICAL, M, system_dimension_list)` (0x5f12d0, [`Self::make_identical`]). Then the
+    ///    COINCIDENT of P and M gets slot 58 (`prune`) with the status 14 if it is not between fixed geometries (bit 1
+    ///    of +296). The count increases by 1, and the walk of the stack continues.
+    ///
+    /// # Panics
+    ///
+    /// For a set of L, for the last command 4 or 7 (`DCM2_temp_move_transforms::apply_to`), and in the functions of
+    /// the steps.
+    fn zero_triangle(&mut self, h: Id<Bond>, system: Id<NodeList<DNode>>) -> i32 {
+        let own = self.bonds[h].d_node;
+        let point = self.bonds[h].g_node;
+        let line = self.other_node(h);
+        assert!(
+            self.my_set(line).is_none(),
+            "the set of the line of zero_triangle (0xa261c0) comes with task B.5"
+        );
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut stack);
+        stack.reverse();
+        let p = self.partition_of(point);
+        let tt = self.active_tt(p);
+        let mut count = 0;
+        let mut point_contradicted = None;
+        for bond in stack {
+            let coincident = self.bonds[bond].d_node;
+            if coincident == own {
+                continue;
+            }
+            let other = self.other_node(bond);
+            // The class reads have no side effect, thus the port reads them after the other tests of the bond. The
+            // original reads the position class of P one time before the walk (decompiled line 77), and a
+            // contradiction gives 0 for all bonds. The port reads it at the first bond that passes the other tests,
+            // before a new d node can change the classes.
+            if !self.zero_triangle_candidate(line, other) {
+                continue;
+            }
+            // Interpretation: with types tables that are not complete (a mark of the make), the port cannot read the
+            // classes, and it uses the measured results. In the four acting calls of `x2_comsol_model2`, the four
+            // classes have no contradiction, and `causes_tc_contradiction` gives `false`.
+            let complete = self.type_classes.marks(p, tt).is_empty();
+            if complete
+                && *point_contradicted.get_or_insert_with(|| self.contradicted_class(point, GComp::POSITION, tt))
+            {
+                return 0;
+            }
+            if complete
+                && (self.contradicted_class(line, GComp::DIRECTION, tt)
+                    || self.contradicted_class(line, GComp::LINE, tt)
+                    || self.contradicted_class(other, GComp::LINE, tt))
+            {
+                continue;
+            }
+            if !self.zero_triangle_fixed_infos(line, other) || !self.zero_triangle_distances(point, line, other) {
+                continue;
+            }
+            if complete && self.causes_identical_contradiction(line, other, tt) {
+                continue;
+            }
+            let looped = self.collect_constraint_loops(p, 0);
+            let new = self.make_identical(p, line, other, system);
+            if self.d_nodes[coincident].flags & D_BETWEEN_FIXED == 0 {
+                self.prune_without_t_nodes(coincident, NodeStatus::Pruned);
+            }
+            if looped {
+                self.partitions[p].plan.zero_triangle_loops.push([own, coincident, new]);
+            }
+            count += 1;
+        }
+        count
+    }
+
+    /// `true` if the class of `g` for the mask `comp` in `tt` has a contradiction (`point_class`, `direction_class`,
+    /// and `line_class`, 0xb37380, 0xb37320, and 0xb373e0, with `includes_contradiction`, 0xb32910). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the types tables are not complete ([`super::type_classes::TypeClasses::type_class`]). [`Self::zero_triangle`]
+    /// does not call it with types tables of the partition that are not complete.
+    fn contradicted_class(&self, g: Id<GNode>, comp: GComp, tt: u8) -> bool {
+        self.type_classes
+            .type_class(g, comp, tt)
+            .is_some_and(|c| self.type_classes.class(c).includes_contradiction())
+    }
+
+    /// The steps 2 and 3 of [`Self::zero_triangle`] for the line `line` and the node `other` (decompiled lines 103
+    /// to 128 of 0xa261c0), without the reads of the type classes. O(b) for b bonds of `other`.
+    fn zero_triangle_candidate(&self, line: Id<GNode>, other: Id<GNode>) -> bool {
+        if !self.g_parallel(other, line) || self.geometry(other).kind != GeometryKind::LINE {
+            return false;
+        }
+        let class = self.g_nodes[other].identity_class;
+        if class > 0 && self.g_nodes[line].identity_class == class {
+            return false;
+        }
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        if fixed(other) && fixed(line) {
+            return false;
+        }
+        if !self.allowed_implication(line, other) {
+            return false;
+        }
+        // Interpretation: the d node of `constraint_not_of_type` is a d node of two lines with no variable (+128 is
+        // null). The port does not read +128 here, thus a PERPENDICULAR with a variable is an open item (task B.5).
+        let perpendicular = self
+            .constraint_not_of_type(other, line, ConstraintKind::PARALLEL)
+            .is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::PERPENDICULAR);
+        !perpendicular
+    }
+
+    /// `DCM2_g_node::allowed_implication(a1)` (0x5e6f50) of `g`: `false` if the two nodes are fixed (+140 is 0). Else
+    /// `false` if the two nodes are unmovable (slot 94, [`Self::unmovable`]), and `true` in the other cases. O(1).
+    fn allowed_implication(&self, g: Id<GNode>, a1: Id<GNode>) -> bool {
+        if self.g_nodes[g].fixed.0 == 0 && self.g_nodes[a1].fixed.0 == 0 {
+            return false;
+        }
+        !(self.unmovable(g) && self.unmovable(a1))
+    }
+
+    /// `DCM2_g_node::constraint_not_of_type(a1, kind)` (0x5e7590) of `g`: the d node of the first bond of `g` from the
+    /// head, also a passive bond, to `a1` with a type that is not `kind`, or `None`. O(b) for b bonds of `g`.
+    fn constraint_not_of_type(&self, g: Id<GNode>, a1: Id<GNode>, kind: ConstraintKind) -> Option<Id<DNode>> {
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .map(|h| (self.other_node(h), self.bonds[h].d_node))
+            .find(|&(x, d)| x == a1 && self.d_nodes[d].kind != kind)
+            .map(|(_, d)| d)
+    }
+
+    /// The step 4 of [`Self::zero_triangle`]: the fixed infos of the two lines (decompiled lines 130 to 153 of
+    /// 0xa261c0). The result is `false` if the step skips the bond. O(b) for b bonds of the two lines.
+    ///
+    /// With the two infos (`DCM2_idimension_system::fixed_info`, 0x63ca60), the step skips the bond if a fixed info
+    /// (`DCM2_fixed_info::fixed`, 0x4ca3c0) of one line and `distance_to_fixed` of the other line are `true`. Then it
+    /// writes slot 29 (`set_status(2)`) of the two lines and of the node of the bond. It also skips the bond if
+    /// `inconsistent_effectively_fixed` (0x5e59d0) of a line is `true`. Each other case continues at `LABEL_33`.
+    ///
+    /// The port has no `DCM2_effectively_fixed::process` (0x4cbb00), thus no fixed info. [`Self::distance_to_fixed`]
+    /// gives `false` with no fixed info. Interpretation: `inconsistent_effectively_fixed` gives the byte +18 of a fixed
+    /// info, and only `DCM2_fixed_info::update_freedom` (0x4ca4a0, `LABEL_9`) writes 1 there, for a geometry that does
+    /// not agree with its fixed position or angle. The models of the port are consistent, thus the result is `false`.
+    /// Measured in `x2_comsol_model2`: the two infos exist and are fixed, and the four calls give `false`.
+    fn zero_triangle_fixed_infos(&self, line: Id<GNode>, other: Id<GNode>) -> bool {
+        !self.distance_to_fixed(other) && !self.distance_to_fixed(line)
+    }
+
+    /// `distance_to_fixed(g)` (0xa26080, static) for the slice: `false` if `g` has no active DISTANCE bond
+    /// (`store_all_active(0)`) to a line. O(b) for b bonds of `g`.
+    ///
+    /// For each DISTANCE with no variable, which is not an internal equal distance, not slot 82, and not rigid (v
+    /// node +232 bit 0), to a line with a fixed info that is fixed, the function gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For an active DISTANCE to a line: the fixed info of `DCM2_effectively_fixed::process` (0x4cbb00) comes with
+    /// task B.5.
+    fn distance_to_fixed(&self, g: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::DISTANCE, None, &mut stack);
+        let to_line = stack
+            .into_iter()
+            .any(|h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE);
+        assert!(
+            !to_line,
+            "distance_to_fixed (0xa26080) of a DISTANCE to a line needs the fixed info of \
+             DCM2_effectively_fixed::process (0x4cbb00): task B.5"
+        );
+        false
+    }
+
+    /// The step 5 of [`Self::zero_triangle`] (`LABEL_33` and `LABEL_35`, decompiled lines 155 to 219 of 0xa261c0). The
+    /// result is `false` if the step skips the bond. O(b) for the fixed set of `point`.
+    ///
+    /// If the two lines are not fixed (+140), the step does nothing. Else F is the fixed line (L first) and O is the
+    /// other line. With a fixed set S of P (`fixed_set`, [`Self::fixed_set_node`]), the step skips the bond if S is on
+    /// O and not on F: `L > |(s − o) × ô|` and `|(s − f) × f̂| > L` (`comisd` with `jbe` at 0xa26712 and 0xa26728). s
+    /// is slot 50 of S, f and o are slot 51 (`line_base_point(true)`), f̂ and ô are slot 52 (`line_direction(true,
+    /// true)`), and L is the linear resolution (g2 globals +88). `×` is `D3U_vec2::operator*` (0xb5f1a0).
+    ///
+    /// `DCM2_temp_move_transforms::apply_to(F, S, null, null)` (0x6ff650) acts only with the last command 4 or 7.
+    /// From reading: in the prune, the transform slots are the identity, thus the cache gives the values of the slots.
+    /// Measured in `x2_comsol_model2`: S is P, and the two products are 0.
+    ///
+    /// # Panics
+    ///
+    /// For the last command 4 or 7, and for a geometry with no value.
+    fn zero_triangle_distances(&self, point: Id<GNode>, line: Id<GNode>, other: Id<GNode>) -> bool {
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        let (f, o) = match (fixed(line), fixed(other)) {
+            (true, _) => (line, other),
+            (false, true) => (other, line),
+            (false, false) => return true,
+        };
+        let Some(set) = self.fixed_set_node(point, None) else {
+            return true;
+        };
+        let p = self.partition_of(point);
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "DCM2_temp_move_transforms::apply_to (0x6ff650) of zero_triangle (0xa261c0) with the last command 4 or 7 \
+             comes with task B.5"
+        );
+        let s = match self.zero_triangle_value(set) {
+            GeometryValue::Point { position } => position,
+            _ => panic!("the fixed set of the point of zero_triangle (0xa261c0) is not a point: task B.5"),
+        };
+        let distance = |g: Id<GNode>| -> f64 {
+            let GeometryValue::Line { point, direction } = self.zero_triangle_value(g) else {
+                unreachable!("zero_triangle (0xa261c0) reads two lines")
+            };
+            (s - point).cross(direction.normalised())
+        };
+        let on_fixed = distance(f);
+        let on_other = distance(o).abs();
+        let linear = self.globals.resolutions.linear;
+        let skip = !jbe(linear, on_other) && !jbe(on_fixed.abs(), linear);
+        !skip
+    }
+
+    /// The value of a geometry of [`Self::zero_triangle_distances`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with no value.
+    fn zero_triangle_value(&self, g: Id<GNode>) -> GeometryValue {
+        self.read_value(g)
+            .unwrap_or_else(|| panic!("zero_triangle (0xa261c0) reads a geometry with no value: task K.3"))
+    }
+
+    /// `DCM2_g_node::causes_tc_contradiction(a1, IDENTICAL)` (0x5e6ac0) of `g` for two lines with no offset node. O(m)
+    /// in the items of the classes.
+    ///
+    /// For the type 8, slot 13 (`offset_base`) of the node data (+120) of the two nodes must be the same node. The
+    /// node data of a plain g node gives the node itself, thus two different lines go to the loop of the sub classes:
+    /// for each sub class (the direction and the line), the classes of the two lines in `tt`. If the two classes exist
+    /// and slot 36 (`can_be_merged`) gives `false`, the result is `true`. The tail of the function (decompiled lines 133
+    /// to 160) acts only on the types 2, 3, and 12.
+    ///
+    /// # Panics
+    ///
+    /// For the errors of slot 36: task B.5.
+    fn causes_identical_contradiction(&self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
+        let kind = self.geometry(g).kind;
+        (0..)
+            .map_while(|i| sub_class(kind, i))
+            .filter_map(|comp| {
+                let this = self.type_classes.type_class(g, comp, tt)?;
+                let other = self.type_classes.type_class(a1, comp, tt)?;
+                Some((this, other))
+            })
+            .any(|(this, other)| {
+                !self
+                    .can_be_merged(this, other)
+                    .unwrap_or_else(|e| panic!("causes_tc_contradiction (0x5e6ac0) stops at {e}"))
+            })
+    }
+
+    /// `DCM2_g_node::make_constraint(IDENTICAL, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `g1`
+    /// for two lines: the COINCIDENT of `g1` and `g2` at the head of `list`. The result is the new d node. O(b) for b
+    /// bonds of `g1`, plus the type classes.
+    ///
+    /// The type 8 calls `make_constraint(g1, g2, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
+    /// (0x5f0ff0): the d node constructor, slot 39 (`just_constructed`), and slot 51 (`initialise(0, true, false)`)
+    /// with slot 210 (`update_type_classes`). Measured: the d node has the type 6, the flag word 0x101, and the
+    /// property bits 5. Bit 0 of +296 gives [`Self::prune_identity_class_of_new`]. The alignment is not specified,
+    /// thus `DCM2_pp_alignment_handler::add_constraint` does not occur.
+    ///
+    /// Then slot 253 (`add_implied_parallel`, 0x408890) of the new d node: refer to
+    /// [`Self::guard_implied_parallels_of_the_prune`]. Then `update_parallel_class(g1, +148 of g2)` (0x5e2850), which
+    /// does not change a class that is the class of `g2`.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a line, for a PARALLEL of slot 253, and for a parallel class of `g1` that is not 0 and
+    /// not the class of `g2`.
+    fn make_identical(
+        &mut self,
+        p: Id<Partition>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let d = self.make_unpruned_constraint(g1, g2, ConstraintKind::COINCIDENT, list);
+        self.update_type_classes_of_new_d(p, d);
+        if self.d_nodes[d].flags & D_IDENTITY != 0 {
+            let class = self.g_nodes[g2].identity_class;
+            self.prune_identity_class_of_new(g1, class, d);
+        }
+        let lines = [g1, g2].map(|g| self.geometry(g).kind == GeometryKind::LINE);
+        assert!(
+            lines == [true, true],
+            "make_constraint (0x5f12d0) of the type 8 for a geometry that is not a line comes with task B.5"
+        );
+        assert!(
+            self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
+            "DCM2_d_node::add_implied_parallel (0x408890) of make_constraint (0x5f12d0) comes with task B.4"
+        );
+        let (own, class) = (self.g_nodes[g1].classes[0], self.g_nodes[g2].classes[0]);
+        assert!(
+            own == 0 || own == class,
+            "update_parallel_class (0x5e2850) of two different classes comes with task B.5"
+        );
+        self.g_nodes[g1].classes[0] = class;
+        d
+    }
+
+    /// `DCM2_g_node::prune_identity_class(a1, false, d)` (0x48d470) of `g` with the new d node `d`, after
+    /// `make_constraint`. O(b) for b bonds of `g`, plus the recursion.
+    ///
+    /// 1. The class a1 of the identity class (+144) of `g` gives no change.
+    /// 2. With m = −|a1|: if +144 is not m, +144 becomes m, and each active bond of `g` of an identity between fixed
+    ///    geometries (bits 0 and 1 of +296) gets `identity_unbreakable_class(m)` (0x48ca40).
+    /// 3. +144 becomes a1. For a fixed or frozen node (+140 ≤ 1), the walk from the head to the first passive bond
+    ///    recurses into each partner of a between-fixed d node with the class m.
+    /// 4. Each active bond of an identity (the type 72 or bit 0 of +296) with no bit 1, which is not `d`: a partner
+    ///    with a class that is not a1 and not m gets the function with its d node. Else the original prunes the d
+    ///    node (slot 58, the status 14).
+    ///
+    /// Measured in `x2_comsol_model2`: the internal line gets the class of the line of the application, and the
+    /// steps 2 to 4 find no bond.
+    ///
+    /// # Panics
+    ///
+    /// For `identity_unbreakable_class`, for the recursion of the step 3, and for the prune of the step 4: task K.3.
+    pub(crate) fn prune_identity_class_of_new(&mut self, g: Id<GNode>, a1: i32, d: Id<DNode>) {
+        let own = self.g_nodes[g].identity_class;
+        if a1 == own {
+            return;
+        }
+        let mark = -a1.abs();
+        let bonds = self.active_bonds(g);
+        let flags = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].flags;
+        if mark != own {
+            self.g_nodes[g].identity_class = mark;
+            assert!(
+                bonds
+                    .iter()
+                    .all(|&h| flags(self, h) & (D_IDENTITY | D_BETWEEN_FIXED) != D_IDENTITY | D_BETWEEN_FIXED),
+                "identity_unbreakable_class (0x48ca40) of prune_identity_class (0x48d470) comes with task K.3"
+            );
+        }
+        self.g_nodes[g].identity_class = a1;
+        if (0..=1).contains(&self.g_nodes[g].fixed.0) {
+            assert!(
+                bonds.iter().all(|&h| flags(self, h) & D_BETWEEN_FIXED == 0
+                    || self.g_nodes[self.other_node(h)].identity_class != mark),
+                "the recursion of prune_identity_class (0x48d470) into a between-fixed partner comes with task K.3"
+            );
+        }
+        for h in bonds {
+            let x = self.bonds[h].d_node;
+            let node = &self.d_nodes[x];
+            let identity = node.kind.0 == IDENTITY_TYPE || node.flags & D_IDENTITY != 0;
+            if x == d || !identity || node.flags & D_BETWEEN_FIXED != 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            let class = self.g_nodes[other].identity_class;
+            assert!(
+                class != a1 && class != mark,
+                "the prune of a redundant identity in prune_identity_class (0x48d470) comes with task K.3"
+            );
+            self.prune_identity_class_of_new(other, a1, x);
+        }
+    }
+
+    /// `strip_zero_circle_line_point_triangle(system)` (0xa3d260, static), the last step of
+    /// `DCM2_strip_zero_triangles`. The result is `false` with no change in the cases of the port. O(c·m) for c
+    /// circle classes and m items.
+    ///
+    /// The function returns `false` at once without `use_type_classes` (the manager globals byte +16, option 1038100,
+    /// or option 10510 more than 0). With an object at the manager globals +344 and its slot 5 `true`, it also
+    /// returns `false`. The port has no such object. Then it walks the classes of the circles (the table +40) of the
+    /// active types tables. A class that is not empty and has no contradiction, with a position class (512) with no
+    /// contradiction, walks the bond items of that class to the first passive item. A COINCIDENT item whose other end
+    /// is in a line class (1025) is a point of a line on the centre of a circle: the function can act.
+    ///
+    /// # Panics
+    ///
+    /// For such an item: the rule comes with task B.5.
+    ///
+    /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
+    /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
+    /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
+    /// result is `false` with no walk: this case is not measured, and it is a known open item (task B.5).
+    fn strip_zero_circle_line_point_triangle(&self, p: Id<Partition>) -> bool {
+        if !self.use_type_classes() || !self.centre_point_on_line(p) {
+            return false;
+        }
+        let tt = self.active_tt(p);
+        if !self.type_classes.marks(p, tt).is_empty() {
+            // Interpretation: with types tables that are not complete, the port cannot do the walk, and it gives the
+            // result `false` of the port before this function. Measured in `x2_comsol_model2`: each call gives 0.
+            return false;
+        }
+        let classes = &self.type_classes;
+        for c in classes.classes_of(p, tt, CIRCLE_TABLE) {
+            let class = classes.class(c);
+            let Some(&first) = class.members.first() else {
+                continue;
+            };
+            if class.includes_contradiction() {
+                continue;
+            }
+            let Some(position) = classes.type_class(first, GComp::POSITION, class.tt) else {
+                continue;
+            };
+            let position = classes.class(position);
+            if position.includes_contradiction() {
+                continue;
+            }
+            for &t in &position.items {
+                let item = classes.item(t).expect("an item of a class exists");
+                if item.passive {
+                    break;
+                }
+                let coincident = self.d_nodes[self.bonds[item.bond].d_node].kind == ConstraintKind::COINCIDENT;
+                let line = item
+                    .partner
+                    .and_then(|o| classes.item(o))
+                    .is_some_and(|o| classes.class(o.class).kind() == GComp::LINE);
+                assert!(
+                    !(coincident && line),
+                    "strip_zero_circle_line_point_triangle (0xa3d260) comes with task B.5"
+                );
+            }
+        }
+        false
+    }
+
+    /// The guard of `DCM2_tan_tan_par_alignments(unknown_list)` (0x267a60, decompiled line 608 of
+    /// `prune_overconstrained`). The rule runs only in a pass after a start of the rules again (the low byte of
+    /// `[rbp−0x1AC0]`, refer to [`super::prune::RuleFlags::alignments`]). O(n·b²) for n nodes and b bonds of a node.
+    ///
+    /// The rule walks each line of the list from the head, and the active bonds of the line. For a TANGENT to a circle
+    /// (the types 2 and 12), `store_all_active(7)` of the circle gives its TANGENT bonds. For each one to a different
+    /// node with the identity class (+144) of the line, more than 0, the rule reads the alignment bits (dd +120, bit
+    /// 0x40) of the two d nodes, and it can change the alignments (slot 29, the status 2). Each other case gives
+    /// `false` with no change.
+    ///
+    /// # Panics
+    ///
+    /// For two lines of one identity class with a TANGENT to the same circle: the alignments of the rule come with
+    /// task B.5.
+    pub(crate) fn guard_tan_tan_par_alignments(&self, p: Id<Partition>) {
+        for line in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let class = self.g_nodes[line].identity_class;
+            for h in self.active_bonds(line) {
+                let circle = self.other_node(h);
+                if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::TANGENT
+                    || !matches!(self.geometry(circle).kind.0, 2 | 12)
+                {
+                    continue;
+                }
+                let mut tangents = Vec::new();
+                self.store_active_bonds_of_kind(circle, ConstraintKind::TANGENT, None, &mut tangents);
+                let acts = tangents.into_iter().any(|t| {
+                    let other = self.other_node(t);
+                    let other_class = self.g_nodes[other].identity_class;
+                    other != line && other_class > 0 && other_class == class
+                });
+                assert!(
+                    !acts,
+                    "the alignments of DCM2_tan_tan_par_alignments (0x267a60) for two identical lines with a TANGENT to \
+                     one circle come with task B.5"
+                );
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::system::System;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// A circle (application pointer 1) with a TANGENT (10 and 11) to each of two lines (2 and 3). Return the system
+    /// and the two lines.
+    fn circle_and_two_tangent_lines() -> (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 2],
+    ) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([0.0, -1.0], [1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Tangent, 0.0));
+        app.dimensions.insert(11, (DType::Tangent, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a TANGENT");
+        s.add_d(AppPtr::from_addr(11), g[0], g[2]).expect("a TANGENT");
+        (s, [g[1], g[2]])
+    }
+
+    #[test]
+    fn a_zero_triangle_joins_two_parallel_lines_one_time() {
+        use crate::model::kinds::ConstraintKind;
+        use crate::model::status::NodeStatus;
+        // A fixed point 1 on a fixed line 2, and a free line 3 through the point, parallel to the line 2. The
+        // between-fixed COINCIDENT of 1 and 2 is in the list "d_fixed_ne", and the COINCIDENT 10 of 1 and 3 is of
+        // the application.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([1.0, 2.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([1.0, 2.0], [2.0, 0.0]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let (point, fixed_line, line) = (g[0], g[1], g[2]);
+        s.fix(point);
+        s.fix(fixed_line);
+        let app_d = s.add_d(AppPtr::from_addr(10), point, line).expect("a COINCIDENT");
+        let main = s.main;
+        let (fixed_ne, system) = (s.temporary_d_list(main), s.partitions[main].system_dimensions);
+        let between = s.make_constraint(point, fixed_line, ConstraintKind::COINCIDENT, fixed_ne);
+        s.d_nodes[between].flags |= super::D_BETWEEN_FIXED;
+        for (x, class) in [(point, 3), (fixed_line, 1), (line, 2)] {
+            s.g_nodes[x].identity_class = class;
+        }
+        s.g_nodes[fixed_line].classes[0] = 1;
+        s.g_nodes[line].classes[0] = 1;
+        assert!(s.strip_zero_triangles_of(fixed_ne, system), "the rule acts");
+        let new = s.d_lists[system].head().expect("the new d node is at the head");
+        let node = &s.d_nodes[new];
+        assert_eq!(
+            (node.kind, node.flags, node.properties),
+            (ConstraintKind::COINCIDENT, 0x101, 5)
+        );
+        assert_eq!(s.bonds[node.bonds[0]].g_node, fixed_line);
+        assert_eq!(
+            s.g_nodes[fixed_line].identity_class, 2,
+            "prune_identity_class gives the class of the line 3"
+        );
+        assert!(s.d_nodes[app_d].s_status.contains(&(NodeStatus::Pruned as i32)));
+        assert!(s.bonds[s.d_nodes[app_d].bonds[0]].passive);
+        assert!(
+            !s.strip_zero_triangles_of(fixed_ne, system),
+            "the pruned COINCIDENT gives no second result true"
+        );
+    }
+
+    #[test]
+    fn two_lines_of_different_classes_give_the_tangent_rule_no_work() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        s.g_nodes[a].identity_class = 1;
+        s.g_nodes[b].identity_class = 2;
+        s.guard_tan_tan_par_alignments(s.main);
+        s.g_nodes[b].identity_class = 0;
+        s.g_nodes[a].identity_class = 0;
+        s.guard_tan_tan_par_alignments(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_tan_tan_par_alignments (0x267a60) for two identical lines")]
+    fn two_identical_lines_with_a_tangent_to_one_circle_stop_the_tangent_rule() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        s.g_nodes[a].identity_class = 3;
+        s.g_nodes[b].identity_class = 3;
+        s.guard_tan_tan_par_alignments(s.main);
+    }
+
+    #[test]
+    fn the_tangent_triangle_of_two_lines_in_different_parallel_classes_gives_0() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        let main = s.main;
+        assert!(!s.centre_point_on_line(main), "no point joins the centre of the circle");
+        let bond =
+            |s: &System<TestApp>, line| crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[line].bonds)[0];
+        let h = s.bonds[bond(&s, a)].pair.expect("a pair");
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 2;
+        assert_eq!(s.guard_zero_tangent_triangle(h), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero_tangent_triangle (0xa27cf0) of two parallel lines")]
+    fn the_tangent_triangle_of_two_parallel_lines_stops() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[a].bonds)[0];
+        let h = s.bonds[h].pair.expect("a pair");
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 1;
+        let _ = s.guard_zero_tangent_triangle(h);
+    }
+}
