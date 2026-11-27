@@ -339,6 +339,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             }
             Step::MeasuredValue { id: Some(id), .. } => need_dimension(*id, "measured_value")?,
             Step::Satisfied { id: Some(id), .. } => need(*id, Accept::Nodes, "satisfied")?,
+            Step::Freeze { id } => need(*id, Accept::Geometry, "freeze")?,
             Step::UnderdefinedStatus { id: Some(id) } => need(*id, Accept::Nodes, "underdefined_status")?,
             _ => {}
         }
@@ -661,6 +662,15 @@ impl Play<'_> {
             Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
             Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
             Step::Satisfied { id, linear, size, all } => self.satisfied(*id, *linear, *size, *all),
+            Step::Freeze { id } => {
+                if let Some(g) = self.g_node(*id, "freeze") {
+                    // SAFETY: `ds` is active, and `g` is an active g node of it.
+                    self.void_call("DCM_freeze", vec![pointer_value(g.cast())], || unsafe {
+                        (api.freeze)(ds, g);
+                    });
+                }
+            }
+            Step::EraseAll => self.erase_all(),
             Step::DegreeOfSingularity => {
                 let mut degree: c_int = OUT_SENTINEL;
                 // SAFETY: `ds` is active, and `degree` is one writable `int`.
@@ -1070,6 +1080,19 @@ impl Play<'_> {
                 for erased in &erased {
                     reader.nodes.remove(erased);
                 }
+            }
+        });
+    }
+
+    /// The step `erase_all`: `DCM_erase_all`, then the runner forgets each node.
+    fn erase_all(&mut self) {
+        let (api, ds) = (self.api, self.ds);
+        // SAFETY: `ds` is active. The runner forgets each node after the call.
+        self.void_call("DCM_erase_all", Vec::new(), || unsafe { (api.erase_all)(ds) });
+        self.nodes.clear();
+        with_session(|session| {
+            if let Some(reader) = session.values.as_mut() {
+                reader.nodes.clear();
             }
         });
     }

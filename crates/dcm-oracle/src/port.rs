@@ -1386,6 +1386,8 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::UnderdefinedStatus { .. } => "underdefined_status",
         Step::Satisfied { .. } => "satisfied",
         Step::DegreeOfSingularity => "degree_of_singularity",
+        Step::Freeze { .. } => "freeze",
+        Step::EraseAll => "erase_all",
     }
 }
 
@@ -1742,6 +1744,8 @@ impl PortPlay {
             Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
             Step::Satisfied { id, linear, size, all } => self.satisfied(*id, *linear, *size, *all),
             Step::DegreeOfSingularity => self.degree_of_singularity(),
+            Step::Freeze { id } => self.freeze(*id),
+            Step::EraseAll => self.erase_all(),
         })
     }
 
@@ -2930,6 +2934,28 @@ impl PortPlay {
             other => unreachable!("the test before the call accepts only these kinds, not {other:?}"),
         })?;
         self.finish_return(&name, Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `freeze`: `DCM_freeze` of the port, as the C runner records it.
+    fn freeze(&mut self, id: u32) -> StepOutcome {
+        if let Some(g) = self.g_node(id, "freeze") {
+            let argument = self.system.app.number(PortPointer::G(g));
+            self.call("DCM_freeze", vec![argument]);
+            self.guarded(|system| system.freeze(g))?;
+            self.finish_return("DCM_freeze", None);
+        }
+        Ok(())
+    }
+
+    /// The step `erase_all`: `DCM_erase_all` of the port, as the C runner records it. Then the runner forgets each
+    /// node.
+    fn erase_all(&mut self) -> StepOutcome {
+        self.call("DCM_erase_all", Vec::new());
+        self.guarded(System::erase_all_nodes)?;
+        self.finish_return("DCM_erase_all", None);
+        self.nodes.clear();
+        self.system.app.state.borrow_mut().variables.clear();
         Ok(())
     }
 

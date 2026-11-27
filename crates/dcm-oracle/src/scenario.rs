@@ -683,6 +683,13 @@ pub enum Step {
     /// `DCM_degree_of_singularity(ds, &degree)`. The degree starts at [`OUT_SENTINEL`]. The log gives the
     /// `DCM_dos_status` and the degree.
     DegreeOfSingularity,
+    /// `DCM_freeze(ds, g)`: freeze the geometry, or release a frozen geometry.
+    Freeze {
+        /// The id of the geometry
+        id: u32,
+    },
+    /// `DCM_erase_all(ds)`: erase each node. The runner forgets each node, and a step `add` can add a node again.
+    EraseAll,
 }
 
 /// The start value of each output of [`Step::ListSingular`] and [`Step::MeasuredValue`]: a value that the library

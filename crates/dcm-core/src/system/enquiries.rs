@@ -1,5 +1,6 @@
 //! The status queries of the public nodes and of the system (task X.1, part s): the singular lists, the evaluated
-//! state, the measured values, the winding angles, and the under-defined statuses.
+//! state, the measured values, the winding angles, the satisfied statuses, and the under-defined statuses. Also the
+//! freeze of a geometry and the erase of all nodes.
 //!
 //! Each query of this module sends no callback, unless its documentation tells differently. A part that the port
 //! does not have stops with a named panic that gives the address of the original and the task.
@@ -7,7 +8,7 @@
 use dcm_frustum::app::Application;
 
 use super::e_node::ENode;
-use super::nodes::{DNode, GNode, RNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::queries::{Walk, Walked};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -22,6 +23,9 @@ pub const DOS_UNKNOWN: i32 = 4;
 
 /// The task of the singular bit of the v nodes (+228 bit 0x10), which `DCM2_subdiagram::set_singular_vs` writes.
 const SINGULAR_BIT: &str = "X.1 (part s: the singular bit of set_singular_vs and autodim_evaluate)";
+
+/// The status 16 that slot 29 of a g node writes when the freeze releases the node (0x5e6290).
+const UNKNOWN_STATUS: i32 = 16;
 
 /// The task of the satisfied statuses of the API.
 const SATISFIED: &str = "S.3 (the satisfied statuses of the API)";
@@ -299,6 +303,73 @@ impl<F: Application> System<F> {
         (self.dos_status, 0)
     }
 
+    /// `DCM2_idim_sys_manager::freeze(g)` (0x6930c0): freeze a free or fixed geometry, or release a frozen geometry.
+    /// O(n) in the nodes of the partition.
+    ///
+    /// 1. If the node is fixed (+140 is 0), the partition of the node and the partition of each part child go on the
+    ///    repartition stack.
+    /// 2. `DCM2_idimension_system::freeze` (0x6413c0): `reset(true)` of the partition, then slot 91 of the node,
+    ///    `DCM2_g_node::freeze(false)` (0x5e6240). The node keeps its status (slot 97) and its under-defined bits
+    ///    (+508) as the old values. A frozen node becomes free and gets the status 16 (slot 29), and a different node
+    ///    becomes frozen. Slot 93 (`update_unmovable_status`) changes nothing for a partition list. The under-defined
+    ///    bits become 0 and the status is slot 97 again. A node that is not a system node (slot 55) sends `g_status`
+    ///    and `new_underdefined_status` on a change.
+    /// 3. The re-evaluate checker (+2184) and the dynamic evaluate checker (+2192) go.
+    ///
+    /// The manager function has no test of the geometry type, as the fix (0x692e70) has.
+    pub fn freeze(&mut self, g: Id<GNode>) {
+        let p = self.partition_of(g);
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            self.set_requires_partitioning(p);
+            for child in self.g_nodes[g].part_children.clone() {
+                let q = self.partition_of(child);
+                self.set_requires_partitioning(q);
+            }
+        }
+        self.reset(p, true);
+        let before = self.dcm_status(g);
+        let node = &mut self.g_nodes[g];
+        node.previous_status[1] = before;
+        node.previous_underdefined[1] = node.underdefined;
+        let release = node.fixed == FixedState::FROZEN;
+        node.fixed = if release { FixedState::FREE } else { FixedState::FROZEN };
+        if release {
+            self.set_g_status(g, UNKNOWN_STATUS);
+        }
+        let after = self.dcm_status(g);
+        let node = &mut self.g_nodes[g];
+        node.underdefined = 0;
+        node.status = after;
+        if !self.system_node(g) {
+            let node = &self.g_nodes[g];
+            let (old_status, old_under) = (node.previous_status[1], node.previous_underdefined[1]);
+            let ag = self.geometries[node.geometry].app;
+            self.change_status(old_status, after, ag);
+            self.change_underdefined_status(old_under, 0, ag);
+            let node = &mut self.g_nodes[g];
+            node.previous_status[1] = after;
+            node.previous_underdefined[1] = 0;
+        }
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+    }
+
+    /// `dimension_system::erase_all()` (0x39c890): erase each node with its `erased_node` callback, and keep the
+    /// empty system. O(n) in the nodes and the partitions.
+    ///
+    /// 1. Slot 13 of the manager, `reset(false, false)` (0x689710): [`Self::reset_manager`].
+    /// 2. The globals byte +25 becomes 1 during the next step. The original does nothing in a call of
+    ///    `DCM_erase_all` from a callback of this step, and the port has no such call.
+    /// 3. Slot 2 of the manager, `re_initialise(false)` (0x689a90): `merge_all(null)` (0x6a7540), then
+    ///    `DCM2_idimension_system::erase_all` (0x630fb0) of the main partition. Then the stack at the manager +1088
+    ///    becomes empty. The port does not keep that stack. The repartition stack (+1128) has no partition after
+    ///    `merge_all`, because `safe_delete` takes each partition out of it.
+    pub fn erase_all_nodes(&mut self) {
+        self.reset_manager(false, false);
+        self.merge_all();
+        self.erase_all();
+    }
+
     /// `DCM2_idim_sys_manager::underdefined_status(g)` (0x692a10): `DCM2_idimension_system::underdefined_status`
     /// (0x6314d0) gives the under-defined bit set of the node (+508), and 0 for −1. A variable has the same field.
     /// O(1).
@@ -408,6 +479,29 @@ mod tests {
     fn a_degree_of_singularity_stops_at_the_check_of_the_model() {
         let (mut s, _, _) = system();
         let _ = s.degree_of_singularity();
+    }
+
+    #[test]
+    fn a_freeze_freezes_a_free_node_and_releases_a_frozen_node() {
+        let (mut s, g, _) = system();
+        s.freeze(g[0]);
+        assert_eq!(s.g_nodes[g[0]].fixed, FixedState::FROZEN);
+        assert_eq!(s.g_nodes[g[0]].underdefined, 0);
+        s.freeze(g[0]);
+        assert_eq!(s.g_nodes[g[0]].fixed, FixedState::FREE);
+        s.fix(g[1]);
+        s.freeze(g[1]);
+        assert_eq!(s.g_nodes[g[1]].fixed, FixedState::FROZEN);
+    }
+
+    #[test]
+    fn an_erase_of_all_nodes_keeps_an_empty_system() {
+        let (mut s, _, _) = system();
+        s.erase_all_nodes();
+        assert!(s.g_nodes.iter().next().is_none());
+        assert!(s.d_nodes.iter().next().is_none());
+        assert_eq!(s.app.take_log().len(), 3);
+        assert!(s.add_g(AppPtr::from_addr(1)).is_some());
     }
 
     #[test]

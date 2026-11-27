@@ -443,6 +443,8 @@ impl DcmApi {
             e_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6e_nodedd"),
             model_satisfied: method!(library, c"_ZN16dimension_system15model_satisfiedEidd"),
             degree_of_singularity: method!(library, c"_ZN16dimension_system21degree_of_singularityEPi"),
+            freeze: method!(library, c"_ZN16dimension_system6freezeEP6g_node"),
+            erase_all: method!(library, c"_ZN16dimension_system9erase_allEv"),
         })
     }
 }

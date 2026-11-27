@@ -368,6 +368,10 @@ api_table! {
     model_satisfied = c"DCM_model_satisfied": fn(*mut ffi::dimension_system, c_int, f64, f64) -> ffi::DCM_satisfied_status;
     /// `DCM_degree_of_singularity(ds, degree)`
     degree_of_singularity = c"DCM_degree_of_singularity": fn(*mut ffi::dimension_system, *mut c_int) -> ffi::DCM_dos_status;
+    /// `DCM_freeze(ds, gn)`
+    freeze = c"DCM_freeze": fn(*mut ffi::dimension_system, *mut ffi::g_node);
+    /// `DCM_erase_all(ds)`
+    erase_all = c"DCM_erase_all": fn(*mut ffi::dimension_system);
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

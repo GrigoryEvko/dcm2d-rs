@@ -722,4 +722,8 @@ forward! {
     /// `dimension_system::degree_of_singularity(int *)` (0x3b8040). Refer to `DCM_degree_of_singularity` (0x39b340).
     degree_of_singularity = "_ZN16dimension_system21degree_of_singularityEPi" => enquiries::DCM_degree_of_singularity:
         fn(counts: *mut c_int) -> ffi::DCM_dos_status;
+    /// `dimension_system::freeze(g_node *)` (0x3a62e0). Refer to `DCM_freeze` (0x39ab80).
+    freeze = "_ZN16dimension_system6freezeEP6g_node" => enquiries::DCM_freeze: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::erase_all()` (0x39c890). Refer to `DCM_erase_all` (0x39a680).
+    erase_all = "_ZN16dimension_system9erase_allEv" => enquiries::DCM_erase_all: fn();
 }

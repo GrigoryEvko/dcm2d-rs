@@ -370,6 +370,37 @@ pub unsafe extern "C" fn DCM_degree_of_singularity(
     unsafe { with_system(ds, "DCM_degree_of_singularity", DOS_FAILED, work) }
 }
 
+/// `DCM_freeze(ds, gn)` (0x39ab80): `dimension_system::freeze(g_node *)` (0x3a62e0) calls the manager (0x6930c0),
+/// which does nothing for a null node. Refer to `System::freeze`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `gn` null or a live g node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_freeze(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
+    const NAME: &str = "DCM_freeze";
+    let work = |system: &mut System<CApp>| {
+        if !gn.is_null() {
+            let g = crate::edit::g_node(system, NAME, gn);
+            system.freeze(g);
+        }
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_erase_all(ds)` (0x39a680): `dimension_system::erase_all` (0x39c890). Refer to `System::erase_all_nodes`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. The application must not use the pointer of an erased node after
+/// its `DCM_erased_node` callback.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_erase_all(ds: *mut ffi::dimension_system) {
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, "DCM_erase_all", (), System::erase_all_nodes) }
+}
+
 /// `DCM_underdefined_status(ds, gn)` (0x39aa80): `dimension_system::underdefined_status` (0x3a4510) calls the
 /// manager (0x692a10). A null node gives 0. Refer to `System::underdefined_status`.
 ///

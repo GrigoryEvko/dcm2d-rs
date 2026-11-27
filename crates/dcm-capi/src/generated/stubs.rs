@@ -633,18 +633,6 @@ pub unsafe extern "C" fn DCM_equal_distance_help_point(
 ) {
     crate::not_implemented("DCM_equal_distance_help_point")
 }
-/// `DCM_erase_all` calls `dimension_system::erase_all(void)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_erase_all(ds: *mut ffi::dimension_system) {
-    crate::not_implemented("DCM_erase_all")
-}
 /// `DCM_evaluate_mode` calls `dimension_system::evaluate(int, g_node **, DCM_solving_mode)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -698,18 +686,6 @@ pub unsafe extern "C" fn DCM_evaluate_sr(
     gns: *mut *mut ffi::g_node,
 ) -> ffi::DCM_evaluation_type {
     crate::not_implemented("DCM_evaluate_sr")
-}
-/// `DCM_freeze` calls `dimension_system::freeze(g_node *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_freeze(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) {
-    crate::not_implemented("DCM_freeze")
 }
 /// `DCM_help_point` calls `dimension_system::help_point(g_node *, d_node *, double *)`.
 ///
