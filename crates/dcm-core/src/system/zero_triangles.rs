@@ -784,4 +784,28 @@ mod tests {
         s.g_nodes[b].identity_class = 3;
         s.guard_tan_tan_par_alignments(s.main);
     }
+
+    #[test]
+    fn the_tangent_triangle_of_two_lines_in_different_parallel_classes_gives_0() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        let main = s.main;
+        assert!(!s.centre_point_on_line(main), "no point joins the centre of the circle");
+        let bond =
+            |s: &System<TestApp>, line| crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[line].bonds)[0];
+        let h = s.bonds[bond(&s, a)].pair.expect("a pair");
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 2;
+        assert_eq!(s.guard_zero_tangent_triangle(h), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "zero_tangent_triangle (0xa27cf0) of two parallel lines")]
+    fn the_tangent_triangle_of_two_parallel_lines_stops() {
+        let (mut s, [a, b]) = circle_and_two_tangent_lines();
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[a].bonds)[0];
+        let h = s.bonds[h].pair.expect("a pair");
+        s.g_nodes[a].classes[0] = 1;
+        s.g_nodes[b].classes[0] = 1;
+        let _ = s.guard_zero_tangent_triangle(h);
+    }
 }
