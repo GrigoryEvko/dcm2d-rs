@@ -54,8 +54,8 @@ impl<F: Application> System<F> {
     /// [`Self::apply_shape_change`]. O(n) in the control points and the bonds of `g`.
     ///
     /// 1. `DCM2_app_frustum_manager(true, globals byte +368)` sets the byte, and its destructor writes the old value
-    ///    again. No function of the disassembly reads that byte of the manager globals, thus the port does not keep
-    ///    it.
+    ///    again. A search of the disassembly for `byte ptr` operands at +0x170 found no reader of that byte of the
+    ///    manager globals (not proven: other operand forms were not searched). Thus the port does not keep it.
     /// 2. Slot 299 (`regen_para_transform_subs`) is the base function, which calls the base function of the node
     ///    data: [`Self::regen_para_transform_subs`].
     /// 3. Slot 295 (`apply_shape_change`) is the base function, which calls slot 21 of the node data:
@@ -96,7 +96,7 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `DCM2_g_node_data::regen_para_transform_subs()` (0x8fc84f, inline in 0x8fd980): each bond of `g` (the list
+    /// `DCM2_g_node_data::regen_para_transform_subs()` (0x8fc850, inline in 0x8fd980): each bond of `g` (the list
     /// +168) with a d node of the type 15 or 24 gives `add_transform_substitution` (0x63be40) of the g node of its
     /// other bond. O(b) in the bonds of `g`.
     ///
@@ -556,6 +556,88 @@ mod tests {
         let end = s.d_nodes[d].data.parameters[0].expect("a help parameter");
         assert_eq!(end.help.parameter(state, true), 1.0);
         assert_eq!(s.n_help_points(d), 1);
+    }
+
+    /// The result of [`processed`]: the system, the spline, the points, and the COINCIDENT nodes.
+    type Processed = (System<TestApp>, Id<GNode>, Vec<Id<GNode>>, Vec<Id<DNode>>);
+
+    /// The model of [`comsol`] after `process_spline_g_nodes`: the four DEPENDENCE bonds and the two implied
+    /// COINCIDENT nodes of the clamped ends, each with a fixed p node and a locked help parameter with a source.
+    /// Return the system, the spline, the points, and the two COINCIDENT nodes.
+    fn processed() -> Processed {
+        let (mut s, g, points) = comsol();
+        // The COMSOL profile writes 0 into option 17703.
+        let _ = s.globals.options.set_key(STATUSES_MODE, 0, || false);
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        let coincidents: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .filter(|&d| s.d_nodes[d].kind == ConstraintKind::COINCIDENT)
+            .collect();
+        assert_eq!(coincidents.len(), 2);
+        s.app.take_log();
+        (s, g, points, coincidents)
+    }
+
+    #[test]
+    fn the_locked_help_parameters_of_the_fixed_p_nodes_get_their_source_again() {
+        let (mut s, g, _, coincidents) = processed();
+        for &d in &coincidents {
+            let end = s.d_nodes[d].data.parameters[0]
+                .as_mut()
+                .expect("a help parameter on the spline");
+            assert!(end.help.locked());
+            end.help.base = 0.5;
+        }
+        assert!(s.apply_shape_change(g, true, 0, true, false));
+        let mut bases: Vec<u64> = coincidents
+            .iter()
+            .map(|&d| {
+                let end = s.d_nodes[d].data.parameters[0].expect("a help parameter on the spline");
+                assert_eq!(end.mask & 1, 1);
+                end.help.base.to_bits()
+            })
+            .collect();
+        bases.sort_unstable();
+        assert_eq!(bases, [0.0_f64.to_bits(), 1.0_f64.to_bits()]);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_help_data_of_the_jiggled_pass_restricts_the_parameter_to_the_limits() {
+        let (mut s, g, _, coincidents) = processed();
+        s.globals.apply_state = ApplyState(5);
+        let state = s.globals.apply_state;
+        for &d in &coincidents {
+            let end = s.d_nodes[d].data.parameters[0]
+                .as_mut()
+                .expect("a help parameter on the spline");
+            end.help.set_value(state, 1.5);
+        }
+        s.update_parametric_help_data(g);
+        for &d in &coincidents {
+            let end = s.d_nodes[d].data.parameters[0].expect("a help parameter on the spline");
+            assert_eq!(end.help.parameter(state, true), 1.0);
+        }
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "slot 201 of the d node")]
+    fn the_help_data_with_the_best_code_stops() {
+        let (mut s, g, _, _) = processed();
+        s.globals.use_best_code = true;
+        s.update_parametric_help_data(g);
+    }
+
+    #[test]
+    #[should_panic(expected = "add_transform_substitution of a split child (0x63be40)")]
+    fn a_split_control_point_stops_the_transform_substitutions() {
+        let (mut s, g, points, _) = processed();
+        s.split_nodes.parent.insert(points[1], points[0]);
+        s.regen_para_transform_subs(g);
     }
 
     #[test]
