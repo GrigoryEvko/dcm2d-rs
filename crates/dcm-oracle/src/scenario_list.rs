@@ -105,6 +105,7 @@ macro_rules! for_each_scenario {
             l6_add_free_point,
             l6_comsol_position,
             l6_grow_segment,
+            l6_oracle_grow_segment,
             l6_oracle_position,
             l6_two_adds,
             lines_and_circle,
