@@ -729,6 +729,7 @@ fn line_computes(
                 slots: geometry.slots,
                 copy: false,
                 frustum: None,
+                spline: None,
             };
             let read = TransformValue::from_core(&bond.transform(&view));
             let (p, d) = (bond.value(&view), bond.direction(&view));
