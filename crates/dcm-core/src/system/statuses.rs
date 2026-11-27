@@ -764,11 +764,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_v_node::inter_eq_current()` (0xb86220): +88 gets the current internal status (the slot +72), and +220 =
-    /// +216. `DCM2_dimension_data::inter_eq_current` has no state in the port.
+    /// +216. Then `DCM2_dimension_data::inter_eq_current` (0x3861f0) on the data (+112):
+    /// [`super::help_parameters::dimension_data_inter_eq_current`].
     pub fn d_inter_eq_current(&mut self, d: Id<super::nodes::DNode>) {
         let node = &mut self.d_nodes[d];
         node.stored_status[1] = node.s_status[0];
         node.previous_status[0] = node.status;
+        super::help_parameters::dimension_data_inter_eq_current(&mut node.data);
     }
 
     /// `DCM2_g_node::re_initialise(a1)` (0x5e5700) for a node of the slice: +496 and +508 get (1, 0) for a fixed node,
@@ -836,13 +838,14 @@ impl<F: Application> System<F> {
         for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
             self.d_inter_eq_current(d);
         }
-        // `DCM2_r_node_list::inter_eq_current` (0x72ee20) on the radius list (+160): +88 = +72 and +220 = +216, as
+        // `DCM2_r_node_list::inter_eq_current` (0x72ee20) on the radius list (+160): `DCM2_v_node::inter_eq_current`, as
         // for a d node.
         if let Some(radii) = self.partitions[p].radii {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
                 let node = &mut self.r_nodes[r];
                 node.stored_status[1] = node.s_status[0];
                 node.previous_status[0] = node.status;
+                super::help_parameters::dimension_data_inter_eq_current(&mut node.data);
             }
         }
         self.e_list_inter_eq_current(p);

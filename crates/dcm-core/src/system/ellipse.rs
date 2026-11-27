@@ -863,12 +863,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dim_end::reset_locked_help (0x389b40)")]
-    fn the_reset_of_a_locked_help_parameter_stops() {
+    fn the_reset_of_a_locked_help_parameter_reads_the_parameter_again_and_sets_bit_0() {
         let (mut s, d) = system_with_distance();
         let p = s.main;
         s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
+        s.app.take_log();
         s.reset_dimension_help_points(p, d, false);
+        // `reset_end_help_points` returns for +28 = 1. `reset_locked_help` calls `update_hp_cache(end, false)` (the
+        // PGM flag of the manager globals +371 is 0), which reads the parameter with `new_parameter`.
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!(end.mask & 1, 1);
+        assert_eq!(end.help.base.to_bits(), 1.2_f64.to_bits());
     }
 
     #[test]

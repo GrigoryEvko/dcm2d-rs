@@ -42,18 +42,6 @@ impl<F: Application> System<F> {
             .unwrap_or_default()
     }
 
-    /// Stop at a step of a g node for the p nodes of its list +184, if it has one. O(n) in the p nodes of `g`.
-    ///
-    /// # Panics
-    ///
-    /// If the g node `g` has a p node.
-    #[track_caller]
-    pub(crate) fn stop_at_p_nodes_of_g(&self, g: Id<GNode>, function: &str, address: u32) {
-        if !self.p_nodes_of_g(g).is_empty() {
-            not_ported(&format!("{function} of a g node with p nodes"), address);
-        }
-    }
-
     /// `DCM2_p_node::initialise()` (0x856fd0) of the p node `p`. `parameter_node` (0x8577a0) and
     /// `make_parameter_node` (0x857540) have an inline copy. O(1).
     ///
@@ -501,16 +489,31 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_compute_statuses in restore_graph of a g node with p nodes (0x8563d0)")]
-    fn a_g_node_with_p_nodes_stops_in_restore_graph() {
+    fn restore_graph_gives_the_status_13_to_the_free_p_nodes_of_the_passive_bonds() {
         let (mut s, ellipse, _) = system();
-        // The point 2 has no p node.
-        let point = s.bonds[s.bonds[s.p_nodes.nodes[s.p_nodes_of_g(ellipse)[0]].bond]
-            .pair
-            .expect("a pair")]
-        .g_node;
-        s.stop_at_p_nodes_of_g(point, "set_p_node_compute_statuses in restore_graph", 0x85_63d0);
+        let p = s.p_nodes_of_g(ellipse)[0];
+        let h = s.p_nodes.nodes[p].bond;
+        let pair = s.bonds[h].pair.expect("a pair");
+        let point = s.bonds[pair].g_node;
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let before = s.p_nodes.nodes[p].s_status[k];
+        assert_ne!(before, 13);
+        // The other bond of the d node is active: the walk of the ellipse does not count the bond.
+        s.set_node_status(ellipse, crate::system::resolve::RESOLVED);
         s.restore_graph(ellipse);
+        assert_eq!(s.p_nodes.nodes[p].s_status[k], before);
+        assert_eq!(s.g_status(ellipse), 13);
+        // From the point, the other bond (on the ellipse) is passive: the p node of the ellipse end changes.
+        s.bonds[h].passive = true;
+        s.set_node_status(point, crate::system::resolve::RESOLVED);
+        s.restore_graph(point);
+        assert_eq!(s.p_nodes.nodes[p].s_status[k], 13);
+        // A fixed p node does not change.
+        s.p_nodes.nodes[p].s_status[k] = before;
+        s.p_nodes.nodes[p].fixed = FixedState::FIXED;
+        s.set_node_status(point, crate::system::resolve::RESOLVED);
+        s.restore_graph(point);
+        assert_eq!(s.p_nodes.nodes[p].s_status[k], before);
     }
 
     #[test]

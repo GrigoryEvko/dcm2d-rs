@@ -409,7 +409,7 @@ impl<F: Application> System<F> {
         self.guard_prune_identical_pins(p);
         self.aborts(1)?;
         if !flags.last_result {
-            self.guard_implied_parallels_of_the_prune(p);
+            again(self.implied_parallels_of_the_prune(p))?;
             self.aborts(1)?;
         }
         self.effectively_fixed_reads(p);

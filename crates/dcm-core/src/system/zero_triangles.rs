@@ -497,7 +497,7 @@ impl<F: Application> System<F> {
     /// thus `DCM2_pp_alignment_handler::add_constraint` does not occur.
     ///
     /// Then slot 253 (`add_implied_parallel`, 0x408890) of the new d node: refer to
-    /// [`Self::guard_implied_parallels_of_the_prune`]. Then `update_parallel_class(g1, +148 of g2)` (0x5e2850), which
+    /// [`Self::add_implied_parallel_with`]. Then `update_parallel_class(g1, +148 of g2)` (0x5e2850), which
     /// does not change a class that is the class of `g2`.
     ///
     /// # Panics

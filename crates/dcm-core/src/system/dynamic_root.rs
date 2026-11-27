@@ -663,21 +663,16 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_dynamic_root_update_non_regenerated(d)` (0x43a6f0): [`Self::d_dynamic_root_update`] if no end is a
-    /// regenerated parametric. O(1) plus the update.
-    ///
-    /// `DCM2_g_node::a_regenerated_parametric(false)` (0x7953c0) gives `false` for the types other than 4 to 6.
+    /// regenerated parametric ([`Self::a_regenerated_parametric`] with `false`, the first end, then the second end).
+    /// O(b) in the bonds of the two ends, plus the update.
     ///
     /// # Panics
     ///
-    /// For an end of the types 4 to 6 (a parametric, a spline, or a conic, task B.3).
+    /// For the stops of [`Self::a_regenerated_parametric`].
     pub fn dynamic_root_update_non_regenerated(&mut self, d: Id<DNode>) {
         let (g1, g2) = self.ends(d);
-        for g in [g1, g2] {
-            let t = self.geometry(g).kind.0;
-            assert!(
-                !(4..=6).contains(&t),
-                "a_regenerated_parametric (0x7953c0) of the type {t} comes with task B.3"
-            );
+        if self.a_regenerated_parametric(g1, false) || self.a_regenerated_parametric(g2, false) {
+            return;
         }
         self.d_dynamic_root_update(d);
     }
