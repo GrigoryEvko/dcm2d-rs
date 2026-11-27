@@ -26,11 +26,11 @@
 //! | `PP_ALIGNMENT_FREE_STAGE` | 6 (removed) |
 //! | `CHAIN_VARIABLE_SOLVED_STATUS` | 4 (removed) |
 //! | `IDENTITY_COUNT` | 16 (removed) |
-//! | [`VARIABLE_ORDER`] | 2 |
+//! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
 //! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -117,7 +117,13 @@
 //! `polygon`: the original 11, the port 12 in `x2_comsol_mirror`. The constructor of the child (0x35f1ad thru 0x35f1b6)
 //! gives the counter +2508 of the partition after its increment. `prune_overconstrained` (0x644410, the decompiled line
 //! 535, the store at 0x64488f) writes the result of its `prune_identity` into +2508, and the port did not. The port
-//! writes it, and the 16 rows went away. The 2 rows of [`VARIABLE_ORDER`] stay.
+//! writes it, and the 16 rows went away. The 2 rows of `VARIABLE_ORDER` stayed.
+//!
+//! The variable step of the order criterion (task X.6, part f) removed the 2 rows of `VARIABLE_ORDER`: the identity
+//! class of the free variable 5 of `e2_comsol` (the original 4, the port 3). Step 6 of
+//! `DCM2_g_node::dcm_order_criterion_calc` (0x5f49b0) puts the variable with the larger value first. Measured with
+//! `gdb` in the first `order_dcm` (0x635cc0): the criterion reads the values 2.0 and 5.0 of the two variables (0x5f4bef
+//! and 0x5f4c0a). The port gave no value, thus the creation numbers put the variable 5 first. No new row showed.
 //!
 //! The roots (+100, +104), the value (+48), the offset (+112), and the help objects (the dim ends +32 and +40) of the
 //! dimension data of each v node gave 20 rows:
@@ -139,23 +145,18 @@
 //!   port. Not measured. A possible cause is `DCM2_d_node::size` (0x409e20), which reads the scalar freedom of the
 //!   equal size, where the port writes the measured size.
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
-//!   `b3_point_ellipse_distance` (the original 3, the port 1). Not measured. A search of the source code of
-//!   `dcm-core` finds no writer of the bit 0x2 of the flag word of a dim end outside the tests.
+//!   `b3_point_ellipse_distance` (the original 3, the port 1). Measured with a `gdb` watchpoint on +36 of the dim end
+//!   of the ellipse in `b3_ellipse_point_radii` (task X.6, part f): the `prepare` of the second `DCM_re_evaluate`
+//!   calls `DCM2_d_node_list::inter_eq_current` (0x72e010), then `DCM2_v_node::inter_eq_current` (0xb86220) and
+//!   `DCM2_dimension_data::inter_eq_current` (0x3861f0). `DCM2_dim_end::inter_eq_current` (0x3897e0) copies bit 0 of
+//!   +36 into bit 1, and the word changes from 1 to 3. The port did not do the step of the dimension data. It does it
+//!   (`dimension_data_inter_eq_current`), and the 4 rows went away. No new row showed.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
-
-/// The identity class (+144) of the free variable 5 of `e2_comsol`. Measured with `gdb` at the return of each
-/// `prune_identity` (0x632cd0) of the first `DCM_re_evaluate`: after `partition()` the two libraries have the unknown
-/// list [variable 4, point 2, point 1, variable 5]. At `pre_process_constraints` (0x644050) the original has [point 1,
-/// point 2, variable 4, variable 5], and the port has the two variables in the opposite order. Thus the variable 5 gets
-/// the class 4 in the original and 3 in the port. The function that changes the order between `partition()` and
-/// `pre_process_constraints` is not measured.
-pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
-    pre_process_constraints (task X.6, part e)";
 
 /// The value (+48) of the defining internal distance of the EQUAL_DISTANCE 30 of `x2_comsol_polygon` after the step 362:
 /// the original has the mean of the two lengths (the value of the equal size), and the port has the length of its
@@ -171,11 +172,8 @@ pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value o
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("e2_comsol", "identity_class after step 17, partition 0, list resolved, position 0, node 5: original Some(4), port Some(3)", VARIABLE_ORDER),
     ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", NOT_MEASURED),
-    ("b3_ellipse_point_radii", "help_point after step 24, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
-    ("b3_point_ellipse_distance", "help_point after step 20, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
