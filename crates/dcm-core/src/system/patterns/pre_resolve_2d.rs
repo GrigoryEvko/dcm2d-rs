@@ -102,7 +102,8 @@ impl<F: Application> System<F> {
     ///    thru 901), `reshuffle_lp_cois`, `prune_line_patt2d_points`, `prune_dist_to_patt2d_value`, the loop of the
     ///    dimension list (lines 924 thru 1132, [`Self::pre_resolve_2d_prune_implied`]), and `patt2d_preres_LP_lines`
     ///    (0x869790). `patt2d_preres_LP_lines` reads only the stack of `prune_line_patt2d_points`, which is empty on
-    ///    the path of the port (its work stops with a panic), thus it has no effect.
+    ///    the path of the port (its work stops with a panic), thus it has no effect. Measured with `gdb` in the six
+    ///    calls with a body in `x2_comsol_pattern`: the stack is empty.
     /// 4. The loop of `unknown_list` (lines 1164 thru 1767): [`Self::pre_resolve_2d_hangoffs`].
     /// 5. The passify of the bonds, `DCM2_do_pre_resolve(d)`, and `DCM2_do_pre_resolve(g, false)` of the three stacks.
     /// 6. `DCM2_do_pre_resolve(d)` of each d node of the dimension list with two pre-resolved ends,
@@ -778,7 +779,9 @@ impl<F: Application> System<F> {
     /// The original moves each block from the top of its local stacks to the top of the stacks of the function, and
     /// reads these from the top at the end. Thus the blocks come in the opposite sequence of the nodes (the last node
     /// first), and each block keeps its push sequence. Measured with `gdb` at the step 801 of `x2_comsol_pattern`:
-    /// 12 blocks, and the 24 calls of `DCM2_do_pre_resolve(g)` start with the last goth node of the list.
+    /// 12 blocks (two with a hangoff), and the 26 calls of `DCM2_do_pre_resolve(g)` start with the last goth node of
+    /// the list. The three stacks of the port (38 bonds, 38 d nodes, and 26 g nodes) agree with the calls of the
+    /// original, compared by the types of the nodes.
     ///
     /// `resolve_singular_subsystems` (0x637b50) is `true`: the manager globals byte +251 is 0, the model box is null,
     /// and the mode is not 4 or 5. Thus the test of the parallel references does not run.
