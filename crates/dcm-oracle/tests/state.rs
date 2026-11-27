@@ -236,6 +236,8 @@ fn the_reader_gives_the_measured_fields_of_x2_comsol_model3() {
         status: 11,
         underdefined: None,
         data_flags: Some(data_flags),
+        roots: Some([1, 1]),
+        classes: None,
     };
     assert_eq!(
         *list("system_dimensions"),
@@ -244,6 +246,23 @@ fn the_reader_gives_the_measured_fields_of_x2_comsol_model3() {
     let radii = list("radii");
     assert_eq!((radii.len(), radii[0].kind, radii[0].s_status), (1, 34, [15; 3]));
     assert_eq!(list("dimensions").len(), 11);
+}
+
+/// The reader gives the classes (+144, +148, +152) of the split child of `split_angular` (0x902220) in
+/// `x2_comsol_mirror` after the first `DCM_re_evaluate` (the step 93). Measured with `gdb`: the constructor of the child
+/// (0x35f1b6) writes the identity class 11 (the counter +2508 of the partition after its increment) and the parallel
+/// class 1 of its parent, and no other write of +144 occurs before the erase of the child.
+#[test]
+fn the_reader_gives_the_measured_classes_of_x2_comsol_mirror() {
+    let Some(states) = original_states(&scenario("x2_comsol_mirror", false)) else {
+        return;
+    };
+    let resolved = LISTS
+        .iter()
+        .position(|l| l.name == "resolved")
+        .expect("the resolved list");
+    let child = &states[93].partitions[1][resolved][1];
+    assert_eq!((child.id, child.classes, child.roots), (NO_ID, Some([11, 1, 0]), None));
 }
 
 /// The reads after each step change no entry of the logs: on each library, the log with the reads agrees with the log

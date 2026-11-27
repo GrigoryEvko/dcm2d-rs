@@ -25,6 +25,8 @@
 //! | `SPLIT_CHILD_STATUS` | 1 (removed) |
 //! | `PP_ALIGNMENT_FREE_STAGE` | 6 (removed) |
 //! | `CHAIN_VARIABLE_SOLVED_STATUS` | 4 (removed) |
+//! | `IDENTITY_COUNT` | 16 (removed) |
+//! | [`VARIABLE_ORDER`] | 2 |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -105,6 +107,14 @@
 //! Then the status of the child shows (the original 0, the port 3): `DCM2_g_node_data::set_output_status` (0x5de500)
 //! of a node with a `DCM2_split_child_data` calls `DCM2_split_child_data::set_output_status` (0x9aef50), which gives
 //! the status to the parent. No new row showed.
+//!
+//! The roots (+240, +244) of each d node and the classes (+144, +148, +152) of each g node (task X.6, part e) gave no
+//! row of the roots and 18 rows of the classes. 16 rows of `IDENTITY_COUNT` were the identity class of the split child
+//! of `split_angular` in `x2_comsol_circles`, `fillet`, `mirror`, `model1`, `model2`, `pattern`, `points`, and
+//! `polygon`: the original 11, the port 12 in `x2_comsol_mirror`. The constructor of the child (0x35f1ad thru 0x35f1b6)
+//! gives the counter +2508 of the partition after its increment. `prune_overconstrained` (0x644410, the decompiled line
+//! 535, the store at 0x64488f) writes the result of its `prune_identity` into +2508, and the port did not. The port
+//! writes it, and the 16 rows went away. The 2 rows of [`VARIABLE_ORDER`] stay.
 
 /// The suffix of the name of the variant with the query callbacks.
 const QUERIES_SUFFIX: &str = "_with_queries";
@@ -112,10 +122,20 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
+/// The identity class (+144) of the free variable 5 of `e2_comsol`. Measured with `gdb` at the return of each
+/// `prune_identity` (0x632cd0) of the first `DCM_re_evaluate`: after `partition()` the two libraries have the unknown
+/// list [variable 4, point 2, point 1, variable 5]. At `pre_process_constraints` (0x644050) the original has [point 1,
+/// point 2, variable 4, variable 5], and the port has the two variables in the opposite order. Thus the variable 5 gets
+/// the class 4 in the original and 3 in the port. The function that changes the order between `partition()` and
+/// `pre_process_constraints` is not measured.
+pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
+    pre_process_constraints (task X.6, part e)";
+
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
+    ("e2_comsol", "classes after step 17, partition 0, list resolved, position 0, node 5: original Some([4, 0, 0]), port Some([3, 0, 0])", VARIABLE_ORDER),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the

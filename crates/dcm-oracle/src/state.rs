@@ -18,6 +18,10 @@
 //!   public status at +216, the constraint type at +236, and the dimension data at +112
 //!   (`DCM2_v_node::dimension_data`, 0xb85480). The dimension data holds the application pointer at +24 and the flag
 //!   word at +120.
+//! - A g node holds the identity class at +144, the parallel class at +148, and the concentric class at +152 (the stores
+//!   0x35f198 and 0x35f1b6 of the constructor of `DCM2_angular_g_node`, measured with `gdb` in `x2_comsol_mirror`).
+//! - A d node holds the circle roots at +240 and +244 (the stores 0x405b98 and 0x405b6a of `set_circle_root`, measured
+//!   with `gdb` in `x2_comsol_mirror` for the d node with the creation number 203).
 //!
 //! The comparison matches the nodes of a list by their position. If the scenario ids at one position are different, it
 //! gives an order difference, and it compares no more nodes of that list.
@@ -101,6 +105,12 @@ pub struct NodeState {
     pub underdefined: Option<i32>,
     /// The flag word of the dimension data (+120) of a v node, or `None` for a g node
     pub data_flags: Option<u32>,
+    /// The circle roots of the chiralities 0 and 1 (+240, +244) of a d node, or `None` for a g node and an r node (the
+    /// +240 of an r node is its g node). `DCM2_d_node::set_circle_root` (0x407160 and 0x405b40) writes them.
+    pub roots: Option<[i32; 2]>,
+    /// The identity class (+144), the parallel class (+148), and the concentric class (+152) of a g node, or `None` for
+    /// a v node. `prune_identity` (0x632cd0) writes +144, and `DCM2_g_node::equivalent` (0x48cd40) reads +148 and +152.
+    pub classes: Option<[i32; 3]>,
 }
 
 /// The nodes of each list of [`LISTS`] of one partition, from the head.
@@ -140,6 +150,10 @@ pub enum Field {
     Underdefined,
     /// [`NodeState::data_flags`]
     DataFlags,
+    /// [`NodeState::roots`]
+    Roots,
+    /// [`NodeState::classes`]
+    Classes,
 }
 
 impl Field {
@@ -158,6 +172,8 @@ impl Field {
             Self::Status => "status",
             Self::Underdefined => "underdefined",
             Self::DataFlags => "data_flags",
+            Self::Roots => "roots",
+            Self::Classes => "classes",
         }
     }
 }
@@ -307,6 +323,8 @@ fn compare_nodes(a: &NodeState, b: &NodeState, location: Location, first: &mut F
             format!("{:?}", b.underdefined),
         ),
         (Field::DataFlags, flags(a.data_flags), flags(b.data_flags)),
+        (Field::Roots, format!("{:?}", a.roots), format!("{:?}", b.roots)),
+        (Field::Classes, format!("{:?}", a.classes), format!("{:?}", b.classes)),
     ];
     for (field, x, y) in fields {
         if x != y {
@@ -383,7 +401,7 @@ impl StateReader {
                             .into_iter()
                             .map(|node| match spec.kind {
                                 NodeKind::G => self.g_state(node, added(node.cast())),
-                                NodeKind::D | NodeKind::R => v_state(node, added(node.cast())),
+                                NodeKind::D | NodeKind::R => v_state(node, spec.kind, added(node.cast())),
                             })
                             .collect()
                     })
@@ -421,6 +439,8 @@ impl StateReader {
                 status: dword(g, 496),
                 underdefined: Some(dword(g, 508)),
                 data_flags: None,
+                roots: None,
+                classes: Some([dword(g, 144), dword(g, 148), dword(g, 152)]),
             }
         }
     }
@@ -456,18 +476,18 @@ fn scenario_id(added: bool, app: *const u8) -> u32 {
     }
 }
 
-/// Read the state of a v node (a d node or an r node) of the original. `added` is `true` for a node that the scenario
-/// added.
+/// Read the state of a v node (a d node or an r node) of the original. `kind` is [`NodeKind::D`] or [`NodeKind::R`],
+/// and `added` is `true` for a node that the scenario added.
 ///
 /// # Safety
 ///
-/// `v` must be an active v node of the original.
+/// `v` must be an active v node of the original, of the kind `kind`.
 ///
 /// # Panics
 ///
 /// If the node has no dimension data (+112). The constructors of the d node (0x405980) and of the r node (0x9401d0)
 /// make it.
-unsafe fn v_state(v: *const u8, added: bool) -> NodeState {
+unsafe fn v_state(v: *const u8, kind: NodeKind, added: bool) -> NodeState {
     // SAFETY: the caller guarantees the node.
     unsafe {
         let data = field(v, 112);
@@ -484,6 +504,8 @@ unsafe fn v_state(v: *const u8, added: bool) -> NodeState {
             status: dword(v, 216),
             underdefined: None,
             data_flags: Some(data.add(120).cast::<u32>().read_unaligned()),
+            roots: (kind == NodeKind::D).then(|| [dword(v, 240), dword(v, 244)]),
+            classes: None,
         }
     }
 }
@@ -506,6 +528,8 @@ fn port_g_state(system: &System<PortApp>, g: Id<GNode>) -> NodeState {
         status: node.status,
         underdefined: Some(node.underdefined),
         data_flags: None,
+        roots: None,
+        classes: Some([node.identity_class, node.classes[0], node.classes[1]]),
     }
 }
 
@@ -521,6 +545,8 @@ fn port_d_state(system: &System<PortApp>, d: Id<DNode>) -> NodeState {
         status: node.status,
         underdefined: None,
         data_flags: Some(node.data.flags),
+        roots: Some(node.circle_roots),
+        classes: None,
     }
 }
 
@@ -536,6 +562,8 @@ fn port_r_state(system: &System<PortApp>, r: Id<RNode>) -> NodeState {
         status: node.status,
         underdefined: None,
         data_flags: Some(node.data.flags),
+        roots: None,
+        classes: None,
     }
 }
 
@@ -617,6 +645,8 @@ mod tests {
             status: 11,
             underdefined: None,
             data_flags: Some(0x2200_0000),
+            roots: Some([0, 0]),
+            classes: None,
         }
     }
 
@@ -739,6 +769,8 @@ mod tests {
             Field::Status,
             Field::Underdefined,
             Field::DataFlags,
+            Field::Roots,
+            Field::Classes,
         ];
         let mut names: Vec<&str> = fields.iter().map(|f| f.name()).collect();
         names.sort_unstable();
