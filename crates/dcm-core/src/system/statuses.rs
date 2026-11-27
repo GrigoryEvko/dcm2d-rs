@@ -44,6 +44,9 @@ pub const RADIUS_BIT: i32 = 1;
 pub const ANGLE_BIT: i32 = 8;
 /// The under-defined bit of the position.
 pub const POSITION_BIT: i32 = 16;
+/// The under-defined bits (+508) of an under-defined equal size: `DCM2_equal_scalar::set_solved_status` (0xb4bf7a)
+/// writes 0x400000.
+pub const EQUAL_SCALAR_UNDERDEFINED: i32 = 0x40_0000;
 /// `CSWTCH_1710` (0xb99ea0): the rank of each public g status 0 thru 11. A lower rank is a worse status.
 const G_RANK: [i32; 12] = [7, 0, 1, 2, 3, 4, 4, 4, 4, 5, 6, 6];
 /// `CSWTCH_70` (0xba6ba0): the rank of each public d status 0 thru 11. A lower rank is a worse status.
@@ -62,6 +65,35 @@ const D_SOLVED: i32 = 11;
 /// Return the rank of a status in a table, or `None` for a value more than 11 (an unsigned compare).
 fn rank(table: &[i32; 12], status: i32) -> Option<i32> {
     usize::try_from(status).ok().and_then(|i| table.get(i)).copied()
+}
+
+/// The rank of an s status in `DCM2_s_node::unify_statuses_after_preprocessing` (0x9d6950): the two jump tables of
+/// the statuses 0 thru 16 give 23, 26, 22, 21, 24, 25, and 0 to the statuses 0, 2, 4, 5, 14, 15, and 16. Each other
+/// status (also a value more than 16 or less than 0, with the unsigned compare `ja`) is its own rank.
+const fn unify_rank(status: i32) -> i32 {
+    match status {
+        0 => 23,
+        2 => 26,
+        4 => 22,
+        5 => 21,
+        14 => 24,
+        15 => 25,
+        16 => 0,
+        _ => status,
+    }
+}
+
+/// `DCM2_s_node::unify_statuses_after_preprocessing()` (0x9d6950): the three s statuses (+72, +76, +80) all get the
+/// status of slot 1 if its rank is the same as or more than the rank of slot 0 (`cmovge`, a signed compare), else
+/// the status of slot 0. O(1).
+#[must_use]
+pub const fn unify_s_statuses(s: [i32; 3]) -> [i32; 3] {
+    let unified = if unify_rank(s[1]) >= unify_rank(s[0]) {
+        s[1]
+    } else {
+        s[0]
+    };
+    [unified; 3]
 }
 
 /// `DCM2_worse_d_node_status(a, b)` (0x9d6e00): `a` if the rank of `b` is more than the rank of `a`, else `b`. A
@@ -280,12 +312,45 @@ impl<F: Application> System<F> {
             self.public_variable_set_solved_status(g, f, at);
             return;
         }
+        if self.g_nodes[g].equal_size.is_some() {
+            self.equal_scalar_set_solved_status(g, f, at);
+            return;
+        }
         if self.geometry(g).type_bit & NOT_GEOMETRY != 0 {
             return;
         }
         let c = self.calculate_underdefined_statuses(g, f, at, false, false);
         self.set_g_status(g, if c <= 0 { WELL_DEF } else { UNDER_DEF });
         self.g_nodes[g].underdefined = c;
+    }
+
+    /// `DCM2_equal_scalar::set_solved_status(f, at)` (slot 102, 0xb4be10) of an equal size: the internal status 12 if
+    /// the value of its scalar freedom in the present state and in the state `at` agree to the distance threshold,
+    /// else 13. O(1).
+    ///
+    /// The thresholds come from [`dist_ang_thresholds`] with t0 (+216), tA (2 for `at` = 0, else the t status of the
+    /// slot S(at)), a5 = `false`, and a6 = `f`. The byte +131 of the scalar freedom of a `DCM2_equal_dist` is 0
+    /// (measured with `gdb` in `b4_equal_distance`), thus the threshold is the distance d. The compare is `comisd d,
+    /// |v − v'|` with `jbe` (0xb4bf30): a NaN gives 13. The status 13 writes 0x400000 into +508, and the status 12
+    /// writes 0.
+    pub fn equal_scalar_set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
+        let size = self.equal_size(g);
+        let (now, then) = (size.value_in(self.globals.apply_state), size.value_in(at));
+        let node = &self.g_nodes[g];
+        let t_at = if at.0 == 0 {
+            TStatus::Exact
+        } else {
+            node.t_status[at.slot()]
+        };
+        let r = &self.globals.resolutions;
+        let (d, _) = dist_ang_thresholds(self.globals.linear_accuracy, r, node.t_status[0], t_at, false, f);
+        let (status, bits) = if crate::branch::jbe(d, (now - then).abs()) {
+            (UNDER_DEF, EQUAL_SCALAR_UNDERDEFINED)
+        } else {
+            (WELL_DEF, 0)
+        };
+        self.set_g_status(g, status);
+        self.g_nodes[g].underdefined = bits;
     }
 
     /// `DCM2_g_node_list::box_geometry(box, true)` (0x72c080) on one list, from the head: the nodes that are not
@@ -363,6 +428,52 @@ impl<F: Application> System<F> {
         }
         self.partitions[p].solved_statuses_set = true;
         true
+    }
+
+    /// `DCM2_idimension_system::unify_statuses_after_preprocessing()` (0x6336a0), which `prune_overconstrained`
+    /// (0x644410, decompiled line 2290) calls. O(n) in the nodes of the lists.
+    ///
+    /// Slot 34 of each s node of ten lists, in this sequence: the dimension list (+104), the system dimension list
+    /// (+144), the radius list (+160), the system radius list (+152), the resolved list (+72), the unresolved list
+    /// (+80), the unknown list (+56), the unresolvable list (+88), the equation list (+184), and the system equation
+    /// list (+200). `DCM2_s_node_list::unify_statuses_after_preprocessing` (0x9d6700) inlines slot 34 of
+    /// `DCM2_s_node` (0x9d6950, [`unify_s_statuses`]), and no class has a different slot 34. The port has no system
+    /// equation list.
+    pub fn unify_statuses_after_preprocessing(&mut self, p: Id<Partition>) {
+        let part = &self.partitions[p];
+        let d_lists = [Some(part.dimensions), Some(part.system_dimensions)];
+        let r_lists = [part.radii, part.system_radii];
+        let g_lists = [
+            Some(part.resolved),
+            Some(part.unresolved),
+            Some(part.unknown),
+            part.plan.unresolvable,
+        ];
+        let equations = part.equations;
+        for list in d_lists.into_iter().flatten() {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                let node = &mut self.d_nodes[d];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        for list in r_lists.into_iter().flatten() {
+            for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
+                let node = &mut self.r_nodes[r];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        for list in g_lists.into_iter().flatten() {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let node = &mut self.g_nodes[g];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
+        if let Some(list) = equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                let node = &mut self.e_nodes[e];
+                node.s_status = unify_s_statuses(node.s_status);
+            }
+        }
     }
 }
 
@@ -505,13 +616,43 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_data::set_output_status(s)` (slot 34 of the node data, 0x5de500): refer to
     /// [`Self::set_output_status`]. O(1).
+    ///
+    /// A split child of `make_split_child` (0x9c06d0) has a `DCM2_split_child_data` at +112 (slot 2 of the data
+    /// gives it), thus it gets [`Self::split_child_set_output_status`], and its own +496 does not change.
     pub fn node_data_set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        if let Some(&parent) = self.split_nodes.parent.get(&g) {
+            self.split_child_set_output_status(g, parent, s);
+            return;
+        }
         let status = match self.g_nodes[g].fixed.0 {
             0 => G_FIXED,
             1 => G_FROZEN,
             _ => s,
         };
         self.keep_worse_g_node_status(g, status);
+    }
+
+    /// `DCM2_split_child_data::set_output_status(s)` (0x9aef50) of the split child `g` of `parent`: slot 68 of the
+    /// parent ([`Self::set_output_status`]) gets `s`. O(1).
+    ///
+    /// The steps that the port does not have, with a named panic: a frozen child (+140 = 1, the decompiled lines 35 to
+    /// 56: `G_FROZEN` to a free node of the parent), and a child in a set (`my_set`, the lines 90 to 132: the status
+    /// of the parent to the set). `make_split_child` gives the child the fixed state 2 (free), and the port stops for
+    /// a parent in a set.
+    ///
+    /// # Panics
+    ///
+    /// For a frozen child and for a child in a set.
+    pub fn split_child_set_output_status(&mut self, g: Id<GNode>, parent: Id<GNode>, s: i32) {
+        assert!(
+            self.g_nodes[g].fixed != FixedState::FROZEN,
+            "DCM2_split_child_data::set_output_status (0x9aef50) of a frozen split child comes with task X.6"
+        );
+        self.set_output_status(parent, s);
+        assert!(
+            self.g_nodes[g].set.is_none(),
+            "DCM2_split_child_data::set_output_status (0x9aef50) of a split child in a set comes with task X.6"
+        );
     }
 
     /// `set_list_output_statuses(DCM2_g_node_list *, bool)` (0x62d610): each node of the list from the head whose
@@ -1184,6 +1325,71 @@ mod tests {
     use crate::model::transform::Transform2d;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
+
+    /// The unify rule of 0x9d6950, with the measured statuses of the constraint balance (step 25) of
+    /// `p4_linear_pattern`: the point 3 goes from [12, 13, 11] to [13, 13, 13], and the fixed point 2 and line 1 from
+    /// [12, 11, 11] to [12, 12, 12]. The ranks of the jump tables put 16 first and 2 last.
+    #[test]
+    fn the_unify_gives_the_three_slots_the_status_of_the_higher_rank() {
+        assert_eq!(unify_s_statuses([12, 13, 11]), [13; 3]);
+        assert_eq!(unify_s_statuses([12, 11, 11]), [12; 3]);
+        assert_eq!(unify_s_statuses([16, 1, 11]), [1; 3]);
+        assert_eq!(
+            unify_s_statuses([2, 0, 11]),
+            [2; 3],
+            "the rank of 2 (26) is more than the rank of 0 (23)"
+        );
+        assert_eq!(
+            unify_s_statuses([5, 4, 11]),
+            [4; 3],
+            "the rank of 4 (22) is more than the rank of 5 (21)"
+        );
+        assert_eq!(unify_s_statuses([1, 16, 11]), [1; 3]);
+        assert_eq!(
+            unify_s_statuses([-1, 3, 11]),
+            [3; 3],
+            "a negative status is its own rank"
+        );
+    }
+
+    /// A split child of `make_split_child` gives its output status to its parent (0x9aef50), and its own +496 does not
+    /// change. Measured in `c8_over_defined_rectangle` after step 62: the split child of the fixed point 1 has the
+    /// status 0 in the unresolved list, and the point 1 keeps `G_FIXED`.
+    #[test]
+    fn a_split_child_gives_its_output_status_to_its_parent() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let (parent, child) = (g[0], g[1]);
+        s.split_nodes.parent.insert(child, parent);
+        s.g_nodes[parent].status = 0;
+        s.g_nodes[child].status = 0;
+        s.set_output_status(child, G_OVER_DEFINED);
+        assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_OVER_DEFINED, 0));
+        s.g_nodes[parent].status = 0;
+        s.g_nodes[parent].fixed = FixedState::FIXED;
+        s.set_output_status(child, G_OVER_DEFINED);
+        assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_FIXED, 0));
+    }
+
+    /// A frozen split child stops: its branch of 0x9aef50 has no port.
+    #[test]
+    #[should_panic(expected = "of a frozen split child comes with task X.6")]
+    fn a_frozen_split_child_stops() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        s.split_nodes.parent.insert(g[1], g[0]);
+        s.g_nodes[g[1]].fixed = FixedState::FROZEN;
+        s.set_output_status(g[1], G_OVER_DEFINED);
+    }
+
+    /// The unify of a partition writes the s statuses of each node of the resolved list (0x6336a0).
+    #[test]
+    fn the_unify_of_a_partition_writes_each_node_of_its_lists() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        s.g_nodes[g[0]].s_status = [12, 13, 11];
+        s.g_nodes[g[1]].s_status = [12, 11, 11];
+        let main = s.main;
+        s.unify_statuses_after_preprocessing(main);
+        assert_eq!((s.g_nodes[g[0]].s_status, s.g_nodes[g[1]].s_status), ([13; 3], [12; 3]));
+    }
 
     /// Make a system with the shapes in the resolved list, the state 4, and the internal status 11.
     fn solved(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {

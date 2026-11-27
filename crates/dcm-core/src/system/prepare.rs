@@ -638,6 +638,9 @@ impl<F: Application> System<F> {
     /// keeps its value. Then, with `a1` false, slot 36 (`apply_pgm_pre_transform`, 0x845610) needs g2 byte +24 and a
     /// PGM pre-transform at geometry +352: a no-op in the slice. No node of the slice has a member list.
     ///
+    /// A public variable has its own slot 239. The slot 239 of an equal size (0x47f840) sets the five transforms of
+    /// its scalar freedom to 0 ([`crate::model::scalar_freedom::initialise_for_resolve`]).
+    ///
     /// # Panics
     ///
     /// For the types 8 and 9, which get a directed identity (task B.5).
@@ -646,6 +649,12 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.is_public_variable(g) {
                 self.public_variable_initialise_for_resolve(g);
+                continue;
+            }
+            if let Some(size) = self.g_nodes[g].equal_size.as_deref_mut() {
+                // Slot 239 of an equal size (`DCM2_equal_scalar::initialise_for_resolve`, 0x47f840): slot 24 of its
+                // scalar freedom (0x599450).
+                crate::model::scalar_freedom::initialise_for_resolve(&mut size.transforms);
                 continue;
             }
             let geometry = self.geometry_mut(g);
