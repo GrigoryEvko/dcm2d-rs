@@ -60,16 +60,15 @@
 //! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
-//! The port does not read the other rules of the lines 1283 to 2271. The relative transform agent owns the rules with
-//! the relative transforms and the EQUAL_RELATIVE_TRANSFORM count (+168), for example the part of
-//! `DCM2_prune_identical_pins` (0x847510) for +168.
+//! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
+//! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
 
 use dcm_frustum::app::Application;
 
-use super::nodes::DNode;
+use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::options::keys::X2D_BEHAVIOUR;
 
@@ -305,21 +304,73 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The guard of the PATTERNED part of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696
-    /// of `prune_overconstrained`). O(1).
+    /// The guard of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696 of
+    /// `prune_overconstrained`). O(n·k²) for n nodes with k pins each.
     ///
-    /// The rule returns at once if the global data count of the PATTERNED constraints (+80) and the count of the
-    /// EQUAL_RELATIVE_TRANSFORM constraints (+168) are both 1 or less. Else it looks for two pins (the bonds of the
-    /// type 42) between identical geometries. The count +168 belongs to the relative transform agent.
+    /// The rule returns at once if the PATTERNED count (+80) and the EQUAL_RELATIVE_TRANSFORM count (+168) are both 1
+    /// or less. Else the static `prune_identical_pins(list, flag)` (0x846310) reads each node of the list with the
+    /// type bits 0x40F (a point, a line, a circle, an ellipse, or a fixed-radius circle) that has no flag. It flags the
+    /// node and its identicals, and puts the active bonds of the types 42 (a pin of a pattern star) and 64
+    /// (`EQUAL_RELATIVE_TRANSFORM_END`) on a stack. The partner of a bond is slot 277 of its d node (the other end
+    /// of the star). For a bond i whose partner has no class (+144) or a class different from the node, each bond j
+    /// after i with a partner of the same class (more than 0) goes to the tests of slot 279, slot 289, slot 294, and
+    /// slot 367 (task B.4). These tests can make the d node of j passive (slot 58 with 14), or merge two patterns
+    /// (slot 374). Then each circular pattern (17) of the list gets slot 138 and slot 373.
+    ///
+    /// The guard does not have the flag of the identicals, thus it reads also the nodes that the original does not
+    /// read. Measured with `gdb` in `p4_relative_transform` (+168 is 3): the rule puts 4 bonds on the stack, and no
+    /// pair goes to slot 279.
     ///
     /// # Panics
     ///
-    /// For more than one PATTERNED constraint: task B.4.
+    /// For a pair of bonds that goes to slot 279, and for a circular pattern in the list: task B.4.
     pub(crate) fn guard_prune_identical_pins(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.patterned <= 1 && data.type_30 <= 1 {
+            return;
+        }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        for &g in &nodes {
+            if self.geometry(g).kind.type_bit() & 0x40F == 0 {
+                continue;
+            }
+            let class = self.g_nodes[g].identity_class;
+            let partners: Vec<i32> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                .into_iter()
+                .filter(|&h| !self.bonds[h].passive && matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 42 | 64))
+                .map(|h| self.identity_class_of_pin_partner(self.bonds[h].d_node, g))
+                .collect();
+            for (i, &ci) in partners.iter().enumerate() {
+                if ci > 0 && ci == class {
+                    continue;
+                }
+                assert!(
+                    partners[i + 1..].iter().all(|&cj| cj <= 0 || cj != ci),
+                    "DCM2_prune_identical_pins (0x847510) for two pins to one identity class comes with task B.4"
+                );
+            }
+        }
         assert!(
-            self.partitions[p].global_data.patterned <= 1,
-            "DCM2_prune_identical_pins (0x847510) with more than one PATTERNED constraint comes with task B.4"
+            nodes
+                .iter()
+                .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
+            "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
         );
+    }
+
+    /// The identity class (+144) of `DCM2_h_node::star_partner` (0x61dd70, slot 277 of the d node) for the bond of
+    /// `d` on `g`: the other end of the pattern star or of the equal relative transform star of `d`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` has no such star, or if `g` is not an end of the star (the original reads a null partner).
+    fn identity_class_of_pin_partner(&self, d: Id<DNode>, g: Id<GNode>) -> i32 {
+        let partner = self
+            .pattern_star_of_d(d)
+            .or_else(|| self.ert_star_of_d(d))
+            .and_then(|star| self.star_partner_of(star, g))
+            .expect("slot 277 of a pin gives the other end of its star");
+        self.g_nodes[partner].identity_class
     }
 }
 
@@ -539,14 +590,52 @@ mod tests {
         s.guard_geometry_count_rules(main);
     }
 
-    #[test]
-    #[should_panic(expected = "DCM2_prune_identical_pins (0x847510)")]
-    fn two_patterned_constraints_stop_at_the_identical_pins_rule() {
+    /// The points A (1), B (2), and C (3), and the two EQUAL_RELATIVE_TRANSFORM d nodes 20 (A, B, transform 10) and
+    /// 21 (A, C, transform 11), with their stars. Return the system and the three points.
+    fn two_relative_transforms_from_one_point() -> (System<TestApp>, [Id<GNode>; 3]) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            s.app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        for t in [10, 11] {
+            s.app
+                .relative_transforms
+                .insert(t, [[1.0, 0.0, 0.5], [0.0, 1.0, 1.5], [0.0, 0.0, 1.0]]);
+        }
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        for (ad, t, other) in [(20, 10, g[1]), (21, 11, g[2])] {
+            s.app.dimensions.insert(ad, (DType::EqualRelativeTransform, 0.0));
+            let node = s.add_relative_transform(AppPtr::from_addr(t)).expect("a transform");
+            let d = s.add_d3(AppPtr::from_addr(ad), g[0], other, node).expect("a d node");
+            s.activate(d);
+        }
+        (s, g)
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_identical_pins (0x847510) for two pins to one identity class")]
+    fn two_relative_transforms_to_one_identity_class_stop_at_the_identical_pins_rule() {
+        let (mut s, g) = two_relative_transforms_from_one_point();
         let main = s.main;
-        s.partitions[main].global_data.patterned = 1;
+        assert!(s.partitions[main].global_data.type_30 >= 2);
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 6;
         s.guard_prune_identical_pins(main);
-        s.partitions[main].global_data.patterned = 2;
+        // The partners in the class of the node itself give no test.
+        s.g_nodes[g[0]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        s.guard_prune_identical_pins(main);
+        s.g_nodes[g[0]].identity_class = 1;
+        s.guard_prune_identical_pins(main);
+    }
+
+    #[test]
+    fn one_relative_transform_returns_at_once_from_the_identical_pins_rule() {
+        let (mut s, g) = two_relative_transforms_from_one_point();
+        let main = s.main;
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        s.partitions[main].global_data.type_30 = 1;
         s.guard_prune_identical_pins(main);
     }
 }
