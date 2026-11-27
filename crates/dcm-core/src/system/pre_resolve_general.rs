@@ -45,7 +45,9 @@
 //! `DCM2_do_pre_resolve(g)` (from 0x862fbe and 0x861756) and three `DCM2_do_pre_resolve(d)` (from
 //! `pre_resolve_and_passify`).
 
+pub(crate) mod kept;
 pub(crate) mod prg;
+pub(crate) mod pruned;
 
 use std::collections::HashSet;
 
@@ -59,10 +61,30 @@ use crate::model::list::{NodeList, nodes_of};
 
 /// The type of a bond of a pattern star that `prune_pre_pre_resolve_case_1` (0x861220) looks for.
 const PATTERN_STAR_BOND: ConstraintKind = ConstraintKind(42);
+/// The star types of `store_all_active(42, 40, 64)` in the pre-resolve: a pattern star, a symmetry star, and an equal
+/// relative transform star
+const STAR_KINDS: [ConstraintKind; 3] = [
+    PATTERN_STAR_BOND,
+    ConstraintKind::SYMMETRY,
+    ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
+];
 /// The bit 0x8000 of the g node flags (+488): the node is pre-resolved
 const PRE_RESOLVED_FLAG: u32 = 0x8000;
 /// Bit 0 of the d node flags (+296): an identity
 const D_IDENTITY: u32 = 1;
+
+/// The result of the test of one candidate of `DCM2_pre_resolve_general` (decompiled lines 959 thru 1924): refer to
+/// [`System::prg_candidate_data`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrgCandidate {
+    /// The d node of the pre-resolve (`v311[1]`). Its slot 185 gives the next node.
+    pub kept: Id<DNode>,
+    /// The second d node (`constraint`), for example the internal EQUAL_RADIUS of a symmetry of two circles. Its slot
+    /// 185 gives the second next node.
+    pub constraint: Option<Id<DNode>>,
+    /// The pruned d nodes (+v342) in the sequence of the pushes: refer to [`System::prg_pruned_bonds`]
+    pub pruned: Vec<Id<DNode>>,
+}
 
 impl<F: Application> System<F> {
     /// The body of `DCM2_pre_resolve_general` (0x861a20) after its entry test, with the converted `level` (option
@@ -76,9 +98,9 @@ impl<F: Application> System<F> {
     /// 6. `reserve_ints`, then [`Self::prg_propagate_keep`] of each node of the keep stack (the last one first), then
     ///    the sort of the candidates with `prg_order_fn` (0x85fe20, [`Self::prg_sort_candidates`]), then `reset_int`
     ///    of `unknown_list` and `release_ints`.
-    /// 7. The loop of the candidates (the last one first, the flag C): refer to [`Self::prg_pre_resolve_node`]. The
+    /// 7. The loop of the candidates (the last one first, the flag C): refer to [`Self::prg_pre_resolve_nodes`]. The
     ///    next node of a pre-resolve with the flag B and with no flag C, of a type 2 or less (3 or less at the
-    ///    level 3), and suitable, goes on the stack with the flag C.
+    ///    level 3), and suitable, goes on the stack with the flag C. Then the second next node gets the same test.
     /// 8. `reset_equivalence_classes` of `unknown_list` and `resolved_list`.
     ///
     /// # Panics
@@ -111,16 +133,18 @@ impl<F: Application> System<F> {
         let mut flag_c: HashSet<Id<GNode>> = candidates.iter().copied().collect();
         while let Some(g) = candidates.pop() {
             flag_c.remove(&g);
-            let Some(next) = self.prg_pre_resolve_node(g, level) else {
+            let Some((next, second)) = self.prg_pre_resolve_nodes(g, level) else {
                 continue;
             };
-            if !flag_c.contains(&next)
-                && flag_b.contains(&next)
-                && self.prg_small_type(next, level)
-                && self.prg_g_node_suitable_pre_resolve(next, level)
-            {
-                candidates.push(next);
-                flag_c.insert(next);
+            for x in std::iter::once(next).chain(second) {
+                if !flag_c.contains(&x)
+                    && flag_b.contains(&x)
+                    && self.prg_small_type(x, level)
+                    && self.prg_g_node_suitable_pre_resolve(x, level)
+                {
+                    candidates.push(x);
+                    flag_c.insert(x);
+                }
             }
         }
         let resolved = self.partitions[p].resolved;
@@ -203,8 +227,19 @@ impl<F: Application> System<F> {
         (candidates, keep)
     }
 
+    /// The d node of the pre-resolve of the candidate `g`: the `kept` field of [`Self::prg_candidate_data`]. O(b) in
+    /// the bonds of `g`, plus the search of [`Self::prg_pruned_bonds`].
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::prg_candidate_data`] panics.
+    pub fn prg_candidate(&self, g: Id<GNode>, level: i32) -> Option<Id<DNode>> {
+        self.prg_candidate_data(g, level).map(|candidate| candidate.kept)
+    }
+
     /// The test of one candidate `g` in `DCM2_pre_resolve_general` (0x8623a0 thru 0x863020, decompiled lines 959
-    /// thru 1924). The result is the d node of the pre-resolve, or `None`. O(b) in the bonds of `g`.
+    /// thru 1924). The result is the d nodes of the pre-resolve, or `None`. O(b) in the bonds of `g`, plus the search
+    /// of [`Self::prg_pruned_bonds`].
     ///
     /// 1. A node with the status 2 or with no bond gives `None`.
     /// 2. B is `true` if `store_all_active(42, 40, 64)` ([`Self::store_all_active_of_kinds`]) finds a bond. At the
@@ -212,27 +247,24 @@ impl<F: Application> System<F> {
     /// 3. With no active bond, the result is `None`. Each active bond of a d node of [`Self::prg_prune_type`] with B
     ///    is pruned. A d node with a star (slot 279) with the flag A is also pruned, but
     ///    [`Self::prune_pre_resolve_case_2`] gives the flag A to no star in the port. The other bonds are kept.
-    /// 4. A point or a line with exactly one kept bond continues. A point needs [`Self::prg_bond_resolvable`] and
-    ///    [`Self::prg_pre_resolvable_d_node`], or a CONCENTRIC (2), or an identity (bit 0 of +296). A line needs
-    ///    [`Self::prg_pre_resolvable_d_node`] or an identity. Each other count gives `None`.
-    /// 5. A kept CONCENTRIC with a pattern node at an end, and a pruned bond, have more tests.
+    /// 4. A circle goes to [`Self::prg_circle_kept`]. A point or a line with exactly one kept bond continues. A point
+    ///    needs [`Self::prg_bond_resolvable`] and [`Self::prg_pre_resolvable_d_node`], or a CONCENTRIC (2), or an
+    ///    identity (bit 0 of +296). A line needs [`Self::prg_pre_resolvable_d_node`] or an identity. Two kept bonds
+    ///    go to [`Self::prg_two_kept`]. Each other count gives `None`.
+    /// 5. Each kept CONCENTRIC with a pattern node at an end has more tests (LABEL_161).
+    /// 6. The pruned bonds need a mirror: refer to [`Self::prg_pruned_bonds`].
     ///
     /// # Panics
     ///
-    /// At a level that is not 3 with no star bond (`stack_concentric`, 0x60b630), for a circle, for an ellipse at the
-    /// level 3 with one or three kept bonds, for a point or a line with two kept bonds, for a CONCENTRIC with a
-    /// pattern node, and for a pruned bond: task B.4.
-    pub fn prg_candidate(&self, g: Id<GNode>, level: i32) -> Option<Id<DNode>> {
+    /// At a level that is not 3 with no star bond (`stack_concentric`, 0x60b630), for an ellipse at the level 3 with
+    /// one or three kept bonds, for a kept CONCENTRIC with a pattern node, and where [`Self::prg_circle_kept`],
+    /// [`Self::prg_two_kept`], and [`Self::prg_pruned_bonds`] panic: task B.4.
+    pub fn prg_candidate_data(&self, g: Id<GNode>, level: i32) -> Option<PrgCandidate> {
         if self.g_status(g) == 2 || self.bond_lists[self.g_nodes[g].bonds].is_empty() {
             return None;
         }
         let mut stars = Vec::new();
-        let kinds = [
-            ConstraintKind(42),
-            ConstraintKind(40),
-            ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END,
-        ];
-        self.store_all_active_of_kinds(g, kinds, None, &mut stars);
+        self.store_all_active_of_kinds(g, STAR_KINDS, None, &mut stars);
         assert!(
             !stars.is_empty() || level == 3,
             "stack_concentric (0x60b630) in DCM2_pre_resolve_general (0x861a20) comes with task B.4"
@@ -246,14 +278,6 @@ impl<F: Application> System<F> {
             .into_iter()
             .partition(|&h| self.prg_prune_type(self.bonds[h].d_node, level) && b);
         let kind = self.geometry(g).kind.0;
-        if kind == 2 {
-            assert!(
-                !matches!(kept.len(), 1 | 2),
-                "the circle candidate of DCM2_pre_resolve_general (0x861a20, decompiled lines 1230 thru 1266) comes \
-                 with task B.4"
-            );
-            return None;
-        }
         if kind > 2 {
             assert!(
                 kind != 3 || level != 3 || !matches!(kept.len(), 1 | 3),
@@ -262,59 +286,87 @@ impl<F: Application> System<F> {
             );
             return None;
         }
-        assert!(
-            kept.len() != 2,
-            "two kept bonds of a candidate in DCM2_pre_resolve_general (0x861a20, decompiled lines 1479 thru 1616) come \
-             with task B.4"
-        );
-        let [h] = kept[..] else {
-            return None;
+        let (d, constraint) = match kept[..] {
+            _ if kind == 2 => self.prg_circle_kept(&kept, level)?,
+            [h] => (self.prg_one_kept(kind, h, level)?, None),
+            [second, top] => self.prg_two_kept(g, [second, top], level)?,
+            _ => return None,
         };
+        for &h in &kept {
+            let x = self.bonds[h].d_node;
+            if self.d_nodes[x].kind != ConstraintKind::CONCENTRIC {
+                continue;
+            }
+            let ends = self.d_nodes[x].bonds.map(|b| self.bonds[b].g_node);
+            assert!(
+                ends.iter().all(|&e| self.g_nodes[e].pattern.is_none()),
+                "a CONCENTRIC to a pattern node in DCM2_pre_resolve_general (0x861a20, decompiled lines 1282 thru \
+                 1330) comes with task B.4"
+            );
+        }
+        let pruned = self.prg_pruned_bonds(d, &pruned)?;
+        Some(PrgCandidate {
+            kept: d,
+            constraint,
+            pruned,
+        })
+    }
+
+    /// The test of a point (`kind` 0) or a line (1) with the one kept bond `h` in `DCM2_pre_resolve_general`
+    /// (decompiled lines 1562 thru 1569 and 1617 thru 1652). The result is the d node of `h`, or `None`. O(1).
+    ///
+    /// A point needs [`Self::prg_bond_resolvable`] and [`Self::prg_pre_resolvable_d_node`], or a CONCENTRIC (2), or
+    /// an identity (bit 0 of +296). A line needs [`Self::prg_pre_resolvable_d_node`] or an identity.
+    ///
+    /// The original calculates the s index first. The port tests [`Self::prg_pre_resolvable_d_node`] first. The two
+    /// tests only read nodes, thus the result is the same. With this sequence, the port calculates no s index of a d
+    /// node that is not pre-resolvable, for example of the kept COINCIDENT of the point 44 in `x2_comsol_mirror`
+    /// (`s_index_from_one` of the type 6, task L.6).
+    fn prg_one_kept(&self, kind: i32, h: Id<Bond>, level: i32) -> Option<Id<DNode>> {
         let d = self.bonds[h].d_node;
         let identity = self.d_nodes[d].flags & D_IDENTITY != 0;
         let ok = if kind == 0 {
-            (self.prg_bond_resolvable(h) && self.prg_pre_resolvable_d_node(d, level))
+            (self.prg_pre_resolvable_d_node(d, level) && self.prg_bond_resolvable(h))
                 || self.d_nodes[d].kind == ConstraintKind::CONCENTRIC
                 || identity
         } else {
             self.prg_pre_resolvable_d_node(d, level) || identity
         };
-        if !ok {
-            return None;
-        }
-        if self.d_nodes[d].kind == ConstraintKind::CONCENTRIC {
-            let ends = self.d_nodes[d].bonds.map(|x| self.bonds[x].g_node);
-            assert!(
-                ends.iter().all(|&x| self.g_nodes[x].pattern.is_none()),
-                "a CONCENTRIC to a pattern node in DCM2_pre_resolve_general (0x861a20, decompiled lines 1282 thru \
-                 1330) comes with task B.4"
-            );
-        }
-        assert!(
-            pruned.is_empty(),
-            "the pruned bonds of a candidate in DCM2_pre_resolve_general (0x861a20, decompiled lines 1669 thru 1915) \
-             come with task B.4"
-        );
-        Some(d)
+        ok.then_some(d)
     }
 
-    /// The pre-resolve of one candidate `g` in `DCM2_pre_resolve_general` (0x862f05 thru 0x86330a, decompiled lines
-    /// 1923 thru 2125). The result is the next node, or `None` if [`Self::prg_candidate`] gives no d node. O(b) in the
-    /// bonds of `g`.
-    ///
-    /// 1. The flag D. The stack of the constraints to make is empty, because the port has no pruned bond.
-    /// 2. `DCM2_do_pre_resolve(g, true)`: refer to [`Self::do_pre_resolve_g_with_roots`].
-    /// 3. Slot 185 of the d node: [`Self::pre_resolve_and_passify`] gives the next node.
-    /// 4. For each bond of the full list of `g` with a d node of [`Self::prg_pre_res_support`] whose two bonds are
-    ///    passive, `DCM2_do_pre_resolve(star, false)` of its star (slot 279).
-    /// 5. A line with a linear pattern d node or an identity gets a PARALLEL (4).
+    /// The next node of the pre-resolve of one candidate `g`: the first node of [`Self::prg_pre_resolve_nodes`].
+    /// O(b) in the bonds of `g`, plus the search of [`Self::prg_pruned_bonds`].
     ///
     /// # Panics
     ///
-    /// Where [`Self::prg_candidate`] panics, for a d node that is not a star d node (the other slots 185), and for a
-    /// line with a d node of the type 42 or an identity (`make_constraint`, decompiled line 2044): task B.4.
+    /// Where [`Self::prg_pre_resolve_nodes`] panics.
     pub fn prg_pre_resolve_node(&mut self, g: Id<GNode>, level: i32) -> Option<Id<GNode>> {
-        let d = self.prg_candidate(g, level)?;
+        self.prg_pre_resolve_nodes(g, level).map(|(next, _)| next)
+    }
+
+    /// The pre-resolve of one candidate `g` in `DCM2_pre_resolve_general` (0x862f05 thru 0x86330a, decompiled lines
+    /// 1923 thru 2125). The result is the next node and the second next node, or `None` if
+    /// [`Self::prg_candidate_data`] gives no d node. O(b) in the bonds of `g`, plus the search of
+    /// [`Self::prg_pruned_bonds`].
+    ///
+    /// 1. The flag D and the prune of the pruned d nodes: refer to [`Self::prg_prune_pruned`].
+    /// 2. `DCM2_do_pre_resolve(g, true)`: refer to [`Self::do_pre_resolve_g_with_roots`].
+    /// 3. Slot 185 of the d node: [`Self::pre_resolve_and_passify`] gives the next node (`v323`).
+    /// 4. For each bond of the full list of `g` with a d node of [`Self::prg_pre_res_support`] whose two bonds are
+    ///    passive, `DCM2_do_pre_resolve(star, false)` of its star (slot 279).
+    /// 5. A line with a linear pattern d node or an identity gets a PARALLEL (4).
+    /// 6. Slot 185 of the second d node: [`Self::d_pre_resolve_and_passify`] gives the second next node (`v324`).
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a d node that is not a star d
+    /// node (the other slots 185), and for a line with a d node of the type 42 or an identity (`make_constraint`,
+    /// decompiled line 2044): task B.4.
+    pub fn prg_pre_resolve_nodes(&mut self, g: Id<GNode>, level: i32) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
+        let candidate = self.prg_candidate_data(g, level)?;
+        let d = candidate.kept;
+        self.prg_prune_pruned(g, &candidate.pruned);
         self.do_pre_resolve_g_with_roots(g, true);
         assert!(
             self.star_of_d(d).is_some(),
@@ -333,7 +385,8 @@ impl<F: Application> System<F> {
             self.geometry(g).kind.0 != 1 || (self.d_nodes[d].kind.0 != 42 && self.d_nodes[d].flags & D_IDENTITY == 0),
             "make_constraint of a line in DCM2_pre_resolve_general (0x861a20, decompiled line 2044) comes with task B.4"
         );
-        Some(next)
+        let second = candidate.constraint.map(|c| self.d_pre_resolve_and_passify(c, g));
+        Some((next, second))
     }
 
     /// `prg_pre_res_support(d)` (0x85faf0): `true` for the star d nodes that the pre-resolve uses. With the converted
@@ -546,7 +599,7 @@ mod tests {
     /// The circles 1, 2, 4, and 5 with the axis 3, and the SYMMETRIC d nodes (1, 2), (1, 4), and (2, 5). The circles
     /// 2 and 4 have the identity class 5. The result is the system, the four circles, and the EQUAL_RADIUS of the
     /// first SYMMETRIC d node.
-    fn mirror_circles() -> (
+    pub(super) fn mirror_circles() -> (
         System<TestApp>,
         [crate::model::arena::Id<crate::system::nodes::GNode>; 4],
         crate::model::arena::Id<crate::system::nodes::DNode>,
@@ -648,6 +701,48 @@ mod tests {
         let passive = [d1, d2, d3].map(|x| s.d_nodes[x].bonds.map(|h| s.bonds[h].passive));
         assert_eq!(passive, [[true, false], [false, true], [true, false]]);
         assert!(s.g_nodes[node].flags & super::PRE_RESOLVED_FLAG == 0);
+    }
+
+    /// The point A of the mirror model keeps its star bond and prunes its COINCIDENT to the line L, which has the
+    /// mirror COINCIDENT of A' and L'.
+    #[test]
+    fn a_point_on_a_line_of_a_mirror_keeps_its_star_and_prunes_its_coincident() {
+        let m = super::pruned::tests::mirror();
+        let a = m.g[0];
+        let star = super::pruned::tests::star_d_node(&m.s, a);
+        assert_eq!(
+            m.s.prg_candidate_data(a, 3),
+            Some(super::PrgCandidate {
+                kept: star,
+                constraint: None,
+                pruned: vec![m.coincident[0]],
+            })
+        );
+        assert_eq!(m.s.prg_candidate(a, 3), Some(star));
+    }
+
+    /// The circle 4 of the mirror circles has one symmetry, to the circle 1. Its star d node and the internal
+    /// EQUAL_RADIUS give the circle 1 two times, and the bond of the EQUAL_RADIUS on the circle 1 becomes passive.
+    #[test]
+    fn a_circle_of_a_mirror_is_pre_resolved_with_its_star_and_its_equal_radius() {
+        let (mut s, g, _) = mirror_circles();
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let radius = s
+            .symmetric_equal_radii
+            .values()
+            .flatten()
+            .flatten()
+            .copied()
+            .find(|&d| s.d_nodes[d].bonds.iter().any(|&h| s.bonds[h].g_node == g[2]))
+            .expect("the EQUAL_RADIUS of the circles 1 and 4");
+        let candidate = s.prg_candidate_data(g[2], 3).expect("a candidate");
+        assert_eq!(candidate.constraint, Some(radius));
+        assert!(candidate.pruned.is_empty());
+        assert_eq!(s.prg_pre_resolve_nodes(g[2], 3), Some((g[0], Some(g[0]))));
+        let bond = super::pruned::tests::bond_of(&s, radius, g[0]);
+        assert!(s.bonds[bond].passive);
+        assert_eq!(s.d_status(radius), 11);
     }
 
     #[test]
