@@ -6,17 +6,24 @@
 //! line (the PARALLEL bonds of the measured path), and a new PARALLEL joins the line and the child. Thus the line
 //! resolves its position first, and the child resolves the direction later.
 //!
-//! The overrides of the class (the relocations of `.data.rel.ro`, address point 0xdae2c0):
+//! The overrides of the class (measured with `gdb`: each slot of the vtable at 0xdae2c0 that is not the slot of the base
+//! vtable at 0xe0cb18):
 //!
 //! | Slot | Function | Port |
 //! |---|---|---|
+//! | 0, 1 | the destructors (0x35cba0, 0x35cbb0) | the erase of the child |
 //! | 55 | `system` (0x35c7b0, also of `DCM2_radius_g_node`): 1 | [`System::system_node`] |
+//! | 57 | `non_application_node` (0x35c7c0): 1 | slot 55 in `list_of_g_nodes` |
 //! | 59 | `position_only_partner` (0x35c7e0): the parent | [`System::position_only_partner`] |
 //! | 61 | `resolve_partner(c)` (0x35c7f0): the parent for the component 1 | no caller in the port |
 //! | 62, 63 | `original` (0x35c7d0): slot 62 of the parent | [`System::split_original`] |
 //! | 68 | `set_output_status` (0x35d7d0) | [`System::angular_set_output_status`] |
 //! | 104 | `check_solved_status` (0xb4f120) | [`System::check_solved_status`] |
+//! | 113 | `angle_only` (0x35c7c0): 1 | [`System::angular_update_internal_geometry`] |
 //! | 203 | `process_unresolved` (0x35ce40) | a panic: [`System::stop_at_angular_unresolved`] |
+//! | 357, 358, 361, 362, 363 | the export functions (0x592fb0, 0x593070, 0x592250, 0x5975a0, 0x3610d0) | no export of the internal nodes in the port |
+//!
+//! The function 0x35c7c0 gives 1. The linker uses it for slot 57 and slot 113.
 //!
 //! The removal of the child is the removal of a radius child: refer to `erase_split_child` in `resolve/split.rs`.
 //!
@@ -310,6 +317,30 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::update_internal_geometry()` (g node slot 204, the base 0x5edfd0) of an angular child, from
+    /// `output_all_transforms` (0x634db0). O(1).
+    ///
+    /// 1. Slot 113 (`angle_only`, 0x35c7c0) gives 1, thus `DCM2_geometry::update_transforms` (0x5bc0b0): the five
+    ///    transform slots (+56 thru +335) of the copy geometry get the slots of its original (slot 177, the copy +392),
+    ///    the geometry of the parent. The rigid concatenation (+336) does not change.
+    /// 2. The copy geometry has no frustum bits (+32 = 0), thus slot 48 (`parent`, 0x269a90) follows. It gives null.
+    /// 3. Slot 42 of the copy (`update_system_geometry`, 0x5b0460) has no body.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model3`: each output calls `update_transforms` on the copy geometry of the
+    /// child.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry of the child is not a copy.
+    pub fn angular_update_internal_geometry(&mut self, g: Id<GNode>) {
+        let original = self
+            .geometry(g)
+            .original
+            .expect("the geometry of an angular child is a DCM2_copy_geometry");
+        let slots = self.geometries[original].slots.slots;
+        self.geometry_mut(g).slots.slots = slots;
+    }
+
     /// `DCM2_d_node::line_line_distance()` (0x405f50): the effective type (slot 155) is 0 (DISTANCE), and the two ends
     /// are lines. O(1).
     #[must_use]
@@ -391,9 +422,14 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use super::STATUS_3;
+    use crate::compute::ComputeArgs;
+    use crate::model::arena::Id;
     use crate::model::kinds::ConstraintKind;
     use crate::model::list::nodes_of;
+    use crate::options::keys;
     use crate::system::System;
+    use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
 
     /// The model of `x2_comsol_model3` in part: the lines 2 and 13, a PARALLEL (16) and a COINCIDENT (15) between
@@ -459,6 +495,89 @@ mod tests {
         assert!(s.system_node(child));
         assert!(s.line_line_distance(s.bonds[coincident].d_node));
         assert!(!s.line_line_distance(d));
+    }
+
+    /// The system with the line 13 split: the system, the line, and the child.
+    fn split() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        let mut s = system();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let line = nodes_of(&s.g_nodes, &s.g_lists, unknown)[0];
+        let child = s.split_angular(main, line, unknown);
+        (s, line, child)
+    }
+
+    #[test]
+    fn the_internal_geometry_of_the_child_gets_the_transforms_of_the_parent() {
+        let (mut s, line, child) = split();
+        let id = s.g_nodes[line].geometry;
+        s.geometries[id].slots.slots[3].tx = 0.25;
+        s.geometries[id].slots.slots[4].c = -1.0;
+        assert_ne!(s.geometry(child).slots.slots, s.geometry(line).slots.slots);
+        s.update_internal_geometry(child);
+        assert_eq!(s.geometry(child).slots.slots, s.geometry(line).slots.slots);
+        assert_eq!(s.geometry(child).cached, None);
+    }
+
+    #[test]
+    fn the_output_status_of_the_child_goes_to_the_parent() {
+        let (mut s, line, child) = split();
+        s.set_output_status(child, 11);
+        assert_eq!((s.g_nodes[line].status, s.g_nodes[child].status), (11, 0));
+        // With option 10200, no bond of the child has a system d node to the line 2: the d node +536 does not change.
+        s.globals.options.set_key(keys::USE_WORST_PARTIAL_STATUS, 1, || false);
+        let target = s.bonds[s.g_nodes[child].angular.as_deref().and_then(|a| a.bond).expect("+536")].d_node;
+        let before = s.d_nodes[target].status;
+        s.set_output_status(child, 11);
+        assert_eq!(s.d_nodes[target].status, before);
+    }
+
+    #[test]
+    fn check_solved_status_reads_bit_3_of_the_under_defined_bits() {
+        let (mut s, line, child) = split();
+        s.g_nodes[child].underdefined = 0x10;
+        s.check_solved_status(child);
+        s.g_nodes[line].underdefined = -1;
+        s.check_solved_status(line);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_angular_g_node::check_solved_status (0xb4f120) with bit 3 of +508")]
+    fn check_solved_status_with_bit_3_stops() {
+        let (mut s, _, child) = split();
+        s.g_nodes[child].underdefined = 8;
+        s.check_solved_status(child);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_angular_g_node::process_unresolved (0x35ce40) comes with task G.7")]
+    fn an_angular_child_in_a_list_stops_the_unresolved_pass() {
+        let (s, ..) = split();
+        s.stop_at_angular_unresolved(s.partitions[s.main].unknown);
+    }
+
+    #[test]
+    fn the_parallel_line_test_writes_the_status_3_for_lines_that_are_not_parallel() {
+        let (mut s, line, child) = split();
+        let args = ComputeArgs {
+            normal_pass: true,
+            transform_propagation: false,
+            incremental: false,
+            status_only: false,
+        };
+        // The line 2 is the other end of the COINCIDENT, and the child is the other end of the PARALLEL. The
+        // directions (1.6, 0.35) and (1, 0) are not parallel.
+        assert_eq!(s.parallel_line_pair_compute(line, &args), Some(true));
+        assert_eq!(s.s_status(line), STATUS_3);
+        let d = s.g_nodes[child]
+            .angular
+            .as_deref()
+            .and_then(|a| a.parallel)
+            .expect("+544");
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[d].s_status[k], STATUS_3);
+        // The two active bonds of the child are PARALLEL bonds. No bond is a line distance, thus no test.
+        assert_eq!(s.parallel_line_pair_compute(child, &args), None);
     }
 
     #[test]
