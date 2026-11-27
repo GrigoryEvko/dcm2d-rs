@@ -578,6 +578,30 @@ mod tests {
     }
 
     #[test]
+    fn the_first_end_gets_the_class_of_the_second_end_and_a_specified_root() {
+        let (mut s, p, g, [_, perpendicular]) = lines();
+        s.d_nodes[perpendicular].circle_roots = [1, 1];
+        s.d_nodes[perpendicular].data.flags &= !(SPECIFIED_AND_LOCKED | flags::ROOT_LOCK);
+        s.g_nodes[g[2]].pp_class = 8;
+        let mut handler = PpAlignmentHandler::default();
+        s.set_end_classes(perpendicular, &mut handler);
+        // The root 1 gives the bit 0, which does not agree with the second end: the step 3.
+        assert_eq!(s.g_nodes[g[1]].pp_class, 11);
+        assert_eq!(handler, PpAlignmentHandler::default());
+        // A specified PERPENDICULAR with the lock of the alignment and the measured side (the flags 0xd0) gets the
+        // root 1. Without the measured side, it gets the root 3.
+        s.d_nodes[perpendicular].data.flags |= SPECIFIED_AND_LOCKED | flags::MEASURED_SIDE;
+        s.d_nodes[perpendicular].circle_roots = [3, 3];
+        let dimensions = s.partitions[p].dimensions;
+        s.set_roots(dimensions);
+        assert_eq!(s.d_nodes[perpendicular].circle_roots, [1, 1]);
+        assert!(s.d_nodes[perpendicular].data.root_locked());
+        s.d_nodes[perpendicular].data.flags &= !(flags::MEASURED_SIDE | flags::ROOT_LOCK);
+        s.set_roots(dimensions);
+        assert_eq!(s.d_nodes[perpendicular].circle_roots, [3, 3]);
+    }
+
+    #[test]
     fn the_order_puts_the_active_d_node_and_then_the_older_one_first() {
         let (mut s, _, _, [parallel, perpendicular]) = lines();
         assert!(s.pp_order(parallel, perpendicular));
