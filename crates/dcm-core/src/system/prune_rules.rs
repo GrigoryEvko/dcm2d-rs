@@ -160,6 +160,13 @@
 //!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
 //!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the
 //!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
+//!   The measure of task B.4, part y (with `gdb`, by the abort count n at the entry): the calls 1 to 6 (n = 111 to
+//!   1601) return at the entry test, because the SYMMETRIC count is 0. In the calls 7 to 12 (n = 2160 to 6074) the
+//!   count is 11, and `DCM2_prune_symmetry_ladder` runs 14 to 17 times in each call (one time in the loop of the first
+//!   list, the others in `prune_simple_constraints`), each time with `propagate_ladder` and with no prune. The calls 13
+//!   (n = 7031) and 14 (n = 8002) each prune one COINCIDENT (status 14) in `prune_simple_constraints` and give 1. Thus
+//!   a guard must tell the ladders of the calls 7 to 12 from those of the calls 13 and 14, which needs the port of
+//!   `propagate_ladder` (0xa9e600).
 //! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
 //!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
 //!   of a spline passive. The rule has a port (task B.5, part z, the module `graph_rules`). In `b3_comsol_spline` and
