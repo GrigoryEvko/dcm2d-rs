@@ -73,6 +73,8 @@
 //! 0x6b3180, 0xa1c360, and 0x9503f0, but not `find_diamonds`. `prune_overconstrained` has no direct call of
 //! `find_diamonds`: its caller is not known.
 
+mod passes;
+
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -669,8 +671,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_imply_constraints_from_fixed_rt_nodes (0x94f4b0)")]
-    fn a_solve_with_a_relative_transform_and_no_d_node_stops_at_the_relative_transform_passes() {
+    #[should_panic(expected = "DCM2_relative_transform_node::compute (0x94b8c0")]
+    fn a_solve_with_a_relative_transform_and_no_d_node_passes_the_prune_and_stops_at_the_compute_of_the_node() {
         let (mut s, _) = system();
         let _ = s.add_relative_transform(AppPtr::from_addr(10)).expect("a node");
         s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
