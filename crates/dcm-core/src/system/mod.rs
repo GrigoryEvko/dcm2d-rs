@@ -39,6 +39,7 @@ pub mod erase;
 pub mod ert_star;
 pub mod failure;
 pub mod g2;
+pub mod graph_rules;
 pub mod help_parameters;
 pub mod interface;
 pub mod internal_geometry;
