@@ -305,7 +305,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a lock r node (task K.2 c, 0x942540), and for the stops of the steps that it calls.
+    /// For a lock r node (task K.2 c, 0x942540), for a pattern node or a 2D pattern node (`initialise_after_constraints`
+    /// acts for such a node, task B.4), and for the stops of the steps that it calls.
     pub fn prepare_balance(&mut self, p: Id<Partition>) -> bool {
         self.use_g2(p);
         self.reset(p, true);
@@ -331,6 +332,15 @@ impl<F: Application> System<F> {
         for &g in &nodes {
             self.activate_g_node(p, g);
         }
+        // Decompiled line 78: `initialise_after_constraints` comes before the resolving biases. Slot 197 is empty for
+        // each node that is not a pattern node or a 2D pattern node.
+        assert!(
+            nodes
+                .iter()
+                .all(|&g| self.g_nodes[g].pattern.is_none() && self.g_nodes[g].pattern_2d.is_none()),
+            "initialise_after_constraints (0x726c70) of a pattern node in constraint_balance (0x64d670) comes with \
+             task B.4"
+        );
         for &g in &nodes {
             self.initialise_resolving_bias(g);
         }
