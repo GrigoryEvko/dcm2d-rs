@@ -364,6 +364,7 @@ impl<F: Application> System<F> {
             linear: res.linear,
             accuracy: globals.accuracy,
             prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
         };
         let points = get_dimension_points_with_tolerances(&b1, &b2, data, root, &mut h1, &mut h2, &view, tol);
         let mut u = b1.value(&view) - b2.value(&view);

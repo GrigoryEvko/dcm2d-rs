@@ -1099,12 +1099,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
+        // 0x9162cb jumps to 0x914cd0, which writes the level 2 and goes to the common end (0x91443f). Measured with
+        // `gdb` in `x2_comsol_model1` (step 762): the dot product of the centre test is 0xbfe78e1960e6011f.
         if is_circle(t) && self.centre_test(g, e1, e2) {
-            not_in_slice(
-                "the level 2 (0x914cd0) of the centre test of resolve_level",
-                0x91_62cb,
-                "G.7",
-            );
+            return 2;
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {

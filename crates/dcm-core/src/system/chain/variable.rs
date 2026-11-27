@@ -236,6 +236,7 @@ impl<F: Application> System<F> {
                 linear: globals.linear,
                 accuracy: globals.accuracy,
                 prepare_undone: self.globals.prepare_undone,
+                circle_help_points: globals.circle_help_points,
             };
             dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
         }

@@ -72,6 +72,7 @@ impl<F: Application> System<F> {
             linear: self.globals.resolutions.linear,
             accuracy: globals.accuracy,
             prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
         };
         let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         let new = |g: &BondGeometry| {

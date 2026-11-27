@@ -540,7 +540,7 @@ impl<F: Application> System<F> {
     /// `DCM2_dm_like_minimum_distance`.
     ///
     /// The test `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle goes to
-    /// [`crate::measure::help_root::circle_like_minimum_distance`] with the root +244. The other pairs go to
+    /// [`crate::measure::help_root::circle_like_minimum_distance_with_help`] with the root +244. The other pairs go to
     /// [`crate::construct::ellipse::dm_like_minimum_distance`].
     ///
     /// # Panics
@@ -579,11 +579,17 @@ impl<F: Application> System<F> {
             let circle = |g: &crate::construct::geometry::BondGeometry| {
                 matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
             };
+            let data = self.d_nodes[d].data;
             let like = if circle(&g1) || circle(&g2) {
                 let root = crate::measure::roots::CircleRoot(self.d_nodes[d].circle_roots[1]);
-                crate::measure::help_root::circle_like_minimum_distance(&g1, &g2, root)
+                crate::measure::help_root::circle_like_minimum_distance_with_help(
+                    &g1,
+                    &g2,
+                    root,
+                    &data,
+                    &self.bond_globals(),
+                )
             } else {
-                let data = self.d_nodes[d].data;
                 crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &self.bond_globals())
             };
             if like {
