@@ -1800,7 +1800,7 @@ impl<F: Application> System<F> {
         // object 3, 2 undoes the split, and 0 keeps the marker.
         let mut kept = Vec::new();
         while let Some(m) = markers.pop() {
-            match self.verify_double_bond(m) {
+            match self.verify_double_bond_in(p, m) {
                 1 => {
                     kept.push(m);
                     seeds.push(self.split_seed(m));
