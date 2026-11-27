@@ -7,8 +7,9 @@
 //!
 //! The paths that the slice does not reach stop with the task that ports them: the parametric curves and the
 //! ellipses (task B.3), the stars and the three-ended bonds (task B.4), the circle partners of two COINCIDENT bonds
-//! (task G.7), the correct s indices of the localised modes (task K.5), and the solvers of one and three bonds (task
-//! L.6). The circles that the solver moves go to [`super::non_rigid`].
+//! (task G.7), the correct s indices of the localised modes (task K.5), and the solver of one bond (task L.6). The
+//! circles that the solver moves go to [`super::non_rigid`], and a circle with three bonds goes to
+//! [`super::circle_three`].
 
 use d3u::geom::Vec2;
 
@@ -347,12 +348,12 @@ impl<'a> GeometrySolver<'a> {
     /// |---|---|
     /// | 1 | [`Self::s_index_from_one`] with the bond 0 |
     /// | 2 | [`Self::s_index_from_two`] |
-    /// | 3 | `s_index_from_three` |
+    /// | 3 | [`Self::s_index_from_three`] |
     /// | other | the case 2 with 0.0 |
     ///
     /// # Panics
     ///
-    /// For three bonds (task L.6), and for the panics of [`Self::s_index_from_one`] and [`Self::s_index_from_two`].
+    /// For the panics of [`Self::s_index_from_one`], [`Self::s_index_from_two`], and [`Self::s_index_from_three`].
     pub fn s_index(&mut self, view: bool) -> SIndex {
         let _ = view;
         if self.bonds.is_empty() {
@@ -363,8 +364,29 @@ impl<'a> GeometrySolver<'a> {
         match self.bonds.len() {
             1 => self.s_index_from_one(0),
             2 => self.s_index_from_two(),
-            3 => not_ported("DCM2_geometry_solver::s_index_from_three", 0x58_dcd0, "L.6"),
+            3 => self.s_index_from_three(),
             _ => index(0.0, 2),
+        }
+    }
+
+    /// The s index of three bonds: `DCM2_geometry_solver::s_index_from_three()` (0x58dcd0). O(1).
+    ///
+    /// The result starts as the case 1 (−1.0). A null geometry (+1672) gives that result. A circle (the type 2) gives
+    /// [`Self::circle_s_index_from_three`]. Each other type, also the fixed-radius circle (12), gives the case 1.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse (the type 3, `ellipse_root_from_three`, task B.3), and as
+    /// [`Self::circle_s_index_from_three`].
+    pub fn s_index_from_three(&mut self) -> SIndex {
+        match self.geometry_kind() {
+            Some(GeometryKind::CIRCLE) => self.circle_s_index_from_three(),
+            Some(GeometryKind::ELLIPSE) => not_ported(
+                "ellipse_root_from_three of DCM2_geometry_solver::s_index_from_three",
+                0x58_dcd0,
+                "B.3",
+            ),
+            _ => SIndex::new(SIndexCase::NO_VALUE),
         }
     }
 

@@ -158,6 +158,23 @@ impl<'a> GeometrySolver<'a> {
         }
     }
 
+    /// Make a solver for three bonds: the constructor `DCM2_geometry_solver(const DCM2_bond_data &, const
+    /// DCM2_bond_data &, const DCM2_bond_data &, bool *)` (0x58a750) with a null flag. O(1).
+    ///
+    /// The word 257 goes to +1656, then the code writes 0 to +1656 and 3 to +1640. Thus the solver does not apply a
+    /// transform. +1657 is 0 only if the three bonds are angles. The geometry (+1672), the preferred centre (+1680),
+    /// +1688, and +1660 are 0.
+    #[must_use]
+    pub fn from_three(a: BondData<'a>, b: BondData<'a>, c: BondData<'a>) -> Self {
+        let translate_only = !(a.angle() && b.angle() && c.angle());
+        Self {
+            apply: false,
+            translate_only,
+            internal_freedoms: 0,
+            ..Self::new(vec![a, b, c])
+        }
+    }
+
     /// Clear the flag that the caller gave (`*(+1648) = 0` if the pointer is not null).
     fn clear_flag(&mut self) {
         if let Some(flag) = self.flag.as_mut() {

@@ -287,6 +287,39 @@ fn the_scenarios_with_a_part_child_differ_only_in_the_line_reads() {
     }
 }
 
+/// Return a copy of a log with no `abort_dcm` callback.
+fn without_aborts(log: &Log) -> Log {
+    let mut log = log.clone();
+    log.entries
+        .retain(|entry| !matches!(entry, Entry::Callback { name, .. } if name == "abort_dcm"));
+    log
+}
+
+/// `x2_comsol_measure` differs from the original only in 4 `abort_dcm` callbacks of the solve (refer to
+/// `dcm_oracle::known`). With no `abort_dcm` callback in the two logs, the logs agree up to the stop of the port at the
+/// erase: the reads of the solve, the statuses, and the bits of `DCM_value`.
+#[test]
+fn the_measure_differs_only_in_the_abort_callbacks() {
+    for queries in [false, true] {
+        let scenario = scenario("x2_comsol_measure", queries);
+        let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+        let mut expected = without_aborts(&without_registration(&record(&scenario.name)));
+        let actual = without_aborts(&run.log);
+        assert!(
+            actual
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Return { name, .. } if name == "DCM_value")),
+            "{}: the port gives no DCM_value",
+            scenario.name
+        );
+        expected.entries.truncate(actual.entries.len());
+        if let Some(difference) = first_difference(&expected, &actual) {
+            panic!("{}: {difference}", scenario.name);
+        }
+    }
+}
+
 /// Each scenario file has a test above.
 #[test]
 fn each_scenario_file_has_a_test() {

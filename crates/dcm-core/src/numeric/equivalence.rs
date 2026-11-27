@@ -525,8 +525,11 @@ impl<F: Application> System<F> {
         let a_node = s.record(a).node;
         let bits = self.geometry(a_node).type_bit;
         if bits & NOT_GEOMETRY_BITS != 0 {
+            // `remove_no_geometry_equivalence_with` (0xabfc60) of a public variable: slot 269 (`equal_scalar`,
+            // 0x277520) and slot 279 (`t_node`, 0x2775c0) of the vtable 0xde12c8 are the base functions, which give
+            // null (read with `gdb`). Thus nothing changes.
             assert!(
-                measure,
+                measure || self.is_public_variable(a_node),
                 "remove_no_geometry_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
             );
             return (false, 0.0);

@@ -570,21 +570,20 @@ impl<F: Application> System<F> {
         if w == 2 && k == 2 { 23 } else { 4 }
     }
 
-    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9): 0 for the slice with V = 0. The
-    /// last test is the tail call of `min_dist_ineq_resolvable` (0x90966b, [`Self::min_dist_ineq_resolvable`]).
+    /// `DCM2_g_node::locally_resolvable(alt, V)` (0x9095e0, notes section 115.9). The tests before
+    /// `locally_numerical_resolvable` give 0 for the slice. Then [`Self::locally_numerical_resolvable`] (0x909090),
+    /// `arc_height_resolvable` (0 with no arc height, measured with `gdb` in `x2_comsol_params`), and the tail call of
+    /// `min_dist_ineq_resolvable` (0x90966b, [`Self::min_dist_ineq_resolvable`]).
     ///
     /// # Panics
     ///
-    /// For V ≠ 0: `locally_numerical_resolvable(V)` (0x909090) builds a local subdiagram, whose code 23 gives the
-    /// level 2 (measured for the point 9 of `x2_comsol_params`, step 130). Also if `min_dist_ineq_resolvable` gives 31
-    /// (`min_dist_ineq_resolvable_s_index` and `min_dist_ineq_resolvable_resolve` are not in the slice).
+    /// If `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
+    /// `min_dist_ineq_resolvable_resolve` are not in the slice), and for the panics of
+    /// `locally_numerical_resolvable`.
     fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
-        if u.v != 0 {
-            not_in_slice(
-                "DCM2_g_node::locally_numerical_resolvable of a bond with a variable",
-                0x90_9090,
-                "N.3",
-            );
+        let code = self.locally_numerical_resolvable(g, u.v);
+        if code != 0 {
+            return code;
         }
         if self.min_dist_ineq_resolvable(g) != 0 {
             not_in_slice("the code 31 of min_dist_ineq_resolvable", 0x6f_0f40, "N.3 part l");
@@ -1063,9 +1062,15 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        // GEN (0x914d58). No variable dimension, no internal equal dimension, and e = v = 0 in the slice.
+        // GEN (0x914d58). No internal equal dimension, and e = v = 0 in the slice.
         if !want {
             return 1;
+        }
+        // 0x914d63 thru 0x914db1: a d node with a variable (`resolve_as_variable_dimension`, slot 91, whose base
+        // function reads d +128) gives the level 2 (0x914cd0). Measured with `gdb` in `x2_comsol_fillet` (step 1135):
+        // the point 58 with the DISTANCE 62 of the variable 64 asks no R of its partners.
+        if self.dimension_has_variable(e1.d) || self.dimension_has_variable(e2.d) {
+            return 2;
         }
         // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
         // disassembly, not measured: that path goes back to 0x914e17 also for the code 6, and it does not read the
@@ -1648,6 +1653,10 @@ impl<F: Application> System<F> {
     /// - k = 1, with g2 globals byte +8 (correct s indices) clear: the case 4 (2.0). This is the case of the
     ///   modes 1, 2, and 3.
     /// - k = 2: `two_bond_s_index`, the solver of the two bonds.
+    /// - k = 3: `three_bond_s_index`, the solver of the three bonds.
+    /// - k = 4: `point_4ed_case` for a point, `DCM2_s_e_conp_2d_1a` for an ellipse, and the case 4 (2.0) for each
+    ///   other type.
+    /// - k more than 4: the case 2 with 0.0.
     ///
     /// The cases go through `LABEL_39` (the s index data of the case 4) and `LABEL_40` (decompiled lines 656 to
     /// 664). `LABEL_40` writes the case (+8) and the value (+0) of the result and releases the two bond stacks. It
@@ -1663,9 +1672,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For one bond with correct s indices (`s_index_from_one`, task L.6), for three or more bonds
-    /// (`s_index_from_three` and `point_4ed_case`, task L.6), and for the codes with their own s index (1, 5, 7 to
-    /// 15, 22 to 31, task B.4). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
+    /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
+    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s index (1, 5, 7 to 15, 22 to 31, task B.4). For three bonds: the
+    /// panics of `three_bond_s_index` (for example the local subdiagram of the case 1, task N.3). For two bonds: a star d node that is not of a midpoint (task B.4), the correct s
     /// indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a variable circle
     /// (`s_index_from_two_non_rigid`, task G.7).
     #[must_use]
@@ -1710,7 +1719,26 @@ impl<F: Application> System<F> {
             [_] if !self.globals.correct_s_indices_required => SIndex::new(SIndexCase::LARGE),
             [_] => not_in_slice("DCM2_geometry_solver::s_index_from_one", 0x90_fa80, "L.6"),
             [h2, h1] => self.two_bond_s_index(g, h1, h2, radial),
-            _ => not_in_slice("DCM2_geometry_solver::s_index_from_three", 0x90_fa80, "L.6"),
+            [h3, h2, h1] => self.three_bond_s_index(g, [h1, h2, h3]),
+            // Decompiled lines 776 to 868: the type of the geometry of the node (+208, +24) selects the path.
+            [_, _, _, _] => match self.geometries[node.geometry].kind.0 {
+                0 => not_in_slice(
+                    "DCM2_midpoint_index::point_4ed_case (the s index of a point with four bonds)",
+                    0x90_fa80,
+                    "L.6",
+                ),
+                3 => not_in_slice(
+                    "DCM2_s_e_conp_2d_1a (the s index of an ellipse with four bonds)",
+                    0x90_fa80,
+                    "B.3",
+                ),
+                _ => SIndex::new(SIndexCase::LARGE),
+            },
+            // The `default` of the switch (decompiled lines 869 to 872).
+            _ => SIndex {
+                value: 0.0,
+                case: SIndexCase::ZERO,
+            },
         }
     }
 

@@ -1,0 +1,290 @@
+{
+  "name": "x2_comsol_fillet_sys5",
+  "description": "X.8: COMSOL 6.4 builds a Chamfer in a temporary dimension system (system 5 of the session of Fillet.java, and the same calls with different values in the systems 6, 7, 9, 12, 13, 15, 18, 19, 21, 22, and 23). Two fixed lines, a point coincident with each line, a fixed corner point, and a distance from the corner point to each of the two points. COMSOL gives the solved chamfer as the start, thus the solve moves nothing and changes the statuses only. Then COMSOL erases the five geometries.",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "line": {
+        "point": [
+          3.8,
+          0.0
+        ],
+        "direction": [
+          -0.6999999999999997,
+          1.1
+        ]
+      }
+    },
+    {
+      "id": 2,
+      "line": {
+        "point": [
+          3.1,
+          1.1
+        ],
+        "direction": [
+          -0.5,
+          -1.0
+        ]
+      }
+    },
+    {
+      "id": 3,
+      "point": [
+        3.2073750984386318,
+        0.9312677024535785
+      ]
+    },
+    {
+      "id": 5,
+      "point": [
+        3.0105572809000085,
+        0.9211145618000168
+      ]
+    },
+    {
+      "id": 7,
+      "point": [
+        3.1,
+        1.1
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 4,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        3,
+        1
+      ]
+    },
+    {
+      "id": 6,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        5,
+        2
+      ]
+    },
+    {
+      "id": 8,
+      "type": "DCM_DISTANCE",
+      "value": 0.2,
+      "geometry": [
+        7,
+        3
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 9,
+      "type": "DCM_DISTANCE",
+      "value": 0.2,
+      "geometry": [
+        7,
+        5
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "fix",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "fix",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "erase",
+      "id": 1
+    },
+    {
+      "op": "erase",
+      "id": 2
+    },
+    {
+      "op": "erase",
+      "id": 7
+    },
+    {
+      "op": "erase",
+      "id": 3
+    },
+    {
+      "op": "erase",
+      "id": 5
+    }
+  ]
+}
