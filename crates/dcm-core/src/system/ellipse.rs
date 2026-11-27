@@ -189,18 +189,19 @@ impl<F: Application> System<F> {
     /// (`help_point_available`):
     ///
     /// 1. No such end: no change.
-    /// 2. With `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
-    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 3.
-    /// 3. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
+    /// 2. Two geometries with a help vector (a point, a line, or a circle): [`Self::update_vector_help_points`].
+    /// 3. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
+    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 4.
+    /// 4. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
     ///    slot 28 of the help parameter (`set_value(DCM2_help_point *)`, 0x61aac0) writes `set_value(t)` with t =
     ///    `parameter(true)` of h, with no map into the limits.
     ///
     /// # Panics
     ///
     /// For the help points of the data (the flag 0x40 of +122, `DCM2_get_dimension_points`, task G.7), for `a1` =
-    /// `false` (`failed_dimension_points`, task B.3), for an end that is not the help parameter of an ellipse at end 1
-    /// of a point and an ellipse (task B.3), and for the panics of
-    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
+    /// `false` (`failed_dimension_points`, task B.3), for an end that is not a help vector and not the help parameter
+    /// of an ellipse at end 1 of a point and an ellipse (task B.3), and for the panics of
+    /// [`Self::update_vector_help_points`] and [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
     pub(crate) fn update_help_data(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -220,6 +221,11 @@ impl<F: Application> System<F> {
             a1,
             "failed_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
         );
+        let kinds = [g1, g2].map(|g| self.geometry(g).kind);
+        if kinds.iter().all(|&k| super::update_help_points::has_help_vector(k)) {
+            self.update_vector_help_points(d, available, a2);
+            return;
+        }
         let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
         let point_ellipse = bg1.kind == crate::model::kinds::GeometryKind::POINT
             && bg2.kind == crate::model::kinds::GeometryKind::ELLIPSE
