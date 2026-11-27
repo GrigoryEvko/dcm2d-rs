@@ -14,9 +14,11 @@
 //! - [`three_ended`]: the roots of one bond with a third end (the symmetries and the midpoint stars)
 //! - [`circle_centre`]: the construction of a circle from a centre and one bond (`DCM2_t_c_cp_1d`)
 //! - [`minimum`]: the construction of a point with a distance and a minimum distance (`DCM2_t_1d_1mind`)
+//! - [`circle_three`]: the roots of a variable circle with three bonds (`variable_circle_root_from_three`)
 
 pub mod bond;
 pub mod circle_centre;
+pub mod circle_three;
 pub mod dispatch;
 pub mod driver;
 pub mod ellipse;

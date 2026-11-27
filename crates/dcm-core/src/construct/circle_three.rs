@@ -1,0 +1,320 @@
+//! The roots of a variable circle with three bonds (task K.5, part n): `DCM2_geometry_solver::
+//! variable_circle_root_from_three` (0x58d010), the root `DCM2_r_cp_pl_l` (0x2e81c0), and
+//! `DCM2_bond_data::current_signed_distance` (0x2beb50, with `DCM2_dm_current_signed_distance`, 0x38bdf0).
+//!
+//! A name `r_cp_pl_l` reads the three bonds in the order of its arguments: a point on the circle ("p"), a line that
+//! is tangent to the circle ("pl"), and a line through the centre ("l"). The solver gives the bonds in this order
+//! for the code 22764.
+
+use d3u::geom::Vec2;
+
+use super::bond::BondData;
+use super::dispatch::GeometrySolver;
+use crate::branch::jbe;
+use crate::measure::dimension_points::gm_projected_point;
+use crate::measure::roots::CircleRoot;
+use crate::system::prepare::maxsd;
+
+/// The radius bits of a geometry type (0x404): the circle (2) and the fixed-radius circle (12).
+const RADIUS_BITS: u32 = 0x404;
+/// The constant at 0xb89010 of the one value t of `DCM2_r_cp_pl_l` (step 4, A > |u2 · u3|).
+const HALF: f64 = 0.5;
+/// The code of a point, a tangent line, and a line through the centre (0x58d0cc).
+const CP_PL_L: i32 = 22_764;
+
+/// Panic for a root path that this port does not have yet.
+fn not_ported_root(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl GeometrySolver<'_> {
+    /// The root of a variable circle with three bonds: `DCM2_geometry_solver::variable_circle_root_from_three()`
+    /// (0x58d010). O(1).
+    ///
+    /// 1. `convert_from_midpoint` of the bonds 0, 1, and 2, in this order.
+    /// 2. The code is `28·a0 + 784·a1 + a2`, with a the alias of the partner of each bond (`gm_alias_f`). The code
+    ///    gets 21952 for the byte +129 ("to the centre") of the bond 0, 43904 for the bond 1, and 87808 for the
+    ///    bond 2.
+    /// 3. The code 22764 (two lines and a point, with the bond 0 to the centre): [`r_cp_pl_l`] of the bonds 2, 1,
+    ///    and 0, in this order.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model1` (step 762): the code is 22764, and the root is 14.
+    ///
+    /// # Panics
+    ///
+    /// For the other codes (task K.5), and as [`r_cp_pl_l`].
+    pub fn variable_circle_root_from_three(&mut self) -> i32 {
+        for b in &mut self.bonds[..3] {
+            b.convert_from_midpoint();
+        }
+        let alias = |b: &BondData| b.gm_alias_f().0;
+        let [b0, b1, b2] = [&self.bonds[0], &self.bonds[1], &self.bonds[2]];
+        let mut code = alias(b2)
+            .wrapping_add(alias(b1).wrapping_mul(784))
+            .wrapping_add(alias(b0).wrapping_mul(28));
+        for (b, add) in [(b0, 21_952), (b1, 43_904), (b2, 87_808)] {
+            if b.to_centre {
+                code = code.wrapping_add(add);
+            }
+        }
+        match code {
+            CP_PL_L => r_cp_pl_l(b2, b1, b0),
+            _ => not_ported_root(
+                &format!("the code {code} of DCM2_geometry_solver::variable_circle_root_from_three"),
+                0x58_d010,
+                "K.5",
+            ),
+        }
+    }
+}
+
+/// The signed distance of the circle of a bond to its partner: `DCM2_bond_data::current_signed_distance()`
+/// (0x2beb50). With the two geometries, the code is `DCM2_dm_current_signed_distance(g, f, root, order)`
+/// (0x38bdf0), with the root +44 and the order byte +40. O(1).
+///
+/// 1. r is the radius of g (slot 54), and c is its centre (slot 53).
+/// 2. q is the position of f (slot 169). If f has no radius (no bit of 0x404), q is the projection of c onto f
+///    ([`gm_projected_point`]).
+/// 3. With n = |c − q| and the signs (s1, s2, s3) of the root ([`CircleRoot::signs`]): with the order byte, the
+///    result is `(s3·n + s1·r)·(−s1)`. Else it is `(s2·r − s3·n)·(−s2)`.
+///
+/// # Panics
+///
+/// For a bond with no geometry that moves or no partner (the stored values +160 and +192, task K.5), and as
+/// [`gm_projected_point`].
+#[must_use]
+pub fn current_signed_distance(b: &BondData) -> f64 {
+    let (Some(g), Some(f)) = (b.moving.as_ref(), b.fixed.as_ref()) else {
+        not_ported_root(
+            "the stored values of DCM2_bond_data::current_signed_distance",
+            0x2b_eb50,
+            "K.5",
+        )
+    };
+    let view = b.view();
+    let r = g.radius(view);
+    let c = g.value(view);
+    let mut q = f.value(view);
+    if f.type_bit() & RADIUS_BITS == 0 {
+        q = gm_projected_point(c, f, view).0;
+    }
+    let n = (c - q).length();
+    let [s1, s2, s3] = CircleRoot(b.root_argument).signs();
+    if b.order {
+        (f64::from(s3) * n + f64::from(s1) * r) * f64::from(s1.wrapping_neg())
+    } else {
+        (f64::from(s2) * r - f64::from(s3) * n) * f64::from(s2.wrapping_neg())
+    }
+}
+
+/// The root of a circle through a point, tangent to a line, and with its centre on a second line:
+/// `DCM2_r_cp_pl_l(a1, a2, a3)` (0x2e81c0). The bond `a1` has the point, `a2` the tangent line, and `a3` the line
+/// through the centre. O(1).
+///
+/// L, A, and Lg are the manager globals +88 and +96 and the g2 globals +88. With c the centre (the geometry that
+/// moves in `a1`), r the radius, f1, f2, and f3 the partners, and u2 and u3 the directions of the two lines:
+///
+/// 1. v43 = (m2 − f2) × u2, with m2 the geometry that moves in `a2`. If −Lg > v43, u2 changes its sign. The root
+///    gets 16 if L > |v43|.
+/// 2. v41 = (m3 − f3) × u3. If −Lg > v41, u3 and v41 change their signs.
+/// 3. d1 and d2 are the signed distances of `a1` and `a2` ([`current_signed_distance`]). If −r − Lg > d2, u2 changes
+///    its sign again.
+/// 4. For two lines that are not parallel (A ≤ |u2 × u3|): b = (f3 − f1) × u3 + v41, e = (d2 − d1) + (f2 − f1) × u2,
+///    w = b·u2 − e·u3, and k = e − b·(u2 · u3). With A ≤ |u2 · u3|, the two values t are the roots of the quadratic
+///    (k² − (w · w)·(u2 · u3)²): one double root if max(Lg, L²) is more than the discriminant, else −1 for a
+///    discriminant of 0 or less. Else the one value t = −(w · w)·0.5/k, or −1 if L > |k|.
+/// 5. If e < 0, the two values t change places. The two centres are f1 + (b·u2 − (t + e)·u3)/(u2 × u3).
+/// 6. The root is 4 + 1, plus 1 if the second centre is not farther from c than the first, plus 8 if
+///    (f1 − c) · u3 > −L, plus the 16 of step 1.
+///
+/// Measured with `gdb` in `x2_comsol_model1` (step 762): the root is 14.
+///
+/// # Panics
+///
+/// For two parallel lines (A > |u2 × u3|, decompiled lines 198 to 264): task K.5. Also as
+/// [`current_signed_distance`].
+#[must_use]
+pub fn r_cp_pl_l(a1: &BondData, a2: &BondData, a3: &BondData) -> i32 {
+    let globals = a1.globals;
+    let (l, a, lg) = (globals.linear, globals.angular, globals.accuracy);
+    // The original reads the centre here and again at `LABEL_12`, and it uses only the second read.
+    let _ = a1.gm_value();
+    let m2 = a2.gm_value();
+    let m3 = a3.gm_value();
+    let r = a1.radius();
+    let f1 = a1.gm_value_f();
+    let f2 = a2.gm_value_f();
+    let f3 = a3.gm_value_f();
+    let w2 = f2 - f1;
+    let w3 = f3 - f1;
+    let mut u2 = a2.gm_direction_f();
+    let v43 = (m2 - f2).cross(u2);
+    if -lg > v43 {
+        u2 = -u2;
+    }
+    let near = if l > v43.abs() { 16 } else { 0 };
+    let mut u3 = a3.gm_direction_f();
+    let mut v41 = (m3 - f3).cross(u3);
+    if -lg > v41 {
+        u3 = -u3;
+        v41 = -v41;
+    }
+    let d1 = current_signed_distance(a1);
+    let d2 = current_signed_distance(a2);
+    if (-r) - lg > d2 {
+        u2 = -u2;
+    }
+    let tolerance = maxsd(lg, l * l);
+    let cosine = u2.dot(u3);
+    let sine = u2.cross(u3);
+    if !jbe(a, sine.abs()) {
+        not_ported_root("the parallel lines of DCM2_r_cp_pl_l", 0x2e_81c0, "K.5");
+    }
+    let b = w3.cross(u3) + v41;
+    let e = (d2 - d1) + w2.cross(u2);
+    let w = u2 * b - u3 * e;
+    let k = e - b * cosine;
+    let ww = w.dot(w);
+    let (mut t1, mut t2);
+    if jbe(a, cosine.abs()) {
+        let square = cosine * cosine;
+        let discriminant = k * k - ww * square;
+        if tolerance > discriminant.abs() {
+            t1 = -k / square;
+            t2 = t1;
+        } else {
+            if jbe(discriminant, 0.0) {
+                return -1;
+            }
+            let root = d3u::maths::sqrt(discriminant);
+            t1 = (root - k) / square;
+            t2 = (-k - root) / square;
+        }
+    } else {
+        if l > k.abs() {
+            return -1;
+        }
+        t1 = -ww * HALF / k;
+        t2 = t1;
+    }
+    if !jbe(0.0, e) {
+        (t1, t2) = (t2, t1);
+    }
+    // `D3U_vec2::operator/(double)` (0xb5f130) divides each coordinate (`divpd`).
+    let centre = |t: f64| -> Vec2 {
+        let v = u2 * b - u3 * (t + e);
+        f1 + Vec2::new(v.x / sine, v.y / sine)
+    };
+    let (p1, p2) = (centre(t1), centre(t2));
+    let c = a1.gm_value();
+    let first = (p1 - c).length();
+    let second = (p2 - c).length();
+    let side = (f1 - c).dot(u3);
+    near + 4 + i32::from(jbe(second, first)) + 1 + 8 * i32::from(side > -l)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::construct::bond::tests::{circle, data, globals, line, point};
+    use crate::construct::dispatch::SolverGeometry;
+    use crate::model::kinds::ConstraintKind;
+
+    /// A value from its bits.
+    fn bits(x: u64, y: u64) -> (f64, f64) {
+        (f64::from_bits(x), f64::from_bits(y))
+    }
+
+    /// The three bonds of `x2_comsol_model1` (step 762, measured with `gdb` at 0x2e81c0 and 0x2e82e9): the centre
+    /// point on the line 18 (bond 0, the root 0), the circle with the TANGENT line 7 (bond 1, the root 77 and the
+    /// order 0), and the circle through the point 12 (bond 2, the root 1 and the order 1). The circle has the radius
+    /// 0.6.
+    fn model1() -> [BondData<'static>; 3] {
+        let (cx, cy) = bits(0x3ffc_f222_ef72_ddfa, 0x3ff0_ddf5_2fda_7577);
+        let (px, py) = bits(0x3ffe_9ce4_ec1a_203e, 0x3ffa_5238_a6cd_fde4);
+        let (ux, uy) = bits(0x3fd8_d5ed_070e_f27b, 0x3fed_7e09_7861_bff4);
+        let (vx, vy) = bits(0x3fc6_3a1a_7e0b_738c, 0x3fef_838b_8c81_1c18);
+        let r = f64::from_bits(0x3fe3_3333_3333_3333);
+        let make = |moving, fixed, kind, order, root, to_centre| {
+            let mut b = BondData::with_root(
+                Some(moving),
+                Some(fixed),
+                Some(data(kind, 0.0)),
+                order,
+                root,
+                0.0,
+                globals(),
+            );
+            b.to_centre = to_centre;
+            b
+        };
+        let coincident = ConstraintKind::COINCIDENT;
+        [
+            make(point(cx, cy), line((cx, cy), (vx, vy)), coincident, false, 0, true),
+            make(
+                circle(cx, cy, r),
+                line((2.0, 0.0), (ux, uy)),
+                ConstraintKind::TANGENT,
+                false,
+                77,
+                false,
+            ),
+            make(circle(cx, cy, r), point(px, py), coincident, true, 1, false),
+        ]
+    }
+
+    #[test]
+    fn the_signed_distances_of_model1_have_the_bits_of_the_original() {
+        let [_, b1, b2] = model1();
+        // Measured at 0x2e83b7 and 0x2e83c5.
+        assert_eq!(current_signed_distance(&b2).to_bits(), 0xbca0_0000_0000_0000);
+        assert_eq!(current_signed_distance(&b1).to_bits(), 0xbff2_f5ce_8c2f_85ba);
+        // The root 0 gives the signs (0, 0, 1). The factor is the integer −0, thus +0.0 (`neg` and `cvtsi2sd`).
+        let mut b = b2;
+        b.root_argument = 0;
+        assert_eq!(current_signed_distance(&b).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn the_root_of_model1_is_14() {
+        let [b0, b1, b2] = model1();
+        assert_eq!(r_cp_pl_l(&b2, &b1, &b0), 14);
+        let mut solver = GeometrySolver::new(vec![b0, b1, b2]);
+        solver.set_geometry(SolverGeometry::Other(Box::new(circle(0.0, 0.0, 1.0))));
+        assert_eq!(solver.variable_circle_root_from_three(), 14);
+    }
+
+    #[test]
+    fn the_code_of_the_three_bonds_weights_the_aliases_of_the_bonds() {
+        // The aliases (1, 0, 1) with no bond to the centre give 28·1 + 784·0 + 1.
+        let [b0, b1, b2] = model1();
+        let mut solver = GeometrySolver::new(vec![b0, b2, b1]);
+        solver.bonds[0].to_centre = false;
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            solver.variable_circle_root_from_three()
+        }));
+        let text = *stop.expect_err("a panic").downcast::<String>().expect("a text");
+        assert!(text.contains("the code 29 of"), "{text}");
+    }
+
+    #[test]
+    #[should_panic(expected = "the parallel lines of DCM2_r_cp_pl_l (0x2e81c0)")]
+    fn two_parallel_lines_are_not_ported() {
+        let [mut b0, b1, b2] = model1();
+        let u = b1.gm_direction_f();
+        b0.fixed = Some(line((0.0, 0.0), (u.x, u.y)));
+        let _ = r_cp_pl_l(&b2, &b1, &b0);
+    }
+
+    #[test]
+    fn two_perpendicular_lines_through_the_point_give_minus_one() {
+        // u2 · u3 = 0 and the TANGENT line through the point: e = 0, thus k = 0 and L > |k|.
+        let [mut b0, mut b1, mut b2] = model1();
+        b0.fixed = Some(line((0.0, 0.0), (0.0, 1.0)));
+        b1.fixed = Some(line((1.0, 1.0), (1.0, 0.0)));
+        b2.fixed = Some(point(1.0, 1.0));
+        b1.root_argument = 0;
+        b2.root_argument = 0;
+        assert_eq!(r_cp_pl_l(&b2, &b1, &b0), -1);
+    }
+}

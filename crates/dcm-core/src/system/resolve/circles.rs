@@ -92,7 +92,7 @@ impl<F: Application> System<F> {
     ///    (o2, o3) with w2, w3, and (h2, h3).
     /// 3. If E(o3, o1) with no w1 and no w3: 0 if `circle_resolvable_to_2_equivalent(h3, h1)` is `false`. Else 0 if
     ///    w1, w2, and w3 are all set.
-    /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) is `true`.
+    /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0, [`Self::unresolvable_circle`]) is `true`.
     /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond and a bond to a line: the walk of
     ///    the pairs of lines at 0x9160c3.
     /// 6. Then [`Self::circle_three_tail`].
@@ -107,7 +107,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
+    /// As [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
     pub(super) fn circle_three_level(&mut self, g: Id<GNode>, e: [super::End; 3], want: bool) -> i32 {
         let h = e.map(|x| self.stack_bond(x));
         let w = h.map(|x| self.would_be_to_circle_centre(x, g));
@@ -141,34 +141,6 @@ impl<F: Application> System<F> {
             "the walk of the tangent lines of resolve_level with k = 3 for a circle (0x9160c3) comes with task K.5"
         );
         self.circle_three_tail(g, o, want)
-    }
-
-    /// `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) of the circle `g` with three bonds.
-    ///
-    /// The function first tests the types 47, 48, and 75 of the three d nodes. Then it makes a code from the geometry
-    /// types of the three partners (784 · t1 + 28 · t2 + t3) and the results of `would_be_to_circle_centre`, and the
-    /// code selects a solve of the circle (for example `DCM2_variable_circle_set_g_g_g_root`, 0xb65ac0 line 242) or a
-    /// `DCM2_local_subdiagram` (0xb65ac0 line 190). Measured in `x2_comsol_model1`: the result is `false`.
-    ///
-    /// # Panics
-    ///
-    /// Always: the function comes with task K.5.
-    fn unresolvable_circle(&self, g: Id<GNode>, h: [Id<Bond>; 3]) -> bool {
-        let kinds = h.map(|x| self.d_nodes[self.bonds[x].d_node].kind.0);
-        // The classes (+144, +148, +152) of the circle and of its three partners, for a compare with the original.
-        let classes = |x: Id<GNode>| {
-            (
-                self.g_nodes[x].identity_class,
-                self.g_nodes[x].classes[0],
-                self.g_nodes[x].classes[1],
-            )
-        };
-        let partners = h.map(|x| classes(self.other_node(x)));
-        panic!(
-            "DCM2_unresolvable_circle (0xb65ac0) of the circle {g:?} with the d node types {kinds:?} comes with task \
-             K.5 (the classes of the circle {:?} and of its partners {partners:?})",
-            classes(g)
-        )
     }
 
     /// The end of the path k = 3 of `resolve_level` for the circle `g` after the TANGENT stack (0x915524 thru

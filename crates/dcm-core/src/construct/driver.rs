@@ -195,7 +195,7 @@ impl GeometrySolver<'_> {
                 self.root_from_two_rigid(0, 1)
             }
             3 => match self.geometry_kind() {
-                Some(GeometryKind::CIRCLE) => not_ported("variable_circle_root_from_three", 0x58_d010, "G.7"),
+                Some(GeometryKind::CIRCLE) => self.variable_circle_root_from_three(),
                 Some(GeometryKind::ELLIPSE) => not_ported("ellipse_root_from_three", 0x58_daf0, "B.3"),
                 _ => -1,
             },
