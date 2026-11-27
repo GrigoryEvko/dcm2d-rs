@@ -352,7 +352,7 @@ const fn end_index(first: bool) -> usize {
 /// The original asks `enquire_help_point(g)` (slot 16, 0x382d00) for a type of the mask 0x3C107C. That function finds
 /// the end with the frustum pointer of g (`matches_fp`, 0x380470, end 0 first) and gives its help object. Thus the
 /// result is the mask test and the help object of that end, not of the other end.
-fn help_point_available_at(data: &DimensionData, first: bool, kind: GeometryKind) -> bool {
+pub(crate) fn help_point_available_at(data: &DimensionData, first: bool, kind: GeometryKind) -> bool {
     crate::measure::dimension_points::help_point_available(data, kind) && data.help_points[end_index(first)]
 }
 

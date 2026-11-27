@@ -35,6 +35,8 @@ use dcm_types::AppPtr;
 
 use super::System;
 use super::nodes::{DNode, GNode};
+use crate::construct::ellipse::help_point_available_at;
+use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 
@@ -81,7 +83,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with one geometry two times (step 1), for a geometry that is not a geometry of `d` (step 3), and
-    /// for a curve (step 4): task B.2 (the p nodes on curves).
+    /// for the constructor of a new p node (step 5): task B.2 (the p nodes on curves).
     #[must_use]
     pub fn p_node_on_geometry(&self, ap: AppPtr, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
         let _ = ap;
@@ -108,25 +110,39 @@ impl<F: Application> System<F> {
     /// `DCM2_combination_ok_for_p_node(g, d)` (0x856090): `true` if the d node `d` can have a p node on the geometry
     /// `g`. O(1).
     ///
-    /// The original first reads the dimension data of `d` (slot 320): `DCM2_dm_effective_type`, the equal derivative
-    /// d node (slot 1944), and the external equal d node (slot 1960). These reads have no side effect. Then the result
-    /// is `false` if the alias of the geometry (`DCM2_geometry_base::alias`, 0x5b03c0) is not 3. All the paths of the
-    /// first reads also give `false` in this condition. For the alias 3, the result comes from the first reads and
-    /// from `DCM2_dimension_data::help_point_available`.
+    /// 1. `DCM2_dm_effective_type` (0x38b090) of the dimension data of `d` (slot 40). The type 0 (DISTANCE,
+    ///    COINCIDENT, TANGENT, and NORMAL) calls slot 245 (`external_equal_d_node`) and ignores its result. A different
+    ///    type with no equal derivative d node (slot 243 is the base function 0x287850 for each d node of the port) and
+    ///    with no internal equal derivative (`an_internal_equal_derivative`, 0x40b710, the handler +288) gives 0,
+    ///    because slot 245 is the base function 0x287870, which gives null.
+    /// 2. The alias of the geometry (slot 3) that is not 3 gives 0.
+    /// 3. Else `DCM2_dimension_data::help_point_available(g)` (0x386220): the help object of the end of `g`. The end
+    ///    is the first end with the geometry `g` (`matches_fp`, 0x380470).
     ///
     /// # Panics
     ///
-    /// For a geometry with the alias 3 (a curve): task B.2 (the p nodes on curves).
+    /// For a type other than 0 with a handler at +288: slot 6 of the handler in `an_internal_equal_derivative`
+    /// (task B.4).
     #[must_use]
     pub fn combination_ok_for_p_node(&self, g: Id<GNode>, d: Id<DNode>) -> bool {
-        let _ = d;
-        if self.geometry(g).kind.class_alias() != GeometryKind::ELLIPSE {
+        let node = &self.d_nodes[d];
+        if effective_type(node.data.kind).0 != 0 {
+            assert!(
+                node.equal.is_none(),
+                "an_internal_equal_derivative (0x40b710) with a handler at +288 in DCM2_combination_ok_for_p_node \
+                 (0x856090) comes with task B.4"
+            );
             return false;
         }
-        not_ported(
-            "DCM2_combination_ok_for_p_node with help_point_available for a curve",
-            0x85_6090,
-        )
+        let kind = self.geometry(g).kind;
+        if kind.class_alias() != GeometryKind::ELLIPSE {
+            return false;
+        }
+        let [g1, g2] = self.d_node_geometries(d);
+        if g != g1 && g != g2 {
+            return false;
+        }
+        help_point_available_at(&node.data, g == g1, kind)
     }
 
     /// `DCM2_idimension_system::parameter_node(app, d, end, false)` (0x857c60): the p node of the end `end` of the d
@@ -238,6 +254,53 @@ mod tests {
         assert_eq!(s.add_dp(AppPtr::from_addr(30), None, Some(p)), None);
         assert_eq!(s.d_nodes.len(), before);
         assert!(s.app.take_log().is_empty());
+    }
+
+    /// The system of `e2_equal_parameter`: the ellipse 1, the point 2 on it (the coincident 10 with the help parameter
+    /// 0.2 at the end of the ellipse), and the point 3 on it (the coincident 11 with the help parameter 1.1).
+    fn ellipse_system() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        app.shapes.insert(3, Shape::Point([-0.5, 2.1]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.2);
+        app.help_parameters.borrow_mut().insert((11, 1), 1.1);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d10 = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a coincident");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[2], g[0]).expect("a coincident");
+        let _ = s.app.take_log();
+        (s, g, [d10, d11])
+    }
+
+    #[test]
+    fn the_combination_of_an_ellipse_needs_a_help_object_at_its_end() {
+        // Measured with gdb at 0x8578f3 in e2_p_node_term and e2_equal_parameter: the result 1 for each p node.
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        assert!(s.combination_ok_for_p_node(g[0], d10) && s.combination_ok_for_p_node(g[0], d11));
+        // The point has the alias of a point. With no help object at the end of the ellipse, the result is 0.
+        assert!(!s.combination_ok_for_p_node(g[1], d10));
+        s.d_nodes[d11].data.help_points[1] = false;
+        s.d_nodes[d11].data.parameters[1] = None;
+        assert!(!s.combination_ok_for_p_node(g[0], d11));
+        // A help object at the end of the point only does not count for the ellipse.
+        let end = s.d_nodes[d10].data.parameters[1];
+        s.d_nodes[d11].data.parameters[0] = end;
+        s.d_nodes[d11].data.help_points[0] = true;
+        assert!(!s.combination_ok_for_p_node(g[0], d11));
+        // A type with an effective type other than 0 gives 0: slot 245 is null.
+        s.d_nodes[d10].data.kind = crate::model::kinds::ConstraintKind::PARALLEL;
+        assert!(!s.combination_ok_for_p_node(g[0], d10));
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "the p node constructor of parameter_node (0x856ec0)")]
+    fn the_p_node_of_an_ellipse_stops_at_the_constructor() {
+        let (mut s, g, [d10, _]) = ellipse_system();
+        let _ = s.parameter_node(AppPtr::from_addr(20), g[0], d10);
     }
 
     #[test]
