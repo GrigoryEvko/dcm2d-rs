@@ -114,6 +114,9 @@ pub struct Term {
     pub node: u32,
     /// The coefficient c
     pub coefficient: f64,
+    /// The id whose application pointer the term gets: the id of the term, or the id of the equation for a term of
+    /// [`crate::scenario::TermSpec::equation_pointer`]
+    pub pointer: u32,
 }
 
 /// One node of the model.
@@ -423,6 +426,7 @@ impl Model {
                 equation,
                 node: spec.node,
                 coefficient: spec.coefficient,
+                pointer: if spec.equation_pointer { equation } else { spec.id },
             };
             self.insert(spec.id, Node::Term(term))?;
             self.equation_order.push(spec.id);

@@ -908,7 +908,7 @@ impl Play<'_> {
                 unsafe { (api.add_e)(ds, app) }
             })),
             Some(Node::Term(term)) => {
-                self.add_term(id, &term);
+                self.add_term(&term);
                 return;
             }
             None => return,
@@ -1081,16 +1081,16 @@ impl Play<'_> {
         }
     }
 
-    /// Add the term `id` to its equation: `DCM_add_v_to_e`, `DCM_add_g_to_e`, or `DCM_add_p_to_e` with the
-    /// application pointer of the term.
-    fn add_term(&self, id: u32, term: &Term) {
+    /// Add a term to its equation: `DCM_add_v_to_e`, `DCM_add_g_to_e`, or `DCM_add_p_to_e` with the application
+    /// pointer of the term (refer to [`Term::pointer`]).
+    fn add_term(&self, term: &Term) {
         let api = self.api;
         let ds = self.ds;
-        let app = app_pointer(id);
+        let app = app_pointer(term.pointer);
         let Some(NodePtr::E(e)) = self.live(term.equation, "add") else {
             return;
         };
-        let args = |node: *mut c_void| vec![Value::App(id), pointer_value(e.cast()), pointer_value(node)];
+        let args = |node: *mut c_void| vec![Value::App(term.pointer), pointer_value(e.cast()), pointer_value(node)];
         let result = match self.live(term.node, "add") {
             Some(NodePtr::V(v)) => self.call("DCM_add_v_to_e", args(v.cast()), || {
                 // SAFETY: `ds` is active, and `e` and `v` are active nodes of it.

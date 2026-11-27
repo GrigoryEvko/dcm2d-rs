@@ -177,6 +177,7 @@ macro_rules! for_each_scenario {
             x2_comsol_model1,
             x2_comsol_model2,
             x2_comsol_model3,
+            x2_comsol_polygon,
         );
     };
 }
