@@ -190,7 +190,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a redundant identity: the prune (slot 58) and `make_passive` in this walk are not ported (task K.3).
-    fn prune_identity_class(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
+    pub(crate) fn prune_identity_class(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let own = self.g_nodes[g].identity_class;
         let stop = match from {
             Some(_) => a1 == own,
@@ -250,8 +250,8 @@ impl<F: Application> System<F> {
             let class = self.g_nodes[o].identity_class;
             assert!(
                 class != a1 && class != mark,
-                "the prune of a redundant identity (make_passive or slot 58) in prune_identity_class (0x48d470) comes \
-                 with task K.3"
+                "the prune of a redundant identity in prune_identity_class (0x48d470), with make_passive or slot 58, \
+                 comes with task K.3"
             );
             self.prune_identity_class(o, a1, a2, Some(d));
         }
@@ -410,7 +410,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the prune of a redundant identity (make_passive or slot 58) in prune_identity_class")]
+    fn the_walk_from_a_new_d_node_stops_only_at_the_same_class() {
+        // `make_constraint` gives the d node: the walk runs for a class that is not the class of the node.
+        let (mut s, g) = lines_with_identities(&[(1, 2), (2, 3)]);
+        let d = s.d_nodes.iter().next().map(|(x, _)| x).expect("an identity d node");
+        for &x in &g {
+            s.g_nodes[x].identity_class = 3;
+        }
+        assert!(!s.prune_identity_class(g[0], 3, false, Some(d)));
+        assert!(s.prune_identity_class(g[0], 5, false, Some(d)));
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [5, 5, 5]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the prune of a redundant identity in prune_identity_class (0x48d470), with make_passive"
+    )]
     fn a_cycle_of_unbreakable_identities_stops_in_the_first_pass() {
         let (mut s, _) = lines_with_identities(&[(1, 2), (2, 3), (1, 3)]);
         let main = s.main;

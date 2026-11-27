@@ -26,8 +26,6 @@ const D_IDENTITY: u32 = 1;
 const D_BETWEEN_FIXED: u32 = 2;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
-/// The internal type 72 of `prune_identity_class`: an identity with no bit 0.
-const IDENTITY_TYPE: i32 = 72;
 /// The index of the types table of the circles (the mask 514): the list +40 of `DCM2_types_tables`.
 const CIRCLE_TABLE: usize = 3;
 
@@ -536,63 +534,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::prune_identity_class(a1, false, d)` (0x48d470) of `g` with the new d node `d`, after
-    /// `make_constraint`. O(b) for b bonds of `g`, plus the recursion.
-    ///
-    /// 1. The class a1 of the identity class (+144) of `g` gives no change.
-    /// 2. With m = −|a1|: if +144 is not m, +144 becomes m, and each active bond of `g` of an identity between fixed
-    ///    geometries (bits 0 and 1 of +296) gets `identity_unbreakable_class(m)` (0x48ca40).
-    /// 3. +144 becomes a1. For a fixed or frozen node (+140 ≤ 1), the walk from the head to the first passive bond
-    ///    recurses into each partner of a between-fixed d node with the class m.
-    /// 4. Each active bond of an identity (the type 72 or bit 0 of +296) with no bit 1, which is not `d`: a partner
-    ///    with a class that is not a1 and not m gets the function with its d node. Else the original prunes the d
-    ///    node (slot 58, the status 14).
+    /// `make_constraint`: the port of the module `partition::identity` with `a2` false and the d node. O(n + bonds) in
+    /// the class.
     ///
     /// Measured in `x2_comsol_model2`: the internal line gets the class of the line of the application, and the
-    /// steps 2 to 4 find no bond.
+    /// walks find no bond. Measured in `x2_comsol_pattern`: the walk of the mark goes through the unbreakable
+    /// identity of two fixed lines (`identity_unbreakable_class`, 0x48ca40).
     ///
     /// # Panics
     ///
-    /// For `identity_unbreakable_class`, for the recursion of the step 3, and for the prune of the step 4: task K.3.
+    /// For the prune of a redundant identity: task K.3.
     pub(crate) fn prune_identity_class_of_new(&mut self, g: Id<GNode>, a1: i32, d: Id<DNode>) {
-        let own = self.g_nodes[g].identity_class;
-        if a1 == own {
-            return;
-        }
-        let mark = -a1.abs();
-        let bonds = self.active_bonds(g);
-        let flags = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].flags;
-        if mark != own {
-            self.g_nodes[g].identity_class = mark;
-            assert!(
-                bonds
-                    .iter()
-                    .all(|&h| flags(self, h) & (D_IDENTITY | D_BETWEEN_FIXED) != D_IDENTITY | D_BETWEEN_FIXED),
-                "identity_unbreakable_class (0x48ca40) of prune_identity_class (0x48d470) comes with task K.3"
-            );
-        }
-        self.g_nodes[g].identity_class = a1;
-        if (0..=1).contains(&self.g_nodes[g].fixed.0) {
-            assert!(
-                bonds.iter().all(|&h| flags(self, h) & D_BETWEEN_FIXED == 0
-                    || self.g_nodes[self.other_node(h)].identity_class != mark),
-                "the recursion of prune_identity_class (0x48d470) into a between-fixed partner comes with task K.3"
-            );
-        }
-        for h in bonds {
-            let x = self.bonds[h].d_node;
-            let node = &self.d_nodes[x];
-            let identity = node.kind.0 == IDENTITY_TYPE || node.flags & D_IDENTITY != 0;
-            if x == d || !identity || node.flags & D_BETWEEN_FIXED != 0 {
-                continue;
-            }
-            let other = self.other_node(h);
-            let class = self.g_nodes[other].identity_class;
-            assert!(
-                class != a1 && class != mark,
-                "the prune of a redundant identity in prune_identity_class (0x48d470) comes with task K.3"
-            );
-            self.prune_identity_class_of_new(other, a1, x);
-        }
+        self.prune_identity_class(g, a1, false, Some(d));
     }
 
     /// `strip_zero_circle_line_point_triangle(system)` (0xa3d260, static), the last step of

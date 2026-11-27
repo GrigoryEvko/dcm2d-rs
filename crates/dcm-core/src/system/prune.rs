@@ -389,6 +389,8 @@ impl<F: Application> System<F> {
             self.guard_tan_tan_par_alignments(p);
         }
         self.prune_identical_parameter_equations(p);
+        // `DCM2_prune_identical` (line 616) with an IDENTICAL of `add_identicals`.
+        self.guard_prune_identical(p);
         self.aborts(1)?;
         if !flags.equivalents {
             self.add_equivalents(fixed_eq);
