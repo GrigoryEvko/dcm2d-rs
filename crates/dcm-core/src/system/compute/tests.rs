@@ -542,6 +542,9 @@ fn a_variable_circle_tangent_to_a_line_and_through_a_point_has_the_root_1() {
     assert!(s.a_variable_circle(c));
     assert_eq!(s.variable_circle_set_g_g_root(c, h1, h2), 1);
     assert_eq!(s.g_g_g_root(h1, h2), 1);
+    // The original has the roots 79 and 70 at +44 before each of the six computes: the root keeps them.
+    let roots = |h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].circle_roots;
+    assert_eq!((roots(h1), roots(h2)), ([79, 79], [70, 70]));
 }
 
 #[test]

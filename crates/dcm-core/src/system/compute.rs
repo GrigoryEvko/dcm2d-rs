@@ -1166,7 +1166,12 @@ impl<F: Application> System<F> {
                         "B.3",
                     );
                 }
-                return r;
+                // The original gives 0 (0x561dd7). No scenario reaches this branch.
+                not_ported(
+                    "a failed variable circle compute in DCM2_g_g_g_compute",
+                    0x56_1dd7,
+                    "G.7",
+                );
             }
             self.gm_transform(n, &t);
             return r;

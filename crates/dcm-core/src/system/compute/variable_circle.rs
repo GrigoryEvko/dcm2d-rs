@@ -63,7 +63,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the steps that no scenario reaches (task G.7): step 2, one bond to the centre, the inversion of step 6, the
-    /// flag 0x1000 of step 7, and "use best code" for the copy. Also as the loader and the construction.
+    /// flag 0x1000 of step 7, the two failures of step 8, and "use best code" for the copy. Also as the loader and the
+    /// construction.
     pub fn variable_circle_set_g_g_compute(
         &mut self,
         g: Id<GNode>,
@@ -143,10 +144,15 @@ impl<F: Application> System<F> {
         let mut moved = self.bond_geometry(g);
         moved.apply_transform(t, &view);
         let linear = solver.bonds[0].globals.linear;
+        // The original gives `Failed` for a radius that is not valid (0x2fd0c5) and for a measure that does not agree
+        // (0x2fd05a and 0x2fd09c). No scenario reaches these branches.
         if moved.type_bit() & RADIUS_TYPE_BITS != 0 && !valid_radius(moved.radius(&view), linear) {
-            return TStatus::Failed;
+            not_ported(
+                "a moved circle with a radius that is not valid in DCM2_variable_circle_set_g_g_compute",
+                0x2f_d0c5,
+                "G.7",
+            );
         }
-        let mut r = r;
         for b in &solver.bonds {
             let data = b.dimension.expect("a bond of a d node has dimension data");
             let resolutions = (b.globals.linear, b.globals.angular);
@@ -161,7 +167,11 @@ impl<F: Application> System<F> {
                 &view,
                 resolutions,
             ) {
-                r = TStatus::Failed;
+                not_ported(
+                    "a measure that does not agree after DCM2_variable_circle_set_g_g_compute",
+                    0x2f_d05a,
+                    "G.7",
+                );
             }
         }
         r.worse(st)
