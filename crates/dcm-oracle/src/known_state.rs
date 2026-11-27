@@ -28,7 +28,8 @@
 //! | `IDENTITY_COUNT` | 16 (removed) |
 //! | [`VARIABLE_ORDER`] | 2 |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
-//! | [`EQUAL_DISTANCE_START_VALUE`] | 8 |
+//! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
+//! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -127,8 +128,13 @@
 //!   with `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from `DCM2_v_node::initialise` at 0xb85ccf).
 //!   The port did not do that first step in `System::initialise_d_node_with`. The port does it, and the 6 rows went
 //!   away. No callback changed.
-//! - 8 rows of [`EQUAL_DISTANCE_START_VALUE`] in `b4_comsol`, `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`,
-//!   and `j1_b4_journal`.
+//! - 8 rows of `EQUAL_DISTANCE_START_VALUE` in `b4_comsol`, `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`,
+//!   and `j1_b4_journal`: the value (+48) of the defining internal distance of an EQUAL_DISTANCE (the original a
+//!   length, the port 0.0). Measured with a `gdb` watchpoint on the value in `b4_comsol`: `DCM2_d_node::activate`
+//!   (0x414b30, from `initialise` in `make_eqd_and_merge`) measures each d node with a handler (+288) and gives it
+//!   the measure with `DCM2_dimension_data::set_value` (0x3849a0). The port does it
+//!   (`System::activate_internal_distance_value`), and the 8 rows went away.
+//! - 2 rows of [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] in `x2_comsol_polygon` after the step 362.
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. Not measured. A possible cause is `DCM2_d_node::size` (0x409e20), which reads the scalar freedom of the
 //!   equal size, where the port writes the measured size.
@@ -151,26 +157,22 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
     pre_process_constraints (task X.6, part e)";
 
-/// The value (+48) of the defining internal distance of an EQUAL_DISTANCE: the original has a value, and the port has
-/// 0. Measured with `gdb` in `b4_comsol` at the return of the two calls of `make_eqd_and_merge` (0x465f10): the
-/// creation number 10 has 0x40094c583ada5b53 and the creation number 11 has 0x400465655f122ff7. Thus the original gives
-/// each internal distance a value when it makes it. The port makes the data with the value 0.0
-/// (`System::new_internal_distance`). Then the loop of `DCM2_equal_dist::compute_size` (0x480530 thru 0x480589) writes
-/// `DCM2_d_node::size` (0x480575) into the d node of each hes node except the defining d node, the same as the port.
-/// Thus only the defining d node (the creation number 10) keeps the difference. The writer of the value in
-/// `make_eqd_and_merge` or in the d node constructor is not measured.
-pub const EQUAL_DISTANCE_START_VALUE: &str = "the original gives a value to an internal distance of an EQUAL_DISTANCE \
-    in make_eqd_and_merge, and the port gives 0.0 (task X.6, part e)";
+/// The value (+48) of the defining internal distance of the EQUAL_DISTANCE 30 of `x2_comsol_polygon` after the step 362:
+/// the original has the mean of the two lengths (the value of the equal size), and the port has the length of its
+/// pair. Measured with a `gdb` watchpoint on the value: after `activate` (0x414b30) gives each internal distance its
+/// length, `DCM2_equal_distance_handler::effective_value` (0x46edb0, from `DCM2_d_node::load_into_bond`) gives the two
+/// the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0). Then `compute_size` (0x4803e0)
+/// writes only the hes node that is not the defining one. The port's `load_into_bond` does not write the dimension
+/// data, thus the defining d node keeps the length of `activate`.
+pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value of the equal size to an internal \
+    distance in DCM2_equal_distance_handler::effective_value, and the port does not write it (task B.4)";
 
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("e2_comsol", "identity_class after step 17, partition 0, list resolved, position 0, node 5: original Some(4), port Some(3)", VARIABLE_ORDER),
-    ("b4_comsol", "data_value after step 9, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
-    ("b4e_comsol_shared_end", "data_value after step 8, partition 1, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
-    ("b4e_comsol_equal_lengths", "data_value after step 9, partition 0, list system_dimensions, position 1, node 0: original 0x400752e50db3a3a1, port 0x0", EQUAL_DISTANCE_START_VALUE),
-    ("j1_b4_journal", "data_value after step 10, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
+    ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", NOT_MEASURED),
     ("b3_ellipse_point_radii", "help_point after step 24, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
     ("b3_point_ellipse_distance", "help_point after step 20, partition 0, list dimensions, position 0, node 10: original end 1: Some((Parameter, [2, 3, 0, 0, 0, 2, 0, 0])), port end 1: Some((Parameter, [2, 1, 0, 0, 0, 2, 0, 0]))", NOT_MEASURED),
