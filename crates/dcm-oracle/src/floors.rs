@@ -298,6 +298,14 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("s5_erase_radius_with_queries", 93),
     ("two_points", 56),
     ("two_points_with_queries", 62),
+    ("x1_accessors", 176),
+    ("x1_accessors_equations", 130),
+    ("x1_accessors_equations_with_queries", 133),
+    ("x1_accessors_incremental", 132),
+    ("x1_accessors_incremental_with_queries", 146),
+    ("x1_accessors_with_queries", 187),
+    ("x1_versions", 96),
+    ("x1_versions_with_queries", 100),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].

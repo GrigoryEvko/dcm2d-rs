@@ -1,0 +1,48 @@
+{
+  "name": "x1_versions",
+  "description": "X.1 q: the version queries and the option queries on the model of two_points. The steps read the version, the behaviour version, and the list of the behaviour versions with different counts, and set the behaviour version with a correct, a 999, and an incorrect value. The option queries read the default and the state of the status version (10060), of chain solving (10180), of FMS_CHECK_HP (10270), and of two keys that the system does not have, before and after a change of the options.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] }
+  ],
+  "steps": [
+    { "op": "get_version" },
+    { "op": "behaviour_version" },
+    { "op": "all_behaviour_versions", "n": 0 },
+    { "op": "all_behaviour_versions", "n": 1 },
+    { "op": "all_behaviour_versions", "n": 4 },
+    { "op": "all_behaviour_versions", "n": -1 },
+    { "op": "set_behaviour_version", "version": [78, 3, 0] },
+    { "op": "set_behaviour_version", "version": [78, 3, 999] },
+    { "op": "set_behaviour_version", "version": [78, 2, 0] },
+    { "op": "set_behaviour_version", "version": [77, 3, 999] },
+    { "op": "set_behaviour_version", "version": [78, 3, 1] },
+    { "op": "behaviour_version" },
+    { "op": "option_query", "key": 10060 },
+    { "op": "option_query", "key": 10060, "default": true },
+    { "op": "option_query", "key": 10180 },
+    { "op": "option_query", "key": 10180, "default": true },
+    { "op": "option_query", "key": 10270 },
+    { "op": "option_query", "key": 10270, "default": true },
+    { "op": "option_query", "key": 12345 },
+    { "op": "option_query", "key": -1, "default": true },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 10270, "value": 0 },
+    { "op": "set_option2", "key": 10060, "value": 400 },
+    { "op": "option_query", "key": 10060 },
+    { "op": "option_query", "key": 10060, "default": true },
+    { "op": "option_query", "key": 10180 },
+    { "op": "option_query", "key": 10180, "default": true },
+    { "op": "option_query", "key": 10270 },
+    { "op": "re_evaluate" },
+    { "op": "get_version" },
+    { "op": "behaviour_version" },
+    { "op": "option_query", "key": 10180 },
+    { "op": "snapshot" }
+  ]
+}
