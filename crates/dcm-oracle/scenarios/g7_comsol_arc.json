@@ -1,7 +1,7 @@
 {
   "name": "g7_comsol_arc",
   "description": "G.7: the circular arc of COMSOL alone (Model2, geometry 2, the journal of the session). The circle 1, the end points 2 and 3 on the circle, the centre point 4 concentric to the circle, and the lines 5 and 6 through the centre and one end point each. The steps: the adds with the status queries of COMSOL, the first re_evaluate, the statuses, the radius 17 with the value 0.5, the reset, and the second re_evaluate. Before the second re_evaluate, COMSOL gave new shapes (the centre 1.25, 1). This scenario keeps the shapes of the first solve.",
-  "profile": "comsol",
+  "profile": "comsol_batch",
   "geometry": [
     { "id": 1, "circle": { "center": [1.5, 1.2], "radius": 0.6 } },
     { "id": 2, "point": [2.0908846518073245, 1.0958110933998417] },
