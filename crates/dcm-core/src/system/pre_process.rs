@@ -212,6 +212,28 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The two calls of slot 276 for a satisfied internal distance in the case 4 of `passify_unusable_dimensions` with
+    /// `a3` (0x6309ac with the bond members 2 and the graph 1, then 0x6309d2 with the graph 2). O(1).
+    ///
+    /// The first state 0 or 1 prunes the d node (`prune_without_t_nodes`), and the second state 1 can give a new
+    /// status. Other states give no change. Measured with `gdb` in the step 448 of `x2_comsol_polygon`: the two
+    /// internal distances give the states 4 and 4, thus no change.
+    ///
+    /// # Panics
+    ///
+    /// For a state that is not 4: the solvability state of a d node with the handler +288 (0x3ffe90) is measured only
+    /// for the state 4 (task B.4).
+    fn satisfied_internal_distance_states(&self, d: Id<DNode>) {
+        for graph in [1, 2] {
+            let state = self.constraint_solvability_state(d, graph);
+            assert!(
+                state == 4,
+                "the solvability state {state} of the graph {graph} of a satisfied internal equal distance in \
+                 passify_unusable_dimensions (0x6305b0) comes with task B.4"
+            );
+        }
+    }
+
     /// `DCM2_idimension_system::pre_process_bf_bonds()` (0x6327b0). O(d + r) for d d nodes and r r nodes.
     ///
     /// `apply_move_transforms(null)` (0x701400), the constructor of `DCM2_help_point_m_and_e_transforms`
@@ -280,7 +302,12 @@ impl<F: Application> System<F> {
                 // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
                 // comes next (decompiled line 266). A star d node that is not satisfied does not change.
                 4 if self.star_of_d(d).is_some() && !self.star_satisfied(d) => continue,
-                4 if self.an_internal_equal_distance(d) && !self.internal_distance_satisfied(d) => continue,
+                4 if self.an_internal_equal_distance(d) => {
+                    if self.internal_distance_satisfied(d) {
+                        self.satisfied_internal_distance_states(d);
+                    }
+                    continue;
+                }
                 4 if self.star_of_d(d).is_some() => match self.satisfied_star_states(d) {
                     (0 | 1, _) => not_in_slice(
                         "prune_without_t_nodes of a satisfied star d node in passify_unusable_dimensions",

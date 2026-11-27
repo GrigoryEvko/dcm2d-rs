@@ -732,14 +732,18 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of an internal distance of two points, for the case 4
     /// of `passify_unusable_dimensions`. O(1).
     ///
-    /// The handler (+288) gives no equal derivative handler (its slot 6). Then the measure m (slot 93) and the target
-    /// t, which is the size of the equal size (slot 377). The d node is satisfied if `tol > | |m| − |t| |` and
-    /// `verify_min_dist_satisfied` is true. The port does not compute `tol`: it gives `false` only if the difference
-    /// is more than 1000·L (manager globals +88), which no tolerance of the original reaches.
+    /// The handler (+288) gives no equal derivative handler (its slot 6). Then the measure m and the target t, which is
+    /// the size of the equal size (slot 377). The d node is satisfied if `L > | |m| − |t| |` (0x4114a3 thru 0x4114d7,
+    /// `comisd` with `setnbe`, L the linear resolution of the manager globals +88) and `verify_min_dist_satisfied`
+    /// (0x40a650) is true. That function gives `true` with no circle end. Two point ends have no half space test.
+    ///
+    /// Measured with `gdb` in the step 448 of `x2_comsol_polygon`: the two internal distances give |m| = |t| (the bits
+    /// 0x3ff23e2896280f23) and the result 1.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point, and for a difference of 1000·L or less (the exact tolerance, task B.4).
+    /// For an end that is not a point, and for ||m| − |t|| in [L/2, 2L]: the port measures m with
+    /// `dm_measured_value`, not with `DCM2_m_1d`, whose last bits can change the result there (task N.3).
     #[must_use]
     pub fn internal_distance_satisfied(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.equal_ends(d);
@@ -756,12 +760,14 @@ impl<F: Application> System<F> {
             .equal_size_of_d(d)
             .expect("an internal distance has its equal size");
         let t = self.equal_size(size).size;
+        let linear = self.globals.resolutions.linear;
         let difference = (m.abs() - t.abs()).abs();
         assert!(
-            difference > 1000.0 * self.globals.resolutions.linear,
-            "the tolerance of satisfied (0x40f150) of an internal distance near its target comes with task B.4"
+            !(difference >= 0.5 * linear && difference <= 2.0 * linear),
+            "the exact measure of DCM2_m_1d near the linear resolution in satisfied (0x40f150) of an internal distance \
+             comes with task N.3"
         );
-        false
+        linear > difference
     }
 
     /// The equal sizes of `unknown_list`, from the head. O(n) in the g nodes.
@@ -1153,6 +1159,35 @@ pub(crate) mod tests {
         let g2 = s.equal_ends(internal[0])[1];
         s.g_nodes[g2].identity_class = 3;
         assert_eq!(s.distance_in_parallel(internal[0]), Some(d10));
+    }
+
+    /// Two pairs of the same length: the size of the equal size is the length, thus each internal distance is
+    /// satisfied (L > ||m| − |t||, as in the step 448 of `x2_comsol_polygon`).
+    #[test]
+    fn an_internal_distance_at_the_size_is_satisfied() {
+        let equal = [[0.0, 0.0], [3.0, 4.0], [0.0, 5.0], [3.0, 9.0]];
+        let (mut s, _, _, d) = model(equal, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        assert_eq!(s.equal_size(size).size, 5.0);
+        assert!(internal.iter().all(|&x| s.internal_distance_satisfied(x)));
+    }
+
+    #[test]
+    #[should_panic(expected = "the exact measure of DCM2_m_1d near the linear resolution")]
+    fn an_internal_distance_near_the_tolerance_stops() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        let m = d3u::maths::sqrt(10.0);
+        s.equal_size_mut(size).size = m + s.globals.resolutions.linear;
+        let _ = s.internal_distance_satisfied(internal[0]);
     }
 
     #[test]
