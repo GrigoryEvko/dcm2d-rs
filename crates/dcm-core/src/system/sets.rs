@@ -18,6 +18,7 @@
 
 pub mod ladder;
 pub mod resolved;
+mod variable_radius;
 
 use std::collections::HashSet;
 
@@ -467,8 +468,18 @@ impl<F: Application> System<F> {
             if head.is_none() && own_rows > 0 {
                 head = Some(m);
             }
-            if own_radial_rows > 0 && circle_variable {
-                not_in_slice("DCM2_g_node::variable_radius_set", 0x90_0170, "B.5");
+            // v75 and v84 (0x900ef9 thru 0x900f2a): the first variable radius member, and a second member that is
+            // not in the identity class of the first.
+            if own_radial_rows > 0 && circle_variable && self.variable_radius_set(m, kind) {
+                match variable {
+                    Some(v) => {
+                        let class = self.g_nodes[m].identity_class;
+                        if class <= 0 || class != self.g_nodes[v].identity_class {
+                            variable_ok = true;
+                        }
+                    }
+                    None => variable = Some(m),
+                }
             }
             // With v64 = v66 = 0, v38 is true before the third test.
             let checked = if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
