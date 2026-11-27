@@ -66,7 +66,8 @@
 /// `find_all_diamonds` (0x37cfa0). The port does not find the zero diamonds (`strip_zero_diamonds` in
 /// `dcm_core::system::prune`), thus it does one abort test less, and the long run of `abort_dcm` entries of that step
 /// ends one entry early. Measured with `gdb`: the stacks have one entry at the aborts 8825 and 9620, and
-/// `impose_coincidents_from_stacks` (0x37bbf0) gives 0 with no new d node.
+/// `impose_coincidents_from_stacks` (0x37bbf0) gives 0 with no new d node. A temporary test without these two abort
+/// entries of the record (the indices 16626 and 18075) found that all 18446 entries of the port agree.
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
     (
         "x2_comsol_circles",

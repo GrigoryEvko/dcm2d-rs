@@ -621,8 +621,10 @@ impl<F: Application> System<F> {
     /// classes 3 and 24, each tangent to the circles of the classes 28 and 29. `match_triples` gives one zero diamond.
     /// In `order_stacks`, the fod path (`fod_calc`, 0x366210) and `possibly_fixed_or_distanced` (0x369000) put it on
     /// the stacks of LABEL_17, then the abort test occurs. `impose_coincidents_from_stacks` (0x37bbf0) gets one entry
-    /// and gives 0 with no new d node. The circle loop after the search (0x37d673) sees four COINCIDENT bonds of a
-    /// circle in each solve of that scenario, also with no new d node.
+    /// and gives 0 with no new d node. In that scenario, the circle loop after the search (0x37d673) sees four
+    /// COINCIDENT bonds of a circle at each of approximately 30 calls, and its third `store_all_active` (0x37d8a3)
+    /// occurs in the solves at the aborts 4113, 4790, 5625, 6398, 7180, 7955, 8827, and 9622. No `make_constraint`
+    /// (0x5f0ff0, 0x5f12d0, 0x6003f0) occurs in these solves between the search and the end of the function.
     fn strip_zero_diamonds(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
