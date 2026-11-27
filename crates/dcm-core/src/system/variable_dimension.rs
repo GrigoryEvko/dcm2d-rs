@@ -205,7 +205,9 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130): the compute of the variable 48 at the abort count 404
     /// makes the two bonds of the DISTANCE 47 active. The second `reset_for_compute` of `re_evaluate_compute`
-    /// (0x64fda3) makes them passive again at the abort count 420, before the second compute of the point 9.
+    /// (0x64fda3) makes them passive again at the abort count 420, before the second compute of the point 9. In the
+    /// four solves of the scenario, the original calls slot 213 and slot 214 of the variable 24 times, at the same
+    /// abort counts as the port. It does not call `set_failing_statuses_post_evaluate` (0x638890) there.
     ///
     /// # Panics
     ///
@@ -486,6 +488,23 @@ mod tests {
         let m = (p2 - p1).length();
         assert!(s.distance_satisfied(d, m));
         assert!(!s.distance_satisfied(d, m + 1.0));
+    }
+
+    /// The measure of a point and a line does not read the readout bit, thus the satisfied test of a readout DISTANCE
+    /// with no circle end stops.
+    #[test]
+    #[should_panic(expected = "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end")]
+    fn the_satisfied_test_of_a_readout_with_no_circle_end_stops() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.4, 0.5]));
+        app.shapes.insert(2, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 0.5));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let p = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let l = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        let d = s.add_d(AppPtr::from_addr(10), p, l).expect("a distance");
+        s.d_nodes[d].data.flags |= READOUT;
+        let _ = s.distance_satisfied(d, 0.5);
     }
 
     /// A help vector with +28 = 1 gets only the unlock of +32.

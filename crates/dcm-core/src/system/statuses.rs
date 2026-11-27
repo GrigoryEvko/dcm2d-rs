@@ -946,8 +946,9 @@ impl<F: Application> System<F> {
     ///    (`activate_transient_bonds`) on each node. A resolved set activates its supports
     ///    ([`Self::set_activate_transient_bonds`]). A variable g node has its own slot (0xb7d5d0): refer to
     ///    [`Self::public_variable_activate_transient_bonds`] and [`Self::chain_variable_activate_transient_bonds`].
-    ///    The slot of each other node ([`Self::g_activate_transient_bonds`]) changes only an internal equal distance.
-    ///    The nodes of the slice have no member list.
+    ///    The original does not call this function in `x2_comsol_params` (measured with `gdb`), thus the two slots of a
+    ///    variable here come from the reading of the code only. The slot of each other node ([`Self::g_activate_transient_bonds`]) changes only an internal
+    ///    equal distance. The nodes of the slice have no member list.
     /// 3. In the same walk, a node with the internal status 9 (`NOT_CONSISTENT_PENDING`) gets slot 71
     ///    ([`Self::set_uncomputed_statuses`] with `true`) and slot 105 (`rigid_scalable_conic_status_correction`,
     ///    no body for a plain node). Only a failure of the normal compute in the post mode gives the status 9.
