@@ -548,11 +548,19 @@ fn a_variable_circle_tangent_to_a_line_and_through_a_point_has_the_root_1() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_t_c_pl (0x2e1fd0)")]
 fn the_compute_of_a_variable_circle_tangent_to_a_line_goes_to_the_solver() {
     let (mut s, c, h1, h2) = tangent_circle();
     let mut t = Transform2d::IDENTITY;
-    s.variable_circle_set_g_g_compute(c, h1, h2, 1, true, &mut t);
+    assert_eq!(
+        s.variable_circle_set_g_g_compute(c, h1, h2, 1, true, &mut t),
+        TStatus::Exact
+    );
+    // `DCM2_t_c_pl` keeps the radius 0.6 and moves the centre to (0.3 + √0.32, 0.6): tangent to y = 0 and through
+    // the point (0.3, 0.8).
+    let centre = t.apply(Vec2::new(2.4, 0.6));
+    assert_eq!(t.offset_1, 0.0);
+    assert!((centre.x - (0.3 + d3u::maths::sqrt(0.32))).abs() < 1e-15, "{centre:?}");
+    assert!((centre.y - 0.6).abs() < 1e-15, "{centre:?}");
 }
 
 /// The variable circle of `x2_comsol_circles` (measured with gdb at 0x9470c0): the circle (2.4, 0.6) with the radius

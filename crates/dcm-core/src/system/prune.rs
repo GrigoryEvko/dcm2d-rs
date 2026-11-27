@@ -423,7 +423,11 @@ impl<F: Application> System<F> {
         again(self.add_implied_line_point_coincidences(p))?;
         self.aborts(3)?;
         self.guard_imply_identical_ellipses(p);
-        self.aborts(9)?;
+        // The abort tests of the lines 831 and 840, `DCM2_imply_identical_concentric_points` (line 843), and the tests
+        // of the lines 846 to 914.
+        self.aborts(2)?;
+        again(self.imply_identical_concentric_points(p))?;
+        self.aborts(7)?;
         self.pseudo_fixed_line_reads(p);
         self.aborts(1)?;
         again(self.strip_zero_triangles(p, fixed_ne.list))?;

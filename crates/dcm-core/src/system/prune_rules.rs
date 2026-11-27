@@ -40,7 +40,7 @@
 //! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
-//! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10) | none |
+//! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10), with a port up to its IDENTICAL in the module `graph_rules::concentric_points` | none |
 //! | 867, 1038 | `DCM2_pin_implies_identical` (0x84ffe0), `DCM2_constraints_implied_by_pin` (0x84ea50) | +80 plus +168 is not 0 |
 //! | 879, 1011 | `DCM2_fixed_constraints_implied_by_midstars` (0x6ed320), `DCM2_constraints_implied_by_midstars` (0x6f02f0) | +92 is not 0 |
 //! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |

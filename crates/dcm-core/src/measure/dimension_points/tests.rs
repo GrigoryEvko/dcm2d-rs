@@ -542,6 +542,36 @@ fn the_help_point_with_the_byte_applies_the_composed_transform_in_the_state_4() 
 }
 
 #[test]
+fn a_measure_with_a_help_point_uses_the_corrected_dimension_points() {
+    let (p, c) = (point(2.0, 0.0), circle(0.0, 0.0, 1.0));
+    // The argument `help` takes the path of a help point at an end. The data has no help point, thus the dimension
+    // points are the projections.
+    let ok = |value: f64, order: bool| {
+        let ends = Some((GeometryKind::POINT, GeometryKind::CIRCLE));
+        let d = DimensionData::new(ConstraintKind::DISTANCE, true, value, 0, None, ends);
+        let (g1, g2) = if order { (&p, &c) } else { (&c, &p) };
+        dm_measures_ok_with_points(
+            g1,
+            g2,
+            &d,
+            1,
+            order,
+            false,
+            true,
+            &view(),
+            RESOLUTIONS,
+            Some(tolerances()),
+        )
+    };
+    // `correct_dimension_points` of (point, circle) gives 1 for the near side. Without the order byte, the original
+    // exchanges the two ends.
+    assert!(ok(1.0, true));
+    assert!(ok(1.0, false));
+    // No dimension points agree with the value 3: the result 0.
+    assert!(!ok(3.0, true));
+}
+
+#[test]
 #[should_panic(expected = "DCM2_correct_dimension_points of DCM2_dm_measures_ok (0x38f3c0) comes with task G.7")]
 fn a_measure_with_a_half_space_needs_the_corrected_dimension_points() {
     let c = circle(0.0, 0.0, 2.5);
