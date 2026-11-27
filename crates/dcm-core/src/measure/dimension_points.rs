@@ -15,7 +15,7 @@ use d3u::geom::Vec2;
 use crate::branch::jbe;
 use crate::construct::ellipse::help_point_available_at;
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::measure::correct_points::{PointTolerances, find_help_points};
+use crate::measure::correct_points::{PointTolerances, correct_dimension_points, find_help_points};
 use crate::measure::help_root::help_turning_point;
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
@@ -630,15 +630,14 @@ pub fn dm_measured_distance(
 }
 
 /// Return `true` if the measure of a constraint agrees with its value: `DCM2_dm_measures_ok(g1, g2, data, root,
-/// order, magnitude, help)` (0x390710). O(1).
+/// order, magnitude, help)` (0x390710), for a caller with no tolerances of the help points. O(1).
 ///
-/// m is [`dm_measured_distance`], and v is `DCM2_dimension_data::value`. With `magnitude`, m and v become |m| and
-/// |v|. The result is L > |m − v| (`comisd` with `setnbe`: a NaN gives `false`).
+/// This is [`dm_measures_ok_with_points`] with no tolerances.
 ///
 /// # Panics
 ///
-/// With `help`, or with a help point at an end: `DCM2_correct_dimension_points` (0x38f3c0) comes with task G.7. Also
-/// for the panics of [`dm_measured_distance`].
+/// With `help`, or with a help point at an end: the call of `DCM2_correct_dimension_points` (0x38f3c0) needs the
+/// tolerances of [`dm_measures_ok_with_points`] (task G.7). Also for the panics of [`dm_measured_distance`].
 #[allow(clippy::too_many_arguments)]
 #[must_use]
 pub fn dm_measures_ok(
@@ -652,8 +651,62 @@ pub fn dm_measures_ok(
     view: &ViewContext,
     resolutions: (f64, f64),
 ) -> bool {
+    dm_measures_ok_with_points(g1, g2, data, root, order, magnitude, help, view, resolutions, None)
+}
+
+/// Return `true` if the measure of a constraint agrees with its value: `DCM2_dm_measures_ok(g1, g2, data, root,
+/// order, magnitude, help)` (0x390710). `points` gives the tolerances of the help points, which the original reads
+/// from the globals of the first end. O(1), plus [`correct_dimension_points`].
+///
+/// 1. With `help`, or with a help point at an end ([`help_point_available`] of g1, then of g2): the ends are (g1, g2)
+///    with `order`, else (g2, g1). Two help points of the ends (`DCM2_help_point(g, false)`, 0x61c740) go to
+///    [`correct_dimension_points`] with the value of the data (`DCM2_dimension_data::value`) as the target. The result
+///    is `true` for −1 and 1 (`(r + 1) AND NOT 2` is 0). The original discards the help points.
+/// 2. Else m is [`dm_measured_distance`], and v is `DCM2_dimension_data::value`. With `magnitude`, m and v become |m|
+///    and |v|. The result is L > |m − v| (`comisd` with `setnbe`: a NaN gives `false`).
+///
+/// Measured with `gdb` in `x2_comsol_circles` (the two measures of each of the six calls of
+/// `DCM2_variable_circle_set_g_g_compute`, 0x2fd04c and 0x2fd08e): the step 1, with the result 1 of
+/// `DCM2_correct_dimension_points` in each call.
+///
+/// # Panics
+///
+/// For step 1 with no tolerances (`points` is `None`, task G.7), and for an end with no help vector (a curve, task
+/// G.7). Also for the panics of [`HelpVector::new`], [`correct_dimension_points`], and [`dm_measured_distance`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_measures_ok_with_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    order: bool,
+    magnitude: bool,
+    help: bool,
+    view: &ViewContext,
+    resolutions: (f64, f64),
+    points: Option<PointTolerances>,
+) -> bool {
     if help_point_available(data, g1.kind) || help_point_available(data, g2.kind) || help {
-        not_ported("DCM2_correct_dimension_points of DCM2_dm_measures_ok", 0x38_f3c0, "G.7");
+        let Some(tol) = points else {
+            not_ported("DCM2_correct_dimension_points of DCM2_dm_measures_ok", 0x38_f3c0, "G.7");
+        };
+        let (a, b) = if order { (g1, g2) } else { (g2, g1) };
+        let new = |g: &BondGeometry| {
+            HelpVector::new(g.kind).unwrap_or_else(|| {
+                not_ported(
+                    &format!(
+                        "the help point of the geometry type {} in DCM2_dm_measures_ok",
+                        g.kind.0
+                    ),
+                    0x39_076f,
+                    "G.7",
+                )
+            })
+        };
+        let (mut h1, mut h2) = (new(a), new(b));
+        let r = correct_dimension_points(a, b, data, root, data.value(), &mut h1, &mut h2, view, tol);
+        return r.wrapping_add(1) & !2 == 0;
     }
     let mut m = dm_measured_distance(root, g1, g2, order, data, view, resolutions);
     let mut v = data.value();

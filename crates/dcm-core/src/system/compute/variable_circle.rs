@@ -15,7 +15,8 @@ use crate::construct::bond::{BondData, RADIUS_TYPE_BITS, flags};
 use crate::construct::circle_centre::{measures_ok, t_c_cp_1d, valid_radius};
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::BondGeometry;
-use crate::measure::dimension_points::dm_measures_ok;
+use crate::measure::correct_points::PointTolerances;
+use crate::measure::dimension_points::dm_measures_ok_with_points;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
@@ -53,7 +54,8 @@ impl<F: Application> System<F> {
     /// 7. A d node with the dimension flag 0x1000 loses it, and `DCM2_dynamic_root_update` runs (no measured call).
     /// 8. After a success, T moves a copy of the circle. A copy with a radius that is not valid gives `Failed`. Each
     ///    bond with no bond to the centre needs `dm_measures_ok` of the moved copy and the partner, with the root
-    ///    (+44) and the order byte (+40) of the bond. Else the result is `Failed`.
+    ///    (+44) and the order byte (+40) of the bond ([`dm_measures_ok_with_points`], with L, the linear accuracy, and
+    ///    the byte +136 of the globals). Else the result is `Failed`.
     /// 9. The result is the worse of the status of the compute and the status of step 3.
     ///
     /// Measured with `gdb` in `x2_comsol_circles` (six calls from `DCM2_g_g_g_compute`, the first at the abort 4343):
@@ -156,7 +158,13 @@ impl<F: Application> System<F> {
         for b in &solver.bonds {
             let data = b.dimension.expect("a bond of a d node has dimension data");
             let resolutions = (b.globals.linear, b.globals.angular);
-            if !dm_measures_ok(
+            let points = PointTolerances {
+                linear: b.globals.linear,
+                accuracy: b.globals.accuracy,
+                prepare_undone: self.globals.prepare_undone,
+                circle_help_points: b.globals.circle_help_points,
+            };
+            if !dm_measures_ok_with_points(
                 &moved,
                 b.fixed(),
                 &data,
@@ -166,6 +174,7 @@ impl<F: Application> System<F> {
                 false,
                 &view,
                 resolutions,
+                Some(points),
             ) {
                 not_ported(
                     "a measure that does not agree after DCM2_variable_circle_set_g_g_compute",
