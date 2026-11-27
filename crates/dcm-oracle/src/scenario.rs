@@ -720,6 +720,14 @@ pub enum Step {
         /// The new help point
         point: [f64; 2],
     },
+    /// Change the constant k of an equation in the model. COMSOL keeps the value of a dimension of a feature (for
+    /// example the distance of a chamfer) in the constant of an equation, and a change of the value changes k.
+    SetConstant {
+        /// The id of the equation
+        id: u32,
+        /// The new constant
+        value: f64,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.

@@ -540,6 +540,18 @@ impl Model {
         }
     }
 
+    /// Return the equation `id`, for a change, for example by the step `set_constant`.
+    ///
+    /// # Errors
+    ///
+    /// If `id` is not an equation.
+    pub fn equation_mut(&mut self, id: u32) -> Result<&mut Equation, String> {
+        match self.nodes.get_mut(&id) {
+            Some(Node::Equation(equation)) => Ok(equation),
+            _ => Err(format!("app#{id} is not an equation of the model")),
+        }
+    }
+
     /// Return the equation `id`.
     ///
     /// # Errors
@@ -793,6 +805,21 @@ mod tests {
         assert_eq!(model.help_point(3, 1), Some([1.0, 2.0]));
         assert!(model.set_help_point(3, 9, [1.0, 2.0]).is_err());
         assert!(model.set_help_point(1, 2, [1.0, 2.0]).is_err());
+    }
+
+    #[test]
+    fn equation_mut_changes_only_an_equation() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "e", "geometry": [], "variables": [ { "id": 1, "value": 2.0 } ],
+              "equations": [ { "id": 2, "constant": -0.2, "terms": [ { "id": 3, "node": 1, "coefficient": 1.0 } ] } ],
+              "steps": [] }"#,
+        )
+        .unwrap();
+        let mut model = Model::from_scenario(&scenario).unwrap();
+        model.equation_mut(2).unwrap().constant = -0.35;
+        assert_eq!(model.equation(2).unwrap().constant.to_bits(), (-0.35_f64).to_bits());
+        assert!(model.equation_mut(1).is_err());
+        assert!(model.equation_mut(3).is_err());
     }
 
     /// Return a scenario whose dimension has a help point on the geometry `g`.

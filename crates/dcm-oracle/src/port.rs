@@ -1418,6 +1418,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::EraseAll => "erase_all",
         Step::Journal { .. } => "journal",
         Step::SetHelpPoint { .. } => "set_help_point",
+        Step::SetConstant { .. } => "set_constant",
     }
 }
 
@@ -1708,6 +1709,16 @@ impl PortPlay {
                 self.edit(|model| {
                     model.set_help_point(*dimension, *geometry, *point)?;
                     Ok(crate::log::help_point_edit(*dimension, *geometry, *point))
+                })?;
+                Ok(())
+            }
+            Step::SetConstant { id, value } => {
+                self.edit(|model| {
+                    model.equation_mut(*id)?.constant = *value;
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: vec![F64::new(*value)],
+                    })
                 })?;
                 Ok(())
             }

@@ -560,6 +560,10 @@ struct Call {
     updated: HashSet<(u32, u32)>,
     /// The (dimension, geometry) pairs of a `dimension_point` of this call
     points_read: HashSet<(u32, u32)>,
+    /// The equations that need a `set_constant` before the step, in sequence
+    constants: Vec<u32>,
+    /// The equations of an `equation_constant_value` of this call
+    constants_read: HashSet<u32>,
 }
 
 /// The state of the import.
@@ -600,6 +604,8 @@ struct Importer {
     term_index: HashMap<u32, (usize, usize)>,
     /// The (id, callback) pairs of the equations and the terms that a callback answered one time or more
     answered: HashSet<(u32, &'static str)>,
+    /// The constant of each equation in the model of the oracle, after the first `equation_constant_value`
+    constants: HashMap<u32, f64>,
     /// The profile of the registered table
     profile: Option<Profile>,
     /// `true` after `DCM_delete_dimension_system`
@@ -984,6 +990,31 @@ impl Importer {
         ))
     }
 
+    /// Compare an answer of `equation_constant_value` with the model of the oracle. The first answer gives the constant
+    /// of the scenario. A different answer in a subsequent call gives a `set_constant` before the step, because COMSOL
+    /// keeps the value of a feature (for example the distance of a chamfer) in the constant. A change inside one call
+    /// is an error.
+    fn constant_answer(&mut self, call: &mut Call, id: u32, value: f64) -> Result<(), String> {
+        let read_before = !call.constants_read.insert(id);
+        match self.constants.get(&id).copied() {
+            None => {
+                self.equation(id)?.constant = value;
+                self.constants.insert(id, value);
+                Ok(())
+            }
+            Some(known) if known.to_bits() == value.to_bits() => Ok(()),
+            Some(_) if !read_before => {
+                self.constants.insert(id, value);
+                call.constants.push(id);
+                Ok(())
+            }
+            Some(known) => Err(format!(
+                "the constant of the equation {id} changes from {known} to {value} inside one call: the scenario \
+                 format cannot express it"
+            )),
+        }
+    }
+
     /// Compare an answer of `variable_start_value` with the model of the oracle. The first answer before an output of
     /// the variable gives the value of the scenario. A different answer after that is an error.
     fn variable_answer(&mut self, id: u32, value: f64) -> Result<(), String> {
@@ -1063,6 +1094,10 @@ impl Importer {
                         point,
                     }),
             )
+            .chain(call.constants.iter().map(|&id| Step::SetConstant {
+                id,
+                value: self.constants[&id],
+            }))
             .collect();
         self.counts[1] += edits.len();
         self.steps.extend(edits);
@@ -1170,11 +1205,8 @@ impl Importer {
                 Self::equation_answer(first, key, field, kind, |a, b| a == b)?;
             }
             "equation_constant_value" => {
-                let key = (self.app(args.first())?, "equation_constant_value");
-                let value = number(entry.result.first())?;
-                let first = self.answered.insert(key);
-                let field = &mut self.equation(key.0)?.constant;
-                Self::equation_answer(first, key, field, value, |a, b| a.to_bits() == b.to_bits())?;
+                let id = self.app(args.first())?;
+                self.constant_answer(call, id, number(entry.result.first())?)?;
             }
             "equation_coefficient_value" => {
                 let ids: Vec<u32> = args.iter().filter_map(|item| self.app(Some(item)).ok()).collect();
@@ -1752,6 +1784,27 @@ mod tests {
         let wrong = journal_with_variables().replace("DCM_add_vd", "DCM_add_vr");
         let error = import(&wrong, "t", "d").unwrap_err().to_string();
         assert!(error.contains("the runner calls DCM_add_vd"), "{error}");
+    }
+
+    #[test]
+    fn a_different_constant_of_a_subsequent_call_gives_a_set_constant() {
+        let read = "    37 DCM_equation_coefficient_value ( %0xa6 %0xa4 %0xa6 )\n";
+        let constant = "    42 DCM_equation_constant_value ( %0xa6 )\n    \
+                        42 DCM_equation_constant_value ( %0xa6 ) : 0.5 (0.000001)\n";
+        let changed = journal_with_variables().replace(read, &format!("{constant}{read}"));
+        let scenario = import(&changed, "t", "d").unwrap().scenario;
+        assert_eq!(scenario.equations[0].constant.to_bits(), 0.25_f64.to_bits());
+        let edit = Step::SetConstant { id: 6, value: 0.5 };
+        let index = scenario
+            .steps
+            .iter()
+            .position(|step| *step == edit)
+            .expect("the edit is in the steps");
+        assert_eq!(scenario.steps[index + 1], Step::ReEvaluate { flag: 1 });
+        let other = constant.replace("0.5", "0.75");
+        let twice = journal_with_variables().replace(read, &format!("{constant}{other}{read}"));
+        let error = import(&twice, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("inside one call"), "{error}");
     }
 
     #[test]
