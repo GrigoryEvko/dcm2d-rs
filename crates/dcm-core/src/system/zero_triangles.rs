@@ -292,7 +292,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the types tables are not complete ([`super::type_classes::TypeClasses::type_class`]).
+    /// If the types tables are not complete ([`super::type_classes::TypeClasses::type_class`]). [`Self::zero_triangle`]
+    /// does not call it with types tables of the partition that are not complete.
     fn contradicted_class(&self, g: Id<GNode>, comp: GComp, tt: u8) -> bool {
         self.type_classes
             .type_class(g, comp, tt)
@@ -316,7 +317,8 @@ impl<F: Application> System<F> {
         if !self.allowed_implication(line, other) {
             return false;
         }
-        // The port has no variable dimension, thus +128 of the d node is null.
+        // Interpretation: the d node of `constraint_not_of_type` is a d node of two lines with no variable (+128 is
+        // null). The port does not read +128 here, thus a PERPENDICULAR with a variable is an open item (task B.5).
         let perpendicular = self
             .constraint_not_of_type(other, line, ConstraintKind::PARALLEL)
             .is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::PERPENDICULAR);
@@ -592,7 +594,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For such an item: the rule comes with task B.5. Also if the types tables are not complete.
+    /// For such an item: the rule comes with task B.5.
     ///
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
     /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
