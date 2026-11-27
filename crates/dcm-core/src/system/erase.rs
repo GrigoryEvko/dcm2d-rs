@@ -254,6 +254,7 @@ impl<F: Application> System<F> {
                     || self.patterned_2d_d(d).is_some()),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
+        self.stop_at_equal_parameter_erase(d);
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
         let patterned_2d = self.erase_patterned_2d_d(d);
         if let Some(third) = self.d_nodes[d].extra[0].filter(|_| !patterned_2d) {
@@ -284,6 +285,10 @@ impl<F: Application> System<F> {
     /// are null in the slice. An active bond (+52 is 0) decreases the active count (+16) of its list, and each bond
     /// decreases the count +20. Then the bond leaves its list. O(1).
     fn erase_bond(&mut self, h: Id<Bond>) {
+        // The p node +88 (slot 168, `DCM2_p_node::erase`) goes before the object +80.
+        if let Some(&p) = self.p_nodes.by_bond.get(&h) {
+            self.erase_p_node(p);
+        }
         let (g, passive) = (self.bonds[h].g_node, self.bonds[h].passive);
         let counts = &mut self.g_nodes[g].bond_counts.0;
         if !passive {

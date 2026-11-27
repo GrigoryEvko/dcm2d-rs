@@ -62,6 +62,12 @@ pub fn v_handle(v: Id<GNode>) -> AnyNode {
     AnyNode::V(handles::VNode::new(handle_index(v)).expect("an arena index is not 0"))
 }
 
+/// Return the public handle of a p node: the node argument of `erased_node` for the node type 5. O(1).
+#[must_use]
+pub fn p_handle(p: Id<super::p_node::PNode>) -> AnyNode {
+    AnyNode::P(handles::PNode::new(handle_index(p)).expect("an arena index is not 0"))
+}
+
 impl<F: Application> System<F> {
     /// `DCM_delete_dimension_system(ds)` (0x39a650): erase each node with its `erased_node` callback, delete the
     /// system, and give the application back.
@@ -156,6 +162,7 @@ impl<F: Application> System<F> {
                 _ => self.stop_at_override(d, 21),
             }
             self.erase_dimension_variable(d);
+            self.erase_p_nodes_of_bonds(d);
             move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
             let node = self.d_nodes.remove(d).expect("a d node of the dimension list");
             self.app.erased_node(NodeType::DNode, d_handle(d), node.app);

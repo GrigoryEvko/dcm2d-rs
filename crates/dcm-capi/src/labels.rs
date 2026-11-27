@@ -25,6 +25,8 @@ const fn walked(id: NodeId) -> Walked {
         NodeId::D(d) => Walked::D(d),
         NodeId::R(r) => Walked::R(r),
         NodeId::E(e) => Walked::E(e),
+        // The kinds of each caller exclude a p node: `DCM_set_p_label` and `DCM_reset_p` have their own path.
+        NodeId::P(_) => panic!("a p node has no walk node"),
     }
 }
 
@@ -112,8 +114,9 @@ pub unsafe extern "C" fn DCM_set_e_label(ds: *mut ffi::dimension_system, en: *mu
     unsafe { set_label(ds, "DCM_set_e_label", en.cast(), &[is_e], text) }
 }
 
-/// `DCM_set_p_label(ds, pn, text)` (0x39a9c0): the manager (0x6925e0) does nothing for a null node. The core makes no
-/// p node, thus each other pointer stops the process.
+/// `DCM_set_p_label(ds, pn, text)` (0x39a9c0): the manager (0x6925e0) does nothing for a null node. A pointer that is
+/// not a live p node stops the process. The label of a live p node has no port: the system fails with a named panic
+/// (task B.2, part p).
 ///
 /// # Safety
 ///
@@ -124,7 +127,8 @@ pub unsafe extern "C" fn DCM_set_p_label(ds: *mut ffi::dimension_system, pn: *mu
     let _ = text;
     let work = |system: &mut System<CApp>| {
         if !pn.is_null() {
-            let _ = p_node(system, NAME, pn);
+            let p = p_node(system, NAME, pn);
+            panic!("the label of the p node {p:?} (0x6925e0) comes with task B.2 (part p)");
         }
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
@@ -214,8 +218,9 @@ pub unsafe extern "C" fn DCM_reset_e(ds: *mut ffi::dimension_system, en: *mut ff
     unsafe { node_call(ds, "DCM_reset_e", en.cast(), &[is_e], false, System::reset_node) }
 }
 
-/// `DCM_reset_p(ds, pn)` (0x39ad00): the manager (0x693740) reads the node with no check. The core makes no p node,
-/// thus each pointer stops the process.
+/// `DCM_reset_p(ds, pn)` (0x39ad00): the manager (0x693740) reads the node with no check. A pointer that is not a live
+/// p node stops the process. The reset of a live p node has no port: the system fails with a named panic (task B.2,
+/// part p).
 ///
 /// # Safety
 ///
@@ -224,7 +229,8 @@ pub unsafe extern "C" fn DCM_reset_e(ds: *mut ffi::dimension_system, en: *mut ff
 pub unsafe extern "C" fn DCM_reset_p(ds: *mut ffi::dimension_system, pn: *mut ffi::p_node) {
     const NAME: &str = "DCM_reset_p";
     let work = |system: &mut System<CApp>| {
-        let _ = p_node(system, NAME, pn);
+        let p = p_node(system, NAME, pn);
+        panic!("the reset of the p node {p:?} (0x693740) comes with task B.2 (part p)");
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, (), work) }

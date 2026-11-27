@@ -26,8 +26,6 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) of the equations and variables comes with task {task}")
 }
 
-/// The task of the p nodes: the parameter of the help point of a dimension on a curve (notes section 47).
-const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
 /// The task of the variables and of the linear equations.
 const EQUATIONS: &str = "B.2 (part a)";
 
@@ -153,6 +151,7 @@ impl<F: Application> System<F> {
                 data.equations.retain(|&other| other != e);
             }
         }
+        self.erase_p_terms_of_e(e);
         self.app.erased_node(NodeType::ENode, e_handle(e), node.app());
         self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
         self.set_requires_partitioning(p);
@@ -238,49 +237,46 @@ impl<F: Application> System<F> {
     /// `DCM_add_p_to_e(ds, ac, e, p)` (0x39a890): add the p node `p` to the equation `e`,
     /// `DCM2_idim_sys_manager::add_v_to_e(void *, e, p)` (0x68fec0), then `DCM2_idimension_system::add_p_to_e`
     /// (0x62d260). The manager gives 0 for a null e node or a null p node, with no other step: the C function does
-    /// this test. The port makes no p node (refer to [`super::p_node`]).
+    /// this test. Refer to [`Self::add_p_term`]. O(t) in the terms.
     ///
     /// # Panics
     ///
-    /// Always: task B.2 (the p nodes on curves).
+    /// If `e` or `p` is stale.
     pub fn add_p_to_e(&mut self, ac: AppPtr, e: Id<ENode>, p: Id<PNode>) -> i32 {
-        let _ = (ac, e, p);
-        not_ported("DCM_add_p_to_e", 0x39_a890, P_NODES)
+        self.add_p_term(ac, e, p)
     }
 
     /// `DCM_erase_p(ds, p)` (0x39a960): the erase of the p node `p`, `DCM2_idim_sys_manager::erase(DCM2_p_node *)`
-    /// (0x6921e0). The manager returns with no other step for a null p node: the C function does this test. The port
-    /// makes no p node.
+    /// (0x6921e0). The manager returns with no other step for a null p node: the C function does this test. Refer to
+    /// [`Self::erase_application_p_node`]. O(b) in the bonds of the g node of `p`.
     ///
     /// # Panics
     ///
-    /// Always: task B.2 (the p nodes on curves).
+    /// As [`Self::erase_application_p_node`].
     pub fn erase_p(&mut self, p: Id<PNode>) {
-        let _ = p;
-        not_ported("DCM_erase_p", 0x39_a960, P_NODES)
+        self.erase_application_p_node(p);
     }
 
     /// `DCM_status_p(ds, p)` (0x39aa70): the status +256 of the p node `p` (0x692990, then 0x854d10). The manager reads
-    /// the p node with no null test. The port makes no p node.
+    /// the p node with no null test. Refer to [`Self::p_node_status`]. O(1).
     ///
     /// # Panics
     ///
-    /// Always: task B.2 (the p nodes on curves).
+    /// If `p` is stale.
+    #[must_use]
     pub fn status_p(&self, p: Id<PNode>) -> i32 {
-        let _ = p;
-        not_ported("DCM_status_p", 0x39_aa70, P_NODES)
+        self.p_node_status(p)
     }
 
     /// `DCM_fix_p(ds, p)` (0x39ab70): `DCM2_idim_sys_manager::fix(DCM2_p_node *)` (0x692f80), then
     /// `DCM2_idimension_system::fix(DCM2_p_node *)` (0x854840). The manager returns with no other step for a null p
-    /// node: the C function does this test. The port makes no p node.
+    /// node: the C function does this test. Refer to [`Self::fix_p_node`]. O(1).
     ///
     /// # Panics
     ///
-    /// Always: task B.2 (the p nodes on curves).
+    /// If `p` is stale.
     pub fn fix_p(&mut self, p: Id<PNode>) {
-        let _ = p;
-        not_ported("DCM_fix_p", 0x39_ab70, P_NODES)
+        self.fix_p_node(p);
     }
 
     /// `DCM_add_dp(ds, ad, p1, p2)` (0x39a7e0): the d node `DCM_EQUAL_PARAMETER` (17) between two p nodes,
@@ -321,45 +317,43 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::arena::Arena;
-    use crate::system::test_app::TestApp;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::enums::DType;
 
-    /// Return a system with no node, and a p node id from a different arena: the port makes no p node.
+    /// Return a system with the ellipse 1, the point 2 on it (the coincident 10 with the help parameter 0.2), and the
+    /// p node 20 of the coincident on the ellipse.
     fn system_and_p_node() -> (System<TestApp>, Id<PNode>) {
-        let mut arena = Arena::new();
-        let p = arena.insert(PNode {
-            app: AppPtr::from_addr(20),
-        });
-        (System::new(TestApp::default(), 1.0e-8, 1000.0), p)
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a coincident");
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d).expect("a p node");
+        let _ = s.app.take_log();
+        (s, p)
     }
 
     #[test]
-    #[should_panic(expected = "DCM_status_p (0x39aa70)")]
-    fn status_p_stops() {
-        let (s, p) = system_and_p_node();
-        let _ = s.status_p(p);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM_fix_p (0x39ab70)")]
-    fn fix_p_stops() {
+    fn status_fix_and_erase_of_a_p_node() {
         let (mut s, p) = system_and_p_node();
+        assert_eq!(s.status_p(p), 0);
         s.fix_p(p);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM_erase_p (0x39a960)")]
-    fn erase_p_stops() {
-        let (mut s, p) = system_and_p_node();
+        assert_eq!(s.status_p(p), 1);
+        let _ = s.app.take_log();
         s.erase_p(p);
+        assert_eq!(s.app.take_log(), vec!["erased_node(5, 20)".to_owned()]);
     }
 
     #[test]
-    #[should_panic(expected = "DCM_add_p_to_e (0x39a890)")]
-    fn add_p_to_e_stops() {
+    fn add_p_to_e_adds_a_term_and_the_erase_of_the_equation_removes_it() {
         let (mut s, p) = system_and_p_node();
         s.app.equations.insert(7, (1, 0.0));
         let e = s.add_e(AppPtr::from_addr(7)).expect("a non-linear equation");
-        let _ = s.add_p_to_e(AppPtr::from_addr(8), e, p);
+        assert_eq!(s.add_p_to_e(AppPtr::from_addr(8), e, p), 1);
+        s.erase_e(e);
+        assert!(s.p_nodes.nodes[p].terms.is_empty());
     }
 }

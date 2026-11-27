@@ -19,8 +19,8 @@ use super::nodes::{DNode, GNode, RNode, VNode};
 use super::p_node::PNode;
 use crate::model::arena::Id;
 
-/// The task of the p nodes: the port makes no p node.
-const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
+/// The task of the walks of the p nodes (refer to `super::p_node`).
+const P_NODES: &str = "B.2 (part p, the walks of the p nodes)";
 
 /// The task of the walks that this module does not port.
 const WALKS: &str = "X.1 (part r)";
@@ -547,39 +547,51 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::get_p_of_g(g, n, ...)` (0x697b70): `DCM2_g_node::get_p` (0x289420) gives the p nodes of
-    /// the list +184 with bit 0 of +184. The port makes no p node (task B.2), thus the list is null and the result is
-    /// 0. O(1).
+    /// the list +184 with bit 0 of +184. With no p node in the list, the result is 0. O(n) in the p nodes of `g`.
     ///
     /// # Panics
     ///
-    /// If `g` is stale.
+    /// If `g` is stale, or if its list has a p node: the walk of the list comes with task B.2 (part p).
     #[must_use]
     pub fn get_p_of_g(&self, g: Id<GNode>) -> Walk {
         let _ = &self.g_nodes[g];
+        let list = self.p_nodes.by_g.get(&g);
+        if list.is_some_and(|&l| !self.p_nodes.lists[l].is_empty()) {
+            not_ported("DCM2_g_node::get_p of a g node with p nodes", 0x28_9420, P_NODES);
+        }
         Walk::default()
     }
 
     /// `DCM2_idim_sys_manager::get_p_of_d(d, n, ...)` (0x697c90): `DCM2_d_node::get_p` (0x28a350) gives the p node of
-    /// each of the two bonds (+88), if it has one. The port makes no p node, thus the result is 0. O(1).
+    /// each of the two bonds (+88), if it has one. With no p node on the bonds, the result is 0. O(1).
     ///
     /// # Panics
     ///
-    /// If `d` is stale.
+    /// If `d` is stale, or if a bond has a p node: the walk comes with task B.2 (part p).
     #[must_use]
     pub fn get_p_of_d(&self, d: Id<DNode>) -> Walk {
-        let _ = &self.d_nodes[d];
+        if self.d_nodes[d]
+            .bonds
+            .iter()
+            .any(|h| self.p_nodes.by_bond.contains_key(h))
+        {
+            not_ported("DCM2_d_node::get_p of a d node with a p node", 0x28_a350, P_NODES);
+        }
         Walk::default()
     }
 
     /// `DCM2_idim_sys_manager::get_p_of_e(e, n, ...)` (0x697e40): `DCM2_e_node::get_p` (0x28ae50) gives the p nodes of
-    /// the terms. The port makes no p node, thus the result is 0. O(1).
+    /// the terms. With no p node term, the result is 0. O(1).
     ///
     /// # Panics
     ///
-    /// If `e` is stale.
+    /// If `e` is stale, or if it has a p node term: the walk comes with task B.2 (part p).
     #[must_use]
     pub fn get_p_of_e(&self, e: Id<ENode>) -> Walk {
         let _ = &self.e_nodes[e];
+        if self.p_nodes.e_terms.get(&e).is_some_and(|terms| !terms.is_empty()) {
+            not_ported("DCM2_e_node::get_p of an e node with p node terms", 0x28_ae50, P_NODES);
+        }
         Walk::default()
     }
 
@@ -708,10 +720,17 @@ impl<F: Application> System<F> {
         Walk::first(entries, n)
     }
 
-    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the p nodes of the g nodes of the lists. The port
-    /// makes no p node (task B.2), thus the result is 0. O(1).
+    /// `DCM2_idim_sys_manager::list_p_nodes(n, ...)` (0x694020): the p nodes of the g nodes of the lists. With no p
+    /// node, the result is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the system has a p node: the walk comes with task B.2 (part p).
     #[must_use]
     pub fn list_of_p_nodes(&self) -> Walk {
+        if self.p_nodes.nodes.iter().next().is_some() {
+            not_ported("DCM2_idim_sys_manager::list_p_nodes with p nodes", 0x69_4020, P_NODES);
+        }
         Walk::default()
     }
 
@@ -793,7 +812,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Always: the port makes no p node (task B.2).
+    /// Always: the walks from a p node (`DCM2_p_node::get_d`, `get_e`, and `get_g`) come with task B.2 (part p).
     pub fn walk_of_p(&self, p: Id<PNode>, function: &str, address: u32) -> Walk {
         let _ = p;
         not_ported(function, address, P_NODES)
@@ -961,14 +980,44 @@ mod tests {
         assert_eq!(s.get_r_of_v(v), Walk::default());
     }
 
+    /// Return a system with the ellipse 1, the point 2 on it (the coincident 10), the p node 20 of the coincident on
+    /// the ellipse, and the three nodes.
+    fn system_with_p_node() -> (System<TestApp>, [Id<GNode>; 2], Id<DNode>, Id<PNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a coincident");
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d).expect("a p node");
+        (s, g, d, p)
+    }
+
     #[test]
     #[should_panic(expected = "DCM_get_d_of_p (0x39b1c0)")]
     fn a_walk_from_a_p_node_stops() {
-        let mut arena = crate::model::arena::Arena::new();
-        let p = arena.insert(PNode {
-            app: AppPtr::from_addr(20),
-        });
-        let s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let (s, _, _, p) = system_with_p_node();
         let _ = s.walk_of_p(p, "DCM_get_d_of_p", 0x39_b1c0);
+    }
+
+    #[test]
+    fn the_walks_to_the_p_nodes_give_zero_only_with_no_p_node() {
+        let (s, g, _, _) = system_with_p_node();
+        // The point has no p node.
+        assert_eq!(s.get_p_of_g(g[1]), Walk::default());
+        let stops = [
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.get_p_of_g(g[0]))).is_err(),
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.list_of_p_nodes())).is_err(),
+        ];
+        assert_eq!(stops, [true, true]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::get_p of a d node with a p node (0x28a350)")]
+    fn the_walk_from_a_d_node_with_a_p_node_stops() {
+        let (s, _, d, _) = system_with_p_node();
+        let _ = s.get_p_of_d(d);
     }
 }
