@@ -303,13 +303,20 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::coincident_to(g, null, null)` (0x5f2150): `true` if an active COINCIDENT bond of `a`
     /// (`store_all_active`) goes to a node with an identity class (+144) more than 0 that is the class of `g`. O(b).
     pub(crate) fn coincident_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+        self.coincident_d_node(a, g).is_some()
+    }
+
+    /// `DCM2_g_node::coincident_to(g, &d, null)` (0x5f2150): the d node of the first bond of [`Self::coincident_to`]
+    /// from the top of the stack, which the original writes into `d`, or `None`. O(b).
+    pub(crate) fn coincident_d_node(&self, a: Id<GNode>, g: Id<GNode>) -> Option<Id<DNode>> {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(a, ConstraintKind::COINCIDENT, None, &mut bonds);
         let class = self.g_nodes[g].identity_class;
-        bonds.into_iter().rev().any(|h| {
+        let h = bonds.into_iter().rev().find(|&h| {
             let other = self.g_nodes[self.other_node(h)].identity_class;
             other > 0 && other == class
-        })
+        })?;
+        Some(self.bonds[h].d_node)
     }
 
     /// `DCM2_d_node::make_passive()` (0x4077b0): the first bond (+120) becomes passive, then its pair (+64). O(1).
