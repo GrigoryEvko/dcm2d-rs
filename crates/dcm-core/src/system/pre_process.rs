@@ -65,8 +65,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_p_node::get_discon_side` of a help point sets the bit, thus the port keeps no field for it.
     /// 9. `DCM2_g_node_list::apply` with the member pointer 2401: slot 300 (`process_discon_sides`, 0x856e10) of
     ///    each node of `unknown_list`. It walks the p list (+184). Refer to `process_discon_sides` (module
-    ///    `p_node_solve`). The p node rules of `prune_overconstrained` have no port, thus the function stops at its
-    ///    end for a partition with p nodes (`stop_at_p_node_rules`).
+    ///    `p_node_solve`).
     /// 10. `process_equal_derivative_constraints` (0x45fcb0): it returns if the global data count +76 is 0.
     /// 11. `process_midpoint_constraints` (0x6e5560): it acts only on the active type 14 (MIDPOINT).
     /// 12. `process_pgm_loop_dimensions` (0x82b960): it walks the PGM loop d nodes of the list +2392. The slice has
@@ -112,7 +111,6 @@ impl<F: Application> System<F> {
         self.process_spline_g_nodes(p);
         self.mark_unresolvable_equal_distances(p);
         self.preprocess_pp_aligned(p);
-        self.stop_at_p_node_rules(p);
     }
 
     /// `DCM2_idimension_system::process_midpoint_constraints()` (0x6e5560): each MIDPOINT d node of the dimension list

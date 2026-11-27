@@ -56,9 +56,10 @@
 //! The solve of a partition with p nodes calls about 40 functions of the p nodes (`gdb` hit counts in the two
 //! scenarios): `set_p_node_statuses`, `set_p_node_compute_statuses`, `mark_effectively_fixed_p_nodes`,
 //! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. The walk of `partition()` is in
-//! the module `partition::p_nodes`, and the initialise and the preprocess are in the module `p_node_solve`. The p node
-//! rules of `prune_overconstrained` and the steps after them have no port. Thus `pre_process_constraints` stops at
-//! its end with `stop_at_p_nodes_in` for a partition with a p node.
+//! the module `partition::p_nodes`, the initialise and the preprocess are in the module `p_node_solve`, and the first
+//! p node rules of `prune_overconstrained` are in the module `p_node_rules`. The p node symmetries and the steps after
+//! them have no port. Thus `prune_overconstrained` stops at `DCM2_prune_part_symmetries` with `stop_at_p_nodes_in`
+//! for a partition with a p node.
 
 use std::collections::HashMap;
 
@@ -1238,10 +1239,10 @@ mod tests {
 
     #[test]
     #[should_panic(
-        expected = "the p node rules of prune_overconstrained (DCM2_equal_para_imply) of a partition with \
-                               p nodes (0x469780)"
+        expected = "prune_fixed_p_node_symmetries in DCM2_prune_part_symmetries (0xa9b8d0) of a partition with p nodes \
+                    (0xa90120)"
     )]
-    fn a_solve_with_a_p_node_stops_at_the_p_node_rules() {
+    fn a_solve_with_a_p_node_stops_at_the_p_node_symmetries() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.

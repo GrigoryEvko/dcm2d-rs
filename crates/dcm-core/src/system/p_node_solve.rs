@@ -12,7 +12,7 @@
 //!    `DCM2_g_node::process_discon_sides` (0x856e10, step 9): `process_discon_sides`.
 //!
 //! The next functions of the sequence are the p node rules of `prune_overconstrained` (0x644410), from
-//! `DCM2_equal_para_imply` (0x469780). They have no port, thus `stop_at_p_node_rules` stops there.
+//! `DCM2_equal_para_imply` (0x469780). Refer to the module `p_node_rules`.
 
 use dcm_frustum::app::Application;
 
@@ -222,25 +222,6 @@ impl<F: Application> System<F> {
         }
         Vec::new()
     }
-
-    /// Stop at the p node rules of `prune_overconstrained` (0x644410) for a partition with p nodes. `gdb` measured
-    /// them in `e2_p_node_term` after `process_discon_sides`, in this sequence: `DCM2_equal_para_imply` (0x469780)
-    /// and its `imply` (0x46a320), `prune_fixed_p_node_symmetries` (0xa90120), `prune_redundant_equal_d_nodes`
-    /// (0x469840), `DCM2_add_offset_equal_parameters` (0x46b680), `mark_effectively_fixed_p_nodes` (0x855c00),
-    /// `DCM2_process_equal_parameters` (0x46c5d0), and `DCM2_process_equal_para_fixed_norm` (0x46c510). O(q) in the p
-    /// nodes.
-    ///
-    /// # Panics
-    ///
-    /// If a p node is in the partition `p`.
-    #[track_caller]
-    pub(crate) fn stop_at_p_node_rules(&self, p: Id<Partition>) {
-        self.stop_at_p_nodes_in(
-            p,
-            "the p node rules of prune_overconstrained (DCM2_equal_para_imply)",
-            0x46_9780,
-        );
-    }
 }
 
 #[cfg(test)]
@@ -358,12 +339,5 @@ mod tests {
         let (mut s, _, [p20, _]) = system();
         s.fix_p_node(p20);
         s.get_discon_side(p20);
-    }
-
-    #[test]
-    #[should_panic(expected = "the p node rules of prune_overconstrained (DCM2_equal_para_imply)")]
-    fn the_solve_stops_at_the_p_node_rules() {
-        let (s, ellipse, _) = system();
-        s.stop_at_p_node_rules(s.partition_of(ellipse));
     }
 }

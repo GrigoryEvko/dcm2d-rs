@@ -221,9 +221,15 @@ impl<F: Application> System<F> {
             return false;
         }
         self.strip_zero_triangles(p, fixed_ne.list);
-        // The tests of the lines 976 to 1020, `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of
-        // the line 1033, `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
-        if self.abort_tests(5) || self.self_symmetry_triangles(p, true) || self.abort_tests(1) {
+        // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
+        // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
+        // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
+        if self.abort_tests(3)
+            || self.equal_para_imply(p)
+            || self.abort_tests(2)
+            || self.self_symmetry_triangles(p, true)
+            || self.abort_tests(1)
+        {
             return false;
         }
         self.guard_concentric_and_tangent_pins(p);
@@ -282,8 +288,9 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_imply_equal_radius_pattern_diamonds(p);
-        // The tests of the lines 1434 to 1566, the rules of the lines 1577 to 1579, and the test of the line 1583.
-        if self.abort_tests(8) {
+        // The tests of the lines 1434 to 1566 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth, the
+        // rules of the lines 1577 to 1579, and the test of the line 1583.
+        if self.abort_tests(4) || self.add_offset_equal_parameters(p) || self.abort_tests(4) {
             return false;
         }
         self.guard_occ_circle_radius_distances(p);
@@ -311,7 +318,12 @@ impl<F: Application> System<F> {
             return false;
         }
         self.rt_spider(p);
-        if self.abort_tests(8) {
+        // `DCM2_prune_part_symmetries` (line 1915) comes after the seventh of the eight tests.
+        if self.abort_tests(7) {
+            return false;
+        }
+        self.stop_at_p_node_symmetries(p);
+        if self.abort_tests(1) {
             return false;
         }
         assert!(
