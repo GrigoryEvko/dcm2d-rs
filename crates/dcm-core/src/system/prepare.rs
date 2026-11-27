@@ -35,10 +35,13 @@ const STATUSES_MODE: i32 = 17703;
 /// The internal status `UNRESOLVED`, which `initialise` writes with `set_status(1, false)`.
 const UNRESOLVED: i32 = 1;
 
-/// The counters of the global data that the slice writes: `DCM2_global_data` (0x138 bytes at partition +2400).
+/// The counters of the global data: `DCM2_global_data` (0x138 bytes at partition +2400).
 ///
-/// `DCM2_global_data::zero` (0x5a6160) writes 0 into all of them. The other counters of the original count
-/// geometry types and node kinds that the slice does not have.
+/// `DCM2_global_data::zero` (0x5a6160) writes 0 into all of them. The port has each counter of `count_geometry`
+/// (0x5a6230) and of `count_dimension` (0x5a62e0). A text search of the decompiled functions found two functions
+/// that decrease a counter: `DCM2_midpt_star::remove_all` (0x6e56d0, +92) and `DCM2_t_node::erase` (0xb02470, +148
+/// and +152). The port has no port of the two functions. The search did not find all forms of the decrement, thus
+/// other decrements are possible (task B.5, open).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GlobalData {
     /// The count of the fixed g nodes (+0)
@@ -87,6 +90,44 @@ pub struct GlobalData {
     /// The count of the splines (+28): `count_geometry` for the type 5. The steps of the splines in `prepare` and in
     /// the pre-process return at once if it is 0.
     pub splines: i32,
+    /// The count of the parametric curves (+20): `count_geometry` for the type 4
+    pub parametrics: i32,
+    /// The count of the conics (+32): `count_geometry` for the type 6
+    pub conics: i32,
+    /// The count of the offset curves (+36): `count_geometry` for the types 18 to 21
+    pub offsets: i32,
+    /// The count of the scalable sets (+104): `count_geometry` for the type 7
+    pub scalable_sets: i32,
+    /// The count of the uni-scalable sets (+108): `count_geometry` for the type 8
+    pub uni_scalable_sets: i32,
+    /// The count of the bi-scalable sets (+112): `count_geometry` for the type 9
+    pub bi_scalable_sets: i32,
+    /// The count of the sets (+116): `count_geometry` for the type 10
+    pub sets: i32,
+    /// The count of the loop hub nodes of a 2D pattern (+120): `count_geometry` for the type 24
+    pub loop_hubs: i32,
+    /// The count of the distance sizes (+212): `count_geometry` for the type 11
+    pub distance_sizes: i32,
+    /// The count of the EQUAL_RADIUS constraints (+56): `count_dimension` for the type 12
+    pub equal_radii: i32,
+    /// The count of the EQUAL_DISTANCE constraints (+60): `count_dimension` for the type 13
+    pub equal_distances: i32,
+    /// The count of the EQUAL_ANGLE constraints (+64): `count_dimension` for the type 67
+    pub equal_angles: i32,
+    /// The count of the EQUAL_PARAMETER constraints (+68): `count_dimension` for the type 17
+    pub equal_parameters: i32,
+    /// The count of the EQUAL_T constraints (+72): `count_dimension` for the type 72
+    pub equal_ts: i32,
+    /// The count of the constraints of equal derivatives (+76): `count_dimension` for the types 19 to 22 and 36
+    pub equal_derivatives: i32,
+    /// The count of the NORMAL constraints (+96): `count_dimension` for the type 18
+    pub normals: i32,
+    /// The count of the ARC_LENGTH constraints (+100): `count_dimension` for the type 31
+    pub arc_lengths: i32,
+    /// The count of the lock constraints (+196): `count_dimension` for the types 32 to 34
+    pub locks: i32,
+    /// The count of the CURVE_LENGTH constraints (+200): `count_dimension` for the type 25
+    pub curve_lengths: i32,
 }
 
 impl GlobalData {
@@ -95,45 +136,83 @@ impl GlobalData {
         *self = Self::default();
     }
 
-    /// `DCM2_global_data::count_geometry(type)` (0x5a6230) for the slice: a circle adds 1 to +12, an ellipse 1 to +16,
-    /// a spline 1 to +28, a linear pattern 1 to +188, a circular pattern 1 to +192, a 2D pattern 1 to +84, and a relative transform 1 to
-    /// +164. A point and a line count nothing.
+    /// `DCM2_global_data::count_geometry(type)` (0x5a6230): add 1 to the counter of the type. O(1).
     ///
-    /// # Panics
+    /// | Type | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 16 | 17 | 18 to 21 | 24 | 25 | 26 |
+    /// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+    /// | Offset | +12 | +16 | +20 | +28 | +32 | +104 | +108 | +112 | +116 | +212 | +188 | +192 | +36 | +120 | +84 | +164 |
     ///
-    /// For the other types, which have their own counters (tasks B.3, B.4, and B.5).
+    /// The other types, for example a point and a line, count nothing. The stop of the port for the types that it
+    /// does not solve is `assert_counted_geometry`, before the count.
     pub fn count_geometry(&mut self, kind: GeometryKind) {
-        match kind.0 {
-            2 => self.circles += 1,
-            3 => self.ellipses += 1,
-            5 => self.splines += 1,
-            16 => self.linear_patterns += 1,
-            17 => self.circular_patterns += 1,
-            25 => self.patterns += 1,
-            26 => self.relative_transforms += 1,
-            other @ (4 | 6..=11 | 18..=21 | 24) => {
-                panic!("the geometry count of the type {other} comes with tasks B.3, B.4, and B.5")
-            }
-            _ => {}
-        }
+        let counter = match kind.0 {
+            2 => &mut self.circles,
+            3 => &mut self.ellipses,
+            4 => &mut self.parametrics,
+            5 => &mut self.splines,
+            6 => &mut self.conics,
+            7 => &mut self.scalable_sets,
+            8 => &mut self.uni_scalable_sets,
+            9 => &mut self.bi_scalable_sets,
+            10 => &mut self.sets,
+            11 => &mut self.distance_sizes,
+            16 => &mut self.linear_patterns,
+            17 => &mut self.circular_patterns,
+            18..=21 => &mut self.offsets,
+            24 => &mut self.loop_hubs,
+            25 => &mut self.patterns,
+            26 => &mut self.relative_transforms,
+            _ => return,
+        };
+        *counter += 1;
     }
 
-    /// `DCM2_global_data::count_dimension(type)` (0x5a62e0) for the types of the slice and the types that the
-    /// pre-resolve gate reads: 0 adds 1 to +40, 4 and 5 to +48, 7 to +44, 9 to +52, 16 to +80, 30 to +168, and 48 to +92. The
-    /// types 1, 2, and 6 have no counter. The port keeps no counter for the other types, which the slice does not
-    /// have (`add_d` stops for them).
+    /// `DCM2_global_data::count_dimension(type)` (0x5a62e0): add 1 to the counter of the type. O(1).
+    ///
+    /// | Type | 0 | 4, 5 | 7 | 9 | 12 | 13 | 16 | 17 | 18 | 19 to 22, 36 | 25 | 30 | 31 | 32 to 34 | 48 | 67 | 72 |
+    /// |---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+    /// | Offset | +40 | +48 | +44 | +52 | +56 | +60 | +80 | +68 | +96 | +76 | +200 | +168 | +100 | +196 | +92 | +64 | +72 |
+    ///
+    /// The other types, for example 1, 2, 3, and 6, count nothing. `add_d` stops only for the types 18 to 22 and 36.
     pub fn count_dimension(&mut self, kind: i32) {
         match kind {
             0 => self.distances += 1,
             4 | 5 => self.parallels += 1,
             7 => self.tangents += 1,
             9 => self.symmetric += 1,
+            12 => self.equal_radii += 1,
+            13 => self.equal_distances += 1,
             16 => self.patterned += 1,
+            17 => self.equal_parameters += 1,
+            18 => self.normals += 1,
+            19..=22 | 36 => self.equal_derivatives += 1,
+            25 => self.curve_lengths += 1,
             30 => self.type_30 += 1,
+            31 => self.arc_lengths += 1,
+            32..=34 => self.locks += 1,
             48 => self.midstar_centres += 1,
+            67 => self.equal_angles += 1,
+            72 => self.equal_ts += 1,
             _ => {}
         }
     }
+}
+
+/// The stop of the port before `count_geometry` (0x5a6230) for the geometry types that the port does not solve: 4,
+/// 6 to 11, 18 to 21, and 24. The original counts them. O(1).
+///
+/// The guards of the rules of `prune_overconstrained` that read these counters (the module `prune_rules`) stay
+/// correct also without this stop.
+///
+/// # Panics
+///
+/// For these types: tasks B.3, B.4, and B.5.
+pub(crate) fn assert_counted_geometry(kind: GeometryKind) {
+    assert!(
+        !matches!(kind.0, 4 | 6..=11 | 18..=21 | 24),
+        "the geometry type {} in a solve comes with tasks B.3, B.4, and B.5",
+        kind.0
+    );
 }
 
 /// `minsd a, b`: `a` if `a < b`, else `b`. A NaN operand gives `b`.
@@ -434,6 +513,7 @@ impl<F: Application> System<F> {
             node.flags_492 &= !4;
         }
         let (kind, fixed) = (self.geometries[node.geometry].kind, node.fixed);
+        assert_counted_geometry(kind);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);
         match fixed {
@@ -1105,6 +1185,159 @@ mod tests {
         }
         s.app.take_log();
         s
+    }
+
+    /// The counters of the global data in the sequence of their offsets, with the offset of each.
+    fn counters(d: &GlobalData) -> [(i32, i32); 31] {
+        [
+            (12, d.circles),
+            (16, d.ellipses),
+            (20, d.parametrics),
+            (28, d.splines),
+            (32, d.conics),
+            (36, d.offsets),
+            (40, d.distances),
+            (44, d.tangents),
+            (48, d.parallels),
+            (52, d.symmetric),
+            (56, d.equal_radii),
+            (60, d.equal_distances),
+            (64, d.equal_angles),
+            (68, d.equal_parameters),
+            (72, d.equal_ts),
+            (76, d.equal_derivatives),
+            (80, d.patterned),
+            (84, d.patterns),
+            (92, d.midstar_centres),
+            (96, d.normals),
+            (100, d.arc_lengths),
+            (104, d.scalable_sets),
+            (108, d.uni_scalable_sets),
+            (112, d.bi_scalable_sets),
+            (116, d.sets),
+            (120, d.loop_hubs),
+            (164, d.relative_transforms),
+            (168, d.type_30),
+            (188, d.linear_patterns),
+            (192, d.circular_patterns),
+            (196, d.locks),
+        ]
+    }
+
+    /// The offsets of the counters that are not 0.
+    fn written(d: &GlobalData) -> Vec<(i32, i32)> {
+        let mut out: Vec<_> = counters(d).into_iter().filter(|&(_, n)| n != 0).collect();
+        if d.distance_sizes != 0 {
+            out.push((212, d.distance_sizes));
+        }
+        if d.curve_lengths != 0 {
+            out.push((200, d.curve_lengths));
+        }
+        out
+    }
+
+    #[test]
+    fn count_geometry_writes_the_counter_of_the_switch_of_the_original() {
+        let table = [
+            (2, 12),
+            (3, 16),
+            (4, 20),
+            (5, 28),
+            (6, 32),
+            (7, 104),
+            (8, 108),
+            (9, 112),
+            (10, 116),
+            (11, 212),
+            (16, 188),
+            (17, 192),
+            (18, 36),
+            (19, 36),
+            (20, 36),
+            (21, 36),
+            (24, 120),
+            (25, 84),
+            (26, 164),
+        ];
+        for kind in -1..=28 {
+            let mut d = GlobalData::default();
+            d.count_geometry(GeometryKind(kind));
+            d.count_geometry(GeometryKind(kind));
+            let expected: Vec<_> = table
+                .iter()
+                .filter(|&&(t, _)| t == kind)
+                .map(|&(_, o)| (o, 2))
+                .collect();
+            assert_eq!(written(&d), expected, "the type {kind}");
+            d.zero();
+            assert_eq!(d, GlobalData::default());
+        }
+    }
+
+    #[test]
+    fn count_dimension_writes_the_counter_of_the_switch_of_the_original() {
+        let table = [
+            (0, 40),
+            (4, 48),
+            (5, 48),
+            (7, 44),
+            (9, 52),
+            (12, 56),
+            (13, 60),
+            (16, 80),
+            (17, 68),
+            (18, 96),
+            (19, 76),
+            (20, 76),
+            (21, 76),
+            (22, 76),
+            (36, 76),
+            (25, 200),
+            (30, 168),
+            (31, 100),
+            (32, 196),
+            (33, 196),
+            (34, 196),
+            (48, 92),
+            (67, 64),
+            (72, 72),
+        ];
+        for kind in -1..=80 {
+            let mut d = GlobalData::default();
+            d.count_dimension(kind);
+            let expected: Vec<_> = table
+                .iter()
+                .filter(|&&(t, _)| t == kind)
+                .map(|&(_, o)| (o, 1))
+                .collect();
+            assert_eq!(written(&d), expected, "the type {kind}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "the geometry type 19 in a solve comes with tasks B.3, B.4, and B.5")]
+    fn an_offset_curve_stops_before_the_count() {
+        for kind in [0, 1, 2, 3, 5, 12, 16, 17, 25, 26] {
+            assert_counted_geometry(GeometryKind(kind));
+        }
+        assert_counted_geometry(GeometryKind::OFFSET_ELLIPSE);
+    }
+
+    #[test]
+    fn the_initialise_counts_an_equal_radius() {
+        let mut s = system(&[
+            (1, Shape::Circle([0.0, 0.0], 1.0)),
+            (2, Shape::Circle([3.0, 0.0], 1.0)),
+            (3, Shape::Point([0.0, 0.0])),
+            (4, Shape::Point([1.0, 0.0])),
+        ]);
+        let g: Vec<_> = unknown(&s).into_iter().rev().collect();
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::EqualRadius, 0.0));
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("an equal radius");
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let data = s.partitions[main].global_data;
+        assert_eq!((data.equal_radii, data.circles, data.equal_distances), (1, 2, 0));
     }
 
     #[test]

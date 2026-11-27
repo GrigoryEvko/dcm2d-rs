@@ -17,13 +17,10 @@
 //! | 571 | `process_normal_constraints` (0x73e7f0) | +96 is not 0 | the same |
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
-//! | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 | `count_geometry` stops for the types 18 to 21 |
-//! | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of the set counts +104, +108, and +112 is not 0 | `count_geometry` stops for the types 7 to 9 |
+//! | 403, 660, 666, 909, 1314, 2099 | the rules of the geometry counts | refer to `guard_geometry_count_rules` | `assert_counted_geometry` (module `prepare`) and the guard |
 //! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
-//! | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the count +20 (the type 4) is not 0 | `count_geometry` stops for the type 4 |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
-//! | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 | `count_geometry` stops for the types 18 to 21 |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
@@ -44,7 +41,6 @@
 //! | 804 | `DCM2_add_implied_line_point_coincidences` (0x9f2340) | none |
 //! | 813, 858 | `DCM2_equivalent_and_symmetric` (0xa62220), `DCM2_symmetry_implies_identical` (0xa6bbd0) | +52 is not 0 |
 //! | 819, 849 | `DCM2_prune_implied_identical_circles` (0xa3bd00), `DCM2_prune_implied_concentric_circles` (0xa36eb0) | the circle count (+12) is not 0 |
-//! | 828 | `DCM2_imply_identical_ellipses` (0xa36ab0) | the ellipse count (+16) is not 0 |
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
 //! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10) | none |
@@ -63,16 +59,17 @@
 //! | 1295 | `DCM2_constraints_implied_by_equal_radii` (0x8db5f0) | its third argument |
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
-//! The port does not read the other rules of the lines 1283 to 2271. The relative transform agent owns the rules with
-//! the relative transforms and the EQUAL_RELATIVE_TRANSFORM count (+168), for example the part of
-//! `DCM2_prune_identical_pins` (0x847510) for +168.
+//! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
+//!
+//! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
+//! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
 
 use dcm_frustum::app::Application;
 
-use super::nodes::DNode;
+use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::options::keys::X2D_BEHAVIOUR;
 
@@ -98,6 +95,45 @@ impl<F: Application> System<F> {
     fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+    }
+
+    /// The guard of the rules of `prune_overconstrained` (0x644410) that act only with a count of the geometry types 4,
+    /// 7 to 10, or 18 to 21. The port calls it at the start of the prune, because no rule of the port changes these
+    /// counters. O(1).
+    ///
+    /// | Line | Rule | Entry test |
+    /// |---|---|---|
+    /// | 403 | `prune_identity` (+2508) and `DCM2_move_passive_in_set` (before the loop) | +116, +104, +108, or +112 more than 0 |
+    /// | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 |
+    /// | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of +104, +108, and +112 is not 0 |
+    /// | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the parametric count (+20) is not 0 |
+    /// | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 |
+    ///
+    /// The stop [`super::prepare::assert_counted_geometry`] stops before such a count, thus this guard stops only
+    /// without that stop.
+    ///
+    /// # Panics
+    ///
+    /// For a count that is not 0: tasks B.3 and B.5.
+    pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        let rows = [
+            (
+                data.sets + data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets,
+                "DCM2_move_passive_in_set before the rules of prune_overconstrained (0x644410, decompiled line 403)",
+            ),
+            (
+                data.offsets,
+                "DCM2_process_offset_angle_constraints (0xa36b40) and DCM2_constraints_implied_by_offsets (0xa1eb30)",
+            ),
+            (data.parametrics, "DCM2_imply_in_parallel_with_dependence (0xa1e2c0)"),
+        ];
+        for (count, rule) in rows {
+            assert!(
+                count == 0,
+                "{rule}: the rule can act with the count {count} (tasks B.3 and B.5)"
+            );
+        }
     }
 
     /// The guard of the two calls `DCM2_process_zero_distance_rigid(globals, list, system_dimension_list)` (0xa0dd50,
@@ -269,21 +305,108 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The guard of the PATTERNED part of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696
-    /// of `prune_overconstrained`). O(1).
+    /// The guard of `DCM2_imply_identical_ellipses(unknown_list, system_dimension_list, global data)` (0xa36ab0,
+    /// decompiled line 828 of `prune_overconstrained`). O(d).
     ///
-    /// The rule returns at once if the global data count of the PATTERNED constraints (+80) and the count of the
-    /// EQUAL_RELATIVE_TRANSFORM constraints (+168) are both 1 or less. Else it looks for two pins (the bonds of the
-    /// type 42) between identical geometries. The count +168 belongs to the relative transform agent.
+    /// The rule returns at once if the ellipse count (+16) is 0. The static `imply_identical_ellipses_one(e, list)`
+    /// (0xa26a90) on each ellipse e returns at once if +16 is 1 or less. Else it puts the active CONCENTRIC bonds of
+    /// the concentric point of e (`DCM2_g_node::concentric_point(e, 0)`) and of e on a stack. For each bond to an
+    /// ellipse f with no identity class (+144) or a class different from e, the rule reads `allowed_implication`,
+    /// `parallel`, `perpendicular`, and `tangent_to`. Then it can make an IDENTICAL (8) between e and f, or keep the
+    /// bond for the second part, which can also make an IDENTICAL.
+    ///
+    /// Each path that acts needs an active CONCENTRIC with an ellipse at one end (e or f). The port has no
+    /// `concentric_point`, thus the guard stops for each such CONCENTRIC of `dimension_list` and
+    /// `system_dimension_list`. It can stop also where the original does not act.
     ///
     /// # Panics
     ///
-    /// For more than one PATTERNED constraint: task B.4.
+    /// For an active CONCENTRIC with an ellipse at one end, if +16 is more than 1: task B.4.
+    pub(crate) fn guard_imply_identical_ellipses(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.ellipses <= 1 {
+            return;
+        }
+        for d in self.prune_d_nodes(p) {
+            let node = &self.d_nodes[d];
+            let active = node.bonds.iter().any(|&h| !self.bonds[h].passive);
+            let ellipse = node
+                .bonds
+                .iter()
+                .any(|&h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::ELLIPSE);
+            assert!(
+                node.kind != ConstraintKind::CONCENTRIC || !active || !ellipse,
+                "DCM2_imply_identical_ellipses (0xa36ab0) for a CONCENTRIC of an ellipse comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696 of
+    /// `prune_overconstrained`). O(n·k²) for n nodes with k pins each.
+    ///
+    /// The rule returns at once if the PATTERNED count (+80) and the EQUAL_RELATIVE_TRANSFORM count (+168) are both 1
+    /// or less. Else the static `prune_identical_pins(list, flag)` (0x846310) reads each node of the list with the
+    /// type bits 0x40F (a point, a line, a circle, an ellipse, or a fixed-radius circle) that has no flag. It flags the
+    /// node and its identicals, and puts the active bonds of the types 42 (a pin of a pattern star) and 64
+    /// (`EQUAL_RELATIVE_TRANSFORM_END`) on a stack. The partner of a bond is slot 277 of its d node (the other end
+    /// of the star). For a bond i whose partner has no class (+144) or a class different from the node, each bond j
+    /// after i with a partner of the same class (more than 0) goes to the tests of slot 279, slot 289, slot 294, and
+    /// slot 367 (task B.4). These tests can make the d node of j passive (slot 58 with 14), or merge two patterns
+    /// (slot 374). Then each circular pattern (17) of the list gets slot 138 and slot 373.
+    ///
+    /// The guard does not have the flag of the identicals, thus it reads also the nodes that the original does not
+    /// read. Measured with `gdb` in `p4_relative_transform` (+168 is 3): the rule puts 4 bonds on the stack, and no
+    /// pair goes to slot 279.
+    ///
+    /// # Panics
+    ///
+    /// For a pair of bonds that goes to slot 279, and for a circular pattern in the list: task B.4.
     pub(crate) fn guard_prune_identical_pins(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.patterned <= 1 && data.type_30 <= 1 {
+            return;
+        }
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        for &g in &nodes {
+            if self.geometry(g).kind.type_bit() & 0x40F == 0 {
+                continue;
+            }
+            let class = self.g_nodes[g].identity_class;
+            let partners: Vec<i32> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                .into_iter()
+                .filter(|&h| !self.bonds[h].passive && matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 42 | 64))
+                .map(|h| self.identity_class_of_pin_partner(self.bonds[h].d_node, g))
+                .collect();
+            for (i, &ci) in partners.iter().enumerate() {
+                if ci > 0 && ci == class {
+                    continue;
+                }
+                assert!(
+                    partners[i + 1..].iter().all(|&cj| cj <= 0 || cj != ci),
+                    "DCM2_prune_identical_pins (0x847510) for two pins to one identity class comes with task B.4"
+                );
+            }
+        }
         assert!(
-            self.partitions[p].global_data.patterned <= 1,
-            "DCM2_prune_identical_pins (0x847510) with more than one PATTERNED constraint comes with task B.4"
+            nodes
+                .iter()
+                .all(|&g| self.geometry(g).kind != GeometryKind::CIRCULAR_PATTERN),
+            "slot 138 and slot 373 of a circular pattern in DCM2_prune_identical_pins (0x847510) come with task B.4"
         );
+    }
+
+    /// The identity class (+144) of `DCM2_h_node::star_partner` (0x61dd70, slot 277 of the d node) for the bond of
+    /// `d` on `g`: the other end of the pattern star or of the equal relative transform star of `d`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` has no such star, or if `g` is not an end of the star (the original reads a null partner).
+    fn identity_class_of_pin_partner(&self, d: Id<DNode>, g: Id<GNode>) -> i32 {
+        let partner = self
+            .pattern_star_of_d(d)
+            .or_else(|| self.ert_star_of_d(d))
+            .and_then(|star| self.star_partner_of(star, g))
+            .expect("slot 277 of a pin gives the other end of its star");
+        self.g_nodes[partner].identity_class
     }
 }
 
@@ -470,13 +593,128 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_prune_identical_pins (0x847510)")]
-    fn two_patterned_constraints_stop_at_the_identical_pins_rule() {
+    #[should_panic(expected = "DCM2_imply_in_parallel_with_dependence (0xa1e2c0): the rule can act with the count 1")]
+    fn a_parametric_count_stops_at_the_geometry_count_rules() {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         let main = s.main;
-        s.partitions[main].global_data.patterned = 1;
+        s.guard_geometry_count_rules(main);
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::PARAMETRIC);
+        s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_process_offset_angle_constraints (0xa36b40)")]
+    fn an_offset_count_stops_at_the_geometry_count_rules() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::OFFSET_SPLINE);
+        s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_move_passive_in_set before the rules")]
+    fn a_set_count_stops_at_the_geometry_count_rules() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::UNI_SCALABLE_SET);
+        s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_identical_ellipses (0xa36ab0) for a CONCENTRIC of an ellipse")]
+    fn two_concentric_ellipses_stop_at_the_identical_ellipses_rule() {
+        let ellipses = [
+            Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0),
+            Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0),
+        ];
+        let (mut s, _, d) = two_with_dimension(&ellipses, DType::Concentric, 0.0);
+        let main = s.main;
+        // One ellipse in the count: the rule returns at once.
+        s.partitions[main].global_data.ellipses = 1;
+        s.guard_imply_identical_ellipses(main);
+        s.partitions[main].global_data.ellipses = 2;
+        // A CONCENTRIC with the two bonds passive gives no test.
+        let bonds = s.d_nodes[d].bonds;
+        for h in bonds {
+            s.bonds[h].passive = true;
+        }
+        s.guard_imply_identical_ellipses(main);
+        s.bonds[bonds[1]].passive = false;
+        s.guard_imply_identical_ellipses(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_identical_ellipses (0xa36ab0) for a CONCENTRIC of an ellipse")]
+    fn an_ellipse_concentric_to_a_point_stops_at_the_identical_ellipses_rule() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Concentric, 0.0));
+        app.dimensions.insert(11, (DType::Concentric, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        // A CONCENTRIC of two points gives no test.
+        s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a concentric");
+        let main = s.main;
+        s.partitions[main].global_data.ellipses = 2;
+        s.guard_imply_identical_ellipses(main);
+        s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a concentric");
+        s.guard_imply_identical_ellipses(main);
+    }
+
+    /// The points A (1), B (2), and C (3), and the two EQUAL_RELATIVE_TRANSFORM d nodes 20 (A, B, transform 10) and
+    /// 21 (A, C, transform 11), with their stars. Return the system and the three points.
+    fn two_relative_transforms_from_one_point() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, x) in [(1, 0.0), (2, 1.0), (3, 2.0)] {
+            s.app.shapes.insert(a, Shape::Point([x, 0.0]));
+        }
+        for t in [10, 11] {
+            s.app
+                .relative_transforms
+                .insert(t, [[1.0, 0.0, 0.5], [0.0, 1.0, 1.5], [0.0, 0.0, 1.0]]);
+        }
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        for (ad, t, other) in [(20, 10, g[1]), (21, 11, g[2])] {
+            s.app.dimensions.insert(ad, (DType::EqualRelativeTransform, 0.0));
+            let node = s.add_relative_transform(AppPtr::from_addr(t)).expect("a transform");
+            let d = s.add_d3(AppPtr::from_addr(ad), g[0], other, node).expect("a d node");
+            s.activate(d);
+        }
+        (s, g)
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_identical_pins (0x847510) for two pins to one identity class")]
+    fn two_relative_transforms_to_one_identity_class_stop_at_the_identical_pins_rule() {
+        let (mut s, g) = two_relative_transforms_from_one_point();
+        let main = s.main;
+        assert!(s.partitions[main].global_data.type_30 >= 2);
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 6;
         s.guard_prune_identical_pins(main);
-        s.partitions[main].global_data.patterned = 2;
+        // The partners in the class of the node itself give no test.
+        s.g_nodes[g[0]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        s.guard_prune_identical_pins(main);
+        s.g_nodes[g[0]].identity_class = 1;
+        s.guard_prune_identical_pins(main);
+    }
+
+    #[test]
+    fn one_relative_transform_returns_at_once_from_the_identical_pins_rule() {
+        let (mut s, g) = two_relative_transforms_from_one_point();
+        let main = s.main;
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        s.partitions[main].global_data.type_30 = 1;
         s.guard_prune_identical_pins(main);
     }
 }
