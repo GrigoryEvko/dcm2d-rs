@@ -250,6 +250,61 @@ fn the_journals_of_the_port_agree_with_the_records() {
     }
 }
 
+/// Return the number of callbacks in the log of a run.
+fn callbacks(run: &dcm_oracle::port::PortRun) -> usize {
+    run.log
+        .entries
+        .iter()
+        .filter(|entry| matches!(entry, dcm_oracle::Entry::Callback { .. }))
+        .count()
+}
+
+/// Measure the time of the COMSOL scenario with the most callbacks on the core path (`PortRunner`), with no journal:
+/// thus the cost of the journal work of each callback. The port can stop at a step of the scenario, but each run stops
+/// at the same step. Run it in release mode with
+/// `cargo test --release -p dcm-oracle --test journal -- --ignored --nocapture the_time`. O(n) in the scenarios.
+#[test]
+#[ignore = "a measurement of the time, not a test of a result"]
+fn the_time_of_a_long_scenario_with_no_journal() {
+    const RUNS: u32 = 30;
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let mut files: Vec<String> = std::fs::read_dir(directory)
+        .expect("read the scenario directory")
+        .filter_map(|entry| {
+            let name = entry.expect("read a directory entry").file_name();
+            let name = name.to_str()?.strip_suffix(".json")?.to_owned();
+            name.starts_with("x2_comsol_").then_some(name)
+        })
+        .collect();
+    files.sort();
+    // A stop of the port is a panic: the text of the hook goes away, thus it does not add to the time.
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|_| {}));
+    let (count, scenario) = files
+        .iter()
+        .map(|file| read_scenario(file, false))
+        .map(|scenario| {
+            let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+            (callbacks(&run), scenario)
+        })
+        .max_by_key(|(count, _)| *count)
+        .expect("the directory has COMSOL scenarios");
+    let mut best = f64::INFINITY;
+    for _ in 0..RUNS {
+        let start = std::time::Instant::now();
+        let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+        best = best.min(start.elapsed().as_secs_f64());
+        assert_eq!(callbacks(&run), count, "each run has the same callbacks");
+    }
+    std::panic::set_hook(hook);
+    println!(
+        "{} on the core path: the best of {RUNS} runs is {:.3} ms, with {count} callbacks ({:.1} ns for each callback)",
+        scenario.name,
+        best * 1e3,
+        best * 1e9 / f64::from(u32::try_from(count).expect("a small count"))
+    );
+}
+
 /// The normal form of each journal of the original agrees with its record, which a different process wrote.
 #[test]
 fn the_journals_of_the_original_agree_with_the_records() {

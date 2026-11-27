@@ -10,6 +10,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
+use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
@@ -197,10 +198,8 @@ pub const fn indent(depth: i32) -> &'static str {
     }
 }
 
-/// The state of a journaller.
+/// The state of a journaller that the mutex holds.
 struct State {
-    /// The last line number (journaller +44). The first number is 0
-    line: i32,
     /// The open journal file
     file: Option<JournalFile>,
     /// The names of the files that this journaller opened before (journaller +48): an open appends to them
@@ -217,18 +216,33 @@ struct State {
     guessed: Option<String>,
 }
 
+/// The state of a journaller: the parts that a call with no open file reads with no lock, and the mutex.
+///
+/// A call with no open file reads only the atomics (the fast path). Thus a callback of an application that never opens
+/// a journal takes no lock and makes no clone of the journaller.
+struct Shared {
+    /// The last line number (journaller +44). The first number is 0
+    line: AtomicI32,
+    /// The mutex holds a file. Only [`Journaller::open`] and [`Journaller::close`] change it, with the lock
+    open: AtomicBool,
+    /// The mutex holds a guess: thus each subsequent guess has no effect
+    guessed: AtomicBool,
+    /// The other parts. Each line holds the lock while it writes, as `begin_entry` and `jendl` hold the mutex jfile +32
+    state: Mutex<State>,
+}
+
 /// The journaller of one system: `D3U_journaller` (globals +0 of the manager). A clone refers to the same journaller.
 #[derive(Clone)]
 pub struct Journaller {
-    /// The state. Each line holds the lock while it writes, as `begin_entry` and `jendl` hold the mutex jfile +32
-    state: Arc<Mutex<State>>,
+    /// The state
+    shared: Arc<Shared>,
 }
 
 impl core::fmt::Debug for Journaller {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let state = self.lock();
         f.debug_struct("Journaller")
-            .field("line", &state.line)
+            .field("line", &self.last_line())
             .field("file", &state.file)
             .finish_non_exhaustive()
     }
@@ -246,25 +260,34 @@ impl Journaller {
     #[must_use]
     pub fn new(clock: Box<dyn Clock>) -> Self {
         Self {
-            state: Arc::new(Mutex::new(State {
-                line: -1,
-                file: None,
-                opened: Vec::new(),
-                clock,
-                frustum: true,
-                name: String::new(),
-                options: (0, 0),
-                guessed: None,
-            })),
+            shared: Arc::new(Shared {
+                line: AtomicI32::new(-1),
+                open: AtomicBool::new(false),
+                guessed: AtomicBool::new(false),
+                state: Mutex::new(State {
+                    file: None,
+                    opened: Vec::new(),
+                    clock,
+                    frustum: true,
+                    name: String::new(),
+                    options: (0, 0),
+                    guessed: None,
+                }),
+            }),
         }
     }
 
     /// Tell the journaller that the call `name` took a line number with no known rule (a call with no port of its
-    /// lines). If no file is open, keep the first such name: refer to [`Self::guessed`].
+    /// lines). If no file is open, keep the first such name: refer to [`Self::guessed`]. After the first guess, and
+    /// while a file is open, the function takes no lock.
     pub fn guess(&self, name: &str) {
+        if self.shared.guessed.load(Ordering::Relaxed) || self.is_open() {
+            return;
+        }
         let mut state = self.lock();
         if state.file.is_none() && state.guessed.is_none() {
             state.guessed = Some(name.to_owned());
+            self.shared.guessed.store(true, Ordering::Relaxed);
         }
     }
 
@@ -296,7 +319,7 @@ impl Journaller {
     /// Return an address that identifies this journaller. It stays the same for the life of the journaller.
     #[must_use]
     pub fn address(&self) -> usize {
-        Arc::as_ptr(&self.state).addr()
+        Arc::as_ptr(&self.shared).addr()
     }
 
     /// Tell if the frustum calls write lines: the byte globals +144 of the open (`open_journal_file`, 0x698840).
@@ -305,39 +328,48 @@ impl Journaller {
     }
 
     /// Start a frustum call: as [`Self::call`] with no system, but the call writes lines only if the frustum calls
-    /// write lines.
+    /// write lines. With no open file, the function takes no lock.
     pub fn frustum_call(&self, name: &'static str) -> Call {
         let mut call = self.call(name, 0);
-        let frustum = self.lock().frustum;
-        if call.active && !frustum {
-            self.with_file(|file| file.depth -= 1);
-            call.active = false;
+        if call.journaller.is_some() {
+            let mut state = self.lock();
+            if !state.frustum {
+                if let Some(file) = state.file.as_mut() {
+                    file.depth -= 1;
+                }
+                call.journaller = None;
+            }
         }
         call
     }
 
     /// Lock the state. A panic during a line leaves the state usable.
     fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+        self.shared
+            .state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
     }
 
-    /// Increment the line counter and return the new number: `D3U_journaller::next_line` (0xb6aff0). O(1).
+    /// Increment the line counter and return the new number: `D3U_journaller::next_line` (0xb6aff0). O(1), with no
+    /// lock. The original does `mov`, `add`, `mov` with no `lock` prefix, thus two threads can get the same number. The
+    /// relaxed load and store give the same instructions.
     pub fn next_line(&self) -> i32 {
-        let mut state = self.lock();
-        state.line += 1;
-        state.line
+        let line = self.shared.line.load(Ordering::Relaxed) + 1;
+        self.shared.line.store(line, Ordering::Relaxed);
+        line
     }
 
     /// Return the last line number: `D3U_journaller::last_line` (0xb6afe0).
     #[must_use]
     pub fn last_line(&self) -> i32 {
-        self.lock().line
+        self.shared.line.load(Ordering::Relaxed)
     }
 
-    /// Return `true` if a journal file is open.
+    /// Return `true` if a journal file is open. The function takes no lock.
     #[must_use]
     pub fn is_open(&self) -> bool {
-        self.lock().file.is_some()
+        self.shared.open.load(Ordering::Acquire)
     }
 
     /// Return `true` if this journaller opened the file `name` before.
@@ -355,11 +387,16 @@ impl Journaller {
         }
         name.clone_into(&mut state.name);
         state.file = Some(file);
+        self.shared.open.store(true, Ordering::Release);
     }
 
     /// Close the journal file (`D3U_journaller::close_journal_file`, 0xb6a940). A journal with no file does nothing.
     pub fn close(&self) {
-        let file = self.lock().file.take();
+        let file = {
+            let mut state = self.lock();
+            self.shared.open.store(false, Ordering::Release);
+            state.file.take()
+        };
         if let Some(mut file) = file {
             let _ = file.wrapper.end_line(&mut *file.out);
             let _ = file.out.flush();
@@ -374,35 +411,40 @@ impl Journaller {
     }
 
     /// Start a call: take a line number, and increment the depth if a file is open. `system` is the address of the
-    /// system object, or 0 for a frustum call (no `->` in the line).
+    /// system object, or 0 for a frustum call (no `->` in the line). With no open file, the function takes no lock and
+    /// makes no clone of the journaller.
     pub fn call(&self, name: &'static str, system: usize) -> Call {
-        let mut state = self.lock();
-        state.line += 1;
-        let line = state.line;
-        let active = state.file.as_mut().map(|file| file.depth += 1).is_some();
-        Call {
-            journaller: self.clone(),
+        let mut call = Call {
+            journaller: None,
             name,
             system,
-            line,
-            active,
+            line: 0,
             start: None,
+        };
+        if !self.is_open() {
+            call.line = self.next_line();
+            return call;
         }
+        let mut state = self.lock();
+        call.line = self.next_line();
+        if let Some(file) = state.file.as_mut() {
+            file.depth += 1;
+            call.journaller = Some(self.clone());
+        }
+        call
     }
 }
 
 /// One call in the journal: `D3U_journal` (the object of one wrapper call). The drop decrements the depth.
 pub struct Call {
-    /// The journaller
-    journaller: Journaller,
+    /// The journaller, if a file was open at the start of the call. A call with no file holds no journaller
+    journaller: Option<Journaller>,
     /// The entry name (+8)
     name: &'static str,
     /// The address of the system, or 0 (+16)
     system: usize,
     /// The line number (+24)
     line: i32,
-    /// A file was open at the start of the call
-    active: bool,
     /// The time of the first line end (+32 and +40)
     start: Option<f64>,
 }
@@ -426,17 +468,15 @@ impl Call {
     /// Return `true` if the call writes lines: a file was open at its start and is open at this time.
     #[must_use]
     pub fn writes(&self) -> bool {
-        self.active && self.journaller.is_open()
+        self.journaller.as_ref().is_some_and(Journaller::is_open)
     }
 
     /// Write one line of the call: the start of the entry, the tokens of `write`, and the end (`jendl`, 0xb6d290).
     /// The first line has no time. The second line gives the time since the end of the first line. If no file is open,
     /// the function does nothing and does not call `write`.
     pub fn line(&mut self, write: impl FnOnce(&mut Line<'_>)) {
-        if !self.active {
-            return;
-        }
-        let mut state = self.journaller.lock();
+        let Some(journaller) = &self.journaller else { return };
+        let mut state = journaller.lock();
         let now = state.clock.now();
         let Some(file) = state.file.as_mut() else { return };
         let mut line = Line {
@@ -465,16 +505,16 @@ impl Call {
 
     /// Write a comment line with the indent of the depth, if a file is open.
     pub fn comment(&self, text: &str) {
-        if self.active {
-            self.journaller.with_file(|file| file.write_comment(text));
+        if let Some(journaller) = &self.journaller {
+            journaller.with_file(|file| file.write_comment(text));
         }
     }
 }
 
 impl Drop for Call {
     fn drop(&mut self) {
-        if self.active {
-            self.journaller.with_file(|file| file.depth -= 1);
+        if let Some(journaller) = &self.journaller {
+            journaller.with_file(|file| file.depth -= 1);
         }
     }
 }
@@ -874,5 +914,58 @@ mod tests {
         assert_eq!(journaller.last_line(), 1);
         assert!(!journaller.is_open());
         journaller.close();
+    }
+
+    #[test]
+    fn a_call_with_no_file_holds_no_clone_of_the_journaller() {
+        let journaller = Journaller::new(Box::new(FixedClock(0.0)));
+        let call = journaller.frustum_call("DCM_point_point");
+        assert_eq!(Arc::strong_count(&journaller.shared), 1, "the fast path makes no clone");
+        assert_eq!(call.number(), 0);
+        drop(call);
+        let memory = Memory::default();
+        journaller.open("a.jou", JournalFile::new(Box::new(memory.clone()), true));
+        let mut call = journaller.call("DCM_fix", 0x10);
+        assert_eq!(
+            Arc::strong_count(&journaller.shared),
+            2,
+            "a call with a file holds the journaller"
+        );
+        call.line(|_| {});
+        drop(call);
+        journaller.close();
+        assert!(!journaller.is_open());
+        let mut call = journaller.call("DCM_fix", 0x10);
+        call.line(|_| panic!("the file is closed"));
+        assert_eq!(call.number(), 2);
+        assert_eq!(memory.text(), "1 %0x10 -> DCM_fix ( )\n");
+    }
+
+    /// Measure the time of the journal work of one callback with no open file: the work of `one_pointer` and of
+    /// `unported` in the frustum adapter of `dcm-core`. Run it in release mode with
+    /// `cargo test --release -p d3u -- --ignored --nocapture the_cost`.
+    #[test]
+    #[ignore = "a measurement of the time, not a test of a result"]
+    fn the_cost_of_a_callback_with_no_file() {
+        const N: i32 = 10_000_000;
+        let journaller = Journaller::new(Box::new(FixedClock(0.0)));
+        let start = std::time::Instant::now();
+        for _ in 0..N {
+            let mut call = std::hint::black_box(journaller.frustum_call("DCM_point_point"));
+            assert!(!call.writes());
+            call.line(|l| {
+                l.pointer(1);
+            });
+            call.line(|l| {
+                l.pointer(1).returning();
+            });
+            drop(call);
+            let call = std::hint::black_box(journaller.frustum_call("DCM_v_status"));
+            assert!(!call.writes());
+            journaller.guess("DCM_v_status");
+        }
+        let nanoseconds = start.elapsed().as_secs_f64() * 1e9 / f64::from(2 * N);
+        assert_eq!(journaller.last_line(), 2 * N - 1);
+        println!("the journal work of one callback with no file: {nanoseconds:.2} ns");
     }
 }
