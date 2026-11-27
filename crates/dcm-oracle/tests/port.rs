@@ -56,7 +56,8 @@ struct Compared {
     name: String,
     /// The number of compared entries that agree: the length of the log of the port, or the index of the known
     /// difference if the variant has one. The entries after a known difference do not agree, thus they do not count
-    /// for the floor.
+    /// for the floor. An unfinished run of identical entries at the end of the log does not count either (refer to
+    /// [`unfinished_run`]).
     count: usize,
     /// Where the port stopped, in words
     stop: String,
@@ -95,7 +96,17 @@ fn compare(file: &str, queries: bool) -> Compared {
         || "the port did all steps".to_owned(),
         |stop| format!("the port stopped at step {} ({}): {}", stop.index, stop.op, stop.cause),
     );
-    eprintln!("{}: {} entries compared. {stop}", scenario.name, run.log.entries.len());
+    let tail = unfinished_run(&run.log.entries, &expected.entries, run.stop.is_some());
+    let unchecked = if tail == 0 {
+        String::new()
+    } else {
+        format!(" The last {tail} entries are an unfinished run of identical entries, thus they do not count.")
+    };
+    eprintln!(
+        "{}: {} entries compared.{unchecked} {stop}",
+        scenario.name,
+        run.log.entries.len()
+    );
     assert!(
         run.log.entries.len() > CREATION,
         "{}: the port did no call. {stop}",
@@ -104,7 +115,7 @@ fn compare(file: &str, queries: bool) -> Compared {
     expected.entries.truncate(run.log.entries.len());
     let difference = first_difference(&expected, &run.log);
     let known = KNOWN_DIFFERENCES.iter().find(|(name, ..)| *name == scenario.name);
-    let mut count = run.log.entries.len();
+    let mut count = run.log.entries.len() - tail;
     match (difference, known) {
         (None, None) => {}
         (Some(difference), Some(&(_, index, task))) if difference.index == index => {
@@ -112,7 +123,7 @@ fn compare(file: &str, queries: bool) -> Compared {
                 "{}: the known difference at entry {index} remains ({task})",
                 scenario.name
             );
-            count = index;
+            count = count.min(index);
         }
         (Some(difference), _) => panic!(
             "{}: the port is different from the original. {stop}\n{difference}",
@@ -128,6 +139,55 @@ fn compare(file: &str, queries: bool) -> Compared {
         count,
         stop,
     }
+}
+
+/// The number of entries at the end of the log of the port that are an unfinished run of identical entries.
+///
+/// The run is unfinished if the port stopped and the record goes on with the same entry as the last entry of the
+/// port. Each entry of such a run agrees with the record, but the comparison cannot know if the port gives the same
+/// number of them. For example, in the tenth solve of `x2_comsol_model1` the record has 339 identical `abort_dcm`
+/// entries. A port that stopped after 284 of them agreed, but it did one pass of the prune rules less than the
+/// original. Thus the entries of an unfinished run do not count for the floor. The result is 0 if the port did all
+/// steps, or if the next entry of the record is a different entry. O(k) for k entries in the run.
+fn unfinished_run(port: &[Entry], record: &[Entry], stopped: bool) -> usize {
+    let Some(last) = port.last() else {
+        return 0;
+    };
+    if !stopped || record.get(port.len()) != Some(last) {
+        return 0;
+    }
+    port.iter().rev().take_while(|entry| *entry == last).count()
+}
+
+/// A run that goes on in the record does not count. A run that ends where the port stopped, or a log of a port that did
+/// all steps, counts in full.
+#[test]
+fn an_unfinished_run_of_identical_entries_does_not_count() {
+    let entry = |name: &str| Entry::Callback {
+        name: name.to_owned(),
+        args: Vec::new(),
+        out: Vec::new(),
+        result: None,
+    };
+    let port = [entry("transform"), entry("abort_dcm"), entry("abort_dcm")];
+    let longer = [
+        entry("transform"),
+        entry("abort_dcm"),
+        entry("abort_dcm"),
+        entry("abort_dcm"),
+        entry("transform"),
+    ];
+    let ended = [
+        entry("transform"),
+        entry("abort_dcm"),
+        entry("abort_dcm"),
+        entry("transform"),
+    ];
+    assert_eq!(unfinished_run(&port, &longer, true), 2);
+    assert_eq!(unfinished_run(&port, &longer, false), 0);
+    assert_eq!(unfinished_run(&port, &ended, true), 0);
+    assert_eq!(unfinished_run(&port, &port, true), 0);
+    assert_eq!(unfinished_run(&[], &longer, true), 0);
 }
 
 /// Make one test for a scenario and one for its variant with the query callbacks, and the list `TESTED` of the
@@ -250,14 +310,18 @@ const FLOORS_VARIABLE: &str = "DCM_ORACLE_FLOORS";
 ///
 /// The test compares each scenario variant again, with no floor. A variant with a difference from its record gives no
 /// count, thus its row does not change. Each other row gets the maximum of its previous floor and its count. The test
-/// prints each row that it increased, the number of rows, and the sum of the floors. Run it with
+/// prints each row that it changed, the number of rows, and the sum of the floors. Run it with
 /// `DCM_ORACLE_FLOORS=1 cargo test -p dcm-oracle --test port write_the_floors -- --nocapture`. O(v log v) for v
 /// scenario variants, plus the comparisons.
+///
+/// With `DCM_ORACLE_FLOORS=exact`, each row with a count gets its count exactly, and a floor can decrease (refer to
+/// `dcm_oracle::floors::reset`). Use it only when the rule that counts the entries changes.
 #[test]
 fn write_the_floors() {
-    if std::env::var_os(FLOORS_VARIABLE).is_none() {
+    let Some(mode) = std::env::var_os(FLOORS_VARIABLE) else {
         return;
-    }
+    };
+    let exact = mode == "exact";
     let mut counts = BTreeMap::new();
     for &file in TESTED {
         for queries in [false, true] {
@@ -272,10 +336,19 @@ fn write_the_floors() {
             }
         }
     }
-    let (rows, changes) = floors::merge(floors::FLOORS, &counts);
+    let (rows, changes) = if exact {
+        floors::reset(floors::FLOORS, &counts)
+    } else {
+        floors::merge(floors::FLOORS, &counts)
+    };
     for change in &changes {
+        let verb = if change.new > change.previous {
+            "increased"
+        } else {
+            "decreased"
+        };
         eprintln!(
-            "{}: the floor increased from {} to {}",
+            "{}: the floor {verb} from {} to {}",
             change.scenario, change.previous, change.new
         );
     }
@@ -286,7 +359,7 @@ fn write_the_floors() {
         .unwrap_or_else(|error| panic!("cannot write the table in {}: {error}", path.display()));
     std::fs::write(&path, text).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
     eprintln!(
-        "{}: rows {}, increased rows {}, the sum of the floors {}",
+        "{}: rows {}, changed rows {}, the sum of the floors {}",
         path.display(),
         rows.len(),
         changes.len(),
