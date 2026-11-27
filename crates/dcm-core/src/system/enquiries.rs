@@ -22,7 +22,7 @@ pub const DOS_SUCCEEDED: i32 = 0;
 pub const DOS_UNKNOWN: i32 = 4;
 
 /// The task of the singular bit of the v nodes (+228 bit 0x10), which `DCM2_subdiagram::set_singular_vs` writes.
-const SINGULAR_BIT: &str = "X.1 (part s: the singular bit of set_singular_vs and autodim_evaluate)";
+const SINGULAR_BIT: &str = "B.6 (the singular bit of set_singular_vs and autodim_evaluate)";
 
 /// The status 16 that slot 29 of a g node writes when the freeze releases the node (`mov esi, 10h` at 0x5e637b of
 /// `DCM2_g_node::freeze`, 0x5e6240).
@@ -32,7 +32,7 @@ const UNKNOWN_STATUS: i32 = 16;
 const SATISFIED: &str = "S.3 (the satisfied statuses of the API)";
 
 /// The task of the arc length d nodes and the curve length d nodes.
-const ARC_LENGTH: &str = "X.1 (part s: the arc length and the curve length d nodes)";
+const ARC_LENGTH: &str = "B.3 (the arc length and the curve length d nodes)";
 
 /// Stop with the name, the address, and the task of a part that the port does not have.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -293,7 +293,7 @@ impl<F: Application> System<F> {
     /// If the resolutions of the system pass the resolution test of [`Self::model_satisfied`]:
     /// `DCM2_model_satisfied::check` (0x6fdc80) comes with task S.3, and `degree_of_singularity_after_evaluate`
     /// (0x97c3a0, which calls `DCM2_idimension_system::autodim_evaluate`, 0x2a5d00) of a satisfied
-    /// model comes with task X.1 (part s).
+    /// model comes with task B.6.
     pub fn degree_of_singularity(&mut self) -> (i32, i32) {
         for p in self.partition_list.clone() {
             self.use_g2(p);
@@ -422,7 +422,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "list_singular_r_nodes (0x97c650) comes with task X.1")]
+    #[should_panic(expected = "list_singular_r_nodes (0x97c650) comes with task B.6")]
     fn a_singular_list_after_a_degree_of_singularity_stops() {
         let (mut s, _, _) = system();
         s.dos_status = DOS_SUCCEEDED;
