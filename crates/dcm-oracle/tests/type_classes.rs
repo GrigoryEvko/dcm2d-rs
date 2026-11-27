@@ -260,3 +260,54 @@ fn the_classes_of_the_rectangle_agree_with_the_original() {
     let alone = |number: u32, id: u32| (number, vec![(id, 0)], false);
     assert_eq!(alignment, [alone(1, 7), alone(2, 8), alone(3, 5), alone(4, 6)]);
 }
+
+/// Play all the steps of `file` on the port, and return the census
+/// ([`dcm_core::system::type_classes::TypeClasses::census`]) after the last step that the port completes: each
+/// different case of the make that the port does not have, from the start of the system. A step where the port stops
+/// does not count. O(s·m) for s steps and m cases, plus the steps.
+fn census(file: &str) -> Vec<String> {
+    let s = scenario(file, usize::MAX);
+    let mut last = Vec::new();
+    PortRunner
+        .run_with_steps(
+            &s,
+            |_, system| {
+                if system.type_classes.census().len() != last.len() {
+                    last = system.type_classes.census().to_vec();
+                }
+            },
+            |_| (),
+        )
+        .expect("run the scenario on the port");
+    last
+}
+
+/// The two cases of the make of a circle that the port does not have
+const CIRCLE_MARKS: [&str; 2] = FILLET_MARKS;
+
+/// The six COMSOL scenarios with circles, and the cases of the make that the port does not have in each one.
+const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
+    ("x2_comsol_model1", &CIRCLE_MARKS),
+    ("x2_comsol_fillet", &CIRCLE_MARKS),
+    ("x2_comsol_mirror", &CIRCLE_MARKS),
+    ("x2_comsol_circles", &CIRCLE_MARKS),
+    (
+        "x2_comsol_points",
+        &[
+            CIRCLE_MARKS[0],
+            CIRCLE_MARKS[1],
+            "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)",
+        ],
+    ),
+    ("x2_comsol_pattern", &CIRCLE_MARKS),
+];
+
+#[test]
+fn the_census_of_the_comsol_scenarios_with_circles() {
+    let found: Vec<(&str, Vec<String>)> = COMSOL_CENSUS.iter().map(|&(file, _)| (file, census(file))).collect();
+    let expected: Vec<(&str, Vec<String>)> = COMSOL_CENSUS
+        .iter()
+        .map(|&(file, marks)| (file, marks.iter().map(|&m| m.to_owned()).collect()))
+        .collect();
+    assert_eq!(found, expected);
+}
