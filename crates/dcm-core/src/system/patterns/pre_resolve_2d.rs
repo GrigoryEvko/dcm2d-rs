@@ -25,7 +25,7 @@
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{move_to_head, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
@@ -83,11 +83,13 @@ impl<F: Application> System<F> {
     /// 2. The spline part (lines 451 thru 574) runs only with a spline (global data +28). Then, for each star of
     ///    `unknown_list` with a 2D star d node at +528 that is not passive, a gact node of the types 2, 3, or 12 gets
     ///    `concentric_point` (lines 579 thru 622).
-    /// 3. `patt2d_preproc_spider(sys_dims, false)`, the test of the other star d nodes on each goth node (lines 631
-    ///    thru 700), `eq_dis2`, `prune_mid1`, `spider(sys_dims, true)`, `spider_symmetries`, the DISTANCE test of
-    ///    each goth node (lines 757 thru 901), `reshuffle_lp_cois`, `prune_line_patt2d_points`,
-    ///    `prune_dist_to_patt2d_value`, the loop of the dimension list (lines 924 thru 1132), and
-    ///    `patt2d_preres_LP_lines`.
+    /// 3. `patt2d_preproc_spider(sys_dims, false)`, the parametric part (lines 702 thru 746, only with a parametric
+    ///    curve, global data +20), the test of the other star d nodes on each goth node (lines 631 thru 700), `eq_dis2`,
+    ///    `prune_mid1`, `spider(sys_dims, true)`, `spider_symmetries`, the DISTANCE test of each goth node (lines 757
+    ///    thru 901), `reshuffle_lp_cois`, `prune_line_patt2d_points`, `prune_dist_to_patt2d_value`, the loop of the
+    ///    dimension list (lines 924 thru 1132, [`Self::pre_resolve_2d_prune_implied`]), and `patt2d_preres_LP_lines`
+    ///    (0x869790). `patt2d_preres_LP_lines` reads only the stack of `prune_line_patt2d_points`, which is empty on
+    ///    the path of the port (its work stops with a panic), thus it has no effect.
     /// 4. The loop of `unknown_list` (lines 1164 thru 1767): [`Self::pre_resolve_2d_hangoffs`].
     /// 5. The passify of the bonds, `DCM2_do_pre_resolve(d)`, and `DCM2_do_pre_resolve(g, false)` of the three stacks.
     /// 6. `DCM2_do_pre_resolve(d)` of each d node of the dimension list with two pre-resolved ends,
@@ -115,6 +117,11 @@ impl<F: Application> System<F> {
         }
         self.pre_resolve_2d_concentric_test(p);
         self.patt2d_preproc_spider(p, false);
+        assert!(
+            self.d_lists[system_dimensions].is_empty() || self.partitions[p].global_data.parametrics == 0,
+            "the parametric part of DCM2_pre_resolve_2d_patterns (0x86a6e0, decompiled lines 702 thru 746) comes with \
+             task B.4"
+        );
         self.pre_resolve_2d_other_star_test(p);
         self.patt2d_preproc_eq_dis2(p);
         assert!(
@@ -128,14 +135,8 @@ impl<F: Application> System<F> {
         self.patt2d_coincident_test(p, "patt2d_preproc_prune_line_patt2d_points (0x8687c0)");
         self.patt2d_preproc_prune_dist_to_patt2d_value(p);
         let dimensions = self.partitions[p].dimensions;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            assert!(
-                self.d_both_passive(d),
-                "the loop of the active dimensions in DCM2_pre_resolve_2d_patterns (0x86a6e0, decompiled lines 933 \
-                 thru 1121) comes with task B.4"
-            );
-        }
-        let stacks = self.pre_resolve_2d_hangoffs(p);
+        let flagged = self.pre_resolve_2d_prune_implied(p);
+        let stacks = self.pre_resolve_2d_hangoffs(p, &flagged);
         for h in stacks.bonds {
             self.passify_bond(h);
         }
@@ -442,8 +443,10 @@ impl<F: Application> System<F> {
     ///    with the status 14 prunes the full star of S2 ([`Self::prune_2d_star_d_node`]). Else two fixed gact nodes
     ///    (+140 is 0) need `DCM2_geometries_coincident` (0x5c4ab0) with the resolutions +88 and +96 of A.
     ///
-    /// The original takes this path if the field +20 of the object +56 of the first end of the head of the list is
-    /// 0 (decompiled line 629). Else the lines 702 thru 901 follow.
+    /// The original reads the count of the parametric curves (+20 of the global data, the object +56 of the first end
+    /// of the head of the list) at decompiled line 629. With a count that is not 0, the parametric part (lines 702
+    /// thru 746) comes first, and the body stops with a panic before this function. Measured with `gdb` at the six
+    /// calls with a body in `x2_comsol_pattern`: the count is 0.
     ///
     /// Measured with `gdb` at the step 801 of `x2_comsol_pattern`: two star d nodes are equivalent, their gact nodes
     /// have the same class, and slot 58 is `DCM2_star_d_node::prune` with slot 367 `DCM2_rigid_star_node::prune_whole`.
@@ -657,6 +660,77 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The loop of the active dimensions in 0x86a6e0 (decompiled lines 924 thru 1132): the prune of each PARALLEL
+    /// or CONCENTRIC that a COINCIDENT of two lines or a DISTANCE implies. The result is the d nodes that get the flag
+    /// of the loop (`v384`, in the sequence of the list), which only `can_pre_resolve_hangoffs` (0x8680c0) reads.
+    /// O(d·b).
+    ///
+    /// For each d node D of the dimension list (+104) that is not passive (slot 106), with the g node G1 of its first
+    /// bond (+120) and the g node G2 of the pair bond (+64):
+    ///
+    /// 1. A COINCIDENT of two lines (the type +24 of the two geometries is 1): each of the active bonds of G1 (the
+    ///    first active count of +168, from the head) to G2 whose d node is a PARALLEL goes on the stack of the prune.
+    /// 2. A DISTANCE: `store_all_active(PARALLEL)` and then `store_all_active(CONCENTRIC)` of G1 fill one stack. From
+    ///    the top of that stack, each bond to G2 goes on the stack of the prune.
+    /// 3. If D put a bond on the stack of the prune, D gets the flag.
+    ///
+    /// At the end, the d node of each bond of the stack of the prune, from the top, gets slot 58 with the status 14
+    /// ([`Self::prune_implied_d_node`]).
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: in each of the six calls with a body, the COINCIDENT of two lines
+    /// puts one bond of their PARALLEL on the stack, and the stacks of the two active DISTANCE d nodes are empty.
+    fn pre_resolve_2d_prune_implied(&mut self, p: Id<Partition>) -> Vec<Id<DNode>> {
+        let mut stack: Vec<Id<Bond>> = Vec::new();
+        let mut flagged = Vec::new();
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
+            if self.d_both_passive(d) {
+                continue;
+            }
+            let h1 = self.d_nodes[d].bonds[0];
+            let g1 = self.bonds[h1].g_node;
+            let g2 = self.partner(h1);
+            let kind = self.d_nodes[d].kind;
+            let before = stack.len();
+            if kind == ConstraintKind::COINCIDENT
+                && [g1, g2].iter().all(|&g| self.geometry(g).kind == GeometryKind::LINE)
+            {
+                stack.extend(self.active_bonds(g1).into_iter().filter(|&h| {
+                    self.partner(h) == g2 && self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::PARALLEL
+                }));
+            } else if kind == ConstraintKind::DISTANCE {
+                let mut implied = self.active_bonds_of_kind(g1, ConstraintKind::PARALLEL, None);
+                self.store_active_bonds_of_kind(g1, ConstraintKind::CONCENTRIC, None, &mut implied);
+                stack.extend(implied.into_iter().rev().filter(|&h| self.partner(h) == g2));
+            }
+            if stack.len() > before {
+                flagged.push(d);
+            }
+        }
+        for h in stack.into_iter().rev() {
+            let d = self.bonds[h].d_node;
+            self.prune_implied_d_node(d);
+        }
+        flagged
+    }
+
+    /// Slot 58 of a PARALLEL or a CONCENTRIC d node with the status 14: `DCM2_d_node::prune(14)` (0x4145f0). O(1).
+    ///
+    /// With no helper object (+288), the function is `prune_without_t_nodes(14)` (0x4144f0), and then
+    /// `in_parallel_with_dependence` and the t nodes of the two bonds (+80). The port has no t node, thus only
+    /// [`Self::prune_without_t_nodes`] runs.
+    ///
+    /// # Panics
+    ///
+    /// For a helper object (+288, slot 13 of the helper): task B.4.
+    fn prune_implied_d_node(&mut self, d: Id<DNode>) {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) in DCM2_pre_resolve_2d_patterns \
+             (0x86a6e0, decompiled line 1129) comes with task B.4"
+        );
+        let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+    }
+
     /// `pre_resolvable_type(g)` (0x864e20): a geometry (type bit not in 0xA703800) that is not fixed or frozen (+140
     /// more than 1), not dragged directly, with no active radius bond, with no set, with a resolving bias that is not
     /// 2, and with a type bit of 0x40F. O(1).
@@ -691,10 +765,13 @@ impl<F: Application> System<F> {
     ///
     /// A node with a second active bond of a 2D star d node goes to the next node (decompiled line 1224).
     ///
+    /// `flagged` is the result of [`Self::pre_resolve_2d_prune_implied`] (the flag `v384`, the argument 3 of
+    /// `can_pre_resolve_hangoffs`). The function reads the flag only for a hangoff.
+    ///
     /// # Panics
     ///
     /// For a localised mode (4 or 5) and for a goth node with a hangoff: task B.4.
-    fn pre_resolve_2d_hangoffs(&mut self, p: Id<Partition>) -> PreResolveStacks {
+    fn pre_resolve_2d_hangoffs(&mut self, p: Id<Partition>, flagged: &[Id<DNode>]) -> PreResolveStacks {
         let mut stacks = PreResolveStacks::default();
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             self.g_nodes[g].flags &= !PRE_RESOLVED_FLAG;
@@ -726,7 +803,9 @@ impl<F: Application> System<F> {
             }
             assert!(
                 hangoffs.is_empty(),
-                "can_pre_resolve_hangoffs (0x8680c0) with a hangoff comes with task B.4"
+                "can_pre_resolve_hangoffs (0x8680c0) with a hangoff (and {} d nodes with the flag of the loop of the \
+                 dimension list) comes with task B.4",
+                flagged.len()
             );
             let [first, _, third] = self.star_d_nodes(star);
             let pair = self.bonds[self.d_nodes[d].bonds[0]]
@@ -1147,6 +1226,83 @@ mod tests {
         s.spider_bond(main, h, s1, first, true);
         assert_eq!(s.d_status(coincident), PRUNED, "the originals have the constraint");
         assert!(s.d_both_passive(coincident));
+    }
+
+    /// A system with the shapes `shapes` (the addresses 1 and up), and the active d nodes `dimensions` (the addresses
+    /// 11 and up, each with its type and the indexes of its two shapes). Return the system and the d nodes.
+    fn with_dimensions(shapes: &[Shape], dimensions: &[(DType, usize, usize)]) -> (System<TestApp>, Vec<Id<DNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let g: Vec<_> = shapes
+            .iter()
+            .enumerate()
+            .map(|(i, &shape)| {
+                s.app.shapes.insert(i + 1, shape);
+                s.add_g(AppPtr::from_addr(i + 1)).expect("a geometry")
+            })
+            .collect();
+        let d = dimensions
+            .iter()
+            .enumerate()
+            .map(|(i, &(kind, a, b))| {
+                s.app.dimensions.insert(i + 11, (kind, 1.0));
+                let d = s.add_d(AppPtr::from_addr(i + 11), g[a], g[b]).expect("a dimension");
+                s.activate(d);
+                d
+            })
+            .collect();
+        (s, d)
+    }
+
+    #[test]
+    fn a_coincident_of_two_lines_prunes_their_parallel() {
+        let lines = [Shape::Line([0.0, 0.0], [1.0, 0.0]), Shape::Line([0.0, 0.0], [1.0, 0.0])];
+        let dimensions = [
+            (DType::Parallel, 1, 0),
+            (DType::Coincident, 0, 1),
+            (DType::Distance, 0, 1),
+        ];
+        let (mut s, d) = with_dimensions(&lines, &dimensions);
+        let main = s.main;
+        let order = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].dimensions);
+        assert_eq!(order, [d[2], d[1], d[0]], "the newest first");
+        let flagged = s.pre_resolve_2d_prune_implied(main);
+        assert_eq!(
+            flagged,
+            [d[2], d[1]],
+            "the DISTANCE and the COINCIDENT both find the PARALLEL, because the prunes come after the loop"
+        );
+        assert_eq!(s.d_status(d[0]), PRUNED);
+        assert!(s.d_both_passive(d[0]));
+        assert!(
+            [d[1], d[2]]
+                .iter()
+                .all(|&x| s.d_status(x) != PRUNED && !s.d_both_passive(x))
+        );
+    }
+
+    #[test]
+    fn a_distance_prunes_a_concentric_to_its_second_end_only() {
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Point([3.0, 0.0]),
+        ];
+        let dimensions = [
+            (DType::Concentric, 1, 0),
+            (DType::Distance, 1, 0),
+            (DType::Concentric, 2, 1),
+            (DType::Distance, 0, 2),
+        ];
+        let (mut s, d) = with_dimensions(&shapes, &dimensions);
+        let main = s.main;
+        let flagged = s.pre_resolve_2d_prune_implied(main);
+        assert_eq!(
+            flagged,
+            [d[1]],
+            "the CONCENTRIC of the point 1 goes to the circle, not to the point 3"
+        );
+        assert_eq!(s.d_status(d[0]), PRUNED);
+        assert!(!s.d_both_passive(d[2]), "the CONCENTRIC of the point 3 stays");
     }
 
     #[test]
