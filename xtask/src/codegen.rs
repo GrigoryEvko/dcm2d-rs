@@ -68,7 +68,64 @@ pub fn all(spec: &Spec, root: &Path) -> Result<Vec<Output>, String> {
             content: header(spec)?,
             rust: false,
         },
+        Output {
+            path: "crates/dcm-types/src/generated/texts.rs".into(),
+            content: texts(spec)?,
+            rust: true,
+        },
     ])
+}
+
+/// Make `dcm-types/src/generated/texts.rs`: for each named C enum, a function that gives the text of
+/// `DCM2_enum_to_string` for a value (0x652020 thru 0x654cb0). The journal writes these texts.
+///
+/// A member that the specification added from the code, or a placeholder name (`unknown`, or the enum name and a
+/// suffix), has no text. O(n) in the members.
+fn texts(spec: &Spec) -> Result<String, String> {
+    let mut out = String::new();
+    line!(
+        out,
+        "//! The texts of the C enum values, as `DCM2_enum_to_string` (0x652020 thru 0x654cb0) gives them."
+    );
+    line!(out, "//!");
+    line!(
+        out,
+        "//! A value with no text gives `None`. The journal writes `ERROR->` and the number for it (0xb6e580)."
+    );
+    line!(out, "//!");
+    out.push_str(RUST_HEADER);
+    line!(out, "#![allow(non_snake_case, clippy::match_same_arms)]");
+    for e in &spec.enums {
+        let identifier = e.name.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+            && e.name.chars().next().is_some_and(|c| c.is_ascii_alphabetic());
+        if !identifier {
+            continue;
+        }
+        let placeholder = format!("{}_", e.name);
+        let mut seen = BTreeSet::new();
+        let mut arms = String::new();
+        for m in &e.members {
+            let value = to_i32(m.value, &e.name)?;
+            if e.added_from_code.contains(&m.value) || m.name == "unknown" || m.name.starts_with(&placeholder) {
+                continue;
+            }
+            if seen.insert(value) {
+                line!(arms, "        {value} => Some({:?}),", m.name);
+            }
+        }
+        if arms.is_empty() {
+            continue;
+        }
+        line!(out, "/// Return the text of a value of the C enum `{}`.", e.name);
+        line!(out, "#[must_use]");
+        line!(out, "pub const fn {}(value: i32) -> Option<&'static str> {{", e.name);
+        line!(out, "    match value {{");
+        out.push_str(&arms);
+        line!(out, "        _ => None,");
+        line!(out, "    }}");
+        line!(out, "}}");
+    }
+    Ok(out)
 }
 
 /// Return the names of the C functions that a hand-written module of `dcm-capi` defines. O(source lines).

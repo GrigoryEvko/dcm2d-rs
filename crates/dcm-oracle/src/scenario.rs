@@ -696,6 +696,21 @@ pub enum Step {
     },
     /// `DCM_erase_all(ds)`: erase each node. The runner forgets each node, and a step `add` can add a node again.
     EraseAll,
+    /// `DCM_journal_by_name(ds, name, options, n)`: open or close the journal of the system. The runner gives each step
+    /// a new file in a directory of the run. The log gives the options, n, and the result, but not the file name.
+    Journal {
+        /// The bits of `DCM_journal_options`. The default is 1 (`DCM_JOU_OPT_ON`)
+        #[serde(default = "journal_on")]
+        options: u32,
+        /// The last argument, which the transmit sections of the journal use. The default is 0
+        #[serde(default)]
+        n: i32,
+    },
+}
+
+/// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.
+const fn journal_on() -> u32 {
+    1
 }
 
 /// The start value of each output of [`Step::ListSingular`] and [`Step::MeasuredValue`]: a value that the library

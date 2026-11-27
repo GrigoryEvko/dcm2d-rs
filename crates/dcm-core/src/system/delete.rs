@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
         self.repartition.retain(|&p| p != main);
         self.reset_with(main, true, false, true, false);
         self.erase_all();
-        self.app
+        self.app.into_inner()
     }
 
     /// `DCM2_idim_sys_manager::merge_all(null)` (0x6a7540): with two or more partitions, each partition that is not
