@@ -302,11 +302,13 @@ impl<F: Application> System<F> {
         let lines = k1 == GeometryKind::LINE && k2 == GeometryKind::LINE;
         let circle1 = matches!(k1.0, 2 | 12);
         let ellipse1 = k1 == GeometryKind::ELLIPSE;
-        // The bits 1 and 3 with B0 need `a_concentric_geometry` and `an_alias_parametric` (task B.3): a point,
-        // a line, and a circle give `false` for them.
+        // Bit 1 with B0 reads `a_concentric_geometry` (0x5913b0) of the first end: a point or a circle gives `true`
+        // (measured in `x2_comsol_circles`: the IDENTICAL of two points has the property bits 7). Bit 3 with B0 needs
+        // `an_alias_parametric` (task B.3), which gives `false` for a point, a line, and a circle.
+        let concentric1 = crate::numeric::equivalence::a_concentric_type(k1.0);
         let p = [
             b0 || (lines && t == 0),
-            t == 2,
+            t == 2 || (b0 && concentric1),
             b0,
             matches!(t, 4 | 5),
             t == 12 || (b0 && circle1),
@@ -896,6 +898,34 @@ mod tests {
         assert_eq!((node.rows, node.creation_number, node.data.value), (1, 1, 10.0));
         assert_eq!(s.g_nodes[g1].bond_counts.0, [1, 1]);
         assert_eq!(s.g_nodes[g2].app_d_nodes, [d]);
+    }
+
+    #[test]
+    fn an_identity_of_two_points_or_two_circles_has_the_concentric_property() {
+        let mut s = system(
+            &[
+                (1, Shape::Point([0.0, 0.0])),
+                (2, Shape::Point([0.0, 0.0])),
+                (3, Shape::Circle([0.0, 0.0], 1.0)),
+                (4, Shape::Circle([0.0, 0.0], 1.0)),
+                (5, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+                (6, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            ],
+            &[
+                (9, DType::Coincident, 0.0),
+                (10, DType::Coincident, 0.0),
+                (11, DType::Coincident, 0.0),
+            ],
+        );
+        let g: Vec<_> = (1..=6).map(|a| add(&mut s, a)).collect();
+        let points = s.add_d(AppPtr::from_addr(9), g[0], g[1]).expect("a COINCIDENT");
+        let circles = s.add_d(AppPtr::from_addr(10), g[2], g[3]).expect("a COINCIDENT");
+        let lines = s.add_d(AppPtr::from_addr(11), g[4], g[5]).expect("a COINCIDENT");
+        let bits = [points, circles, lines].map(|d| (s.d_nodes[d].flags & 1, s.d_nodes[d].properties));
+        // Measured with `gdb` in `x2_comsol_circles`: the IDENTICAL of two points has the property bits 7. From reading,
+        // a circle also passes `a_concentric_geometry` (0x5913b0), and it has the bit 4 too. A line does not pass it (5,
+        // measured in `x2_comsol_pattern`).
+        assert_eq!(bits, [(1, 7), (1, 0x17), (1, 5)]);
     }
 
     #[test]
