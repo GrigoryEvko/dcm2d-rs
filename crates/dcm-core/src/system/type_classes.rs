@@ -22,8 +22,10 @@ use crate::model::arena::{Arena, Id};
 use crate::model::kinds::GeometryKind;
 
 pub(crate) mod make;
+pub(crate) mod merge;
 
 pub use make::sub_class;
+pub use merge::geometries_can_be_merged;
 
 /// The count of the types tables of one `DCM2_types_tables` (+16 thru +168): one for each index of
 /// [`GComp::index`].
@@ -271,6 +273,9 @@ pub struct TypesTables {
     /// (`set_not_resolvable`), not the 20 tables and not the bond items. Thus these cases do not stop a reader of the
     /// type classes. A reader of the direction alignment classes must stop at them.
     pub alignment_marks: Vec<String>,
+    /// The byte +52 of the table of the index 0: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) writes 1 at the
+    /// end of the make. Then an include or a PERPENDICULAR tidies the perpendicular links at once.
+    pub perpendiculars_tidied: bool,
 }
 
 impl Default for TypesTables {
@@ -283,6 +288,7 @@ impl Default for TypesTables {
             unported: None,
             marks: Vec::new(),
             alignment_marks: Vec::new(),
+            perpendiculars_tidied: false,
         }
     }
 }

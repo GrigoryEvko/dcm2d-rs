@@ -128,9 +128,10 @@ impl<F: Application> System<F> {
     ///    `update_alignment_classes_for_x2d(a1)` (0x27e330) between the second and the third list does no work,
     ///    because the partition object +3280 is null in the port.
     /// 4. `DCM2_internal_freedom_list::merge` (0x660050) and `merge_dependent_classes` (0x280d00)
-    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0) and, after the sets
-    ///    (`complete_local_tables`), `tidy_perpendiculars` (0xb35b00) on the table of the index 0. The port has no
-    ///    internal freedom and no direction class: an internal freedom or a class of the table 0 is a mark.
+    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
+    ///    [`Self::detect_contradicted_directions`]: the object at the system +3280 is null) and, after the sets
+    ///    (`complete_local_tables`, a set marks the tables), `tidy_perpendiculars` (0xb35b00,
+    ///    [`Self::tidy_perpendiculars_of_table`]) on the table of the index 0.
     pub fn update_type_classes_from_constraints(
         &mut self,
         p: Id<Partition>,
@@ -155,13 +156,11 @@ impl<F: Application> System<F> {
             self.update_type_classes_of_d_list(p, list);
         }
         self.merge_dependent_classes(p, tt);
-        if !self.type_classes.classes_of_unchecked(p, tt, 0).is_empty() {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "detect_contradicted_directions (0x27f0f0) and tidy_perpendiculars (0xb35b00) of the direction \
-                 classes (task B.5, part t)",
-            );
+        if let Err(reason) = self.detect_contradicted_directions(p, tt) {
+            self.mark_type_classes_unported(p, tt, reason);
+        }
+        if let Err(reason) = self.tidy_perpendiculars_of_table(p, tt) {
+            self.mark_type_classes_unported(p, tt, reason);
         }
     }
 
@@ -518,8 +517,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
     ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
     /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
-    ///    (`add_perpendicular`), and an equivalence of two different classes ([`Self::merge_type_classes`]). The
-    ///    port has no merge: each one marks the tables.
+    ///    ([`Self::add_perpendicular`]), and an equivalence of two different classes ([`Self::merge_type_classes`]).
     pub fn update_type_classes_of_plain_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
         if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
             return;
@@ -582,12 +580,16 @@ impl<F: Application> System<F> {
         }
         let classes = &self.type_classes.classes;
         if equivalence.is_none() || classes[t1].kind() != classes[t2].kind() {
-            if kind == 5 {
-                self.mark_type_classes_unported(
-                    p,
-                    tt,
-                    "DCM2_dir_type_class::add_perpendicular (0x2802a0) of a PERPENDICULAR (task B.5, part t)",
-                );
+            // The original gets the two classes again with slot 334 (0x28048d, 0x2804a0), because a merge above can
+            // change them.
+            let ends = (
+                self.type_classes.type_class_unchecked(g1, c1, tt),
+                self.type_classes.type_class_unchecked(g2, c2, tt),
+            );
+            if let (5, (Some(a), Some(b))) = (kind, ends)
+                && let Err(reason) = self.add_perpendicular(a, b)
+            {
+                self.mark_type_classes_unported(p, tt, reason);
             }
             return;
         }
@@ -645,27 +647,6 @@ impl<F: Application> System<F> {
     pub fn drop_type_classes(&mut self, p: Id<Partition>) {
         self.clean_up_type_classes(p);
         self.type_classes.tables.retain(|&(q, _), _| q != p);
-    }
-
-    /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, 0x27aa10): with [`Self::modify_type_classes`] and two
-    /// different classes for `c`, slot 35 (`include`, 0xb3abe0) of the class with more members. The port has no
-    /// include: two different classes mark the tables. O(1).
-    pub fn merge_type_classes(&mut self, p: Id<Partition>, g1: Id<GNode>, c: GComp, g2: Id<GNode>, tt: u8) {
-        if !self.modify_type_classes(p) {
-            return;
-        }
-        let t1 = self.type_classes.type_class_unchecked(g1, c, tt);
-        let t2 = self.type_classes.type_class_unchecked(g2, c, tt);
-        if t1.is_some() && t2.is_some() && t1 != t2 {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                format!(
-                    "DCM2_type_class::include (0xb3abe0) of two classes of the kind {} (task B.5, part t)",
-                    c.0
-                ),
-            );
-        }
     }
 
     /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
@@ -780,7 +761,7 @@ impl<F: Application> System<F> {
 
     /// Make a bond item of `class` for the bond `h` at the head of the bond list of the class (the `DCM2_ap_node`
     /// constructor 0x61da20 with the `DCM2_node` constructor 0x730330). O(b) for b items of the class.
-    fn insert_tc_item(&mut self, class: Id<TypeClass>, h: Id<Bond>, hub: Option<Id<GNode>>) -> Id<TcItem> {
+    pub(crate) fn insert_tc_item(&mut self, class: Id<TypeClass>, h: Id<Bond>, hub: Option<Id<GNode>>) -> Id<TcItem> {
         let item = self.type_classes.items.insert(TcItem {
             bond: h,
             class,
@@ -796,7 +777,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_ap_node::passify()` (0x61da80): an active item goes to the tail of its list, becomes passive (+52 = 1),
     /// and the count of the active items (+16) decreases. O(b) for b items of the class.
-    fn passify_tc_item(&mut self, item: Id<TcItem>) {
+    pub(crate) fn passify_tc_item(&mut self, item: Id<TcItem>) {
         if self.type_classes.items[item].passive {
             return;
         }
@@ -1091,10 +1072,9 @@ pub(crate) mod tests {
         assert_eq!(tables.alignment_marks.len(), 2, "{:?}", tables.alignment_marks);
         assert!(tables.alignment_marks[0].contains("0x3b8de0"));
         assert!(tables.alignment_marks[1].contains("0x27ceb0"));
-        let marks = s.type_classes.marks(main, 0);
-        assert_eq!(marks.len(), 1, "only the direction class of the line: {marks:?}");
-        assert!(marks[0].contains("0x27f0f0"));
-        assert_eq!(s.type_classes.census().len(), 3);
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
+        assert_eq!(s.type_classes.census().len(), 2);
+        assert!(tables.perpendiculars_tidied);
         assert_eq!(tables.classes[0].len(), 1, "the direction class of the line");
         assert_eq!(tables.classes[2].len(), 1, "the line class");
         let dir = s.type_classes.class_unchecked(tables.classes[0][0]);
