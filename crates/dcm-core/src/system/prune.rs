@@ -40,9 +40,6 @@ const EQUAL_MAJOR_RADIUS: i32 = 44;
 const EQUAL_MINOR_RADIUS: i32 = 45;
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
-/// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
-/// and 12 (fixed-radius circle) of the constant 4101.
-const PROFILE_TYPES: u64 = 4101;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
@@ -1238,40 +1235,6 @@ impl<F: Application> System<F> {
             }
             self.g_lists.remove(bucket);
         }
-    }
-
-    /// The entry test of `DCM2_prune_parallel_profiles(data, lists, 2c + 1, tangents, L)` (0xa30f00, decompiled
-    /// lines 88 to 128). O(c).
-    ///
-    /// The function does nothing if the global data count of the TANGENT constraints (+44) is 0. Else it counts
-    /// the lists 1 to c with two nodes or more whose head is a point, a circle, or a fixed-radius circle. It does
-    /// nothing if the count is 1 or less.
-    ///
-    /// # Panics
-    ///
-    /// If the count is 2 or more: the parallel profiles (`DCM2_parallel_profile::pp_pair`) come with task L.3.
-    fn prune_parallel_profiles(&self, p: Id<Partition>, buckets: &[Id<NodeList<GNode>>]) {
-        if self.partitions[p].global_data.tangents == 0 {
-            return;
-        }
-        let classes = buckets.len() / 2;
-        let marked = buckets[1..=classes]
-            .iter()
-            .filter(|&&b| {
-                let Some(head) = self.g_lists[b].head() else {
-                    return false;
-                };
-                // The unsigned test type <= 12, then the bit of the type in 4101.
-                let kind = self.geometry(head).kind.0;
-                self.g_nodes[head].links.next() != Some(head)
-                    && (0..=12).contains(&kind)
-                    && PROFILE_TYPES & (1 << kind) != 0
-            })
-            .count();
-        assert!(
-            marked <= 1,
-            "the parallel profiles of DCM2_prune_parallel_profiles (0xa30f00) come with task L.3"
-        );
     }
 }
 
