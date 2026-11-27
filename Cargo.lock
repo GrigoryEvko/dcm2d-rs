@@ -132,6 +132,7 @@ dependencies = [
  "dcm-core",
  "dcm-cpp",
  "dcm-frustum",
+ "dcm-io",
  "dcm-matrix",
  "dcm-types",
  "object",

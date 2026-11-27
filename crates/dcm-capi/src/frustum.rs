@@ -774,6 +774,29 @@ impl Control for CApp {
             unsafe { f(kind.into(), text1.as_ptr(), text2.as_ptr()) };
         }
     }
+
+    /// Return the address in the field `field` of the registered table, or 0 for a null field or an unknown name.
+    /// O(n) in the 122 fields.
+    fn registered_function(&self, field: &str) -> usize {
+        let Some(index) = dcm_frustum::FIELDS.iter().position(|known| known.name == field) else {
+            return 0;
+        };
+        // SAFETY: the table has 122 fields of 8 bytes in the order of `FIELDS` (the test `fields_agree_with_the_table`
+        // of dcm-frustum), and each field is an `Option` of a function pointer with the null value for `None`.
+        let words: &[usize; 122] = unsafe { &*(&raw const self.table).cast() };
+        words[index]
+    }
+
+    /// Return the C pointer of a live node, or the default value of the trait for a node with no C pointer. O(1).
+    fn journal_node_pointer(&self, node: AnyNode) -> usize {
+        let address = self.handles.borrow().address(node);
+        address.unwrap_or_else(|| {
+            fatal(
+                "the journal",
+                &format!("the core gave the node {node:?}, which has no C pointer"),
+            )
+        })
+    }
 }
 
 #[cfg(test)]

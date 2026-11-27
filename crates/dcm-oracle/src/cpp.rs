@@ -445,6 +445,7 @@ impl DcmApi {
             degree_of_singularity: method!(library, c"_ZN16dimension_system21degree_of_singularityEPi"),
             freeze: method!(library, c"_ZN16dimension_system6freezeEP6g_node"),
             erase_all: method!(library, c"_ZN16dimension_system9erase_allEv"),
+            journal_by_name: method!(library, c"_ZN16dimension_system15journal_by_nameEPKcji"),
         })
     }
 }

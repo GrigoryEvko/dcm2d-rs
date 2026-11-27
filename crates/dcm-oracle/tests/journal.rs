@@ -1,0 +1,313 @@
+//! Play the scenarios with a `journal` step on the original, and compare the normal form of each journal with its
+//! record (task B.7, part a).
+//!
+//! The directory `records/journals` holds the normal form of each journal of the original with the maths functions of
+//! `libm.so.6`, and `records/libimf/journals` holds them with `libimf.so`. The file of the journal step k of a
+//! scenario is `<scenario>.<k>.jou`. To write the records of the selected maths library again, set
+//! `DCM_ORACLE_BLESS=1`. `DCM_ORACLE_ONLY` selects the scenarios by the start of their names.
+//!
+//! The port plays each scenario on three paths: the core (`PortRunner`), the C functions of `libdcm_capi.so`, and the
+//! C++ methods of the drop-in `libdcu2d.so`. The two libraries play in a child process, as in `tests/capi.rs` and
+//! `tests/cpp.rs`: this test program with the ignored test `child_process` and the variable `DCM_JOURNAL_CHILD`.
+
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use dcm_oracle::frustum::QUERY_CALLBACKS;
+use dcm_oracle::journal::normal_form;
+use dcm_oracle::port::PortRunner;
+use dcm_oracle::scenario::Step;
+use dcm_oracle::{DcmApi, Library, MathsBinding, Runner, Scenario, acquire};
+
+/// The variable that tells the test `child_process` what to play: `path:file`, with the path `capi` or `cpp`.
+const CHILD_VARIABLE: &str = "DCM_JOURNAL_CHILD";
+
+/// The text before each journal on the standard output of the child process.
+const BEGIN: &str = "<<dcm-journal>>";
+
+/// The text after each journal on the standard output of the child process.
+const END: &str = "<</dcm-journal>>";
+
+/// Play the scenario file `file` through the library of `path` (`capi` or `cpp`) in this process, and give the normal
+/// form of each journal.
+fn play_library(path: &str, file: &str, queries: bool) -> Vec<String> {
+    let scenario = read_scenario(file, queries);
+    let name = if path == "capi" {
+        "libdcm_capi.so"
+    } else {
+        "libdcu2d.so"
+    };
+    let program = std::env::current_exe().expect("find the path of the test program");
+    let library_path = program.parent().expect("the test program is in a directory").join(name);
+    let library =
+        Library::open(&library_path).unwrap_or_else(|error| panic!("cannot open {}: {error}", library_path.display()));
+    let api = if path == "capi" {
+        DcmApi::load(&library)
+    } else {
+        DcmApi::load_cpp(&library)
+    }
+    .unwrap_or_else(|error| panic!("cannot load the functions of {name}: {error}"));
+    let (log, journals) = Runner::with_library(&api, name, &library)
+        .run_journals(&scenario)
+        .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name));
+    assert_eq!(log.errors().count(), 0, "the log of {} has errors", scenario.name);
+    // The process ends with the library open. A close of the library is not necessary, and it runs no Rust code.
+    std::mem::forget(library);
+    journals.iter().map(|journal| normal_form(journal)).collect()
+}
+
+/// The work of the child process: play one scenario through one library, and write the normal form of each journal
+/// between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing.
+#[test]
+#[ignore = "the test of the two libraries starts this test in a child process"]
+fn child_process() {
+    let Ok(request) = std::env::var(CHILD_VARIABLE) else {
+        return;
+    };
+    let parts: Vec<&str> = request.split(':').collect();
+    let &[path, file, queries] = parts.as_slice() else {
+        panic!("{CHILD_VARIABLE} must be path:file:queries, not {request}");
+    };
+    for journal in play_library(path, file, queries == "1") {
+        println!("{BEGIN}{journal}{END}");
+    }
+}
+
+/// Play a scenario file through the library of `path` in a child process, and give the normal form of each journal.
+fn run_child(path: &str, file: &str, queries: bool) -> Vec<String> {
+    let program = std::env::current_exe().expect("find the test program");
+    let output = Command::new(program)
+        .args([
+            "child_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+            "--quiet",
+        ])
+        .env(CHILD_VARIABLE, format!("{path}:{file}:{}", u8::from(queries)))
+        .output()
+        .expect("start the child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the child process of {path} and {file} ended with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    stdout
+        .split(BEGIN)
+        .skip(1)
+        .filter_map(|part| part.split_once(END).map(|(journal, _)| journal.to_owned()))
+        .collect()
+}
+
+/// The normal form of each journal of the C functions and of the C++ methods of the port agrees with the record of
+/// the original.
+#[test]
+fn the_journals_of_the_two_libraries_agree_with_the_records() {
+    for (file, queries, scenario) in journal_scenarios() {
+        let name = scenario.name.as_str();
+        for path in ["capi", "cpp"] {
+            let journals = run_child(path, &file, queries);
+            let expected = scenario
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::Journal { .. }))
+                .count();
+            assert_eq!(journals.len(), expected, "the journals of {name} on {path}");
+            for (k, journal) in journals.iter().enumerate() {
+                if let Some(difference) = difference(&read_record(name, k), journal) {
+                    panic!("the journal {k} of {name} on {path} differs at {difference}");
+                }
+            }
+        }
+    }
+}
+
+/// The environment variable that tells the test to write the records.
+const BLESS_VARIABLE: &str = "DCM_ORACLE_BLESS";
+
+/// The environment variable that selects the scenarios by the start of their names.
+const ONLY_VARIABLE: &str = "DCM_ORACLE_ONLY";
+
+/// The suffix of the name of the variant that registers the query callbacks.
+const QUERIES_SUFFIX: &str = "_with_queries";
+
+/// Read the scenario file `file`, or its variant with the query callbacks of `QUERY_CALLBACKS` if `queries` is set.
+fn read_scenario(file: &str, queries: bool) -> Scenario {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("scenarios")
+        .join(format!("{file}.json"));
+    let scenario = Scenario::read(&path).expect("read the scenario");
+    if queries {
+        scenario.with_callbacks(QUERIES_SUFFIX, &QUERY_CALLBACKS)
+    } else {
+        scenario
+    }
+}
+
+/// Return each scenario file with a `journal` step and its variant with the query callbacks, sorted by file name: the
+/// file name, the variant flag, and the scenario.
+fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
+    let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
+        .expect("read the scenario directory")
+        .map(|entry| entry.expect("read a directory entry").path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "json"))
+        .collect();
+    paths.sort();
+    paths
+        .iter()
+        .map(|path| Scenario::read(path).expect("read a scenario"))
+        .filter(|scenario| scenario.steps.iter().any(|step| matches!(step, Step::Journal { .. })))
+        .flat_map(|scenario| {
+            let file = scenario.name.clone();
+            [false, true].map(|queries| (file.clone(), queries, read_scenario(&file, queries)))
+        })
+        .collect()
+}
+
+/// Return the record file of the journal step `k` of a scenario, for a maths library.
+fn record_path(maths: MathsBinding, name: &str, k: usize) -> PathBuf {
+    let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("records");
+    let directory = match maths {
+        MathsBinding::Libm => directory,
+        MathsBinding::Libimf => directory.join("libimf"),
+    };
+    directory.join("journals").join(format!("{name}.{k}.jou"))
+}
+
+/// Compare the normal form of a journal with its record, and give the first difference.
+fn difference(record: &str, normal: &str) -> Option<String> {
+    let first = record
+        .lines()
+        .zip(normal.lines())
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+        .map(|(line, (a, b))| {
+            // A line of a frustum table has 3000 characters: the start of the difference is sufficient.
+            let start = a
+                .bytes()
+                .zip(b.bytes())
+                .take_while(|(x, y)| x == y)
+                .count()
+                .saturating_sub(40);
+            let part = |text: &str| text.get(start..).unwrap_or("").chars().take(160).collect::<String>();
+            let next: Vec<String> = normal.lines().skip(line + 1).take(3).map(part).collect();
+            format!(
+                "line {} (from byte {start}):\n  record: {}\n  port:   {}\n  then:   {next:?}",
+                line + 1,
+                part(a),
+                part(b)
+            )
+        });
+    first.or_else(|| {
+        let (a, b) = (record.lines().count(), normal.lines().count());
+        (a != b).then(|| format!("the record has {a} lines, and the journal has {b} lines"))
+    })
+}
+
+/// Read the record of the journal step `k` of a scenario with the maths of `libm.so.6`.
+fn read_record(name: &str, k: usize) -> String {
+    let path = record_path(MathsBinding::Libm, name, k);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// The port (the core path, `PortRunner`) does all steps of each journal scenario, and the normal form of each of its
+/// journals agrees with the record of the original.
+#[test]
+fn the_journals_of_the_port_agree_with_the_records() {
+    for (_, _, scenario) in journal_scenarios() {
+        let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+        if let Some(stop) = &run.stop {
+            panic!(
+                "{}: the port stopped at step {} ({}): {}",
+                scenario.name, stop.index, stop.op, stop.cause
+            );
+        }
+        for (k, journal) in run.journals.iter().enumerate() {
+            if let Some(difference) = difference(&read_record(&scenario.name, k), &normal_form(journal)) {
+                let raw: Vec<String> = dcm_oracle::journal::join_wrapped(journal);
+                let line: usize = difference
+                    .split([' ', ':'])
+                    .nth(1)
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                let raw = raw.get(line).map_or("", |text| text.as_str());
+                let raw: String = raw.chars().take(200).collect();
+                panic!(
+                    "the journal {k} of {} on the port differs at {difference}\n  raw:    {raw}",
+                    scenario.name
+                );
+            }
+        }
+    }
+}
+
+/// The normal form of each journal of the original agrees with its record, which a different process wrote.
+#[test]
+fn the_journals_of_the_original_agree_with_the_records() {
+    let Some(oracle) = acquire().expect("open the original library") else {
+        return;
+    };
+    let bless = std::env::var_os(BLESS_VARIABLE).is_some();
+    let only = std::env::var(ONLY_VARIABLE).ok();
+    let maths = oracle.paths().maths;
+    for (_, _, scenario) in journal_scenarios() {
+        if only
+            .as_ref()
+            .is_some_and(|prefix| !scenario.name.starts_with(prefix.as_str()))
+        {
+            continue;
+        }
+        let (log, journals) = Runner::original(&oracle)
+            .run_journals(&scenario)
+            .expect("run the scenario");
+        assert_eq!(
+            log.errors().count(),
+            0,
+            "the log of {} has errors:\n{log}",
+            scenario.name
+        );
+        for (k, journal) in journals.iter().enumerate() {
+            let normal = normal_form(journal);
+            let path = record_path(maths, &scenario.name, k);
+            if bless {
+                std::fs::create_dir_all(path.parent().expect("the record path has a directory"))
+                    .expect("make the directory");
+                std::fs::write(&path, &normal).expect("write the record");
+                continue;
+            }
+            let record = std::fs::read_to_string(&path).unwrap_or_else(|error| {
+                panic!(
+                    "cannot read {}: {error}. Set {BLESS_VARIABLE}=1 to write it",
+                    path.display()
+                )
+            });
+            if let Some((line, (a, b))) = record
+                .lines()
+                .zip(normal.lines())
+                .enumerate()
+                .find(|(_, (a, b))| a != b)
+            {
+                panic!(
+                    "the journal {k} of {} differs at line {}:\n{a}\n{b}",
+                    scenario.name,
+                    line + 1
+                );
+            }
+            assert_eq!(
+                record.lines().count(),
+                normal.lines().count(),
+                "the journal {k} of {}",
+                scenario.name
+            );
+        }
+    }
+}

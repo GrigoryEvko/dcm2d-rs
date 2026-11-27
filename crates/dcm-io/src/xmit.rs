@@ -9,21 +9,25 @@
 //! ```text
 //! file      = header { line } footer
 //! header    = comment lines, refer to [`XmitHeader`]
-//! line      = separator | entry | list
+//! line      = separator | entry | list | vectors
 //! separator = "# \n"                               (write_separator, 0x337570)
 //! entry     = name value " \n"                      (write_entry, 0x337630 and others)
 //! value     = " %d" | " %.16g" | " %" pointer | " " text
-//! list      = name { " %d" }                        (write_list_head, write_list_entry)
+//! list      = name { item } " \n"                   (write_list_head 0x33ab40, write_list_entry)
+//! item      = [ "\n" ] ( " %d" | " %.16g" | " " enum-text )
+//! vectors   = name { " %.16g %.16g\n" }             (write_list_entry of a vec 2d, 0x33ad60)
 //! footer    = "# end of data \n"                    (write_footer, 0x3375d0)
 //! ```
 //!
-//! The `list` rule is not complete: `write_list_entry(int)` (0x33abc0) writes `" %d"` and a
-//! `"\n"`, but this study did not find the place of the `"\n"`.
+//! An item of a list starts a new line if the column (writer +72) plus the length of the item is more than 79. The
+//! head is not in the column. The caller writes the end `" \n"` of a list of int, double, or enum items. A list of
+//! vectors has no end: each item ends its line (notes, section 125.7).
 //!
 //! A name can hold spaces, for example `CLASS POINT` or `FCENTRE TAG`. A `TAG` entry refers to
-//! a node by its tag number, not by its address. The writer asks the frustum for some values
-//! (for example `circle_allow_inversion` and the alignments), thus the file holds the answers of
-//! the application.
+//! a node by its tag number, not by its address. The file of `DCM_debug_xmit` holds some answers
+//! of the application (for example `circle_allow_inversion` and the alignments), because that
+//! writer asks the frustum. A transmit section in a journal asks the frustum no question, thus
+//! its text can be different (notes, section 125.7).
 //!
 //! No reader of this format is in the library (interpretation). The units `import.cpp` and
 //! `*_import.cpp` read a different format: only 2 of their 102 texts are in the 294 texts of
@@ -53,7 +57,8 @@ pub struct XmitHeader {
     pub res_size: f64,
     /// The text after `sub_version`
     pub sub_version: String,
-    /// The value of `# Number of partitions %d`, if the line is present
+    /// The value of `# Number of partitions %d`. The writer always writes this line (measured), but a file of a
+    /// different source can omit it
     pub partitions: Option<u32>,
     /// The value of `# Journal file command number %d`, if the line is present. This value
     /// connects the file to a line of the journal.

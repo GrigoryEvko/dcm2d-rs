@@ -11,6 +11,7 @@ use dcm_types::ffi;
 
 use dcm_frustum::app::Application;
 
+use super::balance::{BalanceInfo, rigid_body_freedoms};
 use super::nodes::{FixedState, GNode, Geometry};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -44,6 +45,37 @@ pub fn status_slot(state: i32) -> usize {
     }
 }
 
+/// The `DCM2_constraint_balance_info(0, 0, 0, 0, 0, 1, 1, g, n, l, 0, 0)` (constructor 0x3008c0) that the partition
+/// `add_g` (0x6505a9) makes for a new node with the geometry `geometry`. O(1).
+///
+/// The disassembly gives a1 thru a5 = 0 in the registers, and a6 = a7 = 1 on the stack: the classes (+20) and the g
+/// nodes (+24) are 1. n is `true` if the type bit has a bit of 0xA703800, and l is `true` if the type is 0 or 1 (an
+/// unsigned test). The last rigid freedoms (+28) are slot 89 (`rigid_body_freedoms`, 0x5e6230) of a geometry, else 0.
+/// Measured for a point: {classes 1, g nodes 1, last rigid 2, n `false`, l `true`}.
+fn new_node_balance_info(geometry: &Geometry) -> BalanceInfo {
+    let no_geometry = geometry.is_not_geometry();
+    BalanceInfo {
+        constraints: 0,
+        internal: 0,
+        rows: 0,
+        fixed_rigid: 0,
+        system_fixed_rigid: 0,
+        classes: 1,
+        g_nodes: 1,
+        last_rigid: if no_geometry {
+            0
+        } else {
+            rigid_body_freedoms(geometry.kind.0)
+        },
+        no_geometry,
+        // The unsigned test `type <= 1` (0x650583) is true only for the types 0 and 1.
+        points_and_lines: matches!(geometry.kind.0, 0 | 1),
+        parts: 0,
+        system_points: 0,
+        cached_rigid: None,
+    }
+}
+
 impl<F: Application> System<F> {
     /// Return the partition of a g node: slot 28 (`idim_sys`, 0x5e0010), the owner of the list of the node.
     ///
@@ -67,8 +99,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the set types 7 to 11, which come with task B.5, and for an `add_g` into a solved partition
-    /// (`e_status` 1 or 2), which resolves the node at once and comes with task L.6.
+    /// For the set types 7 to 11, which come with task B.5.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
@@ -78,6 +109,10 @@ impl<F: Application> System<F> {
     }
 
     /// The partition `add_g(ag, false)` (0x650250): the part of [`Self::add_g`] in the main partition.
+    ///
+    /// After the geometry read, a solved partition (`e_status` 1 or 2, the test at 0x650518) keeps its plan: refer
+    /// to [`Self::resolve_new_g_node`]. Each other partition gets the byte +2428 = 0, thus its balance is not
+    /// valid.
     fn add_g_to_partition(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let kind = if ag.is_null() {
             GeometryKind::NOT_GEOMETRY
@@ -99,13 +134,40 @@ impl<F: Application> System<F> {
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
         self.update_g_cache(node, true, 0);
-        let partition = &mut self.partitions[p];
-        assert!(
-            !matches!(partition.e_status, 1 | 2),
-            "add_g into a solved partition resolves the node at once: task L.6"
-        );
-        partition.balance_valid = false;
+        if matches!(self.partitions[p].e_status, 1 | 2) {
+            self.resolve_new_g_node(p, node);
+        } else {
+            self.partitions[p].balance_valid = false;
+        }
         Some(node)
+    }
+
+    /// The branch of the partition `add_g` (0x650521 thru 0x6505c1) for a solved partition `p` (`e_status` 1 or 2).
+    ///
+    /// 1. Slot 194 (`DCM2_g_node::initialise`, 0x5fa9b0): [`Self::initialise_g_node`].
+    /// 2. Slot 174 (`DCM2_g_node::resolve(R, U, D)`, 0x90f230) with `resolved_list` (+72), `unknown_list` (+56), and
+    ///    the system dimension list (+144): [`Self::resolve_node`]. The add ignores the result.
+    /// 3. If the balance is valid (byte +2428), the freedoms +2448 get `DCM2_gm_degrees_of_freedom(DCM2_geometry_base
+    ///    *)` (0x5bf290, the call at 0x650562) of the geometry, and the info +2456 gets [`new_node_balance_info`] with
+    ///    `operator+=` (0x300b20). That function reads the type (+24) and the table `CSWTCH_1486` with the bound 27,
+    ///    as [`GeometryKind::freedoms`].
+    ///
+    /// Measured (`l6_oracle_position`, a free point in the main partition after a solve): `initialise` writes the
+    /// internal status 1, the resolve gives 1 with the code 4, the status 11, and the sequence 1. The freedoms become
+    /// 2. O(n) in the bonds of the node, as [`Self::resolve_node`].
+    fn resolve_new_g_node(&mut self, p: Id<Partition>, node: Id<GNode>) {
+        self.initialise_g_node(p, node);
+        let unknown = self.partitions[p].unknown;
+        self.resolve_node(p, node, unknown);
+        if !self.partitions[p].balance_valid {
+            return;
+        }
+        let geometry = self.geometry(node);
+        let freedoms = i32::try_from(geometry.kind.freedoms()).expect("the freedoms of a type are 0 thru 6");
+        let info = new_node_balance_info(geometry);
+        let partition = &mut self.partitions[p];
+        partition.balance_counts[0] = partition.balance_counts[0].wrapping_add(freedoms);
+        partition.balance_info.add(&info);
     }
 
     /// `DCM2_g_node::set_creation_number` (0x5e46c0): a geometry node gets the next number of manager +36. A
@@ -507,6 +569,116 @@ mod tests {
         assert_eq!(s.geometry(g).kind, GeometryKind::NOT_GEOMETRY);
         assert_eq!(s.geometry(g).creation_number, 0);
         assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn the_balance_info_of_a_new_node_gives_the_measured_values() {
+        let point = Geometry::new(GeometryKind(0), AppPtr::from_addr(1), true);
+        let info = new_node_balance_info(&point);
+        assert_eq!((info.classes, info.g_nodes, info.last_rigid), (1, 1, 2));
+        assert!(!info.no_geometry && info.points_and_lines);
+        assert_eq!((info.constraints, info.rows, info.parts), (0, 0, 0));
+        let circle = Geometry::new(GeometryKind(2), AppPtr::from_addr(2), true);
+        let info = new_node_balance_info(&circle);
+        assert_eq!(info.last_rigid, rigid_body_freedoms(2));
+        assert!(!info.points_and_lines);
+        let none = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, true);
+        let info = new_node_balance_info(&none);
+        assert_eq!(info.last_rigid, 0);
+        assert!(info.no_geometry);
+    }
+
+    #[test]
+    fn an_add_after_a_solve_resolves_the_new_point_at_once() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Point([0.3, -0.2])),
+        ]);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_d(AppPtr::from_addr(99), g1, g2).expect("a distance");
+        s.fix(g1);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let main = s.main;
+        assert_eq!(
+            s.partitions[main].e_status, 1,
+            "tidy_up writes 1 for the main partition"
+        );
+        let before = s.partitions[main].balance_counts[0];
+        let counter = s.partitions[main].plan_counter;
+        s.app.take_log();
+        let g3 = s.add_g(AppPtr::from_addr(3)).expect("a point");
+        assert_eq!(s.app.take_log(), ["g_identify(3)", "point_point(3)"]);
+        // Measured (`l6_oracle_position`): the code 4, the status 11 in the slot of the state, and the next sequence.
+        let resolved = s.partitions[main].resolved;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, resolved), [g3]);
+        assert_eq!(s.g_nodes[g3].resolvable_type, 4);
+        assert_eq!(s.g_nodes[g3].s_status, [11, 1, 1]);
+        assert_eq!(s.g_nodes[g3].sequence, counter);
+        assert_eq!((s.status_g(g3), s.dcm_status(g3)), (0, 10));
+        // Measured with `gdb` after the resolve (0x65054a): the s index 0.0 with the case 2, the heap key 0.0, the root
+        // 0, the flag words +488 and +492 = 0, and the depth −1.
+        let n = &s.g_nodes[g3];
+        assert_eq!((n.s_index.to_bits(), n.s_index_case.0, n.heap_key.to_bits()), (0, 2, 0));
+        assert_eq!((n.root_number, n.flags, n.flags_492, n.depth), (0, 0, 0, -1));
+        // Measured: the balance of the main partition stays valid, and its freedoms get the 2 of the point.
+        assert!(s.partitions[main].balance_valid);
+        assert_eq!(s.partitions[main].balance_counts[0], before + 2);
+        assert_eq!(s.partitions[main].balance_info.g_nodes, 1);
+        // The fix after the add sends the status of the resolve as the old status (measured: `g_status(10, 1)`).
+        s.fix(g3);
+        assert_eq!(
+            s.app.take_log(),
+            ["g_status(10, 1, 3)", "new_underdefined_status(0, 0, 3)"]
+        );
+    }
+
+    #[test]
+    fn adds_in_a_row_after_a_solve_get_the_next_sequences_and_sum_their_balance() {
+        let mut s = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Point([5.0, 1.0])),
+            (4, Shape::Line([5.0, 1.0], [0.0, 1.0])),
+            (5, Shape::Circle([6.0, 0.5], 1.5)),
+        ]);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_d(AppPtr::from_addr(99), g1, g2).expect("a distance");
+        s.fix(g1);
+        s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
+        let main = s.main;
+        let (before, counter) = (s.partitions[main].balance_counts[0], s.partitions[main].plan_counter);
+        let new: Vec<_> = (3..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        // Measured (`l6_grow_segment` and `l6_add_circle_line`): each node gets the code 4, the status 11, and the next
+        // sequence. The freedoms add 2, 2, and 3. The info adds the classes, the g nodes, and the rigid freedoms 2.
+        for (i, &g) in new.iter().enumerate() {
+            assert_eq!(s.g_nodes[g].resolvable_type, 4);
+            assert_eq!(s.g_nodes[g].s_status[0], 11);
+            assert_eq!(
+                s.g_nodes[g].sequence,
+                counter + i32::try_from(i).expect("a small index")
+            );
+        }
+        let resolved = s.partitions[main].resolved;
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, resolved), [new[2], new[1], new[0]]);
+        let q = &s.partitions[main];
+        assert_eq!(q.balance_counts[0], before + 7);
+        let info = q.balance_info;
+        assert_eq!((info.classes, info.g_nodes, info.last_rigid), (3, 3, 6));
+        assert!(!info.no_geometry && !info.points_and_lines);
+    }
+
+    #[test]
+    fn an_add_before_a_solve_makes_the_balance_not_valid() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0]))]);
+        s.partitions[s.main].balance_valid = true;
+        let g = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        assert!(!s.partitions[s.main].balance_valid);
+        assert_eq!(s.g_nodes[g].s_status, [16; 3]);
     }
 
     #[test]

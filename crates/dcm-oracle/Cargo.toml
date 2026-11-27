@@ -10,6 +10,7 @@ publish.workspace = true
 dcm-core.workspace = true
 dcm-frustum.workspace = true
 dcm-types.workspace = true
+dcm-io.workspace = true
 object = { version = "0.41.0", default-features = false, features = ["read_core", "elf", "std"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = { version = "1.0.154", features = ["float_roundtrip"] }

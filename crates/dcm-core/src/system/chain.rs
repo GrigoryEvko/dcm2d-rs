@@ -217,7 +217,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::stack_identicals(stack, null, 0)` (0x606310): the node and each node that active identity bonds
     /// (bit 0 of d +296) connect to it, in the order of the walk. O(n + b) in the identicals.
-    fn stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut flagged = HashSet::new();
         self.flag_active_identicals(g, &mut flagged);
         assert!(
