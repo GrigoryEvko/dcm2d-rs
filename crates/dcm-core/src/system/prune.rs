@@ -449,7 +449,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::reset_equivalence_classes()` (0x727750): `DCM2_g_node::reset_equivalence_classes`
     /// (0x5e82e0) writes 0 into the 16 bytes +148 to +163 of each node. The recursion into the sub-lists (slot 26)
     /// has no work in the slice, because no node has a sub-list. O(n).
-    fn reset_equivalence_classes(&mut self, nodes: &[Id<GNode>]) {
+    pub(crate) fn reset_equivalence_classes(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             self.g_nodes[g].classes = [0; 4];
         }

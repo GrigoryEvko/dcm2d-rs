@@ -345,14 +345,14 @@ impl GeometrySolver {
     ///
     /// | Count | Result |
     /// |---|---|
-    /// | 1 | `s_index_from_one(0)` |
+    /// | 1 | [`Self::s_index_from_one`] with the bond 0 |
     /// | 2 | [`Self::s_index_from_two`] |
     /// | 3 | `s_index_from_three` |
     /// | other | the case 2 with 0.0 |
     ///
     /// # Panics
     ///
-    /// For one and three bonds (task L.6), and for the panics of [`Self::s_index_from_two`].
+    /// For three bonds (task L.6), and for the panics of [`Self::s_index_from_one`] and [`Self::s_index_from_two`].
     pub fn s_index(&mut self, view: bool) -> SIndex {
         let _ = view;
         if self.bonds.is_empty() {
@@ -361,11 +361,35 @@ impl GeometrySolver {
             return s;
         }
         match self.bonds.len() {
-            1 => not_ported("DCM2_geometry_solver::s_index_from_one", 0x58_aab0, "L.6"),
+            1 => self.s_index_from_one(0),
             2 => self.s_index_from_two(),
             3 => not_ported("DCM2_geometry_solver::s_index_from_three", 0x58_dcd0, "L.6"),
             _ => index(0.0, 2),
         }
+    }
+
+    /// The s index of one bond: `DCM2_geometry_solver::s_index_from_one(i)` (0x58aab0, task B.4, part x). O(1).
+    ///
+    /// The result starts as the constructor value of the case 4 (2.0). Then `convert_from_midpoint` changes the bond
+    /// `i`. The types 0, 6, 7, 41, and 42 (+92) have their own paths: the singular vector, the offsets, the help
+    /// points, and the pattern stars. Each other type, for example a star d node of an equal relative transform (64
+    /// and 65), gives the start value.
+    ///
+    /// # Panics
+    ///
+    /// For the types 0, 6, 7, 41, and 42 (task L.6), and if `i` is not a bond of the solver.
+    pub fn s_index_from_one(&mut self, i: usize) -> SIndex {
+        let result = SIndex::new(SIndexCase::LARGE);
+        let b = &mut self.bonds[i];
+        b.convert_from_midpoint();
+        if matches!(b.kind.0, 0 | 6 | 7 | 41 | 42) {
+            not_ported(
+                &format!("DCM2_geometry_solver::s_index_from_one of the type {}", b.kind.0),
+                0x58_aab0,
+                "L.6",
+            );
+        }
+        result
     }
 
     /// The s index of two bonds: `DCM2_geometry_solver::s_index_from_two()` (0x58b650).
