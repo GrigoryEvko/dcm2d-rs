@@ -1010,6 +1010,41 @@ mod tests {
     }
 
     #[test]
+    fn the_internals_after_the_jiggle_give_the_bits_of_the_original() {
+        // Measured with gdb in step 14 of b3_ellipse_point_radii (the radii 3 and 2): the jiggle of the state 5 gives
+        // the deltas at 0x5c2733 and 0x5c27db. Then 0x8fd4cf and 0x8fd47f give the deltas of the minor radius, then
+        // of the major radius.
+        use crate::model::view::ApplyState;
+        let mut s = system();
+        s.app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        s.app.dimensions.insert(11, (dcm_types::enums::DType::MajorRadius, 4.0));
+        s.app.dimensions.insert(12, (dcm_types::enums::DType::MinorRadius, 2.5));
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        s.add_r(AppPtr::from_addr(11), e).expect("a major radius");
+        s.add_r(AppPtr::from_addr(12), e).expect("a minor radius");
+        s.globals.apply_state = ApplyState(5);
+        let k = s.globals.apply_state.slot();
+        let (j1, j2) = (
+            f64::from_bits(0x3F53_D013_405C_3000),
+            f64::from_bits(0x3F50_12AD_FEE1_2000),
+        );
+        s.then_offset_1(e, j1);
+        s.then_offset_2(e, j2);
+        assert_eq!(s.apply_ellipse_internals(e), TStatus::Exact);
+        let slot = s.geometry(e).slots.slots[k];
+        let (d1, d2) = (
+            f64::from_bits(0x3FEF_F617_F65F_D1E8),
+            f64::from_bits(0x3FDF_EFED_5201_1EE0),
+        );
+        assert_eq!((4.0 - (j1 + 3.0)).to_bits(), d1.to_bits());
+        assert_eq!((2.5 - (j2 + 2.0)).to_bits(), d2.to_bits());
+        assert_eq!(
+            (slot.offset_1.to_bits(), slot.offset_2.to_bits()),
+            ((j1 + d1).to_bits(), (j2 + d2).to_bits())
+        );
+    }
+
+    #[test]
     fn a_radius_node_that_is_not_consistent_does_not_move_the_ellipse() {
         let (mut s, e, [r1, _]) = system_with_radii(4.0);
         let k = status_slot(s.globals.apply_state.0);

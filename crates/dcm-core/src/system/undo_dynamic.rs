@@ -6,6 +6,11 @@
 //! and of the help parameter (0x61bcf0) read the flag in the states 4, 5, and 8. The plain resolve of a node clears
 //! the flags if a root construction cleared `keep` (measured with `gdb` in `b3_point_ellipse_distance`), and
 //! `clean_up_nodes` sets them again.
+//!
+//! Measured with `gdb` in `b3_ellipse_point_radii`: the first `re_evaluate` (step 14) clears the flag of the ellipse
+//! (0x5b0440 with the type 3) and of its help parameter (0x61c450) one time each, and sets no flag. The original sets
+//! the flags of the ellipse, of the point, and of the help parameter again only after the second `re_evaluate` (step
+//! 23), after two calls of `clean_up_nodes`.
 
 use dcm_frustum::app::Application;
 
