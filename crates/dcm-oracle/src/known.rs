@@ -50,7 +50,24 @@
 /// initialises the lock r nodes after the walk of the list, in the opposite sequence of the list. Thus the radius list
 /// (lock of 13, lock of 21) makes the internal line of 21 first, and the unknown list before the first resolve is
 /// (internal line, 21, 7, 6, 4, 1, 9, internal line, 13, 2). Measured with `gdb` in `empty_unknown_list` (0x640260).
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The two rows of `x2_comsol_measure` (task X.7): in the first resolve, the original gives two plain g nodes the local
+/// subdiagram path of `DCM2_g_node::determine_resolve_level` (0x908a00). There, `DCM2_local_subdiagram::mark_resolved`
+/// (0x683c90) calls `DCM2_subdiagram::resolvable` two times, and each call asks `abort_dcm` two times (measured with
+/// `gdb`). The port resolves the two g nodes on the usual path, thus its solve has 4 `abort_dcm` callbacks fewer. The
+/// other callers of `abort_dcm` give the same counts in the two solves.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "x2_comsol_measure",
+        371,
+        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
+    ),
+    (
+        "x2_comsol_measure_with_queries",
+        371,
+        "the local subdiagram of a g node next to a dimension variable (0x683c90, task N.3)",
+    ),
+];
 
 /// The number of registration entries in a log of the C library: the call `DCM_register_frustum_functions` and its
 /// return. The log of the core does not have them.

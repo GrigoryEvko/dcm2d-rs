@@ -513,7 +513,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::make_active()` (slot 53, 0x3ff160) of an internal distance: the first bond (+120) and then its
     /// pair (h +64) become active ([`Self::activate_bond`]). O(1).
-    fn make_active_internal(&mut self, d: Id<DNode>) {
+    pub(crate) fn make_active_internal(&mut self, d: Id<DNode>) {
         let h1 = self.d_nodes[d].bonds[0];
         self.activate_bond(h1);
         let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");

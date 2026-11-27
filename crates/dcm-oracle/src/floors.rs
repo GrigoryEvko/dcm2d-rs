@@ -377,6 +377,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x2_comsol_erase_with_queries", 2561),
     ("x2_comsol_fillet", 9040),
     ("x2_comsol_fillet_with_queries", 9040),
+    ("x2_comsol_measure", 371),
+    ("x2_comsol_measure_with_queries", 371),
     ("x2_comsol_mirror", 3179),
     ("x2_comsol_mirror_with_queries", 3179),
     ("x2_comsol_model1", 4757),
