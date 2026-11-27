@@ -107,7 +107,7 @@ impl std::fmt::Display for PartitionLists {
 /// # Safety
 ///
 /// `base + offset` must be a readable, aligned pointer field.
-unsafe fn field(base: *const u8, offset: usize) -> *const u8 {
+pub(crate) unsafe fn field(base: *const u8, offset: usize) -> *const u8 {
     // SAFETY: the caller guarantees the field.
     unsafe { base.add(offset).cast::<*const u8>().read() }
 }
@@ -117,7 +117,7 @@ unsafe fn field(base: *const u8, offset: usize) -> *const u8 {
 /// # Safety
 ///
 /// `list` must be null or an active`DCM2_node_list` of the original.
-unsafe fn walk(list: *const u8) -> Vec<*const u8> {
+pub(crate) unsafe fn walk(list: *const u8) -> Vec<*const u8> {
     let mut nodes = Vec::new();
     if list.is_null() {
         return nodes;
@@ -226,7 +226,8 @@ pub unsafe fn original_system_lists(
 /// Return the scenario id of a g node of the port, or [`NO_ID`]. A split child and a part child give [`NO_ID`], as in
 /// the original: the geometry of the child has the application pointer of its parent, but the child is not a node of
 /// the scenario.
-fn port_g_id(system: &System<PortApp>, g: Id<GNode>) -> u32 {
+#[must_use]
+pub fn port_g_id(system: &System<PortApp>, g: Id<GNode>) -> u32 {
     let node = &system.g_nodes[g];
     if node.original.is_some() || node.part_parent.is_some() {
         return NO_ID;

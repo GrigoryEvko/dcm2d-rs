@@ -63,6 +63,9 @@ pub struct Runner<'a> {
     all_numerical: Option<SetAllNumerical>,
 }
 
+/// The function that [`Runner::run_with_steps`] calls after each step: the index of the step, and the system.
+type AfterStep<'f> = dyn FnMut(usize, &Hook) + 'f;
+
 /// The type of the backdoor `DCM2_set_all_numerical(void *ds, int on)`.
 pub type SetAllNumerical = unsafe extern "C" fn(*mut c_void, c_int);
 
@@ -130,7 +133,24 @@ impl<'a> Runner<'a> {
     ///
     /// As [`Runner::run`].
     pub fn run_with<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R), Error> {
-        self.play(scenario, hook).map(|(log, answer, _)| (log, answer))
+        self.play(scenario, None, hook).map(|(log, answer, _)| (log, answer))
+    }
+
+    /// Play `scenario` as [`Runner::run_with`] does, and call `after_step` with the index of each step after the
+    /// public calls of the step return. The session is active during each call of `after_step`, as for the hook.
+    /// The runner makes a [`Hook`] for each step, thus each step costs O(n) more in the nodes.
+    ///
+    /// # Errors
+    ///
+    /// As [`Runner::run`].
+    pub fn run_with_steps<R>(
+        &self,
+        scenario: &Scenario,
+        mut after_step: impl FnMut(usize, &Hook),
+        hook: impl FnOnce(&Hook) -> R,
+    ) -> Result<(Log, R), Error> {
+        self.play(scenario, Some(&mut after_step), hook)
+            .map(|(log, answer, _)| (log, answer))
     }
 
     /// Play `scenario` as [`Runner::run`] does, and give the text of the journal file of each `journal` step, in the
@@ -140,11 +160,18 @@ impl<'a> Runner<'a> {
     ///
     /// As [`Runner::run`].
     pub fn run_journals(&self, scenario: &Scenario) -> Result<(Log, Vec<String>), Error> {
-        self.play(scenario, |_| ()).map(|(log, (), journals)| (log, journals))
+        self.play(scenario, None, |_| ())
+            .map(|(log, (), journals)| (log, journals))
     }
 
-    /// Play `scenario`, call `hook` before the delete, and read the journal files after the delete.
-    fn play<R>(&self, scenario: &Scenario, hook: impl FnOnce(&Hook) -> R) -> Result<(Log, R, Vec<String>), Error> {
+    /// Play `scenario`, call `after_step` after each step, call `hook` before the delete, and read the journal files
+    /// after the delete.
+    fn play<R>(
+        &self,
+        scenario: &Scenario,
+        mut after_step: Option<&mut AfterStep<'_>>,
+        hook: impl FnOnce(&Hook) -> R,
+    ) -> Result<(Log, R, Vec<String>), Error> {
         let model = Model::from_scenario(scenario)?;
         validate_steps(scenario, &model)?;
         let (mut table, registered) = frustum::table(scenario.profile, &scenario.callbacks)?;
@@ -184,13 +211,13 @@ impl<'a> Runner<'a> {
             });
             play.finish_return(None, Vec::new());
         }
-        for step in &scenario.steps {
+        for (index, step) in scenario.steps.iter().enumerate() {
             play.step(step)?;
+            if let Some(after_step) = after_step.as_mut() {
+                after_step(index, &play.hook());
+            }
         }
-        let answer = hook(&Hook {
-            ds,
-            nodes: play.nodes.iter().map(|(&id, &node)| (id, node.raw())).collect(),
-        });
+        let answer = hook(&play.hook());
         let delete = self.api.delete_dimension_system;
         play.call("DCM_delete_dimension_system", Vec::new(), || {
             // SAFETY: `ds` is an active system, and the runner does not use it after this call.
@@ -293,6 +320,11 @@ impl Hook {
     #[must_use]
     pub fn node(&self, id: u32) -> Option<*mut c_void> {
         self.nodes.get(&id).copied()
+    }
+
+    /// Return each scenario id and its node of the library, in no specified order. A rejected node is null.
+    pub fn nodes(&self) -> impl Iterator<Item = (u32, *mut c_void)> + '_ {
+        self.nodes.iter().map(|(&id, &node)| (id, node))
     }
 }
 
@@ -486,6 +518,14 @@ fn not_done(op: &str, cause: String) {
 }
 
 impl Play<'_> {
+    /// Return the system and the active nodes of the run, for a hook. O(n) in the nodes.
+    fn hook(&self) -> Hook {
+        Hook {
+            ds: self.ds,
+            nodes: self.nodes.iter().map(|(&id, &node)| (id, node.raw())).collect(),
+        }
+    }
+
     /// Record a call, run it, and return its result. The caller records the return.
     fn call<R>(&self, name: &str, args: Vec<Value>, run: impl FnOnce() -> R) -> R {
         push(Entry::Call {
