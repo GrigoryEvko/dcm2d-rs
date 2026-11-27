@@ -529,10 +529,42 @@ fn a_variable_circle_with_all_its_freedoms_in_two_bonds_has_the_root_0() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_variable_circle_set_g_g_root (0x9470c0)")]
-fn a_variable_circle_with_two_rows_needs_the_variable_circle_root() {
+#[should_panic(expected = "the row 4704 of variable_circle_root_from_two_non_rigid (0x58cc10)")]
+fn a_variable_circle_with_two_rows_and_two_bonds_to_the_centre_stops() {
+    // The circle has no identity class, thus the two bonds hold the centre (+129): the row 4704.
     let (mut s, _, h1, h2) = variable_circle(1);
     s.g_g_g_root(h1, h2);
+}
+
+#[test]
+fn a_variable_circle_tangent_to_a_line_and_through_a_point_has_the_root_1() {
+    // `x2_comsol_circles` (measured with gdb at 0x9470c0): the circle (2.4, 0.6) with the radius 0.6, the line y = 0
+    // with the base (−0.5, 0), and the point (0.3, 0.8). The TANGENT has the root 79, and the COINCIDENT 70.
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([-0.5, 0.0], [1.0, 0.0]));
+    let p = add(&mut s, 2, Shape::Point([0.3, 0.8]));
+    let c = add(&mut s, 3, Shape::Circle([2.4, 0.6], 0.6));
+    fix(&mut s, l);
+    fix(&mut s, p);
+    // The circle is the second end, thus the order byte (+40) of the two bonds is clear, as in the scenario.
+    let tangent = constrain(&mut s, 10, l, c, DType::Tangent, 0.0);
+    s.d_nodes[tangent].circle_roots = [79, 79];
+    let coincident = constrain(&mut s, 11, p, c, DType::Coincident, 0.0);
+    s.d_nodes[coincident].circle_roots = [70, 70];
+    s.g_nodes[c].bond_counts.0[0] = 2;
+    // The circle is in its own identity class, thus `to_circle_centre` decides +129.
+    s.g_nodes[c].identity_class = 1;
+    let bonds = s.active_bonds(c);
+    let of = |d: Id<DNode>| {
+        *bonds
+            .iter()
+            .find(|&&h| s.bonds[h].d_node == d)
+            .expect("a bond of the d node")
+    };
+    let (h1, h2) = (of(tangent), of(coincident));
+    assert!(s.a_variable_circle(c));
+    assert_eq!(s.variable_circle_set_g_g_root(c, h1, h2), 1);
+    assert_eq!(s.g_g_g_root(h1, h2), 1);
 }
 
 /// The ty of the move of the point 3 in the measured compute of `c8_radius_drag` (state 4).

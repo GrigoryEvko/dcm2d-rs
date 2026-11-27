@@ -163,7 +163,7 @@ impl GeometrySolver<'_> {
     /// | 0 | 0 |
     /// | 1 | `root_from_one()` |
     /// | 2, +1656 set | no geometry: `root_from_two_rigid(0, 1)`. An ellipse: `ellipse_root_from_two`. Else `root_from_two_rigid(0, 1)` |
-    /// | 2, +1656 clear | a circle: `variable_circle_root_from_two_non_rigid`. An ellipse: `ellipse_root_from_two`. Else `root_from_two_rigid(0, 1)` |
+    /// | 2, +1656 clear | a circle: [`Self::variable_circle_root_from_two_non_rigid`]. An ellipse: `ellipse_root_from_two`. Else `root_from_two_rigid(0, 1)` |
     /// | 3 | a circle: `variable_circle_root_from_three`. An ellipse: `ellipse_root_from_three`. Else −1 |
     /// | other | −1 |
     ///
@@ -183,9 +183,7 @@ impl GeometrySolver<'_> {
                 if !self.apply {
                     match kind {
                         None => panic!("root() of two bonds with +1656 clear reads the type of a null geometry"),
-                        Some(GeometryKind::CIRCLE) => {
-                            not_ported("variable_circle_root_from_two_non_rigid", 0x58_cc10, "G.7")
-                        }
+                        Some(GeometryKind::CIRCLE) => return self.variable_circle_root_from_two_non_rigid(),
                         _ => {}
                     }
                 }

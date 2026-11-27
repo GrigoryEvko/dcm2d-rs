@@ -3,6 +3,9 @@
 //!
 //! `s_index_from_two` (0x58b650) calls the non-rigid function when the byte +1656 is clear and the geometry of the
 //! solver (+1672) has the type 2 (a circle). `calculate_s_index` (0x90fa80) gives such a solver for a variable circle.
+//!
+//! The root of the same solver: `DCM2_geometry_solver::variable_circle_root_from_two_non_rigid` (0x58cc10), with
+//! `DCM2_r_c_pl` (0x2e2810).
 
 use std::f64::consts::FRAC_PI_4;
 
@@ -12,6 +15,7 @@ use d3u::maths;
 use super::bond::BondData;
 use super::circle_three::current_signed_distance;
 use super::dispatch::GeometrySolver;
+use super::points_lines::two_bonds::r_2d;
 use super::s_index::singular_index;
 use crate::branch::jbe;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -118,6 +122,46 @@ fn s_c_pl(a1: &BondData, a2: &BondData) -> f64 {
     }
 }
 
+/// The root of a variable circle with a point partner (the bond `a1`) and a line partner (the bond `a2`):
+/// `DCM2_r_c_pl(a1, a2)` (0x2e2810). O(1).
+///
+/// With L the linear resolution of `a1` (manager globals +88):
+///
+/// 1. q is the low bit of `DCM2_r_2d(a1, a2, false, null)` − 1 ([`r_2d`]).
+/// 2. t is the signed distance of `a2` ([`current_signed_distance`]) plus the radius of the circle of `a2` (slot 54
+///    with `true`). k is the cross product of (centre − base of the line) and the direction of the line.
+/// 3. The root is q + 1 if 0 > k and t > 0, or if 0 > k is false and t > 0 is false. Else it is q + 3.
+/// 4. The root gets 4 more if L > |t| (`setnbe`).
+///
+/// Measured in `x2_comsol_circles` (three calls, all from [`GeometrySolver::variable_circle_root_from_two_non_rigid`]
+/// with the row 28): `r_2d` gives 1, t = −0 + 0.6, and k = −0.6. Thus the root is 1.
+///
+/// # Panics
+///
+/// For the branches that no scenario reaches (task G.7): k not less than 0, and t not more than 0. As [`r_2d`] and
+/// [`current_signed_distance`].
+fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
+    let linear = a1.globals.linear;
+    let q = r_2d(a1, a2, false, None).wrapping_sub(1) & 1;
+    let signed2 = current_signed_distance(a2);
+    let r = a2.radius();
+    let k = (a2.gm_value() - a2.gm_value_f()).cross(a2.gm_direction_f());
+    let t = signed2 + r;
+    // `comisd 0, k` with `ja`, then `comisd t, 0` with `ja`.
+    if jbe(0.0, k) {
+        not_ported(
+            "DCM2_r_c_pl with the centre not on the negative side of the line",
+            0x2e_28d7,
+            "G.7",
+        );
+    }
+    if jbe(t, 0.0) {
+        not_ported("DCM2_r_c_pl with r + d2 not more than 0", 0x2e_2916, "G.7");
+    }
+    let root = q + 1;
+    root + 4 * i32::from(linear > t.abs())
+}
+
 /// The s index of two bonds of a variable circle: `DCM2_singular_index_ud(a1, a2)` (0x96dfc0). O(1).
 ///
 /// The row is `4·p1 + p2`, with p1 and p2 the aliases of the partners (`gm_alias_f`). The original reads p1 first.
@@ -215,6 +259,56 @@ impl GeometrySolver<'_> {
         match row {
             3 | 31 | 84 | 85 => not_ported("DCM2_s_c_gtpa of s_index_from_two_non_rigid", 0x79_40b0, "B.3"),
             _ => start,
+        }
+    }
+
+    /// The root of two bonds of a variable circle: `DCM2_geometry_solver::variable_circle_root_from_two_non_rigid()`
+    /// (0x58cc10). [`GeometrySolver::root`] calls it for two bonds, the byte +1656 clear, and a circle geometry. O(1)
+    /// plus the root function.
+    ///
+    /// 1. The two bonds go through `convert_from_midpoint`.
+    /// 2. If the counts of constraints (+124) of the two bonds add to 3, the original tests the types of the bonds
+    ///    (0x58cc3d). Else the row is `28·alias(b0) + alias(b1)` of the partners (`gm_alias_f`), plus 1568 if b0 holds
+    ///    the centre (+129), plus 3136 if b1 holds the centre.
+    /// 3. The row 28 (a line partner, then a point partner) gives `DCM2_r_c_pl(b1, b0)` (0x2e2810). The root is
+    ///    q + 1 or q + 3, plus 4 if L > |t|: q is the low bit of `DCM2_r_2d` − 1, and t is the signed distance of the
+    ///    line bond plus the radius.
+    ///
+    /// Measured in `x2_comsol_circles` (three calls from `DCM2_variable_circle_set_g_g_root`): one row in each bond,
+    /// no bond to the centre, and the row 28.
+    ///
+    /// # Panics
+    ///
+    /// For the three rows and for each row other than 28 (task G.7). In `DCM2_r_c_pl`: for a centre that is not on
+    /// the negative side of the line, and for t not more than 0 (task G.7).
+    pub fn variable_circle_root_from_two_non_rigid(&mut self) -> i32 {
+        self.bonds[0].convert_from_midpoint();
+        self.bonds[1].convert_from_midpoint();
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        if b0.n_constraints.wrapping_add(b1.n_constraints) == ALL_FREEDOMS {
+            not_ported(
+                "the three rows of variable_circle_root_from_two_non_rigid",
+                0x58_cc3d,
+                "G.7",
+            );
+        }
+        let mut row = b0.gm_alias_f().0.wrapping_mul(28).wrapping_add(b1.gm_alias_f().0);
+        if b0.to_centre {
+            row = row.wrapping_add(1568);
+        }
+        if b1.to_centre {
+            row = row.wrapping_add(3136);
+        }
+        match row {
+            28 => {
+                let (first, second) = self.bonds.split_at_mut(1);
+                r_c_pl(&mut second[0], &mut first[0])
+            }
+            _ => not_ported(
+                &format!("the row {row} of variable_circle_root_from_two_non_rigid"),
+                0x58_cc10,
+                "G.7",
+            ),
         }
     }
 }
@@ -317,7 +411,7 @@ mod tests {
     }
 
     /// A bond of one row of the circle (x, y, r) to the partner `fixed`, with the root of circles: 70 for a point
-    /// and 79 for a line (+44). The order byte (+40) is clear.
+    /// and 79 for a line (+44). The order byte (+40) and the byte to the centre (+129) are clear.
     fn on_circle(x: f64, y: f64, r: f64, fixed: BondGeometry<'static>, kind: ConstraintKind) -> BondData<'static> {
         let root = if fixed.kind == GeometryKind::POINT { 70 } else { 79 };
         let mut b = BondData::new(
@@ -332,6 +426,7 @@ mod tests {
         b.n_constraints = 1;
         b.root_argument = root;
         b.order = false;
+        b.to_centre = false;
         b
     }
 
@@ -385,6 +480,26 @@ mod tests {
             let s = singular_index_ud(&on_line, &on_point);
             assert_eq!((s.value.to_bits(), s.case), (value, SIndexCase::VALUE));
         }
+    }
+
+    #[test]
+    fn the_root_of_a_circle_tangent_to_a_line_and_through_a_point_is_1() {
+        // `x2_comsol_circles` (measured with gdb at 0x2e2810): `DCM2_r_2d` gives 1, t = −0 + 0.6, and k = −0.6.
+        let mut on_line = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (1.0, 0.0)), ConstraintKind::TANGENT);
+        let mut on_point = on_circle(2.4, 0.6, 0.6, point(0.3, 0.8), ConstraintKind::COINCIDENT);
+        assert_eq!(r_2d(&mut on_point, &mut on_line, false, None), 1);
+        assert_eq!(r_c_pl(&mut on_point, &mut on_line), 1);
+        // The solver of `DCM2_variable_circle_set_g_g_root`: the line bond first, thus the row 28.
+        let mut s = solver(on_line, on_point);
+        assert_eq!(s.variable_circle_root_from_two_non_rigid(), 1);
+        // The line below the circle with the other direction: k > 0.
+        let mut below = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (-1.0, 0.0)), ConstraintKind::TANGENT);
+        let text = |r: std::thread::Result<i32>| *r.expect_err("a panic").downcast::<String>().expect("a text");
+        let side = text(std::panic::catch_unwind(move || r_c_pl(&mut on_point, &mut below)));
+        assert!(
+            side.contains("DCM2_r_c_pl with the centre not on the negative side of the line (0x2e28d7)"),
+            "{side}"
+        );
     }
 
     #[test]
