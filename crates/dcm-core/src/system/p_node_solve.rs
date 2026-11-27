@@ -21,11 +21,15 @@ use super::nodes::{FixedState, GNode};
 use super::p_node::{PNode, not_ported};
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 
 /// The bit 0x20 of the d node flag word +296: `initialise_before_preprocess` (0x858500) of a fixed p node made the
 /// PARAMETER_VALUE d node of the p node (`make_parameter_bond`, 0x858440).
 pub const D_HAS_PARAMETER_BOND: u32 = 0x20;
+
+/// The constraint type `PARAMETER_VALUE` (46) of the d node of `make_parameter_bond` (0x858440).
+pub const PARAMETER_VALUE: i32 = 46;
 
 impl<F: Application> System<F> {
     /// Return the p nodes of the p node list of the g node `g` (+184), from the head. O(n) in the p nodes of `g`.
@@ -93,16 +97,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_p_node::initialise_before_preprocess()` (0x858500) of the p node `p`. O(1) for the ported path.
+    /// `DCM2_p_node::initialise_before_preprocess()` (0x858500) of the p node `p`. O(1) for the ported paths, plus
+    /// the new d node of [`Self::make_parameter_bond`].
     ///
     /// The function first sets the bit 0x10 of the d node of the bond (+296) and writes 0 into the parametric end
     /// (+216). A node with a fixed state that is not 0 and with no term (the list +136) then returns. `gdb` measured
-    /// these two writes for the free p node of `e2_p_node_term`.
+    /// these two writes for the free p node of `e2_p_node_term`. For a fixed node, the steps are:
+    ///
+    /// 1. The dimension data of the d node is not single-geometry data (slot 48), thus `lock_help_points(d, g)`
+    ///    (0x856560): the help object of the end of the parametric g node gets 1 at +28, if `help_point_available`.
+    /// 2. `DCM2_d_node::directed_distance(null, null)` (0x408630) gives 0 for a type other than 0 and 38.
+    /// 3. Slot 135 (`dormant`, 0x3fe510) is false: the port has no dormant list. Slot 106 is the base function
+    ///    `DCM2_d_node::passive`, thus the function does not call it.
+    /// 4. [`Self::make_parameter_bond`], and the bit 0x20 of the d node flag word +296.
+    /// 5. +144 gets null (the variable g node of the terms, which the port does not keep). Slot 207
+    ///    (`normal_constraint`, 0x287620) gives 0, thus a node with no term returns.
     ///
     /// # Panics
     ///
-    /// For a fixed node (`lock_help_points`, `directed_distance`, and `make_parameter_bond`, 0x858440) and for a
-    /// node with terms (the `DCM2_var_para_d_node` and its `DCM2_variable_g_node`).
+    /// For a d node of the type 0 or 38 (the directed distance), and for a node with terms (the
+    /// `DCM2_var_para_d_node` and its `DCM2_variable_g_node`).
     pub(crate) fn p_node_before_preprocess(&mut self, p: Id<PNode>) {
         let node = &mut self.p_nodes.nodes[p];
         node.parametric_end = 0;
@@ -110,11 +124,15 @@ impl<F: Application> System<F> {
         let d = self.bonds[node.bond].d_node;
         self.d_nodes[d].flags |= super::p_node::D_HAS_P_NODE;
         if fixed == FixedState::FIXED {
-            not_ported(
-                "initialise_before_preprocess of a fixed p node (lock_help_points, directed_distance, and \
-                 make_parameter_bond 0x858440)",
-                0x85_8500,
-            );
+            self.lock_help_point(d, self.parametric(p));
+            if matches!(self.d_nodes[d].kind.0, 0 | 38) {
+                not_ported(
+                    "DCM2_d_node::directed_distance (0x408630) in initialise_before_preprocess of a fixed p node",
+                    0x85_8500,
+                );
+            }
+            self.make_parameter_bond(p);
+            self.d_nodes[d].flags |= D_HAS_PARAMETER_BOND;
         }
         if terms {
             not_ported(
@@ -122,6 +140,88 @@ impl<F: Application> System<F> {
                 0x85_8500,
             );
         }
+    }
+
+    /// `DCM2_d_node::lock_help_points(d, g)` (0x856560) for a geometry `g` of the d node `d` with dimension data
+    /// that is not single-geometry data: if `help_point_available(g)`, the help object of the end of `g` (the first
+    /// end with `g`) gets 1 at +28. O(1).
+    fn lock_help_point(&mut self, d: Id<super::nodes::DNode>, g: Id<GNode>) {
+        let first = g == self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let kind = self.geometry(g).kind;
+        let data = &mut self.d_nodes[d].data;
+        if crate::construct::ellipse::help_point_available_at(data, first, kind)
+            && let Some(end) = data.parameters[usize::from(!first)].as_mut()
+        {
+            end.help.dword_28 = 1;
+        }
+    }
+
+    /// `DCM2_p_node::make_parameter_bond()` (0x858440) of the p node `p`: the PARAMETER_VALUE (46) d node with no
+    /// dimension between the parametric g node of `p` and the g node of the pair of its bond, at the head of the
+    /// system dimension list (+144) of the partition. Then `just_constructed`, the field +120 of `p` gets the first
+    /// bond of the new d node, and slot 51 (`initialise(0, true, false)`). The result is the new d node. O(1).
+    pub(crate) fn make_parameter_bond(&mut self, p: Id<PNode>) -> Id<super::nodes::DNode> {
+        let h = self.p_nodes.nodes[p].bond;
+        let g = self.parametric(p);
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let other = self.bonds[pair].g_node;
+        let list = self.partitions[self.partition_of(g)].system_dimensions;
+        let d = self.make_unpruned_constraint(g, other, ConstraintKind(PARAMETER_VALUE), list);
+        self.p_nodes.nodes[p].parameter_bond = Some(self.d_nodes[d].bonds[0]);
+        d
+    }
+
+    /// `DCM2_p_node::fix(p, 0)` (0x853ef0) of a p node with no application bit (bit 0 of +184): a node with a fixed
+    /// state that is not 0 becomes fixed, gets the bit 4 of +184, and moves from the counter +136 to +144. A fixed
+    /// node becomes free, loses the bit 4, and moves back. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a node with the application bit: the status steps and `DCM2_pn_change_status` of that branch are in
+    /// [`Self::fix_p_node`], which calls this function only for the other branch.
+    pub fn fix_internal_p_node(&mut self, p: Id<PNode>) {
+        let partition = self.partition_of_p(p);
+        let node = &mut self.p_nodes.nodes[p];
+        if node.flags & super::p_node::APPLICATION != 0 {
+            not_ported("DCM2_p_node::fix(0) of an application p node", 0x85_3ef0);
+        }
+        let counts = &mut self.partitions[partition].global_data.p_nodes;
+        if node.fixed == FixedState::FIXED {
+            node.fixed = FixedState::FREE;
+            node.flags &= !super::p_node::FIXED_BIT;
+            counts.fixed -= 1;
+            counts.free += 1;
+        } else {
+            node.fixed = FixedState::FIXED;
+            node.flags |= super::p_node::FIXED_BIT;
+            counts.fixed += 1;
+            counts.free -= 1;
+        }
+    }
+
+    /// `DCM2_h_node::make_fixed_parameter(end, false, false)` (0x85a5a0) of the bond `h`. `use_t_nodes` is false
+    /// (the manager globals byte +16 is 0), thus the steps are:
+    ///
+    /// 1. `DCM2_g_node::make_parameter_node(d, &p, null)` (0x857540) on the g node of `h`, with the d node of `h`.
+    /// 2. [`Self::fix_internal_p_node`], then [`Self::p_node_before_preprocess`], then `set_parametric_end(end)`.
+    ///
+    /// The result is the p node. O(n) in the p nodes of the g node.
+    ///
+    /// # Panics
+    ///
+    /// If `make_parameter_node` gives null: the original then calls `fix` on a null pointer.
+    pub(crate) fn make_fixed_parameter(&mut self, h: Id<super::nodes::Bond>, end: i32) -> Id<PNode> {
+        let (g, d) = (self.bonds[h].g_node, self.bonds[h].d_node);
+        let Some((p, _)) = self.make_parameter_node(g, d) else {
+            panic!(
+                "make_parameter_node (0x857540) gives null in make_fixed_parameter (0x85a5a0): the original calls \
+                 DCM2_p_node::fix on a null pointer"
+            );
+        };
+        self.fix_internal_p_node(p);
+        self.p_node_before_preprocess(p);
+        self.p_nodes.nodes[p].parametric_end = end;
+        p
     }
 
     /// Step 5 and step 9 of `pre_process_constraints` (0x644050) for the p nodes of the partition `p`. O(n + q) in
@@ -313,11 +413,86 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "initialise_before_preprocess of a fixed p node")]
-    fn a_fixed_p_node_stops_before_the_preprocess() {
-        let (mut s, _, [p20, _]) = system();
+    fn a_fixed_p_node_locks_its_end_and_gets_a_parameter_bond() {
+        let (mut s, ellipse, [p20, _]) = system();
         s.fix_p_node(p20);
+        let h = s.p_nodes.nodes[p20].bond;
+        let d = s.bonds[h].d_node;
+        let point = s.bonds[s.bonds[h].pair.expect("a pair")].g_node;
+        let system_list = s.partitions[s.partition_of(ellipse)].system_dimensions;
         s.p_node_before_preprocess(p20);
+        assert_eq!(s.d_nodes[d].flags & 0x30, D_HAS_P_NODE | D_HAS_PARAMETER_BOND);
+        // The ellipse is the second geometry of the coincident 10: the end 1.
+        assert_eq!(s.d_nodes[d].data.parameters[1].expect("the end").help.dword_28, 1);
+        let bond = s.p_nodes.nodes[p20].parameter_bond.expect("the bond +120");
+        let value = s.bonds[bond].d_node;
+        assert_eq!(s.d_nodes[value].kind, ConstraintKind(PARAMETER_VALUE));
+        assert_eq!(s.bonds[bond].g_node, ellipse);
+        assert_eq!(s.d_lists[system_list].head(), Some(value));
+        assert_eq!(s.d_nodes[value].bonds.map(|b| s.bonds[b].g_node), [ellipse, point]);
+        // The clean up of the g node writes null into +120.
+        s.clean_up_p_nodes_of_g(ellipse);
+        assert_eq!(s.p_nodes.nodes[p20].parameter_bond, None);
+    }
+
+    #[test]
+    #[should_panic(expected = "initialise_before_preprocess of a p node with terms")]
+    fn a_p_node_with_terms_stops_before_the_preprocess() {
+        let (mut s, _, [p20, _]) = system();
+        s.app.equations.insert(30, (1, 0.0));
+        let e = s.add_e(AppPtr::from_addr(30)).expect("an equation");
+        assert_eq!(s.add_p_term(AppPtr::from_addr(31), e, p20), 1);
+        s.p_node_before_preprocess(p20);
+    }
+
+    #[test]
+    fn the_internal_fix_moves_the_node_between_the_counters() {
+        let (mut s, ellipse, [_, _]) = system();
+        let d = s.bonds[s.p_nodes.nodes[s.p_nodes_of_g(ellipse)[0]].bond].d_node;
+        let (p, added) = s.make_parameter_node(ellipse, d).expect("the p node from before");
+        assert!(!added);
+        s.p_nodes.nodes[p].flags &= !crate::system::p_node::APPLICATION;
+        let before = counts(&s, p);
+        s.fix_internal_p_node(p);
+        assert_eq!(counts(&s, p), (before.0 - 1, before.1, before.2 + 1));
+        assert_eq!(s.p_nodes.nodes[p].fixed, FixedState::FIXED);
+        assert_ne!(s.p_nodes.nodes[p].flags & crate::system::p_node::FIXED_BIT, 0);
+        s.fix_internal_p_node(p);
+        assert_eq!(counts(&s, p), before);
+        assert_eq!(s.p_nodes.nodes[p].flags & crate::system::p_node::FIXED_BIT, 0);
+    }
+
+    #[test]
+    fn make_fixed_parameter_makes_a_fixed_internal_p_node_with_a_parameter_bond() {
+        let (mut s, ellipse, [_, _]) = system();
+        s.app.shapes.insert(5, Shape::Point([0.0, 2.0]));
+        s.app.dimensions.insert(12, (DType::Coincident, 0.0));
+        s.app.help_parameters.borrow_mut().insert((12, 1), 1.5);
+        let point = s.add_g(AppPtr::from_addr(5)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(12), point, ellipse).expect("a coincident");
+        let before = counts(&s, s.p_nodes_of_g(ellipse)[0]);
+        let h = s.d_nodes[d].bonds[1];
+        let p = s.make_fixed_parameter(h, 0);
+        let node = &s.p_nodes.nodes[p];
+        assert_eq!(
+            (node.fixed, node.flags, node.parametric_end),
+            (FixedState::FIXED, 0x10, 0)
+        );
+        assert_eq!(node.app, AppPtr::NULL);
+        assert_eq!(s.p_nodes_of_g(ellipse)[0], p, "the new node is at the head");
+        // The inline initialise counts the node as free, and the fix moves it to the fixed counter.
+        assert_eq!(counts(&s, p), (before.0, before.1, before.2 + 1));
+        assert_eq!(s.d_nodes[d].flags & 0x30, 0x30);
+        let bond = node.parameter_bond.expect("the bond +120");
+        assert_eq!(s.d_nodes[s.bonds[bond].d_node].kind, ConstraintKind(PARAMETER_VALUE));
+        assert!(s.app.take_log().iter().all(|entry| !entry.starts_with("p_status")));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_p_node::fix(0) of an application p node")]
+    fn the_internal_fix_of_an_application_node_stops() {
+        let (mut s, _, [p20, _]) = system();
+        s.fix_internal_p_node(p20);
     }
 
     #[test]

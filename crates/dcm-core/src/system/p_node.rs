@@ -168,6 +168,9 @@ pub struct PNode {
     /// The parametric end (+216, `set_parametric_end`, 0x854120). The constructor and `initialise_before_preprocess`
     /// (0x858500) write 0. `on_the_end` (0x8544a0) tests for 1 and 2.
     pub parametric_end: i32,
+    /// The bond +120: the first bond of the PARAMETER_VALUE d node of `make_parameter_bond` (0x858440). The clean up
+    /// of the g node (`DCM2_p_node::clean_up`, 0x856840) writes null.
+    pub parameter_bond: Option<Id<Bond>>,
 }
 
 impl Linked for PNode {
@@ -445,6 +448,7 @@ impl<F: Application> System<F> {
             equal_parameters: Vec::new(),
             walk: false,
             parametric_end: 0,
+            parameter_bond: None,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);
@@ -576,19 +580,7 @@ impl<F: Application> System<F> {
         let node = &self.p_nodes.nodes[p];
         let to_fixed = node.fixed != FixedState::FIXED;
         if node.flags & APPLICATION == 0 {
-            let counts = &mut self.partitions[partition].global_data.p_nodes;
-            let node = &mut self.p_nodes.nodes[p];
-            if to_fixed {
-                node.fixed = FixedState::FIXED;
-                node.flags |= FIXED_BIT;
-                counts.fixed += 1;
-                counts.free -= 1;
-            } else {
-                node.fixed = FixedState::FREE;
-                node.flags &= !FIXED_BIT;
-                counts.fixed -= 1;
-                counts.free += 1;
-            }
+            self.fix_internal_p_node(p);
             self.re_evaluate_checker = None;
             self.dynamic_checker = None;
             return;
@@ -642,7 +634,7 @@ impl<F: Application> System<F> {
     /// 3. The dimension data of the d node of the h node is not single-geometry data (slot 48), thus
     ///    `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0): if `help_point_available(g)`, the help object of the
     ///    end of `g` gets 0 at +28.
-    /// 4. The object +120 is null in the port.
+    /// 4. The object +120 ([`PNode::parameter_bond`]): the port stops if it is not null.
     /// 5. `erase_multi_way_constraints(p)` (0x63a820): the EQUAL_PARAMETER d nodes of the bond list of the g node
     ///    (and of its dormant list, which the port does not have) whose slot 180 or 181 is `p`.
     /// 6. An application node with no bit 6 sends `erased_node(5, p, ap)`.
@@ -651,9 +643,15 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If an EQUAL_PARAMETER d node of the bond list of the g node has `p` (step 5): the erase of that d node
-    /// (`DCM2_equal_parameter_d_node::erase`, 0x46a9b0) has no port.
+    /// (`DCM2_equal_parameter_d_node::erase`, 0x46a9b0) has no port. Also for an object +120 (step 4).
     pub(crate) fn erase_p_node(&mut self, p: Id<PNode>) {
         let h = self.p_nodes.nodes[p].bond;
+        if self.p_nodes.nodes[p].parameter_bond.is_some() {
+            not_ported(
+                "DCM2_p_node::erase of a p node with a PARAMETER_VALUE d node (the object +120)",
+                0x85_7eb0,
+            );
+        }
         self.p_nodes.by_bond.remove(&h);
         let (d, g) = (self.bonds[h].d_node, self.bonds[h].g_node);
         self.unlock_help_point(d, g);
@@ -707,12 +705,14 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_p_node::clean_up`: the fields +120 and +128 become null, the d node of the bond loses the bits 0x20,
     /// 0x40, and 0x80 of +296, and `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0) writes 0 into +28 of the help
-    /// object of the end of `g`. Then +152 and +160 become null. The port keeps no field +120 to +160.
+    /// object of the end of `g`. Then +152 and +160 become null. Of the fields +120 to +160, the port keeps only +120
+    /// ([`PNode::parameter_bond`]).
     pub(crate) fn clean_up_p_nodes_of_g(&mut self, g: Id<GNode>) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
         };
         for p in crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            self.p_nodes.nodes[p].parameter_bond = None;
             let h = self.p_nodes.nodes[p].bond;
             let d = self.bonds[h].d_node;
             self.d_nodes[d].flags &= !0xE0;

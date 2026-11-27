@@ -752,7 +752,7 @@ impl<F: Application> System<F> {
 
     /// The flag word +296 and slot 52 (`activate`) of `DCM2_d_node::initialise(0, true, false)` (0x414740) for a new
     /// d node with no application pointer. O(1).
-    fn initialise_new_d_node(&mut self, d: Id<DNode>) {
+    pub(crate) fn initialise_new_d_node(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let kinds = (
             self.geometry(self.bonds[h1].g_node).kind,
@@ -771,7 +771,7 @@ impl<F: Application> System<F> {
 
     /// The d node constructor (0x405980) with no dimension and no application pointer: the d node of the type `kind`
     /// between `g1` and `g2`, with its two bonds, at the head of the list `list`. O(1).
-    fn construct_plain_d_node(
+    pub(crate) fn construct_plain_d_node(
         &mut self,
         g1: Id<GNode>,
         g2: Id<GNode>,
