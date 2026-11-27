@@ -22,8 +22,7 @@
 //! Thus each method in [`methods`] is a C function with `export_name` set to the mangled name. A method with the same
 //! arguments as its C wrapper calls that C function of `dcm-capi` with `this` as the system. The constructors, the
 //! destructor, `evaluate`, and `re_evaluate` have their own path, because their C wrappers allocate the object or set
-//! arguments to constant values.
-//! [`stubs`] holds a stub for each method that the core does not support.
+//! arguments to constant values. Each of the 50 COMSOL imports has an implementation: no method is a stub.
 //!
 //! A `cdylib` exports the `#[no_mangle]` functions of a dependency that it links. Thus this library also exports each
 //! `DCM_*` function, the variable `DCM_application_pointer`, and the backdoor `DCM2_set_all_numerical` of `dcm-capi`,
@@ -36,18 +35,9 @@
 //!
 //! No panic goes through a C++ frame. The C functions of `dcm-capi` catch the panics of the core (refer to
 //! `dcm_capi::system::with_system`). This library stops the process with a message on the standard error stream when
-//! a stub runs, or when a method gets an argument that the port cannot use.
+//! a method gets an argument that the port cannot use.
 
 pub mod methods;
-pub mod stubs;
-
-/// Write the name of a method with no implementation, and stop the process.
-#[cold]
-#[inline(never)]
-pub(crate) fn not_implemented(method: &str) -> ! {
-    eprintln!("dcm-cpp: the method {method} has no implementation yet. The process stops.");
-    std::process::abort()
-}
 
 /// Write the name of a method and the cause of a stop, and stop the process.
 #[cold]

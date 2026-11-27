@@ -1,5 +1,5 @@
-//! The C functions of the splines and of the help parameters: `DCM_add_spline_g`, `DCM_help_parameter`,
-//! `DCM_help_parameters`, and `DCM_spline_evaluator`.
+//! The C functions of the splines and of the help parameters: `DCM_add_spline_g`, `DCM_replace_spline`,
+//! `DCM_update_spline`, `DCM_help_parameter`, `DCM_help_parameters`, and `DCM_spline_evaluator`.
 //!
 //! `DCM_help_parameter` gives the help parameter of a d node on an ellipse or a spline. The core has no
 //! `help_parameters` (task B.3): this core entry panics. [`with_system`] catches the panic, the system becomes failed,
@@ -96,6 +96,84 @@ unsafe fn array<'a, T>(mask: u32, bit: u32, pointer: *const T, count: c_int) -> 
     }
 }
 
+/// Read the data of a `DCM_bs_data` as a [`SplineInput`], and give it to `work` with the system. The slices live only
+/// during the call of `work`. O(n) in the control points.
+///
+/// A spline that is not periodic has `cp_n + degree + 1` knots. A periodic spline stops in the core (task B.3), thus
+/// it gets no slice of knots. Each control g node that is not null must be a node of the system.
+///
+/// # Safety
+///
+/// Each array of a mask bit must hold the count of the data (`cp_n` g nodes, vectors, and weights) and live during the
+/// call.
+unsafe fn with_input<R>(
+    system: &mut System<CApp>,
+    name: &str,
+    data: &BsData,
+    work: impl FnOnce(&mut System<CApp>, &SplineInput<'_>) -> R,
+) -> R {
+    let mask = data.mask;
+    let n = data.cp_n;
+    let knot_count = if data.fields[1] == 1 || data.degree < 0 || n < 0 {
+        -1
+    } else {
+        n.saturating_add(data.degree).saturating_add(1)
+    };
+    // SAFETY: the caller gives the arrays of the mask bits with the counts of the data, and they live during the call.
+    let (knots, pointers, cp_vectors, cp_weights) = unsafe {
+        (
+            array(mask, bits::KNOT_VECTOR, data.knots, knot_count),
+            array(mask, bits::CP_G_NODES, data.cp_g_nodes, n),
+            array(mask, bits::CP_VECTORS, data.cp_vectors, n),
+            array(mask, bits::CP_WEIGHTS, data.cp_weights, n),
+        )
+    };
+    let cp_g_nodes: Vec<Option<Id<GNode>>> = pointers
+        .iter()
+        .map(|&p| (!p.is_null()).then(|| g_node(system, name, p)))
+        .collect();
+    let pointer_bits = [
+        (bits::KNOT_VECTOR, data.knots.is_null()),
+        (bits::CP_G_NODES, data.cp_g_nodes.is_null()),
+        (bits::CP_VECTORS, data.cp_vectors.is_null()),
+        (bits::CP_WEIGHTS, data.cp_weights.is_null()),
+        (bits::CP_FREEDOMS, data.cp_freedoms.is_null()),
+        (bits::SCALE_DIRECTION, data.scale_direction.is_null()),
+    ];
+    let interp_bits = INTERP_BITS.iter().zip(data.interp).map(|(&bit, p)| (bit, p.is_null()));
+    let given = pointer_bits
+        .into_iter()
+        .chain(interp_bits)
+        .filter(|&(_, null)| !null)
+        .fold(0, |given, (bit, _)| given | bit);
+    let [
+        rigidity,
+        periodicity,
+        rationality,
+        dependence,
+        solving_mode,
+        parameterisation,
+    ] = data.fields;
+    let input = SplineInput {
+        mask,
+        given,
+        rigidity,
+        periodicity,
+        rationality,
+        dependence,
+        solving_mode,
+        parameterisation,
+        degree: data.degree,
+        cp_n: n,
+        interp_n: data.interp_n,
+        knots,
+        cp_g_nodes: &cp_g_nodes,
+        cp_vectors,
+        cp_weights,
+    };
+    work(system, &input)
+}
+
 /// `DCM_add_spline_g(ds, app_ptr, bs_data, bs_status)` (0x39a6c0): a B-spline from a `DCM_bs_data`. Refer to
 /// `System::add_spline_g` of the core.
 ///
@@ -125,69 +203,10 @@ pub unsafe extern "C" fn DCM_add_spline_g(
             }
             return null_mut();
         };
-        let mask = data.mask;
-        let n = data.cp_n;
-        // A spline that is not periodic has cp_n + degree + 1 knots. A periodic spline stops in the core (task B.3),
-        // thus it gets no slice.
-        let knot_count = if data.fields[1] == 1 || data.degree < 0 || n < 0 {
-            -1
-        } else {
-            n.saturating_add(data.degree).saturating_add(1)
-        };
+        let ap = AppPtr::from_raw(app_ptr);
         // SAFETY: the caller gives the arrays of the mask bits with the counts of the data, and they live during the
         // call.
-        let (knots, pointers, cp_vectors, cp_weights) = unsafe {
-            (
-                array(mask, bits::KNOT_VECTOR, data.knots, knot_count),
-                array(mask, bits::CP_G_NODES, data.cp_g_nodes, n),
-                array(mask, bits::CP_VECTORS, data.cp_vectors, n),
-                array(mask, bits::CP_WEIGHTS, data.cp_weights, n),
-            )
-        };
-        let cp_g_nodes: Vec<Option<Id<GNode>>> = pointers
-            .iter()
-            .map(|&p| (!p.is_null()).then(|| g_node(system, NAME, p)))
-            .collect();
-        let pointer_bits = [
-            (bits::KNOT_VECTOR, data.knots.is_null()),
-            (bits::CP_G_NODES, data.cp_g_nodes.is_null()),
-            (bits::CP_VECTORS, data.cp_vectors.is_null()),
-            (bits::CP_WEIGHTS, data.cp_weights.is_null()),
-            (bits::CP_FREEDOMS, data.cp_freedoms.is_null()),
-            (bits::SCALE_DIRECTION, data.scale_direction.is_null()),
-        ];
-        let interp_bits = INTERP_BITS.iter().zip(data.interp).map(|(&bit, p)| (bit, p.is_null()));
-        let given = pointer_bits
-            .into_iter()
-            .chain(interp_bits)
-            .filter(|&(_, null)| !null)
-            .fold(0, |given, (bit, _)| given | bit);
-        let [
-            rigidity,
-            periodicity,
-            rationality,
-            dependence,
-            solving_mode,
-            parameterisation,
-        ] = data.fields;
-        let input = SplineInput {
-            mask,
-            given,
-            rigidity,
-            periodicity,
-            rationality,
-            dependence,
-            solving_mode,
-            parameterisation,
-            degree: data.degree,
-            cp_n: n,
-            interp_n: data.interp_n,
-            knots,
-            cp_g_nodes: &cp_g_nodes,
-            cp_vectors,
-            cp_weights,
-        };
-        let added = system.add_spline_g(AppPtr::from_raw(app_ptr), &input);
+        let added = unsafe { with_input(system, NAME, data, |system, input| system.add_spline_g(ap, input)) };
         data.bad_mask = added.bad_mask;
         // SAFETY: the caller gives a null or writable status.
         match unsafe { bs_status.as_mut() } {
@@ -204,6 +223,123 @@ pub unsafe extern "C" fn DCM_add_spline_g(
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// The common work of `DCM_replace_spline` and of `DCM_update_spline` (with `update`): refer to
+/// `System::replace_spline` and `System::update_spline` of the core.
+///
+/// A null g node gives `BAD_DATA`, and the second mask stays (the manager, 0x68dbe0 and 0x68d9f0). Else the function
+/// writes the second mask if the core writes it. A failed system gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// As [`DCM_replace_spline`].
+unsafe fn change_spline(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    bs_data: *mut ffi::DCM_bs_data,
+    name: &str,
+    update: bool,
+) -> ffi::DCM_bs_status {
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        let g = g_node(system, name, gn);
+        let change = |system: &mut System<CApp>, input: Option<&SplineInput<'_>>| {
+            if update {
+                system.update_spline(g, input)
+            } else {
+                system.replace_spline(g, input)
+            }
+        };
+        // SAFETY: the caller gives a null or writable `DCM_bs_data`, which `BsData` lays out.
+        let Some(data) = (unsafe { bs_data.cast::<BsData>().as_mut() }) else {
+            return change(system, None).status.into();
+        };
+        // SAFETY: the caller gives the arrays of the mask bits with the counts of the data, and they live during the
+        // call.
+        let changed = unsafe { with_input(system, name, data, |system, input| change(system, Some(input))) };
+        if let Some(bad) = changed.bad_mask {
+            data.bad_mask = bad;
+        }
+        changed.status.into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, name, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
+}
+
+/// `DCM_replace_spline(ds, gn, bs_data)` (0x39a6f0): replace the data of the spline `gn`, as COMSOL does in
+/// `CGSpline::createOrUpdateGNode` (BCH 0x87230). Refer to `System::replace_spline` of the core. The lifetime rule of
+/// the arrays is the rule of `DCM_add_spline_g`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `bs_data` must be
+/// null or a writable `DCM_bs_data` with the arrays of `DCM_add_spline_g`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_replace_spline(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    bs_data: *mut ffi::DCM_bs_data,
+) -> ffi::DCM_bs_status {
+    // SAFETY: the caller obeys the contract of this function.
+    unsafe { change_spline(ds, gn, bs_data, "DCM_replace_spline", false) }
+}
+
+/// `DCM_update_spline(ds, gn, bs_data)` (0x39a6e0): change the data of the spline `gn`. Refer to
+/// `System::update_spline` of the core. The lifetime rule of the arrays is the rule of `DCM_add_spline_g`.
+///
+/// # Safety
+///
+/// As [`DCM_replace_spline`].
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_update_spline(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    bs_data: *mut ffi::DCM_bs_data,
+) -> ffi::DCM_bs_status {
+    // SAFETY: the caller obeys the contract of this function.
+    unsafe { change_spline(ds, gn, bs_data, "DCM_update_spline", true) }
+}
+
+/// `DCM_spline_parameter_limits(ds, gn, min, max)` (0x39a720): the parameter limits of the spline `gn`. Refer to
+/// `System::spline_parameter_limits` of the core. A null g node gives `BAD_DATA`, and a g node that is not a spline
+/// gives `NOT_A_SPLINE`, with no write. Else the function writes each output that is not null, and gives `OK`. A failed
+/// system gives `BAD_DATA`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` must be null or a live g node of the system. `min` and `max` must
+/// be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_spline_parameter_limits(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    min: *mut f64,
+    max: *mut f64,
+) -> ffi::DCM_bs_status {
+    const NAME: &str = "DCM_spline_parameter_limits";
+    let work = |system: &mut System<CApp>| -> ffi::DCM_bs_status {
+        if gn.is_null() {
+            return BsStatus::BadData.into();
+        }
+        let (status, limits) = system.spline_parameter_limits(g_node(system, NAME, gn));
+        if let Some((lo, hi)) = limits {
+            // SAFETY: the caller gives null or writable outputs.
+            unsafe {
+                if let Some(min) = min.as_mut() {
+                    *min = lo;
+                }
+                if let Some(max) = max.as_mut() {
+                    *max = hi;
+                }
+            }
+        }
+        status.into()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, ffi::DCM_bs_status::DCM_BS_STATUS_BAD_DATA, work) }
 }
 
 /// Return the dimension of a `d_node *` that can also be an r node.

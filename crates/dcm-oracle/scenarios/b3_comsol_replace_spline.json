@@ -1,0 +1,53 @@
+{
+  "name": "b3_comsol_replace_spline",
+  "description": "B.3: the change of a COMSOL spline with no solve of the spline. CGSpline::createOrUpdateGNode (BCH 0x87230, notes 123.5) calls DCM_replace_spline when the g node exists. First a distance of 2.0 between the fixed point 7 and the point 8, with a solve that moves the point 8. Then the spline 5 with the mask 0x3c7, the rigidity FLEXIBLE, and the point g nodes 1 thru 4 as control points. The steps of the spline: the add, a replace with the same data, a replace with five control points (the point 6 between 2 and 3), DCM_update_spline with a different sequence of the five points, and the evaluator after each change.",
+  "profile": "comsol",
+  "geometry": [
+    {"id": 7, "point": [5.0, 5.0]},
+    {"id": 8, "point": [6.0, 5.0]},
+    {"id": 1, "point": [0.0, 0.0]},
+    {"id": 2, "point": [1.0, 2.0]},
+    {"id": 3, "point": [3.0, 2.0]},
+    {"id": 4, "point": [4.0, 0.0]},
+    {"id": 6, "point": [2.0, 3.0]},
+    {"id": 5, "spline": {"rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], "control_nodes": [1, 2, 3, 4]}}
+  ],
+  "dimensions": [
+    {"id": 9, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [7, 8]}
+  ],
+  "steps": [
+    {"op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "set_option", "option": "DCM_OP_ABORT_ON"},
+    {"op": "set_option2", "key": 17703, "value": 0},
+    {"op": "set_option2", "key": 10440, "value": 0},
+    {"op": "add", "id": 7},
+    {"op": "fix", "id": 7},
+    {"op": "add", "id": 8},
+    {"op": "add", "id": 9},
+    {"op": "re_evaluate"},
+    {"op": "status", "id": 8},
+    {"op": "status", "id": 9},
+    {"op": "snapshot"},
+    {"op": "reset", "n": 0},
+    {"op": "add", "id": 1},
+    {"op": "fix", "id": 1},
+    {"op": "add", "id": 2},
+    {"op": "add", "id": 3},
+    {"op": "add", "id": 4},
+    {"op": "fix", "id": 4},
+    {"op": "add", "id": 6},
+    {"op": "add", "id": 5},
+    {"op": "status", "id": 5},
+    {"op": "spline_evaluator", "geometry": 5, "parameter": 0.5, "derivatives": 2},
+    {"op": "replace_spline", "geometry": 5, "spline": {"rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0], "control_nodes": [1, 2, 3, 4]}},
+    {"op": "status", "id": 5},
+    {"op": "spline_evaluator", "geometry": 5, "parameter": 0.5, "derivatives": 2},
+    {"op": "replace_spline", "geometry": 5, "spline": {"rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], "control_nodes": [1, 2, 6, 3, 4]}},
+    {"op": "status", "id": 5},
+    {"op": "spline_evaluator", "geometry": 5, "parameter": 0.25, "derivatives": 2},
+    {"op": "update_spline", "geometry": 5, "spline": {"rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3, "knots": [0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0], "control_nodes": [1, 6, 2, 3, 4]}},
+    {"op": "status", "id": 5},
+    {"op": "spline_evaluator", "geometry": 5, "parameter": 0.25, "derivatives": 2}
+  ]
+}

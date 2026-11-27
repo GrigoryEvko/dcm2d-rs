@@ -68,8 +68,19 @@ pub fn spline_values(n: c_int) -> usize {
 ///
 /// If the rigidity is not a `DCM_bs_rigidity` member.
 pub fn add_spline_args(id: u32, spline: &SplineSpec, nodes: Vec<Value>) -> Result<Vec<Value>, Error> {
+    spline_args(Value::App(id), spline, nodes)
+}
+
+/// Return the log arguments of a call with a `DCM_bs_data`: `first` (the application pointer of an add, or the g node
+/// of `DCM_replace_spline` and `DCM_update_spline`), then the values of [`add_spline_args`]. O(n) in the control
+/// points.
+///
+/// # Errors
+///
+/// If the rigidity is not a `DCM_bs_rigidity` member.
+pub fn spline_args(first: Value, spline: &SplineSpec, nodes: Vec<Value>) -> Result<Vec<Value>, Error> {
     let mut args = vec![
-        Value::App(id),
+        first,
         Value::Int(spline.mask().into()),
         Value::Int(spline.rigidity.resolve_int("DCM_bs_rigidity")?.into()),
         Value::Int(spline.degree.into()),
