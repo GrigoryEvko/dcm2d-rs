@@ -40,13 +40,81 @@ const EQUAL_MAJOR_RADIUS: i32 = 44;
 const EQUAL_MINOR_RADIUS: i32 = 45;
 /// The internal type 41: the d node of a symmetry star that `DCM2_symmetric_d_node::make_star` makes.
 const SYMMETRY_STAR: i32 = 41;
-/// The geometry types of the concentric buckets of `prune_parallel_profiles`: the bits 0 (point), 2 (circle),
-/// and 12 (fixed-radius circle) of the constant 4101.
-const PROFILE_TYPES: u64 = 4101;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// The flags of the loop of the rules of `prune_overconstrained` (0x644410) that a start of the rules again keeps.
+/// The original keeps them in stack slots and in the register r14, and writes them before the loop (0x644790 thru
+/// 0x6447bd, read in the disassembly).
+///
+/// The port does not keep these flags of the original:
+///
+/// - The count of the passes (`[rbp−0x1AE0]`). Only `DCM2_constraints_implied_by_midstars` (decompiled line 1009)
+///   reads it, and that rule acts only with a MIDSTAR_CEN count (+92).
+/// - `[rbp−0x1AE8]` and `[rbp−0x1AF8]`. After a start again from `LABEL_335`, they stop
+///   `DCM2_imply_in_parallel_with_dependence` (line 909) and `create_lines_between_equal_dist_ends` (line 931). The
+///   port has no port of these two rules: the guard of the parametric count and the shape guard of the EQUAL_DISTANCE
+///   stop before they can act.
+/// - `[rbp−0x1B42]`, the result of `type_class_snap_shot`, which occurs only with the manager globals byte +19.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct RuleFlags {
+    /// The byte `[rbp−0x1AD0]`. If it is set, the pass does not call `add_simple_constraints(d_fixed_ne)` and
+    /// `mark_defined_t_nodes` (decompiled line 596). Each start again sets it, and the result of
+    /// `DCM2_make_t_node_implications(1)` (line 601, `false` with no t node) replaces it.
+    pub(crate) simple_constraints: bool,
+    /// The low byte of `[rbp−0x1AC0]`. If it is set, the pass calls `DCM2_tan_tan_par_alignments` (0x267a60, line
+    /// 606) and does not call `alignment_specified_stage` (line 681). At 0x644d0a, the slot gets the address of the
+    /// `DCM2_align_imply` object, but each start again writes the byte before the next read.
+    pub(crate) alignments: bool,
+    /// The byte `[rbp−0x1AE4]`. If it is set, the pass does not call `add_equivalents` and
+    /// `add_equivalents_to_sets` (line 629). At 0x644bf9, after `DCM2_imply_equal_radii_from_rigid_radii`, the
+    /// pass writes the argument `a1` (`false` in the port) into the slot.
+    pub(crate) equivalents: bool,
+    /// The register r14 (decompiled `lines_between_equal_dist_ends`): the last result of a rule from the loop of slot
+    /// 253 (line 709) to the end of the loop. If it is set, the pass does not do the loop of slot 253 and its abort
+    /// test (the `jnz` at 0x644db1 goes to 0x644f01).
+    pub(crate) last_result: bool,
+}
+
+impl RuleFlags {
+    /// The writes of the flags before the jump to the start of the rules (0x6447d0), after a rule that gives `true`
+    /// at the decompiled lines 709 to 885 (0x647f90) or at the lines 931 to 1513 (0x646afc, `LABEL_335`). O(1).
+    ///
+    /// The two sites write the result `true` into r14, `[rbp−0x1AC0]`, `[rbp−0x1AE4]`, and `[rbp−0x1AD0]`. The second
+    /// site also writes `[rbp−0x1AE8]` and `[rbp−0x1AF8]`, which the port does not keep. The other sites (0x646945,
+    /// 0x64694b, 0x646956, 0x6468df, 0x647faa, and the `jnz` at 0x644b1a and 0x644ba4) come after rules that have no
+    /// port.
+    pub(crate) fn start_again(&mut self) {
+        self.last_result = true;
+        self.alignments = true;
+        self.equivalents = true;
+        self.simple_constraints = true;
+    }
+}
+
+/// The stop of one pass of the rules of `prune_overconstrained` (0x644410) before the end of the loop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PassStop {
+    /// A user abort: the jump to `LABEL_299` (0x646800)
+    Abort,
+    /// A rule gave `true`: the rules start again at 0x6447d0, after [`RuleFlags::start_again`]
+    Again,
+}
+
+/// The result of a part of one pass of the rules.
+pub(crate) type Pass<T = ()> = Result<T, PassStop>;
+
+/// The stop [`PassStop::Again`] if a rule gives `true`. O(1).
+pub(crate) fn again(result: bool) -> Pass {
+    if result { Err(PassStop::Again) } else { Ok(()) }
+}
+
+/// The stop [`PassStop::Abort`] if a function with abort tests gives `true`. O(1).
+fn abort_if(aborted: bool) -> Pass {
+    if aborted { Err(PassStop::Abort) } else { Ok(()) }
 }
 
 /// The result of `prune_equivalent`.
@@ -79,7 +147,7 @@ impl<F: Application> System<F> {
     /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
     /// `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0, decompiled line 445) acts only on a fixed relative
     /// transform node (refer to `Self::imply_constraints_from_fixed_rt_nodes`). The loop of the rules
-    /// calls the between-fixed steps one time each, because the rules between them give `false` for the slice.
+    /// calls the between-fixed steps only in its first pass (the flags `RuleFlags`).
     ///
     /// The other rules are not read. The measured classes of the star, the chain, the point with two distances, and
     /// the fixed line with the fixed point agree.
@@ -114,12 +182,12 @@ impl<F: Application> System<F> {
         done
     }
 
-    /// The loop of the rules of `prune_overconstrained` (0x644410, decompiled lines 493 to 2271) for the slice: each
-    /// rule gives `false`, thus each loop runs one time. The result is `false` after a user abort (`LABEL_299`). O(n +
-    /// b) for n nodes and b bonds, plus the partition functions.
+    /// The loop of the rules of `prune_overconstrained` (0x644410, decompiled lines 493 to 1559, [`Self::rule_pass`])
+    /// and the rules after the loop (lines 1560 to 2271). The result is `false` after a user abort (`LABEL_299`). O(k ·
+    /// (n + b)) for k passes, n nodes, and b bonds, plus the partition functions.
     ///
-    /// The original tests for an abort (option 10040) between the rules: 167 calls of `DCM2_user_abort`. With each
-    /// rule `false`, the tests come in this sequence, with the ported steps between them:
+    /// The original tests for an abort (option 10040) between the rules: 167 calls of `DCM2_user_abort`. In a pass
+    /// with each rule `false`, the tests come in this sequence, with the ported steps between them:
     ///
     /// 1. 8 tests (lines 532 to 594), with [`Self::prune_identity`] after the first test (line 535). Then
     ///    `add_simple_constraints(d_fixed_ne)` and `mark_defined_t_nodes` (lines 598 and 599), and
@@ -164,135 +232,24 @@ impl<F: Application> System<F> {
     ///   is 6, line 1563 sets the sticky flag. Only that function writes the dword, and nothing in the port calls it.
     /// - The rules of the symmetry stars (the type 41) in `DCM2_symmetry_diamonds` and in
     ///   `DCM2_constraints_implied_by_symmetry` (task B.4). The port does only their abort tests.
-    /// - A rule that gives `true` starts the loop again, with its abort tests (task B.4 and the other rule tasks).
+    ///
+    /// A rule that gives `true` stops the pass ([`Pass`]), and the rules start again with the flags of
+    /// [`RuleFlags::start_again`]. The abort tests of each pass come again. In a pass after a start again, the loop
+    /// of slot 253 and its abort test (step 3) do not occur, and `add_simple_constraints` and `add_equivalents` (steps
+    /// 1 and 2) do not occur.
     fn prune_rules(&mut self, p: Id<Partition>, fixed_eq: BetweenFixed, fixed_ne: BetweenFixed) -> bool {
         let best = self.globals.use_best_code;
-        // The test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the
-        // lines 578 to 589, and the test of the line 594. The guards and the rows with no guard are in the module
-        // `prune_rules`.
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.prune_identity(p);
-        if self.abort_tests(6) {
-            return false;
-        }
-        self.guard_process_zero_distance_rigid(p);
-        self.imply_ellipse_cardinal_points(p);
-        self.guard_prune_reflexive(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.add_simple_constraints(fixed_ne);
-        self.prune_identical_parameter_equations(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.add_equivalents(fixed_eq);
-        self.add_equivalents_to_sets(fixed_eq);
-        self.guard_imply_equal_radii_from_rigid_radii(p);
-        let counts = self.prune_equivalent(p, false);
-        let plan = &mut self.partitions[p].plan;
-        plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
-        // The 18 tests of the lines 679 to 939, with the rules of the lines 695 and 696, and the reads of the part
-        // children at the lines 787 and 918.
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.guard_occ_circle_radius_distances(p);
-        self.guard_prune_identical_pins(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.guard_implied_parallels_of_the_prune(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.effectively_fixed_reads(p);
-        // The tests of the lines 795 to 825, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines
-        // 831 to 914.
-        if self.abort_tests(5) {
-            return false;
-        }
-        self.guard_imply_identical_ellipses(p);
-        if self.abort_tests(9) {
-            return false;
-        }
-        self.pseudo_fixed_line_reads(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.strip_zero_triangles(p, fixed_ne.list);
-        // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
-        // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
-        // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
-        if self.abort_tests(3)
-            || self.equal_para_imply(p)
-            || self.abort_tests(2)
-            || self.self_symmetry_triangles(p, true)
-            || self.abort_tests(1)
-        {
-            return false;
-        }
-        self.guard_concentric_and_tangent_pins(p);
-        assert!(
-            !self.constraints_implied_by_pin(p),
-            "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
-        );
-        if self.abort_tests(9) {
-            return false;
-        }
-        if best {
-            self.strip_zero_diamonds(p);
-            if self.abort_tests(1) {
-                return false;
+        let mut flags = RuleFlags::default();
+        let counts = loop {
+            match self.rule_pass(p, fixed_eq, fixed_ne, &mut flags) {
+                Ok(counts) => break counts,
+                Err(PassStop::Abort) => return false,
+                Err(PassStop::Again) => flags.start_again(),
             }
-            if self.abort_tests(2) {
-                return false;
-            }
-        }
-        self.strip_zero_diamonds(p);
-        // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
-        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1265.
-        if self.abort_tests(1)
-            || self.symmetry_diamond_tests(p)
-            || self.abort_tests(1)
-            || self.self_symmetry_triangles(p, false)
-            || self.abort_tests(1)
-        {
-            return false;
-        }
-        // The pattern rules of the lines 1219 to 1261, each after its abort test.
-        self.guard_pattern_diamonds(p);
+        };
+        // The test of the line 1565 after the loop, `erase_empty_classes` (line 1570), the rules of the lines 1577 to
+        // 1579, and the test of the line 1583.
         if self.abort_tests(1) {
-            return false;
-        }
-        self.guard_identical_pattern_diamonds(p);
-        if self.abort_tests(4) {
-            return false;
-        }
-        self.guard_pattern_implies_coincident(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.guard_imply_identical_patterns(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1583, with
-        // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
-        self.guard_simplify_2d_patterns(p);
-        if self.abort_tests(1) {
-            return false;
-        }
-        self.guard_symmetry_implies_pattern(p);
-        if self.abort_tests(14) {
-            return false;
-        }
-        self.guard_imply_equal_radius_pattern_diamonds(p);
-        // The tests of the lines 1434 to 1566 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth,
-        // `erase_empty_classes` (line 1570), the rules of the lines 1577 to 1579, and the test of the line 1583.
-        if self.abort_tests(4) || self.add_offset_equal_parameters(p) || self.abort_tests(4) {
             return false;
         }
         self.erase_empty_type_classes(p);
@@ -351,6 +308,126 @@ impl<F: Application> System<F> {
         }
         self.equal_sizes_at_prune_end(p);
         true
+    }
+
+    /// One pass of the loop of the rules of `prune_overconstrained` (0x644410), from the start of the rules
+    /// (0x6447d0, decompiled line 509) to the end of the loop (line 1515). The result is the counts of
+    /// `prune_equivalent` of the pass. O(n + b) for n nodes and b bonds, plus the rules.
+    ///
+    /// The pass reads and writes `flags` as the original does. A rule that gives `true` stops the pass with
+    /// [`PassStop::Again`], and an abort stops it with [`PassStop::Abort`].
+    pub(crate) fn rule_pass(
+        &mut self,
+        p: Id<Partition>,
+        fixed_eq: BetweenFixed,
+        fixed_ne: BetweenFixed,
+        flags: &mut RuleFlags,
+    ) -> Pass<EquivalenceCounts> {
+        let best = self.globals.use_best_code;
+        // The test of the line 532, `prune_identity` (line 535), the 6 tests of the lines 540 to 576, the rules of the
+        // lines 578 to 589, and the test of the line 594. The guards and the rows with no guard are in the module
+        // `prune_rules`.
+        self.aborts(1)?;
+        self.prune_identity(p);
+        self.aborts(6)?;
+        self.guard_process_zero_distance_rigid(p);
+        self.imply_ellipse_cardinal_points(p);
+        self.guard_prune_reflexive(p);
+        self.aborts(1)?;
+        if !flags.simple_constraints {
+            self.add_simple_constraints(fixed_ne);
+        }
+        // `DCM2_make_t_node_implications(1)` (line 601) gives `false` with no t node. After a start again,
+        // `DCM2_tan_tan_par_alignments` (line 608) runs: measured, it gives `false` and changes no node.
+        flags.simple_constraints = false;
+        self.prune_identical_parameter_equations(p);
+        self.aborts(1)?;
+        if !flags.equivalents {
+            self.add_equivalents(fixed_eq);
+            self.add_equivalents_to_sets(fixed_eq);
+        }
+        self.guard_imply_equal_radii_from_rigid_radii(p);
+        flags.equivalents = false;
+        let counts = self.prune_equivalent(p, false);
+        let plan = &mut self.partitions[p].plan;
+        plan.class_counts = (counts.classes + counts.sum, counts.radius_classes);
+        // The 18 tests of the lines 679 to 939, with the rules of the lines 695 and 696, and the reads of the part
+        // children at the lines 787 and 918. The loop of slot 253 and its test occur only without r14.
+        self.aborts(1)?;
+        self.guard_occ_circle_radius_distances(p);
+        self.guard_prune_identical_pins(p);
+        self.aborts(1)?;
+        if !flags.last_result {
+            self.guard_implied_parallels_of_the_prune(p);
+            self.aborts(1)?;
+        }
+        self.effectively_fixed_reads(p);
+        // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
+        flags.last_result = false;
+        // The tests of the lines 795 to 825, `DCM2_imply_identical_ellipses` (line 828), and the tests of the lines
+        // 831 to 914.
+        self.aborts(5)?;
+        self.guard_imply_identical_ellipses(p);
+        self.aborts(9)?;
+        self.pseudo_fixed_line_reads(p);
+        self.aborts(1)?;
+        self.strip_zero_triangles(p, fixed_ne.list);
+        // The tests of the lines 976 to 1020 with `DCM2_equal_para_imply::imply` (line 1003) after the third,
+        // `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of the line 1033,
+        // `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
+        // `DCM2_equal_para_imply::imply` gives only `false`.
+        self.aborts(3)?;
+        again(self.equal_para_imply(p))?;
+        self.aborts(2)?;
+        abort_if(self.self_symmetry_triangles(p, true))?;
+        self.aborts(1)?;
+        self.guard_concentric_and_tangent_pins(p);
+        assert!(
+            !self.constraints_implied_by_pin(p),
+            "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
+        );
+        self.aborts(9)?;
+        if best {
+            self.strip_zero_diamonds(p);
+            self.aborts(1)?;
+            self.aborts(2)?;
+        }
+        self.strip_zero_diamonds(p);
+        // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
+        // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1265.
+        self.aborts(1)?;
+        abort_if(self.symmetry_diamond_tests(p))?;
+        self.aborts(1)?;
+        abort_if(self.self_symmetry_triangles(p, false))?;
+        self.aborts(1)?;
+        // The pattern rules of the lines 1219 to 1261, each after its abort test.
+        self.guard_pattern_diamonds(p);
+        self.aborts(1)?;
+        self.guard_identical_pattern_diamonds(p);
+        self.aborts(4)?;
+        self.guard_pattern_implies_coincident(p);
+        self.aborts(1)?;
+        self.guard_imply_identical_patterns(p);
+        self.aborts(1)?;
+        // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1496, with
+        // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
+        self.guard_simplify_2d_patterns(p);
+        self.aborts(1)?;
+        self.guard_symmetry_implies_pattern(p);
+        self.aborts(14)?;
+        self.guard_imply_equal_radius_pattern_diamonds(p);
+        // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
+        // The function gives only `false`.
+        self.aborts(5)?;
+        again(self.add_offset_equal_parameters(p))?;
+        self.aborts(2)?;
+        Ok(counts)
+    }
+
+    /// Do `n` abort tests ([`Self::abort_tests`]) in a pass of the rules: the stop [`PassStop::Abort`] at the first
+    /// abort. O(n).
+    fn aborts(&mut self, n: usize) -> Pass {
+        abort_if(self.abort_tests(n))
     }
 
     /// Do `n` abort tests ([`Self::user_abort`]) one after the other, as the chain of the rules of
@@ -1159,40 +1236,6 @@ impl<F: Application> System<F> {
             self.g_lists.remove(bucket);
         }
     }
-
-    /// The entry test of `DCM2_prune_parallel_profiles(data, lists, 2c + 1, tangents, L)` (0xa30f00, decompiled
-    /// lines 88 to 128). O(c).
-    ///
-    /// The function does nothing if the global data count of the TANGENT constraints (+44) is 0. Else it counts
-    /// the lists 1 to c with two nodes or more whose head is a point, a circle, or a fixed-radius circle. It does
-    /// nothing if the count is 1 or less.
-    ///
-    /// # Panics
-    ///
-    /// If the count is 2 or more: the parallel profiles (`DCM2_parallel_profile::pp_pair`) come with task L.3.
-    fn prune_parallel_profiles(&self, p: Id<Partition>, buckets: &[Id<NodeList<GNode>>]) {
-        if self.partitions[p].global_data.tangents == 0 {
-            return;
-        }
-        let classes = buckets.len() / 2;
-        let marked = buckets[1..=classes]
-            .iter()
-            .filter(|&&b| {
-                let Some(head) = self.g_lists[b].head() else {
-                    return false;
-                };
-                // The unsigned test type <= 12, then the bit of the type in 4101.
-                let kind = self.geometry(head).kind.0;
-                self.g_nodes[head].links.next() != Some(head)
-                    && (0..=12).contains(&kind)
-                    && PROFILE_TYPES & (1 << kind) != 0
-            })
-            .count();
-        assert!(
-            marked <= 1,
-            "the parallel profiles of DCM2_prune_parallel_profiles (0xa30f00) come with task L.3"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -1224,6 +1267,76 @@ mod tests {
         };
         s.add_equivalents(b);
         (s, g)
+    }
+
+    /// The free points 1 and 2 with the DISTANCE 10 between them, in their partition, after the steps of
+    /// `prune_overconstrained` before the rules, with the abort test on and an empty log. Return the system, the
+    /// partition, "d_fixed_eq", and "d_fixed_ne".
+    fn before_the_rules() -> (System<TestApp>, Id<Partition>, BetweenFixed, BetweenFixed) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, Shape::Point([1.0, 0.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        s.partition();
+        let p = s.partition_list[0];
+        let fixed_eq = BetweenFixed {
+            system: p,
+            list: s.temporary_d_list(p),
+            in_partition: false,
+        };
+        let fixed_ne = BetweenFixed {
+            list: s.temporary_d_list(p),
+            ..fixed_eq
+        };
+        s.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
+        s.add_identicals(fixed_eq);
+        s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
+        s.app.take_log();
+        (s, p, fixed_eq, fixed_ne)
+    }
+
+    /// The count of the abort tests in the log of `s`, and an empty log. O(l) in the log.
+    fn abort_count(s: &mut System<TestApp>) -> usize {
+        s.app.take_log().iter().filter(|e| e.starts_with("abort_dcm")).count()
+    }
+
+    #[test]
+    fn a_pass_after_a_start_again_has_no_test_of_the_loop_of_slot_253() {
+        let (mut s, p, eq, ne) = before_the_rules();
+        let mut flags = RuleFlags::default();
+        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
+        let first = abort_count(&mut s);
+        assert_eq!(flags, RuleFlags::default());
+        flags.start_again();
+        let all = RuleFlags {
+            simple_constraints: true,
+            alignments: true,
+            equivalents: true,
+            last_result: true,
+        };
+        assert_eq!(flags, all);
+        assert!(s.rule_pass(p, eq, ne, &mut flags).is_ok());
+        assert_eq!(abort_count(&mut s), first - 1);
+        // The pass writes the result of `DCM2_make_t_node_implications`, the argument `a1`, and the result of
+        // `DCM2_identities_implied_by_equal_distances`. The byte of the alignments stays.
+        let after = RuleFlags {
+            alignments: true,
+            ..RuleFlags::default()
+        };
+        assert_eq!(flags, after);
+        s.app.abort_answer = true;
+        assert_eq!(s.rule_pass(p, eq, ne, &mut flags), Err(PassStop::Abort));
+        assert_eq!(abort_count(&mut s), 1, "an abort stops the pass at its first test");
+    }
+
+    #[test]
+    fn a_rule_with_the_result_true_stops_the_pass_for_a_start_again() {
+        assert_eq!(again(true), Err(PassStop::Again));
+        assert_eq!(again(false), Ok(()));
+        assert_eq!(abort_if(true), Err(PassStop::Abort));
     }
 
     #[test]

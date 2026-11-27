@@ -58,6 +58,7 @@ pub mod p_node;
 pub mod p_node_rules;
 pub mod p_node_solve;
 pub mod p_node_status;
+pub mod parallel_profiles;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;

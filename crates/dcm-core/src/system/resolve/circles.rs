@@ -267,26 +267,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The entry tests of the centre test of `resolve_level` for a circle (0x91618b thru 0x91649d, notes section
-    /// 114.3). O(1).
-    ///
-    /// The code tests the bond of e1, then the bond of e2, as hc: `would_be_to_circle_centre(hc, g)`, and a
-    /// `dim_end` of the other bond with an object at +24 (a help point). If no order passes, the code goes on at
-    /// 0x914e33 with the effective types. The result is `true` if one order passes.
-    pub(super) fn centre_test_reached(&self, g: Id<GNode>, e1: super::End, e2: super::End) -> bool {
-        let bond_of = |e: super::End| {
-            let [h1, h2] = self.d_nodes[e.d].bonds;
-            if self.bonds[h1].g_node == g { h1 } else { h2 }
-        };
-        let help_point = |e: super::End| {
-            let h = bond_of(e);
-            let i = usize::from(self.d_nodes[e.d].bonds[0] != h);
-            self.d_nodes[e.d].data.help_points[i]
-        };
-        (self.would_be_to_circle_centre(bond_of(e1), g) && help_point(e2))
-            || (self.would_be_to_circle_centre(bond_of(e2), g) && help_point(e1))
-    }
-
     /// The body of the loop over the bonds B of `resolve_level` for one d node b with no variable (0x9167f7 thru
     /// 0x916875 and 0x916d68 thru 0x916d90, notes section 114.3). O(b) in the bonds of the two ends of b.
     ///
