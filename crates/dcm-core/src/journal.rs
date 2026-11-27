@@ -77,7 +77,7 @@ pub fn ported(name: &str) -> bool {
 }
 
 /// Take the line number of the API call `name` if its lines have no port, and stop if the journal is open. Each C
-/// function calls it before its work. O(n) in the 20 names.
+/// function calls it before its work. O(n) in the names of [`PORTED_API`].
 ///
 /// # Panics
 ///
@@ -484,8 +484,9 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
 }
 
 /// `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20): write the debug transmit file `name` with the API lines
-/// `DCM_debug_xmit ( "name" n )`, and give `true` if the writer can open the file. The flush argument is not in the
-/// lines. The C functions `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and `DCM_debug_xmit_opts2` call it.
+/// `DCM_debug_xmit ( "name" n )`, and give the result of the writer. The result does not tell if the file opened
+/// (refer to `journal_xmit::debug_xmit`). The flush argument is not in the lines. The C functions `DCM_debug_xmit`,
+/// `DCM_debug_xmit_opts`, and `DCM_debug_xmit_opts2` call it.
 pub fn debug_xmit<F: Application>(s: &mut System<F>, name: &CStr, n: i32, flush: i32) -> bool {
     let bytes = name.to_bytes();
     let write = |l: &mut Line<'_>| {

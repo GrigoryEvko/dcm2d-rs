@@ -84,7 +84,7 @@ unsafe fn debug_xmit(ds: *mut ffi::dimension_system, name: &str, text: *const c_
 }
 
 /// `DCM_debug_xmit(ds)` (0x39b1f0): `dimension_system::debug_xmit("dcmdebug.xmt", 10, 1)` (0x3b0c20). The result is
-/// 1 if the writer can open the file.
+/// the result of the writer, also if the file does not open (refer to `dcm_core::journal_xmit::debug_xmit`).
 ///
 /// # Safety
 ///
