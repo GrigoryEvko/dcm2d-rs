@@ -1,0 +1,84 @@
+{
+  "name": "x1_satisfied_equations",
+  "description": "X.1 s: DCM_e_satisfied and DCM_underdefined_status of the variables on the model of x1_walks_equations. The steps do the queries after the add and after the erase of the equation 18, with invalid and valid resolutions. The evaluate is the last step, because the port stops in an evaluate with equations (task B.2).",
+  "callbacks": [
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value",
+    "equation_residual",
+    "equation_derivative_value"
+  ],
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 1.0 } },
+    { "id": 3, "point": [2.0, 0.0] },
+    { "id": 14, "point": [5.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 15, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [3, 14] }
+  ],
+  "variables": [
+    { "id": 2, "value": 0.5 },
+    { "id": 10, "dimension": 15, "value": 3.0 },
+    { "id": 17, "value": 1.0 }
+  ],
+  "equations": [
+    {
+      "id": 4,
+      "type": "DCM_NON_LINEAR_EQUATION",
+      "constant": 3.0,
+      "terms": [
+        { "id": 5, "node": 1, "coefficient": 0.0 },
+        { "id": 6, "node": 2, "coefficient": -2.0 }
+      ]
+    },
+    {
+      "id": 11,
+      "constant": -1.0,
+      "terms": [
+        { "id": 12, "node": 10, "coefficient": 1.0 },
+        { "id": 13, "node": 3, "coefficient": -1.0 }
+      ]
+    },
+    {
+      "id": 18,
+      "constant": 0.0,
+      "terms": [
+        { "id": 19, "node": 17, "coefficient": 1.0 },
+        { "id": 20, "node": 2, "coefficient": -2.0 }
+      ]
+    }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 14 },
+    { "op": "add", "id": 15 },
+    { "op": "fix", "id": 3 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 17 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 12 },
+    { "op": "add", "id": 13 },
+    { "op": "add", "id": 18 },
+    { "op": "add", "id": 19 },
+    { "op": "add", "id": 20 },
+    { "op": "satisfied", "id": 18, "linear": 0.0, "size": 1000.0 },
+    { "op": "satisfied", "id": 18, "linear": 1e-6, "size": 1000.0 },
+    { "op": "satisfied", "id": 11, "linear": 1e-6, "size": 1000.0 },
+    { "op": "satisfied", "id": 11, "linear": 1e-3, "size": 1e-3 },
+    { "op": "underdefined_status", "id": 2 },
+    { "op": "underdefined_status", "id": 17 },
+    { "op": "erase", "id": 18 },
+    { "op": "satisfied", "id": 11, "linear": 1e-6, "size": 1000.0 },
+    { "op": "satisfied", "id": 15, "linear": 0.0, "size": 1000.0 },
+    { "op": "underdefined_status", "id": 10 },
+    { "op": "is_evaluated" },
+    { "op": "evaluate" }
+  ]
+}

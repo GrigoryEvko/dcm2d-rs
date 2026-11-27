@@ -68,8 +68,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
-    /// 2. The reads of the part children in `initialise_type_classes` (line 415, [`Self::type_class_reads`]), then
-    ///    `add_identicals(d_fixed_eq)` (line 424).
+    /// 2. `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (line 415, [`Self::initialise_type_classes`]) with the
+    ///    reads of the part children, then `add_identicals(d_fixed_eq)` (line 424).
     /// 3. The rules of `prune_rules`, with the abort tests between them (decompiled lines 493 to 2271).
     /// 4. The end (`LABEL_299`, lines 2409 to 2421): the destructors of "d_fixed_ne" and then "d_fixed_eq" erase the
     ///    d nodes that stay in the lists (slot 21, `DCM2_temp_d_node_list` 0x724d60). The lists stay full only after
@@ -93,8 +93,6 @@ impl<F: Application> System<F> {
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.guard_geometry_count_rules(p);
-        self.type_class_reads(p);
-        self.equal_sizes_at_prune_start(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
@@ -104,6 +102,8 @@ impl<F: Application> System<F> {
             list: self.temporary_d_list(p),
             ..fixed_eq
         };
+        self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
+        self.equal_sizes_at_prune_start(p);
         self.add_identicals(fixed_eq);
         self.imply_constraints_from_fixed_rt_nodes(p);
         let done = self.prune_rules(p, fixed_eq, fixed_ne);
@@ -288,11 +288,12 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_imply_equal_radius_pattern_diamonds(p);
-        // The tests of the lines 1434 to 1566 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth, the
-        // rules of the lines 1577 to 1579, and the test of the line 1583.
+        // The tests of the lines 1434 to 1566 with `DCM2_add_offset_equal_parameters` (line 1477) after the fourth,
+        // `erase_empty_classes` (line 1570), the rules of the lines 1577 to 1579, and the test of the line 1583.
         if self.abort_tests(4) || self.add_offset_equal_parameters(p) || self.abort_tests(4) {
             return false;
         }
+        self.erase_empty_type_classes(p);
         self.guard_occ_circle_radius_distances(p);
         if self.abort_tests(1) {
             return false;

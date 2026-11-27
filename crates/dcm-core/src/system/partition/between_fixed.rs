@@ -646,8 +646,10 @@ impl<F: Application> System<F> {
     /// dd +72 ([`Self::make_aligned_constraint`]). Then slot 258 writes the alignment logicals of dd +72.
     ///
     /// Not ported: `update_type_classes` (slot 210, 0x2802a0). In `prune_overconstrained`, `modify_type_classes` is
-    /// true (measured in `c8_fillet`), but the port has no type classes.
+    /// true (measured in `c8_fillet`: the PERPENDICULAR of the two fixed lines gets two bond items). The arguments of
+    /// the call are not read, thus the types tables get the mark ([`Self::mark_between_fixed_type_classes`]).
     fn make_between_fixed(&mut self, b: BetweenFixed, g1: Id<GNode>, g2: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+        self.mark_between_fixed_type_classes(b.system);
         let d = if matches!(kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR) {
             let view = self.bond_globals().view;
             let v9 = self.bond_geometry(g2).direction(&view);
