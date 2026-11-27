@@ -324,33 +324,6 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// Stop at the incremental path of `prepare` (0x6413f0) for a partition with an e node or a public variable. The
-    /// path calls `DCM2_e_node_list::toggle_status` (0x72f370) and `re_initialise` of the variables, which the port
-    /// does not have. O(n + e).
-    ///
-    /// # Panics
-    ///
-    /// If the partition has an e node or a public variable.
-    pub(crate) fn stop_at_incremental_equations(&self, p: Id<Partition>) {
-        let q = &self.partitions[p];
-        let variable = [q.unknown, q.resolved, q.unresolved]
-            .into_iter()
-            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
-            .any(|g| self.is_public_variable(g));
-        assert!(
-            !variable && self.no_equations(p),
-            "the incremental prepare of the equations (DCM2_e_node_list::toggle_status, 0x72f370) comes with task B.2 \
-             (incremental)"
-        );
-    }
-
-    /// Return `true` if the e node list of the partition is empty. O(1).
-    fn no_equations(&self, p: Id<Partition>) -> bool {
-        self.partitions[p]
-            .equations
-            .is_none_or(|list| self.e_lists[list].is_empty())
-    }
-
     /// `DCM2_s_node::set_status(status, 0)` (slot 29) of an e node: the internal status in the slot of the present
     /// state. O(1).
     pub fn set_e_status(&mut self, e: Id<ENode>, status: i32) {
@@ -794,17 +767,35 @@ mod tests {
         assert_eq!(s.g_nodes[v].resolvable_type, 4);
     }
 
-    /// A second solve with no change takes the incremental path of `prepare`, which the port does not have for the
-    /// equations. A `DCM_reset` before the solve (as COMSOL does) gives the full path again.
+    /// A second solve with no change takes the incremental path of `prepare` (0x6413f0), as step 1481 of
+    /// `x2_comsol_fillet` does: `inter_eq_current` copies the statuses of each e node, and the compute gives the same
+    /// values with no callback of a value or a status. A `DCM_reset` before the solve (as COMSOL does) gives the full
+    /// path.
     #[test]
-    #[should_panic(expected = "DCM2_e_node_list::toggle_status, 0x72f370")]
-    fn a_second_solve_with_no_change_stops_at_the_incremental_path() {
-        let (mut s, [v2, _], _) = linear_two_variables();
+    fn a_second_solve_with_no_change_takes_the_incremental_path() {
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
         s.re_evaluate(true, SolvingMode::StandardSolve);
         s.reset_manager(false, true);
         s.re_evaluate(true, SolvingMode::StandardSolve);
-        assert_eq!(s.variable_value(v2), 6.0);
+        let p = s.partition_of_e(e4);
+        assert_eq!(s.partitions[p].last_command, 1);
+        let _ = s.app.take_log();
         s.re_evaluate(true, SolvingMode::StandardSolve);
+        assert_ne!(
+            s.partitions[p].last_command, 1,
+            "the incremental path writes the command"
+        );
+        let log = s.app.take_log();
+        assert!(
+            log.iter()
+                .all(|l| !l.starts_with("variable_new") && !l.contains("_status(")),
+            "{log:?}"
+        );
+        assert_eq!((s.variable_value(v2), s.variable_value(v3)), (6.0, 3.0));
+        for e in [e4, e7] {
+            let node = &s.e_nodes[e];
+            assert_eq!((node.stored_status[1], node.previous_status[0]), (node.s_status[0], 11));
+        }
     }
 
     /// A free variable 2 in two linear equations 4 (v − 3 = 0) and 7 (v − 4 = 0): the variable has two active cf

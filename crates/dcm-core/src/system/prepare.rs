@@ -1009,7 +1009,6 @@ impl<F: Application> System<F> {
             "splines_and_conics_undo_control_points and splines_and_conics_inter_eq_current (step 3 of the \
              incremental prepare, 0x6413f0)",
         );
-        self.stop_at_incremental_equations(p);
         let e_status = self.partitions[p].e_status;
         let undone = (e_status & !2) == 1 && command == 2;
         if undone {

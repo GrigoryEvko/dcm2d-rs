@@ -795,10 +795,10 @@ impl<F: Application> System<F> {
     /// The status part of the incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106; notes
     /// section 118.3): for an undone partition (`e_status` 2), [`Self::toggle_status`] first (the decompiled lines 53
     /// thru 62). `splines_and_conics_undo_control_points` acts only on splines and conics. Then `inter_eq_current` on
-    /// the unresolved, the resolved, and the unknown list, on the dimension list, and on the radius list, and
-    /// `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The e lists and the
-    /// high-level PGM list are empty in the slice. The result is the selector (+2820) that `tidy_up` writes: `true` if
-    /// `e_status` is 1, or if it is 3 and the command is 2. O(n).
+    /// the unresolved, the resolved, and the unknown list, on the dimension list, on the radius list, and on the e node
+    /// list, and `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The system
+    /// equation list and the high-level PGM list are empty in the port. The result is the selector (+2820) that
+    /// `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the command is 2. O(n).
     pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
         let e_status = self.partitions[p].e_status;
         if e_status == 2 {
@@ -819,9 +819,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::inter_eq_current()` (0x638240): `inter_eq_current` on the unresolved, the resolved, and
-    /// the unknown list, on the dimension list, and on the radius list. O(n).
+    /// the unknown list, on the dimension list, on the radius list, and on the e node list (+184,
+    /// [`Self::e_list_inter_eq_current`]). O(n).
     ///
-    /// The e node list (+184) and the high-level PGM list (+2392) are empty in the slice.
+    /// The high-level PGM list (+2392) is empty in the slice.
     pub fn inter_eq_current(&mut self, p: Id<Partition>) {
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
@@ -843,6 +844,7 @@ impl<F: Application> System<F> {
                 node.previous_status[0] = node.status;
             }
         }
+        self.e_list_inter_eq_current(p);
     }
 
     /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes

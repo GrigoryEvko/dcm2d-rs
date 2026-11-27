@@ -372,6 +372,50 @@ impl<F: Application> System<F> {
     pub fn equation_status(&self, e: Id<ENode>) -> i32 {
         self.version_d_status(self.e_nodes[e].status)
     }
+
+    /// `DCM2_e_node_list::toggle_status()` (0x72f370) for `which` 0, and `toggle_to_inter_status()` (0x72f3b0) for
+    /// `which` 1, on the e node list (+184) of the partition: `DCM2_v_node::toggle_status` (0xb860b0) or
+    /// `toggle_to_inter_status` (0xb86100) on each e node, from the head. O(e).
+    ///
+    /// The internal status of the present state (`DCM2_s_node::status`) and the stored status (+84 for 0, +88 for 1)
+    /// change places through slot 29 (`DCM2_s_node::set_status`, 0x9d6660). Then, for 0, +216 changes places with
+    /// +224 (0xb860d1 thru 0xb860e6). For 1, the rotation of the qword +216 by 32 bits changes +216 with +220.
+    ///
+    /// `DCM2_idimension_system::toggle_status` (0x638160) also calls the function on the system equation list (+200),
+    /// which the port does not have: no code of the port puts an e node there.
+    pub fn e_list_toggle_status(&mut self, p: Id<Partition>, which: usize) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        for e in crate::model::list::nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &mut self.e_nodes[e];
+            std::mem::swap(&mut node.s_status[k], &mut node.stored_status[which]);
+            std::mem::swap(&mut node.status, &mut node.previous_status[1 - which]);
+        }
+    }
+
+    /// `DCM2_e_node_list::inter_eq_current()` (0x72f3f0) on the e node list (+184) of the partition:
+    /// `DCM2_v_node::inter_eq_current` (0xb86220) on each e node, from the head. O(e).
+    ///
+    /// +88 gets the current internal status (`DCM2_s_node::current_status`, 0x9d6fe0, the slot +72), and +220 gets
+    /// +216. Slot 40 of the vtable of an e node (0xdbea40) is `DCM2_v_node::dimension_data` (0xb85480), which gives
+    /// +112. An e node has no dimension data, thus `DCM2_dimension_data::inter_eq_current` does not run.
+    ///
+    /// Measured with `gdb` in step 1481 of `x2_comsol_fillet` (the command 6 and `e_status` 1, thus no toggle): the
+    /// two e nodes have the statuses 11 in each field before the call, and +112 is null. The two variables then get
+    /// `DCM2_g_node::re_initialise(true)` (slot 198 of the vtable 0xde12c8 is the base 0x5e5700) with +336 null and
+    /// +140 = 2.
+    pub fn e_list_inter_eq_current(&mut self, p: Id<Partition>) {
+        let Some(list) = self.partitions[p].equations else {
+            return;
+        };
+        for e in crate::model::list::nodes_of(&self.e_nodes, &self.e_lists, list) {
+            let node = &mut self.e_nodes[e];
+            node.stored_status[1] = node.s_status[0];
+            node.previous_status[0] = node.status;
+        }
+    }
 }
 
 #[cfg(test)]
@@ -476,6 +520,29 @@ mod tests {
         s.partitions[p].changed_status = 0;
         s.changed_e(p, e, CHANGED_UNTIL_RE_EVALUATE);
         assert_eq!(s.partitions[p].changed_status, 0);
+    }
+
+    /// `inter_eq_current` copies +72 into +88 and +216 into +220. `toggle_status` exchanges the status of the state
+    /// with +84 and +216 with +224, and `toggle_to_inter_status` exchanges it with +88 and +216 with +220.
+    #[test]
+    fn the_e_list_copies_and_exchanges_the_statuses() {
+        let mut s = system();
+        let e = s.add_equation(AppPtr::from_addr(4)).expect("a linear equation");
+        let p = s.partition_of_e(e);
+        let node = &mut s.e_nodes[e];
+        (node.s_status, node.stored_status, node.status, node.previous_status) = ([11, 12, 13], [3, 4], 5, [6, 7]);
+        s.e_list_inter_eq_current(p);
+        let node = &s.e_nodes[e];
+        assert_eq!((node.stored_status, node.previous_status), ([3, 11], [5, 7]));
+        // The state 0 has the status slot 0.
+        s.e_list_toggle_status(p, 0);
+        let node = &s.e_nodes[e];
+        assert_eq!((node.s_status[0], node.stored_status[0]), (3, 11));
+        assert_eq!((node.status, node.previous_status), (7, [5, 5]));
+        s.e_list_toggle_status(p, 1);
+        let node = &s.e_nodes[e];
+        assert_eq!((node.s_status[0], node.stored_status), (11, [11, 3]));
+        assert_eq!((node.status, node.previous_status), (5, [7, 5]));
     }
 
     #[test]
