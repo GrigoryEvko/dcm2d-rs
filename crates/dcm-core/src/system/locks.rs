@@ -46,6 +46,31 @@ pub const D_LOCK_CONSTRAINT: u32 = 0x20_0000;
 /// The type bits of a set geometry (0x4000380): `lock_direction` and `lock_centre` read them.
 const SET_BITS: u32 = 0x0400_0380;
 
+/// The sequence of the slot 51 calls (`initialise`) of `DCM2_r_node_list::initialise(a1)` (0x72e8c0). O(n).
+///
+/// The argument gives the r nodes of the list from the head, each with the type of a lock r node, or `None` for a
+/// different r node. Slot 153 (`lock_r_node`) of `DCM2_r_node` (0x287aa0) gives null, and slot 153 of
+/// `DCM2_lock_r_node` (0x944770) gives the node. The walk from the head initialises each r node that is not a lock
+/// immediately (0x72e9cb). It pushes a `DCM_LOCK_WHOLE` (the type +236 is 32) onto a first stack (0x72eac0), and
+/// each other lock onto a second stack (0x72e965). After the walk, the first stack (0x72ea1b) and then the second
+/// stack (0x72ea6b) give their nodes, each from the last push to the first.
+///
+/// Thus the locks come after the other r nodes, and in the opposite sequence of the list. Measured with `gdb` in
+/// `vt_rectangle_sides`: the radius list (lock of 13, lock of 21) gives `DCM2_new_internal_line` (0x662a70) first
+/// for the line 21, then for the line 13.
+pub(crate) fn r_node_initialise_sequence<T: Copy>(nodes: &[(T, Option<ConstraintKind>)]) -> Vec<T> {
+    let plain = nodes.iter().filter(|(_, lock)| lock.is_none());
+    let whole = nodes
+        .iter()
+        .rev()
+        .filter(|(_, lock)| *lock == Some(ConstraintKind::LOCK_WHOLE));
+    let other = nodes
+        .iter()
+        .rev()
+        .filter(|(_, lock)| lock.is_some_and(|kind| kind != ConstraintKind::LOCK_WHOLE));
+    plain.chain(whole).chain(other).map(|&(node, _)| node).collect()
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_lock_r_node::initialise(a1, a2, a3)` (slot 51, 0x943c40): `DCM2_v_node::initialise` (the status steps of
     /// [`Self::initialise_r_node`]), then slot 52 ([`Self::activate_lock_r_node`]). O(1).
@@ -356,6 +381,63 @@ mod tests {
         s.app.take_log();
         let r = s.add_r(AppPtr::from_addr(10), line).expect("a lock");
         (s, line, r)
+    }
+
+    #[test]
+    fn the_locks_initialise_after_the_walk_and_each_stack_from_its_last_push() {
+        let (direction, whole, centre) = (
+            Some(ConstraintKind::LOCK_DIRECTION),
+            Some(ConstraintKind::LOCK_WHOLE),
+            Some(ConstraintKind::LOCK_CENTRE),
+        );
+        let nodes = [
+            (1, None),
+            (2, direction),
+            (3, whole),
+            (4, None),
+            (5, centre),
+            (6, whole),
+            (7, direction),
+        ];
+        assert_eq!(r_node_initialise_sequence(&nodes), [1, 4, 6, 3, 7, 5, 2]);
+        assert!(r_node_initialise_sequence::<i32>(&[]).is_empty());
+    }
+
+    #[test]
+    fn two_lock_directions_put_the_internal_line_of_the_first_lock_at_the_head() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.1, -0.05], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([1.9, 0.15], [0.0, 1.0]));
+        app.dimensions.insert(10, (DType::LockDirection, 0.0));
+        app.dimensions.insert(11, (DType::LockDirection, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let a = s.add_g(AppPtr::from_addr(1)).expect("a line");
+        let b = s.add_g(AppPtr::from_addr(2)).expect("a line");
+        s.add_r(AppPtr::from_addr(10), a).expect("a lock");
+        s.add_r(AppPtr::from_addr(11), b).expect("a lock");
+        let main = s.main;
+        let radii = s.partitions[main].radii.expect("a radius list");
+        let locks = nodes_of(&s.r_nodes, &s.r_lists, radii);
+        let [first, second] = locks[..] else {
+            panic!("two locks")
+        };
+        let before = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        s.initialise_nodes(main, false);
+        // The line of each internal line is the other end of the PARALLEL of the lock.
+        let internal = |s: &System<TestApp>, r: Id<RNode>| {
+            let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+            let [h1, h2] = s.d_nodes[d].bonds;
+            assert_eq!(s.bonds[h1].g_node, s.r_nodes[r].g_node);
+            s.bonds[h2].g_node
+        };
+        let (fa, fb) = (internal(&s, first), internal(&s, second));
+        // Measured with `gdb` in `vt_rectangle_sides` after `DCM2_r_node_list::initialise` (0x6405d8): the radius
+        // list (lock of 13, lock of 21) gives the unknown list (internal line of 13, internal line of 21, then the
+        // list before the initialise). The lock of the second line makes its internal line first.
+        let after = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        assert_eq!(after[..2], [fa, fb]);
+        assert_eq!(after[2..], before[..]);
+        assert!(s.geometry(fb).creation_number < s.geometry(fa).creation_number);
     }
 
     #[test]

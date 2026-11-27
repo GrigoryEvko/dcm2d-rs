@@ -52,23 +52,11 @@
 /// part c) comes after this prune. Before that task, the port stopped at the split, in the middle of the same
 /// `abort_dcm` entries, thus no compare found the difference. The coordinator must confirm the task names of the rows.
 ///
-/// The two rows of `vt_rectangle_sides` are the sequence of the `transform` callbacks of the first solve. The values
-/// agree in bits, but the original sends the line 21 before the points 1 and 9. Measured with `gdb` in
-/// `empty_unknown_list` (0x640260) before the first resolve: the unknown list of the original is (internal line, 21,
-/// 7, 6, 4, 1, 9, internal line, 13, 2), and the list of the port is (internal line, 13, 2, 6, 4, 1, 9, internal line,
-/// 21, 7). Thus the original resolves and splits the line 13 first, and the port the line 21. No split occurs before
-/// this list. Before task G.7, part c, the port stopped at the first split.
+/// Task X.5 part d removed the two rows of `vt_rectangle_sides`. `DCM2_r_node_list::initialise` (0x72e8c0)
+/// initialises the lock r nodes after the walk of the list, in the opposite sequence of the list. Thus the radius list
+/// (lock of 13, lock of 21) makes the internal line of 21 first, and the unknown list before the first resolve is
+/// (internal line, 21, 7, 6, 4, 1, 9, internal line, 13, 2). Measured with `gdb` in `empty_unknown_list` (0x640260).
 pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
-    (
-        "vt_rectangle_sides",
-        504,
-        "X.5 (the sequence of the unknown list with two lock directions)",
-    ),
-    (
-        "vt_rectangle_sides_with_queries",
-        504,
-        "X.5 (the sequence of the unknown list with two lock directions)",
-    ),
     (
         "x2_comsol_fillet",
         2074,
