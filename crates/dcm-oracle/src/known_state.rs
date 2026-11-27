@@ -19,7 +19,8 @@
 //! | [`PASSIVE_BONDS`] | 24 |
 //! | [`VARIABLE_NUMBER`] | 14 |
 //! | [`IMPLIED_COINCIDENCES`] | 13 |
-//! | [`NOT_MEASURED`] | 26 |
+//! | [`SYSTEM_RADII`] | 2 |
+//! | [`NOT_MEASURED`] | 24 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -64,6 +65,13 @@ pub const VARIABLE_NUMBER: &str = "set_creation_number (0x5e46c0) of the port sk
 /// in the row. In `x2_comsol_model3`, the node gets the number 14, and the PARALLEL of `split_angular` gets 15 at the
 /// same address.
 pub const IMPLIED_COINCIDENCES: &str = "the port has no d node of DCM2_add_implied_line_point_coincidences (0x9f2340)";
+
+/// The cause of the status 0 (the original has 8 or 11) of the r node of a radius drag in the system radius list
+/// (+152). `set_list_output_statuses_r` (`crates/dcm-core/src/system/statuses.rs`) walks only the radius list (+160).
+/// Step 4 of `process_statuses` (0x6480f0, decompiled lines 215 to 240) walks +160 and then +152 with slot 43
+/// (`set_output_status`). The port keeps the status 0 of the constructor. From the decompiled text and the measured
+/// values, not with `gdb`.
+pub const SYSTEM_RADII: &str = "process_statuses (0x6480f0) of the port skips the system radius list +152";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
@@ -114,11 +122,11 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("c8_polygon", "data_flags after step 25, partition 0, list dimensions, position 0, node 13: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("c8_polygon", "s_status after step 87, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
     ("c8_radius_drag", "data_flags after step 15, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
-    ("c8_radius_drag", "status after step 40, partition 0, list system_radii, position 0, node 0: original 11, port 0", NOT_MEASURED),
+    ("c8_radius_drag", "status after step 40, partition 0, list system_radii, position 0, node 0: original 11, port 0", SYSTEM_RADII),
     ("c8_rectangle", "data_flags after step 24, partition 0, list dimensions, position 0, node 12: original 0x20000000, port 0x0", NOT_NEGATIVE),
     ("c8_rectangle", "s_status after step 85, partition 0, list system_dimensions, position 0, node 0: original [11, 11, 11], port [11, 11, 1]", SYSTEM_STATUSES),
     ("comsol_drag_failed", "data_flags after step 15, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
-    ("comsol_drag_failed", "status after step 30, partition 0, list system_radii, position 0, node 0: original 8, port 0", NOT_MEASURED),
+    ("comsol_drag_failed", "status after step 30, partition 0, list system_radii, position 0, node 0: original 8, port 0", SYSTEM_RADII),
     ("e2_comsol", "creation_number after step 9, partition 0, list unknown, position 0, node 4: original 3, port 0", VARIABLE_NUMBER),
     ("e2_comsol", "geometry_counter after step 9: original 3, port 2", VARIABLE_NUMBER),
     ("e2_equal_parameter", "data_flags after step 11, partition 0, list dimensions, position 0, node 10: original 0x20000000, port 0x0", NOT_NEGATIVE),
