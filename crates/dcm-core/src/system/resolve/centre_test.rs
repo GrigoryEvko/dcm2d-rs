@@ -33,7 +33,9 @@ impl<F: Application> System<F> {
     /// and `x2_comsol_pattern`: ho is the bond of a COINCIDENT of a point on the circle, with the help point at that
     /// point. Thus q = s, the dot product is |q − c|² (for example 0x3fb70a3d70a3d70c in `x2_comsol_mirror`), and the
     /// result is `false`. In `x2_comsol_fillet`, P is a line (the circle 37 and the line 6), and the port gives the
-    /// same bits for c, q, s, and the dot product (0x3fb70a3d70a3d70c).
+    /// same bits for c, q, s, and the dot product (0x3fb70a3d70a3d70c). In `x2_comsol_model1` (step 762), the first
+    /// test of the circle of the arc gives the dot product 0xbfe78e1960e6011f, thus the result is `true` (the level 2).
+    /// The second test of the same circle gives 0x3fd70a3d70a3d706. The port gives the same bits for the two tests.
     ///
     /// # Panics
     ///
@@ -153,6 +155,17 @@ mod tests {
         let (s, circle, e1, e2) = circle_with_centre([-1.0, 0.0]);
         assert!(s.centre_test(circle, e1, e2));
         assert!(s.centre_test(circle, e2, e1));
+    }
+
+    #[test]
+    fn a_true_centre_test_gives_the_level_2_of_resolve_level() {
+        // 0x9162cb jumps to 0x914cd0: the level 2, as measured in `x2_comsol_model1` (step 762).
+        let (mut s, circle, e1, e2) = circle_with_centre([-1.0, 0.0]);
+        let p = s.main;
+        assert!(s.centre_test(circle, e1, e2));
+        assert_eq!(s.level_two_bonds(p, circle, e1, e2, true), 2);
+        // Without want, GEN gives the level 1 before the centre test.
+        assert_eq!(s.level_two_bonds(p, circle, e1, e2, false), 1);
     }
 
     #[test]
