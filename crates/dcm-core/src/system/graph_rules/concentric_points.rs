@@ -9,6 +9,22 @@
 //! with the type 8 at 0xa3f284) and gives `true`. The rules start again, and the next pass prunes one d node with the
 //! status 14 at the abort 4559 (the redundant CONCENTRIC of `partition_concentrics`). The calls at the aborts 4568 and
 //! 4663 give `false`. The port does the same abort tests up to the call at 4550.
+//!
+//! The rule acts one time in each of the seven `re_evaluate` calls from the seventh, at the aborts 4550, 5385, 6158,
+//! 6938, 7707, 8576, and 9369 (measured, 10078 aborts in the session). In each act:
+//!
+//! - F is the free point 19 and q the free point 1 (the creation numbers of the geometries, +36), with the fixed
+//!   state 2. The identity classes (+144) are 20 and 21, 19 and 20, or 21 and 22, and the two concentric classes
+//!   (+152) are the same (17 or 19). The two points are in the unknown list of the rule.
+//! - `collect_constraint_loops(0)` is `true` at 0xa3f205, and `add_path` (0x318e10) adds the three CONCENTRIC d nodes
+//!   31, 117, and 1 (the creation numbers, from F to q). `add_implied` (0x317e60) adds the new d node.
+//! - The D list of the make is the second argument of the rule (the system dimension list).
+//! - The new d node has the type 6, the rows 2, the flag word 0x101, the property bits 7, and the vtable 0xdb7590
+//!   (slot 253 is 0x408890 and slot 58 is 0x4145f0). Its creation numbers are 133, 160, 190, 222, 254, 286, and 318.
+//!   After the make, F has the identity class of q.
+//! - In the next pass of the rules, `partition_concentrics` (0x48de50) from F goes through the new IDENTICAL to q,
+//!   then through the CONCENTRIC d nodes 1 and 117 to the circle 20. There the CONCENTRIC 31 of the circle and F is
+//!   redundant: `DCM2_d_node::prune(14)` (0x4145f0, with no helper object at +288) gives `true`.
 
 use std::collections::HashSet;
 
@@ -18,9 +34,22 @@ use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::prepare::Box2;
+use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
+
+/// A `DCM2_constraint_loop` (0x70 bytes, constructor 0x316480) with the name "imply_identical_concentric_points" of
+/// `DCM2_imply_identical_concentric_points` (0xa3ed10). The constructor puts the loop into the loop list of the
+/// partition (+256), and `clean_up_nodes` (0x640850) empties the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ConcentricPointLoop {
+    /// The members of `add_path(F, q, POSITION)` (0x318e10): the d nodes of the path from F to q
+    /// (`System::position_path`), each one time
+    pub members: Vec<Id<DNode>>,
+    /// The new IDENTICAL of `add_implied` (0x317e60)
+    pub implied: Id<DNode>,
+}
 
 /// The bit 0 of the flag word (+296) of a d node: an identity (IDENTICAL or COINCIDENT of two points).
 const D_IDENTITY: u32 = 1;
@@ -45,17 +74,18 @@ impl<F: Application> System<F> {
     ///    [`Self::collect_concentric_points`] of the other node.
     /// 3. For each such point q from the last push: q goes on if its identity class (+144) is 0 or less or not the
     ///    class of F, and `allowed_implication(F, q)` is `true`. Then q becomes its fixed set if q is not fixed. If q
-    ///    is not F, the rule makes an IDENTICAL of F and q.
+    ///    is not F, the rule makes an IDENTICAL of F and q ([`Self::imply_identical`]), and the walk of the stack
+    ///    continues.
     /// 4. `set_flag_on_identicals(g)` marks g and its identicals for the outer walk
     ///    ([`Self::mark_identicals`]).
     ///
     /// # Panics
     ///
-    /// For the IDENTICAL of step 3 (0xa3f284): `collect_constraint_loops`, `DCM2_constraint_loop`, and
-    /// `make_constraint` of two points come with task G.7, part w. Also for a fixed node of a component with no value.
+    /// As [`Self::imply_identical`], and for a fixed node of a component with no value.
     pub(crate) fn imply_identical_concentric_points(&mut self, p: Id<Partition>) -> bool {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
         let mut marked = HashSet::new();
+        let mut acted = false;
         for g in nodes {
             if marked.contains(&g) || self.geometry(g).kind != GeometryKind::POINT {
                 continue;
@@ -73,17 +103,93 @@ impl<F: Application> System<F> {
                             continue;
                         }
                         let q = self.fixed_set_node(q, None).unwrap_or(q);
-                        if q == f {
-                            continue;
+                        if q != f {
+                            self.imply_identical(p, f, q);
+                            acted = true;
                         }
-                        panic!(
-                            "make_constraint of an IDENTICAL in DCM2_imply_identical_concentric_points (0xa3f284) comes \
-                             with task G.7, part w"
-                        );
                     }
                 }
             }
             self.mark_identicals(g, None, &mut marked);
+        }
+        acted
+    }
+
+    /// The act of `DCM2_imply_identical_concentric_points` (0xa3ed10, 0xa3f1ef to 0xa3f2a0) for the points F and q of
+    /// the partition `p`. O(n + b) for the nodes and the active bonds of the path, plus the make.
+    ///
+    /// 1. `collect_constraint_loops(0)` (0x316130) of the partition of F. With `true`, a `DCM2_constraint_loop`
+    ///    ("imply_identical_concentric_points") gets the members of `add_path(F, q, POSITION)` (0x318e10,
+    ///    [`Self::position_path`]).
+    /// 2. `make_constraint(F, IDENTICAL, q, D, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0,
+    ///    [`Self::make_identical`]) with the system dimension list D of `p` (the second argument of the rule).
+    /// 3. With the loop: `add_implied` (0x317e60) of the new d node and `loop_complete` (0x316910). The loop goes into
+    ///    [`crate::system::plan::PlanState::concentric_point_loops`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_identical`].
+    fn imply_identical(&mut self, p: Id<Partition>, f: Id<GNode>, q: Id<GNode>) {
+        let looped = self.collect_constraint_loops(self.partition_of(f), 0);
+        let members = looped.then(|| self.position_path(f, q));
+        let list = self.partitions[p].system_dimensions;
+        let implied = self.make_identical(p, f, q, list);
+        if let Some(members) = members {
+            let record = ConcentricPointLoop { members, implied };
+            self.partitions[p].plan.concentric_point_loops.push(record);
+        }
+    }
+
+    /// The d nodes that `DCM2_constraint_loop::add_path(from, to, POSITION)` (0x318e10) adds to a loop: the stack of
+    /// `stack_equivalence_path(to, POSITION, stack, true, false, false)` (0x27f510, with its part 0x27bc70) of `from`,
+    /// from the top. The result is empty if there is no path. O(n + b) for the nodes and the active bonds of the walk.
+    ///
+    /// The walk is a depth-first search with one flag set for the full walk, which first holds `from`. For each active
+    /// bond of a node from the head (the count +16, thus `a5` false), the d node goes on if the component of its first
+    /// bond (`DCM2_h_node::applies_to` of +120) includes 512, and if it is an identity (bit 0 of +296) or a CONCENTRIC
+    /// (+236 is 2). Then the other node goes on if it has no flag: if it is `to`, or if the walk from it finds `to`, the
+    /// d node goes on the stack (after the deeper ones), and the walk stops. The members are the d nodes of the path
+    /// from `from` to `to`.
+    ///
+    /// `add_path` replaces a d node with the star node +544 of its slot 324 (`star_d_node`, 0x9cad10) if that slot
+    /// gives a node. Measured in `x2_comsol_circles`: the members are the three CONCENTRIC d nodes of the path, thus the
+    /// slot gives null for them. `DCM2_flagged_nodes_base::push` keeps each member one time, and a path has each d node
+    /// one time.
+    pub(crate) fn position_path(&self, from: Id<GNode>, to: Id<GNode>) -> Vec<Id<DNode>> {
+        let mut flagged = HashSet::from([from]);
+        let mut stack = Vec::new();
+        if from != to {
+            self.position_path_from(from, to, &mut flagged, &mut stack);
+        }
+        stack.reverse();
+        stack
+    }
+
+    /// The walk of `stack_equivalence_path` (0x27bc70, the component 512) from `g`: `true` if it finds `to`. The d
+    /// nodes of the path go on `stack`, the last d node first. O(n + b) for the nodes and the active bonds of the walk.
+    fn position_path_from(
+        &self,
+        g: Id<GNode>,
+        to: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        stack: &mut Vec<Id<DNode>>,
+    ) -> bool {
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            let position = self.applies_to(node.bonds[0]).0 & GComp::POSITION.0 == GComp::POSITION.0;
+            let equivalence = node.flags & D_IDENTITY != 0 || node.kind == ConstraintKind::CONCENTRIC;
+            if !position || !equivalence {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !flagged.insert(other) {
+                continue;
+            }
+            if other == to || self.position_path_from(other, to, flagged, stack) {
+                stack.push(d);
+                return true;
+            }
         }
         false
     }
@@ -202,8 +308,10 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
     use crate::system::System;
-    use crate::system::nodes::GNode;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// A circle (application pointer 1) and two points (2 and 3) with a CONCENTRIC (10 and 11) to the circle. The
@@ -282,10 +390,79 @@ mod tests {
         assert!(!s.imply_identical_concentric_points(main));
     }
 
+    /// The CONCENTRIC d node of the circle `circle` and the point `point` of [`two_concentric_points`]. O(d).
+    fn concentric_of(s: &System<TestApp>, circle: Id<GNode>, point: Id<GNode>) -> Id<DNode> {
+        s.d_nodes
+            .iter()
+            .find(|(_, n)| n.bonds.map(|h| s.bonds[h].g_node) == [circle, point])
+            .map(|(d, _)| d)
+            .expect("a CONCENTRIC of the circle and the point")
+    }
+
     #[test]
-    #[should_panic(expected = "make_constraint of an IDENTICAL in DCM2_imply_identical_concentric_points (0xa3f284)")]
-    fn two_free_points_with_one_circle_stop_at_the_identical() {
-        let (mut s, _) = two_concentric_points([0.0, 0.0], false);
+    fn the_path_between_two_concentric_points_goes_through_the_circle() {
+        let (mut s, [circle, a, b]) = two_concentric_points([0.0, 0.0], false);
+        let (da, db) = (concentric_of(&s, circle, a), concentric_of(&s, circle, b));
+        assert_eq!(s.position_path(a, b), [da, db]);
+        assert_eq!(s.position_path(b, circle), [db]);
+        assert!(s.position_path(a, a).is_empty());
+        // A d node that is not a CONCENTRIC and not an identity does not count: with two DISTANCE d nodes, there is no
+        // path.
+        for d in [da, db] {
+            s.d_nodes[d].kind = ConstraintKind::DISTANCE;
+        }
+        assert!(s.position_path(a, b).is_empty());
+    }
+
+    #[test]
+    fn two_free_points_with_one_circle_get_an_identical_and_a_loop() {
+        let (mut s, [circle, a, b]) = two_concentric_points([0.0, 0.0], false);
+        // The identity classes of the measured act: 20 and 21.
+        s.g_nodes[a].identity_class = 20;
+        s.g_nodes[b].identity_class = 21;
+        let main = s.main;
+        let counter = s.globals.node_counter;
+        let before: HashSet<Id<DNode>> = s.d_nodes.iter().map(|(d, _)| d).collect();
+        assert!(s.imply_identical_concentric_points(main));
+        let new: Vec<Id<DNode>> = s
+            .d_nodes
+            .iter()
+            .map(|(d, _)| d)
+            .filter(|d| !before.contains(d))
+            .collect();
+        let [d] = new[..] else {
+            panic!("one new d node, not {new:?}")
+        };
+        let node = &s.d_nodes[d];
+        let ends = node.bonds.map(|h| s.bonds[h].g_node);
+        // The measured d node: the type 6, the rows 2, the flag word 0x101, and the property bits 7, with the next
+        // creation number. F is the first end, and it gets the identity class of q.
+        assert_eq!(
+            (node.kind, node.rows, node.flags, node.properties, node.creation_number),
+            (ConstraintKind::COINCIDENT, 2, 0x101, 7, counter + 1)
+        );
+        let [f, q] = ends;
+        assert!(ends == [a, b] || ends == [b, a]);
+        assert_eq!(s.g_nodes[f].identity_class, s.g_nodes[q].identity_class);
+        let system = s.partitions[main].system_dimensions;
+        assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, system), [d]);
+        // The loop: the path from F to q through the circle, then the new d node.
+        let members = vec![concentric_of(&s, circle, f), concentric_of(&s, circle, q)];
+        assert_eq!(
+            s.partitions[main].plan.concentric_point_loops,
+            [super::ConcentricPointLoop { members, implied: d }]
+        );
+        // The next call finds the two points in one class: no new d node.
+        assert!(!s.imply_identical_concentric_points(main));
+        assert_eq!(s.d_nodes.iter().count(), before.len() + 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "the walk of the concentric class (+152) in make_constraint (0x5f12d0) of two points")]
+    fn two_points_with_two_concentric_classes_stop_at_the_walk() {
+        let (mut s, [_, a, b]) = two_concentric_points([0.0, 0.0], false);
+        s.g_nodes[a].classes[1] = 3;
+        s.g_nodes[b].classes[1] = 4;
         let main = s.main;
         let _ = s.imply_identical_concentric_points(main);
     }

@@ -485,24 +485,31 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::make_constraint(IDENTICAL, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `g1`
-    /// for two lines: the COINCIDENT of `g1` and `g2` at the head of `list`. The result is the new d node. O(b) for b
-    /// bonds of `g1`, plus the type classes.
+    /// for two points or two lines: the COINCIDENT of `g1` and `g2` at the head of `list`. The result is the new d
+    /// node. O(b) for b bonds of `g1`, plus the type classes.
     ///
     /// The type 8 calls `make_constraint(g1, g2, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
     /// (0x5f0ff0): the d node constructor, slot 39 (`just_constructed`), and slot 51 (`initialise(0, true, false)`)
     /// with slot 210 (`update_type_classes`). Measured: the d node has the type 6, the flag word 0x101, and the
-    /// property bits 5. Bit 0 of +296 gives [`Self::prune_identity_class_of_new`]. The alignment is not specified,
-    /// thus `DCM2_pp_alignment_handler::add_constraint` does not occur.
+    /// property bits 5 for two lines (`x2_comsol_model2`) and 7 for two points (`x2_comsol_circles`, with the rows 2).
+    /// Bit 0 of +296 gives [`Self::prune_identity_class_of_new`]. The alignment is not specified, thus
+    /// `DCM2_pp_alignment_handler::add_constraint` does not occur.
     ///
-    /// Then slot 253 (`add_implied_parallel`, 0x408890) of the new d node: refer to
-    /// [`Self::add_implied_parallel_with`]. Then `update_parallel_class(g1, +148 of g2)` (0x5e2850), which
-    /// does not change a class that is the class of `g2`.
+    /// Then slot 253 (`add_implied_parallel(list, false, &out, true, NOT_SPECIFIED, false)`, 0x408890, measured as
+    /// the slot of the d node of two points) of the new d node: refer to [`Self::add_implied_parallel_with`]. Then
+    /// the type of `g1` (geometry +24) selects the class step:
+    ///
+    /// - A point (0): the concentric class (+152) of each node of the list ring of `g1` (+16) that has the class of
+    ///   `g1` becomes the class of `g2`. Measured in the seven acts of `x2_comsol_circles`: the two classes are the
+    ///   same, thus the walk changes nothing.
+    /// - A line (1): `update_parallel_class(g1, +148 of g2)` (0x5e2850), which does not change a class that is the
+    ///   class of `g2`.
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, for a PARALLEL of slot 253, and for a parallel class of `g1` that is not 0 and
-    /// not the class of `g2`.
-    fn make_identical(
+    /// For a node that is not a point or a line, for a PARALLEL of slot 253, for two points with two different
+    /// concentric classes, and for a parallel class of `g1` that is not 0 and not the class of `g2`.
+    pub(crate) fn make_identical(
         &mut self,
         p: Id<Partition>,
         g1: Id<GNode>,
@@ -515,21 +522,36 @@ impl<F: Application> System<F> {
             let class = self.g_nodes[g2].identity_class;
             self.prune_identity_class_of_new(g1, class, d);
         }
-        let lines = [g1, g2].map(|g| self.geometry(g).kind == GeometryKind::LINE);
-        assert!(
-            lines == [true, true],
-            "make_constraint (0x5f12d0) of the type 8 for a geometry that is not a line comes with task B.5"
-        );
-        assert!(
-            self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
-            "DCM2_d_node::add_implied_parallel (0x408890) of make_constraint (0x5f12d0) comes with task B.4"
-        );
-        let (own, class) = (self.g_nodes[g1].classes[0], self.g_nodes[g2].classes[0]);
-        assert!(
-            own == 0 || own == class,
-            "update_parallel_class (0x5e2850) of two different classes comes with task B.5"
-        );
-        self.g_nodes[g1].classes[0] = class;
+        match [g1, g2].map(|g| self.geometry(g).kind) {
+            [GeometryKind::POINT, GeometryKind::POINT] => {
+                let parallel = self.add_implied_parallel_with(d, list, false, true);
+                assert!(
+                    parallel.is_none(),
+                    "slot 253 (0x408890) makes no PARALLEL for two points"
+                );
+                assert!(
+                    self.g_nodes[g1].classes[1] == self.g_nodes[g2].classes[1],
+                    "the walk of the concentric class (+152) in make_constraint (0x5f12d0) of two points with two \
+                     different classes comes with task G.7, part x"
+                );
+            }
+            [GeometryKind::LINE, GeometryKind::LINE] => {
+                assert!(
+                    self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
+                    "DCM2_d_node::add_implied_parallel (0x408890) of make_constraint (0x5f12d0) comes with task B.4"
+                );
+                let (own, class) = (self.g_nodes[g1].classes[0], self.g_nodes[g2].classes[0]);
+                assert!(
+                    own == 0 || own == class,
+                    "update_parallel_class (0x5e2850) of two different classes comes with task B.5"
+                );
+                self.g_nodes[g1].classes[0] = class;
+            }
+            _ => panic!(
+                "make_constraint (0x5f12d0) of the type 8 for a geometry that is not a point or a line comes with task \
+                 B.5"
+            ),
+        }
         d
     }
 

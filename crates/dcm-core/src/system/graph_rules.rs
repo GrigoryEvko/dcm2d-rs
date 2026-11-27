@@ -30,3 +30,5 @@ mod parameter_bonds;
 mod spline_controls;
 mod symmetry_diamonds;
 mod symmetry_tests;
+
+pub use concentric_points::ConcentricPointLoop;
