@@ -17,7 +17,8 @@
 //! - [`geometry`]: the values of the geometry that the application gives
 //! - [`transform`]: the internal transform and its scale objects
 //! - [`view`]: the five transform slots of a geometry and the apply-transforms state
-//! - [`dimension`]: the data of a constraint: its value, sign, roots, and flags.
+//! - [`dimension`]: the data of a constraint: its value, sign, roots, and flags
+//! - [`scalar_freedom`]: the value and the five transforms of a scalar freedom.
 //!
 //! The six public node kinds are [`dcm_types::handles::AnyNode`].
 
@@ -29,6 +30,7 @@ pub mod help_parameter;
 pub mod help_vector;
 pub mod kinds;
 pub mod list;
+pub mod scalar_freedom;
 pub mod spline;
 pub mod status;
 pub mod transform;

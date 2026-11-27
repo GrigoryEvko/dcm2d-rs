@@ -129,9 +129,19 @@ fn port_rows(
 /// their offsets (the node +64), and the byte +100 (`set_not_resolvable`)
 type AlignmentRow = (u32, Vec<(u32, i32)>, bool);
 
-/// The classes of the port at the hook: the rows of the tables, the marks, the census, and the direction alignment
-/// classes
-type PortTables = (Vec<Vec<Row>>, Vec<String>, Vec<String>, Vec<AlignmentRow>);
+/// One internal freedom of the tt 0: the number (+212), the state (+104), the scalar type (+208), and the scenario id,
+/// the index (+64), and the dimension type (+68) of each equal intf node from the head (the list +200)
+type FreedomRow = (i32, FcState, i32, Vec<(u32, usize, i32)>);
+
+/// The classes of the port at the hook: the rows of the tables, the marks, the census, the direction alignment
+/// classes, and the internal freedoms
+type PortTables = (
+    Vec<Vec<Row>>,
+    Vec<String>,
+    Vec<String>,
+    Vec<AlignmentRow>,
+    Vec<FreedomRow>,
+);
 
 /// Play the first `steps` steps of `file` on the port. Return the rows of the tables `indices` of the partition that
 /// has classes, the marks of its tables (the cases that the port does not have), the census of the full run
@@ -157,8 +167,20 @@ fn port_tables(file: &str, steps: usize, indices: &[usize]) -> PortTables {
                 "one partition has the classes: {with_classes:?}"
             );
             let Some(&p) = with_classes.first() else {
-                return (Vec::new(), Vec::new(), tc.census().to_vec(), Vec::new());
+                return (Vec::new(), Vec::new(), tc.census().to_vec(), Vec::new(), Vec::new());
             };
+            let freedoms = if tc.marks(p, 0).is_empty() {
+                tc.internal_freedoms_of(p, 0)
+            } else {
+                tc.internal_freedoms_unchecked(p, 0)
+            };
+            let freedoms = freedoms
+                .into_iter()
+                .map(|f| {
+                    let nodes = f.members.iter().map(|m| (ids[&m.g], m.index, m.dim)).collect();
+                    (f.number, f.state, f.scalar, nodes)
+                })
+                .collect();
             let rows = indices.iter().map(|&i| port_rows(system, &ids, p, i)).collect();
             let alignment = tc
                 .alignment_classes_unchecked(p, 0)
@@ -168,7 +190,7 @@ fn port_tables(file: &str, steps: usize, indices: &[usize]) -> PortTables {
                     (c.number, members, c.not_resolvable)
                 })
                 .collect();
-            (rows, tc.marks(p, 0).to_vec(), tc.census().to_vec(), alignment)
+            (rows, tc.marks(p, 0).to_vec(), tc.census().to_vec(), alignment, freedoms)
         })
         .expect("run the scenario on the port");
     rows.unwrap_or_else(|| panic!("the port stopped: {:?}", run.stop))
@@ -183,7 +205,7 @@ fn the_classes_of_the_fillet_agree_with_the_original() {
     const T: bool = true;
     const F: bool = false;
     // The first `DCM_re_evaluate` is the step 25. Measured at the hook (refer to the module text).
-    let (tables, marks, _, alignment) = port_tables("c8_fillet", 26, &TABLES);
+    let (tables, marks, _, alignment, freedoms) = port_tables("c8_fillet", 26, &TABLES);
     let expected: Vec<Vec<Row>> = vec![
         vec![
             row(1, Fixed, 2, &[1], 1, &[(5, 2, F)]),
@@ -210,13 +232,15 @@ fn the_classes_of_the_fillet_agree_with_the_original() {
     // 2 get the classes 1 and 2. The between-fixed PERPENDICULAR has the alignment 4 (CLOCKWISE), and its first bond is
     // at the line 2: `include(class 2, class 1, 1)`. Then `erase_empty_classes` erases the class 1.
     assert_eq!(alignment, [(2, vec![(2, 0), (1, 1)], false)]);
+    // The internal freedoms, measured with `gdb` at the same hook (the internal freedom table +248 of the partition
+    // of the circle, the list of the tt 0): one internal freedom with the number 1 (the last number of the list is 1),
+    // the state 1 (`partially_define` of the RADIUS of the circle), the scalar type 0, and one equal intf node of the
+    // circle 3 with the index 0 and the dimension type 3. The list of the tt 1 is empty.
+    assert_eq!(freedoms, [(1, FcState::PartiallyDefined, 0, vec![(3, 0, 3)])]);
 }
 
 /// The cases that the port does not have in the tables of the fillet at the step 26
-const FILLET_MARKS: [&str; 2] = [
-    "verify_equal_intf_node (0xb395d0) of a constrainable internal freedom (task B.5, part t)",
-    "merge_point_dependent_classes (0x27ff60) of a circle or an ellipse (task B.5, part t)",
-];
+const FILLET_MARKS: [&str; 0] = [];
 
 /// The cases that the port does not have in the tables of the rectangle at the step 37
 const RECTANGLE_MARKS: [&str; 0] = [];
@@ -229,7 +253,8 @@ fn the_classes_of_the_rectangle_agree_with_the_original() {
     // The first `DCM_re_evaluate` is the step 36. Measured at the hook (refer to the module text). The two PARALLEL
     // merge the four direction classes into two (`include`: the class 1 includes 3, and the class 2 includes 4, the
     // two with `can_be_merged` and `satisfied` true).
-    let (tables, marks, _, alignment) = port_tables("c8_rectangle", 37, &TABLES);
+    let (tables, marks, _, alignment, freedoms) = port_tables("c8_rectangle", 37, &TABLES);
+    assert_eq!(freedoms, [], "the rectangle has no circle");
     let expected: Vec<Vec<Row>> = vec![
         vec![
             row(1, Free, 2, &[5, 7], 0, &[(5, 2, T)]),
@@ -259,4 +284,58 @@ fn the_classes_of_the_rectangle_agree_with_the_original() {
     // direction classes 1 to 4 before the merges: 7, 8, 5, and 6 (an include puts the members of `a1` at the head).
     let alone = |number: u32, id: u32| (number, vec![(id, 0)], false);
     assert_eq!(alignment, [alone(1, 7), alone(2, 8), alone(3, 5), alone(4, 6)]);
+}
+
+/// Play all the steps of `file` on the port, and return the census
+/// ([`dcm_core::system::type_classes::TypeClasses::census`]) after the last step that the port completes: each
+/// different case of the make that the port does not have, from the start of the system. A step where the port stops
+/// does not count. O(s·m) for s steps and m cases, plus the steps.
+fn census(file: &str) -> Vec<String> {
+    let s = scenario(file, usize::MAX);
+    let mut last = Vec::new();
+    PortRunner
+        .run_with_steps(
+            &s,
+            |_, system| {
+                if system.type_classes.census().len() != last.len() {
+                    last = system.type_classes.census().to_vec();
+                }
+            },
+            |_| (),
+        )
+        .expect("run the scenario on the port");
+    last
+}
+
+/// The six COMSOL scenarios with circles, and the cases of the make that the port does not have in each one, up to
+/// the step where the port stops.
+///
+/// The variable g node (type 13) of `x2_comsol_fillet` shows after the merge of the local subdiagram with a variable
+/// (task N.3, part v), which moved the stop of the scenario from step 1135 to step 1481.
+const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
+    ("x2_comsol_model1", &[]),
+    (
+        "x2_comsol_fillet",
+        &[
+            "the type classes of the geometry type 13 (DCM2_g_type_class_data::create_new_type_classes, 0xb392e0, task B.5, \
+           part t)",
+        ],
+    ),
+    ("x2_comsol_mirror", &[]),
+    ("x2_comsol_circles", &[]),
+    (
+        "x2_comsol_points",
+        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
+    ),
+    ("x2_comsol_pattern", &[]),
+];
+
+#[test]
+fn the_census_of_the_comsol_scenarios_with_circles() {
+    let found: Vec<(&str, Vec<String>)> = COMSOL_CENSUS.iter().map(|&(file, _)| (file, census(file))).collect();
+    let expected: Vec<(&str, Vec<String>)> = COMSOL_CENSUS
+        .iter()
+        .map(|&(file, marks)| (file, marks.iter().map(|&m| m.to_owned()).collect()))
+        .collect();
+    assert_eq!(found, expected);
 }

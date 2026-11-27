@@ -213,7 +213,8 @@ impl<F: Application> System<F> {
     ///    `DCM2_prune_rigid_dimensions`), and 29 tests (lines 2064 to 2191).
     /// 9. [`Self::post_process_bf_bonds`] (line 2246). "d_fixed_eq" goes to `system_dimension_list` (+144) with its
     ///    bonds active. The d nodes of "d_fixed_ne" become passive and go to +144 after them (lines 2248 to 2251).
-    ///    `clean_up_nodes` erases them at the next reset of the partition.
+    ///    `clean_up_nodes` erases them at the next reset of the partition. Then `DCM2_internal_freedom_list::prune`
+    ///    (line 2255, [`Self::prune_internal_freedom_list`]).
     /// 10. 1 test (line 2271). Then [`Self::equal_sizes_at_prune_end`] (lines 2276 thru 2308). The other rules after
     ///     the test are not read.
     ///
@@ -325,6 +326,7 @@ impl<F: Application> System<F> {
         self.bulk_d(fixed_eq.list, system);
         self.make_passive_d_list(fixed_ne.list);
         self.bulk_d(fixed_ne.list, system);
+        self.prune_internal_freedom_list(p);
         if self.user_abort(false) {
             return false;
         }

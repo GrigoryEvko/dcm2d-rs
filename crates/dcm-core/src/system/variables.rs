@@ -17,6 +17,7 @@ use super::nodes::{DNode, GNode, Geometry, VNode};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list};
+use crate::model::scalar_freedom;
 use crate::model::view::ApplyState;
 
 /// The kind (+556) of a free variable.
@@ -55,96 +56,37 @@ pub struct PublicVariable {
     pub undo_for_dynamic: bool,
 }
 
-/// The bit set of the states whose `reset_for_compute` (0x599f50) reads the transform of the state: 306, the states
-/// 1, 4, 5, and 8.
-const RESET_READ_STATES: u32 = 306;
-
 impl PublicVariable {
-    /// `DCM2_scalar_freedom::value(true)` (0x59a650) in the apply state `state`. O(1).
-    ///
-    /// The state 0 gives the start value (+56). Each other state gives the start value plus the transform of its slot,
-    /// plus the transform of slot 1 in the states 4, 5, 8, and 13, in this sequence of the additions.
+    /// `DCM2_scalar_freedom::value(true)` (0x59a650) in the apply state `state`: refer to
+    /// [`scalar_freedom::value`]. O(1).
     #[must_use]
     pub fn value_in(&self, state: ApplyState) -> f64 {
-        if state.0 == 0 {
-            return self.start;
-        }
-        let value = self.start + self.transforms[state.slot()];
-        if state.composes_with_slot_1() {
-            value + self.transforms[1]
-        } else {
-            value
-        }
+        scalar_freedom::value(self.start, &self.transforms, state)
     }
 
-    /// `DCM2_scalar_freedom::transform()` (0x59a740) in the apply state `state`: the transform of the slot of the
-    /// state, plus the transform of slot 1 in the states 4, 5, 8, and 13. O(1).
+    /// `DCM2_scalar_freedom::transform()` (0x59a740) in the apply state `state`: refer to
+    /// [`scalar_freedom::transform`]. O(1).
     #[must_use]
     pub fn transform_in(&self, state: ApplyState) -> f64 {
-        let transform = self.transforms[state.slot()];
-        if state.composes_with_slot_1() {
-            transform + self.transforms[1]
-        } else {
-            transform
-        }
+        scalar_freedom::transform(&self.transforms, state)
     }
 
-    /// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the apply state `state`: the state 0 changes nothing.
-    /// Else the transform of the slot of the state becomes x − start, minus the transform of slot 1 in the states 4,
-    /// 5, 8, and 13. O(1).
+    /// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the apply state `state`: refer to
+    /// [`scalar_freedom::set_value`]. O(1).
     pub fn set_value_in(&mut self, state: ApplyState, x: f64) {
-        if state.0 == 0 {
-            return;
-        }
-        let k = state.slot();
-        self.transforms[k] = if state.composes_with_slot_1() {
-            x - self.start - self.transforms[1]
-        } else {
-            x - self.start
-        };
+        scalar_freedom::set_value(self.start, &mut self.transforms, state, x);
     }
 
-    /// `DCM2_scalar_freedom::initialise_for_resolve()` (0x599450): the five transforms become 0. The transform of slot
-    /// 3 keeps its value if the byte +23 of the globals at +16 is set, which the port takes as 0. O(1).
+    /// `DCM2_scalar_freedom::initialise_for_resolve()` (0x599450): refer to
+    /// [`scalar_freedom::initialise_for_resolve`]. O(1).
     pub const fn initialise_transforms(&mut self) {
-        self.transforms = [0.0; 5];
+        scalar_freedom::initialise_for_resolve(&mut self.transforms);
     }
 
     /// `DCM2_scalar_freedom::reset_for_compute()` (0x599f50) in the apply state `state`, with the g2 globals byte +136
-    /// `undone`. O(1).
-    ///
-    /// 1. The states 2, 5, 6, 12, and 13 copy the transform of slot 0 into slot 2. The states 7, 8, and 9 copy it into
-    ///    slot 3.
-    /// 2. The states 1, 4, 5, and 8 read the transform t of the slot of the state. The state 1 writes t (−t with
-    ///    `undone`) into slot 1. The states 4, 5, and 8 write −t into slot 1. Then the slot of the state becomes 0,
-    ///    except in the states 4, 5, and 8 with the byte +128 clear and `undone` clear.
-    /// 3. The states 6, 9, 12, and 13 keep the copy. Each other state writes 0 into the slot of the state.
-    ///
-    /// The byte +129 is 0 in the port, because no path of the port writes it. Thus the steps of +112 and +120 do not
-    /// apply.
+    /// `undone`: refer to [`scalar_freedom::reset_for_compute`]. O(1).
     pub fn reset_for_compute(&mut self, state: ApplyState, undone: bool) {
-        let s = state.0;
-        let k = state.slot();
-        if matches!(s, 2 | 5 | 6 | 12 | 13 | 7..=9) {
-            self.transforms[k] = self.transforms[0];
-        }
-        let read = u32::try_from(s).is_ok_and(|bit| bit < 32 && (RESET_READ_STATES >> bit) & 1 != 0);
-        if !read {
-            if !matches!(s, 6 | 9 | 12 | 13) {
-                self.transforms[k] = 0.0;
-            }
-            return;
-        }
-        let t = self.transforms[k];
-        if s <= 3 {
-            self.transforms[1] = if undone { -t } else { t };
-            self.transforms[k] = 0.0;
-            return;
-        }
-        self.transforms[1] = -t;
-        if self.undo_for_dynamic || undone {
-            self.transforms[k] = 0.0;
-        }
+        scalar_freedom::reset_for_compute(&mut self.transforms, state, self.undo_for_dynamic, undone);
     }
 }
 
@@ -339,6 +281,68 @@ impl<F: Application> System<F> {
         self.g_nodes[g].public_variable.is_some()
     }
 
+    /// `DCM2_v_node::variable_g()` of the v node `v`: the variable g node of the cf node at +128 of the node, or
+    /// `None` for a null cf node. The variable is a public variable or the variable g node of a chain. An r node has
+    /// no variable in the port (`DCM_add_vr`, task B.2). O(n) in the g nodes for the variable of a chain.
+    #[must_use]
+    pub fn v_variable_g(&self, v: VNode) -> Option<Id<GNode>> {
+        let VNode::D(d) = v else {
+            return None;
+        };
+        self.dimension_variables.get(&d).copied().or_else(|| {
+            self.g_nodes
+                .iter()
+                .find(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
+                .map(|(id, _)| id)
+        })
+    }
+
+    /// `DCM2_variable_g_node::distance_variable()` (0xb7c3e0) of the variable g node `v`. O(1).
+    ///
+    /// A free variable (no cf node at +528) gives `false`. For the variable of a d node (slot 24), the result is
+    /// `false` for an angle (slot 105, [`Self::d_an_angle`]). Else the type (+236) is an unsigned compare with 46: a
+    /// type of 46 or less gives the bit of the mask 0xFFFFBFFF7DFFFFFF (thus the types 25, 31, and 46 give `false`),
+    /// and a larger type gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn distance_variable(&self, v: Id<GNode>) -> bool {
+        let node = &self.g_nodes[v];
+        let d = match (&node.public_variable, &node.variable) {
+            (Some(public), _) => match public.dimension {
+                Some(VNode::D(d)) => d,
+                Some(VNode::R(_)) => {
+                    panic!("distance_variable (0xb7c3e0) of the variable of an r node comes with task B.2")
+                }
+                None => return false,
+            },
+            (None, Some(chain)) => chain.d_node,
+            (None, None) => panic!("distance_variable (0xb7c3e0) of a node that is not a variable g node"),
+        };
+        !self.d_an_angle(d)
+            && match u32::try_from(self.d_nodes[d].kind.0) {
+                Ok(t) if t <= 46 => (0xFFFF_BFFF_7DFF_FFFF_u64 >> t) & 1 != 0,
+                _ => true,
+            }
+    }
+
+    /// `DCM2_variable::start_sign()` of the variable g node `v`: the start sign (+140 of the `DCM2_variable`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn variable_start_sign(&self, v: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[v];
+        match (&node.public_variable, &node.variable) {
+            (Some(public), _) => public.start_sign,
+            (None, Some(chain)) => chain.start_sign,
+            (None, None) => panic!("the start sign of a node that is not a variable g node"),
+        }
+    }
+
     /// `DCM2_variable_g_node::box_geometry(box, a2)` (slot 251, 0xb7f380): `DCM2_gm_box` (0x5bf330) of the scalar
     /// freedom, the type 13 (`NUMBER`). With v the value in the present state (`value(1)`), the box gets (v, v), then
     /// (−v, −v). O(1).
@@ -424,6 +428,28 @@ mod tests {
         assert_eq!(s.geometry(v).creation_number, 3);
         // The bond of the point to the DISTANCE with the variable counts in V of the resolving util.
         assert_eq!(s.resolving_util(g1).v, 1);
+    }
+
+    /// The DISTANCE with a variable is a distance variable. The free variable is not, and the variable of the d node
+    /// is the v node variable of the d node.
+    #[test]
+    fn a_distance_variable_and_the_variable_of_a_d_node() {
+        let mut s = system();
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("point 2");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("distance");
+        assert_eq!(s.v_variable_g(VNode::D(d)), None);
+        let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
+        let free = s.add_free_variable(AppPtr::from_addr(4));
+        assert_eq!(s.v_variable_g(VNode::D(d)), Some(v));
+        assert!(s.distance_variable(v));
+        assert!(!s.distance_variable(free));
+        assert_eq!(s.variable_start_sign(v), 0);
+        // The types 25, 31, and 46 are not distance variables, and an angle is not.
+        for (kind, expected) in [(25, false), (31, false), (46, false), (47, true), (1, false), (3, true)] {
+            s.d_nodes[d].kind = crate::model::kinds::ConstraintKind(kind);
+            assert_eq!(s.distance_variable(v), expected, "the type {kind}");
+        }
     }
 
     #[test]

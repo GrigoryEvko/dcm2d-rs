@@ -75,7 +75,8 @@ impl<F: Application> System<F> {
     /// result is `true` if a subdiagram becomes a plan node.
     ///
     /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
-    /// the manager globals byte +16 is 0. The seed has no variable node (slot 309).
+    /// the manager globals byte +16 is 0. A seed that is a variable g node (slot 309) is not ported: the function
+    /// panics for it.
     ///
     /// After `resolvable` and its abort test:
     ///
@@ -135,6 +136,12 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, seed, Some(unresolved), None);
                 continue;
             }
+            // Slot 309 (`variable_g`) of a variable seed gives the node, and the original then reads its v node
+            // (0x648f90, the decompiled lines 226 thru 245).
+            assert!(
+                !self.is_public_variable(seed) && self.g_nodes[seed].variable.is_none(),
+                "the variable seed of seek_numerical (0x648f90) comes with task N.3"
+            );
             if self.user_abort(false) {
                 let (unresolvable, unknown) = (self.partitions[p].plan.unresolvable, self.partitions[p].unknown);
                 if let Some(unresolvable) = unresolvable {

@@ -1530,6 +1530,9 @@ impl<F: Application> System<F> {
     /// at the identity, and slot 0 keeps the transform of the last solve. In the states 5, 6, 8, 9, 12, and 13, the
     /// slot of the state becomes a copy of slot 0. Thus the jiggled pass starts from the solved transform.
     ///
+    /// A public variable has its own slot 243. An equal size (slot 243, 0x4800a0) resets the transforms of its scalar
+    /// freedom ([`crate::model::scalar_freedom::reset_for_compute`]), then its t status becomes 2.
+    ///
     /// # Panics
     ///
     /// For the scalable sets of the types 8 and 9 (task B.5).
@@ -1541,7 +1544,14 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         let k = state.slot();
         let r = self.globals.resolutions;
+        let undone = self.globals.prepare_undone;
         let node = &mut self.g_nodes[g];
+        if let Some(size) = node.equal_size.as_deref_mut() {
+            // Slot 243 of an equal size (`DCM2_equal_scalar::reset_geometry_for_compute`, 0x4800a0): slot 29 of its
+            // scalar freedom (0x599f50), then the t status 2.
+            let undo = size.undo_for_dynamic;
+            crate::model::scalar_freedom::reset_for_compute(&mut size.transforms, state, undo, undone);
+        }
         node.t_status[k] = TStatus::Exact;
         let geometry = &mut self.geometries[node.geometry];
         if geometry.type_bit & NOT_GEOMETRY_BITS != 0 {

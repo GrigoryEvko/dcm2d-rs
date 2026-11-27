@@ -448,9 +448,10 @@ impl<F: Application> System<F> {
     pub fn largest_dimension_value(&self, s: &Subdiagram) -> f64 {
         let mut largest = 0.0;
         for v in &s.v {
-            let VNode::D(d) = v.node else { continue };
-            let d = &self.d_nodes[d];
-            if !super::cache::a_dimension(d.kind) || !d.data.has_value() {
+            let VNode::D(id) = v.node else { continue };
+            let d = &self.d_nodes[id];
+            // A d node with a variable (`variable_g`, the cf node +128) does not count.
+            if !super::cache::a_dimension(d.kind) || self.v_variable_g(v.node).is_some() || !d.data.has_value() {
                 continue;
             }
             assert!(

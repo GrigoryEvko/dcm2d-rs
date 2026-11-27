@@ -682,8 +682,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5).
+    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5). For an
+    /// equal size: its slot 241 (`DCM2_equal_scalar::reset_geometry_transform`, 0x47f860) calls
+    /// `DCM2_scalar_freedom::reset_transform` (0x599a60) of its scalar freedom, which has no port (task X.6).
     pub(crate) fn reset_geometry_transform(&mut self, g: Id<GNode>) {
+        assert!(
+            self.g_nodes[g].equal_size.is_none(),
+            "DCM2_scalar_freedom::reset_transform (0x599a60) of an equal size in reset_geometry_transform (0x47f860) \
+             comes with task X.6"
+        );
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;

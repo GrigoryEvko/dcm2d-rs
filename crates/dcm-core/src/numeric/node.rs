@@ -68,6 +68,16 @@ impl<F: Application> System<F> {
         }
         self.set_g_status(node, RESOLVED);
         for r in &subdiagram.g {
+            // Slot 75 of a variable g node is 0xb7be10: with the same arguments (0, 0, 1) as in
+            // `public_variable_resolve`, it clears the byte +128 of the scalar freedom.
+            assert!(
+                self.g_nodes[r.node].variable.is_none(),
+                "set_undo_for_dynamic (0xb7be10) of the variable g node of a chain in DCM2_numerical_g_node \
+                 (0x360200) comes with task N.3"
+            );
+            if let Some(variable) = self.g_nodes[r.node].public_variable.as_deref_mut() {
+                variable.undo_for_dynamic = false;
+            }
             let geometry = self.geometry_mut(r.node);
             if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
                 geometry.flags_372 &= !1;
@@ -189,9 +199,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::numerical_resolve(11, subdiagram)` (slot 99, 0x413b50). O(1).
     ///
-    /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Without a variable
-    /// (d +128), `free_subgraph` (slot 61, 0x400cc0) runs. That function passifies only the variable, thus it does
-    /// nothing in the slice.
+    /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Only without a
+    /// variable (d +128 is null), `free_subgraph` (slot 61, 0x400cc0) runs. Without an equal size and outside the type
+    /// 46, that function passifies the cf node at +128 of a d node with the status 11, which is null on this path.
+    /// Thus a d node with a variable and a d node without one get the same steps (0x413b50).
     ///
     /// # Panics
     ///
@@ -208,7 +219,15 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x3ff510). O(n) in the members.
     ///
     /// The bond of each end that is not a member (`contains(g, false, true)`, 0xaafea0) becomes passive. Thus the bond
-    /// of a fixed neighbour becomes passive, and the bond of a member stays active. The slice has no variable g node.
+    /// of a fixed neighbour becomes passive, and the bond of a member stays active. Then, if the d node has a variable
+    /// (`variable_g`) that is not a member, the cf node (+128) becomes passive (`DCM2_ap_node::passify`).
+    ///
+    /// In `x2_comsol_params` (step 130) the variable of the DISTANCE 47 is a member of the local subdiagram of the
+    /// point 9, thus its cf node stays active.
+    ///
+    /// # Panics
+    ///
+    /// For a variable that is not a member: the passify of the cf node comes with task N.3.
     pub fn numerical_passify_all_active(&mut self, s: &Subdiagram, d: Id<DNode>) {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
@@ -217,12 +236,21 @@ impl<F: Application> System<F> {
                 self.passify_bond(h);
             }
         }
+        assert!(
+            self.v_variable_g(VNode::D(d)).is_none_or(|v| contains_member(s, v)),
+            "the passify of the cf node of a variable that is not a member (numerical_passify_all_active, 0x3ff510) \
+             comes with task N.3"
+        );
     }
 
     /// `DCM2_d_node::numerical_move_supports(subdiagram, unknown)` (slot 102, 0x3ff5d0). O(n) in the members.
     ///
-    /// Each end that is not a member goes to `move_now_resolvable_to_unknown_list` (slot 177, 0x909200). The slice has
-    /// no variable g node.
+    /// Each end that is not a member goes to `move_now_resolvable_to_unknown_list` (slot 177, 0x909200). Then a
+    /// variable of the d node (`variable_g`) that is not a member goes to slot 177 of the variable.
+    ///
+    /// # Panics
+    ///
+    /// For a variable that is not a member: slot 177 of a variable g node comes with task N.3.
     pub fn numerical_move_supports(
         &mut self,
         p: Id<Partition>,
@@ -238,6 +266,10 @@ impl<F: Application> System<F> {
                 self.move_now_resolvable_to_unknown_list(p, g, unknown);
             }
         }
+        assert!(
+            self.v_variable_g(VNode::D(d)).is_none_or(|v| contains_member(s, v)),
+            "slot 177 of a variable that is not a member (numerical_move_supports, 0x3ff5d0) comes with task N.3"
+        );
     }
 
     /// `DCM2_numerical_g_node::compute(args)` (0x35ed80): the compute of a numeric node in the walk of

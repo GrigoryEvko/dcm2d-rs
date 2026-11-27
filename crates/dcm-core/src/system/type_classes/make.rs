@@ -5,15 +5,17 @@
 //!
 //! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
 //! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
-//! points, of the relative transform nodes, and the bond items of the plain d nodes and of the rigid stars. At the
-//! first other case (for example a merge of two classes, or a line), the port writes the name of that case into the
-//! types tables ([`super::TypesTables::unported`]) and continues the walk, because the walk also sends the geometry
-//! reads of the part children. Each reader of the classes panics with that name (refer to
-//! [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives the same
-//! callbacks as before.
+//! points, the lines, the circles, and the relative transform nodes, the internal freedoms of the circles (module
+//! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
+//! of module `type_classes/merge.rs`. At the first other case (for example a pattern, a set, or a drag), the port
+//! writes the name of that case into the types tables ([`super::TypesTables::unported`]) and continues the walk,
+//! because the walk also sends the geometry reads of the part children. Each reader of the classes panics with that
+//! name (refer to [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives
+//! the same callbacks as before.
 
 use dcm_frustum::app::Application;
 
+use super::internal_freedom::{constrainable_internal_freedom_type, n_constrainable_internal_freedoms};
 use super::{ClassFlavour, FcState, GComp, TcItem, TtStatus, TypeClass};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -127,8 +129,8 @@ impl<F: Application> System<F> {
     ///    `system_dimension_list`, of `a1`, and of `a2` ([`Self::update_type_classes_of_d_list`]).
     ///    `update_alignment_classes_for_x2d(a1)` (0x27e330) between the second and the third list does no work,
     ///    because the partition object +3280 is null in the port.
-    /// 4. `DCM2_internal_freedom_list::merge` (0x660050) and `merge_dependent_classes` (0x280d00)
-    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
+    /// 4. `DCM2_internal_freedom_list::merge` (0x660050, [`Self::merge_internal_freedom_list`]) and
+    ///    `merge_dependent_classes` (0x280d00, [`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
     ///    `detect_contradicted_directions` of the port: the object at the system +3280 is null) and, after the sets
     ///    (`complete_local_tables`, a set marks the tables), `tidy_perpendiculars` (0xb35b00,
     ///    `tidy_perpendiculars_of_table` of the port) on the table of the index 0. An error of the two marks the
@@ -155,6 +157,9 @@ impl<F: Application> System<F> {
         ];
         for list in lists {
             self.update_type_classes_of_d_list(p, list);
+        }
+        if let Err(reason) = self.merge_internal_freedom_list(p, tt) {
+            self.mark_type_classes_unported(p, tt, reason);
         }
         self.merge_dependent_classes(p, tt);
         if let Err(reason) = self.detect_contradicted_directions(p, tt) {
@@ -187,12 +192,28 @@ impl<F: Application> System<F> {
     /// With the status 1 or 2 of the active tables, each sub class of the geometry type ([`sub_class`]) gets a new
     /// class with the node as its only member ([`Self::make_new_type_class`]). A directed node (lines, ellipses,
     /// splines, conics, and parametrics, `DCM2_g_node::directed` 0x591320) then gets a direction alignment class
-    /// (`make_new_direction_alignment_class`, 0x3b8de0), and each constrainable internal freedom (a circle has one,
-    /// `CSWTCH.638`) gets `verify_equal_intf_node`, which the port does not have: it marks the types tables.
+    /// (`make_new_direction_alignment_class`, 0x3b8de0). Then, with each status, each constrainable internal freedom i
+    /// (`n_constrainable_internal_freedoms`, `CSWTCH.638`: one for a circle and a pattern, two for an ellipse and the
+    /// type 25) gets `verify_equal_intf_node(constrainable_internal_freedom_type(i), tt)`
+    /// ([`Self::verify_equal_intf_node`]). An error of that function marks the types tables. A sub class that the port
+    /// does not have marks the tables, and the function stops there.
     pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
-        if !self.type_classes.status(p, tt).classes_exist() {
+        if self.type_classes.status(p, tt).classes_exist() && !self.create_new_type_classes_of_data(p, g, tt) {
             return;
         }
+        let kind = self.geometry(g).kind;
+        for i in 0..n_constrainable_internal_freedoms(kind) {
+            let dim = constrainable_internal_freedom_type(kind, i);
+            if let Err(reason) = self.verify_equal_intf_node(p, g, dim, tt) {
+                self.mark_type_classes_unported(p, tt, reason);
+            }
+        }
+    }
+
+    /// `DCM2_g_type_class_data::create_new_type_classes(tt)` (0xb392e0) with the status 1 or 2: the classes of the sub
+    /// classes, and the direction alignment class of a directed node. The result is `false` after the mark of a sub
+    /// class that the port does not have. O(k) for k components.
+    fn create_new_type_classes_of_data(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) -> bool {
         let kind = self.geometry(g).kind;
         let count = usize::try_from(kind.0)
             .ok()
@@ -212,20 +233,14 @@ impl<F: Application> System<F> {
                             kind.0
                         ),
                     );
-                    return;
+                    return false;
                 }
             }
         }
         if self.directed(g) {
             self.make_new_direction_alignment_class(p, g, tt);
         }
-        if matches!(kind.0, 2 | 3 | 16 | 17 | 25) {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "verify_equal_intf_node (0xb395d0) of a constrainable internal freedom (task B.5, part t)",
-            );
-        }
+        true
     }
 
     /// `DCM2_geometry_type_class_data::make_new_type_class(c)` (0x614a70, slot 4), with the class constructor
@@ -368,28 +383,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `merge_dependent_classes` (0x280d00) and `DCM2_internal_freedom_list::merge` (0x660050), as far as the port
-    /// has them. O(k) for k classes.
-    ///
-    /// The two functions do no work if the internal freedom list is empty (the port marks each internal freedom in
-    /// [`Self::create_new_type_classes_of_node`]) and if no class of the table 1 has a circle (the types 2 and 12) or
-    /// an ellipse member (`merge_point_dependent_classes`, 0x27ff60). The other case marks the tables.
-    pub fn merge_dependent_classes(&mut self, p: Id<Partition>, tt: u8) {
-        let dependent = self.type_classes.classes_of_unchecked(p, tt, 1).into_iter().any(|c| {
-            self.type_classes.classes[c]
-                .members
-                .iter()
-                .any(|&g| matches!(self.geometry(g).kind.0, 2 | 3 | 12))
-        });
-        if dependent {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "merge_point_dependent_classes (0x27ff60) of a circle or an ellipse (task B.5, part t)",
-            );
-        }
-    }
-
     /// `DCM2_d_node_list::update_type_classes(false, true)` (0x27e4f0). O(d) for d d nodes, plus slot 210.
     ///
     /// For each d node from the head: slot 263 (`within_set`) is `false` in a partition with no set (a set marks the
@@ -503,7 +496,8 @@ impl<F: Application> System<F> {
     /// 1. The function returns for a drag construction (bit 16 of +296), for a d node with a third geometry (slot
     ///    174, `third_gnode`), and if [`Self::modify_type_classes`] is `false`.
     /// 2. With the tt 0 or 1, and no set: `verify_h_type_class_data` of the two bonds, and their components
-    ///    ([`Self::applies_to`]). The types 12, 44, and 45 (`DCM2_internal_freedom::include`) mark the tables.
+    ///    ([`Self::applies_to`]). The types 12, 44, and 45 include the internal freedom of the second end into the
+    ///    internal freedom of the first end ([`Self::include_equal_internal_freedoms`]), and the function returns.
     /// 3. The classes of the two ends for their components. If one is null, the function returns.
     /// 4. `update_direction_alignments` (0x27ceb0) with the alignment of the dimension data (`pp_alignment`). An error
     ///    marks the direction alignment table ([`super::TypesTables::alignment_marks`]). With no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
@@ -516,9 +510,9 @@ impl<F: Application> System<F> {
     }
 
     /// [`Self::update_type_classes_of_plain_d`] with the first argument `a1` of 0x2802a0. With `a1`, an equivalence
-    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370),
-    /// and an equal radius calls `merge_internal_freedom_dependent_classes` (line 153). The port marks the tables at
-    /// these points. O(b·(m + b)) for b items and m members.
+    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370):
+    /// the port marks the tables at that point. An equal radius with `a1` calls
+    /// `merge_internal_freedom_dependent_classes` (line 153). O(b·(m + b)) for b items and m members.
     pub fn update_type_classes_of_plain_d_with(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
             return;
@@ -531,11 +525,9 @@ impl<F: Application> System<F> {
         let (c1, c2) = (self.applies_to(h1), self.applies_to(h2));
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         if tt != 2 && matches!(kind, 12 | 44 | 45) {
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "DCM2_internal_freedom::include (0x2802a0) of an equal radius (task B.5, part t)",
-            );
+            if let Err(reason) = self.include_equal_internal_freedoms(p, [(g1, c1), (g2, c2)], a1) {
+                self.mark_type_classes_unported(p, tt, reason);
+            }
             return;
         }
         let (Some(t1), Some(t2)) = (
@@ -669,6 +661,7 @@ impl<F: Application> System<F> {
     pub fn drop_type_classes(&mut self, p: Id<Partition>) {
         self.clean_up_type_classes(p);
         self.type_classes.tables.retain(|&(q, _), _| q != p);
+        self.type_classes.freedom_lists.retain(|&(q, _), _| q != p);
     }
 
     /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
@@ -853,7 +846,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_types_tables::clean_up()` (0xb35cf0) of the three tt of `p`, in `clean_up_nodes` (0x640850): each class
     /// gets [`Self::erase_type_class`], the last numbers become 0, the byte +12 becomes 0, and the status becomes 3.
-    /// The mark of the unported cases goes with the classes. O(k) for k classes.
+    /// The mark of the unported cases goes with the classes. Then `DCM2_internal_freedom_table::clean_up` (0x660690,
+    /// [`Self::clean_up_internal_freedoms`]), as `clean_up_nodes` calls it after the clean-up of the tables. O(k + f·m)
+    /// for k classes, f internal freedoms, and m members.
     pub fn clean_up_type_classes(&mut self, p: Id<Partition>) {
         for tt in 0..3 {
             let Some(tables) = self.type_classes.tables.get(&(p, tt)).cloned() else {
@@ -866,6 +861,7 @@ impl<F: Application> System<F> {
             *tables = super::TypesTables::default();
             tables.status = TtStatus::CLEANED;
         }
+        self.clean_up_internal_freedoms(p);
         let tt = self.active_tt(p);
         self.partitions[p].plan.types_table_status = self.type_classes.status(p, tt).0;
     }

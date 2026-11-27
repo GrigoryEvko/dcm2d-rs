@@ -56,15 +56,19 @@ impl<F: Application> System<F> {
     ///   are `DCM2_dimension_row` objects.
     /// - The object at partition +3280 asks for it (slots 80 and 208). The port has no such object.
     /// - Option 1038100 is on (with no object at +3280).
-    /// - A member is a regenerated parametric (the types 4 to 6), or `contains_pp_symmetry` (slot 104, 0xaa34b0,
-    ///   which always gives 0) is true.
+    /// - A member is a regenerated parametric (the types 4 to 6), or slot 104 of the subdiagram is true. Slot 104 is
+    ///   `contains_pp_symmetry` (0xaa34b0, which gives 0) for a plain subdiagram, and `local_subdiagram()` (0x683300,
+    ///   which gives 1) for a `DCM2_local_subdiagram` ([`Subdiagram::local`]).
     /// - `with_cache` (the parameter byte 4) is clear.
     ///
     /// With the mode 0, the pre-solve makes its own [`StateCache`] of the present state.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the trial path of the local subdiagram of the point 9
+    /// makes one state cache, the cache of `resolvable`. Thus the pre-solve has the mode 2 and no cache.
     #[must_use]
     pub fn pre_solve(&self, s: &Subdiagram, with_cache: bool) -> PreSolve {
         let regenerated = s.g.iter().any(|r| (4..=6).contains(&self.geometry(r.node).kind.0));
-        let blocked = self.globals.options.get(X2D_BEHAVIOUR) != 0 || regenerated;
+        let blocked = self.globals.options.get(X2D_BEHAVIOUR) != 0 || regenerated || s.local;
         if blocked || !with_cache {
             return PreSolve {
                 mode: MODE_NONE,
@@ -257,17 +261,11 @@ impl<F: Application> System<F> {
     }
 
     /// The test of `presolve_without_dimensions` (0x870d70) for a variable (+128) of the node of a row: a d node
-    /// with a variable keeps its row. Only the variable g node of a chain gives a d node a variable in the port, and
-    /// an r node has none. O(g) in the g nodes.
+    /// with a variable keeps its row. The variable is a public variable or the variable g node of a chain
+    /// ([`Self::v_variable_g`]), and an r node has none in the port (task B.2). O(g) in the g nodes.
     #[must_use]
     pub fn v_has_variable(&self, v: VNode) -> bool {
-        match v {
-            VNode::D(d) => self
-                .g_nodes
-                .iter()
-                .any(|(_, g)| g.variable.as_ref().is_some_and(|x| x.d_node == d)),
-            VNode::R(_) => false,
-        }
+        self.v_variable_g(v).is_some()
     }
 
     /// The measured value of a node that `presolve_without_dimensions` (0x870d70) removed, or `None` if the measure
@@ -388,8 +386,17 @@ impl<F: Application> System<F> {
     ///
     /// `set_fvalue` writes the value (+48) with no other change. The first loop of the original calls slot 2480
     /// (`variable_g`, 0x60e5f0) of each member and ignores the result. The last loop changes the variable of each
-    /// member with a variable g node (slot 2480). The port has no variable g node, thus slot 2480 gives null.
+    /// member with a variable g node (slot 2480). Slot 2480 of a plain g node gives null.
+    ///
+    /// # Panics
+    ///
+    /// For a member that is a variable g node: the last loop comes with task N.3.
     pub fn jiggle_dimension_values(&mut self, s: &Subdiagram) {
+        assert!(
+            s.g.iter()
+                .all(|r| !self.is_public_variable(r.node) && self.g_nodes[r.node].variable.is_none()),
+            "the variable loop of jiggle_dimension_values (0x86dc80) comes with task N.3"
+        );
         let size = s.size.expect("estimate_size runs before jiggle_dimension_values").size;
         let r = self.globals.resolutions;
         let jiggle = size / 1000.0;

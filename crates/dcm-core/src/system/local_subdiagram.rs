@@ -325,11 +325,33 @@ impl<F: Application> System<F> {
     /// [`Self::subdiagram_resolvable`] with `collect` false: the original clears the result of `process_members`
     /// (+357) after the collect. A result other than 1 is the level. The pruner gives `false` in the port.
     ///
+    /// This is [`Self::local_subdiagram_level_want`] with `want` set, for the callers of the old form.
+    ///
     /// # Panics
     ///
-    /// For an ellipse with more than five constraints, for the level 1 (the s index and the regeneration test of a
-    /// member), and for the panics of the rank test.
+    /// For the panics of [`Self::local_subdiagram_level_want`].
     pub fn local_subdiagram_level(&mut self, g: Id<GNode>, code: i32) -> i32 {
+        self.local_subdiagram_level_want(g, code, true)
+    }
+
+    /// The codes 22 and 23 of `DCM2_g_node::determine_resolve_level(alt, stack, want, prune)` (0x908a00) with the
+    /// argument `want` (a3). The result is the level. O(e·t) and the cost of the rank test.
+    ///
+    /// 1. `DCM2_local_subdiagram::mark_resolved` (refer to [`Self::local_subdiagram_level`]) gives the level and the
+    ///    estimate.
+    /// 2. With the level 1 (0x908cf4): the s index data of the node (+256) gets the estimate as its value, and
+    ///    `set_case_from_value` (0x96e3d0) runs two times on it. +488 gets the mask 0x20000000. With `want`, the
+    ///    level becomes 2, because `use_t_nodes` is false.
+    /// 3. The other levels with `prune` can run the equal parallel pruner, which gives `false` in the port.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the point 9 gives the level 1 with the estimate
+    /// 0x3fd8722191a02d5f (n = m = s = 3), and the final level 2.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse with more than five constraints, for the code 22 (`make_position_only`), and for the panics of
+    /// the rank test.
+    pub fn local_subdiagram_level_want(&mut self, g: Id<GNode>, code: i32, want: bool) -> i32 {
         assert!(
             self.geometry(g).kind.0 != 3,
             "the ellipse of the local subdiagram of determine_resolve_level (0x908a00) comes with task N.3"
@@ -345,11 +367,62 @@ impl<F: Application> System<F> {
         let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
         let mut estimate = 0.0;
         let level = self.subdiagram_resolvable(&mut s, &mut params, false, Some(&mut estimate));
+        if level != 1 {
+            return level;
+        }
+        // The level 1 of `mark_resolved`: slot 12 of the offset data (+120) of each member is the base, which gives
+        // `false` (refer to `n_freedoms`, 0xab7560). Thus `regenerating_offset_to_endpoint` does not run, and the
+        // estimate stays.
+        let node = &mut self.g_nodes[g];
+        let mut index = crate::resolve::s_index::SIndex {
+            value: estimate,
+            case: node.s_index_case,
+        };
+        index.set_case_from_value();
+        index.set_case_from_value();
+        (node.s_index, node.s_index_case) = (index.value, index.case);
+        node.flags |= super::resolve::S_INDEX_SET;
+        if want { 2 } else { 1 }
+    }
+
+    /// `DCM2_g_node::locally_numerical_resolve(R, U)` (0x903b00): the resolve of the code 23 of
+    /// `DCM2_g_node::resolve` (0x90f230). The result is `true`. O(n²) for the walk, and O(n + m) for the resolve.
+    ///
+    /// 1. A new local subdiagram of `g` (0x683910). With `currently_regenerating` and `use_t_nodes`, the word +3675
+    ///    gets 256: `use_t_nodes` is false in the port. An ellipse with more than five constraints sets +3677.
+    /// 2. `collect_members(null)` (slot 96) and `process_members(null)`.
+    /// 3. A `DCM2_numerical_g_node(subdiagram, R)` (0x360200) at the head of R ([`Self::new_numerical_g_node`]).
+    /// 4. `DCM2_subdiagram::resolve(R, U)` (0x75ea10, [`Self::subdiagram_resolve`]).
+    /// 5. The plan counter of the system (+2524) goes into +320 of the numerical node, and the counter increases by 1.
+    ///    [`Self::new_numerical_g_node`] does this step before the resolve. The resolve does not change the counter,
+    ///    and the function makes sure of that.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse (+3677), if the resolve changes the plan counter, and for the panics of the steps.
+    pub fn locally_numerical_resolve(
+        &mut self,
+        p: Id<super::Partition>,
+        g: Id<GNode>,
+        unknown: Id<crate::model::list::NodeList<GNode>>,
+    ) -> bool {
         assert!(
-            level != 1,
-            "the level 1 of a local subdiagram (DCM2_local_subdiagram::mark_resolved, 0x683c90) comes with task N.3"
+            self.geometry(g).kind.0 != 3,
+            "the ellipse of locally_numerical_resolve (0x903b00) comes with task N.3"
         );
-        level
+        let mut s = new_local_subdiagram(g);
+        self.collect_local_members(&mut s);
+        let _ = self.process_members(&s);
+        let node = self.new_numerical_g_node(p, s);
+        let counter = self.partitions[p].plan_counter;
+        let resolved = self.partitions[p].resolved;
+        self.subdiagram_resolve(p, node, resolved, unknown);
+        assert_eq!(
+            self.partitions[p].plan_counter, counter,
+            "a change of the plan counter in DCM2_subdiagram::resolve (locally_numerical_resolve, 0x903b00) comes \
+             with task N.3"
+        );
+        true
     }
 
     /// `DCM2_subdiagram::globally_overconstrained()` (0xab8530) for one member of the type 0 or 2. O(1).
@@ -617,6 +690,26 @@ mod tests {
     }
 
     #[test]
+    fn the_locally_numerical_resolve_makes_a_numerical_node_with_the_local_subdiagram() {
+        let (mut s, c, _, _) = circle_term();
+        let p = s.partition_of(c);
+        let unknown = s.partitions[p].unknown;
+        let counter = s.partitions[p].plan_counter;
+        assert!(s.locally_numerical_resolve(p, c, unknown));
+        let (node, n) = s
+            .g_nodes
+            .iter()
+            .find(|(_, n)| n.subdiagram.is_some())
+            .expect("the numerical node");
+        let sub = n.subdiagram.as_deref().expect("the subdiagram of the node");
+        assert!(sub.local && sub.g.iter().any(|r| r.node == c));
+        assert_eq!(
+            (s.g_nodes[node].sequence, s.partitions[p].plan_counter),
+            (counter, counter + 1)
+        );
+    }
+
+    #[test]
     fn the_circle_term_gives_the_measured_counts_and_the_code_23() {
         let (s, c, v, _) = circle_term();
         assert_eq!((s.n_active_cf(c), s.n_active_cf(v)), (3, 1));
@@ -659,6 +752,10 @@ mod tests {
         s.write_nl_derivatives(&sub, &mut j);
         assert_eq!(j.get(0, 2), Some(0.0));
         assert_eq!(s.local_subdiagram_level(c, 23), 0);
+        // The level 0 does not write the s index, with or without `want`.
+        let flags = s.g_nodes[c].flags;
+        assert_eq!(s.local_subdiagram_level_want(c, 23, false), 0);
+        assert_eq!(s.g_nodes[c].flags, flags);
         let _ = s.app.take_log();
         s.re_evaluate(true, dcm_types::enums::SolvingMode::StandardSolve);
         let log = s.app.take_log();
