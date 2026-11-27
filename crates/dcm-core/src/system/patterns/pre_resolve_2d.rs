@@ -26,7 +26,7 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
-use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
+use crate::model::list::{move_to_head, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
@@ -362,15 +362,15 @@ impl<F: Application> System<F> {
             }
             let ccppt = self.bonds_h_node_query(goth, |h| self.hn_is_ccppt_act(h));
             for &h in ccppt.iter().rev() {
-                self.spider_bond(h, s1, star, prune, system_dimensions);
+                self.spider_bond(p, h, s1, star, prune);
             }
         }
         let _ = self.prune_identity(p);
     }
 
     /// The loop body of [`Self::patt2d_preproc_spider`] (0x867548 thru 0x867915) for the CCPPT bond `h` of the goth
-    /// node of `star`, whose first star d node is `s1`. `list` is the system dimension list. O(b²) in the bonds of
-    /// the partner and of the gact nodes.
+    /// node of `star`, whose first star d node is `s1`, in the partition `p`. O(b²) in the bonds of the partner and of
+    /// the gact nodes, plus the update of the type classes.
     ///
     /// 1. The partner P of `h` must have a type bit of 0x40F, and the d node C of `h` must not be between fixed
     ///    geometries (bit 2 of +296) and not passive (slot 106).
@@ -380,9 +380,14 @@ impl<F: Application> System<F> {
     /// 3. Then the gact node A2 of the star of S2 looks for a bond to the gact node A1 of `star` with the type of C.
     ///    It reads its active bonds from the head, and stops at the first bond of a 2D star d node.
     /// 4. With `prune`, such a bond prunes C (slot 58, `DCM2_d_node::prune(14)` with +288 null). Without `prune` and
-    ///    with no such bond, `make_constraint(A2, A1, type of C, list, null, true, null, true, NOT_SPECIFIED, 3,
-    ///    false)` (0x5f0ff0) makes the d node, and its two bonds go to the heads of their lists.
-    fn spider_bond(&mut self, h: Id<Bond>, s1: Id<DNode>, star: Id<GNode>, prune: bool, list: Id<NodeList<DNode>>) {
+    ///    with no such bond, `make_constraint(A2, A1, type of C, system dimension list, null, true, null, true,
+    ///    NOT_SPECIFIED, 3, false)` (0x5f0ff0) makes the d node, and its two bonds go to the heads of their lists.
+    ///
+    /// Measured with `gdb` at the step 801 of `x2_comsol_pattern`: in each of the two calls of `make_constraint`,
+    /// `DCM2_d_node::initialise` (0x414740) calls slot 210 (`update_type_classes(true, true)`) at 0x414859. The port
+    /// calls [`Self::update_type_classes_of_new_d`] after `make_constraint` and before the moves of the bonds.
+    fn spider_bond(&mut self, p: Id<Partition>, h: Id<Bond>, s1: Id<DNode>, star: Id<GNode>, prune: bool) {
+        let list = self.partitions[p].system_dimensions;
         let partner = self.partner(h);
         if self.geometry(partner).type_bit & PLAIN_GEOMETRY == 0 {
             return;
@@ -416,6 +421,7 @@ impl<F: Application> System<F> {
                 }
             } else if !prune {
                 let d = self.make_constraint(a2, a1, kind, list);
+                self.update_type_classes_of_new_d(p, d);
                 for b in self.d_nodes[d].bonds {
                     move_to_head(&mut self.bonds, &mut self.bond_lists, b);
                 }
@@ -1114,7 +1120,8 @@ mod tests {
         s.g_nodes[copy].identity_class = 5;
         let [h, _] = s.d_nodes[coincident].bonds;
         let [s1, _, _] = s.star_d_nodes(first);
-        let list = s.partitions[s.main].system_dimensions;
+        let main = s.main;
+        let list = s.partitions[main].system_dimensions;
         let to_point = |s: &System<TestApp>| {
             s.active_bonds(line)
                 .into_iter()
@@ -1123,7 +1130,7 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert!(to_point(&s).is_empty());
-        s.spider_bond(h, s1, first, false, list);
+        s.spider_bond(main, h, s1, first, false);
         assert_eq!(
             to_point(&s),
             [ConstraintKind::COINCIDENT],
@@ -1137,7 +1144,7 @@ mod tests {
         );
         assert_ne!(s.d_status(coincident), PRUNED);
         assert_eq!(s.star_gact(line_star), line);
-        s.spider_bond(h, s1, first, true, list);
+        s.spider_bond(main, h, s1, first, true);
         assert_eq!(s.d_status(coincident), PRUNED, "the originals have the constraint");
         assert!(s.d_both_passive(coincident));
     }
