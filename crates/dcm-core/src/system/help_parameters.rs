@@ -284,8 +284,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal source (data +136, task B.2), for the EQUAL_DISTANCE type 13 (`equal_distance_dimension_point`,
-    /// task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
+    /// For an internal source (data +136) of a node with no variable (task B.2), for the EQUAL_DISTANCE type 13
+    /// (`equal_distance_dimension_point`, task B.4), for the PGM frustum (data +120 bit 0x20, task B.3), and for a `dimension_point` that gives no point
     /// (the debug message of 0x3860c0, task G.7).
     fn update_vector_hp_cache(&mut self, v: VNode, i: usize, a2: bool) {
         let data = self.data(v);
@@ -295,8 +295,12 @@ impl<F: Application> System<F> {
         if end.mask & 8 != 0 || (a2 && end.locked()) {
             return;
         }
+        // The internal source (+136) of a d node with a variable is the `DCM2_dimension` of `make_internal` (0x3848f0,
+        // vtable 0xd8dc98). Its slot 20 (`dimension_point`, 0x37f5d0) gives 0, thus the path of the application
+        // follows (measured in `x2_comsol_params`, step 130). The other internal sources are not measured.
+        let variable = matches!(v, VNode::D(d) if self.dimension_has_variable(d));
         assert!(
-            data.internal_source.is_none(),
+            data.internal_source.is_none() || variable,
             "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
         );
         assert!(

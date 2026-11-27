@@ -376,11 +376,20 @@ impl<F: Application> System<F> {
         // An ellipse: `count_active` returns at once (decompiled lines 41 and 42). A pattern node (the types 16 and 17)
         // is not in the masks 0x3C0070 and 0x1005, and it is not a line: `count_active` returns after the V counts
         // (decompiled lines 203 to 207).
-        if kind.0 > 21 || matches!(kind.0, 3 | 16 | 17) {
+        if kind.0 == 3 {
             return u;
         }
-        // V counts first: the bonds with a variable (d +128) or an internal equal dimension (d +288), and the radius
-        // nodes with a variable. The slice has none.
+        // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
+        // equal dimension (d +288, none in the port), then the radius nodes with a variable (none in the port).
+        // Measured in `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
+        let variable_bonds = u
+            .bonds
+            .iter()
+            .filter(|&&h| self.dimension_has_variable(self.bonds[h].d_node));
+        u.v = i32::try_from(variable_bonds.count()).expect("the bond count fits in an int");
+        if kind.0 > 21 || matches!(kind.0, 16 | 17) {
+            return u;
+        }
         for &h in &u.bonds.clone() {
             let d = self.bonds[h].d_node;
             let t = self.d_nodes[d].kind.0;
@@ -478,9 +487,17 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the slice, because no bond has an
-    /// internal equal dimension (d +288) or a variable (d +128).
-    const fn coupled_constraints(_u: &ResolvingUtil) -> bool {
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. No bond has an internal equal
+    /// dimension (d +288). The first bond with a variable (d +128) only pushes the e nodes of the cf list of its
+    /// variable, thus one such bond (V ≤ 1) gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For two or more bonds with a variable (V > 1): the test of a shared e node comes with task K.6.
+    fn coupled_constraints(u: &ResolvingUtil) -> bool {
+        if u.v > 1 {
+            not_in_slice("coupled_constraints of two variable bonds", 0x92_37e0, "K.6");
+        }
         false
     }
 
@@ -552,11 +569,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For V ≠ 0, and if `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
-    /// `min_dist_ineq_resolvable_resolve` are not in the slice).
+    /// For V ≠ 0: `locally_numerical_resolvable(V)` (0x909090) builds a local subdiagram, whose code 23 gives the
+    /// level 2 (measured for the point 9 of `x2_comsol_params`, step 130). Also if `min_dist_ineq_resolvable` gives 31
+    /// (`min_dist_ineq_resolvable_s_index` and `min_dist_ineq_resolvable_resolve` are not in the slice).
     fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
         if u.v != 0 {
-            not_in_slice("DCM2_g_node::locally_numerical_resolvable", 0x90_91a0, "N.3");
+            not_in_slice(
+                "DCM2_g_node::locally_numerical_resolvable of a bond with a variable",
+                0x90_9090,
+                "N.3",
+            );
         }
         if self.min_dist_ineq_resolvable(g) != 0 {
             not_in_slice("the code 31 of min_dist_ineq_resolvable", 0x6f_0f40, "N.3 part l");
