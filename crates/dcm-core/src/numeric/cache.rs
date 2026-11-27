@@ -8,11 +8,13 @@
 use dcm_frustum::app::Application;
 
 use super::subdiagram::Subdiagram;
+use crate::measure::dimension_points::HelpVector;
 use crate::model::arena::Id;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::ConstraintKind;
 use crate::model::view::{ApplyState, TransformSlots};
 use crate::system::System;
-use crate::system::nodes::{GNode, VNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 
 /// The type bits that are not a geometry (0xA703800): `save_geometries` does not save such a member.
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -34,6 +36,30 @@ pub fn a_dimension(kind: ConstraintKind) -> bool {
     }
 }
 
+/// The copy of one help point in the help point cache (`DCM2_hp_cache::add`, 0x61cc40). Slot 9 of the help point
+/// (`am_i_a_vector`) selects the class of the copy.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum HelpPointCopy {
+    /// `DCM2_copy_help_parameter` (0x90 bytes, vtable 0xDE29A0): the base parameter (+120), the parameters of the five
+    /// slots (+80), and the byte +128 (`unmapped`, slot 11) of the original
+    Parameter(HelpParameter),
+    /// `DCM2_copy_help_vector` (0xB0 bytes, vtable 0xDE2820): the base vector (+64) and the vectors of the five slots
+    /// (+80) of the original
+    Vector(HelpVector),
+}
+
+/// One entry of the help point cache (`DCM2_hp_cache`, +16 of the state cache): the d node, the end (0 for +32 of the
+/// dimension data, 1 for +40), and the copy. The copy keeps the original at +136 (a parameter) or +168 (a vector).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct HelpPointEntry {
+    /// The d node of the v record
+    pub d: Id<DNode>,
+    /// The end: 0 for the help point of +32 of the dimension data, 1 for +40
+    pub end: usize,
+    /// The copy of the help point
+    pub copy: HelpPointCopy,
+}
+
 /// A `DCM2_subdiagram_state_cache`.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct StateCache {
@@ -50,6 +76,13 @@ pub struct StateCache {
     pub dimension_values: Vec<Option<(VNode, f64)>>,
     /// The byte +88: the cache also holds the supports (`save_supports`)
     pub supports: bool,
+    /// The help point cache (+16): a copy of each help point of each d node record, in the order of the v records,
+    /// and for each record end 0 before end 1 (`save_help_points`, 0xaa05a0)
+    pub help_points: Vec<HelpPointEntry>,
+    /// The variable values (+72 is the count, +80 the array of 16-byte records): for each member that is a variable
+    /// g node (slot 310), the node and `DCM2_variable::value(true)` (0xb7baa0) in the present state
+    /// (`save_variable_values`, 0xaa08b0)
+    pub variable_values: Vec<(Id<GNode>, f64)>,
 }
 
 impl<F: Application> System<F> {
@@ -60,23 +93,19 @@ impl<F: Application> System<F> {
     /// The other save steps keep nothing in the slice:
     ///
     /// - `save_splines` (0xaa0180) saves the spline members, and the slice has none.
-    /// - `save_help_points` (0xaa05a0) adds the help point of each end of each d node to the help point cache. The
-    ///   d nodes of the slice have no help point.
     /// - `save_parameters` (0xaa0690) saves the numeric parameters of each row. Slot 216 of a `DCM2_dimension_row`
     ///   is `n_numeric_parameters` (0x6cf9d0), which returns 0.
-    /// - `save_variable_values` (0xaa08b0) saves the members with a variable g node. Slot 2480 of a plain g node is
-    ///   `variable_g` (0x60e5f0), which returns null.
+    ///
+    /// Refer to [`Self::save_help_point_copies`] and [`Self::save_variable_values`] for the help points and the
+    /// variables.
     ///
     /// # Panics
     ///
-    /// For a member that is a set, for a d node with a help point, and for `supports`. These are not in the slice.
+    /// For a member that is a set, and for `supports`. These are not in the slice. Also for the panics of
+    /// [`Self::save_help_point_copies`] and [`Self::save_variable_values`].
     #[must_use]
     pub fn state_cache(&self, s: &Subdiagram, supports: bool) -> StateCache {
         assert!(!supports, "save_supports (0xaa0a10) is not in the slice");
-        assert!(
-            !s.g.iter().any(|r| self.is_public_variable(r.node)),
-            "save_variable_values (0xaa08b0) of a variable member comes with task N.3"
-        );
         let mut stack = Vec::new();
         for r in &s.g {
             let type_bit = self.geometry(r.node).type_bit;
@@ -90,32 +119,99 @@ impl<F: Application> System<F> {
             );
         }
         let geometries = stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect();
-        self.save_help_points(s);
+        let help_points = self.save_help_point_copies(s);
         let dimension_values = self.save_dimension_values(s);
+        let variable_values = self.save_variable_values(s);
         StateCache {
             geometries,
             dimension_values,
             supports,
+            help_points,
+            variable_values,
         }
+    }
+
+    /// The old form of [`Self::save_help_point_copies`], for the callers that do not use the copies. O(m) in the v
+    /// records.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::save_help_point_copies`].
+    pub fn save_help_points(&self, s: &Subdiagram) {
+        let _ = self.save_help_point_copies(s);
     }
 
     /// `DCM2_subdiagram_state_cache::save_help_points(subdiagram)` (0xaa05a0): for each v record that is a d node
     /// (slot 24), the help point of each end goes into the help point cache. O(m) in the v records.
     ///
-    /// Slot 24 of an r node is the base `DCM2_node::a_d_node` (0x277030), which is false. Thus the function skips an
-    /// r node record. The d nodes of the slice have no help point, thus the cache stays empty.
+    /// 1. Slot 24 of an r node is the base `DCM2_node::a_d_node` (0x277030), which is false. Thus the function skips
+    ///    an r node record.
+    /// 2. `DCM2_d_node::enquire_help_point(h)` (0x407620) of the first h node (d node +120) gives the help point of
+    ///    +32 of the dimension data, and of the second h node (+64 of the first) the help point of +40
+    ///    (`DCM2_dimension_data::enquire_help_point(bool)`, 0x386720). Thus end 0 comes before end 1.
+    /// 3. `DCM2_hp_cache::add` (0x61cc40) ignores a null help point. Else slot 9 (`am_i_a_vector`) selects a copy of
+    ///    the parameters or of the vectors of the original.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130, the local subdiagram of the point 9): the six calls of
+    /// `add` for the records d10, d44, and d47 get one help point, end 1 of d47. It is a help vector with the base
+    /// (0, 0), zero vectors in the five slots, and +160 = 3, in the state 1.
     ///
     /// # Panics
     ///
-    /// For a d node with a help point, which is not in the slice.
-    pub fn save_help_points(&self, s: &Subdiagram) {
-        assert!(
-            s.v.iter().all(|r| match r.node {
-                VNode::D(d) => self.d_nodes[d].data.help_points == [false; 2],
-                VNode::R(_) => true,
-            }),
-            "save_help_points (0xaa05a0) of a help point is not in the slice"
-        );
+    /// For an end that has a help point (`help_points`) but no help parameter and no help vector in the port.
+    #[must_use]
+    pub fn save_help_point_copies(&self, s: &Subdiagram) -> Vec<HelpPointEntry> {
+        let mut entries = Vec::new();
+        for r in &s.v {
+            let VNode::D(d) = r.node else {
+                continue;
+            };
+            let data = &self.d_nodes[d].data;
+            for end in (0..2).filter(|&end| data.help_points[end]) {
+                let copy = match (&data.parameters[end], &data.vectors[end]) {
+                    (Some(p), _) => HelpPointCopy::Parameter(p.help),
+                    (None, Some(v)) => HelpPointCopy::Vector(v.help),
+                    (None, None) => panic!(
+                        "save_help_points (0xaa05a0) of a help point that is not a help parameter or a help vector \
+                         comes with task N.3"
+                    ),
+                };
+                entries.push(HelpPointEntry { d, end, copy });
+            }
+        }
+        entries
+    }
+
+    /// `DCM2_subdiagram_state_cache::save_variable_values(subdiagram)` (0xaa08b0): for each member that is a variable
+    /// g node (slot 310, `variable_g`, is not null), the node (slot 309) and `DCM2_variable::value(true)` (0xb7baa0).
+    /// O(n) in the members.
+    ///
+    /// Slot 310 of a plain g node is `DCM2_g_node::variable_g` (0x60e5f0), which gives null. Slots 309 and 310 of a
+    /// `DCM2_variable_g_node` (0x287b90 and 0x287ba0) give the node. The manager globals byte +146 is 0, thus
+    /// `DCM2_variable::value` is `DCM2_scalar_freedom::value(true)` in the present state.
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130): the one store of the run (0xaa09c3) keeps the variable
+    /// of the DISTANCE 47 with the value 0x3ffc95f1171c8358 in the state 1. That value is the start value (+56), and
+    /// the five transforms are 0.
+    ///
+    /// # Panics
+    ///
+    /// For a member that is the variable g node of a chain: the port keeps one value for such a node (task N.3).
+    #[must_use]
+    pub fn save_variable_values(&self, s: &Subdiagram) -> Vec<(Id<GNode>, f64)> {
+        let state = self.globals.apply_state;
+        s.g.iter()
+            .filter_map(|r| {
+                assert!(
+                    self.g_nodes[r.node].variable.is_none(),
+                    "save_variable_values (0xaa08b0) of the variable g node of a chain comes with task N.3"
+                );
+                self.g_nodes[r.node]
+                    .public_variable
+                    .as_deref()
+                    .map(|v| (r.node, v.value_in(state)))
+            })
+            .collect()
     }
 
     /// `DCM2_subdiagram_state_cache::save_dimension_values(subdiagram)` (0xaa07c0): for each v record that is not an
@@ -144,10 +240,15 @@ impl<F: Application> System<F> {
     /// 1. `restore_geometry` (0xaa0e60) of each copy: the transform of the copy in the present state goes into the
     ///    slot of the present state (`DCM2_geometry::set_transform(T, false)`, 0x5b5ce0, which copies T into that
     ///    slot outside the states 4 and 5).
-    /// 2. `DCM2_hp_cache::restore`, `regenerate_during_compute` of each member with `active_dependees` (only the
-    ///    types 4 to 6), the regeneration caches, and `restore_parameters`. They change nothing in the slice.
-    /// 3. `set_fvalue` of each saved dimension value, then the variable values (none in the slice).
-    /// 4. With the detail 1, `initialise_rigid_centres` (0xab0710), which changes nothing in the slice (refer to
+    /// 2. `DCM2_hp_cache::restore` (0x61cf40): refer to [`Self::restore_help_points`].
+    /// 3. `regenerate_during_compute` of each member with `active_dependees` (only the types 4 to 6), the
+    ///    regeneration caches, and `restore_parameters`. They change nothing in the slice.
+    /// 4. `set_fvalue` of each saved dimension value. Then, for each saved variable value x,
+    ///    `DCM2_scalar_freedom::set_value(x, is_rigid())` (0x59a410, slot 12 is `DCM2_variable::is_rigid`, 0xb7bb50).
+    ///    The second argument changes the write only in the state 4, which this function does not permit. Thus the
+    ///    write is [`crate::system::variables::PublicVariable::set_value_in`]. `is_rigid` reads two values in
+    ///    the states 1 and 2 and puts the state back, thus it changes nothing.
+    /// 5. With the detail 1, `initialise_rigid_centres` (0xab0710), which changes nothing in the slice (refer to
     ///    [`Self::process_children`]).
     ///
     /// # Panics
@@ -165,10 +266,6 @@ impl<F: Application> System<F> {
             "set_transform (0x5b5ce0) in the state {} is not in the slice",
             state.0
         );
-        assert!(
-            !s.g.iter().any(|r| self.is_public_variable(r.node)),
-            "the restore of the variable values (restore_state_from_cache, 0xaa15c0) comes with task N.3"
-        );
         let r = self.globals.resolutions;
         // A pattern (the types 16 and 17) reads no transform of the original before `set_transform`, and the other
         // types read it two times with no effect: the two paths of `restore_geometry` (0xaa0e60) give the same slot.
@@ -177,6 +274,7 @@ impl<F: Application> System<F> {
             let k = ApplyState::slot(state);
             self.geometry_mut(*g).slots.slots[k].copy_from(&t);
         }
+        self.restore_help_points(&cache.help_points);
         assert!(
             s.g.iter().all(|m| !(4..=6).contains(&self.geometry(m.node).kind.0)),
             "regenerate_during_compute (restore_state_from_cache, 0xaa15c0) is not in the slice"
@@ -184,7 +282,44 @@ impl<F: Application> System<F> {
         for &(v, value) in cache.dimension_values.iter().flatten() {
             self.data_mut(v).value = value;
         }
+        for &(v, value) in &cache.variable_values {
+            self.public_variable_mut(v).set_value_in(state, value);
+        }
         assert!(!cache.supports, "restore_support (0xaa15c0) is not in the slice");
+    }
+
+    /// `DCM2_hp_cache::restore()` (0x61cf40): for each copy in the order of the cache, slot 34 of the copy
+    /// (`original`) gives the help point, and slot 28 of that help point (`set_value(DCM2_help_point *)`) reads the
+    /// copy. O(k) in the copies.
+    ///
+    /// - A help vector (0x61ab80): slot 3 of the copy (`DCM2_help_vector::vector(true)`, 0x61afc0) in the present
+    ///   state, then [`crate::model::help_vector::VectorEnd::set_value`]. The slot of the state gets that vector
+    ///   minus the base, and +160 becomes 2.
+    /// - A help parameter (0x61aac0): slot 4 of the copy (`DCM2_help_parameter::parameter(true)`, 0x61b340), then
+    ///   [`HelpParameter::set_value`]. +72 becomes 2.
+    ///
+    /// Thus the restore does not give back the reset state of the save, and the slot gets `(base + slot) − base`,
+    /// which can be different in its bits from the saved slot.
+    ///
+    /// # Panics
+    ///
+    /// If the d node of a copy has no help point of the same class at the end.
+    pub fn restore_help_points(&mut self, copies: &[HelpPointEntry]) {
+        let state = self.globals.apply_state;
+        for entry in copies {
+            let data = &mut self.d_nodes[entry.d].data;
+            match entry.copy {
+                HelpPointCopy::Vector(copy) => data.vectors[entry.end]
+                    .as_mut()
+                    .expect("the original of a copy help vector")
+                    .set_value(state, copy.vector(state, true)),
+                HelpPointCopy::Parameter(copy) => data.parameters[entry.end]
+                    .as_mut()
+                    .expect("the original of a copy help parameter")
+                    .help
+                    .set_value(state, copy.parameter(state, true)),
+            }
+        }
     }
 }
 
@@ -252,5 +387,57 @@ mod tests {
         s.data_mut(r11).value = 1.5;
         s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
         assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
+    }
+
+    /// The help point cache keeps a copy of the help vector of end 1 of the tangent 10. The restore writes the
+    /// vector of the copy minus the base into the slot of the state, and +160 becomes 2.
+    #[test]
+    fn the_cache_keeps_a_help_vector_and_the_restore_writes_its_slot() {
+        use crate::model::help_vector::VectorEnd;
+        use d3u::geom::Vec2;
+        let (mut s, sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let mut end = VectorEnd::new(crate::model::kinds::GeometryKind::CIRCLE).expect("a help vector");
+        end.new_vector(Vec2::new(0.1, 0.2));
+        s.d_nodes[d[0]].data.help_points[1] = true;
+        s.d_nodes[d[0]].data.vectors[1] = Some(end);
+        let state = ApplyState(2);
+        s.globals.apply_state = state;
+        let k = state.slot();
+        s.d_nodes[d[0]].data.vectors[1].as_mut().expect("the end").help.slots[k] = Vec2::new(0.3, 0.7);
+        let cache = s.state_cache(&sub, false);
+        assert_eq!(cache.help_points.len(), 1);
+        let entry = cache.help_points[0];
+        assert_eq!((entry.d, entry.end), (d[0], 1));
+        let HelpPointCopy::Vector(copy) = entry.copy else {
+            panic!("a copy help vector")
+        };
+        let vector = s.d_nodes[d[0]].data.vectors[1].as_mut().expect("the end");
+        vector.help.slots[k] = Vec2::ZERO;
+        vector.reset_state = 3;
+        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        let vector = s.d_nodes[d[0]].data.vectors[1].expect("the end");
+        // (0.1 + 0.3) − 0.1 is not 0.3 in its bits: the restore does not copy the saved slot.
+        assert_eq!(copy.vector(state, true), Vec2::new(0.1 + 0.3, 0.2 + 0.7));
+        assert_eq!(vector.help.slots[k], Vec2::new(0.1 + 0.3 - 0.1, 0.2 + 0.7 - 0.2));
+        assert_ne!(vector.help.slots[k].x.to_bits(), 0.3_f64.to_bits());
+        assert_eq!(vector.reset_state, 2);
+    }
+
+    /// The cache keeps the value of a public variable member in the present state. The restore writes it back as
+    /// the transform of the slot of the state.
+    #[test]
+    fn the_cache_keeps_the_value_of_a_variable_member() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        s.app.variables.borrow_mut().insert(99, 2.5);
+        let v = s.add_free_variable(dcm_types::AppPtr::from_addr(99));
+        sub.g.push(super::super::subdiagram::NumericG::new(v));
+        s.globals.apply_state = ApplyState(2);
+        s.public_variable_mut(v).transforms[2] = 0.25;
+        let cache = s.state_cache(&sub, false);
+        assert_eq!(cache.variable_values, vec![(v, 2.75)]);
+        s.public_variable_mut(v).transforms[2] = 1.0;
+        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        assert_eq!(s.public_variable(v).transforms[2], 0.25);
+        assert_eq!(s.public_variable(v).value_in(ApplyState(2)), 2.75);
     }
 }

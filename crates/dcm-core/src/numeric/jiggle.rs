@@ -104,6 +104,8 @@ impl<F: Application> System<F> {
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
             0 | 1 | 15 | 16 => None,
+            // A variable g node: slot 287 (`t_value_g_node`, 0x270bf0) gives null, thus the case 13 returns 0.
+            13 => None,
             2 if c == 2 => {
                 let value = self.circle_radius(g, true);
                 let _ = self.allow_zero_radius(g);
@@ -177,9 +179,11 @@ impl<F: Application> System<F> {
             }
             // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
             // `false` for the default of its switch, which holds the types 0, 1, 15, and 16. A circle has a minimum for
-            // its radius.
+            // its radius. A variable g node (type 13): slot 311 (`a_rho_variable`) is the base, and `use_t_nodes` is
+            // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
+            // (`t_value_g_node`, 0x270bf0) gives null.
             assert!(
-                matches!(kind.0, 0..=2 | 15 | 16),
+                matches!(kind.0, 0..=2 | 13 | 15 | 16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -321,15 +325,84 @@ impl<F: Application> System<F> {
                 self.then_offset_1(r.node, delta);
             }
             16 => self.pattern_canonical_modify(r, increments),
+            13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
     }
+
+    /// `DCM2_variable_g_node::canonical_modify_ng(ng, increments, k)` (slot 248, 0xb7de90) of a public variable, with
+    /// the increment `u` of the component 0. O(1).
+    ///
+    /// 1. Without the byte +552 of the node, u becomes u / L, with L the angle scale of the numeric geometry (+40).
+    /// 2. The step is u divided by the numeric geometry +48. The constructor of `DCM2_numeric_geometry` (0x74dca0)
+    ///    writes 1.0 there, and the port does not keep the field (refer to [`VARIABLE_RECORD_SCALE`]).
+    /// 3. Slot 369 (`set_value(value + step, false, false)`, [`Self::public_variable_set_value`]), with the value of
+    ///    the present state (`DCM2_variable::value(true)`, 0xb7baa0).
+    ///
+    /// The byte +552 is `distance_variable` (0xb7c3e0) of a dimension variable: `DCM2_variable_g_node::initialise`
+    /// (0xb7f7f0) writes it. For a d node, it is true if the d node is not an angle (slot 105) and its type (+236) is
+    /// not 25, 31, or 46 (the mask 0xFFFFBFFF7DFFFFFF).
+    ///
+    /// Measured with `gdb` in `x2_comsol_params` (step 130, the jiggle of the local subdiagram of the point 9): the
+    /// variable of the DISTANCE 47 has +552 = 1, the numeric geometry has 1.0 at +40 and at +48, the increment is
+    /// 0x3f6bda5119ce075f, and the value is the start value 0x3ffc95f1171c8358, in the state 1.
+    ///
+    /// # Panics
+    ///
+    /// For a free variable (`determine_resolution`, 0xb7c490, writes its byte +552), for the variable of an r node, and
+    /// for the variable g node of a chain.
+    pub fn variable_canonical_modify(&mut self, r: &NumericG, u: f64) {
+        let v = r.node;
+        assert!(
+            self.g_nodes[v].variable.is_none(),
+            "canonical_modify_ng (0xb7de90) of the variable g node of a chain comes with task N.3"
+        );
+        assert!(
+            self.public_variable(v).dimension.is_some(),
+            "the byte +552 of a free variable (determine_resolution, 0xb7c490) in canonical_modify_ng (0xb7de90) comes \
+             with task N.3"
+        );
+        let distance = self.distance_variable(v);
+        let u = if distance { u } else { u / r.angle_scale };
+        let step = u / VARIABLE_RECORD_SCALE;
+        let value = self.public_variable(v).value_in(self.globals.apply_state);
+        self.public_variable_set_value(v, value + step);
+    }
 }
+
+/// The numeric geometry +48 of a variable record: the constructor of `DCM2_numeric_geometry` (0x74dca0) writes 1.0,
+/// and `gdb` measures 1.0 in `x2_comsol_params` (step 130). No step of the port writes this field.
+pub const VARIABLE_RECORD_SCALE: f64 = 1.0;
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::{circle_2_alone, free_angle_lines};
+
+    /// A distance variable adds the increment with no angle scale. The d node gets the new value of the variable.
+    #[test]
+    fn the_canonical_modify_of_a_distance_variable_adds_the_increment() {
+        use dcm_types::AppPtr;
+        let mut app = crate::system::test_app::TestApp::default();
+        app.shapes.insert(1, crate::system::test_app::Shape::Point([0.0, 0.0]));
+        app.shapes.insert(2, crate::system::test_app::Shape::Point([3.0, 4.0]));
+        app.dimensions.insert(3, (dcm_types::enums::DType::Distance, 5.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("point 2");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("distance");
+        let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let mut r = NumericG::new(v);
+        r.angle_scale = 4.0;
+        s.variable_canonical_modify(&r, 0.25);
+        assert_eq!(s.public_variable(v).value_in(s.globals.apply_state), 5.25);
+        assert_eq!(s.d_nodes[d].data.value, 5.25);
+        // An angle divides by the angle scale.
+        s.d_nodes[d].kind = crate::model::kinds::ConstraintKind(1);
+        s.variable_canonical_modify(&r, 1.0);
+        assert_eq!(s.public_variable(v).value_in(s.globals.apply_state), 5.5);
+    }
 
     /// The test application gives the answer 2 (`DCM_ALLOW_ZERO_RADIUS_DEFAULT`), thus option 10050 decides. An
     /// internal circle also reads the option.

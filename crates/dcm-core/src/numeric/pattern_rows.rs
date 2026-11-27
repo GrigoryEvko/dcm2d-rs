@@ -769,6 +769,10 @@ impl<F: Application> System<F> {
                 let Some(star) = self.pattern_star_of_d(d) else {
                     return false;
                 };
+                assert!(
+                    self.v_variable_g(v).is_none(),
+                    "numerical_passify_all_active (0x9cb360) of a star d node with a variable comes with task N.3"
+                );
                 let list = self.g_nodes[star].bonds;
                 let active = usize::try_from(self.g_nodes[star].bond_counts.0[0]).unwrap_or(0);
                 let bonds: Vec<_> = nodes_of(&self.bonds, &self.bond_lists, list)
@@ -832,6 +836,10 @@ impl<F: Application> System<F> {
                 let Some(star) = self.pattern_star_of_d(d) else {
                     return false;
                 };
+                assert!(
+                    self.v_variable_g(v).is_none(),
+                    "numerical_move_supports (0x9cb130) of a star d node with a variable comes with task N.3"
+                );
                 assert!(
                     member(star),
                     "resolve_common of DCM2_star_node::numerical_move_dependent (0x9cd1f0) comes with task N.3"

@@ -484,9 +484,13 @@ impl<F: Application> System<F> {
     ///   the object at +64 of the node. That object is the manager globals, thus the byte is the backdoor
     ///   `all_numerical` (`tests/subdiagram_steps.rs` of `dcm-oracle`). With the backdoor, the walk continues through
     ///   the fixed nodes.
-    /// - Another node (no variable g node and no set in the slice): push it onto the stack of the members. Then
-    ///   push the r node of each active radius bond (the active count +16 of the list +176), from the head, onto
-    ///   the flagged nodes at +1096. The result is `true`.
+    /// - Another node (no set in the slice): push it onto the stack of the members. Then push the r node of each
+    ///   active radius bond (the active count +16 of the list +176), from the head, onto the flagged nodes at +1096.
+    ///   The result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a variable g node that is not fixed: the walk of a variable (its cf nodes) comes with task N.3.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         if status == STATUS_11 || status == STATUS_NONE {
@@ -496,6 +500,10 @@ impl<F: Application> System<F> {
             walk.fixed.push(g);
             return self.globals.all_numerical;
         }
+        assert!(
+            !self.is_public_variable(g) && self.g_nodes[g].variable.is_none(),
+            "the member walk of a variable g node (DCM2_subdiagram_data, 0x26c900) comes with task N.3"
+        );
         walk.members.push(g);
         let node = &self.g_nodes[g];
         if let Some(list) = node.radius_bonds {
@@ -538,13 +546,21 @@ impl<F: Application> System<F> {
     /// the arriving bond, ask `d_hit`. If it is true, visit the node of the other bond. O(b) for the b bonds, plus the
     /// walk below each neighbour.
     ///
-    /// The slice skips these tests: the node is not in a scalable set, the v node +128 is null, the d node is not an
-    /// internal equal dimension, and its slot 262 (+2096) is false.
+    /// The slice skips these tests: the node is not in a scalable set, the d node is not an internal equal dimension,
+    /// and its slot 262 (+2096) is false.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a variable (the v node +128 is not null): its walk comes with task N.3.
     fn member_bonds(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving || !self.member_d_hit(walk, h) {
                 continue;
             }
+            assert!(
+                self.v_variable_g(VNode::D(self.bonds[h].d_node)).is_none(),
+                "all_con_hn (0x5df770) of a d node with a variable comes with task N.3"
+            );
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             let other = self.bonds[pair].g_node;
             assert!(
@@ -581,8 +597,8 @@ impl<F: Application> System<F> {
             return false;
         }
         if self.unmovable(other) || !walk.visited.contains(&other) || h == self.d_nodes[d].bonds[0] {
-            // Slot 82 (+656) is false for each d node of the slice, and the v node +128 is null. Thus the d node
-            // goes to the flagged nodes at +1096.
+            // Slot 82 (+656) is false for each d node of the slice, and `member_bonds` panics for a v node +128
+            // that is not null. Thus the d node goes to the flagged nodes at +1096.
             walk.push_v(VNode::D(d));
         }
         true
