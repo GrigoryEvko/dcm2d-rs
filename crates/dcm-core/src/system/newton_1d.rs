@@ -383,9 +383,12 @@ impl Newton1d {
     ///
     /// The two compares are `comisd` with `jbe` (0x747711 and 0x74776c), thus a NaN x is in the bounds.
     ///
-    /// The bounds of a curve ([`Nr1Limits::Curve`]) do not accept the action of the check (the byte +16 of the
-    /// `DCM2_bound_action` +8 of the vtable 0xd97328 stays 0). `gdb` measured this at the two limits of the spline of
-    /// `b3_comsol_spline` (x = 0 and x = 1, with the accuracy ε₁₀). Thus the function returns 0 and changes nothing.
+    /// The bounds of a curve ([`Nr1Limits::Curve`]) do not accept the action of the check: the byte +8 of the action
+    /// stays 0. The relocations of its vtable 0xd97328 (`DCM2_check_discontinuity`) give the base functions
+    /// `handle_bnd`, `handle_c_bnd`, `handle_plim`, `handle_periodic`, and `handle_dcon`, and only `handle_g1_dcon` is
+    /// different. `accept_action` of a curve limit, a curve bound, and a parametric limit calls no base function.
+    /// `gdb` measured the byte 0 at the two limits of the spline of `b3_comsol_spline`. Thus the function changes
+    /// nothing.
     fn check_parameters(&self, relative: f64, limits: Nr1Limits) {
         if matches!(limits, Nr1Limits::Curve { .. }) {
             return;
