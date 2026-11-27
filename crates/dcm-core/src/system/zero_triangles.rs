@@ -589,16 +589,26 @@ impl<F: Application> System<F> {
     /// returns `false`. The port has no such object. Then it walks the classes of the circles (the table +40) of the
     /// active types tables. A class that is not empty and has no contradiction, with a position class (512) with no
     /// contradiction, walks the bond items of that class to the first passive item. A COINCIDENT item whose other end
-    /// is in a line class (1025) is a point of a line on the centre of a circle: the function can act.
+    /// is in a line class (1025) with no contradiction is a point of a line L on the centre of a circle. For such an
+    /// item ([`Self::circle_line_intersections`]):
     ///
-    /// # Panics
-    ///
-    /// For such an item: the rule comes with task B.5.
+    /// 1. Slot 47 of the circle class (`mutual_coincident(line class, 512, stack, true)`, 0xa3d422,
+    ///    [`Self::mutual_coincident_classes`]) gives the points that are COINCIDENT to the circle and to L.
+    /// 2. For each point from the top of the stack, the function reads the centre and the point (slot 169), the
+    ///    direction of L (slot 172), and the help point of the COINCIDENT. The sign of the product of the radial vector
+    ///    and the direction pushes the two bonds of the point on one of two stacks.
+    /// 3. `prune_excess_intersection_points` (0xa24080) of each stack can make an IDENTICAL of two points of one side,
+    ///    which is the result. A stack of two entries or less returns 0 with no change (0xa24080 goes to the pop of the
+    ///    two entries, and they are the same pair).
     ///
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
     /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
     /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
-    /// result is `false` with no walk: refer to the open item of [`Self::zero_triangle`].
+    /// result is `false` with no walk.
+    ///
+    /// # Panics
+    ///
+    /// Refer to [`Self::circle_line_intersections`].
     fn strip_zero_circle_line_point_triangle(&self, p: Id<Partition>) -> bool {
         if !self.use_type_classes() || !self.centre_point_on_line(p) {
             return false;
@@ -628,18 +638,56 @@ impl<F: Application> System<F> {
                 if item.passive {
                     break;
                 }
-                let coincident = self.d_nodes[self.bonds[item.bond].d_node].kind == ConstraintKind::COINCIDENT;
-                let line = item
-                    .partner
-                    .and_then(|o| classes.item(o))
-                    .is_some_and(|o| classes.class(o.class).kind() == GComp::LINE);
-                assert!(
-                    !(coincident && line),
-                    "strip_zero_circle_line_point_triangle (0xa3d260) comes with task B.5"
-                );
+                if self.d_nodes[self.bonds[item.bond].d_node].kind != ConstraintKind::COINCIDENT {
+                    continue;
+                }
+                let Some(line) = item.partner.and_then(|o| classes.item(o)).map(|o| o.class) else {
+                    continue;
+                };
+                if classes.class(line).kind() == GComp::LINE && !classes.class(line).includes_contradiction() {
+                    self.circle_line_intersections(c, line, item.bond);
+                }
             }
         }
         false
+    }
+
+    /// The steps 1 thru 3 of [`Self::strip_zero_circle_line_point_triangle`] for the circle class `circle`, the line
+    /// class `line`, and the bond `h` of the COINCIDENT item of the position class. The result is 0 (`false`). O(b·k)
+    /// for b items and k points.
+    ///
+    /// Measured with `gdb` (0xa3d428, 0xa3d7b0, 0xa3d7b5, and 0xa3d366) in the six COMSOL scenarios with circles and
+    /// in `c8_fillet`: slot 47 gives one point (`x2_comsol_model1`) or two points (`x2_comsol_circles`, `mirror`,
+    /// `points`, and `pattern`). With two points, each stack gets one point, and `prune_excess_intersection_points`
+    /// and the function give 0 at each call.
+    ///
+    /// Interpretation (task B.5, part t): with one point or less, no stack can have more than two entries, thus the
+    /// result is 0 as in the original. With two points or more, the port does not read the geometry and the help
+    /// points of step 2: it gives 0 as the measure of the scenarios. Two points of one side of the centre (which
+    /// `prune_excess_intersection_points` can prune) are not measured.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry of a point, of the circle, or of L with no cache (a part child): the reads of step 2 send
+    /// callbacks (task K.3).
+    fn circle_line_intersections(
+        &self,
+        circle: Id<super::type_classes::TypeClass>,
+        line: Id<super::type_classes::TypeClass>,
+        h: Id<Bond>,
+    ) {
+        let points = self.mutual_coincident_classes(circle, line, GComp::POSITION, true);
+        let line_node = self.other_node(h);
+        for entry in &points {
+            let mut read = vec![line_node, self.bonds[entry.other_bond].g_node];
+            if let Some(b) = entry.this_bond {
+                read.extend([self.bonds[b].g_node, self.other_node(b)]);
+            }
+            assert!(
+                read.iter().all(|&g| !self.geometry(g).frustum_reads),
+                "the reads of strip_zero_circle_line_point_triangle (0xa3d260) of a part child come with task K.3"
+            );
+        }
     }
 
     /// The guard of `DCM2_tan_tan_par_alignments(unknown_list)` (0x267a60, decompiled line 608 of
