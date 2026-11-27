@@ -255,7 +255,8 @@ impl<F: Application> System<F> {
     ///   `resolved_list` is empty (decompiled lines 184 to 190), and the preparation moves each node into
     ///   `unknown_list`. `fix_p_nodes` (0xb41320) acts only on the TANGENT d nodes of +144 with a normal d node (slot
     ///   212), and only with the option 10290 at 1 ([`Self::fix_p_nodes`]). `gdb` measured a call for each partition.
-    /// - `unfix_and_resolve`: no drag, no fixed spline freedom, no artificially fixed node.
+    /// - `unfix_and_resolve`: no drag, no fixed spline freedom, no artificially fixed node. A 2D pattern node with a
+    ///   reference that is not fixed stops in `guard_fix_g_nodes`.
     /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
     ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
     ///   thus +3088 stays 0, which the port does not keep. Slot 81 (`update_solve_sigs`) of each resolved node gives
@@ -284,6 +285,7 @@ impl<F: Application> System<F> {
         if !self.prepare_for_resolve_with(p, list, first) {
             return false;
         }
+        self.guard_fix_g_nodes(p);
         // `fix_p_nodes` (0xb41320) of `do_fix`. Its result is `false` with no p node to fix.
         assert!(
             !self.fix_p_nodes(p),
@@ -310,6 +312,49 @@ impl<F: Application> System<F> {
         self.stop_at_unresolved_equations(p);
         self.end_of_resolve(p);
         true
+    }
+
+    /// The guard of `DCM2_artificially_fixed::fix_g_nodes()` (0xb42a30) in `do_fix` (0xb43ef0) of the partition `p`.
+    /// O(n) for n nodes of `resolved_list`.
+    ///
+    /// `fix_g_nodes` walks `resolved_list` (+72) from the head, and acts only on a 2D pattern node (slot 136, then
+    /// its references +528 and +536, and the nodes +544 and +552). From reading: a reference that is not fixed gets
+    /// `set_fixed_state(0, 2)` (an artificial fix), or, if the first walk gave it the flag (`angle_to_fixed`), a new
+    /// internal point (`DCM2_new_internal_point(g, depth, unknown_list)`, 0x662d10) with a COINCIDENT to the
+    /// reference, and the fix of that point. Then `DCM2_artificially_fixed::unfix_and_resolve` (0xb41720) releases
+    /// each fixed node with `set_fixed_state(2, 0)` and calls `resolve_more` after each release.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`, in step 801:
+    ///
+    /// - `do_fix` at the abort test 2601. `resolved_list` has one 2D pattern node (the geometry c31, the creation
+    ///   number) with the free references c28 and c29 (lines) and null nodes +544 and +552. `fix_g_nodes` calls
+    ///   `DCM2_new_internal_point` (0x662d10) two times and fixes the two new points c48 and c49 (free before,
+    ///   the identity classes 36 and 37, one active bond each) with `set_fixed_state(0, 2)`.
+    /// - `resolve_more(false)` at 2601. `unfix_and_resolve(true)` at 2655 releases c48, then `resolve_more(false)`.
+    /// - At 2662, `passify_all_active` of the fixed line c45 calls `DCM2_g_node::rearrange_between_fixed` (0x904700)
+    ///   for its three active bonds, from the head: the PERPENDICULAR c138 (+296 = 2, the roots 1 and 1, the
+    ///   alignment 5) to the line c46, the PARALLEL c135 (the alignment 2) to the line c47, and the IDENTICAL c134 (a
+    ///   COINCIDENT with +296 = 0x103 and the root 1) to the line c47. Then `passify_all_active` of c47.
+    /// - At 2672 the release of c49 and `resolve_more(true)`. At 2678 `passify_all_active` of the line c46.
+    /// - The later solves give `rearrange_between_fixed` again at the aborts 3605, 5237, 7301, 10549, and 12639, each
+    ///   with the same three types of bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a 2D pattern node in `resolved_list` with a reference that is not fixed: the artificial fix and
+    /// `unfix_and_resolve` come with task B.5.
+    fn guard_fix_g_nodes(&self, p: Id<Partition>) {
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            let Some(data) = self.g_nodes[g].pattern_2d.as_deref() else {
+                continue;
+            };
+            assert!(
+                data.references.iter().all(|&r| self.g_nodes[r].fixed.0 == 0),
+                "DCM2_artificially_fixed::fix_g_nodes (0xb42a30) of the references of a 2D pattern node and \
+                 unfix_and_resolve (0xb41720) come with task B.5"
+            );
+        }
     }
 
     /// `DCM2_idimension_system::prepare_for_resolve(n, list, false, false)` (0x64eaf0, notes sections 103.4 and
@@ -885,6 +930,38 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
+
+    /// A 2D pattern node of the lines 1 and 2 of `pattern_2d::tests::system` in `resolved_list`. Return the system,
+    /// the partition, and the two references.
+    fn resolved_pattern_2d() -> (System<TestApp>, Id<Partition>, [Id<GNode>; 2]) {
+        let (mut s, g) = crate::system::patterns::pattern_2d::tests::system();
+        let node = s
+            .add_pattern_2d(AppPtr::from_addr(10), g[0], g[1])
+            .expect("a 2D pattern");
+        let p = s.main;
+        let resolved = s.partitions[p].resolved;
+        move_to_list(&mut s.g_nodes, &mut s.g_lists, node, Some(resolved), None);
+        (s, p, [g[0], g[1]])
+    }
+
+    #[test]
+    fn the_guard_of_fix_g_nodes_passes_with_fixed_references() {
+        let (mut s, p, references) = resolved_pattern_2d();
+        for g in references {
+            s.fix(g);
+        }
+        s.guard_fix_g_nodes(p);
+        // Without the 2D pattern node in `resolved_list`, free references do not stop the guard.
+        let (s, ..) = crate::system::patterns::pattern_2d::tests::system();
+        s.guard_fix_g_nodes(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_artificially_fixed::fix_g_nodes (0xb42a30) of the references of a 2D pattern node")]
+    fn a_free_reference_of_a_resolved_2d_pattern_stops_the_guard() {
+        let (s, p, _) = resolved_pattern_2d();
+        s.guard_fix_g_nodes(p);
+    }
 
     /// One dimension of a model: the application id, the type, the value, and the two geometry ids.
     type Dim = (usize, DType, f64, usize, usize);

@@ -107,8 +107,9 @@ impl<F: Application> System<F> {
     /// 4. The loop of `unknown_list` (lines 1164 thru 1767): [`Self::pre_resolve_2d_hangoffs`].
     /// 5. The passify of the bonds, `DCM2_do_pre_resolve(d)`, and `DCM2_do_pre_resolve(g, false)` of the three stacks.
     /// 6. `DCM2_do_pre_resolve(d)` of each d node of the dimension list with two pre-resolved ends,
-    ///    `patt2d_preres_exts` on the dimension list and on the system dimension list, and
-    ///    [`Self::do_pre_res_patt2d_g`] of each 2D pattern node (the newest first).
+    ///    `patt2d_preres_exts` on the dimension list and on the system dimension list,
+    ///    [`Self::do_pre_res_patt2d_g`] of each 2D pattern node (the newest first), and the unprune of the stack of
+    ///    the prune of step 3 (lines 1883 thru 1911, [`Self::unprune_implied_d_nodes`]).
     /// 7. The loop of `pre_res_dim_list` (+120, lines 1913 thru 1976), then `reset_equivalence_classes` on
     ///    `unknown_list` and on `resolved_list`.
     ///
@@ -149,7 +150,7 @@ impl<F: Application> System<F> {
         self.patt2d_coincident_test(p, "patt2d_preproc_prune_line_patt2d_points (0x8687c0)");
         self.patt2d_preproc_prune_dist_to_patt2d_value(p);
         let dimensions = self.partitions[p].dimensions;
-        let flagged = self.pre_resolve_2d_prune_implied(p);
+        let (flagged, implied) = self.pre_resolve_2d_prune_implied(p);
         let stacks = self.pre_resolve_2d_hangoffs(p, &flagged);
         for h in stacks.bonds {
             self.passify_bond(h);
@@ -166,6 +167,7 @@ impl<F: Application> System<F> {
         for g in stacks.patterns.into_iter().rev() {
             self.do_pre_res_patt2d_g(g);
         }
+        self.unprune_implied_d_nodes(&implied);
         let pre_res = self.partitions[p].pre_res_dimensions;
         for d in nodes_of(&self.d_nodes, &self.d_lists, pre_res) {
             let node = &self.d_nodes[d];
@@ -693,7 +695,10 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_pattern`: in each of the six calls with a body, the COINCIDENT of two lines
     /// puts one bond of their PARALLEL on the stack, and the stacks of the two active DISTANCE d nodes are empty.
-    fn pre_resolve_2d_prune_implied(&mut self, p: Id<Partition>) -> Vec<Id<DNode>> {
+    ///
+    /// The second result is the stack of the prune in the push sequence. [`Self::unprune_implied_d_nodes`] reads it
+    /// at the end of the 2D pre-resolve.
+    fn pre_resolve_2d_prune_implied(&mut self, p: Id<Partition>) -> (Vec<Id<DNode>>, Vec<Id<Bond>>) {
         let mut stack: Vec<Id<Bond>> = Vec::new();
         let mut flagged = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
@@ -720,11 +725,47 @@ impl<F: Application> System<F> {
                 flagged.push(d);
             }
         }
-        for h in stack.into_iter().rev() {
+        for &h in stack.iter().rev() {
             let d = self.bonds[h].d_node;
             self.prune_implied_d_node(d);
         }
-        flagged
+        (flagged, stack)
+    }
+
+    /// The loop of the stack of the prune of [`Self::pre_resolve_2d_prune_implied`] after `DCM2_do_pre_res_patt2d_g`
+    /// (decompiled lines 1883 thru 1911, from 0x86b6f2). O(s) for s bonds of the stack.
+    ///
+    /// Each bond h of the stack, from the top, gets slot 203 (`DCM2_d_node::unprune`, 0x413ab0) on its d node: with no
+    /// helper (+288), `make_active` activates h (+120) and its pair (+64), and slot 29 writes the status 1
+    /// (`UNRESOLVED`). If the two ends of h are pre-resolved (the sign bit of the byte +489), the original then calls
+    /// `DCM2_do_pre_resolve(d)` and passifies the bond at the end with the larger sequence number (+320).
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: each of the six calls with a body (the aborts 2289, 3232, 4864,
+    /// 6928, 9487, and 11577) unprunes the PARALLEL c35 (the creation number) of the lines c23 and c1, and no end is
+    /// pre-resolved.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a helper (+288, `DCM2_equal_parameter_handler::unprune`), and for two pre-resolved ends: the
+    /// two paths are not measured (task B.4).
+    fn unprune_implied_d_nodes(&mut self, stack: &[Id<Bond>]) {
+        for &h in stack.iter().rev() {
+            let d = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[d].equal.is_none(),
+                "DCM2_d_node::unprune (0x413ab0) of a d node with a helper (+288) comes with task B.4"
+            );
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            self.activate_bond(h);
+            self.activate_bond(pair);
+            self.set_d_status(d, NodeStatus::Unresolved as i32);
+            let ends = [self.bonds[h].g_node, self.bonds[pair].g_node];
+            assert!(
+                !ends.iter().all(|&g| self.g_nodes[g].flags & PRE_RESOLVED_FLAG != 0),
+                "DCM2_do_pre_resolve of an unpruned d node with two pre-resolved ends in DCM2_pre_resolve_2d_patterns \
+                 (0x86b75a) comes with task B.4"
+            );
+        }
     }
 
     /// Slot 58 of a PARALLEL or a CONCENTRIC d node with the status 14: `DCM2_d_node::prune(14)` (0x4145f0). O(1).
@@ -1362,7 +1403,7 @@ mod tests {
         let main = s.main;
         let order = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].dimensions);
         assert_eq!(order, [d[2], d[1], d[0]], "the newest first");
-        let flagged = s.pre_resolve_2d_prune_implied(main);
+        let (flagged, stack) = s.pre_resolve_2d_prune_implied(main);
         assert_eq!(
             flagged,
             [d[2], d[1]],
@@ -1375,6 +1416,11 @@ mod tests {
                 .iter()
                 .all(|&x| s.d_status(x) != PRUNED && !s.d_both_passive(x))
         );
+        // The end of the 2D pre-resolve unprunes the PARALLEL: two active bonds and the status 1.
+        assert_eq!(stack.len(), 2);
+        s.unprune_implied_d_nodes(&stack);
+        assert_eq!(s.d_status(d[0]), crate::model::status::NodeStatus::Unresolved as i32);
+        assert!(s.d_nodes[d[0]].bonds.iter().all(|&h| !s.bonds[h].passive));
     }
 
     #[test]
@@ -1392,7 +1438,7 @@ mod tests {
         ];
         let (mut s, d) = with_dimensions(&shapes, &dimensions);
         let main = s.main;
-        let flagged = s.pre_resolve_2d_prune_implied(main);
+        let (flagged, _) = s.pre_resolve_2d_prune_implied(main);
         assert_eq!(
             flagged,
             [d[1]],

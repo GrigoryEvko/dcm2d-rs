@@ -24,15 +24,13 @@ use crate::construct::identical::identical;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+use crate::system::System;
 use crate::system::compute::ln_projected_point;
 use crate::system::nodes::GNode;
-use crate::system::{Partition, System};
 
 /// The type bits (+28) of the geometries that the identity finder holds: the mask 0xF047F of
 /// `DCM2_equivalence_finder::initialise(DCM2_g_node_list *)` (0x48b140).
 const FINDER_TYPES: u32 = 0x000F_047F;
-/// The bits 0 and 1 of d +296: an identity between two fixed geometries (an unbreakable identity).
-const UNBREAKABLE: u32 = 0x3;
 
 /// One entry of the identity finder (24 bytes in the original): the g node (+0), the measure (+8), and the index
 /// (+16).
@@ -332,35 +330,6 @@ impl<F: Application> System<F> {
         }
         found.into_iter().map(|e| e.node).collect()
     }
-
-    /// The guard of `DCM2_prune_identical(unknown_list, a2)` (0xa405e0, decompiled line 616 of
-    /// `prune_overconstrained`) for a partition with an unbreakable identity: an active bond of a d node with the bits 0
-    /// and 1 of +296, as the IDENTICAL of [`Self::add_identicals_of_list`]. O(n + b) for n nodes and b bonds.
-    ///
-    /// The port has no body of the rule (task X.4, refer to the module `prune_rules`). Measured with `gdb` in
-    /// `x2_comsol_pattern`: in the first pass of the rules of the step 801, after the abort test 2297,
-    /// `gn_prune_identical` (0xa3f4e0) calls `DCM2_id_pruner::do_prune` (0xa3e740) two times. Those are the first calls
-    /// of `do_prune` in the scenario. One of the pruned d nodes is the COINCIDENT of the point 7 and the line 1 that
-    /// `patt2d_preproc_spider` makes: it gets the flag 0x40000 of +296, and its bonds become passive.
-    ///
-    /// The guard does not read the tests of the rule. It stops at each pass with an unbreakable identity, because that
-    /// is where the measured prunes occur. A scenario with no IDENTICAL of `add_identicals` does not get to the guard
-    /// with such a bond: before the port of `add_identicals`, each identical pair stopped the port.
-    ///
-    /// # Panics
-    ///
-    /// If an active bond of a node of the unknown list of `p` has an unbreakable identity.
-    pub(crate) fn guard_prune_identical(&self, p: Id<Partition>) {
-        let unbreakable = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
-            .into_iter()
-            .flat_map(|g| self.active_bonds(g))
-            .any(|h| self.d_nodes[self.bonds[h].d_node].flags & UNBREAKABLE == UNBREAKABLE);
-        assert!(
-            !unbreakable,
-            "DCM2_prune_identical (0xa405e0) with an IDENTICAL of add_identicals (0x259230): gn_prune_identical \
-             (0xa3f4e0) and DCM2_id_pruner::do_prune (0xa3e740) are not ported (task X.4)"
-        );
-    }
 }
 
 #[cfg(test)]
@@ -522,29 +491,6 @@ mod tests {
         let geometry = s.g_nodes[g[1]].geometry;
         s.geometries[geometry].cached = None;
         s.add_identicals_of_list(b, list);
-    }
-
-    #[test]
-    fn the_guard_of_prune_identical_passes_with_no_identical() {
-        let (mut s, _, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([0.0, 2.0], [1.0, 0.0])]);
-        s.add_identicals_of_list(b, list);
-        while let Some(g) = s.g_lists[list].head() {
-            let unknown = s.partitions[s.main].unknown;
-            s.ph(g, unknown);
-        }
-        s.guard_prune_identical(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_prune_identical (0xa405e0) with an IDENTICAL of add_identicals (0x259230)")]
-    fn the_guard_of_prune_identical_stops_for_an_identical() {
-        let (mut s, _, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([4.0, 1.0], [1.0, 0.0])]);
-        s.add_identicals_of_list(b, list);
-        while let Some(g) = s.g_lists[list].head() {
-            let unknown = s.partitions[s.main].unknown;
-            s.ph(g, unknown);
-        }
-        s.guard_prune_identical(s.main);
     }
 
     #[test]
