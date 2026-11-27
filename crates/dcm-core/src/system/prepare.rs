@@ -564,6 +564,10 @@ impl<F: Application> System<F> {
     /// With no argument, for a d node with a help parameter: the argument of the other callers of slot 51 is open
     /// (task B.3).
     pub(super) fn initialise_d_node_with(&mut self, d: Id<DNode>, a1: Option<bool>) {
+        // The first step of `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0, from 0xb85ccf): with the byte
+        // and no root lock, the two roots (+100) get 0, and +108 gets 0.
+        let root_writes = self.globals.root_writes;
+        self.d_nodes[d].data.initialise_roots(root_writes);
         let data = &self.d_nodes[d].data;
         if data.parameters != [None, None] || data.vectors != [None, None] {
             let Some(a1) = a1 else {
@@ -1210,6 +1214,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::dimension::flags::ROOT_LOCK;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
 
@@ -1375,6 +1380,33 @@ mod tests {
         s.initialise_nodes(main, false);
         let data = s.partitions[main].global_data;
         assert_eq!((data.equal_radii, data.circles, data.equal_distances), (1, 2, 0));
+    }
+
+    /// `DCM2_dimension_data::initialise(g2 byte +138, a1)` (0x384ae0) in the initialise of a d node writes 0 into the
+    /// two roots, unless the byte g2 +138 is clear or the root lock is set. Measured with `gdb` in `c8_rectangle`: a drag
+    /// writes the roots 2 into the DISTANCE 10 (`DCM2_r_p_pl`), and the `initialise_nodes` of the next `re_evaluate`
+    /// writes 0.
+    #[test]
+    fn the_initialise_of_a_d_node_resets_its_roots() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([4.0, 0.0]))]);
+        let g = unknown(&s);
+        s.app.dimensions.insert(10, (dcm_types::enums::DType::Distance, 4.0));
+        let d = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let roots = |s: &mut System<TestApp>, writes: bool, lock: bool| {
+            s.globals.root_writes = writes;
+            let data = &mut s.d_nodes[d].data;
+            data.roots = [2, 2];
+            data.flags = if lock {
+                data.flags | ROOT_LOCK
+            } else {
+                data.flags & !ROOT_LOCK
+            };
+            s.initialise_d_node(d);
+            s.d_nodes[d].data.roots
+        };
+        assert_eq!(roots(&mut s, true, false), [0, 0]);
+        assert_eq!(roots(&mut s, false, false), [2, 2]);
+        assert_eq!(roots(&mut s, true, true), [2, 2]);
     }
 
     #[test]
