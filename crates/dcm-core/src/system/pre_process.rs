@@ -1051,6 +1051,18 @@ mod tests {
     }
 
     #[test]
+    #[should_panic(expected = "imply_from_half_space (0x85b5d0) comes with task L.3")]
+    fn a_distance_of_two_lines_with_two_half_spaces_stops() {
+        let (mut s, _, [angle, _]) = rigid_angles(0.0);
+        let node = &mut s.d_nodes[angle];
+        node.rigid = false;
+        node.kind = ConstraintKind::DISTANCE;
+        node.data.half_spaces = [1, 2];
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
     #[should_panic(expected = "the last commands 4 and 7")]
     fn the_last_command_4_stops() {
         let (mut s, _) = fixed_coincident();

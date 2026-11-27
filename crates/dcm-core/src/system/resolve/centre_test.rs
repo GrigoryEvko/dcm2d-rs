@@ -6,6 +6,7 @@ use dcm_frustum::app::Application;
 use super::End;
 use crate::measure::dimension_points::gm_projected_point;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
 
@@ -31,12 +32,13 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the four COMSOL scenarios `x2_comsol_mirror`, `x2_comsol_circles`, `x2_comsol_points`,
     /// and `x2_comsol_pattern`: ho is the bond of a COINCIDENT of a point on the circle, with the help point at that
     /// point. Thus q = s, the dot product is |q − c|² (for example 0x3fb70a3d70a3d70c in `x2_comsol_mirror`), and the
-    /// result is `false`.
+    /// result is `false`. In `x2_comsol_fillet`, P is a line (the circle 37 and the line 6), and the port gives the
+    /// same bits for c, q, s, and the dot product (0x3fb70a3d70a3d70c).
     ///
     /// # Panics
     ///
     /// For a parametric P: `DCM2_dim_end::parameter_value` and `DCM2_parametric_projected_point` (0x916223) come with
-    /// task B.3. Also for the panics of [`gm_projected_point`].
+    /// task B.3. For a P that is not a point or a line: the projection onto a circle is not measured (task G.7).
     pub(super) fn centre_test(&self, g: Id<GNode>, e1: End, e2: End) -> bool {
         let Some(ho) = self.centre_test_order(g, e1, e2) else {
             return false;
@@ -49,6 +51,12 @@ impl<F: Application> System<F> {
         assert!(
             partner.type_bit() & PARAMETRIC_TYPE_BITS == 0,
             "DCM2_parametric_projected_point (0x916223) of the centre test of resolve_level comes with task B.3"
+        );
+        assert!(
+            matches!(partner.kind, GeometryKind::POINT | GeometryKind::LINE),
+            "DCM2_gm_projected_point (0x916cf2) of the centre test of resolve_level onto the geometry type {} comes \
+             with task G.7",
+            partner.kind.0
         );
         let (q, _) = gm_projected_point(c, &partner, view);
         let d = self.bonds[ho].d_node;
@@ -96,12 +104,18 @@ mod tests {
     /// with a help point at `h` on the end of the circle. Return the system, the circle, and the ends of the two d
     /// nodes at the circle.
     fn circle_with_centre(h: [f64; 2]) -> (System<TestApp>, Id<GNode>, End, End) {
+        circle_with_partner(h, Shape::Point([1.0, 0.0]), DType::Coincident)
+    }
+
+    /// The system of [`circle_with_centre`] with the shape `partner` for the geometry 3, and the type `kind` for the
+    /// d node 11.
+    fn circle_with_partner(h: [f64; 2], partner: Shape, kind: DType) -> (System<TestApp>, Id<GNode>, End, End) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
         app.shapes.insert(2, Shape::Point([0.0, 0.0]));
-        app.shapes.insert(3, Shape::Point([1.0, 0.0]));
+        app.shapes.insert(3, partner);
         app.dimensions.insert(10, (DType::Concentric, 0.0));
-        app.dimensions.insert(11, (DType::Coincident, 0.0));
+        app.dimensions.insert(11, (kind, 0.0));
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let g: Vec<_> = (1..=3)
             .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
@@ -139,6 +153,25 @@ mod tests {
         let (s, circle, e1, e2) = circle_with_centre([-1.0, 0.0]);
         assert!(s.centre_test(circle, e1, e2));
         assert!(s.centre_test(circle, e2, e1));
+    }
+
+    #[test]
+    fn a_line_partner_gives_the_projection_of_the_centre() {
+        // The projection of the centre onto the line x = 1 is (1, 0), on the side of the help point.
+        let line = Shape::Line([1.0, 0.0], [0.0, 1.0]);
+        let (s, circle, e1, e2) = circle_with_partner([1.0, 0.0], line, DType::Distance);
+        assert!(!s.centre_test(circle, e1, e2));
+        let line = Shape::Line([1.0, 0.0], [0.0, 1.0]);
+        let (s, circle, e1, e2) = circle_with_partner([-1.0, 0.0], line, DType::Distance);
+        assert!(s.centre_test(circle, e1, e2));
+    }
+
+    #[test]
+    #[should_panic(expected = "onto the geometry type 2 comes with task G.7")]
+    fn a_circle_partner_stops() {
+        let partner = Shape::Circle([3.0, 0.0], 1.0);
+        let (s, circle, e1, e2) = circle_with_partner([1.0, 0.0], partner, DType::Distance);
+        let _ = s.centre_test(circle, e1, e2);
     }
 
     #[test]
