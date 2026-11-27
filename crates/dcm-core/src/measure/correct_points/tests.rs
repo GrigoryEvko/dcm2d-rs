@@ -222,6 +222,22 @@ fn the_improved_points_search_the_cases_for_a_fixed_radius_circle() {
     assert_eq!((r, h2.base), (2, Vec2::new(1.0, 0.0)));
 }
 
+/// The readout branch (0x395700): the plain dimension points, no correction, and the sign 2·(n ≠ 2) − 1.
+#[test]
+fn the_readout_bit_uses_the_plain_points_with_no_correction() {
+    let (p, c) = (point(2.0, 0.0), circle(0.0, 0.0, 1.0));
+    let mut d = data(ConstraintKind::DISTANCE, 3.0, GeometryKind::POINT, GeometryKind::CIRCLE);
+    d.flags |= DATA_HELP_POINTS;
+    let (mut t1, mut t2) = (HelpVector::default(), HelpVector::default());
+    let n = get_dimension_points_with_tolerances(&p, &c, &d, 1, &mut t1, &mut t2, &view(), TOL);
+    let length = (t2.vector(view().state, true) - t1.vector(view().state, true)).length();
+    let m = if n == 2 { -length } else { length };
+    assert!(n != 0 && length > 0.0);
+    // The target 7 does not come back: the readout branch does not correct the points.
+    assert_eq!(dm_distance(&p, &c, &d, 1, true, 7.0, &view(), TOL), (true, m));
+    assert_eq!(dm_distance(&p, &c, &d, 1, false, 0.0, &view(), TOL), (true, m));
+}
+
 #[test]
 #[should_panic(expected = "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines")]
 fn the_root_0_needs_the_m_1d_measure() {

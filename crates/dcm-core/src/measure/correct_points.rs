@@ -336,6 +336,8 @@ pub fn get_improved_dimension_points(
 /// data, root, correct, target, h1, h2, null, false)` (0x395570). g1 is the geometry of end 0 and g2 the geometry of
 /// end 1. The result is the flag of the original and m. O(1).
 ///
+/// 0. With the readout bit of the data (byte +122, bit 0x40), the result is the readout branch
+///    (`dm_distance_readout`, 0x395700), with no correction.
 /// 1. With `correct`, [`correct_dimension_points`] for the target: a result other than 0 gives m = target.
 /// 2. A COINCIDENT (6) or a TANGENT (7) uses [`get_dimension_points_with_tolerances`], each other type
 ///    [`get_improved_dimension_points`]. The result 2 gives m = −|w2 − w1|, 3 gives |w2 − w1|, 1 gives
@@ -347,7 +349,6 @@ pub fn get_improved_dimension_points(
 /// # Panics
 ///
 /// - For the root 0 with no help point (`n_help_points` is 0), and for two lines: `DCM2_m_1d` (task N.3).
-/// - For the help points of the data (the flag 0x40 of +122, task G.7).
 /// - For the result 1 of a COINCIDENT (`DCM2_dm_point_solves_to_near_side` and `measured_circle_root`, task S.3).
 /// - For the panics of the other functions.
 #[allow(clippy::too_many_arguments)]
@@ -370,10 +371,9 @@ pub fn dm_distance(
         !((root == 0 && no_help_points) || lines),
         "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines comes with task N.3"
     );
-    assert!(
-        data.flags & DATA_HELP_POINTS == 0,
-        "the help points of the data (+122 bit 0x40) in DCM2_dm_distance (0x395570) come with task G.7"
-    );
+    if data.flags & DATA_HELP_POINTS != 0 {
+        return dm_distance_readout(g1, g2, data, root, view, tol);
+    }
     let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
     if correct && correct_dimension_points(g1, g2, data, root, target, &mut w1, &mut w2, view, tol) != 0 {
         return (true, target);
@@ -397,6 +397,46 @@ pub fn dm_distance(
         }
         _ => (false, 0.0),
     }
+}
+
+/// The readout branch of `DCM2_dm_distance` (0x395700 thru 0x395824): the dimension data has the bit 0x400000 (byte
+/// +122, bit 0x40), which `DCM2_d_node::make_readout` (0x413620) sets for the d node of a public variable. The result
+/// is the flag of the original and m. O(1).
+///
+/// 1. h1 and h2 are the new help points of g1 and g2 (`DCM2_help_point(g, false)`, 0x61c740) of the start of the
+///    function. The temporary help points t1 and t2 get the flag of slot 11 (`unmapped`) of h1 and h2. That flag
+///    changes only a help parameter, thus t1 and t2 are new help vectors.
+/// 2. n = `DCM2_get_dimension_points(g1, g2, data, root, t1, t2)` (0x38dea0) for each constraint type, with no
+///    correction ([`get_dimension_points_with_tolerances`]). The result 0 gives the flag `false` and m = 0.0.
+/// 3. `new_value` (0x619ad0) writes `t1.vector(true)` into the base of h1 and `t2.vector(true)` into the base of h2.
+/// 4. m = (2·(n ≠ 2) − 1) · |h2.vector(true) − h1.vector(true)|, with `cvtsi2sd` and `mulsd`. Thus only the result 2
+///    gives a negative m, and the results 1 and 3 give a positive m.
+///
+/// A caller with help points (a8 and a9 are not null, for example `measure_undirected_distance` at 0x40a3b3) gets h1
+/// and h2 at the label 14. This function does not give them, as the other paths of [`dm_distance`].
+///
+/// Measured with `gdb` in `x2_comsol_params` (step 130): the DISTANCE 47 of the point 9 and the circle 12, with the root
+/// 77, gives n = 3 and m = 0x3ffafbcfc0ffb4de at the abort count 404 (the call from slot 92 at 0x40a199, with null
+/// help points), then 0x3ffb024040d43215 at the counts 451 and 467.
+fn dm_distance_readout(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> (bool, f64) {
+    let (mut t1, mut t2) = (HelpVector::default(), HelpVector::default());
+    let n = get_dimension_points_with_tolerances(g1, g2, data, root, &mut t1, &mut t2, view, tol);
+    if n == 0 {
+        return (false, 0.0);
+    }
+    let sign = 2 * i32::from(n != 2) - 1;
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    h1.new_vector(t1.vector(view.state, true));
+    h2.new_vector(t2.vector(view.state, true));
+    let d = h2.vector(view.state, true) - h1.vector(view.state, true);
+    (true, f64::from(sign) * d.length())
 }
 
 #[cfg(test)]

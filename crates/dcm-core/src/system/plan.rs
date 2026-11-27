@@ -136,16 +136,18 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
     }
 }
 
-/// The rank facts of one g node of the slice: a geometry node, not a variable, not an external equal distance,
+/// The rank facts of one g node of the slice: a geometry node or a variable g node, not an external equal distance,
 /// and not a t node. The values come from the cache: the geometry and the value of `System::read_value`. In the
 /// apply-transforms state of the resolve, the transform slots are the identity, thus the cache is the value. A part
-/// child has no cache: each read of its line records a read of the application (`record_frustum_read`).
-struct RankFacts<'a>(&'a Geometry, Option<GeometryValue>);
+/// child has no cache: each read of its line records a read of the application (`record_frustum_read`). The third
+/// value is the value of a variable g node in the present apply state (`variable_g_value_of`), or `None`.
+struct RankFacts<'a>(&'a Geometry, Option<GeometryValue>, Option<f64>);
 
 impl<'a> RankFacts<'a> {
     /// Make the rank facts of a g node. O(k) in the copies.
     fn of<F>(system: &'a System<F>, g: Id<GNode>) -> Self {
-        Self(system.geometry(g), system.read_value(g))
+        let variable = super::variables::variable_g_value_of(&system.g_nodes[g], system.globals.apply_state);
+        Self(system.geometry(g), system.read_value(g), variable)
     }
 
     /// Record a read of a part child (0x5b71c0 or 0x5b99e0). A geometry with a cache records nothing.
@@ -204,8 +206,9 @@ impl RankGeometry for RankFacts<'_> {
 
 impl RankNode for RankFacts<'_> {
     type Geometry = Self;
+    /// Slot 310 (`variable_g`): only a `DCM2_variable_g_node` (0x287ba0) gives the node.
     fn is_variable(&self) -> bool {
-        false
+        self.2.is_some()
     }
     fn is_external_equal_distance(&self) -> bool {
         false
@@ -215,6 +218,10 @@ impl RankNode for RankFacts<'_> {
     }
     fn geometry(&self) -> &Self {
         self
+    }
+    fn variable_value(&self) -> f64 {
+        self.2
+            .unwrap_or_else(|| panic!("the value (0xb7d720) of a node that is not a variable g node"))
     }
 }
 
