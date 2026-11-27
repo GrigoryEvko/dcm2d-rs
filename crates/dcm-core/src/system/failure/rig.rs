@@ -15,7 +15,6 @@ use dcm_frustum::app::Application;
 
 use crate::branch;
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::construct::identical::identical;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
@@ -117,6 +116,16 @@ pub(crate) fn geometries_parallel(g1: &BondGeometry, g2: &BondGeometry, angular:
 pub(crate) fn geometries_perpendicular(g1: &BondGeometry, g2: &BondGeometry, angular: f64, ctx: &ViewContext) -> bool {
     let (d2, d1) = (g2.direction(ctx), g1.direction(ctx));
     !branch::jbe(angular, d1.dot(d2).abs())
+}
+
+/// `DCM2_geometry::identical(g1, g2, L, A, false)` (0x5c35e0), the form of `consistency_check` and of
+/// `DCM2_geometries_symmetric`: [`crate::construct::identical::identical`] with the last argument `false`. O(1).
+///
+/// # Panics
+///
+/// Where [`crate::construct::identical::identical`] panics.
+pub(crate) fn identical(g1: &BondGeometry, g2: &BondGeometry, linear: f64, angular: f64, ctx: &ViewContext) -> bool {
+    crate::construct::identical::identical(g1, g2, linear, angular, false, ctx)
 }
 
 /// `DCM2_rig::rigidly_symmetric_connected(a1, a2, b1, b2, L)` (0x92e710): `true` if the relation of the bodies a and b
@@ -346,7 +355,7 @@ impl<F: Application> System<F> {
             if concentric {
                 geometries_concentric(&ga, &gb, r.linear, ctx)
             } else {
-                identical(&ga, &gb, r.linear, r.angular, false, ctx)
+                identical(&ga, &gb, r.linear, r.angular, ctx)
             }
         };
         let result = |consistent: bool, identical: bool, parallel: bool| Consistency {
@@ -724,9 +733,13 @@ mod tests {
         assert!(geometries_perpendicular(&g(l1), &g(l5), r.angular, &ctx));
         assert!(!geometries_parallel(&g(l5), &g(l2), r.angular, &ctx));
         assert_eq!(distance_to_line(Vec2::new(1.0, -4.0), &g(l1), &ctx), 4.0);
-        assert!(!identical(&g(l1), &g(l2), r.linear, r.angular, false, &ctx));
-        assert!(!identical(&g(l1), &g(p), r.linear, r.angular, false, &ctx));
-        assert!(!identical(&g(p), &g(l1), r.linear, r.angular, false, &ctx));
+        assert!(!identical(&g(l1), &g(l2), r.linear, r.angular, &ctx));
+        assert!(!identical(&g(l1), &g(p), r.linear, r.angular, &ctx));
+        assert!(!identical(&g(p), &g(l1), r.linear, r.angular, &ctx));
+        // Two copies of one line on different base points are identical.
+        let l6 = add(&mut s, 6, Shape::Line([7.0, 0.0], [-2.0, 0.0]));
+        let (ctx, g) = (s.rig_view(ApplyState(1)), |n| s.rig_geometry(n));
+        assert!(identical(&g(l1), &g(l6), r.linear, r.angular, &ctx));
         assert!(geometries_concentric(&g(p), &g(c), r.linear, &ctx));
         assert!(!geometries_concentric(&g(p), &g(l2), r.linear, &ctx));
     }

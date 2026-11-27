@@ -129,10 +129,10 @@ mod tests {
     use crate::model::kinds::GeometryKind;
     use crate::model::view::ApplyState;
 
-    /// The linear resolution and the angular resolution of the profile `comsol_batch` (the bits
-    /// 0x3e45798ee2308c3a and 0x3da5fd7fe1796496).
-    const L: f64 = 1.0e-8;
-    const A: f64 = 1.0e-11;
+    /// The linear resolution of the profile `comsol_batch`, measured with `gdb` at 0xb2600d (approximately 1e-8)
+    const L: f64 = f64::from_bits(0x3e45_798e_e230_8c3a);
+    /// The angular resolution of the profile `comsol_batch`, measured with `gdb` at 0xb2600d (approximately 1e-11)
+    const A: f64 = f64::from_bits(0x3da5_fd7f_e179_6496);
 
     /// The view of the state 0: the cached values with no transform.
     fn view() -> ViewContext {
