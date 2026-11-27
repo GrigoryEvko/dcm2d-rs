@@ -77,11 +77,8 @@ pub fn best_pattern_init(values: &[f64], tolerance: f64) -> f64 {
 ///
 /// m is the multiplier of the bond (slot 22 of the dimension data with the partner and the geometry that moves). For
 /// m = 0 the result is `None`. Else, with u = `pattern_direction(true, true)` (slot 94) of the third end (the pattern),
-/// the value is `((F − M) % u) / −m`: F is `gm_value_f`, M is `gm_value`, and `%` is the dot product.
-///
-/// # Panics
-///
-/// For a bond of a line (the alias +144 is 1): the path with `DCM2_lines_intersect` is not read (task B.4).
+/// the value is `(d % u) / −m`, with `%` the dot product. For a bond of a point, d is F − M: F is `gm_value_f` and M
+/// is `gm_value`. For a bond of a line (the alias +144 is 1), refer to `lpattern_line_difference`.
 #[must_use]
 pub fn lpattern_value(b: &BondData) -> Option<f64> {
     let m = b.pattern_multiplier;
@@ -90,12 +87,56 @@ pub fn lpattern_value(b: &BondData) -> Option<f64> {
     }
     let third = b.third.expect("the bond of a pattern star has its pattern at +48");
     let u = third.pattern_direction(&b.globals.view, true, true);
-    assert!(
-        b.moving_alias != GeometryKind::LINE,
-        "lpattern_value (0x7b8f80) of a line comes with task B.4"
-    );
-    let d = b.gm_value_f() - b.gm_value();
+    let d = if b.moving_alias == GeometryKind::LINE {
+        lpattern_line_difference(b, u)?
+    } else {
+        b.gm_value_f() - b.gm_value()
+    };
     Some(d.dot(u) / f64::from(m.wrapping_neg()))
+}
+
+/// The line path of [`lpattern_value`] (0x7b90b0 thru 0x7b9340): the vector between the two lines of the bond along
+/// the direction `u` of the pattern. `None` is the result 0. O(1).
+///
+/// 1. L is a temporary `DCM2_line(M, u)` (0x5c9c10) with identity transforms, M = `gm_value` (the base point of the
+///    line that moves).
+/// 2. `DCM2_lines_intersect(L, moving, &p1)` (0x5caa30) and then `DCM2_lines_intersect(L, partner, &p2)`
+///    ([`crate::construct::midstar::lines_intersect`]). If the two are true, the result is p2 − p1.
+/// 3. Else (L is parallel to one of the lines): if `DCM2_geometry::identical(moving, partner, Lg, E, false)`
+///    (0x5c35e0, [`crate::construct::identical::identical`]) is true, the result is F − M, as for a point. Lg is the linear accuracy (g2 globals
+///    +88) and E is 10 epsilon (manager globals +104), read through `globals_seed` at 0x7b9143. Else the result is
+///    `None`.
+///
+/// Measured with `gdb` in `x2_comsol_pattern` at step 1219, with m = −1 and u = (0, 1): the horizontal lines c10 and
+/// c60 give p1 = (2, 1.3) and p2 = (2, 2), and the vertical lines c11 and c61 give no first intersection and
+/// `identical` true. The two values are 0x3fe6666666666666. The solves 7 to 10 give the same paths.
+fn lpattern_line_difference(b: &BondData, u: d3u::geom::Vec2) -> Option<d3u::geom::Vec2> {
+    use crate::construct::geometry::BondGeometry;
+    use crate::construct::identical::identical;
+    use crate::construct::midstar::lines_intersect;
+    use crate::model::geometry::GeometryValue;
+    let ctx = &b.globals.view;
+    let line = BondGeometry::new(
+        GeometryKind::LINE,
+        GeometryValue::Line {
+            point: b.gm_value(),
+            direction: u,
+        },
+    );
+    let moving = b
+        .moving
+        .as_ref()
+        .expect("the bond of a pattern star has its geometry at +0");
+    let partner = b
+        .fixed
+        .as_ref()
+        .expect("the bond of a pattern star has its partner at +8");
+    if let Some(p1) = lines_intersect(&line, moving, ctx)
+        && let Some(p2) = lines_intersect(&line, partner, ctx)
+    {
+        return Some(p2 - p1);
+    }
+    identical(moving, partner, b.globals.accuracy, b.globals.epsilon, false, ctx).then(|| b.gm_value_f() - b.gm_value())
 }
 
 impl<F: Application> System<F> {
@@ -243,6 +284,44 @@ mod tests {
     #[should_panic(expected = "the random quicksort of DCM2_best_pattern_init (0x7a2e02) for 36 values")]
     fn the_best_start_of_more_than_35_values_stops() {
         let _ = best_pattern_init(&[1.0; 36], 1.0e-8);
+    }
+
+    /// The value of the bond of the first star d node of a PATTERNED d node of the lines `a` and `b`, with the
+    /// multiplier 1 and the linear pattern of the vertical line 1, as the lines of `x2_comsol_pattern`.
+    fn line_value(a: Shape, b: Shape) -> Option<f64> {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(2, a);
+        s.app.shapes.insert(3, b);
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 1);
+        let g: Vec<_> = (1..=3).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("the d node");
+        s.globals.linear_accuracy = f64::from_bits(0x3d5f_3fff_ffff_ffff);
+        s.prepare_patterned_for_resolve(d, true);
+        let d1 = s.star_d_nodes(s.d_nodes[d].star.expect("the star"))[0];
+        s.pattern_value_from_bond(d1, pattern)
+    }
+
+    #[test]
+    fn the_step_between_two_lines_of_a_linear_pattern_is_measured_along_the_pattern() {
+        let horizontal = line_value(Shape::Line([2.0, 1.3], [0.2, 0.0]), Shape::Line([2.0, 2.0], [0.2, 0.0]));
+        assert_eq!(
+            horizontal.map(f64::to_bits),
+            Some(0x3fe6_6666_6666_6666),
+            "the two intersections with the line of the pattern, measured"
+        );
+        let vertical = line_value(Shape::Line([2.0, 1.3], [0.0, 0.2]), Shape::Line([2.0, 2.0], [0.0, 0.2]));
+        assert_eq!(
+            vertical.map(f64::to_bits),
+            Some(0x3fe6_6666_6666_6666),
+            "two identical lines parallel to the pattern give the difference of the base points, measured"
+        );
+        let apart = line_value(Shape::Line([2.0, 1.3], [0.0, 0.2]), Shape::Line([2.5, 2.0], [0.0, 0.2]));
+        assert_eq!(apart, None, "two parallel lines that are not identical give no value");
     }
 
     #[test]
