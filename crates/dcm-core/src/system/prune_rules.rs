@@ -31,7 +31,6 @@
 //!
 //! | Line | Rule | Entry test |
 //! |---|---|---|
-//! | 614 | `DCM2_prune_identical_parameter_equations` (0xb0bb50) | the type class +152 of the types table is not empty |
 //! | 616, 1577 | `DCM2_prune_identical` (0xa405e0) | a node with two active bonds of the type 6 or 7, 40, 64, or a rigid DISTANCE (`gn_prune_identical`, 0xa3f4e0) |
 //! | 623 | `DCM2_replace_midpoint_with_identities` (0x6ee770) | the MIDSTAR_CEN count (+92) is more than 0 |
 //! | 682 | `DCM2_pp_alignment_handler::alignment_specified_stage` (0x85cca0) | none |
@@ -60,6 +59,8 @@
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
+//! `DCM2_prune_identical_parameter_equations` (0xb0bb50, line 614) has a port up to its prune of an e node, which
+//! needs a rigid linear equation: refer to `prune_identical_parameter_equations`.
 //!
 //! ## The measured weight of the rules (task B.5, part w)
 //!
@@ -123,8 +124,11 @@
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
+use super::e_node::EType;
 use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
@@ -138,6 +142,8 @@ const EQUIVALENCE_PROCESSING: i32 = 10_510;
 const PATTERN_STAR_D: i32 = 42;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
+/// The index of the types table of the scalars (the mask 0x40000): the list +152 of `DCM2_types_tables`.
+const SCALAR_TABLE: usize = 17;
 
 impl<F: Application> System<F> {
     /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
@@ -191,6 +197,49 @@ impl<F: Application> System<F> {
             assert!(
                 count == 0,
                 "{rule}: the rule can act with the count {count} (tasks B.3 and B.5)"
+            );
+        }
+    }
+
+    /// `DCM2_prune_identical_parameter_equations(system)` (0xb0bb50, decompiled line 614 of `prune_overconstrained`).
+    /// O(e·t + c·m) for e e nodes with t terms each and c scalar classes with m members each.
+    ///
+    /// The original walks the classes of the scalar types table (the list +152 of the active types tables). For each
+    /// class with members and with no contradiction, it walks the cf list (+344) of each member. A cf node with a
+    /// coefficient (+72) goes to `DCM2_cf_node::rigid` (0x2d5620, the coefficient +32 is null) and to
+    /// `DCM2_cf_node::unity_coefficient_value` (0x2d54d0). These two read no callback for a rigid coefficient. Then the
+    /// e node of the cf node (slot 69) must be a `DCM_RIGID_LINEAR_EQUATION` (equation +16 is 3) with two terms (+240,
+    /// +1040). Only such an e node can get the prune with the status 14 (slot 58 of the e node, 0x458580): the second
+    /// of two rigid equations between the same two classes with the same value.
+    ///
+    /// The cf node of the d node of a dimension variable has no coefficient (the constructor 0x2d52e0 writes 0 at +72).
+    /// Thus only the terms of e nodes go to the tests. `add_e` of the port stops for a rigid linear equation (task
+    /// B.2), thus the rule cannot act in the port, and it reads the classes only if such an e node exists. Measured
+    /// with `gdb`: `x2_comsol_polygon` and `x2_comsol_fillet` get to `DCM2_cf_node::rigid` 4 and 9 times, and no e node
+    /// gets the prune. `x2_comsol_mirror` and `x2_comsol_params` have scalar classes with members and no cf node with
+    /// a coefficient.
+    ///
+    /// # Panics
+    ///
+    /// For a member of a scalar class with a term of a rigid linear equation: task B.2.
+    pub(crate) fn prune_identical_parameter_equations(&self, p: Id<Partition>) {
+        let rigid: HashSet<Id<GNode>> = (self.e_nodes.iter())
+            .filter(|(_, e)| e.equation.kind == EType::RIGID_LINEAR)
+            .flat_map(|(_, e)| e.terms.iter().map(|t| t.variable))
+            .collect();
+        if rigid.is_empty() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        for c in self.type_classes.classes_of(p, tt, SCALAR_TABLE) {
+            let class = self.type_classes.class(c);
+            if class.members.is_empty() || class.includes_contradiction() {
+                continue;
+            }
+            assert!(
+                class.members.iter().all(|g| !rigid.contains(g)),
+                "DCM2_prune_identical_parameter_equations (0xb0bb50) for a rigid linear equation of a scalar class \
+                 comes with task B.2"
             );
         }
     }
@@ -492,6 +541,58 @@ mod tests {
             .collect();
         let d = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a dimension");
         (s, g, d)
+    }
+
+    /// A system with the free variables 2 and 3 in their scalar classes, and the linear equation 4 with a term of each
+    /// variable. Return the system, the two variables, and the e node.
+    fn two_variables_in_one_equation() -> (System<TestApp>, [Id<GNode>; 2], Id<crate::system::e_node::ENode>) {
+        let mut app = TestApp::default();
+        app.variables.borrow_mut().extend([(2, 1.0), (3, 1.0), (7, 2.0)]);
+        app.equations.extend([(4, (0, 0.0)), (8, (0, 1.0))]);
+        app.coefficients.extend([(5, 1.0), (6, -1.0), (9, 1.0)]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let v = [2, 3].map(|a| s.add_v(AppPtr::from_addr(a)));
+        let e = s.add_e(AppPtr::from_addr(4)).expect("a linear equation");
+        let main = s.main;
+        for (ac, x) in [(5, v[0]), (6, v[1])] {
+            s.add_v_to_e(AppPtr::from_addr(ac), e, x);
+            let comp = crate::system::type_classes::GComp::of_kind(s.geometry(x).kind);
+            assert_eq!(comp.index(), Some(SCALAR_TABLE), "a variable has a scalar class");
+            s.make_new_type_class(main, x, comp, 0);
+        }
+        (s, v, e)
+    }
+
+    #[test]
+    fn a_linear_equation_of_two_scalar_classes_passes_the_parameter_equation_rule() {
+        let (s, v, _) = two_variables_in_one_equation();
+        let main = s.main;
+        let classes = s.type_classes.classes_of(main, 0, SCALAR_TABLE);
+        assert_eq!(classes.len(), 2);
+        assert!(classes.iter().all(|&c| !s.type_classes.class(c).members.is_empty()));
+        assert!(
+            v.iter()
+                .all(|&x| s.e_nodes.iter().any(|(_, e)| e.terms.iter().any(|t| t.variable == x)))
+        );
+        s.prune_identical_parameter_equations(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_prune_identical_parameter_equations (0xb0bb50) for a rigid linear equation")]
+    fn a_rigid_linear_equation_of_a_scalar_class_stops_at_the_parameter_equation_rule() {
+        let (mut s, _, e) = two_variables_in_one_equation();
+        s.e_nodes[e].equation.kind = EType::RIGID_LINEAR;
+        s.prune_identical_parameter_equations(s.main);
+    }
+
+    #[test]
+    fn a_rigid_linear_equation_of_a_variable_with_no_class_passes_the_parameter_equation_rule() {
+        let (mut s, _, _) = two_variables_in_one_equation();
+        let w = s.add_v(AppPtr::from_addr(7));
+        let e = s.add_e(AppPtr::from_addr(8)).expect("a linear equation");
+        s.add_v_to_e(AppPtr::from_addr(9), e, w);
+        s.e_nodes[e].equation.kind = EType::RIGID_LINEAR;
+        s.prune_identical_parameter_equations(s.main);
     }
 
     #[test]
