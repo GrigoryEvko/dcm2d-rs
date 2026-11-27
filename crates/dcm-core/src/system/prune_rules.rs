@@ -23,8 +23,8 @@
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
 //!
-//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
-//! Most of those rules have no guard (refer to the second table).
+//! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only in a pass after a start again from a rule of the
+//! lines 684 to 1513. Measured, it gives `false` and changes no node (refer to its row in the weight table).
 //!
 //! The port reads the entry test of these rules, but it has no guard for them, because the recorded scenarios pass the
 //! entry test. A deeper guard needs the body of the rule (task X.4, open):
@@ -92,6 +92,11 @@
 //! | 0x8db5f0 | 0 | 0 | 0 | 0 | 0 | 0 | 4 | 0 | 8 | 0 | 0 |
 //! | 0xa12ef0 | 6 | 6 | 26 | 20 | 3 | 27 | 41 | 42 | 39 | 39 | 3 |
 //! | 0x4fc030 (line 2026) | 2 | 2 | 10 | 8 | 1 | 11 | 17 | 17 | 14 | 16 | 1 |
+//! | 0x267a60 (calls, part y) | 0 | 0 | 8 | 5 | 0 | 9 | 20 | 8 | 19 | 10 | 1 |
+//!
+//! The row of 0x267a60 (`DCM2_tan_tan_par_alignments`) gives its calls (one in each pass after a start again). Its
+//! result at 0x6468d1 is `false` in each call, and the graph functions get no hit in it. `x2_comsol_pattern` gives 26
+//! calls with the same result, and `x2_comsol_erase` and `x2_comsol_spline` give no call.
 //!
 //! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
 //! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.
