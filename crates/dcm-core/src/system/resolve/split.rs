@@ -205,6 +205,8 @@ impl<F: Application> System<F> {
             self.d_nodes[d].equal = None;
         } else if self.clean_up_patterned_2d(d) {
             // `DCM2_patt2d_ext_d_node::clean_up` (0x7a5c70): null into +320 (the star).
+        } else if self.p_nodes.equal_parameters.contains_key(&d) {
+            // `DCM2_equal_parameter_d_node::clean_up` (0x46a9a0): null into +344, which the port does not keep.
         } else {
             self.stop_at_override(d, 37);
         }
@@ -214,6 +216,7 @@ impl<F: Application> System<F> {
                 self.move_bond_to_g_node(h, initial);
             }
         }
+        self.clean_up_p_nodes_of_d(d);
     }
 
     /// `DCM2_g_node::erase` (slot 21, 0x5fb5b0) of a split child, which `DCM2_g_node::clean_up` (0x5fb440) calls.

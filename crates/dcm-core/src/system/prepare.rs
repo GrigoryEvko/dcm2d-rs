@@ -128,6 +128,9 @@ pub struct GlobalData {
     pub locks: i32,
     /// The count of the CURVE_LENGTH constraints (+200): `count_dimension` for the type 25
     pub curve_lengths: i32,
+    /// The p node counters (+136, +140, +144) of `DCM2_p_node::initialise` (0x856fd0). Refer to
+    /// [`super::p_node::PNodeCounts`].
+    pub p_nodes: super::p_node::PNodeCounts,
 }
 
 impl GlobalData {
@@ -709,6 +712,7 @@ impl<F: Application> System<F> {
     /// The objects that the port does not keep: the types tables, the direction alignment table, the internal
     /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
+        self.stop_at_p_nodes_in(p, "DCM2_p_node::initialise in initialise_nodes", 0x85_6fd0);
         self.partitions[p].global_data.zero();
         let unknown = self.partitions[p].unknown;
         self.initialise_for_resolve(unknown, false);
@@ -858,6 +862,7 @@ impl<F: Application> System<F> {
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();
                 node.computing_object = None;
+                self.clean_up_p_nodes_of_g(g);
             }
         }
         self.set_lists_undo_for_dynamic(p);

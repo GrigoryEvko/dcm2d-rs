@@ -354,15 +354,20 @@ impl<F: Application> System<F> {
     /// `set_parametric_end(0)`. `gdb` measured the two calls of `b3_comsol_spline`: (point 1, 0.0) and (point 4,
     /// 1.0).
     ///
+    /// The p node of `make_parameter_node` is in the port (`System::make_parameter_node`). The steps that are not:
+    /// the `DCM2_help_point_dimension` d node in `D`, `use_t_nodes` (0x85a5a0), `DCM2_p_node::fix(0)` (0x853ef0),
+    /// `initialise_before_preprocess` (0x858500) with `lock_help_points` and `make_parameter_bond` (0x858440, the
+    /// PARAMETER_VALUE d node), and the solve steps of the p nodes after the pre-process.
+    ///
     /// # Panics
     ///
-    /// Always: the help point COINCIDENT and the p node of its fixed parameter come with task B.3 (the p nodes are
-    /// not in the port).
+    /// Always: the help point COINCIDENT and the fixed parameter of its p node come with task B.2 (part p).
     fn make_implied_coincident(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>) {
         let _ = (g, cp, d);
         panic!(
-            "make_coincident (0x9a0300) of a clamped spline end at the parameter {t} (the help point COINCIDENT and \
-             the p node of make_fixed_parameter, 0x85a5a0) comes with task B.3"
+            "make_coincident (0x9a0300) of a clamped spline end at the parameter {t} (the help point COINCIDENT, \
+             DCM2_p_node::fix 0x853ef0, and make_parameter_bond 0x858440 of make_fixed_parameter, 0x85a5a0) comes with \
+             task B.2 (part p)"
         );
     }
 

@@ -2,7 +2,7 @@
 //! `DCM_change_*_pointer`) and the evaluation types (`DCM_last_evaluation_type*`).
 //!
 //! Each accessor reads or writes one field of a node, as the method of `DCM2_idimension_system` does. An accessor sends
-//! no callback. The port makes no p node (task B.2), thus each accessor of a p node stops with a named panic.
+//! no callback. The accessors of a p node read the fields of `super::p_node`.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -13,9 +13,6 @@ use super::e_node::ENode;
 use super::nodes::{DNode, GNode, RNode};
 use super::p_node::PNode;
 use crate::model::arena::Id;
-
-/// The task of the p nodes: the port makes no p node.
-const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
 
 /// The bit of the g node flag word +488 that `last_evaluation_type(DCM2_g_node *)` (0x696fd0) reads after a partially
 /// incremental evaluation: `(+488 >> 2) & 2`.
@@ -106,15 +103,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::application_pointer(DCM2_p_node *)` (0x278f00): the pointer +192 if bit 0 of +184 is
-    /// set, else null.
+    /// set, else null. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port makes no p node (task B.2).
+    /// If `p` is stale.
     #[must_use]
     pub fn application_pointer_p(&self, p: Id<PNode>) -> AppPtr {
-        let _ = p;
-        not_ported("DCM_application_p_pointer", 0x39_b0a0, P_NODES)
+        let node = &self.p_nodes.nodes[p];
+        if node.flags & super::p_node::APPLICATION != 0 {
+            node.app
+        } else {
+            AppPtr::NULL
+        }
     }
 
     /// `DCM2_idim_sys_manager::change_app_pointer(DCM2_g_node *, void *, false)` (0x693a40): the new application
@@ -162,14 +163,18 @@ impl<F: Application> System<F> {
         self.e_nodes[e].equation.app = app;
     }
 
-    /// `DCM2_idimension_system::change_app_pointer(DCM2_p_node *)` (0x631530): `DCM2_p_node::set_frustum_pointer`.
+    /// `DCM2_idimension_system::change_app_pointer(DCM2_p_node *)` (0x631530): `DCM2_p_node::set_frustum_pointer`
+    /// (0x853e60) writes +192, and a pointer that is not null clears bit 6 of +184. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port makes no p node (task B.2).
+    /// If `p` is stale.
     pub fn change_pointer_p(&mut self, p: Id<PNode>, app: AppPtr) {
-        let _ = (p, app);
-        not_ported("DCM_change_p_pointer", 0x39_afd0, P_NODES)
+        let node = &mut self.p_nodes.nodes[p];
+        node.app = app;
+        if !app.is_null() {
+            node.flags &= !super::p_node::NO_APPLICATION;
+        }
     }
 
     /// `DCM2_idim_sys_manager::last_evaluation_type()` (0x696fc0): the result of the last evaluation (manager +1124).
@@ -261,15 +266,24 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `DCM2_idim_sys_manager::last_evaluation_type(DCM2_p_node *)` (0x6971d0).
+    /// `DCM2_idim_sys_manager::last_evaluation_type(DCM2_p_node *)` (0x6971d0): 4 (`DCM_NOT_EVAL`) for a node that is
+    /// not computed (`DCM2_p_node::not_computed`, 0x854380: the qword +256 and the dword +252 are 0). Else the
+    /// evaluation type of the system: 1 gives bit 1 of +184 (thus 0 or 2), and a value of 5 or more gives 4. O(1).
     ///
     /// # Panics
     ///
-    /// Always: the port makes no p node (task B.2).
+    /// If `p` is stale.
     #[must_use]
     pub fn last_evaluation_type_p(&self, p: Id<PNode>) -> i32 {
-        let _ = p;
-        not_ported("DCM_last_evaluation_type_p", 0x39_ae70, P_NODES)
+        let node = &self.p_nodes.nodes[p];
+        if not_computed(node.status, node.previous_status) {
+            return EvaluationType::NotEval as i32;
+        }
+        match self.last_result as i32 {
+            1 => i32::try_from(node.flags & super::p_node::INCREMENTAL).unwrap_or(0),
+            result @ (0 | 2..=4) => result,
+            _ => EvaluationType::NotEval as i32,
+        }
     }
 }
 
@@ -320,13 +334,19 @@ mod tests {
         (s, r, e)
     }
 
-    /// Make a system and a p node that is not in it: the port makes no p node.
+    /// Make a system with the ellipse 1, the point 2 on it (the coincident 10), and the p node 20 of the coincident.
     fn system_and_p_node() -> (System<TestApp>, Id<PNode>) {
-        let mut arena = crate::model::arena::Arena::new();
-        let p = arena.insert(PNode {
-            app: AppPtr::from_addr(20),
-        });
-        (System::new(TestApp::default(), 1.0e-8, 1000.0), p)
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([2.9, 0.6]));
+        app.dimensions.insert(10, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a geometry"));
+        let d = s.add_d(AppPtr::from_addr(10), g[1], g[0]).expect("a coincident");
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d).expect("a p node");
+        s.app.take_log();
+        (s, p)
     }
 
     #[test]
@@ -367,24 +387,33 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM_application_p_pointer (0x39b0a0)")]
-    fn the_pointer_of_a_p_node_stops() {
-        let (s, p) = system_and_p_node();
-        let _ = s.application_pointer_p(p);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM_change_p_pointer (0x39afd0)")]
-    fn the_change_of_a_p_node_stops() {
+    fn the_pointer_of_a_p_node_needs_the_application_bit() {
         let (mut s, p) = system_and_p_node();
-        s.change_pointer_p(p, AppPtr::NULL);
+        assert_eq!(s.application_pointer_p(p), AppPtr::from_addr(20));
+        s.change_pointer_p(p, AppPtr::from_addr(21));
+        assert_eq!(s.application_pointer_p(p), AppPtr::from_addr(21));
+        s.p_nodes.nodes[p].flags &= !crate::system::p_node::APPLICATION;
+        assert_eq!(s.application_pointer_p(p), AppPtr::NULL);
+        s.p_nodes.nodes[p].flags |= crate::system::p_node::NO_APPLICATION;
+        s.change_pointer_p(p, AppPtr::from_addr(22));
+        assert_eq!(s.p_nodes.nodes[p].flags & crate::system::p_node::NO_APPLICATION, 0);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
-    #[should_panic(expected = "DCM_last_evaluation_type_p (0x39ae70)")]
-    fn the_evaluation_type_of_a_p_node_stops() {
-        let (s, p) = system_and_p_node();
-        let _ = s.last_evaluation_type_p(p);
+    fn the_evaluation_type_of_a_p_node_reads_its_statuses_and_its_bit() {
+        let (mut s, p) = system_and_p_node();
+        s.last_result = EvaluationType::FullyIncrementalEval;
+        assert_eq!(s.last_evaluation_type_p(p), 4);
+        s.p_nodes.nodes[p].status = 11;
+        assert_eq!(s.last_evaluation_type_p(p), 2);
+        s.last_result = EvaluationType::PartiallyIncrementalEval;
+        assert_eq!(s.last_evaluation_type_p(p), 0);
+        s.p_nodes.nodes[p].flags |= crate::system::p_node::INCREMENTAL;
+        assert_eq!(s.last_evaluation_type_p(p), 2);
+        // The types 2 thru 4 stay (0x6971d0: `result - 2 >= 3` gives 4).
+        s.last_result = EvaluationType::EvalAborted;
+        assert_eq!(s.last_evaluation_type_p(p), 3);
     }
 
     #[test]

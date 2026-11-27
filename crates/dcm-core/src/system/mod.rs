@@ -500,6 +500,8 @@ pub struct System<F> {
     /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
     /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
     pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
+    /// The p nodes, their lists, and their links to the other nodes (task B.2, part p). Refer to [`p_node`].
+    pub p_nodes: p_node::PNodes,
 }
 
 impl<F: Application> System<F> {
@@ -563,6 +565,7 @@ impl<F: Application> System<F> {
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
             labels: std::collections::HashMap::new(),
+            p_nodes: p_node::PNodes::default(),
         }
     }
 }

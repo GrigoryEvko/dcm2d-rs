@@ -250,16 +250,21 @@ pub unsafe extern "C" fn DCM_list_p_nodes(
     unsafe { list(ds, "DCM_list_p_nodes", arrays, |s| s.list_of_p_nodes()) }
 }
 
-/// The work of the walks from a p node: the manager reads the node with no check. The core makes no p node, thus each
-/// pointer stops the process.
+/// The work of the walks from a p node: the manager reads the node with no check. A pointer that is not a live p node
+/// stops the process, and a live p node stops in `System::walk_of_p` of the core (task B.2, part p).
 ///
 /// # Safety
 ///
 /// `ds` must be a live system of this library, and `pn` a live p node of it.
 unsafe fn walk_of_p(ds: *mut ffi::dimension_system, name: &str, pn: *mut ffi::p_node) -> c_int {
     let work = |system: &mut System<CApp>| {
-        let _ = p_node(system, name, pn);
-        0
+        let p = p_node(system, name, pn);
+        let address = match name {
+            "DCM_get_d_of_p" => 0x69_7f30,
+            "DCM_get_e_of_p" => 0x69_7fa0,
+            _ => 0x69_7f70,
+        };
+        system.walk_of_p(p, name, address).count
     };
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, name, 0, work) }
