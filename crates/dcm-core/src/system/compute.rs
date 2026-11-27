@@ -1198,6 +1198,10 @@ impl<F: Application> System<F> {
     /// An EQUAL_RADIUS (12) support is not a positioning support: `equal_radius_support` sets the radius,
     /// and its status goes into the worse status of the radii (v9).
     ///
+    /// With no positioning support, a regenerated parametric ([`Self::a_regenerated_parametric`] with `false`) gives
+    /// `Exact` if `regenerate_during_compute(true, false)` (0x8fd980, refer to [`super::spline_shape`]) is `true`,
+    /// else `Failed`.
+    ///
     /// # Panics
     ///
     /// For the radius types 44, 45, and 75 (task B.3), the type 71 (task B.3), and for three or four positioning
@@ -1241,6 +1245,14 @@ impl<F: Application> System<F> {
             return TStatus::Failed;
         }
         let r = match positioning[..] {
+            // LABEL_36: a regenerated parametric gives 2 × `regenerate_during_compute(true, false)`.
+            [] if self.a_regenerated_parametric(g, false) => {
+                if self.regenerate_during_compute(g, true, false) {
+                    TStatus::Exact
+                } else {
+                    TStatus::Failed
+                }
+            }
             [] => TStatus::Exact,
             [h] => self.g_g_compute(h, prop, not_variable_circle),
             [h1, h2] => self.g_g_g_compute(h1, h2, prop, not_variable_circle),
