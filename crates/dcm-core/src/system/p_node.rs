@@ -323,6 +323,54 @@ impl<F: Application> System<F> {
         Some(p)
     }
 
+    /// `DCM2_g_node::make_parameter_node(d, &p, &added)` (0x857540) on the g node `g`: the internal p node of the d
+    /// node `d` on `g`, as `make_fixed_parameter` (0x85a5a0) makes it. The result is `None` for the result 0 of the
+    /// original, else the p node and the output flag `added` (`true` for a new node). O(n) in the p nodes of `g`.
+    ///
+    /// The steps are those of [`Self::p_node_on_geometry`] with no application part: a p node from before
+    /// ([`Self::existing_p_node`]) gives 1 with no change, a new node gets the inline `initialise` (the counters with
+    /// the flag word 0), and the bits 0 and 3 of +184 stay clear. Thus `DCM2_d_node::clean_up` erases the node, and
+    /// it sends no `erased_node`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::p_node_on_geometry`].
+    pub fn make_parameter_node(&mut self, g: Id<GNode>, d: Id<DNode>) -> Option<(Id<PNode>, bool)> {
+        let [g1, g2] = self.d_node_geometries(d);
+        if g1 == g2 {
+            not_ported(
+                "DCM2_d_node::system(false) in make_parameter_node for a d node with one geometry two times",
+                0x3f_e2b0,
+            );
+        }
+        if let Some(p) = self.existing_p_node(g, d) {
+            return Some((p, false));
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let h = if g == g1 {
+            h1
+        } else if g == g2 {
+            h2
+        } else {
+            not_ported(
+                "DCM2_g_node::find_bond_on_family in make_parameter_node for a geometry that is not a geometry of the d \
+                 node",
+                0x85_7250,
+            )
+        };
+        if !self.combination_ok_for_p_node(g, d) {
+            return None;
+        }
+        let p = self.new_p_node(h);
+        self.p_status_slots_from_current(p);
+        if self.solve_iteration == 1 {
+            let node = &mut self.p_nodes.nodes[p];
+            node.previous_status = [node.status; 2];
+        }
+        self.count_p_node(p);
+        Some((p, true))
+    }
+
     /// The end of `parameter_node` (0x8577a0, the labels 5 and 9): the application pointer +192, the bit 6 of +184
     /// cleared for a pointer that is not null, and the bits 0 and 3 of +184. O(1).
     fn set_p_node_application(&mut self, p: Id<PNode>, ap: AppPtr) {
@@ -1023,6 +1071,25 @@ mod tests {
         assert_eq!(s.p_nodes.nodes[p20].app, AppPtr::from_addr(22));
         // The point of the coincident with the p node: the bit 0x10 of the d node makes the search of 0x854dc0 go on.
         assert_eq!(s.existing_p_node(g[0], d11), Some(p21));
+    }
+
+    #[test]
+    fn make_parameter_node_makes_an_internal_node_once() {
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        let (p, added) = s.make_parameter_node(g[0], d10).expect("a p node");
+        assert!(added);
+        let node = &s.p_nodes.nodes[p];
+        assert_eq!((node.flags, node.app, node.fixed), (0, AppPtr::NULL, FixedState::FREE));
+        let partition = s.partition_of(g[0]);
+        assert_eq!(s.partitions[partition].global_data.p_nodes.free, 1);
+        assert_eq!(s.make_parameter_node(g[0], d10), Some((p, false)));
+        // The point has the alias of a point: the result 0. (The d node 10 has the bit 0x10, thus the original goes on
+        // to a search of 0x854dc0 for its point. The d node 11 has no bit.)
+        assert_eq!(s.make_parameter_node(g[2], d11), None);
+        // The node has no bit 3 of +184, thus the clean up of its d node erases it, with no callback.
+        s.clean_up_p_nodes_of_d(d10);
+        assert!(!s.p_nodes.nodes.contains(p));
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
