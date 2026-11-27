@@ -15,5 +15,8 @@ dcm-core.workspace = true
 dcm-frustum.workspace = true
 dcm.workspace = true
 
+[dev-dependencies]
+d3u.workspace = true
+
 [lints]
 workspace = true

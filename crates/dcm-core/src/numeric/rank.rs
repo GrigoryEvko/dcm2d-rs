@@ -268,6 +268,7 @@ impl<F: Application> System<F> {
             slots: geometry.slots,
             copy: false,
             frustum: None,
+            spline: None,
         };
         let view = self.bond_globals().view;
         let value = match bond.kind {

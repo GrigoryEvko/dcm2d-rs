@@ -566,12 +566,14 @@ impl<F: Application> System<F> {
     /// | 0 (point), 17 | `a1 + partition_concentrics(a1, a4)` |
     /// | 1 (line) | `a1 + partition_parallels(a1, &a3, a4)`, then `a2 += partition_distances(a2)` |
     /// | 2 (circle), 12 | `a1 + partition_concentrics(a1, a4)`, then `a2 += partition_equal_radii(a2, a4)` |
+    /// | 4 thru 6, 16 | `a1 + partition_parallels(a1, &a3, a4)` |
     /// | other | `a1` |
     ///
     /// # Panics
     ///
-    /// For the types 3 to 10 (the ellipses, the other directed types, and the sets): tasks B.3 to B.5. The type 16
-    /// (a linear pattern) goes to `partition_parallels`, which stops for a node that is not a line.
+    /// For the types 4 and 6 thru 10 (the other directed types and the sets): tasks B.3 to B.5.
+    /// The types 5 (a spline) and 16 (a linear pattern) go to `partition_parallels`, which stops for a node that is not
+    /// a line.
     fn partition_geometry(&mut self, g: Id<GNode>, a1: i32, a2: &mut i32, a3: &mut i32, a4: bool, a5: bool) -> i32 {
         let _ = a5;
         *a3 = 0;
@@ -587,8 +589,8 @@ impl<F: Application> System<F> {
                 *a2 += self.partition_equal_radii(g, *a2, a4);
                 class
             }
-            // The linear pattern (16) shares the case of the types 4 to 6.
-            16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
+            // The spline (5) and the linear pattern (16) share the case of the types 4 to 6.
+            5 | 16 => a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None)),
             3 => {
                 let parallel = a1 + i32::from(self.partition_parallels(g, a1, a3, a4, None));
                 let class = parallel + i32::from(self.partition_concentrics(g, parallel, a4, None));

@@ -37,6 +37,16 @@ pub enum Nr1Limits {
         /// The byte +120 of the handler (+192 of the data): the parameter is not mapped
         unmapped: bool,
     },
+    /// The handler of a parametric curve with limits and no extension: `DCM2_parametric::bounds_handler` (slot 199,
+    /// 0x76d300) gives the handler at +456 (a `DCM2_gen_bound_handler`) with the two limits of the curve as the
+    /// bounds. The fields hold the bits of lo and hi, because the type derives `Eq`. Refer to
+    /// [`crate::construct::spline_root`].
+    Curve {
+        /// The bits of the lower limit
+        lo: u64,
+        /// The bits of the upper limit
+        hi: u64,
+    },
 }
 
 /// The geometry of the interface (slot 8, `geom`) for the steps of `DCM2_newtraph_1D` that read it.
@@ -50,14 +60,16 @@ pub struct Nr1Geometry {
 
 impl Nr1Geometry {
     /// `snapped_parameter(t)` (slot 227, 0x307ba0) of the geometry: `DCM2_discontinuity_map::snapped_parameter`
-    /// (0x3c1210). An ellipse has no limits and no discontinuity, thus the result is `t`. O(1).
+    /// (0x3c1210). An ellipse has no limits and no discontinuity, thus the result is `t`. The discontinuity map of a
+    /// spline holds no discontinuity (its `refresh`, 0x3c07b0, writes the count 0 for the type 5), thus the result is
+    /// also `t` (measured in `b3_comsol_spline` and `b3_spline_point`). O(1).
     ///
     /// # Panics
     ///
-    /// For a geometry that is not an ellipse (the discontinuity maps of the curves, task B.3).
+    /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
     fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
-            self.kind == GeometryKind::ELLIPSE,
+            self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
             self.kind.0
         );
@@ -106,6 +118,17 @@ pub trait Nr1Interface {
     /// Slot 8, `geom`: the geometry. `DCM2_solve_1_var::geom` (0x45bf10) gives null.
     fn geometry(&self) -> Option<Nr1Geometry> {
         None
+    }
+
+    /// `DCM2_newtraph_1D::improve_solution()` (0x747980): `nr_solve` calls it after a converged solve of an
+    /// interface with a geometry of the types 4 to 6. The function reads the derivatives of the geometry.
+    ///
+    /// # Panics
+    ///
+    /// The base gives a named panic: an interface with such a geometry must give the function (task B.3).
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        let _ = solver;
+        panic!("DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3")
     }
 }
 
@@ -225,12 +248,13 @@ impl Newton1d {
         if let Some(g) = geometry {
             self.x = g.snapped_parameter(self.x);
         }
-        if !self.initialise(si.limits(), relative) {
+        let limits = si.limits();
+        if !self.initialise(limits, relative) {
             (self.status, self.failure) = (0, 0);
             self.result = self.x;
             return (false, None);
         }
-        self.check_parameters(relative);
+        self.check_parameters(relative, limits);
         self.status = 1;
         self.failure = 0;
         let start = self.x;
@@ -269,10 +293,9 @@ impl Newton1d {
         }
         if matches!(self.status, SOLVED | 5) {
             // `improve_solution` runs only for the status 2 and a geometry of the types 4 to 6.
-            assert!(
-                self.status != SOLVED || !geometry.is_some_and(|g| (4..=6).contains(&g.kind.0)),
-                "DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3"
-            );
+            if self.status == SOLVED && geometry.is_some_and(|g| (4..=6).contains(&g.kind.0)) {
+                si.improve_solution(self);
+            }
             out = self.x;
             self.result = self.x;
             return (true, Some(out));
@@ -317,6 +340,9 @@ impl Newton1d {
     /// `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then
     /// an x less than −ε₁₀ increases by 2π until it is not less (a NaN does not change).
     fn initialise(&mut self, limits: Nr1Limits, relative: f64) -> bool {
+        if let Nr1Limits::Curve { lo, hi } = limits {
+            return crate::construct::spline_root::bracket_parameter(self, f64::from_bits(lo), f64::from_bits(hi));
+        }
         if let Nr1Limits::Ellipse { unmapped } = limits {
             const TAU: f64 = core::f64::consts::TAU;
             (self.lower, self.upper) = (-ELLIPSE_BOUND, ELLIPSE_BOUND);
@@ -356,7 +382,17 @@ impl Newton1d {
     /// solve).
     ///
     /// The two compares are `comisd` with `jbe` (0x747711 and 0x74776c), thus a NaN x is in the bounds.
-    fn check_parameters(&self, relative: f64) {
+    ///
+    /// The bounds of a curve ([`Nr1Limits::Curve`]) do not accept the action of the check: the byte +8 of the action
+    /// stays 0. The relocations of its vtable 0xd97328 (`DCM2_check_discontinuity`) give the base functions
+    /// `handle_bnd`, `handle_c_bnd`, `handle_plim`, `handle_periodic`, and `handle_dcon`, and only `handle_g1_dcon` is
+    /// different. `accept_action` of a curve limit, a curve bound, and a parametric limit calls no base function.
+    /// `gdb` measured the byte 0 at the two limits of the spline of `b3_comsol_spline`. Thus the function changes
+    /// nothing.
+    fn check_parameters(&self, relative: f64, limits: Nr1Limits) {
+        if matches!(limits, Nr1Limits::Curve { .. }) {
+            return;
+        }
         assert!(
             crate::branch::jbe(self.lower + relative, self.x) && crate::branch::jbe(self.x, self.upper - relative),
             "the bound action of DCM2_newtraph_1D::check_parameters (0x7476b0) comes with task B.2 (the bounds of the \

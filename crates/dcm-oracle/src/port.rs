@@ -1417,6 +1417,9 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::Freeze { .. } => "freeze",
         Step::EraseAll => "erase_all",
         Step::Journal { .. } => "journal",
+        Step::DebugXmit { .. } => "debug_xmit",
+        Step::SetHelpPoint { .. } => "set_help_point",
+        Step::SetConstant { .. } => "set_constant",
     }
 }
 
@@ -1510,7 +1513,11 @@ impl PortRunner {
         };
         let mut stop = None;
         for (index, step) in scenario.steps.iter().enumerate() {
-            if let Err(cause) = play.step(step)? {
+            // A step can panic outside `guarded`, for example in the journal guard of `PortPlay::call`: that is also a
+            // stop.
+            let outcome = catch_unwind(AssertUnwindSafe(|| play.step(step)))
+                .unwrap_or_else(|payload| Ok(Err(format!("the port panicked: {}", panic_text(payload.as_ref())))));
+            if let Err(cause) = outcome? {
                 stop = Some(Stop {
                     index,
                     op: op_name(step),
@@ -1622,7 +1629,8 @@ impl PortPlay {
     ///
     /// # Panics
     ///
-    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`).
+    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`). The
+    /// step loop of [`PortRunner::run_with`] gives the panic as a [`Stop`].
     fn call(&self, name: &str, args: Vec<Value>) {
         journal::api_guard(&self.system, name);
         self.system.app.push(Entry::Call {
@@ -1695,6 +1703,27 @@ impl PortPlay {
                     Ok(Entry::Edit {
                         id: *id,
                         values: shape.values().into_iter().map(F64::new).collect(),
+                    })
+                })?;
+                Ok(())
+            }
+            Step::SetHelpPoint {
+                dimension,
+                geometry,
+                point,
+            } => {
+                self.edit(|model| {
+                    model.set_help_point(*dimension, *geometry, *point)?;
+                    Ok(crate::log::help_point_edit(*dimension, *geometry, *point))
+                })?;
+                Ok(())
+            }
+            Step::SetConstant { id, value } => {
+                self.edit(|model| {
+                    model.equation_mut(*id)?.constant = *value;
+                    Ok(Entry::Edit {
+                        id: *id,
+                        values: vec![F64::new(*value)],
                     })
                 })?;
                 Ok(())
@@ -1801,6 +1830,15 @@ impl PortPlay {
                     .map_err(|_| Error::new(format!("the journal path {} has a zero byte", path.display())))?;
                 let opened = self.guarded(|system| journal::journal_by_name(system, Some(&name), *options, *n));
                 opened.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
+            }
+            Step::DebugXmit { n, flush } => {
+                const NAME: &str = "DCM_debug_xmit_opts2";
+                self.call(NAME, vec![Value::Int((*n).into()), Value::Int((*flush).into())]);
+                let path = self.journals.next_with("xmt")?;
+                let name = std::ffi::CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the transmit path {} has a zero byte", path.display())))?;
+                let written = self.guarded(|system| journal::debug_xmit(system, &name, *n, *flush));
+                written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
         })
     }
@@ -2024,14 +2062,15 @@ impl PortPlay {
                 self.finish_return("DCM_add_e", Some(result));
                 self.nodes.insert(id, PortNode::E(added));
             }
-            Some(Node::Term(term)) => return self.add_term(id, term.equation, term.node),
+            Some(Node::Term(term)) => return self.add_term(term.pointer, term.equation, term.node),
             None => {}
         }
         Ok(())
     }
 
-    /// Add the term `id` to the equation `equation`: `DCM_add_v_to_e` for a variable, `DCM_add_g_to_e` for a geometry,
-    /// or `DCM_add_p_to_e` for a p node, as the C runner records them. A null p node gets the record of the C runner.
+    /// Add a term to the equation `equation`: `DCM_add_v_to_e` for a variable, `DCM_add_g_to_e` for a geometry, or
+    /// `DCM_add_p_to_e` for a p node, as the C runner records them. The term gets the application pointer of the id
+    /// `id` (refer to [`crate::model::Term::pointer`]). A null p node gets the record of the C runner.
     fn add_term(&mut self, id: u32, equation: u32, node: u32) -> StepOutcome {
         let Some(PortNode::E(Some(e))) = self.nodes.get(&equation).copied() else {
             self.not_done("add", format!("the node {equation} is not in the system"));

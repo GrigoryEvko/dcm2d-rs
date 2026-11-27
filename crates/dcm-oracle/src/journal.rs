@@ -77,13 +77,8 @@ fn address(token: &str) -> Option<u64> {
     u64::from_str_radix(digits, 16).ok()
 }
 
-/// Return `true` for the time token `(%f)` of `jendl` (0xb6d290).
-fn is_time(token: &str) -> bool {
-    token
-        .strip_prefix('(')
-        .and_then(|rest| rest.strip_suffix(')'))
-        .is_some_and(|number| number.contains('.') && number.parse::<f64>().is_ok())
-}
+/// The time token `(%f)` of `jendl` (0xb6d290), as the COMSOL import reads it.
+use dcm_io::journal::is_time_token as is_time;
 
 /// The index of each address in the normal form.
 #[derive(Debug, Default)]

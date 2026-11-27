@@ -165,8 +165,10 @@ impl<F: Application> System<F> {
     /// `DCM2_h_node::passify()` (0x61db80): the bond goes to the tail of its list, gets the passive state (+52 = 1),
     /// and the active count (+16) of the list decreases by 1. A passive bond does not change. O(1).
     ///
-    /// The t-node twin (`tc_h_node`) is null in the slice: the partition has no type classes.
+    /// First the bond item of the type classes (`tc_h_node`) becomes passive, also for a passive bond
+    /// (`passify_tc_item_of_bond` of the type classes).
     pub fn passify_bond(&mut self, h: Id<Bond>) {
+        self.passify_tc_item_of_bond(h);
         if self.bonds[h].passive {
             return;
         }
@@ -188,8 +190,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_h_node::activate()` (0x61dbf0): a passive bond goes to the head of its list, gets the active state,
-    /// and the active count (+16) increases by 1. O(1).
+    /// and the active count (+16) increases by 1. First the bond item of the type classes becomes active
+    /// (`activate_tc_item_of_bond` of the type classes). O(1).
     pub fn activate_bond(&mut self, h: Id<Bond>) {
+        self.activate_tc_item_of_bond(h);
         if !self.bonds[h].passive {
             return;
         }

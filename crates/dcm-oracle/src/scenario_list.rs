@@ -58,6 +58,8 @@ macro_rules! for_each_scenario {
             j2_c8_options_journal,
             j3_c8_drag_journal,
             j4_two_points_close,
+            j5_xmit_points,
+            j6_xmit_lines_circles,
             k2_not_consistent,
             k2_not_consistent_pre_jiggle,
             k2_not_consistent_single,
@@ -163,6 +165,7 @@ macro_rules! for_each_scenario {
             s5_erase_line_with_dimensions,
             s5_erase_radius,
             two_points,
+            vt_rectangle_sides,
             x1_accessors,
             x1_accessors_equations,
             x1_accessors_incremental,
@@ -177,9 +180,15 @@ macro_rules! for_each_scenario {
             x1_walks,
             x1_walks_equations,
             x1_walks_midpoint,
+            x2_comsol_circles,
+            x2_comsol_fillet,
+            x2_comsol_mirror,
             x2_comsol_model1,
             x2_comsol_model2,
             x2_comsol_model3,
+            x2_comsol_params,
+            x2_comsol_points,
+            x2_comsol_polygon,
         );
     };
 }
