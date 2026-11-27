@@ -21,6 +21,7 @@ pub mod dispatch;
 pub mod driver;
 pub mod ellipse;
 pub mod geometry;
+pub mod identical;
 pub mod midstar;
 pub mod minimum;
 pub mod non_rigid;
