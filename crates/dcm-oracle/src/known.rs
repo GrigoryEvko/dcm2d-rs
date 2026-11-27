@@ -60,7 +60,25 @@
 /// bonds of the members with a variable (v61), and the port wrote 0. With V = 1 (the DISTANCE with its variable),
 /// `locally_numerical_resolvable` (0x909090) gives the code 23, as in the original (measured with `gdb`: LABEL_120 of
 /// `resolvable`, 0x90a110, then `locally_resolvable`).
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The two rows of `x2_comsol_circles`: in the solve of step 2897, `DCM2_zero_diamonds::match_triples` (0x36b930)
+/// finds one zero diamond. Thus `order_stacks` (0x377810) does one abort test (0x377d6b) before the abort test of
+/// `find_all_diamonds` (0x37cfa0). The port does not find the zero diamonds (`strip_zero_diamonds` in
+/// `dcm_core::system::prune`), thus it does one abort test less, and the long run of `abort_dcm` entries of that step
+/// ends one entry early. Measured with `gdb`: the stacks have one entry at the aborts 8825 and 9620, and
+/// `impose_coincidents_from_stacks` (0x37bbf0) gives 0 with no new d node.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "x2_comsol_circles",
+        16626,
+        "task G.7: the zero diamonds of find_all_diamonds (find_triples, match_triples, order_stacks)",
+    ),
+    (
+        "x2_comsol_circles_with_queries",
+        16626,
+        "task G.7: the zero diamonds of find_all_diamonds (find_triples, match_triples, order_stacks)",
+    ),
+];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
 /// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers
