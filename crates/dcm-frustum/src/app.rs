@@ -546,8 +546,8 @@ pub trait Control {
     }
 
     /// Return the pointer of a node that the journal writes, for example in `DCM_erased_node`. The C interface gives
-    /// the C pointer of the node. The default gives a value that no other live node has: the bits 44 thru 46 hold the
-    /// node type, and the bits 4 thru 35 hold the index of the node.
+    /// the C pointer of the node. The default gives a value that no other live node has: the bits 36 thru 38 hold the
+    /// node type, the bits 4 thru 35 hold the index of the node, and the bits 41 thru 46 are set.
     fn journal_node_pointer(&self, node: AnyNode) -> usize {
         let (kind, index) = match node {
             AnyNode::G(n) => (0, n.index()),
@@ -557,7 +557,7 @@ pub trait Control {
             AnyNode::V(n) => (4, n.index()),
             AnyNode::P(n) => (5, n.index()),
         };
-        0x7e00_0000_0000 | (kind << 44) | ((index as usize) << 4)
+        0x7e00_0000_0000 | (kind << 36) | ((index as usize) << 4)
     }
 }
 
@@ -726,6 +726,17 @@ mod tests {
     struct Quiet;
     impl StatusOutput for Quiet {}
     impl Control for Quiet {}
+
+    #[test]
+    fn the_default_journal_pointers_of_two_kinds_are_different() {
+        struct NoAnswer;
+        impl Control for NoAnswer {}
+        let g = AnyNode::G(dcm_types::handles::GNode::new(1).unwrap());
+        let d = AnyNode::D(dcm_types::handles::DNode::new(1).unwrap());
+        assert_eq!(NoAnswer.journal_node_pointer(g), 0x7e00_0000_0010);
+        assert_eq!(NoAnswer.journal_node_pointer(d), 0x7e10_0000_0010);
+        assert_eq!(NoAnswer.registered_function("g_identify"), 0);
+    }
 
     #[test]
     fn control_defaults_agree_with_the_original() {

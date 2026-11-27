@@ -34,6 +34,7 @@
 //! - [`walks`]: the walks from one node to the nodes that it uses, `DCM_get_X_of_Y`, and the lists of the nodes,
 //!   `DCM_list_X_nodes`.
 //! - [`labels`]: the text labels `DCM_set_*_label`, the resets `DCM_reset_*`, and the change marks `DCM_changed_*`.
+//! - [`journal`]: the journal file, `DCM_journal`, `DCM_journal2`, and `DCM_journal_by_name`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -60,6 +61,7 @@ pub mod frustum;
 #[path = "generated/globals.rs"]
 pub mod globals;
 pub mod handles;
+pub mod journal;
 pub mod labels;
 pub mod patterns;
 pub mod query;

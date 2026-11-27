@@ -31,6 +31,7 @@ use std::ffi::CStr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::rc::Rc;
 
+use dcm_core::journal;
 use dcm_core::manager::Resolutions;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
@@ -1239,6 +1240,12 @@ impl Patterns for PortApp {
 }
 
 impl Control for PortApp {
+    /// Return 1 for a callback that the scenario registers, as a function address that is not null, and 0 for the
+    /// others. O(1).
+    fn registered_function(&self, field: &str) -> usize {
+        usize::from(self.registered.contains(field))
+    }
+
     fn abort_dcm(&self, ds: AppPtr) -> bool {
         self.callback(
             "abort_dcm",
@@ -1338,6 +1345,8 @@ pub struct PortRun {
     pub log: Log,
     /// The first step that the port could not do, or `None` if it did all steps
     pub stop: Option<Stop>,
+    /// The text of the journal file of each `journal` step, in the sequence of the steps
+    pub journals: Vec<String>,
 }
 
 /// Return the name of a step, as the scenario file writes it.
@@ -1444,6 +1453,8 @@ impl PortRunner {
         let mut system = System::new(app, linear, size);
         // The C runner gives the application pointer 0 to the system.
         system.ds_app = app_ptr(0);
+        // The C runner registers the callbacks first, and the registration takes a journal line number.
+        journal::register_frustum_functions(&mut system, |_| ());
         let result = system.app.number(PortPointer::System);
         system.app.push(Entry::Return {
             name: name.to_owned(),
@@ -1466,6 +1477,7 @@ impl PortRunner {
         let mut play = PortPlay {
             system,
             nodes: HashMap::new(),
+            journals: crate::runner::JournalFiles::default(),
         };
         let mut stop = None;
         for (index, step) in scenario.steps.iter().enumerate() {
@@ -1492,6 +1504,7 @@ impl PortRunner {
                 entries,
             },
             stop,
+            journals: play.journals.texts(),
         };
         Ok((run, answer))
     }
@@ -1505,11 +1518,12 @@ fn delete(system: System<PortApp>, index: usize) -> Result<(), Stop> {
         name: NAME.to_owned(),
         args: Vec::new(),
     });
-    let app = catch_unwind(AssertUnwindSafe(move || system.delete())).map_err(|payload| Stop {
-        index,
-        op: "delete_dimension_system",
-        cause: format!("the port panicked: {}", panic_text(payload.as_ref())),
-    })?;
+    let app =
+        catch_unwind(AssertUnwindSafe(move || journal::delete(system, System::delete))).map_err(|payload| Stop {
+            index,
+            op: "delete_dimension_system",
+            cause: format!("the port panicked: {}", panic_text(payload.as_ref())),
+        })?;
     app.push(Entry::Return {
         name: NAME.to_owned(),
         out: Vec::new(),
@@ -1541,6 +1555,8 @@ struct PortPlay {
     system: System<PortApp>,
     /// The nodes of the port, by scenario id
     nodes: HashMap<u32, PortNode>,
+    /// The journal files of the run
+    journals: crate::runner::JournalFiles,
 }
 
 /// The outcome of a step: done, or the cause of a stop.
@@ -1560,6 +1576,12 @@ fn app_ptr(id: u32) -> AppPtr {
     AppPtr::from_addr(app_pointer(id).addr())
 }
 
+/// Return the pointer that the journal of the port writes for a node: the default of `Control::journal_node_pointer`.
+/// The port has no C pointers.
+fn journal_pointer(system: &System<PortApp>, node: AnyNode) -> *mut u8 {
+    std::ptr::without_provenance_mut(system.app.journal_node_pointer(node))
+}
+
 impl PortPlay {
     /// Run a function of the port, and give a panic as the cause of a stop.
     fn guarded<R>(&mut self, run: impl FnOnce(&mut System<PortApp>) -> R) -> Result<R, String> {
@@ -1567,8 +1589,13 @@ impl PortPlay {
             .map_err(|payload| format!("the port panicked: {}", panic_text(payload.as_ref())))
     }
 
-    /// Add a call entry.
+    /// Add a call entry. An API call whose journal lines have no port takes its journal line number here.
+    ///
+    /// # Panics
+    ///
+    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`).
     fn call(&self, name: &str, args: Vec<Value>) {
+        journal::api_guard(&self.system, name);
         self.system.app.push(Entry::Call {
             name: name.to_owned(),
             args,
@@ -1725,11 +1752,13 @@ impl PortPlay {
             Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
             Step::ResetNode { id } => self.reset_node(*id),
             Step::Journal { options, n } => {
-                self.call(
-                    "DCM_journal_by_name",
-                    vec![Value::Int((*options).into()), Value::Int((*n).into())],
-                );
-                Err("the port has no journal step yet (task B.7, part a)".to_owned())
+                const NAME: &str = "DCM_journal_by_name";
+                self.call(NAME, vec![Value::Int((*options).into()), Value::Int((*n).into())]);
+                let path = self.journals.next()?;
+                let name = std::ffi::CString::new(path.to_string_lossy().into_owned())
+                    .map_err(|_| Error::new(format!("the journal path {} has a zero byte", path.display())))?;
+                let opened = self.guarded(|system| journal::journal_by_name(system, Some(&name), *options, *n));
+                opened.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
         })
     }
@@ -1788,14 +1817,24 @@ impl PortPlay {
         };
         let args = vec![self.system.app.number(object)];
         self.call(name, args);
-        let status = self.guarded(|system| match object {
-            PortPointer::G(g) => system.status_g(g),
-            PortPointer::D(d) => system.status_d(d),
-            PortPointer::R(r) => system.status_r(r),
-            PortPointer::V(v) => system.status_v(v),
-            PortPointer::E(e) => system.status_e(e),
-            PortPointer::P(p) => system.status_p(p),
-            other => unreachable!("the status step gives a node, not {other:?}"),
+        let status = self.guarded(|system| {
+            let run = |system: &mut System<PortApp>| match object {
+                PortPointer::G(g) => system.status_g(g),
+                PortPointer::D(d) => system.status_d(d),
+                PortPointer::R(r) => system.status_r(r),
+                PortPointer::V(v) => system.status_v(v),
+                PortPointer::E(e) => system.status_e(e),
+                PortPointer::P(p) => system.status_p(p),
+                other => unreachable!("the status step gives a node, not {other:?}"),
+            };
+            let handle = match object {
+                PortPointer::G(g) => g_handle(g),
+                PortPointer::D(d) => d_handle(d),
+                PortPointer::R(r) => r_handle(r),
+                _ => return run(system),
+            };
+            let pointer = journal_pointer(system, handle).addr();
+            journal::status(system, name, pointer, run)
         })?;
         self.finish_return(name, Some(Value::Int(status.into())));
         Ok(())
@@ -1879,7 +1918,14 @@ impl PortPlay {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
-                let added = self.guarded(|system| system.add_g(app_ptr(id)))?;
+                let added = self.guarded(|system| {
+                    let mut added = None;
+                    journal::add_g(system, app_ptr(id).addr(), |s| {
+                        added = s.add_g(app_ptr(id));
+                        added.map_or(std::ptr::null_mut(), |g| journal_pointer(s, g_handle(g)))
+                    });
+                    added
+                })?;
                 let result = added.map_or(Value::Null, |g| self.system.app.number(PortPointer::G(g)));
                 self.finish_return("DCM_add_g", Some(result));
                 self.nodes.insert(id, PortNode::G(added));
@@ -1905,11 +1951,22 @@ impl PortPlay {
                 args.extend(g.iter().map(|&node| self.system.app.number(PortPointer::G(node))));
                 self.call(name, args);
                 let ad = app_ptr(id);
-                let added = self.guarded(|system| match *g.as_slice() {
-                    [g1, g2] => system.add_d(ad, g1, g2),
-                    [g1, g2, g3] => system.add_d3(ad, g1, g2, g3),
-                    [g1, g2, g3, g4] => system.add_d4(ad, g1, g2, g3, g4),
-                    _ => unreachable!("the count of the geometries is 2, 3, or 4"),
+                let added = self.guarded(|system| {
+                    let pointers: Vec<usize> = g
+                        .iter()
+                        .map(|&node| journal_pointer(system, g_handle(node)).addr())
+                        .collect();
+                    let mut added = None;
+                    journal::add_d(system, ad.addr(), &pointers, |system| {
+                        added = match *g.as_slice() {
+                            [g1, g2] => system.add_d(ad, g1, g2),
+                            [g1, g2, g3] => system.add_d3(ad, g1, g2, g3),
+                            [g1, g2, g3, g4] => system.add_d4(ad, g1, g2, g3, g4),
+                            _ => unreachable!("the count of the geometries is 2, 3, or 4"),
+                        };
+                        added.map_or(std::ptr::null_mut(), |d| journal_pointer(system, d_handle(d)))
+                    });
+                    added
                 })?;
                 let result = added.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
                 self.finish_return(name, Some(result));
@@ -2349,7 +2406,15 @@ impl PortPlay {
     fn add_r(&mut self, id: u32, g: Id<GNode>) -> StepOutcome {
         let args = vec![Value::App(id), self.system.app.number(PortPointer::G(g))];
         self.call("DCM_add_r", args);
-        let added = self.guarded(|system| system.add_r(app_ptr(id), g))?;
+        let added = self.guarded(|system| {
+            let pointer = journal_pointer(system, g_handle(g)).addr();
+            let mut added = None;
+            journal::add_r(system, app_ptr(id).addr(), pointer, |s| {
+                added = s.add_r(app_ptr(id), g);
+                added.map_or(std::ptr::null_mut(), |r| journal_pointer(s, r_handle(r)))
+            });
+            added
+        })?;
         let result = added.map_or(Value::Null, |r| self.system.app.number(PortPointer::R(r)));
         self.finish_return("DCM_add_r", Some(result));
         self.nodes.insert(id, PortNode::R(added));
@@ -2369,8 +2434,12 @@ impl PortPlay {
     /// `DCM_STANDARD_SOLVE`.
     fn re_evaluate(&mut self, flag: i32) -> StepOutcome {
         self.call("DCM_re_evaluate", vec![Value::Int(flag.into())]);
-        let result = self.guarded(|system| system.re_evaluate(flag != 0, SolvingMode::StandardSolve))?;
-        let code = ffi::DCM_evaluation_type::from(result).0;
+        let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
+        let code = self.guarded(|system| {
+            journal::re_evaluate(system, 0, 0, flag, mode, |s| {
+                ffi::DCM_evaluation_type::from(s.re_evaluate(flag != 0, SolvingMode::StandardSolve)).0
+            })
+        })?;
         self.finish_return("DCM_re_evaluate", Some(Value::Int(code.into())));
         Ok(())
     }
@@ -2457,7 +2526,10 @@ impl PortPlay {
         };
         let args = vec![self.system.app.number(PortPointer::G(node))];
         self.call("DCM_fix", args);
-        self.guarded(|system| system.fix(node))?;
+        self.guarded(|system| {
+            let pointer = journal_pointer(system, g_handle(node)).addr();
+            journal::fix(system, pointer, |s| s.fix(node));
+        })?;
         self.finish_return("DCM_fix", None);
         Ok(())
     }
@@ -2467,8 +2539,14 @@ impl PortPlay {
     fn constraint_balance(&mut self) -> StepOutcome {
         const NAME: &str = "DCM_constraint_balance";
         self.call(NAME, Vec::new());
-        let (result, counts) = self.guarded(System::constraint_balance)?;
-        let code = ffi::DCM_constraint_balance_result::from(result).0;
+        let (code, counts) = self.guarded(|system| {
+            let outputs = [0_i32; 3];
+            let addresses = [0, 1, 2].map(|k| outputs[k..].as_ptr().addr());
+            journal::constraint_balance(system, addresses, |s| {
+                let (result, counts) = s.constraint_balance();
+                (ffi::DCM_constraint_balance_result::from(result).0, counts)
+            })
+        })?;
         self.system.app.push(Entry::Return {
             name: NAME.to_owned(),
             out: counts.map(|n| Value::Int(n.into())).to_vec(),
@@ -2480,7 +2558,7 @@ impl PortPlay {
     /// `DCM_reset(ds, n)`: `dimension_system::reset` (0x3a88a0) calls the manager reset with (n ≠ 0, true).
     fn reset(&mut self, n: i32) -> StepOutcome {
         self.call("DCM_reset", vec![Value::Int(n.into())]);
-        self.guarded(|system| system.reset_manager(n != 0, true))?;
+        self.guarded(|system| journal::reset(system, n, |s| s.reset_manager(n != 0, true)))?;
         self.finish_return("DCM_reset", None);
         Ok(())
     }
@@ -2490,11 +2568,15 @@ impl PortPlay {
     fn set_option(&mut self, value: i32) -> StepOutcome {
         let option = DcmOption::try_from(ffi::DCM_option(value)).ok();
         self.call("DCM_set_option", vec![Value::Int(value.into())]);
-        if let Some(option) = option
-            && self.system.globals.options.set_public(option)
-        {
-            self.guarded(|system| system.reset_manager(false, false))?;
-        }
+        self.guarded(|system| {
+            journal::set_option(system, value, |s| {
+                if let Some(option) = option
+                    && s.globals.options.set_public(option)
+                {
+                    s.reset_manager(false, false);
+                }
+            });
+        })?;
         self.finish_return("DCM_set_option", None);
         Ok(())
     }
@@ -2516,11 +2598,16 @@ impl PortPlay {
             "DCM_set_option2",
             vec![Value::Int(key.into()), Value::Int(value.into())],
         );
-        let outcome = self.system.globals.options.set_key(key, value, || false);
-        if outcome.reset {
-            self.guarded(|system| system.reset_manager(false, false))?;
-        }
-        self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
+        let code = self.guarded(|system| {
+            journal::set_option2(system, key, value, |s| {
+                let outcome = s.globals.options.set_key(key, value, || false);
+                if outcome.reset {
+                    s.reset_manager(false, false);
+                }
+                ffi::DCM_set_option_return::from(outcome.code).0
+            })
+        })?;
+        self.finish_return("DCM_set_option2", Some(Value::Int(code.into())));
         Ok(())
     }
 }

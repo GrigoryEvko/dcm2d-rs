@@ -805,52 +805,6 @@ pub unsafe extern "C" fn DCM_help_point(
 pub unsafe extern "C" fn DCM_is_evaluated(ds: *mut ffi::dimension_system) -> ffi::DCM_evaluated_outcome {
     crate::not_implemented("DCM_is_evaluated")
 }
-/// `DCM_journal` calls `dimension_system::journal(char const*)`.
-///
-/// Fixed values: argument 1 is the text "dcm.jou".
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal(ds: *mut ffi::dimension_system) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal")
-}
-/// `DCM_journal2` calls `dimension_system::journal(char const*)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal2(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal2")
-}
-/// `DCM_journal_by_name` calls `dimension_system::journal_by_name(char const*, unsigned int, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_journal_by_name(
-    ds: *mut ffi::dimension_system,
-    text: *const core::ffi::c_char,
-    n1: core::ffi::c_uint,
-    n2: core::ffi::c_int,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_journal_by_name")
-}
 /// `DCM_journal_by_ptr` calls `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

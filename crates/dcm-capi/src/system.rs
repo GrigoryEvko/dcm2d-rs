@@ -142,7 +142,11 @@ pub unsafe fn with_system<R>(
     // SAFETY: the busy flag gives this call the only access to the system until the guard drops.
     let system = unsafe { &mut *c_system.system.get() };
     let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
-    caught(name, || work(system)).unwrap_or_else(|| {
+    let journalled = || {
+        dcm_core::journal::api_guard(system, name);
+        work(system)
+    };
+    caught(name, journalled).unwrap_or_else(|| {
         c_system.failed.store(true, Ordering::Relaxed);
         failure
     })
@@ -208,6 +212,7 @@ pub unsafe fn construct_in(
         let ds_app = AppPtr::from_raw(value);
         system.ds_app = ds_app;
         system.app.set_ds_app(ds_app);
+        system.app.set_journal_system(ds.addr());
         Box::into_raw(c_system)
     });
     let Some(c_system) = made else { return false };
@@ -246,7 +251,7 @@ pub unsafe fn destruct(name: &str, ds: *mut ffi::dimension_system) {
     let system = c_system.system.into_inner();
     if !c_system.failed.load(Ordering::Relaxed) {
         let _scope = ApplicationPointerScope::enter(system.ds_app.as_raw());
-        drop(caught(name, move || system.delete()));
+        drop(caught(name, move || dcm_core::journal::delete(system, System::delete)));
     }
     // SAFETY: the caller guarantees that `ds` is an object of this library, thus it has 8 writable bytes.
     unsafe { (*object).system = core::ptr::null_mut() };
@@ -389,8 +394,9 @@ pub unsafe extern "C" fn DCM_register_frustum_functions(
         }
         1
     };
+    let journalled = |s: &mut System<CApp>| dcm_core::journal::register_frustum_functions(s, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, 0, work) }
+    unsafe { with_system(ds, NAME, 0, journalled) }
 }
 
 /// `DCM_enquire_frustum_functions(ds, table)` (0x39af60): `dimension_system::enquire_frustum_functions` (0x3b1b30)

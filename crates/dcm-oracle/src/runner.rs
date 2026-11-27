@@ -212,7 +212,7 @@ impl<'a> Runner<'a> {
 /// The journal files of one run: a new directory in the temporary directory of the system. The drop removes the
 /// directory with its files.
 #[derive(Debug, Default)]
-struct JournalFiles {
+pub(crate) struct JournalFiles {
     /// The directory, after the first journal step
     directory: Option<PathBuf>,
     /// The file of each journal step, in sequence
@@ -222,7 +222,7 @@ struct JournalFiles {
 impl JournalFiles {
     /// Return a new file for a journal step. The first call makes the directory. The library appends to a file name
     /// that the process opened before, thus each run gets a new directory.
-    fn next(&mut self) -> Result<PathBuf, Error> {
+    pub(crate) fn next(&mut self) -> Result<PathBuf, Error> {
         /// The number of the next directory of this process
         static RUNS: AtomicU32 = AtomicU32::new(0);
         let directory = match &self.directory {
@@ -246,7 +246,7 @@ impl JournalFiles {
     }
 
     /// Return the text of each file. A file that the library did not make gives an empty text. O(n) in the bytes.
-    fn texts(&self) -> Vec<String> {
+    pub(crate) fn texts(&self) -> Vec<String> {
         self.files
             .iter()
             .map(|path| std::fs::read(path).map(|bytes| String::from_utf8_lossy(&bytes).into_owned()))

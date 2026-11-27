@@ -1,2 +1,788 @@
 //! The journal of the API calls: the open, the header, the simulated state, the close, and the lines of each method
 //! of `dimension_system` (notes, section 125).
+//!
+//! Each method of `dimension_system` of the original writes its own two lines: the arguments of the C++ method, then
+//! the arguments with the output values and the result. Each function of this module is the journal part of one
+//! method: it takes the line number, writes the first line, runs the work of the caller, and writes the second line.
+//! The layer above the core calls it, because only that layer has the system pointer and the C pointers of the nodes:
+//! the C functions of `dcm-capi`, the C++ methods of `dcm-cpp`, and an application of the core.
+//!
+//! A call of a method with no port of its lines takes its line number with [`api_guard`], and it stops with a named
+//! panic if the journal is open.
+
+use std::ffi::CStr;
+use std::fs::OpenOptions;
+
+use d3u::journal::{JournalFile, Line};
+use dcm_frustum::app::Application;
+use dcm_types::texts;
+
+use crate::system::System;
+
+/// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text.
+pub const PORTED_API: [&str; 19] = [
+    "DCM_add_d",
+    "DCM_add_d3",
+    "DCM_add_d4",
+    "DCM_add_g",
+    "DCM_add_r",
+    "DCM_constraint_balance",
+    "DCM_delete_dimension_system",
+    "DCM_fix",
+    "DCM_journal",
+    "DCM_journal2",
+    "DCM_journal_by_name",
+    "DCM_re_evaluate",
+    "DCM_register_frustum_functions",
+    "DCM_reset",
+    "DCM_set_option",
+    "DCM_set_option2",
+    "DCM_status_d",
+    "DCM_status_g",
+    "DCM_status_r",
+];
+
+/// The C++ methods of `dcm-cpp` with their own path, whose lines have a port.
+const PORTED_METHODS: [&str; 1] = ["dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)"];
+
+/// The bit `DCM_JOU_OPT_ON`.
+const ON: u32 = 1;
+/// The bit `DCM_JOU_OPT_XMIT`.
+const XMIT: u32 = 2;
+/// The bit `DCM_JOU_OPT_XMIT_INC`.
+const XMIT_INC: u32 = 4;
+/// The bit `DCM_JOU_OPT_XMIT_START`.
+const XMIT_START: u32 = 8;
+/// The bit `DCM_JOU_OPT_FRU_OFF`.
+const FRU_OFF: u32 = 16;
+/// The bit `DCM_JOU_OPT_MATHS_FRU_ON`.
+const MATHS_FRU_ON: u32 = 32;
+/// The bit `DCM_JOU_OPT_FLUSH_OFF`.
+const FLUSH_OFF: u32 = 64;
+
+/// The keys of the options in the order of the option table that `fake_state` walks (measured in a journal: 10440,
+/// 10180, 10200, 10040, 17703). The order of the other keys is not known.
+const OPTION_ORDER: [i32; 5] = [10440, 10180, 10200, 10040, 17703];
+
+/// Return `true` if the API entry `name` has a port of its lines.
+#[must_use]
+pub fn ported(name: &str) -> bool {
+    PORTED_API.contains(&name) || PORTED_METHODS.contains(&name)
+}
+
+/// Take the line number of the API call `name` if its lines have no port, and stop if the journal is open. Each C
+/// function calls it before its work. O(n) in the 20 names.
+///
+/// # Panics
+///
+/// If the lines of `name` have no port and the journal is open.
+pub fn api_guard<F>(s: &System<F>, name: &str) {
+    if ported(name) {
+        return;
+    }
+    let journaller = s.app.journaller();
+    journaller.next_line();
+    assert!(
+        !journaller.is_open(),
+        "the journal lines of the API call {name} (dimension_system) have no port (task B.7, part a)"
+    );
+}
+
+/// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the
+/// tokens of `second`.
+fn api<F, R>(
+    s: &mut System<F>,
+    name: &'static str,
+    first: impl FnOnce(&mut Line<'_>),
+    work: impl FnOnce(&mut System<F>) -> R,
+    second: impl FnOnce(&mut Line<'_>, &R),
+) -> R {
+    let mut call = s.app.journaller().call(name, s.app.journal_system());
+    call.line(first);
+    let result = work(s);
+    call.line(|l| second(l, &result));
+    result
+}
+
+/// Write an enum value with the text function of its C enum.
+fn enumeration(l: &mut Line<'_>, text: fn(i32) -> Option<&'static str>, value: i32) {
+    l.enumeration(text(value), value);
+}
+
+/// Write the journal options: `[`, `DCM_JOU_OPT_OFF` if `DCM_JOU_OPT_ON` is not set, the names of the set bits 1 thru
+/// 64 with `|` between them, and `]` (`journal_options`, 0x669820).
+fn options(l: &mut Line<'_>, value: u32) {
+    l.token("[");
+    let mut first = true;
+    let mut name = |l: &mut Line<'_>, text: &str| {
+        if !first {
+            l.token("|");
+        }
+        first = false;
+        l.token(text);
+    };
+    if value & ON == 0 {
+        name(l, "DCM_JOU_OPT_OFF");
+    }
+    for bit in [ON, XMIT, XMIT_INC, XMIT_START, FRU_OFF, MATHS_FRU_ON, FLUSH_OFF] {
+        if value & bit != 0 {
+            let text = texts::DCM_journal_options(i32::from(u8::try_from(bit).unwrap_or(0))).unwrap_or("");
+            name(l, text);
+        }
+    }
+    l.token("]");
+}
+
+/// The fields of the frustum table in the order of its journal writer (0x667bb0, measured in a journal). The order
+/// is not the order of the fields of `DCM_frustum_functions`.
+pub const TABLE_ORDER: [&str; 122] = [
+    "g_identify",
+    "point_point",
+    "line_point",
+    "line_direction",
+    "circle_center",
+    "circle_radius",
+    "set_radius",
+    "ellipse_center",
+    "ellipse_direction",
+    "ellipse_major_radius",
+    "ellipse_minor_radius",
+    "set_major_radius",
+    "set_minor_radius",
+    "circle_allow_zero_radius",
+    "circle_allow_inversion",
+    "transform",
+    "scale_transform",
+    "bi_scale_transform",
+    "dimension_type",
+    "equal_value_dimension_type",
+    "dimension_value",
+    "directed_distance",
+    "dimension_point",
+    "dimension_point_update",
+    "equal_distance_dimension_point",
+    "equal_distance_dimension_point_update",
+    "pattern_multiplier",
+    "pattern_2d_multipliers",
+    "pattern_value_update",
+    "pattern_2d_value_update",
+    "size_transform",
+    "pattern_start_value",
+    "pattern_2d_start_value",
+    "size_start_value",
+    "circle_inverted",
+    "circle_just_inverted",
+    "parametric_limits",
+    "parametric_period",
+    "parametric_evaluator",
+    "parametric_direction",
+    "parametric_regenerate",
+    "parametric_undo_regenerate",
+    "parametric_n_discons",
+    "parametric_discon_data",
+    "p_node_discon_side",
+    "parametric_extension_data",
+    "parametric_extension_parameters",
+    "parametric_extension_evaluator",
+    "dimension_parameter",
+    "dimension_parameters",
+    "dimension_parameter_update",
+    "dimension_parameters_update",
+    "equal_distance_dimension_parameter",
+    "equal_distance_dimension_parameter_update",
+    "ellipse_dimension_parameter",
+    "offset_orientation",
+    "offset_distance",
+    "update_offset_data",
+    "spline_update",
+    "spline_changed",
+    "spline_status",
+    "conic_update",
+    "conic_changed",
+    "variable_start_value",
+    "variable_new_value",
+    "variable_dist_start_sign",
+    "variable_angle_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value",
+    "equation_derivative_value",
+    "equation_p_node_derivative_value",
+    "equation_residual",
+    "inequality_minimum",
+    "inequality_maximum",
+    "g_status",
+    "new_underdefined_status",
+    "v_status",
+    "d_status",
+    "e_status",
+    "p_status",
+    "abort_dcm",
+    "abort",
+    "resolve_zero_diamond",
+    "equal_derivative_alignment",
+    "tangent_alignment",
+    "normal_alignment",
+    "dimension_alignment",
+    "symmetry_alignment",
+    "circular_pattern_alignment",
+    "dimension_rigid",
+    "winding_angle_start_value",
+    "winding_angle_new_value",
+    "g_transform_bias",
+    "v_transform_bias",
+    "autodim_weight",
+    "autodim_dir_weight",
+    "automatic_dimension",
+    "automatic_dir_dimension",
+    "autocon_weight",
+    "autocon_weight3",
+    "automatic_class",
+    "automatic_constraint",
+    "automatic_constraint3",
+    "deduced_class",
+    "deduced_constraint",
+    "deduced_constraint4",
+    "erased_node",
+    "integration_debug_message",
+    "debug_message",
+    "scaling_centre",
+    "scale_direction",
+    "relative_transform_transform",
+    "copy_transform",
+    "update_copy_transform",
+    "dimension_half_space",
+    "equal_distance_half_space",
+    "dd_alignment",
+    "d_satisfied_status",
+    "r_satisfied_status",
+    "e_satisfied_status",
+    "run_multiple_tasks",
+];
+
+/// Write the frustum table of the application: `&{ { "name" PTR } ... }` in the order of [`TABLE_ORDER`]
+/// (0x667bb0). O(n) in the 122 fields.
+fn frustum_table<F: Application>(l: &mut Line<'_>, app: &F) {
+    l.token("&{");
+    for field in TABLE_ORDER {
+        l.token("{")
+            .quoted(Some(field.as_bytes()))
+            .pointer(app.registered_function(field))
+            .token("}");
+    }
+    l.token("}");
+}
+
+/// The machine lines of the header (`D3U_UTILITY_procid::full_info`). The port writes one line: the lines change with
+/// the machine, and the oracle removes them.
+const MACHINE_LINES: &str = "#\n# Platform: the Rust port dcm-rs\n#\n";
+
+/// Open the journal file `name` and write the header, the simulated construction, and the simulated state:
+/// `open_journal_file` (0x698840), `jou_header` (0x39b410), `jou_init` (0x39b620), and `fake_state` (0x39b8a0).
+///
+/// An empty name gives the null journal file: no text, but the line counter continues. A name that this system opened
+/// before gets the new text at its end. If the file cannot be opened, no journal is open.
+///
+/// # Panics
+///
+/// For a model with nodes, for an option with no known place in the option table, and for `DCM_JOU_OPT_MATHS_FRU_ON`:
+/// these parts have no port (task B.7).
+fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_section: bool) {
+    let text = String::from_utf8_lossy(name).into_owned();
+    let journaller = s.app.journaller().clone();
+    assert!(
+        options & MATHS_FRU_ON == 0,
+        "the journal of the maths frustum has no port (task B.7, part a)"
+    );
+    let out: Box<dyn std::io::Write + Send> = if name.is_empty() {
+        Box::new(std::io::sink())
+    } else {
+        let append = journaller.opened_before(&text);
+        let file = OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(append)
+            .truncate(!append)
+            .open(&text);
+        match file {
+            Ok(file) => Box::new(file),
+            Err(_) => return,
+        }
+    };
+    journaller.open(&text, JournalFile::new(out, options & FLUSH_OFF == 0));
+    journaller.set_frustum(options & FRU_OFF == 0);
+    journaller.with_file(|file| {
+        file.write_string("# DCM journal file. Copyright 2025 Siemens.\n");
+        file.write_string("# DCM2 version 78.3.0\n");
+        file.write_string("# DCM2 Build Date/Time Mar 27 2025 10:10:38\n");
+        file.write_string(MACHINE_LINES);
+    });
+    if let Some((linear, size)) = s.globals.requested {
+        let warning = format!(
+            "# Warning: Out of bounds resolutions res_linear = {}, size = {}.\n# \n",
+            d3u::journal::g_text(linear),
+            d3u::journal::g_text(size)
+        );
+        journaller.with_file(|file| file.write_string(&warning));
+    }
+    let resolutions = s.globals.resolutions;
+    let app = if s.ds_app.addr() == s.app.journal_system() {
+        0
+    } else {
+        s.ds_app.addr()
+    };
+    let write = |l: &mut Line<'_>| {
+        l.double(resolutions.linear)
+            .double(resolutions.linear / resolutions.angular)
+            .pointer(app);
+    };
+    api(s, "DCM_dimension_system", write, |_| (), |l, ()| write(l));
+    assert!(
+        s.g_nodes.is_empty() && s.d_nodes.is_empty() && s.r_nodes.is_empty() && s.e_nodes.is_empty(),
+        "jou_init (0x39b620): the journal of a model with nodes has no port (task B.7, part a)"
+    );
+    let _ = start_section;
+    fake_state(s);
+}
+
+/// Write the simulated state: the frustum table, the maths table, and each option with a value that is not its
+/// default (`fake_state`, 0x39b8a0). O(n) in the options.
+///
+/// # Panics
+///
+/// For an option with no known place in the option table (task B.7).
+fn fake_state<F: Application>(s: &mut System<F>) {
+    let table = |l: &mut Line<'_>, s: &System<F>| frustum_table(l, &*s.app);
+    let mut call = s
+        .app
+        .journaller()
+        .call("DCM_register_frustum_functions0", s.app.journal_system());
+    call.line(|l| table(l, s));
+    call.line(|l| {
+        table(l, s);
+        l.returning().boolean(1);
+    });
+    drop(call);
+    let maths = |l: &mut Line<'_>| {
+        l.token("&{");
+        for name in ["dgesv", "dgesdd", "dgels", "maths_get_version"] {
+            l.token("{").quoted(Some(name.as_bytes())).pointer(0).token("}");
+        }
+        l.token("}");
+    };
+    api(
+        s,
+        "DCM_register_maths_frustum_functions",
+        maths,
+        |_| (),
+        |l, ()| {
+            maths(l);
+            l.returning().boolean(1);
+        },
+    );
+    let changed: Vec<(i32, i32)> = crate::options::REGISTRATIONS
+        .iter()
+        .filter_map(|spec| {
+            let value = s.globals.options.raw(spec.key)?;
+            (value != spec.default).then_some((spec.key, value))
+        })
+        .collect();
+    for (key, _) in &changed {
+        assert!(
+            OPTION_ORDER.contains(key),
+            "fake_state (0x39b8a0): the place of the option {key} in the option table is not known (task B.7)"
+        );
+    }
+    for key in OPTION_ORDER {
+        if let Some(&(_, value)) = changed.iter().find(|(known, _)| *known == key) {
+            let write = |l: &mut Line<'_>| {
+                l.int(key).int(value);
+            };
+            api(
+                s,
+                "DCM_set_option2",
+                write,
+                |_| (),
+                |l, ()| {
+                    write(l);
+                    l.returning();
+                    enumeration(l, texts::DCM_set_option_return, 0);
+                },
+            );
+        }
+    }
+}
+
+/// `dimension_system::journal_by_name(const char *, unsigned int, int)` (0x3b1fb0): open or close the journal file.
+/// The result is `true` if the option `DCM_JOU_OPT_ON` is set.
+///
+/// # Panics
+///
+/// For the option `DCM_JOU_OPT_MATHS_FRU_ON` and for a model with nodes (refer to the open).
+pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, options: u32, n: i32) -> bool {
+    let mut options = if options & XMIT_INC != 0 {
+        options | XMIT
+    } else {
+        options
+    };
+    match name {
+        None => options = 0,
+        Some(text) if !(1..=4095).contains(&text.to_bytes().len()) => return false,
+        Some(_) => {}
+    }
+    let journaller = s.app.journaller().clone();
+    journaller.set_options(options, n);
+    let bytes = name.map(CStr::to_bytes);
+    if options & ON != 0 && !(journaller.is_open() && journaller.open_name().as_deref().map(str::as_bytes) == bytes) {
+        open(s, bytes.unwrap_or_default(), options, options & XMIT_START != 0);
+    }
+    let on = options & ON != 0;
+    let write = |l: &mut Line<'_>| {
+        l.quoted(bytes);
+        options_and_n(l, options, n);
+    };
+    api(
+        s,
+        "DCM_journal_by_name",
+        write,
+        |_| (),
+        |l, ()| {
+            write(l);
+            l.returning().boolean(i32::from(on));
+        },
+    );
+    if !on {
+        journaller.close();
+    }
+    on
+}
+
+/// Write the options and the count of `journal_by_name`.
+fn options_and_n(l: &mut Line<'_>, value: u32, n: i32) {
+    options(l, value);
+    l.int(n);
+}
+
+/// `dimension_system::journal(const char *)` (0x3b2670): open the journal with `DCM_JOU_OPT_ON` if no journal is
+/// open, and give `true`. Else write the entry, close the journal, and give `false`. The entry is `DCM_journal ( )`
+/// for the name `dcm.jou` or an empty name, and `DCM_journal2 ( "name" )` for a different name.
+///
+/// # Panics
+///
+/// For a model with nodes (refer to the open).
+pub fn journal<F: Application>(s: &mut System<F>, name: &CStr) -> bool {
+    let bytes = name.to_bytes();
+    let opens = !s.app.journaller().is_open();
+    if opens {
+        s.app.journaller().set_options(ON, 0);
+        open(s, bytes, ON, false);
+    }
+    let short = bytes.is_empty() || bytes == b"dcm.jou";
+    let entry = if short { "DCM_journal" } else { "DCM_journal2" };
+    let write = |l: &mut Line<'_>| {
+        if !short {
+            l.quoted(Some(bytes));
+        }
+    };
+    api(
+        s,
+        entry,
+        write,
+        |_| (),
+        |l, ()| {
+            write(l);
+            l.returning().boolean(i32::from(opens));
+        },
+    );
+    if !opens {
+        s.app.journaller().close();
+    }
+    opens
+}
+
+/// `dimension_system::register_frustum_functions(DCM_frustum_functions *)` (0x3b16a0): the line number of the call.
+///
+/// # Panics
+///
+/// If the journal is open: the lines of a registration in a journal have no port (task B.7, part a).
+pub fn register_frustum_functions<F, R>(s: &mut System<F>, work: impl FnOnce(&mut System<F>) -> R) -> R {
+    let call = s
+        .app
+        .journaller()
+        .call("DCM_register_frustum_functions", s.app.journal_system());
+    assert!(
+        !call.writes(),
+        "the journal lines of DCM_register_frustum_functions in an open journal have no port (task B.7, part a)"
+    );
+    drop(call);
+    work(s)
+}
+
+/// `dimension_system::set_option(DCM_option)` (0x3b0fe0).
+pub fn set_option<F>(s: &mut System<F>, option: i32, work: impl FnOnce(&mut System<F>)) {
+    let write = |l: &mut Line<'_>| enumeration(l, texts::DCM_option, option);
+    api(s, "DCM_set_option", write, work, |l, ()| write(l));
+}
+
+/// `dimension_system::set_option(int, int)` (0x3b1160). The work gives the `DCM_set_option_return` value.
+pub fn set_option2<F>(s: &mut System<F>, key: i32, value: i32, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
+    let write = |l: &mut Line<'_>| {
+        l.int(key).int(value);
+    };
+    api(s, "DCM_set_option2", write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_set_option_return, result);
+    })
+}
+
+/// `dimension_system::add_g(void *)` (0x39ca60). The work gives the C pointer of the new node, or null.
+pub fn add_g<F, T>(s: &mut System<F>, app: usize, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(app);
+    };
+    api(s, "DCM_add_g", write, work, |l, result| {
+        write(l);
+        l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::add_d(void *, g_node * ...)` with two, three, or four g nodes (0x39f400, 0x39f7e0, 0x39f9f0): the
+/// entries `DCM_add_d`, `DCM_add_d3`, and `DCM_add_d4`. The work gives the C pointer of the new node, or null.
+///
+/// # Panics
+///
+/// For a count of g nodes that is not 2, 3, or 4.
+pub fn add_d<F, T>(s: &mut System<F>, app: usize, gs: &[usize], work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    let name = match gs.len() {
+        2 => "DCM_add_d",
+        3 => "DCM_add_d3",
+        4 => "DCM_add_d4",
+        n => panic!("dimension_system::add_d has no form with {n} g nodes"),
+    };
+    let write = |l: &mut Line<'_>| {
+        l.pointer(app);
+        for &g in gs {
+            l.pointer(g);
+        }
+    };
+    api(s, name, write, work, |l, result| {
+        write(l);
+        l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::add_r(void *, g_node *)` (0x39fe60). The work gives the C pointer of the new node, or null.
+pub fn add_r<F, T>(s: &mut System<F>, app: usize, g: usize, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(app).pointer(g);
+    };
+    api(s, "DCM_add_r", write, work, |l, result| {
+        write(l);
+        l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::fix(g_node *)`.
+pub fn fix<F>(s: &mut System<F>, g: usize, work: impl FnOnce(&mut System<F>)) {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(g);
+    };
+    api(s, "DCM_fix", write, work, |l, ()| write(l));
+}
+
+/// `dimension_system::reset(int)`: the argument is a Boolean in the journal (`DCM_reset ( FALSE )`).
+pub fn reset<F>(s: &mut System<F>, n: i32, work: impl FnOnce(&mut System<F>)) {
+    let write = |l: &mut Line<'_>| {
+        l.boolean(n);
+    };
+    api(s, "DCM_reset", write, work, |l, ()| write(l));
+}
+
+/// `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0). The work gives the
+/// `DCM_evaluation_type` value.
+///
+/// # Panics
+///
+/// For a list of g nodes: the array writer of the nodes has no port (task B.7).
+pub fn re_evaluate<F>(
+    s: &mut System<F>,
+    n: i32,
+    gns: usize,
+    flag: i32,
+    mode: i32,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    assert!(
+        n == 0 || !s.app.journaller().is_open(),
+        "the journal of re_evaluate with a node list has no port (task B.7)"
+    );
+    let write = |l: &mut Line<'_>| {
+        l.int(n).pointer(gns).boolean(flag);
+        enumeration(l, texts::DCM_solving_mode, mode);
+    };
+    api(s, "DCM_re_evaluate", write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, texts::DCM_evaluation_type, result);
+    })
+}
+
+/// `dimension_system::constraint_balance(int *, int *, int *)`. `outputs` gives the three output pointers. The work
+/// gives the `DCM_constraint_balance_result` value and the three counts.
+pub fn constraint_balance<F>(
+    s: &mut System<F>,
+    outputs: [usize; 3],
+    work: impl FnOnce(&mut System<F>) -> (i32, [i32; 3]),
+) -> (i32, [i32; 3]) {
+    let first = |l: &mut Line<'_>| {
+        for pointer in outputs {
+            l.pointer(pointer);
+        }
+    };
+    api(s, "DCM_constraint_balance", first, work, |l, (result, counts)| {
+        for count in counts {
+            l.contents(&count.to_string());
+        }
+        l.returning();
+        enumeration(l, texts::DCM_constraint_balance_result, *result);
+    })
+}
+
+/// `dimension_system::status(g_node *)`, `status(d_node *)`, and `status(r_node *)`: the entries `DCM_status_g`,
+/// `DCM_status_d`, and `DCM_status_r`. The work gives the status value.
+///
+/// # Panics
+///
+/// For an entry name that is not one of the three.
+pub fn status<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
+    let text: fn(i32) -> Option<&'static str> = match name {
+        "DCM_status_g" => texts::g_node_status,
+        "DCM_status_d" | "DCM_status_r" => texts::d_node_status,
+        _ => panic!("the entry {name} is not a status entry"),
+    };
+    let write = |l: &mut Line<'_>| {
+        l.pointer(node);
+    };
+    api(s, name, write, work, |l, &result| {
+        write(l);
+        l.returning();
+        enumeration(l, text, result);
+    })
+}
+
+/// The destructor of `dimension_system` (0x39c6f0): the entry `DCM_delete_dimension_system ( )` around the delete,
+/// then the close of the journal.
+pub fn delete<F, R>(s: System<F>, work: impl FnOnce(System<F>) -> R) -> R {
+    let journaller = s.app.journaller().clone();
+    let mut call = journaller.call("DCM_delete_dimension_system", s.app.journal_system());
+    call.line(|_| {});
+    let result = work(s);
+    call.line(|_| {});
+    drop(call);
+    journaller.close();
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::TestApp;
+
+    /// Return the text of a file, and remove it.
+    fn take(path: &std::path::Path) -> String {
+        let text = std::fs::read_to_string(path).expect("read the journal");
+        std::fs::remove_file(path).expect("remove the journal");
+        text
+    }
+
+    #[test]
+    fn the_table_order_has_each_field_one_time() {
+        let mut order = TABLE_ORDER.to_vec();
+        order.sort_unstable();
+        let mut fields: Vec<&str> = dcm_frustum::FIELDS.iter().map(|field| field.name).collect();
+        fields.sort_unstable();
+        assert_eq!(order, fields);
+    }
+
+    #[test]
+    fn a_journal_has_the_header_the_simulated_state_and_the_entries() {
+        let directory = std::env::temp_dir().join(format!("dcm-core-journal-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).expect("make the directory");
+        let path = directory.join("a.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("a path with no zero byte");
+        let mut app = TestApp::default();
+        app.shapes
+            .insert(0xdc0_0010, crate::system::test_app::Shape::Point([3.5, -2.0]));
+        let mut s = System::new(app, 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        register_frustum_functions(&mut s, |_| ());
+        assert!(journal_by_name(&mut s, Some(&name), 1, 0));
+        let g = add_g(&mut s, 0xdc0_0010, |s| {
+            let added = s.add_g(dcm_types::AppPtr::from_addr(0xdc0_0010));
+            std::ptr::without_provenance_mut::<u8>(usize::from(added.is_some()) * 0x20)
+        });
+        assert_eq!(g.addr(), 0x20);
+        api_guard(&s, "DCM_status_g");
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| api_guard(&s, "DCM_evaluate")));
+        assert!(text.is_err(), "an API call with no port of its lines stops");
+        delete(s, |s| drop(s.delete()));
+        let text = take(&path);
+        let _ = std::fs::remove_dir(&directory);
+        assert!(text.lines().all(|line| line.len() <= 119));
+        let text = text.replace("\\\n", "");
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(
+            lines[..5],
+            [
+                "# DCM journal file. Copyright 2025 Siemens.",
+                "# DCM2 version 78.3.0",
+                "# DCM2 Build Date/Time Mar 27 2025 10:10:38",
+                "#",
+                "# Platform: the Rust port dcm-rs",
+            ]
+        );
+        assert_eq!(
+            lines[6],
+            "1 %0x10 -> DCM_dimension_system ( 1e-08 999.99999999999989 NULL )"
+        );
+        assert!(lines[7].starts_with("1 %0x10 -> DCM_dimension_system ( 1e-08 999.99999999999989 NULL ) ("));
+        assert!(lines[8].starts_with("2 %0x10 -> DCM_register_frustum_functions0 ( &{ { \"g_identify\" NULL }"));
+        assert_eq!(
+            lines[12],
+            format!(
+                "4 %0x10 -> DCM_journal_by_name ( \"{}\" [ DCM_JOU_OPT_ON ] 0 )",
+                path.display()
+            )
+        );
+        let untimed: Vec<&str> = lines[14..20]
+            .iter()
+            .map(|line| line.rsplit_once(" (0.").map_or(*line, |(head, _)| head))
+            .collect();
+        assert_eq!(
+            untimed[..3],
+            [
+                "5 %0x10 -> DCM_add_g ( %0xdc00010 )",
+                "    6 DCM_g_identify ( %0xdc00010 )",
+                "    6 DCM_g_identify ( %0xdc00010 ) : DCM_POINT",
+            ]
+        );
+        assert!(untimed[3].starts_with("    7 DCM_point_point ( %0x7"), "{}", untimed[3]);
+        assert_eq!(
+            untimed[4..],
+            [
+                "    7 DCM_point_point ( &( 3.5 -2 ) %0xdc00010 )",
+                "5 %0x10 -> DCM_add_g ( %0xdc00010 ) : %0x20",
+            ]
+        );
+        assert_eq!(lines[20], "9 %0x10 -> DCM_delete_dimension_system ( )");
+        assert_eq!(
+            lines[21],
+            "    10 DCM_erased_node ( DCM_G_NODE %0x7e0000000010 %0xdc00010 )"
+        );
+        assert_eq!(lines[22], "    # No function registered - using default.");
+        assert!(lines[23].starts_with("    10 DCM_erased_node ( DCM_G_NODE %0x7e0000000010 %0xdc00010 ) ("));
+        assert!(lines[24].starts_with("9 %0x10 -> DCM_delete_dimension_system ( ) ("));
+        assert_eq!(lines.len(), 25);
+    }
+}

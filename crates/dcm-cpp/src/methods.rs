@@ -202,15 +202,17 @@ pub unsafe extern "C" fn re_evaluate(
     solving_mode_value: ffi::DCM_solving_mode,
 ) -> ffi::DCM_evaluation_type {
     const METHOD: &str = "dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)";
-    let _ = gns;
     let work = |system: &mut System<CApp>| {
         no_node_list(METHOD, n);
-        system
-            .re_evaluate(flag != 0, solving_mode(METHOD, solving_mode_value))
-            .into()
+        let result = system.re_evaluate(flag != 0, solving_mode(METHOD, solving_mode_value));
+        ffi::DCM_evaluation_type::from(result).0
+    };
+    let journalled = |s: &mut System<CApp>| {
+        let result = dcm_core::journal::re_evaluate(s, n, gns.addr(), flag, solving_mode_value.0, work);
+        ffi::DCM_evaluation_type(result)
     };
     // SAFETY: the caller guarantees a live object of this library.
-    unsafe { system::with_system(this, METHOD, ABORTED, work) }
+    unsafe { system::with_system(this, METHOD, ABORTED, journalled) }
 }
 
 /// Define methods that call a C function of `dcm-capi` with `this` as the system and with the same arguments.
@@ -647,6 +649,6 @@ object_second! {
 forward! {
     /// `dimension_system::journal_by_name(const char *, unsigned int, int)` (0x3b1fb0). Refer to
     /// `DCM_journal_by_name` (0x39b250).
-    journal_by_name = "_ZN16dimension_system15journal_by_nameEPKcji" => dcm_capi::stubs::DCM_journal_by_name:
+    journal_by_name = "_ZN16dimension_system15journal_by_nameEPKcji" => dcm_capi::journal::DCM_journal_by_name:
         fn(text: *const core::ffi::c_char, n1: core::ffi::c_uint, n2: c_int) -> c_int;
 }

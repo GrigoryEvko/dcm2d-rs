@@ -3,6 +3,7 @@
 
 use core::ffi::c_int;
 
+use dcm_core::journal;
 use dcm_core::system::System;
 use dcm_core::system::drag::Drag;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode, UndoMode};
@@ -38,9 +39,13 @@ pub unsafe extern "C" fn DCM_evaluate(ds: *mut ffi::dimension_system) -> ffi::DC
 /// `ds` must be a live system of this library.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_re_evaluate(ds: *mut ffi::dimension_system, n: c_int) -> ffi::DCM_evaluation_type {
-    let work = |system: &mut System<CApp>| system.re_evaluate(n != 0, SolvingMode::StandardSolve).into();
+    let work = |system: &mut System<CApp>| {
+        ffi::DCM_evaluation_type::from(system.re_evaluate(n != 0, SolvingMode::StandardSolve)).0
+    };
+    let mode = ffi::DCM_solving_mode::from(SolvingMode::StandardSolve).0;
+    let journalled = |s: &mut System<CApp>| ffi::DCM_evaluation_type(journal::re_evaluate(s, 0, 0, n, mode, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_re_evaluate", ABORTED, work) }
+    unsafe { with_system(ds, "DCM_re_evaluate", ABORTED, journalled) }
 }
 
 /// `DCM_reset(ds, n)` (0x39aca0): `dimension_system::reset(int)` (0x3a88a0) calls the virtual
@@ -52,8 +57,9 @@ pub unsafe extern "C" fn DCM_re_evaluate(ds: *mut ffi::dimension_system, n: c_in
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_reset(ds: *mut ffi::dimension_system, n: c_int) {
     let work = |system: &mut System<CApp>| system.reset_manager(n != 0, true);
+    let journalled = |s: &mut System<CApp>| journal::reset(s, n, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_reset", (), work) }
+    unsafe { with_system(ds, "DCM_reset", (), journalled) }
 }
 
 /// `DCM_undo_evaluation(ds, undo_mode)` (0x39adc0): `dimension_system::undo_evaluation(DCM_undo_mode)` (0x3aabc0)

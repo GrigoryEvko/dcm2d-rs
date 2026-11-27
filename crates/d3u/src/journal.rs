@@ -65,6 +65,12 @@ pub fn double_text(value: f64) -> String {
     c_format(c"%.17g", value)
 }
 
+/// Return the C text `%g` of a `double`, as the warning of `jou_init` (0x39b620) writes it.
+#[must_use]
+pub fn g_text(value: f64) -> String {
+    c_format(c"%g", value)
+}
+
 /// The line wrapper: `D3U_line_wrapper::write` (0xb6b3e0). It keeps the bytes of one line until the line end, and it
 /// breaks a line that does not fit into [`WIDTH`] bytes with the line end.
 #[derive(Debug)]
@@ -203,6 +209,10 @@ struct State {
     clock: Box<dyn Clock>,
     /// The frustum calls write lines (globals +144: not `DCM_JOU_OPT_FRU_OFF`)
     frustum: bool,
+    /// The name of the open file
+    name: String,
+    /// The journal options and the count of `set_jou_opts` (manager +2208 and +2212, 0x6949e0)
+    options: (u32, i32),
 }
 
 /// The journaller of one system: `D3U_journaller` (globals +0 of the manager). A clone refers to the same journaller.
@@ -240,8 +250,28 @@ impl Journaller {
                 opened: Vec::new(),
                 clock,
                 frustum: true,
+                name: String::new(),
+                options: (0, 0),
             })),
         }
+    }
+
+    /// Keep the journal options and the count: `set_jou_opts` (0x6949e0).
+    pub fn set_options(&self, options: u32, n: i32) {
+        self.lock().options = (options, n);
+    }
+
+    /// Return the journal options and the count of the last [`Self::set_options`].
+    #[must_use]
+    pub fn options(&self) -> (u32, i32) {
+        self.lock().options
+    }
+
+    /// Return the name of the open file, or `None` if no file is open.
+    #[must_use]
+    pub fn open_name(&self) -> Option<String> {
+        let state = self.lock();
+        state.file.as_ref().map(|_| state.name.clone())
     }
 
     /// Return an address that identifies this journaller. It stays the same for the life of the journaller.
@@ -304,6 +334,7 @@ impl Journaller {
         if !state.opened.iter().any(|known| known == name) {
             state.opened.push(name.to_owned());
         }
+        name.clone_into(&mut state.name);
         state.file = Some(file);
     }
 

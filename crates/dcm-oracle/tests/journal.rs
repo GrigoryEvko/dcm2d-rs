@@ -9,6 +9,7 @@
 use std::path::{Path, PathBuf};
 
 use dcm_oracle::journal::normal_form;
+use dcm_oracle::port::PortRunner;
 use dcm_oracle::scenario::Step;
 use dcm_oracle::{MathsBinding, Runner, Scenario, acquire};
 
@@ -42,6 +43,73 @@ fn record_path(maths: MathsBinding, name: &str, k: usize) -> PathBuf {
         MathsBinding::Libimf => directory.join("libimf"),
     };
     directory.join("journals").join(format!("{name}.{k}.jou"))
+}
+
+/// Compare the normal form of a journal with its record, and give the first difference.
+fn difference(record: &str, normal: &str) -> Option<String> {
+    let first = record
+        .lines()
+        .zip(normal.lines())
+        .enumerate()
+        .find(|(_, (a, b))| a != b)
+        .map(|(line, (a, b))| {
+            // A line of a frustum table has 3000 characters: the start of the difference is sufficient.
+            let start = a
+                .bytes()
+                .zip(b.bytes())
+                .take_while(|(x, y)| x == y)
+                .count()
+                .saturating_sub(40);
+            let part = |text: &str| text.get(start..).unwrap_or("").chars().take(160).collect::<String>();
+            let next: Vec<String> = normal.lines().skip(line + 1).take(3).map(part).collect();
+            format!(
+                "line {} (from byte {start}):\n  record: {}\n  port:   {}\n  then:   {next:?}",
+                line + 1,
+                part(a),
+                part(b)
+            )
+        });
+    first.or_else(|| {
+        let (a, b) = (record.lines().count(), normal.lines().count());
+        (a != b).then(|| format!("the record has {a} lines, and the journal has {b} lines"))
+    })
+}
+
+/// Read the record of the journal step `k` of a scenario with the maths of `libm.so.6`.
+fn read_record(name: &str, k: usize) -> String {
+    let path = record_path(MathsBinding::Libm, name, k);
+    std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()))
+}
+
+/// The port (the core path, `PortRunner`) does all steps of each journal scenario, and the normal form of each of its
+/// journals agrees with the record of the original.
+#[test]
+fn the_journals_of_the_port_agree_with_the_records() {
+    for scenario in journal_scenarios() {
+        let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+        if let Some(stop) = &run.stop {
+            panic!(
+                "{}: the port stopped at step {} ({}): {}",
+                scenario.name, stop.index, stop.op, stop.cause
+            );
+        }
+        for (k, journal) in run.journals.iter().enumerate() {
+            if let Some(difference) = difference(&read_record(&scenario.name, k), &normal_form(journal)) {
+                let raw: Vec<String> = dcm_oracle::journal::join_wrapped(journal);
+                let line: usize = difference
+                    .split([' ', ':'])
+                    .nth(1)
+                    .and_then(|n| n.parse().ok())
+                    .unwrap_or(1);
+                let raw = raw.get(line).map_or("", |text| text.as_str());
+                let raw: String = raw.chars().take(200).collect();
+                panic!(
+                    "the journal {k} of {} on the port differs at {difference}\n  raw:    {raw}",
+                    scenario.name
+                );
+            }
+        }
+    }
 }
 
 /// The normal form of each journal of the original agrees with its record, which a different process wrote.

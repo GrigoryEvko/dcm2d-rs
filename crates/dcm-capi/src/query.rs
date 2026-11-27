@@ -3,6 +3,7 @@
 
 use core::ffi::c_int;
 
+use dcm_core::journal;
 use dcm_core::system::System;
 use dcm_types::enums::SetOptionReturn;
 use dcm_types::ffi;
@@ -43,11 +44,12 @@ pub(crate) fn node(system: &System<CApp>, name: &str, pointer: *mut core::ffi::c
 pub unsafe extern "C" fn DCM_status_g(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) -> ffi::g_node_status {
     const NAME: &str = "DCM_status_g";
     let work = |system: &mut System<CApp>| match node(system, NAME, gn.cast()) {
-        NodeId::G(g) => ffi::g_node_status(system.status_g(g)),
+        NodeId::G(g) => system.status_g(g),
         _ => fatal(NAME, "the node is not a g node"),
     };
+    let journalled = |s: &mut System<CApp>| ffi::g_node_status(journal::status(s, NAME, gn.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::g_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::g_node_status(0), journalled) }
 }
 
 /// `DCM_status_d(ds, dn)` (0x39aa30): `dimension_system::status(d_node *)` (0x3a3cc0) calls
@@ -60,11 +62,12 @@ pub unsafe extern "C" fn DCM_status_g(ds: *mut ffi::dimension_system, gn: *mut f
 pub unsafe extern "C" fn DCM_status_d(ds: *mut ffi::dimension_system, dn: *mut ffi::d_node) -> ffi::d_node_status {
     const NAME: &str = "DCM_status_d";
     let work = |system: &mut System<CApp>| match node(system, NAME, dn.cast()) {
-        NodeId::D(d) => ffi::d_node_status(system.status_d(d)),
+        NodeId::D(d) => system.status_d(d),
         _ => fatal(NAME, "the node is not a d node"),
     };
+    let journalled = |s: &mut System<CApp>| ffi::d_node_status(journal::status(s, NAME, dn.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), journalled) }
 }
 
 /// `DCM_status_r(ds, rn)` (0x39aa40): `dimension_system::status(r_node *)` calls the manager. Refer to
@@ -77,11 +80,12 @@ pub unsafe extern "C" fn DCM_status_d(ds: *mut ffi::dimension_system, dn: *mut f
 pub unsafe extern "C" fn DCM_status_r(ds: *mut ffi::dimension_system, rn: *mut ffi::r_node) -> ffi::d_node_status {
     const NAME: &str = "DCM_status_r";
     let work = |system: &mut System<CApp>| match node(system, NAME, rn.cast()) {
-        NodeId::R(r) => ffi::d_node_status(system.status_r(r)),
+        NodeId::R(r) => system.status_r(r),
         _ => fatal(NAME, "the node is not an r node"),
     };
+    let journalled = |s: &mut System<CApp>| ffi::d_node_status(journal::status(s, NAME, rn.addr(), work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, ffi::d_node_status(0), work) }
+    unsafe { with_system(ds, NAME, ffi::d_node_status(0), journalled) }
 }
 
 /// `DCM_set_option(ds, option)` (0x39af00): `dimension_system::set_option(DCM_option)` (0x3b0fe0). Refer to
@@ -93,8 +97,9 @@ pub unsafe extern "C" fn DCM_status_r(ds: *mut ffi::dimension_system, rn: *mut f
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn DCM_set_option(ds: *mut ffi::dimension_system, option: ffi::DCM_option) {
     let work = |system: &mut System<CApp>| system.set_option(option);
+    let journalled = |s: &mut System<CApp>| journal::set_option(s, option.0, work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_set_option", (), work) }
+    unsafe { with_system(ds, "DCM_set_option", (), journalled) }
 }
 
 /// `DCM_set_option2(ds, key, value)` (0x39af10): `dimension_system::set_option(int, int)` (0x3b1160). Refer to
@@ -109,7 +114,8 @@ pub unsafe extern "C" fn DCM_set_option2(
     n1: c_int,
     n2: c_int,
 ) -> ffi::DCM_set_option_return {
-    let work = |system: &mut System<CApp>| system.set_option2(n1, n2).into();
+    let work = |system: &mut System<CApp>| ffi::DCM_set_option_return::from(system.set_option2(n1, n2)).0;
+    let journalled = |s: &mut System<CApp>| ffi::DCM_set_option_return(journal::set_option2(s, n1, n2, work));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, "DCM_set_option2", SetOptionReturn::Error.into(), work) }
+    unsafe { with_system(ds, "DCM_set_option2", SetOptionReturn::Error.into(), journalled) }
 }

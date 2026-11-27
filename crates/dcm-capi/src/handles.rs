@@ -109,6 +109,15 @@ impl Handles {
         self.by_address.get(&pointer.addr()).copied()
     }
 
+    /// Return the C pointer of the live node with the public handle `handle` as an address, or `None` if the node has
+    /// no pointer. O(1).
+    #[must_use]
+    pub fn address(&self, handle: AnyNode) -> Option<usize> {
+        self.by_handle
+            .get(&handle)
+            .map(|entry| (&raw const *entry.anchor).addr())
+    }
+
     /// Remove the pointer of an erased node, and return its anchor. The address of the anchor is the C pointer of
     /// the node. Drop the anchor after the `erased_node` callback. O(1).
     pub fn take(&mut self, handle: AnyNode) -> Option<Box<Anchor>> {
