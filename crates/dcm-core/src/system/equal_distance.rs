@@ -744,9 +744,15 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// The equal size steps at the start of `prune_overconstrained` (0x644410), after `initialise_type_classes`:
-    /// slot 375 (`initialise_value`, 0x484440, called at 0x644814) of each equal size of `unknown_list` from the head,
-    /// with the type classes ([`Self::equal_dist_sensible_value_with`]). O(n + h·b).
+    /// The equal size steps at the start of each pass of the rules of `prune_overconstrained` (0x644410, the loop head
+    /// 0x6447d0, before the first abort test): slot 375 (`initialise_value`, 0x484440, called at 0x644813) of each
+    /// equal size of `unknown_list` from the head, with the type classes ([`Self::equal_dist_sensible_value_with`]).
+    /// O(n + h·b).
+    ///
+    /// The pass comes after `initialise_type_classes`, `add_identicals`, and
+    /// `DCM2_imply_constraints_from_fixed_rt_nodes`. Thus a start of the rules again calls slot 375 again: the measure
+    /// of `x2_comsol_polygon` sees two calls of `set_start_size` (0x480070) with the same value in each prune of the
+    /// steps 362 and 448, one in each pass.
     ///
     /// The measure of `b4_equal_distance` with `gdb` (a run of 0x644410 with breakpoints on the d node constructor
     /// 0x405980, `make_passive` 0x4077b0, `mark_unresolvable` 0x486c40, `initialise_value` 0x484440, and
@@ -849,8 +855,12 @@ impl<F: Application> System<F> {
     /// `true` if the end `x` of a hes node of the equal size `g` is a free segment end, as in the free configuration
     /// of [`Self::assert_measured_equal_size`]. O(b) in the bonds of `x`.
     ///
-    /// The end is not unmovable, and it has an active COINCIDENT to a line. Its other bonds are COINCIDENT bonds to
-    /// points or lines, internal distances of `g`, and passive EQUAL_DISTANCE bonds.
+    /// The end is not unmovable, and it has a COINCIDENT to a line. Its other bonds are COINCIDENT bonds to points or
+    /// lines, internal distances of `g`, and passive EQUAL_DISTANCE bonds.
+    ///
+    /// The COINCIDENT to a line can be passive. In the first pass of the prune of the step 362 of `x2_comsol_polygon`,
+    /// `zero_triangle` prunes the COINCIDENT of the point 2 and the line 1 (the status 14). Thus in the second pass the
+    /// point 2 has only active COINCIDENT bonds to the points 20 and 23.
     #[must_use]
     pub fn free_segment_end(&self, x: Id<GNode>, g: Id<GNode>) -> bool {
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds);
@@ -863,9 +873,7 @@ impl<F: Application> System<F> {
                 || (self.an_internal_equal_distance(d) && self.equal_size_of_d(d) == Some(g))
                 || (kind == ConstraintKind::EQUAL_DISTANCE && self.bonds[h].passive)
         });
-        let on_line = bonds
-            .iter()
-            .any(|&h| coincident(h) && !self.bonds[h].passive && partner(h) == GeometryKind::LINE);
+        let on_line = bonds.iter().any(|&h| coincident(h) && partner(h) == GeometryKind::LINE);
         !self.unmovable(x) && permitted && on_line
     }
 
@@ -1200,6 +1208,22 @@ pub(crate) mod tests {
         assert_eq!(s.equal_size(size).start_value.to_bits(), 0x3ff2_7c33_a9f8_db84);
         s.equal_sizes_at_prune_end(main);
         assert_eq!(s.equal_size(size).zero, Some(false));
+    }
+
+    #[test]
+    fn a_pruned_coincident_to_a_line_keeps_the_segment_end() {
+        let (mut s, g, d) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        let line = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[2]].bonds)
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .find(|&x| s.d_nodes[x].kind == ConstraintKind::COINCIDENT)
+            .expect("the COINCIDENT of the point 3 and the line 6");
+        s.make_passive(line);
+        assert!(s.free_segment_end(g[2], size), "as the second pass of the step 362");
+        s.equal_sizes_at_prune_start(main);
     }
 
     #[test]
