@@ -15,15 +15,23 @@
 //!
 //! The generator first makes an exact design with grid values and snapped angles. Then it makes the drawn geometry:
 //! the design with a small error, as a user draws it. Each constraint is a relation of the design, thus the drawn
-//! geometry almost satisfies it. Each dimension value is a measurement of the drawn geometry with a small change, as a
-//! user types it. An estimate of the degrees of freedom selects the constraints for an under-defined, a well-defined,
-//! or an over-defined model. After the first solves, a model can get new dimension values, edits of a vertex, and
-//! erases.
+//! geometry almost satisfies it. Each dimension value is a measurement of the design with a small change, as a user
+//! types the value of the intended shape.
+//!
+//! The rank of the Jacobian of the constraints at the design (the private type `Rank`) gives the exact degrees of freedom. It selects
+//! the constraints for an under-defined, a well-defined, or an over-defined model, and it rejects a constraint that the
+//! other constraints imply or almost imply. After the first solves, a model can get new dimension values, edits of a
+//! vertex, and erases.
+//!
+//! The module [`run`] plays a model on the original and on the port, classes the result, and makes the summary of
+//! many models. The driver `examples/fuzz.rs` runs each model in a child process.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
+
+pub mod run;
 
 /// The minimum number of geometries of a model.
 pub const MIN_GEOMETRIES: usize = 3;
@@ -283,6 +291,273 @@ impl Classes {
     }
 }
 
+/// The step of the central differences of [`Rank::rows`].
+const STEP: f64 = 1e-6;
+
+/// The smallest part of a normalised row, orthogonal to the rows before it, that makes it independent.
+const INDEPENDENT: f64 = 1e-6;
+
+/// The smallest orthogonal part of a normalised row of a new constraint in the strict phase. A constraint that is
+/// almost implied makes a model that a small change of a value can make inconsistent. For example, a point at the
+/// distance 3.3 from a line and at the distance 3.32 from a point on the line has no solution if the second value
+/// changes by 3%.
+const CONDITIONED: f64 = 0.1;
+
+/// Return the unit direction at the angle `theta` in radians.
+#[allow(clippy::disallowed_methods)] // Refer to `norm`.
+fn direction_at(theta: f64) -> Vec2 {
+    [theta.cos(), theta.sin()]
+}
+
+/// The kind of the parameters of a geometry in [`Rank`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Parameters {
+    /// A point: x, y
+    Point,
+    /// A line: the x and y of a point on the line, and the angle θ of the direction
+    Line,
+    /// A circle: the x and y of the center, and the radius
+    Circle,
+}
+
+/// The rank of the Jacobian of the constraints at the design, which gives the exact degrees of freedom of a model and
+/// finds a constraint that other constraints imply.
+///
+/// A point has the parameters (x, y), a line (x, y, θ), and a circle (x, y, r). The point of a line can move along the
+/// line with no change of the line: one gauge freedom for each line. Thus the degrees of freedom are the number of
+/// parameters, minus the number of lines, minus the rank. Each constraint gives its rows of the Jacobian by central
+/// differences of its residuals at the design. A row is independent if its part that is orthogonal to the rows before
+/// it is not small.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Rank {
+    /// The design values of the parameters
+    params: Vec<f64>,
+    /// The first parameter and the kind of the parameters of each geometry
+    offsets: BTreeMap<u32, (usize, Parameters)>,
+    /// The number of lines
+    gauges: usize,
+    /// An orthonormal basis of the rows
+    basis: Vec<Vec<f64>>,
+}
+
+impl Rank {
+    /// Add the parameters of a geometry at its exact shape.
+    fn add_geometry(&mut self, id: u32, shape: &Shape) {
+        let offset = self.params.len();
+        let kind = match shape {
+            Shape::Point(p) => {
+                self.params.extend_from_slice(p);
+                Parameters::Point
+            }
+            Shape::Line { point, direction } => {
+                self.params
+                    .extend_from_slice(&[point[0], point[1], angle_between([1.0, 0.0], *direction)]);
+                self.gauges += 1;
+                Parameters::Line
+            }
+            Shape::Circle { center, radius } => {
+                self.params.extend_from_slice(&[center[0], center[1], *radius]);
+                Parameters::Circle
+            }
+            _ => return,
+        };
+        self.offsets.insert(id, (offset, kind));
+    }
+
+    /// Return the degrees of freedom.
+    fn dof(&self) -> i64 {
+        self.params.len() as i64 - self.gauges as i64 - self.basis.len() as i64
+    }
+
+    /// Return the first parameter, the number of parameters, and the kind of a geometry.
+    fn of(&self, id: u32) -> (usize, usize, Parameters) {
+        let (offset, kind) = self.offsets.get(&id).copied().unwrap_or((0, Parameters::Point));
+        let count = if kind == Parameters::Point { 2 } else { 3 };
+        (offset, count, kind)
+    }
+
+    /// Return the residuals of a constraint for the parameter values `x`. An angle uses the value `angle`. A type or a
+    /// combination of geometries that the generator does not make gives no residual.
+    fn residuals(&self, x: &[f64], kind: &str, geometry: &[u32], angle: f64) -> Vec<f64> {
+        let point = |id: u32| {
+            let (o, ..) = self.of(id);
+            [x[o], x[o + 1]]
+        };
+        let line = |id: u32| {
+            let (o, ..) = self.of(id);
+            ([x[o], x[o + 1]], direction_at(x[o + 2]))
+        };
+        let radius = |id: u32| x[self.of(id).0 + 2];
+        let kinds: Vec<Parameters> = geometry.iter().map(|g| self.of(*g).2).collect();
+        let on_line = |p: Vec2, (q, d): (Vec2, Vec2)| cross(d, sub(p, q));
+        use Parameters::{Circle, Line, Point};
+        match (kind, kinds.as_slice()) {
+            ("DCM_COINCIDENT" | "DCM_CONCENTRIC", [Line, Line]) => {
+                let ((p1, d1), (p2, d2)) = (line(geometry[0]), line(geometry[1]));
+                vec![cross(d1, d2), on_line(p2, (p1, d1))]
+            }
+            ("DCM_COINCIDENT", [Point, Line] | [Line, Point]) => {
+                let (p, l) = if kinds[0] == Point {
+                    (geometry[0], geometry[1])
+                } else {
+                    (geometry[1], geometry[0])
+                };
+                vec![on_line(point(p), line(l))]
+            }
+            ("DCM_COINCIDENT", [Point, Circle] | [Circle, Point]) => {
+                let (p, c) = if kinds[0] == Point {
+                    (geometry[0], geometry[1])
+                } else {
+                    (geometry[1], geometry[0])
+                };
+                vec![distance(point(p), point(c)) - radius(c)]
+            }
+            ("DCM_COINCIDENT" | "DCM_CONCENTRIC", [_, _]) => {
+                let d = sub(point(geometry[0]), point(geometry[1]));
+                vec![d[0], d[1]]
+            }
+            ("DCM_PARALLEL", _) => vec![cross(line(geometry[0]).1, line(geometry[1]).1)],
+            ("DCM_PERPENDICULAR", _) => vec![dot(line(geometry[0]).1, line(geometry[1]).1)],
+            ("DCM_ANGLE", _) => {
+                let (d1, d2) = (line(geometry[0]).1, line(geometry[1]).1);
+                let (sin, cos) = (direction_at(angle)[1], direction_at(angle)[0]);
+                vec![cross(d1, d2) * cos - dot(d1, d2) * sin]
+            }
+            ("DCM_TANGENT", [Line, Circle]) => {
+                vec![on_line(point(geometry[1]), line(geometry[0])).abs() - radius(geometry[1])]
+            }
+            ("DCM_TANGENT", [Circle, Circle]) => {
+                let gap = distance(point(geometry[0]), point(geometry[1]));
+                let (r1, r2) = (radius(geometry[0]), radius(geometry[1]));
+                if (gap - r1 - r2).abs() <= (gap - (r1 - r2).abs()).abs() {
+                    vec![gap - r1 - r2]
+                } else {
+                    vec![gap - (r1 - r2).abs()]
+                }
+            }
+            ("DCM_DISTANCE", [Point, Point]) => vec![distance(point(geometry[0]), point(geometry[1]))],
+            ("DCM_DISTANCE", [Point, Line]) => vec![on_line(point(geometry[0]), line(geometry[1])).abs()],
+            ("DCM_DISTANCE", [Point, Circle]) => {
+                vec![(distance(point(geometry[0]), point(geometry[1])) - radius(geometry[1])).abs()]
+            }
+            ("DCM_RADIUS", _) => vec![radius(geometry[0])],
+            ("DCM_EQUAL_RADIUS", _) => vec![radius(geometry[0]) - radius(geometry[1])],
+            ("DCM_EQUAL_DISTANCE", _) => vec![
+                distance(point(geometry[0]), point(geometry[1])) - distance(point(geometry[2]), point(geometry[3])),
+            ],
+            ("DCM_SYMMETRIC", [Point, Point, Line]) => {
+                let (a, b) = (point(geometry[0]), point(geometry[1]));
+                let axis = line(geometry[2]);
+                vec![on_line(middle(a, b), axis), dot(sub(b, a), axis.1)]
+            }
+            ("DCM_SYMMETRIC", [Line, Line, Line]) => {
+                let ((p1, d1), (p2, d2), (pa, da)) = (line(geometry[0]), line(geometry[1]), line(geometry[2]));
+                let image = sub(scale(da, 2.0 * dot(d1, da)), d1);
+                vec![cross(image, d2), on_line(mirror(p1, pa, da), (p2, d2))]
+            }
+            ("DCM_MIDPOINT", _) => {
+                let d = sub(point(geometry[2]), middle(point(geometry[0]), point(geometry[1])));
+                vec![d[0], d[1]]
+            }
+            ("DCM_LOCK_DIRECTION", _) => vec![x[self.of(geometry[0]).0 + 2]],
+            _ => Vec::new(),
+        }
+    }
+
+    /// Return the rows of the Jacobian of a constraint at the design, by central differences. An angle uses its
+    /// value at the design, not the dimension value. O(p) in the parameters of the model.
+    fn rows(&self, kind: &str, geometry: &[u32]) -> Vec<Vec<f64>> {
+        let angle = if kind == "DCM_ANGLE" {
+            let (a, b) = (self.of(geometry[0]).0, self.of(geometry[1]).0);
+            angle_between(direction_at(self.params[a + 2]), direction_at(self.params[b + 2]))
+        } else {
+            0.0
+        };
+        let count = self.residuals(&self.params, kind, geometry, angle).len();
+        let mut rows = vec![vec![0.0; self.params.len()]; count];
+        let mut x = self.params.clone();
+        let mut seen = BTreeSet::new();
+        for &g in geometry {
+            if !seen.insert(g) {
+                continue;
+            }
+            let (offset, n, _) = self.of(g);
+            for j in offset..offset + n {
+                let keep = x[j];
+                x[j] = keep + STEP;
+                let up = self.residuals(&x, kind, geometry, angle);
+                x[j] = keep - STEP;
+                let down = self.residuals(&x, kind, geometry, angle);
+                x[j] = keep;
+                for (row, (u, d)) in rows.iter_mut().zip(up.iter().zip(&down)) {
+                    row[j] = (u - d) / (2.0 * STEP);
+                }
+            }
+        }
+        rows
+    }
+
+    /// Return the unit rows of the parameters of a geometry, from the parameter `from` of the geometry. O(p).
+    fn unit_rows(&self, id: u32, from: usize) -> Vec<Vec<f64>> {
+        let (offset, n, _) = self.of(id);
+        (offset + from..offset + n)
+            .map(|j| {
+                let mut row = vec![0.0; self.params.len()];
+                row[j] = 1.0;
+                row
+            })
+            .collect()
+    }
+
+    /// Return the part of `row` that is orthogonal to the rows of the basis and of `extra`, normalised, or `None` if
+    /// the length of that part is `tolerance` or less. Two passes of the Gram-Schmidt process. O(r·p) for r rows and p
+    /// parameters.
+    fn reduce(&self, row: &[f64], extra: &[Vec<f64>], tolerance: f64) -> Option<Vec<f64>> {
+        let length = norm_of(row);
+        if length < 1e-12 {
+            return None;
+        }
+        let mut v: Vec<f64> = row.iter().map(|x| x / length).collect();
+        for _ in 0..2 {
+            for b in self.basis.iter().chain(extra) {
+                let projection: f64 = v.iter().zip(b).map(|(x, y)| x * y).sum();
+                for (x, y) in v.iter_mut().zip(b) {
+                    *x -= projection * y;
+                }
+            }
+        }
+        let rest = norm_of(&v);
+        (rest > tolerance).then(|| v.iter().map(|x| x / rest).collect())
+    }
+
+    /// Return the number of the rows that are independent of the basis and of each other, with the tolerance of
+    /// [`Rank::reduce`]. O(r²·p).
+    fn independent(&self, rows: &[Vec<f64>], tolerance: f64) -> usize {
+        let mut extra = Vec::new();
+        for row in rows {
+            if let Some(v) = self.reduce(row, &extra, tolerance) {
+                extra.push(v);
+            }
+        }
+        extra.len()
+    }
+
+    /// Add the independent rows to the basis. O(r²·p).
+    fn commit(&mut self, rows: &[Vec<f64>]) {
+        for row in rows {
+            if let Some(v) = self.reduce(row, &[], INDEPENDENT) {
+                self.basis.push(v);
+            }
+        }
+    }
+}
+
+/// Return the length of a vector of any dimension.
+#[allow(clippy::disallowed_methods)] // Refer to `norm`.
+fn norm_of(v: &[f64]) -> f64 {
+    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+}
+
 /// A line segment of COMSOL: the line and its two end points.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct Segment {
@@ -447,8 +722,8 @@ struct Sketch {
     values: Vec<u32>,
     /// The number of fixed points
     fixed: usize,
-    /// The estimate of the degrees of freedom
-    dof: i64,
+    /// The rank of the constraints at the design
+    rank: Rank,
     /// The number of solves
     solves: usize,
 }
@@ -514,7 +789,7 @@ impl Sketch {
             records: Vec::new(),
             values: Vec::new(),
             fixed: 0,
-            dof: 0,
+            rank: Rank::default(),
             solves: 0,
         }
     }
@@ -550,6 +825,7 @@ impl Sketch {
             shape: drawn.clone(),
             answers: BTreeMap::new(),
         });
+        self.rank.add_geometry(id, &design);
         self.design.insert(id, design);
         self.drawn.insert(id, drawn);
         self.steps.push(Step::Add { id });
@@ -612,6 +888,8 @@ impl Sketch {
         });
         self.steps.push(Step::Add { id });
         self.live_d.push(id);
+        let rows = self.rank.rows(kind, geometry);
+        self.rank.commit(&rows);
         if let [a, b] = geometry
             && matches!(kind, "DCM_COINCIDENT" | "DCM_CONCENTRIC")
         {
@@ -714,14 +992,16 @@ impl Sketch {
     }
 
     /// Return a dimension value for a measured value, as a user types it: the value on a grid of `step`, the value
-    /// with a change of 10% or less, or the measured value. The result is not less than `step`.
+    /// with a change of 3% or less, or the measured value. The result is not less than `step`. A larger change makes
+    /// many flat triangles of distances that no geometry satisfies.
     fn typed(&mut self, measured: f64, step: f64) -> f64 {
         if self.knobs.exact {
             return measured;
         }
+        let step = if measured < 1.0 { step / 2.0 } else { step };
         let value = match self.rng.weighted(&[0.5, 0.3, 0.2]) {
             0 => snap(measured, step),
-            1 => snap(measured * self.rng.range(0.9, 1.1), 0.01),
+            1 => snap(measured * self.rng.range(0.97, 1.03), 0.01),
             _ => measured,
         };
         value.max(step)
@@ -787,7 +1067,6 @@ impl Sketch {
         self.coincident(end, line);
         let segment = Segment { line, start, end };
         self.segments.push(segment);
-        self.dof += 4;
         segment
     }
 
@@ -829,7 +1108,6 @@ impl Sketch {
                 end,
             });
         }
-        self.dof += 2 * n as i64;
     }
 
     /// Add a Circle of COMSOL: the center, the circle, a concentric constraint, two axis lines with a rigid right
@@ -865,7 +1143,6 @@ impl Sketch {
         self.coincident(frame, center);
         self.dimension("DCM_ANGLE", &[frame, ax], 0.0, &[RIGID], &[]);
         self.rounds.push(Round { circle, center });
-        self.dof += 3;
     }
 
     /// Add a CircularArc of COMSOL from the angle `from` to the angle `to` in degrees: the circle, the two end points
@@ -897,13 +1174,11 @@ impl Sketch {
             self.coincident(radial, end_point);
         }
         self.rounds.push(Round { circle, center });
-        self.dof += 5;
     }
 
     /// Add a Point of COMSOL.
     fn add_free_point(&mut self, p: Vec2) -> u32 {
         let d = self.jitter(p);
-        self.dof += 2;
         self.point(p, d)
     }
 
@@ -1195,7 +1470,8 @@ impl Sketch {
             }
         }
         group(&mut list, coincident, 5.0);
-        group(&mut list, distances, 1.5);
+        // The users of COMSOL give few distances between two points that are not the ends of one segment.
+        group(&mut list, distances, 0.6);
 
         let mut on_line = Vec::new();
         let mut line_distances = Vec::new();
@@ -1373,10 +1649,11 @@ impl Sketch {
                 let at = self.design_point(p);
                 let fixed = self.geometry(Shape::Point(at), Shape::Point(at));
                 self.steps.push(Step::Fix { id: fixed });
+                let rows = self.rank.unit_rows(fixed, 0);
+                self.rank.commit(&rows);
                 record.helper = Some(fixed);
                 record.dimensions.push(self.coincident(p, fixed));
                 self.fixed += 1;
-                self.dof -= 2;
                 (p, p)
             }
             Feature::Horizontal(s) | Feature::Vertical(s) => {
@@ -1411,18 +1688,15 @@ impl Sketch {
                     &[],
                 ));
                 self.angles.join(segment.line, FRAME);
-                self.dof -= 1;
                 (segment.line, segment.line)
             }
             Feature::CoincidentPoints(p, q) => {
                 record.dimensions.push(self.coincident(p, q));
-                self.dof -= 2;
                 (p, q)
             }
             Feature::PointOnLine(p, s) => {
                 let line = self.segments[s].line;
                 record.dimensions.push(self.coincident(p, line));
-                self.dof -= 1;
                 (p, line)
             }
             Feature::PointOnCircle(p, r) => {
@@ -1435,7 +1709,6 @@ impl Sketch {
                 record
                     .dimensions
                     .push(self.dimension("DCM_COINCIDENT", &[p, circle], 0.0, &[], &[(circle, help)]));
-                self.dof -= 1;
                 (p, circle)
             }
             Feature::ConcentricPoint(p, r) => {
@@ -1443,7 +1716,6 @@ impl Sketch {
                 record
                     .dimensions
                     .push(self.dimension("DCM_CONCENTRIC", &[p, circle], 0.0, &[], &[]));
-                self.dof -= 2;
                 (p, circle)
             }
             Feature::ConcentricCircles(r1, r2) => {
@@ -1451,7 +1723,6 @@ impl Sketch {
                 record
                     .dimensions
                     .push(self.dimension("DCM_CONCENTRIC", &[k1, k2], 0.0, &[], &[]));
-                self.dof -= 2;
                 (k1, k2)
             }
             Feature::Parallel(s1, s2) | Feature::Perpendicular(s1, s2) => {
@@ -1465,7 +1736,6 @@ impl Sketch {
                     .dimensions
                     .push(self.dimension(kind, &[l1, l2], 0.0, &[NOT_SPECIFIED], &[]));
                 self.angles.join(l1, l2);
-                self.dof -= 1;
                 (l1, l2)
             }
             Feature::TangentLine(s, r) => {
@@ -1486,7 +1756,6 @@ impl Sketch {
                     &[FREE_TANGENT],
                     &[(circle, help)],
                 ));
-                self.dof -= 1;
                 (line, circle)
             }
             Feature::TangentCircles(r1, r2) => {
@@ -1505,7 +1774,6 @@ impl Sketch {
                     &[FREE_TANGENT],
                     &[(k1, help), (k2, help)],
                 ));
-                self.dof -= 1;
                 (k1, k2)
             }
             Feature::EqualLength(s1, s2) => {
@@ -1518,7 +1786,6 @@ impl Sketch {
                     &[],
                 ));
                 self.lengths.join(g1.line, g2.line);
-                self.dof -= 1;
                 (g1.line, g2.line)
             }
             Feature::EqualRadius(r1, r2) => {
@@ -1527,7 +1794,6 @@ impl Sketch {
                     .dimensions
                     .push(self.dimension("DCM_EQUAL_RADIUS", &[k1, k2], 0.0, &[], &[]));
                 self.radii.join(k1, k2);
-                self.dof -= 1;
                 (k1, k2)
             }
             Feature::Midpoint(s) => {
@@ -1593,31 +1859,28 @@ impl Sketch {
             }
             Feature::Length(s) => {
                 let segment = self.segments[s];
-                let (da, db) = self.drawn_segment(s);
-                let value = self.typed(distance(da, db), 0.1);
+                let (a, b) = self.design_segment(s);
+                let value = self.typed(distance(a, b), 0.1);
                 let d = self.dimension("DCM_DISTANCE", &[segment.start, segment.end], value, &[NON_RIGID], &[]);
                 record.dimensions.push(d);
                 self.values.push(d);
                 self.lengths.join(segment.line, FRAME);
-                self.dof -= 1;
                 (segment.line, segment.line)
             }
             Feature::Distance(p, q) => {
-                let value = self.typed(distance(self.drawn_point(p), self.drawn_point(q)), 0.1);
+                let value = self.typed(distance(self.design_point(p), self.design_point(q)), 0.1);
                 let d = self.dimension("DCM_DISTANCE", &[p, q], value, &[NON_RIGID], &[]);
                 record.dimensions.push(d);
                 self.values.push(d);
-                self.dof -= 1;
                 (p, q)
             }
             Feature::PointLineDistance(p, s) => {
                 let line = self.segments[s].line;
-                let (a, b) = self.drawn_segment(s);
-                let value = self.typed(line_distance(self.drawn_point(p), a, sub(b, a)), 0.05);
+                let (a, b) = self.design_segment(s);
+                let value = self.typed(line_distance(self.design_point(p), a, sub(b, a)), 0.05);
                 let d = self.dimension("DCM_DISTANCE", &[p, line], value, &[NON_RIGID], &[]);
                 record.dimensions.push(d);
                 self.values.push(d);
-                self.dof -= 1;
                 (p, line)
             }
             Feature::PointCircleDistance(p, r) => {
@@ -1630,32 +1893,31 @@ impl Sketch {
                 } else {
                     [0.0, 0.0]
                 };
-                let value = self.typed((norm(toward) - radius).abs(), 0.05);
+                let (center, exact) = self.design_circle(r);
+                let gap = distance(self.design_point(p), center) - exact;
+                let value = self.typed(gap.abs(), 0.05);
                 let d = self.dimension("DCM_DISTANCE", &[p, circle], value, &[NON_RIGID], &[(circle, help)]);
                 record.dimensions.push(d);
                 self.values.push(d);
-                self.dof -= 1;
                 (p, circle)
             }
             Feature::Radius(r) => {
                 let circle = self.rounds[r].circle;
-                let value = self.typed(self.drawn_circle(r).1, 0.05);
+                let value = self.typed(self.design_circle(r).1, 0.05);
                 let d = self.dimension("DCM_RADIUS", &[circle], value, &[NON_RIGID], &[]);
                 record.dimensions.push(d);
                 self.values.push(d);
                 self.radii.join(circle, FRAME);
-                self.dof -= 1;
                 (circle, circle)
             }
             Feature::Angle(s1, s2) => {
                 let (l1, l2) = (self.segments[s1].line, self.segments[s2].line);
-                let ((a1, b1), (a2, b2)) = (self.drawn_segment(s1), self.drawn_segment(s2));
+                let ((a1, b1), (a2, b2)) = (self.design_segment(s1), self.design_segment(s2));
                 let value = self.typed_angle(angle_between(sub(b1, a1), sub(b2, a2)));
                 let d = self.dimension("DCM_ANGLE", &[l1, l2], value, &[NON_RIGID], &[]);
                 record.dimensions.push(d);
                 self.values.push(d);
                 self.angles.join(l1, l2);
-                self.dof -= 1;
                 (l1, l2)
             }
         };
@@ -1664,12 +1926,76 @@ impl Sketch {
         self.records.push(record);
     }
 
-    /// Add the constraint features for the style of the model, with the solves of the model. O(n³) in the geometries:
+    /// Return the key of a feature in the set of used features: the kind and the two primary ids.
+    fn key(&self, feature: Feature) -> (u8, u32, u32) {
+        let line = |s: usize| self.segments[s].line;
+        let circle = |r: usize| self.rounds[r].circle;
+        let (a, b) = match feature {
+            Feature::Position(p) => (p, p),
+            Feature::Horizontal(s) | Feature::Vertical(s) | Feature::Midpoint(s) | Feature::Length(s) => {
+                (line(s), line(s))
+            }
+            Feature::CoincidentPoints(p, q) | Feature::Distance(p, q) => (p, q),
+            Feature::PointOnLine(p, s) | Feature::PointLineDistance(p, s) => (p, line(s)),
+            Feature::PointOnCircle(p, r) | Feature::ConcentricPoint(p, r) | Feature::PointCircleDistance(p, r) => {
+                (p, circle(r))
+            }
+            Feature::ConcentricCircles(r1, r2) | Feature::TangentCircles(r1, r2) | Feature::EqualRadius(r1, r2) => {
+                (circle(r1), circle(r2))
+            }
+            Feature::Parallel(s1, s2)
+            | Feature::Perpendicular(s1, s2)
+            | Feature::EqualLength(s1, s2)
+            | Feature::Mirror(s1, s2)
+            | Feature::Angle(s1, s2) => (line(s1), line(s2)),
+            Feature::TangentLine(s, r) => (line(s), circle(r)),
+            Feature::Radius(r) => (circle(r), circle(r)),
+        };
+        let (a, b) = pair(a, b);
+        (tag(&feature), a, b)
+    }
+
+    /// Return the rows of the Jacobian that a feature adds to the existing parameters, or `None` for a feature that
+    /// adds a geometry with the same number of constraints (a midpoint and a mirror). A position fixes the point, and a
+    /// horizontal or a vertical fixes the direction of the line.
+    fn test_rows(&self, feature: Feature) -> Option<Vec<Vec<f64>>> {
+        let line = |s: usize| self.segments[s].line;
+        let circle = |r: usize| self.rounds[r].circle;
+        let (kind, geometry): (&str, Vec<u32>) = match feature {
+            Feature::Position(p) => return Some(self.rank.unit_rows(p, 0)),
+            Feature::Horizontal(s) | Feature::Vertical(s) => return Some(self.rank.unit_rows(line(s), 2)),
+            Feature::Midpoint(_) | Feature::Mirror(..) => return None,
+            Feature::CoincidentPoints(p, q) => ("DCM_COINCIDENT", vec![p, q]),
+            Feature::PointOnLine(p, s) => ("DCM_COINCIDENT", vec![p, line(s)]),
+            Feature::PointOnCircle(p, r) => ("DCM_COINCIDENT", vec![p, circle(r)]),
+            Feature::ConcentricPoint(p, r) => ("DCM_CONCENTRIC", vec![p, circle(r)]),
+            Feature::ConcentricCircles(r1, r2) => ("DCM_CONCENTRIC", vec![circle(r1), circle(r2)]),
+            Feature::Parallel(s1, s2) => ("DCM_PARALLEL", vec![line(s1), line(s2)]),
+            Feature::Perpendicular(s1, s2) => ("DCM_PERPENDICULAR", vec![line(s1), line(s2)]),
+            Feature::TangentLine(s, r) => ("DCM_TANGENT", vec![line(s), circle(r)]),
+            Feature::TangentCircles(r1, r2) => ("DCM_TANGENT", vec![circle(r1), circle(r2)]),
+            Feature::EqualLength(s1, s2) => {
+                let (g1, g2) = (self.segments[s1], self.segments[s2]);
+                ("DCM_EQUAL_DISTANCE", vec![g1.start, g1.end, g2.start, g2.end])
+            }
+            Feature::EqualRadius(r1, r2) => ("DCM_EQUAL_RADIUS", vec![circle(r1), circle(r2)]),
+            Feature::Length(s) => ("DCM_DISTANCE", vec![self.segments[s].start, self.segments[s].end]),
+            Feature::Distance(p, q) => ("DCM_DISTANCE", vec![p, q]),
+            Feature::PointLineDistance(p, s) => ("DCM_DISTANCE", vec![p, line(s)]),
+            Feature::PointCircleDistance(p, r) => ("DCM_DISTANCE", vec![p, circle(r)]),
+            Feature::Radius(r) => ("DCM_RADIUS", vec![circle(r)]),
+            Feature::Angle(s1, s2) => ("DCM_ANGLE", vec![line(s1), line(s2)]),
+        };
+        Some(self.rank.rows(kind, &geometry))
+    }
+
+    /// Add the constraint features for the style of the model, with the solves of the model. In the strict phase, a
+    /// feature that the rank finds redundant is not added, and it is not a candidate again. O(n³) in the geometries:
     /// O(n) features, each with O(n²) candidates.
     fn constrain(&mut self) {
         let style = self.knobs.style;
         let floor = if style == Style::Under {
-            self.rng.between(1, (self.dof / 2).max(1) as usize) as i64
+            self.rng.between(1, (self.rank.dof() / 2).max(1) as usize) as i64
         } else {
             0
         };
@@ -1679,8 +2005,9 @@ impl Sketch {
             0
         };
         let most = 2 * self.geometry.len() + 6;
-        for _ in 0..most {
-            let strict = if self.dof > floor {
+        let (mut added, mut rejected) = (0, 0);
+        while added < most && rejected < 40 {
+            let strict = if self.rank.dof() > floor {
                 true
             } else if extra > 0 {
                 extra -= 1;
@@ -1694,7 +2021,16 @@ impl Sketch {
             }
             let weights: Vec<f64> = candidates.iter().map(|(_, weight)| *weight).collect();
             let feature = candidates[self.rng.weighted(&weights)].0;
+            if strict
+                && let Some(rows) = self.test_rows(feature)
+                && self.rank.independent(&rows, CONDITIONED) < rows.len()
+            {
+                self.used.insert(self.key(feature));
+                rejected += 1;
+                continue;
+            }
             self.apply(feature);
+            added += 1;
             let solve = match self.knobs.builds {
                 Builds::EachFeature => true,
                 Builds::Some => self.rng.chance(0.4),
@@ -2131,7 +2467,7 @@ mod tests {
         assert_eq!(sketch.dimensions[1].geometry, [4, 2]);
         let (a, b) = sketch.drawn_segment(0);
         assert_eq!(sketch.drawn[&2], segment_line(a, b));
-        assert_eq!(sketch.dof, 4);
+        assert_eq!(sketch.rank.dof(), 4);
         assert_eq!(
             sketch.steps[..3],
             [Step::Add { id: 1 }, Step::Status { id: 1 }, Step::Add { id: 2 }]
@@ -2148,10 +2484,10 @@ mod tests {
         assert_eq!(sketch.design_point(last.end), [0.0, 0.0]);
         assert!(sketch.bonded.contains(&pair(sketch.segments[0].start, last.end)));
         assert!(sketch.places.same(sketch.segments[0].start, last.end));
-        assert_eq!(sketch.dof, 8);
+        assert_eq!(sketch.rank.dof(), 8);
         let mut open = self::sketch(true);
         open.add_polygon(&[[0.0, 0.0], [1.0, 0.0], [1.0, 1.0]], false);
-        assert_eq!((open.segments.len(), open.geometry.len(), open.dof), (2, 5, 6));
+        assert_eq!((open.segments.len(), open.geometry.len(), open.rank.dof()), (2, 5, 6));
     }
 
     #[test]
@@ -2161,10 +2497,10 @@ mod tests {
         assert_eq!(sketch.geometry.len(), 9);
         assert_eq!(sketch.dimensions.len(), 15);
         assert_eq!(sketch.design_point(9), [0.5, 1.0]);
-        assert_eq!(sketch.dof, 3);
+        assert_eq!(sketch.rank.dof(), 3);
         let mut arc = self::sketch(true);
         arc.add_arc([0.0, 0.0], 1.0, 0.0, 90.0);
-        assert_eq!((arc.geometry.len(), arc.dimensions.len(), arc.dof), (6, 7, 5));
+        assert_eq!((arc.geometry.len(), arc.dimensions.len(), arc.rank.dof()), (6, 7, 5));
         assert_eq!(arc.design_point(4), [0.0, 1.0]);
     }
 
@@ -2187,7 +2523,43 @@ mod tests {
         sketch.apply(Feature::Perpendicular(0, 1));
         let features: Vec<Feature> = sketch.candidates(true).into_iter().map(|(f, _)| f).collect();
         assert!(!features.contains(&Feature::Vertical(1)), "the vertical is implied");
-        assert_eq!(sketch.dof, 6);
+        assert_eq!(sketch.rank.dof(), 6);
+    }
+
+    #[test]
+    fn the_rank_finds_the_implied_constraints_of_a_rectangle() {
+        let mut sketch = sketch(true);
+        sketch.add_polygon(&[[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]], true);
+        assert_eq!(sketch.rank.dof(), 8);
+        for feature in [
+            Feature::Position(sketch.segments[0].start),
+            Feature::Horizontal(0),
+            Feature::Perpendicular(0, 1),
+            Feature::Parallel(0, 2),
+            Feature::Length(0),
+        ] {
+            let rows = sketch.test_rows(feature).unwrap();
+            assert_eq!(sketch.rank.independent(&rows, CONDITIONED), rows.len(), "{feature:?}");
+            sketch.apply(feature);
+        }
+        assert_eq!(sketch.rank.dof(), 2, "the height and the end of the top side are free");
+        let implied = |sketch: &Sketch, feature: Feature| {
+            let rows = sketch.test_rows(feature).unwrap();
+            sketch.rank.independent(&rows, INDEPENDENT) == 0
+        };
+        for feature in [
+            Feature::Vertical(1),
+            Feature::Horizontal(2),
+            Feature::Perpendicular(1, 2),
+        ] {
+            assert!(implied(&sketch, feature), "{feature:?} is implied");
+        }
+        assert!(!implied(&sketch, Feature::Length(2)) && !implied(&sketch, Feature::Parallel(1, 3)));
+        sketch.apply(Feature::Length(1));
+        sketch.apply(Feature::Parallel(1, 3));
+        assert_eq!(sketch.rank.dof(), 0, "a well-defined rectangle");
+        assert!(implied(&sketch, Feature::Length(2)) && implied(&sketch, Feature::EqualLength(0, 2)));
+        assert_eq!(sketch.test_rows(Feature::Midpoint(0)), None);
     }
 
     #[test]
@@ -2195,7 +2567,7 @@ mod tests {
         let mut sketch = sketch(false);
         for _ in 0..100 {
             let value = sketch.typed(1.234, 0.1);
-            assert!((value - 1.234).abs() < 0.13, "{value}");
+            assert!((value - 1.234).abs() < 0.06, "{value}");
             let angle = sketch.typed_angle(1.0);
             assert!((angle - 1.0).abs() < 0.06, "{angle}");
         }
