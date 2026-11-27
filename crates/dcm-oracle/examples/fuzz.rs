@@ -41,7 +41,9 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use dcm_oracle::generate::run::{Class, Outcome, Summary, install_panic_hook, ranked, run_scenario, run_seed};
+use dcm_oracle::generate::run::{
+    Class, Outcome, Summary, child_class, install_panic_hook, ranked, run_scenario, run_seed,
+};
 use dcm_oracle::generate::{generate, generate_exact};
 use dcm_oracle::log::Entry;
 use dcm_oracle::scenario::{EnumValue, Step};
@@ -250,20 +252,8 @@ fn finish(running: Running, status: Option<ExitStatus>, arguments: &Arguments) -
         return Ok(text);
     }
     let done = running.original_done.load(Ordering::SeqCst);
-    let seconds = arguments.timeout.as_secs();
-    let tail = stderr.trim().replace('\n', " | ");
-    let class = match (status, done) {
-        (None, true) => Class::PortHang { seconds },
-        (None, false) => Class::OriginalFailed {
-            reason: format!("the original did not stop in {seconds} s"),
-        },
-        (Some(status), true) => Class::PortFailed {
-            reason: format!("the child stopped in the port with {status}: {tail}"),
-        },
-        (Some(status), false) => Class::OriginalFailed {
-            reason: format!("the child stopped before the end of the original with {status}: {tail}"),
-        },
-    };
+    let exit = status.map(|status| status.to_string());
+    let class = child_class(exit.as_deref(), done, arguments.timeout.as_secs(), &stderr);
     Err(Box::new(driver_outcome(&running.job, arguments.size, class)))
 }
 

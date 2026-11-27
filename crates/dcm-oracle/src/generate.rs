@@ -1217,9 +1217,10 @@ impl Sketch {
         }
     }
 
-    /// Return a length: the length of a segment of the sketch, or a value of the grid of 0.1 in [0.4, 3].
+    /// Return a length: the length of a segment of the sketch, or a value of the grid of 0.1 in [0.4, 3]. The recorded
+    /// sketches of COMSOL have few equal lengths, thus the reuse of a length is rare.
     fn length(&mut self) -> f64 {
-        if !self.segments.is_empty() && self.rng.chance(0.2) {
+        if !self.segments.is_empty() && self.rng.chance(0.05) {
             let s = self.rng.below(self.segments.len());
             let (a, b) = self.design_segment(s);
             return distance(a, b);
@@ -1239,7 +1240,7 @@ impl Sketch {
     /// Draw a segment: from a point of the sketch or of the grid, or tangent to a circle.
     fn draw_segment(&mut self) {
         let length = self.length();
-        if !self.rounds.is_empty() && self.rng.chance(0.15) {
+        if !self.rounds.is_empty() && self.rng.chance(0.35) {
             let r = self.rng.below(self.rounds.len());
             let (c, radius) = self.design_circle(r);
             let phi = 15.0 * self.rng.below(24) as f64;
@@ -1308,7 +1309,7 @@ impl Sketch {
     /// Draw an arc: a fillet-like arc that starts at the end of a segment and is tangent to it, or an arc of the grid.
     fn draw_arc(&mut self) {
         let r = self.radius();
-        if !self.segments.is_empty() && self.rng.chance(0.35) {
+        if !self.segments.is_empty() && self.rng.chance(0.5) {
             let s = self.rng.below(self.segments.len());
             let (a, b) = self.design_segment(s);
             let (end, inward) = if self.rng.chance(0.5) {
@@ -1338,7 +1339,7 @@ impl Sketch {
     /// Draw a full circle: at a point of the sketch, tangent to the line of a segment, or at a point of the grid.
     fn draw_circle(&mut self) {
         let r = self.radius();
-        if !self.segments.is_empty() && self.rng.chance(0.2) {
+        if !self.segments.is_empty() && self.rng.chance(0.35) {
             let s = self.rng.below(self.segments.len());
             let (a, b) = self.design_segment(s);
             let side = if self.rng.chance(0.5) { 90.0 } else { -90.0 };
@@ -1558,7 +1559,8 @@ impl Sketch {
         }
         group(&mut list, parallels, 2.0);
         group(&mut list, perpendiculars, 1.5);
-        group(&mut list, equal_lengths, 1.0);
+        // The recorded sketches of COMSOL have 3 EqualDistance constraints and 14 tangents.
+        group(&mut list, equal_lengths, 0.25);
         group(&mut list, angles, 1.0);
 
         let mut tangents = Vec::new();
@@ -1571,7 +1573,7 @@ impl Sketch {
                 }
             }
         }
-        group(&mut list, tangents, 2.5);
+        group(&mut list, tangents, 3.0);
 
         let mut circle_tangents = Vec::new();
         let mut concentric = Vec::new();
@@ -1613,7 +1615,7 @@ impl Sketch {
             }
         }
         group(&mut list, lengths, 3.0);
-        group(&mut list, midpoints, 0.6);
+        group(&mut list, midpoints, 0.15);
 
         let radii = rounds
             .iter()
@@ -1804,7 +1806,9 @@ impl Sketch {
                 let dm = add(middle(da, db), sub(self.jitter(m), m));
                 let point = self.point(m, dm);
                 record.helper = Some(point);
-                if self.rng.chance(0.3) {
+                // COMSOL makes a midpoint with an EqualDistance. `DCM_MIDPOINT` is in the vocabulary of the other
+                // recorded scenarios only.
+                if self.rng.chance(0.15) {
                     record.dimensions.push(self.dimension(
                         "DCM_MIDPOINT",
                         &[segment.start, segment.end, point],

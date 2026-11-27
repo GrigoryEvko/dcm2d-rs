@@ -21,6 +21,7 @@ use serde::{Deserialize, Serialize};
 use super::{Rng, generate, knobs};
 use crate::log::{Entry, Log, Value};
 use crate::port::{PortRun, PortRunner, without_registration};
+use crate::scenario::EnumValue;
 use crate::{Error, Runner, Scenario, acquire, first_difference};
 
 /// The class of the result of one model.
@@ -121,9 +122,28 @@ pub struct Outcome {
     /// The statuses of the d nodes and the r nodes after the first solve in the log of the original: the number of
     /// statuses from `D_OVER_DEFINED` (3) to `D_NOT_SOLVED` (9), and the number of all statuses
     pub statuses: [usize; 2],
+    /// The names of the dimension types of the scenario, each one time, in alphabetical sequence
+    #[serde(default)]
+    pub types: Vec<String>,
     /// The class of the result
     #[serde(flatten)]
     pub class: Class,
+}
+
+/// Return the names of the dimension types of a scenario, each one time, in alphabetical sequence. O(n log n) in the
+/// dimensions.
+fn types(scenario: &Scenario) -> Vec<String> {
+    let mut names: Vec<String> = scenario
+        .dimensions
+        .iter()
+        .map(|d| match &d.d_type {
+            EnumValue::Name(name) => name.clone(),
+            EnumValue::Int(value) => value.to_string(),
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
 }
 
 impl Outcome {
@@ -151,8 +171,29 @@ impl Outcome {
             steps: scenario.steps.len(),
             millis: [0, 0],
             statuses: [0, 0],
+            types: types(scenario),
             class,
         }
+    }
+}
+
+/// Return the class of a child process of the driver that gave no outcome. `exit` is the exit status of a child that
+/// stopped, or `None` for a child that reached the time limit of `seconds`. `original_done` tells if the child wrote
+/// the mark after the run of the original, and `stderr` is the end of its standard error stream.
+#[must_use]
+pub fn child_class(exit: Option<&str>, original_done: bool, seconds: u64, stderr: &str) -> Class {
+    let tail = stderr.trim().replace('\n', " | ");
+    match (exit, original_done) {
+        (None, true) => Class::PortHang { seconds },
+        (None, false) => Class::OriginalFailed {
+            reason: format!("the original did not stop in {seconds} s"),
+        },
+        (Some(status), true) => Class::PortFailed {
+            reason: format!("the child stopped in the port with {status}: {tail}"),
+        },
+        (Some(status), false) => Class::OriginalFailed {
+            reason: format!("the child stopped before the end of the original with {status}: {tail}"),
+        },
     }
 }
 
@@ -495,6 +536,9 @@ pub struct Summary {
     /// For each style: the number of statuses from `D_OVER_DEFINED` to `D_NOT_SOLVED`, and of all statuses, in the
     /// logs of the original
     pub statuses: BTreeMap<String, [usize; 2]>,
+    /// The number of models with each dimension type. The counts of the stops depend on this mix, which is the mix of
+    /// the generator and not a measured mix of COMSOL
+    pub types: BTreeMap<String, usize>,
     /// The sum and the maximum of the times of the original and of the port, in milliseconds
     pub millis: [[u64; 2]; 2],
 }
@@ -545,6 +589,9 @@ impl Summary {
         let statuses = self.statuses.entry(outcome.style.clone()).or_default();
         statuses[0] += outcome.statuses[0];
         statuses[1] += outcome.statuses[1];
+        for name in &outcome.types {
+            *self.types.entry(name.clone()).or_default() += 1;
+        }
         for side in 0..2 {
             self.millis[0][side] += outcome.millis[side];
             self.millis[1][side] = self.millis[1][side].max(outcome.millis[side]);
@@ -569,9 +616,10 @@ impl Summary {
         }
     }
 
-    /// Return the summary as TSV text in sections: the classes, the stops, the differences, the failures, and the
-    /// statuses of the original for each style. Each section starts with a line `# name` and a header line. The column
-    /// `example` gives the file of the example scenario in the directory `examples`. O(n log n) in the groups.
+    /// Return the summary as TSV text in sections: the classes, the stops, the differences, the failures, the statuses
+    /// of the original for each style, the share of the models with each dimension type, and the times. Each section
+    /// starts with a line `# name` and a header line. The column `example` gives the file of the example scenario in
+    /// the directory `examples`. O(n log n) in the groups.
     #[must_use]
     pub fn table(&self) -> String {
         let mut text = String::new();
@@ -612,6 +660,10 @@ impl Summary {
         let _ = writeln!(text, "\n# statuses of the original\nstyle\tbad\tall\tshare");
         for (style, [bad, all]) in &self.statuses {
             let _ = writeln!(text, "{style}\t{bad}\t{all}\t{:.3}", *bad as f64 / (*all).max(1) as f64);
+        }
+        let _ = writeln!(text, "\n# dimension types of the models\ntype\tmodels\tshare");
+        for (name, count) in &self.types {
+            let _ = writeln!(text, "{name}\t{count}\t{:.3}", *count as f64 / models as f64);
         }
         let _ = writeln!(
             text,
@@ -830,10 +882,33 @@ mod tests {
         assert_eq!((ranks[0].smallest.geometries, ranks[0].smallest.steps), smallest);
         assert_eq!(summary.classes["port_stop"], 3);
         assert_eq!(summary.failures["port_hang"].count, 1);
+        let with_distance = [5, 2, 9, 4, 6]
+            .into_iter()
+            .filter(|seed| types(&generate(*seed, 12)).iter().any(|t| t == "DCM_DISTANCE"))
+            .count();
+        assert_eq!(summary.types.get("DCM_DISTANCE").copied().unwrap_or(0), with_distance);
         let table = summary.table();
+        assert!(table.contains("# dimension types of the models"), "{table}");
         assert!(table.contains("1\t2\tb\t2\t"), "{table}");
         assert!(table.contains("stop_002.json"), "{table}");
         assert!(table.contains("port_hang"), "{table}");
+    }
+
+    #[test]
+    fn a_child_with_no_outcome_gets_its_class_from_the_mark_and_the_exit() {
+        assert_eq!(child_class(None, true, 9, ""), Class::PortHang { seconds: 9 });
+        let Class::OriginalFailed { reason } = child_class(None, false, 9, "") else {
+            panic!("not a failure of the original");
+        };
+        assert!(reason.contains("did not stop in 9 s"), "{reason}");
+        let Class::PortFailed { reason } = child_class(Some("signal: 6"), true, 9, "stack\noverflow") else {
+            panic!("not a failure of the port");
+        };
+        assert!(reason.ends_with("signal: 6: stack | overflow"), "{reason}");
+        assert!(matches!(
+            child_class(Some("exit status: 1"), false, 9, ""),
+            Class::OriginalFailed { .. }
+        ));
     }
 
     /// The driver core on three seeds: each run gives an outcome, and the summary gives its files.
