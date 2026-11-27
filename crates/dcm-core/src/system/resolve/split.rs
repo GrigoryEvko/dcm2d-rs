@@ -219,6 +219,13 @@ impl<F: Application> System<F> {
         } else {
             self.stop_at_override(d, 37);
         }
+        // The base function writes null into the directed d node of the chain (+272).
+        if matches!(
+            self.d_nodes[d].directed_class,
+            Some(crate::system::directed::DirectedClass::Original { .. })
+        ) {
+            self.d_nodes[d].directed_class = None;
+        }
         for h in self.d_nodes[d].bonds {
             let initial = self.initial_g_node(h);
             if initial != self.bonds[h].g_node {

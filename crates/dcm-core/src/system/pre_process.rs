@@ -102,7 +102,8 @@ impl<F: Application> System<F> {
     ///    else 1 to +132 if slot 144 (`exciting(true)`) is true. The port does not keep the two counts.
     /// 3. `pre_process_bf_bonds` (0x6327b0): ported, refer to [`Self::pre_process_bf_bonds`].
     /// 4. `process_directed_distances` (0x3ba540) on `dimension_list` and the list +2912: an active DISTANCE or type
-    ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). The port stops on this path.
+    ///    38 with a directed record calls slot 89 (`prepare_for_resolve`). Refer to the module `directed`
+    ///    ([`Self::process_directed_distances`]).
     /// 5. `process_equal_parameter_constraints` (0x46bc60): it returns if the global data count +68 is 0. The port
     ///    stops for a count that is not 0 in `process_discon_sides` (module `p_node_solve`), before step 9.
     /// 6. `process_equal_distance_constraints` (0x4626d0): it acts only on the active type 13 (EQUAL_DISTANCE). Refer
@@ -488,25 +489,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::process_directed_distances(list)` (0x3ba4b0) on `dimension_list`. O(d).
-    ///
-    /// An active d node with no external equal d node (slot 244) acts if `DCM2_d_node::directed_distance` (0x408630)
-    /// is not 0: a DISTANCE or the type 38 with a directed record. The list +2912 holds no d node in the slice.
-    ///
-    /// # Panics
-    ///
-    /// For a directed distance: slot 89 (`DCM2_d_node::prepare_for_resolve`, 0x403520) comes with task B.4.
-    pub fn process_directed_distances(&self, p: Id<Partition>) {
-        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
-            let node = &self.d_nodes[d];
-            let active = !self.bonds[node.bonds[0]].passive;
-            let directed = matches!(node.kind.0, 0 | 38) && node.data.directed.is_some_and(|r| r.kind != 0);
-            if active && directed {
-                not_in_slice("process_directed_distances of a directed distance", 0x3b_a4b0, "B.4");
-            }
-        }
-    }
-
     /// `DCM2_idimension_system::mark_unresolvable_identities(unknown_list)` (0x643d60) with no drag. O(n + b).
     ///
     /// Each fixed (+140 = 0) point, circle, or fixed-radius circle of `unknown_list` starts a walk of
@@ -679,9 +661,8 @@ impl<F: Application> System<F> {
     /// between the g nodes 9 and 10 with the creation number 22. Each new d node goes to the head of the list. The
     /// pp counter becomes 1, then 2. The port gives the same numbers in the four scenarios.
     ///
-    /// The dimension data flags of the original change from 0x22000000 to 0x220000d0. The port has no bit 0x20000000
-    /// (`NOT_NEGATIVE`), because `DimensionData::new` does not write it. No reader of a PARALLEL or a PERPENDICULAR
-    /// reads that bit, because these types have no value (refer also to `split_angular`).
+    /// The dimension data flags of the original change from 0x22000000 to 0x220000d0, as in the port. The bit
+    /// 0x20000000 (`NOT_NEGATIVE`) comes from `DimensionData::new` (the constructor 0x383d00).
     ///
     /// # Panics
     ///
@@ -986,9 +967,8 @@ mod tests {
         for d in system {
             let node = &s.d_nodes[d];
             assert!(!s.d_passive(d));
-            // Measured: 0x220000d0. The port does not write the bit 0x20000000 (refer to `replace_rigid_angle`).
-            let flags = node.data.flags & !crate::model::dimension::flags::NOT_NEGATIVE;
-            assert_eq!(flags, 0x0200_00d0);
+            // Measured: 0x220000d0.
+            assert_eq!(node.data.flags, 0x2200_00d0);
             let (kind, alignment, between) = if node.kind == ConstraintKind::PARALLEL {
                 (ConstraintKind::PARALLEL, ALIGN, [g[0], g[1]])
             } else {

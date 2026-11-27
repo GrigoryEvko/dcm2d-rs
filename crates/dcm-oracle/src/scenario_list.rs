@@ -193,6 +193,7 @@ macro_rules! for_each_scenario {
             x2_comsol_polygon,
             x2_comsol_spline,
             x2_fixed_direction,
+            x2_xy_distances,
         );
     };
 }

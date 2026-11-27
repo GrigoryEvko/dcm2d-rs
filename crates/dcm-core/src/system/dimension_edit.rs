@@ -206,6 +206,7 @@ impl<F: Application> System<F> {
             internal: None,
             star: None,
             equal: None,
+            directed_class: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
         let list = self.partitions[p].dimensions;
