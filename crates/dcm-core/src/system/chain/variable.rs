@@ -11,8 +11,9 @@
 //! type 13 with no application pointer. The constructor of `DCM2_geometry_freedom` (0x5b38e0) writes +32 = 0, thus
 //! the geometry is internal (`DCM2_geometry_freedom::internal`, 0x2741b0).
 //!
-//! The scalar freedom keeps one value for each apply-transforms state (`DCM2_scalar_freedom::set_value`, 0x59a410).
-//! No code of the slice reads the value of the variable after the chain compute, thus the port keeps one value.
+//! The scalar freedom keeps a start value and five transforms, one for each slot of the apply-transforms state
+//! (`DCM2_scalar_freedom::set_value`, 0x59a410, refer to [`crate::model::scalar_freedom`]). The slots 102, 239, 243,
+//! and 244 of the class read and write them as for a public variable (`super::super::variable_solve`).
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -22,8 +23,9 @@ use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
+use crate::model::scalar_freedom;
 use crate::model::status::NodeStatus;
-use crate::model::view::{ViewModelMode, view_state};
+use crate::model::view::{ApplyState, ViewModelMode, view_state};
 use crate::system::nodes::{DNode, GNode, Geometry};
 use crate::system::{Partition, System};
 
@@ -46,11 +48,33 @@ const DEFAULT_START_SIGN: i32 = 2;
 pub struct VariableData {
     /// The v node: the d node at +56 of the cf node (+528)
     pub d_node: Id<DNode>,
-    /// The value of the `DCM2_variable` (+56): `set_start_value` (in `initialise_value`) and `set_value` write it
+    /// The start value of the scalar freedom of the `DCM2_variable` (+56): `set_start_value` (in `initialise_value`)
+    /// writes it. The value of the state 0 is the start value. `set_value` writes [`Self::transforms`].
     pub value: f64,
     /// The start sign of the `DCM2_variable` (+140): `initialise_start_sign` (0xb7b960) writes it. 1 negates the
     /// value of the d node.
     pub start_sign: i32,
+    /// The five transforms of the scalar freedom (+64 thru +96), one for each slot of the apply-transforms state, as
+    /// `super::super::variables::PublicVariable::transforms`. The constructor writes 0.
+    pub transforms: [f64; 5],
+    /// The byte +128 of the scalar freedom: the constructor (0x59a3b0) writes 1 (measured with `gdb` in
+    /// `k6_chain_four`). No path of the chain writes it again.
+    pub undo_for_dynamic: bool,
+}
+
+impl VariableData {
+    /// `DCM2_scalar_freedom::value(true)` (0x59a650) in the apply state `state`: refer to
+    /// [`scalar_freedom::value`]. O(1).
+    #[must_use]
+    pub fn value_in(&self, state: ApplyState) -> f64 {
+        scalar_freedom::value(self.value, &self.transforms, state)
+    }
+
+    /// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the apply state `state`: refer to
+    /// [`scalar_freedom::set_value`]. O(1).
+    pub fn set_value_in(&mut self, state: ApplyState, x: f64) {
+        scalar_freedom::set_value(self.value, &mut self.transforms, state, x);
+    }
 }
 
 impl<F: Application> System<F> {
@@ -90,6 +114,8 @@ impl<F: Application> System<F> {
             d_node: d,
             value: 0.0,
             start_sign: 0,
+            transforms: [0.0; 5],
+            undo_for_dynamic: true,
         }));
         self.variable_initialise_value(v);
         self.set_variable_creation_number(v);
@@ -275,17 +301,20 @@ impl<F: Application> System<F> {
         panic!("DCM2_variable_g_node::compute_without_inequalities (0xb7d2a0) comes with task K.6c")
     }
 
-    /// `DCM2_variable_g_node::set_value(value, false, false)` (slot 369, 0xb7d820). O(1).
+    /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820). O(1).
     ///
-    /// The variable gets the value (`DCM2_scalar_freedom::set_value`). Then the d node gets the value, or its
+    /// The scalar freedom gets the value in the present state (`DCM2_scalar_freedom::set_value`, 0x59a410, with
+    /// [`VariableData::set_value_in`]). The state 0 does not change it. Then the d node gets the value, or its
     /// negative with the start sign 1, through slot 117 of `variable_v` and slot 117 of the d node of the cf node.
-    /// Each of the two is the same d node, and slot 117 writes the value of its dimension data two times.
+    /// Each of the two is the same d node, and slot 117 writes the value of its dimension data two times. The
+    /// arguments a2 and a3 do not change the result in the port.
     pub fn variable_set_value(&mut self, v: Id<GNode>, value: f64) {
+        let state = self.globals.apply_state;
         let variable = self.g_nodes[v]
             .variable
             .as_mut()
             .expect("a variable g node has variable data");
-        variable.value = value;
+        variable.set_value_in(state, value);
         let d = variable.d_node;
         let signed = if variable.start_sign == 1 { -value } else { value };
         self.d_nodes[d].data.set_value(signed);
@@ -306,7 +335,87 @@ fn start_sign(frustum: i32, value: f64) -> i32 {
 
 #[cfg(test)]
 mod tests {
+    use dcm_types::enums::{DType, Option as DcmOption, SolvingMode};
+    use dcm_types::ffi;
+
     use super::*;
+    use crate::options::keys;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The steps 0 thru 8 of `k6_chain_four`: the options, the four points with the three distances, the fix of the
+    /// point 1, a reset, and a solve. The result is the system and its chain variable.
+    fn chain_four_solved() -> (System<TestApp>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.5, 0.2])),
+            (3, Shape::Point([3.2, 0.5])),
+            (4, Shape::Point([4.5, 1.5])),
+        ]);
+        app.dimensions.extend([10, 11, 12].map(|a| (a, (DType::Distance, 2.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        for option in [
+            DcmOption::UseWorstPartialStatusOn,
+            DcmOption::ChainSolvingOn,
+            DcmOption::AbortOn,
+        ] {
+            s.set_option(ffi::DCM_option::from(option));
+        }
+        s.set_option2(keys::STATUSES_MODE, 0);
+        s.set_option2(10440, 0);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        for (a, [g1, g2]) in [(10, [0, 1]), (11, [1, 2]), (12, [2, 3])] {
+            s.add_d(AppPtr::from_addr(a), g[g1], g[g2]).expect("a distance");
+        }
+        s.fix(g[0]);
+        s.reset_manager(false, true);
+        s.re_evaluate(true, SolvingMode::StandardSolve);
+        let v = s
+            .g_nodes
+            .iter()
+            .find(|(_, node)| node.variable.is_some())
+            .map(|(id, _)| id)
+            .expect("the chain variable");
+        (s, v)
+    }
+
+    /// The values of the chain variable of `k6_chain_four` after the solve, as `gdb` measures them at the slot 102
+    /// (0xb4bb30): the start value is the value of the state 4, the transform of slot 1 is −0.0 from the reset of the
+    /// state 5, and slot 2 holds the jiggled length. Thus the s status of the state 4 is 13. The jiggle of the
+    /// variable counts in the jiggler: the numerator is 5 after the resolved list.
+    #[test]
+    fn the_chain_variable_of_k6_chain_four_gets_the_solved_status_13() {
+        let (s, v) = chain_four_solved();
+        let data = s.variable_data(v);
+        assert_eq!(data.value.to_bits(), 0x4012_f942_2c23_c47e);
+        assert_eq!(data.transforms[1].to_bits(), 0x8000_0000_0000_0000);
+        assert_eq!(data.transforms[2].to_bits(), 0x3f52_c6e0_c15a_e000);
+        assert_eq!(data.value_in(ApplyState(4)).to_bits(), 0x4012_f942_2c23_c47e);
+        assert_eq!(data.value_in(ApplyState(5)).to_bits(), 0x4012_fa6e_9a2f_da2c);
+        assert!(data.undo_for_dynamic);
+        assert_eq!(s.g_nodes[v].s_status[0], 13);
+        let p = s.partition_of(v);
+        assert_eq!(s.partitions[p].jiggler.numerator, 5);
+    }
+
+    /// The scalar freedom of the chain variable: the state 0 does not change it, and the state 5 composes slot 2 with
+    /// slot 1. The d node gets the value of each write.
+    #[test]
+    fn set_value_writes_the_transform_of_the_present_state() {
+        let (mut s, v) = chain_four_solved();
+        let start = s.variable_data(v).value;
+        s.globals.apply_state = ApplyState(0);
+        s.variable_set_value(v, 9.0);
+        assert_eq!(s.variable_data(v).value_in(ApplyState(0)), start);
+        s.globals.apply_state = ApplyState(5);
+        s.variable_set_value(v, 4.0);
+        assert_eq!(s.variable_g_value_in(v, ApplyState(5)), 4.0);
+        assert_eq!(s.variable_data(v).value, start);
+        let d = s.variable_data(v).d_node;
+        assert_eq!(s.d_nodes[d].data.value(), 4.0);
+    }
 
     /// The default of the frustum gives 2: the start sign is 1 only for a negative value.
     #[test]

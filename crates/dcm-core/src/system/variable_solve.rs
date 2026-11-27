@@ -324,33 +324,6 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// Stop at the incremental path of `prepare` (0x6413f0) for a partition with an e node or a public variable. The
-    /// path calls `DCM2_e_node_list::toggle_status` (0x72f370) and `re_initialise` of the variables, which the port
-    /// does not have. O(n + e).
-    ///
-    /// # Panics
-    ///
-    /// If the partition has an e node or a public variable.
-    pub(crate) fn stop_at_incremental_equations(&self, p: Id<Partition>) {
-        let q = &self.partitions[p];
-        let variable = [q.unknown, q.resolved, q.unresolved]
-            .into_iter()
-            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
-            .any(|g| self.is_public_variable(g));
-        assert!(
-            !variable && self.no_equations(p),
-            "the incremental prepare of the equations (DCM2_e_node_list::toggle_status, 0x72f370) comes with task B.2 \
-             (incremental)"
-        );
-    }
-
-    /// Return `true` if the e node list of the partition is empty. O(1).
-    fn no_equations(&self, p: Id<Partition>) -> bool {
-        self.partitions[p]
-            .equations
-            .is_none_or(|list| self.e_lists[list].is_empty())
-    }
-
     /// `DCM2_s_node::set_status(status, 0)` (slot 29) of an e node: the internal status in the slot of the present
     /// state. O(1).
     pub fn set_e_status(&mut self, e: Id<ENode>, status: i32) {
@@ -471,43 +444,64 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.set_value(signed);
     }
 
-    /// `DCM2_variable_g_node::reset_geometry_for_compute()` (0xb7e280): slot 29 of the scalar freedom
-    /// (`reset_for_compute`, 0x599f50, with the g2 globals byte +136), then `set_value(0, 1, value(1))` with the value
-    /// of the present state, then the t status 2. O(1).
-    pub(crate) fn reset_public_variable_for_compute(&mut self, v: Id<GNode>) {
+    /// `DCM2_variable_g_node::set_value(value, a2, a3)` (slot 369, 0xb7d820) of a public variable
+    /// ([`Self::public_variable_set_value`]) or of the variable of a chain ([`Self::variable_set_value`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    pub fn variable_g_set_value(&mut self, v: Id<GNode>, value: f64) {
+        if self.is_public_variable(v) {
+            self.public_variable_set_value(v, value);
+        } else {
+            self.variable_set_value(v, value);
+        }
+    }
+
+    /// `DCM2_variable_g_node::reset_geometry_for_compute()` (slot 243, 0xb7e280) of a public variable or of the
+    /// variable of a chain: slot 29 of the scalar freedom (`reset_for_compute`, 0x599f50, with the g2 globals byte
+    /// +136), then `set_value(0, 1, value(1))` with the value of the present state, then the t status 2. O(1).
+    ///
+    /// Measured with `gdb` in `k6_chain_four` for the variable of the chain: in the state 5, the transform of slot 1
+    /// becomes −0.0 (0x8000000000000000), and the value stays the start value.
+    pub(crate) fn variable_g_reset_for_compute(&mut self, v: Id<GNode>) {
         let (state, undone) = (self.globals.apply_state, self.globals.prepare_undone);
-        let data = self.public_variable_mut(v);
-        data.reset_for_compute(state, undone);
-        let value = data.value_in(state);
-        self.public_variable_set_value(v, value);
+        let (transforms, undo_for_dynamic) = self.variable_g_transforms_mut(v);
+        crate::model::scalar_freedom::reset_for_compute(transforms, state, undo_for_dynamic, undone);
+        let value = self.variable_g_value_in(v, state);
+        self.variable_g_set_value(v, value);
         self.g_nodes[v].t_status[state.slot()] = TStatus::Exact;
     }
 
-    /// `DCM2_variable_g_node::initialise_for_resolve(a1)` (slot 239, 0xb7e220): slot 24 of the scalar freedom
-    /// (`initialise_for_resolve`, 0x599450: the transforms become 0), then `set_value(0, 1, value(1))` with the value of
-    /// the present state. O(1).
-    pub(crate) fn public_variable_initialise_for_resolve(&mut self, v: Id<GNode>) {
+    /// `DCM2_variable_g_node::initialise_for_resolve(a1)` (slot 239, 0xb7e220) of a public variable or of the
+    /// variable of a chain: slot 24 of the scalar freedom (`initialise_for_resolve`, 0x599450: the transforms become
+    /// 0), then `set_value(0, 1, value(1))` with the value of the present state. O(1).
+    ///
+    /// Measured with `gdb` in `k6_chain_four`: `re_evaluate_compute` calls it on the variable of the chain through
+    /// `DCM2_g_node_list::initialise_for_resolve` (0x727f20) in the state 1, after the resolve.
+    pub(crate) fn variable_g_initialise_for_resolve(&mut self, v: Id<GNode>) {
         let state = self.globals.apply_state;
-        let data = self.public_variable_mut(v);
-        data.initialise_transforms();
-        let value = data.value_in(state);
-        self.public_variable_set_value(v, value);
+        crate::model::scalar_freedom::initialise_for_resolve(self.variable_g_transforms_mut(v).0);
+        let value = self.variable_g_value_in(v, state);
+        self.variable_g_set_value(v, value);
     }
 
-    /// `DCM2_variable_g_node::set_solved_status(f, at)` (slot 102, 0xb4bb30): the internal status 12 if the value of
-    /// the present state and the value of the state `at` agree to the tolerance, else 13. O(1).
+    /// `DCM2_variable_g_node::set_solved_status(f, at)` (slot 102, 0xb4bb30) of a public variable or of the variable
+    /// of a chain: the internal status 12 if the value of the present state and the value of the state `at` agree to
+    /// the tolerance, else 13. O(1).
     ///
     /// The tolerance is `minsd(angular, 1000·relative)` (manager globals +96 and +104). With `f`, or if the worse of
     /// the t status +216 and the t status of `at` (2 for `at` = 0) is 1, it is `maxsd(angular, tolerance)`. The byte
-    /// +552 is 0, thus the linear part of the original does not apply. The compare is `comisd` with `jbe`.
-    pub(crate) fn public_variable_set_solved_status(
-        &mut self,
-        v: Id<GNode>,
-        f: bool,
-        at: crate::model::view::ApplyState,
-    ) {
-        let data = self.public_variable(v);
-        let (now, then) = (data.value_in(self.globals.apply_state), data.value_in(at));
+    /// +552 is 0 (measured with `gdb` for the variable of the chain of `k6_chain_four`), thus the linear part of the
+    /// original does not apply. The compare is `comisd` with `jbe`.
+    ///
+    /// Measured in `k6_chain_four` with `at` = 5: the value 0x4012f9422c23c47e of the state 4 and the value
+    /// 0x4012fa6e9a2fda2c of the state 5 give 13. The function does not write +508.
+    pub(crate) fn variable_g_set_solved_status(&mut self, v: Id<GNode>, f: bool, at: crate::model::view::ApplyState) {
+        let (now, then) = (
+            self.variable_g_value_in(v, self.globals.apply_state),
+            self.variable_g_value_in(v, at),
+        );
         let node = &self.g_nodes[v];
         let t_at = if at.0 == 0 {
             TStatus::Exact
@@ -527,13 +521,23 @@ impl<F: Application> System<F> {
         self.set_g_status(v, status);
     }
 
-    /// `DCM2_variable_g_node::jiggle(jiggler, size, rotate)` (slot 244, 0xb7eb30). The result is `true` if the value
-    /// moved. O(1).
+    /// `DCM2_variable_g_node::jiggle(jiggler, size, rotate)` (slot 244, 0xb7eb30) of a public variable: refer to
+    /// [`Self::variable_g_jiggle`]. O(1).
+    pub fn public_variable_jiggle(&mut self, v: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+        self.variable_g_jiggle(v, jiggler, size, rotate)
+    }
+
+    /// `DCM2_variable_g_node::jiggle(jiggler, size, rotate)` (slot 244, 0xb7eb30) of a public variable or of the
+    /// variable of a chain. The result is `true` if the value moved. O(1).
     ///
     /// A fixed variable (+140 = 0) does not move. Else the generator makes `make_transform1((0, 0), factor)`, the
     /// jiggler counts one more, and the variable gets its value plus the x of the translation. The bounds of an
-    /// inequality variable are not in the port.
-    pub fn public_variable_jiggle(&mut self, v: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
+    /// inequality variable are not in the port: the variable of a chain has no e node.
+    ///
+    /// Measured with `gdb` in `k6_chain_four`: the variable of the chain (+140 = 2) gets the numerator 2 of the
+    /// jiggler, and the two points after it in the resolved list get 3 and 4. The jiggled value is
+    /// 0x4012f9fa63711b94.
+    pub fn variable_g_jiggle(&mut self, v: Id<GNode>, jiggler: &mut Jiggler, size: f64, rotate: bool) -> bool {
         if self.g_nodes[v].fixed == FixedState::FIXED {
             return false;
         }
@@ -541,8 +545,8 @@ impl<F: Application> System<F> {
         let factor = jiggler.factor();
         let t = generator.make_transform1(d3u::geom::Vec2::new(0.0, 0.0), factor);
         jiggler.inc_jiggle_factor();
-        let value = self.public_variable(v).value_in(self.globals.apply_state);
-        self.public_variable_set_value(v, value + t.tx);
+        let value = self.variable_g_value_in(v, self.globals.apply_state);
+        self.variable_g_set_value(v, value + t.tx);
         true
     }
 
@@ -765,10 +769,10 @@ mod tests {
         assert_eq!(data.value_in(crate::model::view::ApplyState(0)), 5.0);
         // The status test compares the value of the present state with the value of the state `at`.
         s.globals.apply_state = crate::model::view::ApplyState(0);
-        s.public_variable_set_solved_status(v3, false, crate::model::view::ApplyState(5));
+        s.variable_g_set_solved_status(v3, false, crate::model::view::ApplyState(5));
         let k = super::super::edit::status_slot(0);
         assert_eq!(s.g_nodes[v3].s_status[k], 13);
-        s.public_variable_set_solved_status(v2, false, crate::model::view::ApplyState(5));
+        s.variable_g_set_solved_status(v2, false, crate::model::view::ApplyState(5));
         assert_eq!(s.g_nodes[v2].s_status[k], 12);
     }
 
@@ -794,17 +798,35 @@ mod tests {
         assert_eq!(s.g_nodes[v].resolvable_type, 4);
     }
 
-    /// A second solve with no change takes the incremental path of `prepare`, which the port does not have for the
-    /// equations. A `DCM_reset` before the solve (as COMSOL does) gives the full path again.
+    /// A second solve with no change takes the incremental path of `prepare` (0x6413f0), as step 1481 of
+    /// `x2_comsol_fillet` does: `inter_eq_current` copies the statuses of each e node, and the compute gives the same
+    /// values with no callback of a value or a status. A `DCM_reset` before the solve (as COMSOL does) gives the full
+    /// path.
     #[test]
-    #[should_panic(expected = "DCM2_e_node_list::toggle_status, 0x72f370")]
-    fn a_second_solve_with_no_change_stops_at_the_incremental_path() {
-        let (mut s, [v2, _], _) = linear_two_variables();
+    fn a_second_solve_with_no_change_takes_the_incremental_path() {
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
         s.re_evaluate(true, SolvingMode::StandardSolve);
         s.reset_manager(false, true);
         s.re_evaluate(true, SolvingMode::StandardSolve);
-        assert_eq!(s.variable_value(v2), 6.0);
+        let p = s.partition_of_e(e4);
+        assert_eq!(s.partitions[p].last_command, 1);
+        let _ = s.app.take_log();
         s.re_evaluate(true, SolvingMode::StandardSolve);
+        assert_ne!(
+            s.partitions[p].last_command, 1,
+            "the incremental path writes the command"
+        );
+        let log = s.app.take_log();
+        assert!(
+            log.iter()
+                .all(|l| !l.starts_with("variable_new") && !l.contains("_status(")),
+            "{log:?}"
+        );
+        assert_eq!((s.variable_value(v2), s.variable_value(v3)), (6.0, 3.0));
+        for e in [e4, e7] {
+            let node = &s.e_nodes[e];
+            assert_eq!((node.stored_status[1], node.previous_status[0]), (node.s_status[0], 11));
+        }
     }
 
     /// A free variable 2 in two linear equations 4 (v − 3 = 0) and 7 (v − 4 = 0): the variable has two active cf
@@ -838,12 +860,12 @@ mod tests {
         // The reset for a compute in the state 4 with the byte +128 set: slot 1 gets −t (t = 3.5 − 5), and slot 0
         // becomes 0. Thus the read gives 5 − t (0x59a045 thru 0x59a009).
         s.public_variable_mut(v3).undo_for_dynamic = true;
-        s.reset_public_variable_for_compute(v3);
+        s.variable_g_reset_for_compute(v3);
         assert_eq!(s.variable_value(v3), 6.5);
         assert_eq!(s.g_nodes[v3].t_status[state.slot()], TStatus::Exact);
         // The initialise for the resolve clears the transforms, then writes the value of the state.
         s.public_variable_set_value(v3, 4.0);
-        s.public_variable_initialise_for_resolve(v3);
+        s.variable_g_initialise_for_resolve(v3);
         assert_eq!(s.public_variable(v3).transforms, [0.0; 5]);
         assert_eq!(s.variable_value(v3), 5.0);
     }

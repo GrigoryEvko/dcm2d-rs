@@ -227,13 +227,17 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For an active ANGLE of the
-    /// other class of a fixed class (slot 145 of the d node). For the errors of the steps.
+    /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For a scalar class:
+    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an active ANGLE of the other class of a
+    /// fixed class (slot 145 of the d node). For the errors of the steps.
     pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
         }
         let classes = &self.type_classes.classes;
+        if let ClassFlavour::Scalar(_) = classes[this].flavour {
+            return Err("DCM2_scalar_type_class::can_be_merged (0xb33100) (task B.5, part t)".to_owned());
+        }
         if classes[this].flavour != ClassFlavour::Dir {
             return self.pos_can_be_merged(this, a1);
         }
@@ -501,10 +505,13 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For an unmovable member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
-    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line, and for the errors of
-    /// [`Self::pos_satisfied`].
+    /// 0x6ff650, if the byte +2537 is 0), for an unmovable member that is not a line, for a scalar class
+    /// (`DCM2_scalar_type_class::satisfied`, 0xb31680, not ported), and for the errors of [`Self::pos_satisfied`].
     pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
+        if let ClassFlavour::Scalar(_) = c.flavour {
+            return Err("DCM2_scalar_type_class::satisfied (0xb31680) (task B.5, part t)".to_owned());
+        }
         if c.flavour != ClassFlavour::Dir {
             return self.pos_satisfied(class);
         }

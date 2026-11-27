@@ -5,7 +5,8 @@
 //!
 //! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
 //! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
-//! points, the lines, the circles, and the relative transform nodes, the internal freedoms of the circles (module
+//! points, the lines, the circles, and the relative transform nodes, the scalar classes of the variable g nodes
+//! ([`System::make_new_scalar_type_class`]), the internal freedoms of the circles (module
 //! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
 //! of module `type_classes/merge.rs`. At the first other case (for example a pattern, a set, or a drag), the port
 //! writes the name of that case into the types tables ([`super::TypesTables::unported`]) and continues the walk,
@@ -222,6 +223,8 @@ impl<F: Application> System<F> {
             .unwrap_or(0);
         for i in 0..count {
             match sub_class(kind, i) {
+                // Slot 4 of the type class data of a variable g node (the vtable 0xd961d8) is 0x614b40.
+                Some(comp) if self.is_variable_g(g) => self.make_new_scalar_type_class(p, g, comp, tt),
                 Some(comp) => self.make_new_type_class(p, g, comp, tt),
                 None => {
                     self.mark_type_classes_unported(
@@ -278,6 +281,72 @@ impl<F: Application> System<F> {
             0 => self.set_excitation(class, g, FcState::Fixed),
             1 => self.set_excitation(class, g, FcState::Frozen),
             _ => {}
+        }
+    }
+
+    /// `DCM2_scalar_type_class_data::make_new_type_class(c)` (0x614b40, slot 4 of the type class data of a variable g
+    /// node), with the class constructor (0xb39f70) and the type node constructor (0xb32440). O(1).
+    ///
+    /// The `DCM2_scalar_type_class` gets the scalar type of the node (slot 335, [`Self::variable_scalar_type`]) and a
+    /// `DCM2_constrained_value` (0x303850) with the state 0. The class goes to the tail of the table of `c` and takes
+    /// the next number of the table, as in [`Self::make_new_type_class`]. Slot 279 (`DCM2_g_node::t_node`) gives null,
+    /// because the port has no t node, thus `inform_value` (0xb3a0a0) does not run. Then the type node puts itself
+    /// into the record of `g`, and `effective_fixed_state(g)` 2 puts it at the tail of the type node list: the class
+    /// has one member, thus the tail does not change the list.
+    ///
+    /// Measured with `gdb` in `x2_comsol_fillet` (three prunes, the tt 0): the two public variables of the DISTANCE 61
+    /// and 62 (+140 = 2, +492 = 0) get the type class data 0xd961d8, whose slot 4 is 0x614b40.
+    /// `DCM2_geometry_type_class_data::make_new_type_class` (0x614a70) does not run for them. In each prune, the class
+    /// constructor gets the scalar type 0 and the table 0x40000 with the last numbers 0 and 1, and `inform_value` does
+    /// not run.
+    ///
+    /// A fixed or frozen variable (`effective_fixed_state` 0 or 1) calls `DCM2_scalar_type_class::set_fixed_excitation`
+    /// (0xb3d6c0) or `set_frozen_excitation` (0xb3d7b0), which the port does not have: the tables get the mark.
+    pub fn make_new_scalar_type_class(&mut self, p: Id<Partition>, g: Id<GNode>, comp: GComp, tt: u8) {
+        let index = comp.index().expect("each sub class has a types table");
+        let scalar_type = self.variable_scalar_type(g);
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        tables.last_numbers[index] += 1;
+        let number = tables.last_numbers[index];
+        let class = self.type_classes.classes.insert(TypeClass {
+            flavour: ClassFlavour::Scalar(scalar_type),
+            partition: p,
+            tt,
+            index,
+            number,
+            members: vec![g],
+            items: Vec::new(),
+            active_items: 0,
+            state: FcState::Free,
+            constrained_geometry: None,
+            perpendicular: None,
+        });
+        self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
+        self.type_classes.type_nodes.insert((g, tt, index), class);
+        if matches!(self.effective_fixed_state(g), 0 | 1) {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a \
+                 fixed variable (task B.5, part t)",
+            );
+        }
+    }
+
+    /// `DCM2_variable_g_node::scalar_type()` (slot 335, 0x287bd0): the kind +556 of a variable g node. A public
+    /// variable keeps it ([`crate::system::variables::PublicVariable::kind`]). The variable of a chain has a DISTANCE
+    /// with no angle, thus its constructor (0xb7db30) writes 2·(type == 46), which is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a variable g node.
+    #[must_use]
+    pub fn variable_scalar_type(&self, g: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[g];
+        match (&node.public_variable, &node.variable) {
+            (Some(public), _) => public.kind,
+            (None, Some(chain)) => 2 * i32::from(self.d_nodes[chain.d_node].kind.0 == 46),
+            (None, None) => panic!("the scalar type (0x287bd0) of a node that is not a variable g node"),
         }
     }
 
@@ -609,8 +678,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::create_new_type_classes()` (0xb39630) of a new equal size in
     /// `DCM2_equal_distance_d_node::prepare_for_resolve` (0x4664b0): for the tt 0 and 1 with the status 1 or 2, the
     /// original makes a `DCM2_scalar_type_class` (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40,
-    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has no scalar class: the tables get
-    /// the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
+    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has the scalar class of a variable g
+    /// node ([`Self::make_new_scalar_type_class`]), but not the scalar type class data of an equal size: the tables
+    /// get the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
     pub fn mark_scalar_type_classes(&mut self, p: Id<Partition>) {
         for tt in 0..2 {
             if self.type_classes.status(p, tt).classes_exist() {
@@ -874,7 +944,11 @@ const fn centre(comp: GComp) -> GComp {
 
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
-/// a fixed-radius circle, and a relative transform). `None` for the other types (task B.5, part t). O(1).
+/// a fixed-radius circle, a variable g node, and a relative transform). `None` for the other types (task B.5, part
+/// t). O(1).
+///
+/// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
+/// give `None`.
 #[must_use]
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
@@ -882,6 +956,7 @@ pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
         (1, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
+        (13, 0) => Some(GComp::SCALAR),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
         _ => None,
     }
@@ -1238,5 +1313,97 @@ pub(crate) mod tests {
         assert_eq!(sub_class(GeometryKind::LINE, 1), Some(GComp::LINE));
         assert_eq!(sub_class(GeometryKind(12), 1), Some(GComp::CIRCLE));
         assert_eq!(sub_class(GeometryKind::ELLIPSE, 0), None);
+        assert_eq!(sub_class(GeometryKind::NUMBER, 0), Some(GComp::SCALAR));
+        assert_eq!(sub_class(GeometryKind(11), 0), None);
+    }
+
+    /// A free variable gets a scalar class of the scalar type 3 in the table of the index 17, with no mark. A fixed
+    /// variable marks the tables, because its excitation (0xb3d6c0) is not ported.
+    #[test]
+    fn a_variable_gets_a_scalar_class() {
+        use crate::system::System;
+        use crate::system::test_app::TestApp;
+        use dcm_types::AppPtr;
+
+        let app = TestApp::default();
+        app.variables.borrow_mut().extend([(2, 1.0), (3, 4.0)]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let v = s.add_free_variable(AppPtr::from_addr(2));
+        let p = s.partition_of(v);
+        s.set_types_status(p, TtStatus::MODIFY);
+        s.create_new_type_classes_of_node(p, v, 0);
+        let tc = &s.type_classes;
+        assert_eq!(tc.tables_of(p, 0).unported, None);
+        let class = tc.type_class(v, GComp::SCALAR, 0).expect("the scalar class");
+        let c = tc.class(class);
+        assert_eq!(c.flavour, super::super::ClassFlavour::Scalar(3));
+        assert_eq!((c.index, c.number, c.members.clone()), (17, 1, vec![v]));
+        assert_eq!((c.state, c.items.len()), (FcState::Free, 0));
+        assert_eq!(s.variable_scalar_type(v), 3);
+        let w = s.add_free_variable(AppPtr::from_addr(3));
+        let q = s.partition_of(w);
+        s.set_types_status(q, TtStatus::MODIFY);
+        s.g_nodes[w].fixed = crate::system::nodes::FixedState::FIXED;
+        s.create_new_type_classes_of_node(q, w, 0);
+        assert_eq!(
+            s.type_classes.census(),
+            [
+                "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a fixed \
+              variable (task B.5, part t)"
+            ]
+        );
+    }
+
+    /// The case of `x2_comsol_fillet`: two variables of two DISTANCE d nodes in one partition get the scalar type 0
+    /// and the numbers 1 and 2 of the table 0x40000. The merge and the satisfied test of a scalar class stop with
+    /// their names.
+    #[test]
+    fn two_dimension_variables_get_the_numbers_1_and_2() {
+        use crate::system::System;
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Point([6.0, 8.0])),
+        ]);
+        app.dimensions
+            .extend([(4, (DType::Distance, 5.0)), (5, (DType::Distance, 10.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let d4 = s.add_d(AppPtr::from_addr(4), g[0], g[1]).expect("a distance");
+        let d5 = s.add_d(AppPtr::from_addr(5), g[0], g[2]).expect("a distance");
+        let v = [
+            s.add_dimension_variable(AppPtr::from_addr(6), d4),
+            s.add_dimension_variable(AppPtr::from_addr(7), d5),
+        ];
+        let p = s.partition_of(v[0]);
+        assert_eq!(s.partition_of(v[1]), p);
+        s.set_types_status(p, TtStatus::MODIFY);
+        for &x in &v {
+            s.create_new_type_classes_of_node(p, x, 0);
+        }
+        let tc = &s.type_classes;
+        let rows: Vec<_> = tc
+            .classes_of(p, 0, 17)
+            .into_iter()
+            .map(|c| {
+                (
+                    tc.classes[c].flavour,
+                    tc.classes[c].number,
+                    tc.classes[c].members.clone(),
+                )
+            })
+            .collect();
+        let scalar = super::super::ClassFlavour::Scalar(0);
+        assert_eq!(rows, [(scalar, 1, vec![v[0]]), (scalar, 2, vec![v[1]])]);
+        let [a, b] = v.map(|x| tc.type_class(x, GComp::SCALAR, 0).expect("a scalar class"));
+        assert!(s.can_be_merged(a, b).is_err_and(|e| e.contains("0xb33100")));
+        assert!(s.satisfied(a).is_err_and(|e| e.contains("0xb31680")));
     }
 }

@@ -281,6 +281,44 @@ impl<F: Application> System<F> {
         self.g_nodes[g].public_variable.is_some()
     }
 
+    /// Return `true` if `g` is a `DCM2_variable_g_node` (the vtable 0xde12c8): a public variable or the variable of
+    /// a chain. O(1).
+    #[must_use]
+    pub fn is_variable_g(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        node.public_variable.is_some() || node.variable.is_some()
+    }
+
+    /// `DCM2_variable_g_node::value()` (0xb7d720) in the apply state `state`: `DCM2_variable::value(1)` of the
+    /// scalar freedom of a public variable or of the variable of a chain. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    #[must_use]
+    pub fn variable_g_value_in(&self, v: Id<GNode>, state: ApplyState) -> f64 {
+        let node = &self.g_nodes[v];
+        match (&node.public_variable, &node.variable) {
+            (Some(public), _) => public.value_in(state),
+            (None, Some(chain)) => chain.value_in(state),
+            (None, None) => panic!("the value (0xb7d720) of a node that is not a variable g node"),
+        }
+    }
+
+    /// The five transforms and the byte +128 of the scalar freedom of a variable g node, for a change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a variable g node.
+    pub(crate) fn variable_g_transforms_mut(&mut self, v: Id<GNode>) -> (&mut [f64; 5], bool) {
+        let node = &mut self.g_nodes[v];
+        match (node.public_variable.as_deref_mut(), node.variable.as_deref_mut()) {
+            (Some(public), _) => (&mut public.transforms, public.undo_for_dynamic),
+            (None, Some(chain)) => (&mut chain.transforms, chain.undo_for_dynamic),
+            (None, None) => panic!("the scalar freedom of a node that is not a variable g node"),
+        }
+    }
+
     /// `DCM2_v_node::variable_g()` of the v node `v`: the variable g node of the cf node at +128 of the node, or
     /// `None` for a null cf node. The variable is a public variable or the variable g node of a chain. An r node has
     /// no variable in the port (`DCM_add_vr`, task B.2). O(n) in the g nodes for the variable of a chain.

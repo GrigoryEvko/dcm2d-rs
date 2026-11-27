@@ -70,6 +70,8 @@ impl GComp {
     pub const CIRCLE: Self = Self(514);
     /// A relative transform node
     pub const RELATIVE_TRANSFORM: Self = Self(0x8000);
+    /// A scalar: the value of a variable g node (the sub class of the type 13, the table of the index 17)
+    pub const SCALAR: Self = Self(0x40000);
 
     /// `DCM2_g_component(DCM2_geometry_type)` (0x562080): the full mask of a geometry type. O(1).
     #[must_use]
@@ -196,6 +198,10 @@ pub enum ClassFlavour {
     Dir,
     /// `DCM2_pos_type_class` (0x78 bytes, vtable 0xe2e5c8): the class of all other tables of a geometry
     Pos,
+    /// `DCM2_scalar_type_class` (0x80 bytes, vtable 0xe2eb00, constructor 0xb39f70): the class of a variable g node,
+    /// with the scalar type of the node (class +120, slot 335 of the node: `DCM2_variable_g_node::scalar_type`,
+    /// 0x287bd0, which gives +556)
+    Scalar(i32),
 }
 
 /// A `DCM2_type_class` (notes 124.3).
