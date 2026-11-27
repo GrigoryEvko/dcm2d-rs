@@ -1,0 +1,3500 @@
+{
+  "name": "x2_comsol_model2",
+  "description": "X.2: the first sketch of COMSOL 6.4 model 2. Two line segments, then a position, a horizontal, a distance, a coincidence, a perpendicular, and a second distance, with a build after each feature. Then builds with three values of the first distance. The steps come from the journal of the original in comsol batch (task X.2, journal_import), thus the original gives the calls and the answers of COMSOL.",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        0.1,
+        -0.05
+      ]
+    },
+    {
+      "id": 2,
+      "line": {
+        "point": [
+          0.1,
+          -0.05
+        ],
+        "direction": [
+          1.5999999999999999,
+          0.35
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        1.7,
+        0.3
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        1.9,
+        0.15
+      ]
+    },
+    {
+      "id": 7,
+      "line": {
+        "point": [
+          1.9,
+          0.15
+        ],
+        "direction": [
+          0.3999999999999999,
+          0.9500000000000001
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "point": [
+        2.3,
+        1.1
+      ]
+    },
+    {
+      "id": 11,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 13,
+      "line": {
+        "point": [
+          0.0,
+          0.0
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": 8,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        6,
+        7
+      ]
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        9,
+        7
+      ]
+    },
+    {
+      "id": 12,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        11
+      ]
+    },
+    {
+      "id": 14,
+      "type": "DCM_LOCK_DIRECTION",
+      "value": 0.0,
+      "geometry": [
+        13
+      ]
+    },
+    {
+      "id": 15,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        13,
+        2
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 16,
+      "type": "DCM_PARALLEL",
+      "value": 0.0,
+      "geometry": [
+        2,
+        13
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 17,
+      "type": "DCM_DISTANCE",
+      "value": 2.0,
+      "geometry": [
+        1,
+        4
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 18,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        6
+      ]
+    },
+    {
+      "id": 19,
+      "type": "DCM_PERPENDICULAR",
+      "value": 0.0,
+      "geometry": [
+        2,
+        7
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 20,
+      "type": "DCM_DISTANCE",
+      "value": 1.0,
+      "geometry": [
+        6,
+        9
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "fix",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "direction": [
+            1.6,
+            0.35
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 4,
+      "shape": {
+        "point": [
+          1.6,
+          0.35
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "direction": [
+            2.0,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            2.0,
+            0.0
+          ],
+          "direction": [
+            0.3999999999999999,
+            0.95
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          2.4,
+          0.95
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            2.0,
+            0.0
+          ],
+          "direction": [
+            0.0,
+            1.030776406404415
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          2.0,
+          1.030776406404415
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            2.0,
+            0.0
+          ],
+          "direction": [
+            0.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          2.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_value",
+      "id": 17,
+      "value": 2.5
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "direction": [
+            2.5,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            2.5,
+            0.0
+          ],
+          "direction": [
+            0.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          2.5,
+          1.0
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_value",
+      "id": 17,
+      "value": 3.0
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "direction": [
+            3.0,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            3.0,
+            0.0
+          ],
+          "direction": [
+            0.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_value",
+      "id": 17,
+      "value": 1.25
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.0,
+            0.0
+          ],
+          "direction": [
+            1.25,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            1.25,
+            0.0
+          ],
+          "direction": [
+            0.0,
+            1.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          1.25,
+          1.0
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "constraint_balance"
+    }
+  ]
+}

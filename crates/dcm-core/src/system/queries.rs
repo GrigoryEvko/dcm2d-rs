@@ -760,7 +760,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the node is stale, or if it is in no list of a partition.
-    fn partition_of_walked(&self, node: Walked) -> Id<super::Partition> {
+    pub(crate) fn partition_of_walked(&self, node: Walked) -> Id<super::Partition> {
         match node {
             Walked::G(g) | Walked::V(g) => self.partition_of(g),
             Walked::D(d) => self.partition_of_d(d),

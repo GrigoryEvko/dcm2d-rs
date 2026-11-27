@@ -31,6 +31,7 @@ pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
 pub mod ellipse;
+pub mod enquiries;
 pub mod equal_distance;
 pub mod equal_size;
 pub mod equations;
@@ -53,6 +54,8 @@ pub mod nodes;
 pub mod order;
 pub mod output;
 pub mod p_node;
+pub mod p_node_rules;
+pub mod p_node_solve;
 pub mod partition;
 pub mod pattern_star;
 pub mod patterns;
@@ -506,6 +509,10 @@ pub struct System<F> {
     /// The type classes of all partitions (`DCM2_types_tables` of each global data, notes section 124). Refer to
     /// [`type_classes`].
     pub type_classes: type_classes::TypeClasses,
+    /// The status of the last degree of singularity (manager +2508): a `DCM_dos_status`. The constructor (0x6a01c0)
+    /// writes 4 (`DCM_DOS_UNKNOWN`), and only `degree_of_singularity` (0x697310) changes it. Refer to
+    /// [`enquiries`].
+    pub dos_status: i32,
 }
 
 impl<F: Application> System<F> {
@@ -571,6 +578,7 @@ impl<F: Application> System<F> {
             labels: std::collections::HashMap::new(),
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),
+            dos_status: enquiries::DOS_UNKNOWN,
         }
     }
 }

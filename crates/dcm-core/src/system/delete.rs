@@ -102,7 +102,7 @@ impl<F: Application> System<F> {
     ///
     /// The between-fixed d nodes (`system_dimension_list`, +144) do not move: `move_nodes` of the original does not
     /// move that list, and step 17 of `partition()` erases these nodes with no `erased_node` callback.
-    fn merge_all(&mut self) {
+    pub(crate) fn merge_all(&mut self) {
         if self.partition_list.len() <= 1 {
             return;
         }
@@ -143,7 +143,7 @@ impl<F: Application> System<F> {
     ///
     /// The PGM paths of the three wrappers do not occur: the slice has no PGM. The types 9, 13, and 14 have their
     /// own slot 21: for the type 9, the reset before erased the star, and the types 13 and 14 take their links first.
-    fn erase_all(&mut self) {
+    pub(crate) fn erase_all(&mut self) {
         let main = self.main;
         let dimensions = self.partitions[main].dimensions;
         while let Some(d) = self.d_lists[dimensions].head() {

@@ -59,7 +59,7 @@ use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
+use crate::scenario::{OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -498,7 +498,7 @@ impl GeometryProperty for PortApp {
             identity,
             |state| {
                 let id = app(r)?;
-                let comsol = state.model.profile() == Profile::Comsol;
+                let comsol = state.model.profile().is_comsol();
                 let given = state.model.pattern(id)?.matrix;
                 let args = vec![Value::App(id)];
                 let Some(m) = given.or_else(|| comsol.then_some(IDENTITY_VALUES)) else {
@@ -569,8 +569,16 @@ impl DimensionRead for PortApp {
             || None,
             None,
             |state| {
+                // As the C callback: `DCM_TRUE` and the point for a help point of the model, if not `DCM_FALSE`.
+                let known = app(d)
+                    .ok()
+                    .zip(app(g).ok())
+                    .and_then(|(d, g)| state.model.help_point(d, g));
                 let args = vec![state.pointer(d), state.pointer(g)];
-                Ok(((args, Vec::new(), Some(Value::Int(0))), None))
+                Ok(match known {
+                    Some(point) => ((args, vec![Value::doubles(&point)], Some(Value::Int(1))), Some(point)),
+                    None => ((args, Vec::new(), Some(Value::Int(0))), None),
+                })
             },
         )
     }
@@ -870,7 +878,19 @@ impl HelpParameters for PortApp {
     }
 
     fn dimension_point_update(&self, d: AppPtr, g: AppPtr, point: [f64; 2]) {
-        self.update("dimension_point_update", Value::doubles(&point), &[d, g]);
+        // As the C callback: the model changes a help point that it has, and it keeps no new point.
+        self.callback(
+            "dimension_point_update",
+            || (),
+            (),
+            |state| {
+                if let (Ok(d), Ok(g)) = (app(d), app(g)) {
+                    state.model.update_help_point(d, g, point);
+                }
+                let args = vec![Value::doubles(&point), state.pointer(d), state.pointer(g)];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
     }
 
     fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr) {
@@ -1379,6 +1399,14 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::ListNodes { .. } => "list_nodes",
         Step::SetLabel { .. } => "set_label",
         Step::ResetNode { .. } => "reset_node",
+        Step::ListSingular { .. } => "list_singular",
+        Step::IsEvaluated => "is_evaluated",
+        Step::MeasuredValue { .. } => "measured_value",
+        Step::UnderdefinedStatus { .. } => "underdefined_status",
+        Step::Satisfied { .. } => "satisfied",
+        Step::DegreeOfSingularity => "degree_of_singularity",
+        Step::Freeze { .. } => "freeze",
+        Step::EraseAll => "erase_all",
     }
 }
 
@@ -1724,6 +1752,19 @@ impl PortPlay {
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
             Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
             Step::ResetNode { id } => self.reset_node(*id),
+            Step::ListSingular { kind, n, nodes, apps } => self.list_singular(*kind, *n, [*nodes, *apps]),
+            Step::IsEvaluated => {
+                self.call("DCM_is_evaluated", Vec::new());
+                let result = self.system.is_evaluated();
+                self.finish_return("DCM_is_evaluated", Some(Value::Int(result.into())));
+                Ok(())
+            }
+            Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
+            Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
+            Step::Satisfied { id, linear, size, all } => self.satisfied(*id, *linear, *size, *all),
+            Step::DegreeOfSingularity => self.degree_of_singularity(),
+            Step::Freeze { id } => self.freeze(*id),
+            Step::EraseAll => self.erase_all(),
         })
     }
 
@@ -2817,6 +2858,161 @@ impl PortPlay {
         self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
         Ok(())
     }
+
+    /// The step `list_singular`: the singular list `DCM_list_singular_<kind>_nodes` of the port, as the C runner
+    /// records it. `arrays` gives `false` for a null array: the nodes, then the application pointers.
+    fn list_singular(&mut self, kind: char, n: i32, arrays: [bool; 2]) -> StepOutcome {
+        if !"dre".contains(kind) {
+            self.not_done(
+                "list_singular",
+                format!("the library has no function DCM_list_singular_{kind}_nodes"),
+            );
+            return Ok(());
+        }
+        let name = format!("DCM_list_singular_{kind}_nodes");
+        let args = [n, i32::from(arrays[0]), i32::from(arrays[1])];
+        self.call(&name, args.map(|value| Value::Int(value.into())).to_vec());
+        let list = self.guarded(|system| match kind {
+            'd' => system.list_singular_d_nodes(n),
+            'r' => system.list_singular_r_nodes(n),
+            _ => system.list_singular_e_nodes(n),
+        })?;
+        let mut slots: [[Value; WALK_BUFFER]; 2] = std::array::from_fn(|_| std::array::from_fn(|_| Value::Null));
+        for &(index, node, app) in &list.walk.written {
+            if arrays[0] {
+                slots[0][index] = self.system.app.number(walked_pointer(node));
+            }
+            if arrays[1] {
+                slots[1][index] = self.system.app.app_value(app);
+            }
+        }
+        let mut out = vec![Value::Int(list.walk.count.into())];
+        out.extend(slots.into_iter().flatten());
+        self.finish_with(&name, out, Some(Value::Int(list.status.into())));
+        Ok(())
+    }
+
+    /// The step `measured_value`: `DCM_measured_value`, or `DCM_enquire_winding_angle` if `winding` is true, of the
+    /// port, as the C runner records it.
+    fn measured_value(&mut self, id: Option<u32>, winding: bool) -> StepOutcome {
+        let name = if winding {
+            "DCM_enquire_winding_angle"
+        } else {
+            "DCM_measured_value"
+        };
+        let object = match id {
+            None => None,
+            Some(id) => match self.live_object(id, "measured_value") {
+                Some(PortPointer::D(d)) => Some(d),
+                Some(_) => {
+                    self.not_done("measured_value", format!("the node {id} is not a d node"));
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        let argument = object.map_or(Value::Null, |d| self.system.app.number(PortPointer::D(d)));
+        self.call(name, vec![argument]);
+        let (result, written) = match object {
+            // A null node: `DCM_MEASURED_STATUS_CANNOT_MEASURE`, or 0 for a winding angle.
+            None => (i32::from(!winding), None),
+            Some(d) if winding => self.guarded(|system| system.enquire_winding_angle(d))?,
+            Some(d) => self.guarded(|system| system.measured_value(d))?,
+        };
+        let value = written.unwrap_or_else(|| f64::from(OUT_SENTINEL));
+        self.finish_with(name, vec![Value::F64(value.into())], Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `satisfied`: `DCM_<kind>_satisfied` or `DCM_model_satisfied` of the port, as the C runner records it.
+    fn satisfied(&mut self, id: Option<u32>, linear: f64, size: f64, all: bool) -> StepOutcome {
+        let values = [Value::F64(linear.into()), Value::F64(size.into())];
+        let Some(id) = id else {
+            const NAME: &str = "DCM_model_satisfied";
+            self.call(NAME, [vec![Value::Int(all.into())], values.to_vec()].concat());
+            let result = self.guarded(|system| system.model_satisfied(all, linear, size))?;
+            self.finish_return(NAME, Some(Value::Int(result.into())));
+            return Ok(());
+        };
+        let Some(object) = self.live_object(id, "satisfied") else {
+            return Ok(());
+        };
+        if !matches!(object, PortPointer::D(_) | PortPointer::R(_) | PortPointer::E(_)) {
+            self.not_done(
+                "satisfied",
+                format!("the node {id} is not a d node, an r node, or an e node"),
+            );
+            return Ok(());
+        }
+        let name = format!("DCM_{}_satisfied", kind_letter(object));
+        self.call(&name, [vec![self.system.app.number(object)], values.to_vec()].concat());
+        let result = self.guarded(|system| match object {
+            PortPointer::D(d) => system.d_satisfied(d, linear, size),
+            PortPointer::R(r) => system.r_satisfied(r, linear, size),
+            PortPointer::E(e) => system.e_satisfied(e, linear, size),
+            other => unreachable!("the test before the call accepts only these kinds, not {other:?}"),
+        })?;
+        self.finish_return(&name, Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `freeze`: `DCM_freeze` of the port, as the C runner records it.
+    fn freeze(&mut self, id: u32) -> StepOutcome {
+        if let Some(g) = self.g_node(id, "freeze") {
+            let argument = self.system.app.number(PortPointer::G(g));
+            self.call("DCM_freeze", vec![argument]);
+            self.guarded(|system| system.freeze(g))?;
+            self.finish_return("DCM_freeze", None);
+        }
+        Ok(())
+    }
+
+    /// The step `erase_all`: `DCM_erase_all` of the port, as the C runner records it. Then the runner forgets each
+    /// node.
+    fn erase_all(&mut self) -> StepOutcome {
+        self.call("DCM_erase_all", Vec::new());
+        self.guarded(System::erase_all_nodes)?;
+        self.finish_return("DCM_erase_all", None);
+        self.nodes.clear();
+        self.system.app.state.borrow_mut().variables.clear();
+        Ok(())
+    }
+
+    /// The step `degree_of_singularity`: `DCM_degree_of_singularity` of the port, as the C runner records it.
+    fn degree_of_singularity(&mut self) -> StepOutcome {
+        const NAME: &str = "DCM_degree_of_singularity";
+        self.call(NAME, Vec::new());
+        let (status, degree) = self.guarded(System::degree_of_singularity)?;
+        self.finish_with(NAME, ints(&[degree]), Some(Value::Int(status.into())));
+        Ok(())
+    }
+
+    /// The step `underdefined_status`: `DCM_underdefined_status` of the port, as the C runner records it.
+    fn underdefined_status(&mut self, id: Option<u32>) -> StepOutcome {
+        const NAME: &str = "DCM_underdefined_status";
+        let object = match id {
+            None => None,
+            Some(id) => match self.live_object(id, "underdefined_status") {
+                Some(object @ (PortPointer::G(_) | PortPointer::V(_))) => Some(object),
+                Some(_) => {
+                    self.not_done(
+                        "underdefined_status",
+                        format!("the node {id} is not a g node or a variable"),
+                    );
+                    return Ok(());
+                }
+                None => return Ok(()),
+            },
+        };
+        let argument = object.map_or(Value::Null, |object| self.system.app.number(object));
+        self.call(NAME, vec![argument]);
+        let result = match object {
+            Some(PortPointer::G(g) | PortPointer::V(g)) => self.guarded(|system| system.underdefined_status(g))?,
+            _ => 0,
+        };
+        self.finish_return(NAME, Some(Value::Int(result.into())));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -2905,6 +3101,56 @@ mod tests {
         assert_eq!(c_answers.0, 1, "COMSOL gives DCM_ALLOW_ZERO_RADIUS_OFF");
         assert_eq!(port.state.borrow().entries, c_entries);
         assert_eq!(c_entries.len(), 24);
+    }
+
+    /// The C callbacks and the methods of `PortApp` give the same help points, and `dimension_point_update` changes
+    /// only a help point of the model.
+    #[test]
+    fn the_help_points_of_the_c_callbacks_and_the_port_agree() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "profile": "comsol_batch",
+                 "geometry": [ { "id": 1, "circle": { "center": [0, 0], "radius": 1 } }, { "id": 3, "point": [3, 4] } ],
+                 "dimensions": [ { "id": 2, "type": "DCM_TANGENT", "geometry": [1, 3], "help_points": { "1": [0, 0] } } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        let (table, registered) = frustum::table(scenario.profile, &[]).expect("make the table");
+        let p = app_pointer;
+        let active = crate::frustum::ActiveSession::start(crate::frustum::Session::new(
+            Model::from_scenario(&scenario).expect("make the model"),
+        ))
+        .expect("start the session");
+        let (point, mut first, mut second, mut third) = ([5.0, 6.0], [9.0; 2], [9.0; 2], [9.0; 2]);
+        // SAFETY: each field has the C callback of the oracle, and each buffer has room for two values.
+        let c_answers = unsafe {
+            let point_of = table.dimension_point.unwrap();
+            let update = table.dimension_point_update.unwrap();
+            let answers = (
+                point_of(first.as_mut_ptr(), p(2), p(1)),
+                point_of(second.as_mut_ptr(), p(2), p(3)),
+            );
+            update(point.as_ptr().cast_mut(), p(2), p(1));
+            update(point.as_ptr().cast_mut(), p(2), p(3));
+            (
+                answers.0,
+                answers.1,
+                point_of(third.as_mut_ptr(), p(2), p(1)),
+                point_of(second.as_mut_ptr(), p(2), p(3)),
+            )
+        };
+        assert_eq!(c_answers, (1, 0, 1, 0));
+        assert_eq!((first, second, third), ([0.0, 0.0], [9.0, 9.0], point));
+        let c_entries = active.finish().expect("finish the session").entries;
+        let port = PortApp::new(Model::from_scenario(&scenario).expect("make the model"), &registered);
+        let a = |id| AppPtr::from_raw(p(id));
+        assert_eq!(port.dimension_point(a(2), a(1)), Some([0.0, 0.0]));
+        assert_eq!(port.dimension_point(a(2), a(3)), None);
+        port.dimension_point_update(a(2), a(1), point);
+        port.dimension_point_update(a(2), a(3), point);
+        assert_eq!(port.dimension_point(a(2), a(1)), Some(point));
+        assert_eq!(port.dimension_point(a(2), a(3)), None);
+        assert_eq!(port.state.borrow().entries, c_entries);
+        assert_eq!(c_entries.len(), 6);
     }
 
     #[test]
