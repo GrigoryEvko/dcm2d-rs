@@ -246,6 +246,29 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The guard of two parts of `DCM2_constraints_implied_by_pin` (0x84ea50, decompiled line 1038 of
+    /// `prune_overconstrained`) that the port does not have. O(1).
+    ///
+    /// The rule returns at once if the PATTERNED count (+80) plus the EQUAL_RELATIVE_TRANSFORM count (+168) is 0.
+    /// Else `DCM2_concentric_pins(circles, ellipses, unknown_list, false)` (0x847d10) returns at once only if the
+    /// circle count (+12) plus the ellipse count (+16) is 0, and `DCM2_tangent_pins(circles, unknown_list, false)`
+    /// (0x848620) returns at once only if +12 is 1 or less. Else the two parts walk the pin hubs (g node slot 264).
+    ///
+    /// # Panics
+    ///
+    /// For a circle or an ellipse in a partition with a PATTERNED or an EQUAL_RELATIVE_TRANSFORM: task B.4.
+    pub(crate) fn guard_concentric_and_tangent_pins(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        if data.patterned + data.type_30 == 0 {
+            return;
+        }
+        assert!(
+            data.circles + data.ellipses == 0,
+            "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620) of DCM2_constraints_implied_by_pin \
+             (0x84ea50) come with task B.4"
+        );
+    }
+
     /// The guard of the PATTERNED part of `DCM2_prune_identical_pins(unknown_list)` (0x847510, decompiled line 696
     /// of `prune_overconstrained`). O(1).
     ///
@@ -412,6 +435,18 @@ mod tests {
         let points = [Shape::Point([0.0, 0.0]), Shape::Point([1.0, 0.0])];
         let (s, _, _) = two_with_dimension(&points, DType::Distance, 1.0);
         s.guard_implied_parallels_of_the_prune(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620)")]
+    fn a_circle_with_a_patterned_constraint_stops_at_the_pin_parts() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main].global_data.circles = 1;
+        // With no PATTERNED and no EQUAL_RELATIVE_TRANSFORM, the rule returns at once.
+        s.guard_concentric_and_tangent_pins(main);
+        s.partitions[main].global_data.patterned = 1;
+        s.guard_concentric_and_tangent_pins(main);
     }
 
     #[test]

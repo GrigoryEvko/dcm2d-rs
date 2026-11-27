@@ -219,6 +219,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(5) || self.self_symmetry_triangles(p, true) || self.abort_tests(1) {
             return false;
         }
+        self.guard_concentric_and_tangent_pins(p);
         assert!(
             !self.constraints_implied_by_pin(p),
             "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
