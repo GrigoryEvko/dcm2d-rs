@@ -529,10 +529,59 @@ fn a_variable_circle_with_all_its_freedoms_in_two_bonds_has_the_root_0() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_variable_circle_set_g_g_root (0x9470c0)")]
-fn a_variable_circle_with_two_rows_needs_the_variable_circle_root() {
+#[should_panic(expected = "the row 4704 of variable_circle_root_from_two_non_rigid (0x58cc10)")]
+fn a_variable_circle_with_two_rows_and_two_bonds_to_the_centre_stops() {
+    // The circle has no identity class, thus the two bonds hold the centre (+129): the row 4704.
     let (mut s, _, h1, h2) = variable_circle(1);
     s.g_g_g_root(h1, h2);
+}
+
+#[test]
+fn a_variable_circle_tangent_to_a_line_and_through_a_point_has_the_root_1() {
+    let (mut s, c, h1, h2) = tangent_circle();
+    assert!(s.a_variable_circle(c));
+    assert_eq!(s.variable_circle_set_g_g_root(c, h1, h2), 1);
+    assert_eq!(s.g_g_g_root(h1, h2), 1);
+    // The original has the roots 79 and 70 at +44 before each of the six computes: the root keeps them.
+    let roots = |h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].circle_roots;
+    assert_eq!((roots(h1), roots(h2)), ([79, 79], [70, 70]));
+}
+
+#[test]
+#[should_panic(expected = "DCM2_t_c_pl (0x2e1fd0)")]
+fn the_compute_of_a_variable_circle_tangent_to_a_line_goes_to_the_solver() {
+    let (mut s, c, h1, h2) = tangent_circle();
+    let mut t = Transform2d::IDENTITY;
+    s.variable_circle_set_g_g_compute(c, h1, h2, 1, true, &mut t);
+}
+
+/// The variable circle of `x2_comsol_circles` (measured with gdb at 0x9470c0): the circle (2.4, 0.6) with the radius
+/// 0.6, the fixed line y = 0 with the base (−0.5, 0), and the fixed point (0.3, 0.8). The TANGENT has the root 79, and
+/// the COINCIDENT 70. The result is the system, the circle, the bond of the TANGENT, and the bond of the COINCIDENT.
+fn tangent_circle() -> (System<TestApp>, Id<GNode>, Id<Bond>, Id<Bond>) {
+    let mut s = system();
+    let l = add(&mut s, 1, Shape::Line([-0.5, 0.0], [1.0, 0.0]));
+    let p = add(&mut s, 2, Shape::Point([0.3, 0.8]));
+    let c = add(&mut s, 3, Shape::Circle([2.4, 0.6], 0.6));
+    fix(&mut s, l);
+    fix(&mut s, p);
+    // The circle is the second end, thus the order byte (+40) of the two bonds is clear, as in the scenario.
+    let tangent = constrain(&mut s, 10, l, c, DType::Tangent, 0.0);
+    s.d_nodes[tangent].circle_roots = [79, 79];
+    let coincident = constrain(&mut s, 11, p, c, DType::Coincident, 0.0);
+    s.d_nodes[coincident].circle_roots = [70, 70];
+    s.g_nodes[c].bond_counts.0[0] = 2;
+    // The circle is in its own identity class, thus `to_circle_centre` decides +129.
+    s.g_nodes[c].identity_class = 1;
+    let bonds = s.active_bonds(c);
+    let of = |d: Id<DNode>| {
+        *bonds
+            .iter()
+            .find(|&&h| s.bonds[h].d_node == d)
+            .expect("a bond of the d node")
+    };
+    let (h1, h2) = (of(tangent), of(coincident));
+    (s, c, h1, h2)
 }
 
 /// The ty of the move of the point 3 in the measured compute of `c8_radius_drag` (state 4).
@@ -608,8 +657,9 @@ fn a_variable_circle_with_a_failed_measure_needs_the_root_flips() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_variable_circle_set_g_g_compute (0x2fc8a0)")]
-fn the_compute_of_a_variable_circle_needs_the_variable_circle_compute() {
+#[should_panic(expected = "DCM2_rigid_set_g_g_compute of DCM2_variable_circle_set_g_g_compute (0x2fce50)")]
+fn the_compute_of_a_variable_circle_with_two_bonds_to_the_centre_stops() {
+    // The circle has no identity class, thus the two bonds hold the centre (+129).
     let (mut s, c, h1, h2) = variable_circle(1);
     let b = !s.a_variable_circle(c);
     s.g_g_g_compute(h1, h2, false, b);

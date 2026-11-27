@@ -478,20 +478,18 @@ impl<F: Application> System<F> {
     /// The slice has no e node. A minimum d node (slot 976, `is_a_minimum`, 0xab8525) has the type 0. The drag test
     /// is [`Self::being_dragged_directly`] of the first end with `false`, and the second end is its drag partner.
     ///
-    /// # Panics
-    ///
-    /// For a v record that is an internal equal distance (+288, an equal distance handler): task B.4.
+    /// An internal equal distance (the type 0 with a handler at +288, `an_internal_equal_dimension` at 0xab8437) makes
+    /// the result `true` before the test of a minimum. Measured with `gdb` in `b4_equal_distance` (the first
+    /// `re_evaluate`): the local subdiagram of the point 2 calls `always_solve` after `locally_numerical_resolvable`
+    /// gives 23.
     #[must_use]
     pub fn always_solve(&self, s: &Subdiagram) -> bool {
         for r in &s.v {
             // An r node record is not an e node and not a d node (refer to `not_resolvable`): only its rows count.
             if let VNode::D(d) = r.node {
-                assert!(
-                    !self.an_internal_equal_distance(d),
-                    "always_solve (0xab83a0) of an internal equal distance comes with task B.4"
-                );
                 let kind = self.d_nodes[d].kind.0;
-                if kind == 48 || (40..=42).contains(&kind) || (kind == 0 && self.is_a_minimum(d)) {
+                let internal_or_minimum = kind == 0 && (self.an_internal_equal_distance(d) || self.is_a_minimum(d));
+                if kind == 48 || (40..=42).contains(&kind) || internal_or_minimum {
                     return true;
                 }
                 let [first, second] = self.d_ends(d);

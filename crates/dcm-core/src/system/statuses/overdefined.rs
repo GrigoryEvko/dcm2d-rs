@@ -7,6 +7,8 @@
 //! a branch that the port does not reach (the rigid pair stack of `partition_equal_radii`, 0x48fe00). The port keeps no
 //! loop list. Two loops of the original are known: the loops of an equal distance, and the loop that slot 89 of a
 //! SYMMETRIC d node (0x413700) makes when `collect_constraint_loops(0)` is true. `set_loop_statuses` stops for them.
+//! `gdb` measured no call of the three constructors in `x2_comsol_spline` and in `b3_comsol_spline`: the
+//! `InterpolationCurve` of x2 makes no constraint loop.
 //!
 //! The manager globals bytes +29 and +30 and the partition byte +3274 are 0: the constructors (0x5a6ba0 and
 //! 0x63ed40) write 0, and the port has no writer. Manager slot 21 (`configuring_state`) is the base function, thus
