@@ -257,15 +257,13 @@ impl<F: Application> System<F> {
     ///
     /// The answers of the callbacks before `D3U_normalise` go into [`Geometry::answers`].
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_copy_geometry`: its slot 175 is not read (task G.7).
+    /// Slot 175 of a `DCM2_copy_geometry` (the geometry of a split child) is `DCM2_geometry::update_cached_value`
+    /// (0x5b0630, the relocation at 0xdaab70), which has no body.
     pub(crate) fn read_geometry(&mut self, node: Id<GNode>, all: bool) {
         let geometry = self.geometry_mut(node);
-        assert!(
-            geometry.original.is_none(),
-            "update_cached_value (slot 175) of a DCM2_copy_geometry comes with task G.7"
-        );
+        if geometry.original.is_some() {
+            return;
+        }
         if all && matches!(geometry.cached, Some(GeometryValue::Circle { .. })) {
             geometry.flags_372 &= 0xFFFF_FFF1;
         }

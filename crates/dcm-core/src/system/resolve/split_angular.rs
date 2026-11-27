@@ -520,6 +520,16 @@ mod tests {
     }
 
     #[test]
+    fn the_cache_refresh_of_the_child_reads_nothing() {
+        let (mut s, _, child) = split();
+        s.app.take_log();
+        let before = s.geometry(child).cached;
+        s.read_geometry(child, true);
+        assert!(s.app.take_log().is_empty());
+        assert_eq!(s.geometry(child).cached, before);
+    }
+
+    #[test]
     fn the_output_status_of_the_child_goes_to_the_parent() {
         let (mut s, line, child) = split();
         s.set_output_status(child, 11);
