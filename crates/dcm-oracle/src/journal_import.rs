@@ -61,10 +61,19 @@
 //!
 //! The journal must start with an empty model (the shim opens it after the constructor), and it must have the
 //! default resolutions. The importer makes a step for each API entry of these names: `DCM_set_option`,
-//! `DCM_set_option2`, `DCM_add_g`, `DCM_add_d`, `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`, `DCM_reset`,
-//! `DCM_re_evaluate`, `DCM_constraint_balance`, `DCM_undo_evaluation`, and the `DCM_status_*` entries. The registered
-//! table gives the profile: [`Profile::ComsolBatch`] or [`Profile::Comsol`]. A different entry, a different callback,
-//! or a change that the scenario format cannot express, gives an error with the line number of the journal.
+//! `DCM_set_option2`, `DCM_add_g`, `DCM_add_spline_g`, `DCM_add_d`, `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`,
+//! `DCM_reset`, `DCM_re_evaluate`, `DCM_constraint_balance`, `DCM_undo_evaluation`, the `DCM_erase_*` entries of one
+//! node, and the `DCM_status_*` entries. The registered table gives the profile: [`Profile::ComsolBatch`] or
+//! [`Profile::Comsol`]. A different entry, a different callback, or a change that the scenario format cannot express,
+//! gives an error with the line number of the journal.
+//!
+//! COMSOL erases the nodes of a feature before it builds the feature again. Then it gives the same application
+//! pointers to the new adds, and the library can give the same node pointers. The importer forgets the two pointers
+//! of each `erased_node`. Thus a subsequent add of a pointer gets a new id. [`normal_form`] does the same.
+//!
+//! `DCM_add_spline_g` gives a [`SplineSpec`] of control points (a COMSOL `CubicBezier`) or of interpolation conditions
+//! (a COMSOL `InterpolationCurve`, `DCM_BS_DEPENDENCE_INTERP`). The importer reads the fields of the mask in the
+//! sequence of its bits, and the mask of the scenario must be the mask of the journal.
 //!
 //! A measured dimension of COMSOL (for example an `Angle` with `angleconstr` off) adds variables, an equation, and
 //! terms. Thus the importer also accepts `DCM_add_v`, `DCM_add_vd`, `DCM_add_vr`, `DCM_add_e`, `DCM_add_v_to_e`,
@@ -73,14 +82,14 @@
 //! different answer after it is an error. COMSOL gives each term the application pointer of its equation: the term
 //! then gets [`TermSpec::equation_pointer`].
 //!
-//! Two answers of COMSOL can change between calls. A help point of `dimension_point` can be different in the last bits
-//! from the last `dimension_point_update`, and a change of the distance of a chamfer changes the answer of
-//! `equation_constant_value`. The importer then adds a `set_help_point` or a `set_constant` step before the call.
+//! Three answers of COMSOL can change between calls. A help point of `dimension_point` can be different in the last
+//! bits from the last `dimension_point_update`, a help parameter of `dimension_parameter` can be different in the last
+//! bits from the last `dimension_parameter_update`, and a change of the distance of a chamfer changes the answer of
+//! `equation_constant_value`. The importer then adds a `set_help_point`, a `set_help_parameter`, or a `set_constant`
+//! step before the call.
 //!
-//! The importer has no rule for `DCM_add_spline_g` (a COMSOL `InterpolationCurve` gives an interpolating spline,
-//! which [`crate::scenario::SplineSpec`] cannot express), for `DCM_add_pattern` and `DCM_add_pattern_2d` (a COMSOL
-//! `Array`, `Copy`, or `Rotate`), and for a `directed_distance` of `DCM_FIXED_DIRECTION` (a COMSOL `XDistance` or
-//! `YDistance`).
+//! The importer has no rule for `DCM_add_pattern` and `DCM_add_pattern_2d` (a COMSOL `Array`, `Copy`, or `Rotate`),
+//! and for a `directed_distance` of `DCM_FIXED_DIRECTION` (a COMSOL `XDistance` or `YDistance`).
 //!
 //! The model of the importer applies each `transform` and `set_radius` of the journal with the arithmetic of the oracle
 //! ([`transform_shape`]). If a geometry or a dimension value of the journal is different from the model at the
@@ -94,8 +103,10 @@ use crate::frustum::{COMSOL_BATCH_CALLBACKS, COMSOL_CALLBACKS, in_base_set};
 use crate::loader::Error;
 use crate::model::transform_shape;
 use crate::scenario::{
-    DimensionSpec, EnumValue, EquationSpec, GeometrySpec, Profile, Scenario, Shape, Step, TermSpec, VariableSpec,
+    DimensionSpec, EnumValue, EquationSpec, GeometrySpec, InterpolationSpec, Profile, Scenario, Shape, SplineSpec,
+    Step, TermSpec, VariableSpec,
 };
+use crate::spec;
 
 /// The comment that a frustum wrapper writes when the library uses its default function.
 const DEFAULT_COMMENT: &str = "No function registered - using default.";
@@ -548,6 +559,12 @@ struct Call {
     constants: Vec<u32>,
     /// The equations of an `equation_constant_value` of this call
     constants_read: HashSet<u32>,
+    /// The (dimension, geometry) pairs that need a `set_help_parameter` before the step, with the value, in sequence
+    parameters: Vec<(u32, u32, f64)>,
+    /// The (dimension, geometry) pairs of a `dimension_parameter` of this call
+    parameters_read: HashSet<(u32, u32)>,
+    /// The (dimension, geometry) pairs of a `dimension_parameter_update` of this call
+    parameters_updated: HashSet<(u32, u32)>,
 }
 
 /// The state of the import.
@@ -573,6 +590,8 @@ struct Importer {
     help: HashMap<(u32, u32), [f64; 2]>,
     /// The (dimension, geometry) pairs of each `dimension_point`
     asked: HashSet<(u32, u32)>,
+    /// The help parameters of the model of the oracle, by (dimension, geometry)
+    parameters: HashMap<(u32, u32), f64>,
     /// The variables, in the sequence of their adds
     variables: Vec<VariableSpec>,
     /// The index of each variable id in `variables`
@@ -746,6 +765,17 @@ impl Importer {
                 self.register_node(entry, id)?;
                 Some(Step::Add { id })
             }
+            "DCM_add_spline_g" => {
+                let id = self.new_id(token(args.first(), "application pointer")?)?;
+                let spline = self.spline_data(args.get(1))?;
+                if token(args.get(2), "status")? != "&DCM_BS_STATUS_OK" {
+                    return Err("the add of the spline does not give DCM_BS_STATUS_OK".to_owned());
+                }
+                self.callbacks(entries, children, None)?;
+                self.add_geometry(id, Shape::Spline(spline), Vec::new())?;
+                self.register_node(entry, id)?;
+                Some(Step::Add { id })
+            }
             "DCM_add_d" | "DCM_add_d3" | "DCM_add_d4" | "DCM_add_r" => {
                 let id = self.new_id(token(args.first(), "application pointer")?)?;
                 let geometry = args[1..]
@@ -814,6 +844,7 @@ impl Importer {
         if !matches!(
             name,
             "DCM_add_g"
+                | "DCM_add_spline_g"
                 | "DCM_add_d"
                 | "DCM_add_d3"
                 | "DCM_add_d4"
@@ -843,6 +874,145 @@ impl Importer {
         self.nodes.remove(token(args.get(1), "node pointer")?);
         self.apps.remove(token(args.get(2), "application pointer")?);
         Ok(())
+    }
+
+    /// Add the geometry `id` with its shape and the answers of the queries of its add to the scenario and to the model.
+    fn add_geometry(&mut self, id: u32, shape: Shape, answers: Vec<(String, EnumValue)>) -> Result<(), String> {
+        self.index.insert(id, (true, self.geometry.len()));
+        self.geometry.push(GeometrySpec {
+            id,
+            shape: shape.clone(),
+            answers: BTreeMap::new(),
+        });
+        self.shapes.insert(id, shape);
+        for (name, value) in answers {
+            self.answers(id)?.insert(name, value);
+        }
+        Ok(())
+    }
+
+    /// Read the `DCM_bs_data` of the second line of a `DCM_add_spline_g`: the mask, the second mask (an output, which
+    /// must be empty), and one item for each bit of the mask, in the sequence of the bits, as the journal writer
+    /// (0x669930) writes them. O(n) in the items.
+    ///
+    /// The result must give the same data to the runner: the mask of [`SplineSpec::mask`] must be the mask of the
+    /// journal, the rationality must agree with the weights, each count must agree with its arrays, and each v node
+    /// must be null. A different data is an error.
+    fn spline_data(&self, item: Option<&Item>) -> Result<SplineSpec, String> {
+        let items = item.and_then(Item::items).ok_or("the spline data is missing")?;
+        let mask = mask_bits(items.first())?;
+        let bad = mask_bits(items.get(1))?;
+        if bad != 0 {
+            return Err(format!("the second mask of the spline data is {bad:#x}, not 0"));
+        }
+        let mut fields = items.get(2..).unwrap_or_default().iter();
+        let mut spline = SplineSpec {
+            rigidity: EnumValue::Name("DCM_BS_RIGIDITY_RIGID".to_owned()),
+            periodic: false,
+            dependence: None,
+            parameterisation: None,
+            degree: 0,
+            knots: Vec::new(),
+            control_points: Vec::new(),
+            control_nodes: Vec::new(),
+            weights: Vec::new(),
+            interpolation: Vec::new(),
+        };
+        let (mut rational, mut cp_n) = (false, None);
+        let mut conditions = Conditions::default();
+        for bit in (0..25).map(|shift| 1_u32 << shift).filter(|bit| mask & bit != 0) {
+            let field = fields.next();
+            let name = || token(field, "field of the spline data").map(|name| EnumValue::Name(name.to_owned()));
+            match bit {
+                0x1 => spline.rigidity = name()?,
+                0x2 => spline.periodic = flag(field, "DCM_BS_PERIODICITY_PER", "DCM_BS_PERIODICITY_NON_PER")?,
+                0x4 => rational = flag(field, "DCM_BS_RATIONALITY_RAT", "DCM_BS_RATIONALITY_NON_RAT")?,
+                0x8 => spline.dependence = Some(name()?),
+                0x20 => spline.parameterisation = Some(name()?),
+                0x40 => spline.degree = int(field)?,
+                0x80 => spline.knots = numbers(field)?,
+                0x100 => cp_n = Some(count(field)?),
+                0x200 => {
+                    let pointers = field.and_then(Item::items).ok_or("the control nodes are missing")?;
+                    spline.control_nodes = pointers.iter().map(|p| self.node(Some(p))).collect::<Result<_, _>>()?;
+                }
+                0x400 => spline.control_points = pairs(&numbers(field)?)?,
+                0x800 => spline.weights = numbers(field)?,
+                0x2000 => conditions.n = Some(count(field)?),
+                0x4000 => conditions.nodes = Some(self.condition_nodes(field)?),
+                0x8000 => conditions.v_nodes = Some(names(field)?),
+                0x1_0000 => conditions.vectors = Some(pairs(&numbers(field)?)?),
+                0x2_0000 => conditions.parameters = Some(numbers(field)?),
+                0x4_0000 => conditions.types = Some(names(field)?),
+                0x10_0000 => conditions.durations = Some(names(field)?),
+                _ => {
+                    return Err(format!(
+                        "the importer has no rule for the field {bit:#x} of the spline data"
+                    ));
+                }
+            }
+        }
+        if fields.next().is_some() {
+            return Err("the spline data has more items than the bits of its mask".to_owned());
+        }
+        spline.interpolation = conditions.specs()?;
+        let express = |what: &str| format!("the spline data has {what}: the scenario format cannot express it");
+        if rational == spline.weights.is_empty() {
+            return Err(express("a rationality that does not agree with its weights"));
+        }
+        if cp_n.is_some_and(|n| n != spline.control_count()) {
+            return Err(express("a cp_n that does not agree with its control points"));
+        }
+        if spline.mask() != mask {
+            return Err(express(&format!(
+                "the mask {mask:#x}, and the runner gives {:#x}",
+                spline.mask()
+            )));
+        }
+        Ok(spline)
+    }
+
+    /// Return the ids of the g nodes of the interpolation conditions, with `None` for `NULL`. O(n) in the nodes.
+    fn condition_nodes(&self, field: Option<&Item>) -> Result<Vec<Option<u32>>, String> {
+        let pointers = field
+            .and_then(Item::items)
+            .ok_or("the interpolation nodes are missing")?;
+        pointers
+            .iter()
+            .map(|p| match p.token() {
+                Some("NULL") => Ok(None),
+                _ => self.node(Some(p)).map(Some),
+            })
+            .collect()
+    }
+
+    /// Compare an answer of `dimension_parameter` for the dimension `d` on the geometry `g` with the model of the
+    /// oracle. The first answer for the pair gives the help parameter of the scenario. `dimension_parameter_update`
+    /// changes the model.
+    ///
+    /// COMSOL gives the help parameter of its feature. That value can be different in the last bits from the value of
+    /// the last `dimension_parameter_update`. A different answer at the first read of the pair in a call gives a
+    /// `set_help_parameter` before the step. A different answer after a read or an update of the pair in the same
+    /// call is an error.
+    fn help_parameter(&mut self, call: &mut Call, d: u32, g: u32, value: f64) -> Result<(), String> {
+        let read_before = !call.parameters_read.insert((d, g));
+        match self.parameters.get(&(d, g)).copied() {
+            None => {
+                self.parameters.insert((d, g), value);
+                self.dimension(d)?.help_parameters.insert(g, value);
+                Ok(())
+            }
+            Some(known) if known.to_bits() == value.to_bits() => Ok(()),
+            Some(_) if !read_before && !call.parameters_updated.contains(&(d, g)) => {
+                call.parameters.push((d, g, value));
+                self.parameters.insert((d, g), value);
+                Ok(())
+            }
+            Some(known) => Err(format!(
+                "dimension_parameter of the dimension {d} on {g} gives {value}, and the model has {known}: the \
+                 scenario format cannot express it"
+            )),
+        }
     }
 
     /// Keep the node pointer that an add gives. A null result gives no node.
@@ -1060,17 +1230,8 @@ impl Importer {
                 .map_err(|cause| format!("{cause} (callback at journal line {})", entry.line))?;
         }
         if let Some(id) = adding {
-            let shape = call.builder.shape()?;
-            self.index.insert(id, (true, self.geometry.len()));
-            self.geometry.push(GeometrySpec {
-                id,
-                shape: shape.clone(),
-                answers: BTreeMap::new(),
-            });
-            self.shapes.insert(id, shape);
-            for (name, value) in std::mem::take(&mut call.builder.answers) {
-                self.answers(id)?.insert(name, value);
-            }
+            let answers = std::mem::take(&mut call.builder.answers);
+            self.add_geometry(id, call.builder.shape()?, answers)?;
         }
         let edits: Vec<Step> = std::mem::take(&mut call.shapes)
             .into_iter()
@@ -1093,6 +1254,15 @@ impl Importer {
                 id,
                 value: self.constants[&id],
             }))
+            .chain(
+                call.parameters
+                    .iter()
+                    .map(|&(dimension, geometry, value)| Step::SetHelpParameter {
+                        dimension,
+                        geometry,
+                        value,
+                    }),
+            )
             .collect();
         self.counts[1] += edits.len();
         self.steps.extend(edits);
@@ -1212,6 +1382,18 @@ impl Importer {
                 Self::equation_answer(first, key, field, value, |a, b| a.to_bits() == b.to_bits())?;
             }
             "erased_node" => self.forget(args)?,
+            "dimension_parameter" => {
+                let (d, g) = (self.app(args.first())?, self.app(args.get(1))?);
+                self.help_parameter(call, d, g, number(entry.result.first())?)?;
+            }
+            "dimension_parameter_update" => {
+                let value = number(args.first())?;
+                let (d, g) = (self.app(args.get(1))?, self.app(args.get(2))?);
+                self.parameters.insert((d, g), value);
+                call.parameters_updated.insert((d, g));
+            }
+            // The application of the oracle keeps no data of a spline of nodes. The library moves its nodes.
+            "spline_changed" => {}
             "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
             "abort_dcm" if result == Some("FALSE") => {}
             // The library gives a null output for a geometry with no half space, for example a point.
@@ -1328,6 +1510,121 @@ fn int(item: Option<&Item>) -> Result<i32, String> {
     token
         .parse::<i32>()
         .map_err(|_| format!("the token {token} is not an integer"))
+}
+
+/// Return the count of a token: an integer that is not negative.
+fn count(item: Option<&Item>) -> Result<usize, String> {
+    let value = int(item)?;
+    usize::try_from(value).map_err(|_| format!("the count {value} is negative"))
+}
+
+/// Return `true` for the token `yes` and `false` for the token `no`, or an error for a different token.
+fn flag(item: Option<&Item>, yes: &str, no: &str) -> Result<bool, String> {
+    match token(item, "flag")? {
+        value if value == yes => Ok(true),
+        value if value == no => Ok(false),
+        other => Err(format!("the token {other} is not {yes} or {no}")),
+    }
+}
+
+/// Return the tokens of a group, for example the names of `[ DCM_BS_ITYPE_G_COI DCM_BS_ITYPE_G_COI ]`.
+fn names(item: Option<&Item>) -> Result<Vec<String>, String> {
+    let items = item.and_then(Item::items).ok_or("a group of names is missing")?;
+    items
+        .iter()
+        .map(|inner| token(Some(inner), "name").map(str::to_owned))
+        .collect()
+}
+
+/// Return the (x, y) pairs of a flat sequence of values. O(n) in the values.
+fn pairs(values: &[f64]) -> Result<Vec<[f64; 2]>, String> {
+    if values.len() % 2 != 0 {
+        return Err(format!("{} values are not (x, y) pairs", values.len()));
+    }
+    Ok(values.chunks_exact(2).map(|pair| [pair[0], pair[1]]).collect())
+}
+
+/// Return the bits of a `DCM_bs_data_mask` group: the member names with `|` between them, for example
+/// `[ DCM_BS_RIGIDITY | DCM_BS_DEGREE ]`. An empty group gives 0. O(n) in the names.
+fn mask_bits(item: Option<&Item>) -> Result<u32, String> {
+    let items = item.and_then(Item::items).ok_or("a mask is missing")?;
+    let mut mask = 0;
+    for name in items.iter().filter_map(Item::token).filter(|name| *name != "|") {
+        let value = spec::value_of("DCM_bs_data_mask", name).map_err(|error| error.to_string())?;
+        mask |= u32::try_from(value).map_err(|_| format!("the mask member {name} is not a bit"))?;
+    }
+    Ok(mask)
+}
+
+/// The interpolation arrays of a `DCM_bs_data`, as the journal gives them: one array for each mask bit.
+#[derive(Default)]
+struct Conditions {
+    /// `interp_n`
+    n: Option<usize>,
+    /// The g nodes, `None` for `NULL`
+    nodes: Option<Vec<Option<u32>>>,
+    /// The v nodes: two for each condition
+    v_nodes: Option<Vec<String>>,
+    /// The vectors: one (x, y) pair for each condition
+    vectors: Option<Vec<[f64; 2]>>,
+    /// The parameters
+    parameters: Option<Vec<f64>>,
+    /// The `DCM_bs_itype` names
+    types: Option<Vec<String>>,
+    /// The `DCM_bs_iduration` names
+    durations: Option<Vec<String>>,
+}
+
+impl Conditions {
+    /// Return the conditions of the arrays. No `interp_n` gives no conditions. The runner gives all six arrays and
+    /// two null v nodes for each condition, thus a missing array, a count that does not agree, or a v node that is not
+    /// null is an error. O(n) in the conditions.
+    fn specs(self) -> Result<Vec<InterpolationSpec>, String> {
+        let Some(n) = self.n else {
+            return Ok(Vec::new());
+        };
+        let express = |what: &str| format!("the interpolation data has {what}: the scenario format cannot express it");
+        let (Some(nodes), Some(v_nodes), Some(vectors), Some(parameters), Some(types), Some(durations)) = (
+            self.nodes,
+            self.v_nodes,
+            self.vectors,
+            self.parameters,
+            self.types,
+            self.durations,
+        ) else {
+            return Err(express("not all six arrays of the runner"));
+        };
+        let counts = [
+            nodes.len(),
+            vectors.len(),
+            parameters.len(),
+            types.len(),
+            durations.len(),
+        ];
+        if counts.iter().any(|&len| len != n) || v_nodes.len() != 2 * n {
+            return Err(express(&format!(
+                "counts {counts:?} and {} v nodes for {n} conditions",
+                v_nodes.len()
+            )));
+        }
+        if v_nodes.iter().any(|v| v != "NULL") {
+            return Err(express("a v node that is not NULL"));
+        }
+        let conditions = nodes
+            .into_iter()
+            .zip(vectors)
+            .zip(parameters)
+            .zip(types.into_iter().zip(durations));
+        Ok(conditions
+            .map(|(((node, vector), parameter), (kind, duration))| InterpolationSpec {
+                node,
+                vector,
+                parameter,
+                kind: EnumValue::Name(kind),
+                duration: EnumValue::Name(duration),
+            })
+            .collect())
+    }
 }
 
 /// Make a scenario from the journal `text` of one dimension system.
@@ -1877,6 +2174,108 @@ mod tests {
         let live = journal().replace("10 %0x7f01 -> DCM_add_g ( %0xa2 )", "10 %0x7f01 -> DCM_add_g ( %0xa1 )");
         let error = import(&live, "t", "d").unwrap_err().to_string();
         assert!(error.contains("second add"), "{error}");
+    }
+
+    /// The mask of an interpolating spline of COMSOL.
+    const INTERP_MASK: &str = "[ DCM_BS_RIGIDITY | DCM_BS_PERIODICITY | DCM_BS_RATIONALITY | DCM_BS_DEPENDENCE | \
+        DCM_BS_PARAMETERISATION | DCM_BS_DEGREE | DCM_BS_INTERP_N | DCM_BS_INTERP_G_NODES | DCM_BS_INTERP_V_NODES | \
+        DCM_BS_INTERP_VECTORS | DCM_BS_INTERP_PARAMETERS | DCM_BS_INTERP_TYPES | DCM_BS_INTERP_DURATIONS ]";
+
+    /// The journal of [`journal`], then a point, an interpolating spline through the two points, a coincidence of the
+    /// first point with the spline, and two solves: the first changes the help parameter, and the second reads a
+    /// value that is different in the last bits, as COMSOL does.
+    fn journal_with_spline() -> String {
+        let fields = "DCM_BS_RIGIDITY_FLEXIBLE DCM_BS_PERIODICITY_NON_PER DCM_BS_RATIONALITY_NON_RAT \
+            DCM_BS_DEPENDENCE_INTERP DCM_BS_PARAMETERISATION_CHORD_LENGTH 3 2 [ %0xb1 %0xb8 ] [ NULL NULL NULL NULL ] \
+            [ 0 0 0 0 ] [ 0 1 ] [ DCM_BS_ITYPE_G_COI DCM_BS_ITYPE_G_COI ] \
+            [ DCM_BS_IDURATION_ALWAYS DCM_BS_IDURATION_ALWAYS ]";
+        journal()
+            + &format!(
+                "60 %0x7f01 -> DCM_add_g ( %0xa8 )\n\
+                 \x20   61 DCM_g_identify ( %0xa8 )\n\
+                 \x20   61 DCM_g_identify ( %0xa8 ) : DCM_POINT (0.000001)\n\
+                 \x20   62 DCM_point_point ( %0x7ffe %0xa8 )\n\
+                 \x20   62 DCM_point_point ( &( 3 4 ) %0xa8 ) (0.000002)\n\
+                 60 %0x7f01 -> DCM_add_g ( %0xa8 ) : %0xb8 (0.000051)\n\
+                 63 %0x7f01 -> DCM_add_spline_g ( %0xa9 &( {INTERP_MASK} {fields} ) %0x7ffc )\n\
+                 63 %0x7f01 -> DCM_add_spline_g ( %0xa9 &( {INTERP_MASK} [ ] {fields} ) &DCM_BS_STATUS_OK ) : %0xb9 \
+                 (0.000056)\n\
+                 65 %0x7f01 -> DCM_add_d ( %0xaa %0xb1 %0xb9 )\n\
+                 \x20   66 DCM_dimension_type ( %0xaa )\n\
+                 \x20   66 DCM_dimension_type ( %0xaa ) : DCM_COINCIDENT (0.000001)\n\
+                 \x20   67 DCM_dimension_parameter ( %0xaa %0xa9 )\n\
+                 \x20   67 DCM_dimension_parameter ( %0xaa %0xa9 ) : 0.25 (0.000001)\n\
+                 65 %0x7f01 -> DCM_add_d ( %0xaa %0xb1 %0xb9 ) : %0xba (0.000044)\n\
+                 68 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+                 \x20   69 DCM_dimension_parameter_update ( 0.5 %0xaa %0xa9 )\n\
+                 \x20   69 DCM_dimension_parameter_update ( 0.5 %0xaa %0xa9 ) (0.000001)\n\
+                 \x20   70 DCM_spline_changed ( %0xa9 )\n\
+                 \x20   70 DCM_spline_changed ( %0xa9 ) (0.000001)\n\
+                 68 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL (0.001)\n\
+                 71 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+                 \x20   72 DCM_dimension_parameter ( %0xaa %0xa9 )\n\
+                 \x20   72 DCM_dimension_parameter ( %0xaa %0xa9 ) : 0.50000000000000011 (0.000001)\n\
+                 71 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL (0.001)\n"
+            )
+    }
+
+    #[test]
+    fn import_reads_an_interpolating_spline_and_its_help_parameters() {
+        let scenario = import(&journal_with_spline(), "t", "d").unwrap().scenario;
+        let Shape::Spline(spline) = &scenario.geometry[3].shape else {
+            panic!("the geometry is not a spline: {:?}", scenario.geometry[3]);
+        };
+        assert_eq!(
+            (scenario.geometry[3].id, spline.mask(), spline.degree),
+            (5, 0x17_e06f, 3)
+        );
+        let nodes: Vec<Option<u32>> = spline.interpolation.iter().map(|c| c.node).collect();
+        assert_eq!(nodes, [Some(1), Some(4)]);
+        assert_eq!(spline.interpolation[1].parameter, 1.0);
+        assert_eq!(scenario.dimensions[1].help_parameters[&5], 0.25);
+        let edit = Step::SetHelpParameter {
+            dimension: 6,
+            geometry: 5,
+            value: 0.500_000_000_000_000_1,
+        };
+        assert!(
+            scenario
+                .steps
+                .ends_with(&[Step::ReEvaluate { flag: 1 }, edit, Step::ReEvaluate { flag: 1 }])
+        );
+        assert!(Model::from_scenario(&scenario).is_ok());
+    }
+
+    #[test]
+    fn import_rejects_spline_data_that_the_runner_cannot_give() {
+        let cases = [
+            ("[ NULL NULL NULL NULL ]", "[ NULL %0xb1 NULL NULL ]", "v node"),
+            ("[ 0 1 ] [", "[ 0 1 0.5 ] [", "counts"),
+            (
+                "DCM_BS_INTERP_TYPES | DCM_BS_INTERP_DURATIONS ]",
+                "DCM_BS_INTERP_TYPES ]",
+                "more items",
+            ),
+            ("&DCM_BS_STATUS_OK", "&DCM_BS_STATUS_BAD_DATA", "STATUS_OK"),
+        ];
+        for (from, to, cause) in cases {
+            let error = import(&journal_with_spline().replace(from, to), "t", "d")
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains(cause), "{cause}: {error}");
+        }
+        let twice = journal_with_spline().replace(
+            "    72 DCM_dimension_parameter ( %0xaa %0xa9 ) : 0.50000000000000011 (0.000001)\n",
+            "    72 DCM_dimension_parameter ( %0xaa %0xa9 ) : 0.50000000000000011 (0.000001)\n    \
+             73 DCM_dimension_parameter ( %0xaa %0xa9 )\n    \
+             73 DCM_dimension_parameter ( %0xaa %0xa9 ) : 0.75 (0.000001)\n",
+        );
+        let error = import(&twice, "t", "d").unwrap_err().to_string();
+        assert!(error.contains("cannot express"), "{error}");
+        assert_eq!(mask_bits(Some(&Item::Group("[".to_owned(), Vec::new()))), Ok(0));
+        assert_eq!(pairs(&[1.0, 2.0, 3.0, 4.0]), Ok(vec![[1.0, 2.0], [3.0, 4.0]]));
+        assert!(pairs(&[1.0]).is_err() && count(Some(&Item::Token("-1".to_owned()))).is_err());
+        assert_eq!(flag(Some(&Item::Token("Y".to_owned())), "Y", "N"), Ok(true));
     }
 
     #[test]

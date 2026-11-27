@@ -12,8 +12,9 @@ use crate::loader::Error;
 use crate::log::Value;
 use crate::scenario::SplineSpec;
 
-/// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields, which the
-/// scenarios do not use.
+/// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields. The runner
+/// gives the g nodes, the v nodes, the vectors, the parameters, the types, and the durations of an interpolating
+/// spline, and null for the other pointers.
 #[repr(C)]
 #[derive(Debug)]
 pub struct BsData {
@@ -47,11 +48,29 @@ pub struct BsData {
     pub cp_weights: *mut f64,
     /// The `DCM_bs_cp_freedom` of each control point (offset 80)
     pub cp_freedoms: *mut c_int,
-    /// The interpolation fields, offsets 88 thru 176: null
-    pub interpolation: [*mut c_void; 12],
+    /// The number of interpolation conditions (offset 88)
+    pub interp_n: c_int,
+    /// The interpolation pointers (offsets 96 thru 168), in the sequence of [`INTERP_FIELDS`]
+    pub interp: [*mut c_void; 10],
+    /// The scale direction (offset 176): null
+    pub scale_direction: *mut c_void,
 }
 
 const _: () = assert!(size_of::<BsData>() == 184);
+
+/// The names of the pointers of [`BsData::interp`], in their sequence (notes, section 8).
+pub const INTERP_FIELDS: [&str; 10] = [
+    "interp_g_nodes",
+    "interp_v_nodes",
+    "interp_vectors",
+    "interp_parameters",
+    "interp_types",
+    "interp_weights",
+    "interp_durations",
+    "interp_statuses",
+    "con_bal",
+    "d_statuses",
+];
 
 /// Return the number of values that `DCM_spline_evaluator` writes for `n` derivatives: 2 (n + 1), with n limited
 /// to 0 thru 2. COMSOL gives a buffer of six values (`BasicCGHandler::evalSpline`, BCH 0x45150).
@@ -73,11 +92,16 @@ pub fn add_spline_args(id: u32, spline: &SplineSpec, nodes: Vec<Value>) -> Resul
 
 /// Return the log arguments of a call with a `DCM_bs_data`: `first` (the application pointer of an add, or the g node
 /// of `DCM_replace_spline` and `DCM_update_spline`), then the values of [`add_spline_args`]. O(n) in the control
-/// points.
+/// points and the conditions.
+///
+/// An interpolating spline also gets, before `nodes`: the dependence, the parameterisation (−1 for a field that is
+/// not given), the number of conditions, the vectors, the parameters, the types, and the durations of its conditions.
+/// Then `nodes` gives the control g nodes and the g nodes of the conditions. A spline of control points gets none of
+/// these values, thus its log is the same as before the interpolating form.
 ///
 /// # Errors
 ///
-/// If the rigidity is not a `DCM_bs_rigidity` member.
+/// If an enum value of the data is not a member of its enum.
 pub fn spline_args(first: Value, spline: &SplineSpec, nodes: Vec<Value>) -> Result<Vec<Value>, Error> {
     let mut args = vec![
         first,
@@ -88,8 +112,53 @@ pub fn spline_args(first: Value, spline: &SplineSpec, nodes: Vec<Value>) -> Resu
         Value::doubles(spline.control_points.as_flattened()),
         Value::doubles(&spline.weights),
     ];
+    if !spline.interpolation.is_empty() {
+        let (dependence, parameterisation) = choices(spline)?;
+        let (types, durations) = condition_enums(spline)?;
+        let vectors: Vec<f64> = spline.interpolation.iter().flat_map(|c| c.vector).collect();
+        let parameters: Vec<f64> = spline.interpolation.iter().map(|c| c.parameter).collect();
+        args.extend([
+            Value::Int(dependence.into()),
+            Value::Int(parameterisation.into()),
+            Value::Int(i64::try_from(spline.interpolation.len()).unwrap_or(i64::MAX)),
+            Value::doubles(&vectors),
+            Value::doubles(&parameters),
+        ]);
+        args.extend(types.into_iter().chain(durations).map(|value| Value::Int(value.into())));
+    }
     args.extend(nodes);
     Ok(args)
+}
+
+/// Return the dependence and the parameterisation of the data, with −1 for a field that is not given. The struct
+/// gets 0 for such a field.
+///
+/// # Errors
+///
+/// If a value is not a member of its enum.
+pub fn choices(spline: &SplineSpec) -> Result<(c_int, c_int), Error> {
+    let resolve = |value: &Option<crate::scenario::EnumValue>, name: &str| {
+        value.as_ref().map_or(Ok(-1), |value| value.resolve_int(name))
+    };
+    Ok((
+        resolve(&spline.dependence, "DCM_bs_dependence")?,
+        resolve(&spline.parameterisation, "DCM_bs_parameterisation")?,
+    ))
+}
+
+/// Return the `DCM_bs_itype` and the `DCM_bs_iduration` values of the conditions, in their sequence. O(n) in the
+/// conditions.
+///
+/// # Errors
+///
+/// If a value is not a member of its enum.
+fn condition_enums(spline: &SplineSpec) -> Result<(Vec<c_int>, Vec<c_int>), Error> {
+    let types = spline.interpolation.iter().map(|c| c.kind.resolve_int("DCM_bs_itype"));
+    let durations = spline
+        .interpolation
+        .iter()
+        .map(|c| c.duration.resolve_int("DCM_bs_iduration"));
+    Ok((types.collect::<Result<_, _>>()?, durations.collect::<Result<_, _>>()?))
 }
 
 /// The arrays of one `DCM_bs_data`. The struct points into them, thus they must live while the library reads it.
@@ -103,22 +172,43 @@ pub struct SplineArrays {
     nodes: Vec<*mut ffi::g_node>,
     /// The weights
     weights: Vec<f64>,
+    /// The g nodes of the interpolation conditions
+    interp_nodes: Vec<*mut ffi::g_node>,
+    /// The v nodes of the conditions: two null pointers for each condition
+    interp_v_nodes: Vec<*mut c_void>,
+    /// The vectors of the conditions, (x, y) for each condition
+    interp_vectors: Vec<f64>,
+    /// The parameters of the conditions
+    interp_parameters: Vec<f64>,
+    /// The `DCM_bs_itype` of each condition
+    interp_types: Vec<c_int>,
+    /// The `DCM_bs_iduration` of each condition
+    interp_durations: Vec<c_int>,
 }
 
 impl SplineArrays {
-    /// Make the arrays of a spline. `nodes` gives the g nodes of the control nodes, in their sequence. O(n) in the
-    /// control points.
+    /// Make the arrays of a spline. `nodes` gives the g nodes of the control nodes, and `interp_nodes` the g nodes of
+    /// the conditions (null for a condition with no node), in their sequence. O(n) in the control points and the
+    /// conditions.
     #[must_use]
-    pub fn new(spline: &SplineSpec, nodes: Vec<*mut ffi::g_node>) -> Self {
+    pub fn new(spline: &SplineSpec, nodes: Vec<*mut ffi::g_node>, interp_nodes: Vec<*mut ffi::g_node>) -> Self {
+        let conditions = &spline.interpolation;
         Self {
             knots: spline.knots.clone(),
             vectors: spline.control_points.as_flattened().to_vec(),
             nodes,
             weights: spline.weights.clone(),
+            interp_nodes,
+            interp_v_nodes: vec![ptr::null_mut(); 2 * conditions.len()],
+            interp_vectors: conditions.iter().flat_map(|c| c.vector).collect(),
+            interp_parameters: conditions.iter().map(|c| c.parameter).collect(),
+            interp_types: Vec::new(),
+            interp_durations: Vec::new(),
         }
     }
 
-    /// Write NaN into each value and null into each g node of the arrays. O(n) in the control points.
+    /// Write NaN into each value, −1 into each enum value, and null into each g node of the arrays. O(n) in the
+    /// control points and the conditions.
     ///
     /// The runner calls this function after `DCM_add_spline_g` returns. Thus a library that keeps the pointers of the
     /// caller reads these values after the add, and its log does not agree with the records. The original copies the
@@ -127,48 +217,68 @@ impl SplineArrays {
     /// the pointer. After the add, the read watchpoints on the freed arrays fire only in the allocator and in the
     /// constructors of new library objects that use the same memory again.
     pub fn poison(&mut self) {
-        for value in self.knots.iter_mut().chain(&mut self.vectors).chain(&mut self.weights) {
+        let values = self.knots.iter_mut().chain(&mut self.vectors).chain(&mut self.weights);
+        for value in values
+            .chain(&mut self.interp_vectors)
+            .chain(&mut self.interp_parameters)
+        {
             *value = f64::NAN;
         }
+        self.interp_types.fill(-1);
+        self.interp_durations.fill(-1);
         self.nodes.fill(ptr::null_mut());
+        self.interp_nodes.fill(ptr::null_mut());
     }
 
-    /// Return the `DCM_bs_data` of the spline. The pointers of the result point into `self`.
+    /// Return the `DCM_bs_data` of the spline. The pointers of the result point into `self`. An empty array gives a
+    /// null pointer. A dependence or a parameterisation that the spline does not give is 0.
     ///
     /// # Errors
     ///
-    /// If the rigidity is not a `DCM_bs_rigidity` member, or if a count is not a C `int`.
+    /// If an enum value of the data is not a member of its enum, or if a count is not a C `int`.
     pub fn data(&mut self, spline: &SplineSpec) -> Result<BsData, Error> {
-        let pointer = |values: &mut Vec<f64>| {
+        fn pointer<T>(values: &mut [T]) -> *mut T {
             if values.is_empty() {
                 ptr::null_mut()
             } else {
                 values.as_mut_ptr()
             }
+        }
+        let count = |n: usize, what: &str| {
+            c_int::try_from(n).map_err(|_| Error::new(format!("the spline has more {what} than a C int can count")))
         };
-        let cp_n = c_int::try_from(spline.control_count())
-            .map_err(|_| Error::new("the spline has more control points than a C int can count"))?;
+        let cp_n = count(spline.control_count(), "control points")?;
+        let interp_n = count(spline.interpolation.len(), "interpolation conditions")?;
+        let (dependence, parameterisation) = choices(spline)?;
+        (self.interp_types, self.interp_durations) = condition_enums(spline)?;
+        let mut interp = [ptr::null_mut(); 10];
+        if interp_n > 0 {
+            interp[0] = pointer(&mut self.interp_nodes).cast();
+            interp[1] = pointer(&mut self.interp_v_nodes).cast();
+            interp[2] = pointer(&mut self.interp_vectors).cast();
+            interp[3] = pointer(&mut self.interp_parameters).cast();
+            interp[4] = pointer(&mut self.interp_types).cast();
+            interp[6] = pointer(&mut self.interp_durations).cast();
+        }
         Ok(BsData {
             mask: spline.mask(),
             bad_mask: 0,
             rigidity: spline.rigidity.resolve_int("DCM_bs_rigidity")?,
             periodicity: c_int::from(spline.periodic),
             rationality: c_int::from(!spline.weights.is_empty()),
-            dependence: 0,
+            dependence: dependence.max(0),
             solving_mode: 0,
-            parameterisation: 0,
+            parameterisation: parameterisation.max(0),
             degree: spline.degree,
             knots: pointer(&mut self.knots),
             cp_n,
-            cp_g_nodes: if self.nodes.is_empty() {
-                ptr::null_mut()
-            } else {
-                self.nodes.as_mut_ptr()
-            },
+            cp_g_nodes: pointer(&mut self.nodes),
             cp_vectors: pointer(&mut self.vectors),
             cp_weights: pointer(&mut self.weights),
             cp_freedoms: ptr::null_mut(),
-            interpolation: [ptr::null_mut(); 12],
+            interp_n,
+            interp,
+            scale_direction: ptr::null_mut(),
         })
     }
 }
@@ -184,10 +294,59 @@ mod tests {
             vectors: vec![1.0, 2.0],
             nodes: vec![ptr::NonNull::dangling().as_ptr(); 2],
             weights: vec![1.0],
+            interp_nodes: vec![ptr::NonNull::dangling().as_ptr(); 1],
+            interp_v_nodes: vec![ptr::null_mut(); 2],
+            interp_vectors: vec![0.0, 0.0],
+            interp_parameters: vec![0.5],
+            interp_types: vec![1],
+            interp_durations: vec![1],
         };
         arrays.poison();
         let values = arrays.knots.iter().chain(&arrays.vectors).chain(&arrays.weights);
-        assert!(values.into_iter().all(|v| v.is_nan()));
-        assert!(arrays.nodes.iter().all(|node| node.is_null()));
+        assert!(
+            values
+                .chain(&arrays.interp_vectors)
+                .chain(&arrays.interp_parameters)
+                .all(|v| v.is_nan())
+        );
+        assert!(
+            arrays
+                .nodes
+                .iter()
+                .chain(&arrays.interp_nodes)
+                .all(|node| node.is_null())
+        );
+        assert_eq!((arrays.interp_types[0], arrays.interp_durations[0]), (-1, -1));
+    }
+
+    /// An interpolating spline of two conditions, as COMSOL gives it for an `InterpolationCurve`.
+    fn interpolating() -> SplineSpec {
+        let text = r#"{ "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "degree": 3, "dependence": "DCM_BS_DEPENDENCE_INTERP",
+            "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH", "interpolation": [
+            { "node": 1, "parameter": 0, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" },
+            { "node": 2, "parameter": 1, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" } ] }"#;
+        serde_json::from_str(text).unwrap()
+    }
+
+    #[test]
+    fn the_data_of_an_interpolating_spline_has_its_arrays_and_counts() {
+        let spline = interpolating();
+        let node = ptr::NonNull::dangling().as_ptr();
+        let mut arrays = SplineArrays::new(&spline, Vec::new(), vec![node, node]);
+        let data = arrays.data(&spline).unwrap();
+        assert_eq!((data.mask, data.interp_n, data.cp_n, data.degree), (0x17_e06f, 2, 0, 3));
+        assert_eq!((data.rigidity, data.dependence, data.parameterisation), (3, 1, 2));
+        assert!(data.knots.is_null() && data.cp_g_nodes.is_null() && data.scale_direction.is_null());
+        let given: Vec<bool> = data.interp.iter().map(|p| !p.is_null()).collect();
+        assert_eq!(given, [true, true, true, true, true, false, true, false, false, false]);
+        assert_eq!(arrays.interp_v_nodes.len(), 4);
+        assert_eq!(
+            (arrays.interp_types.clone(), arrays.interp_durations.clone()),
+            (vec![1, 1], vec![1, 1])
+        );
+        let args = spline_args(Value::App(9), &spline, vec![Value::Null, Value::Null]).unwrap();
+        assert_eq!(args.len(), 7 + 5 + 4 + 2);
+        assert_eq!(args[7], Value::Int(1));
+        assert_eq!(args[9], Value::Int(2));
     }
 }

@@ -42,7 +42,10 @@ use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
 use dcm_core::system::queries::{Walk, Walked};
 use dcm_core::system::spline::SplineInput;
-use dcm_core::system::spline::bits::{CP_G_NODES, CP_VECTORS, CP_WEIGHTS, KNOT_VECTOR};
+use dcm_core::system::spline::bits::{
+    CP_G_NODES, CP_VECTORS, CP_WEIGHTS, INTERP_DURATIONS, INTERP_G_NODES, INTERP_PARAMETERS, INTERP_TYPES,
+    INTERP_V_NODES, INTERP_VECTORS, KNOT_VECTOR,
+};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
@@ -54,7 +57,10 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{add_spline_args, spline_args, spline_values};
+use crate::curves::{add_spline_args, choices, spline_args, spline_values};
+
+/// The control g nodes of the data of a spline, in their sequence.
+type ControlNodes = Vec<Option<Id<GNode>>>;
 use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
@@ -1420,6 +1426,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::DebugXmit { .. } => "debug_xmit",
         Step::SetHelpPoint { .. } => "set_help_point",
         Step::SetConstant { .. } => "set_constant",
+        Step::SetHelpParameter { .. } => "set_help_parameter",
     }
 }
 
@@ -1715,6 +1722,17 @@ impl PortPlay {
                 self.edit(|model| {
                     model.set_help_point(*dimension, *geometry, *point)?;
                     Ok(crate::log::help_point_edit(*dimension, *geometry, *point))
+                })?;
+                Ok(())
+            }
+            Step::SetHelpParameter {
+                dimension,
+                geometry,
+                value,
+            } => {
+                self.edit(|model| {
+                    model.set_help_parameter(*dimension, *geometry, *value)?;
+                    Ok(crate::log::help_parameter_edit(*dimension, *geometry, *value))
                 })?;
                 Ok(())
             }
@@ -2188,20 +2206,88 @@ impl PortPlay {
         Ok(())
     }
 
+    /// Return the control g nodes of the spline data, and the log values of the control nodes and of the nodes of the
+    /// conditions (null for a condition with no node), as the C runner gives them. Return `None`, and record the cause
+    /// for the step `step`, if a node is not in the system. O(n) in the control points and the conditions.
+    fn spline_nodes(&self, spline: &SplineSpec, step: &str) -> Option<(ControlNodes, Vec<Value>)> {
+        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
+        let mut values = Vec::with_capacity(spline.control_nodes.len() + spline.interpolation.len());
+        for g in &spline.control_nodes {
+            let node = self.g_node(*g, step)?;
+            values.push(self.system.app.number(PortPointer::G(node)));
+            nodes.push(Some(node));
+        }
+        for condition in &spline.interpolation {
+            values.push(match condition.node {
+                Some(g) => self.system.app.number(PortPointer::G(self.g_node(g, step)?)),
+                None => Value::Null,
+            });
+        }
+        Some((nodes, values))
+    }
+
+    /// Return the scalar fields and the bits of the given pointers of the spline data, with empty arrays. Return
+    /// `None`, and record the cause for the step `step`, if an enum value is not a member of its enum or a count is
+    /// not a C `int`.
+    ///
+    /// The bits of the given pointers agree with the pointers of the C runner (`SplineArrays::data`): an empty array
+    /// gives a null pointer, and an interpolating spline gives the g nodes, the v nodes, the vectors, the parameters,
+    /// the types, and the durations. The core gets the number of conditions, but no array of conditions.
+    fn spline_scalars(&self, spline: &SplineSpec, step: &str) -> Option<SplineInput<'static>> {
+        let interp = !spline.interpolation.is_empty();
+        let pointers = [
+            (KNOT_VECTOR, !spline.knots.is_empty()),
+            (CP_G_NODES, !spline.control_nodes.is_empty()),
+            (CP_VECTORS, !spline.control_points.is_empty()),
+            (CP_WEIGHTS, !spline.weights.is_empty()),
+        ];
+        let conditions = [
+            INTERP_G_NODES,
+            INTERP_V_NODES,
+            INTERP_VECTORS,
+            INTERP_PARAMETERS,
+            INTERP_TYPES,
+            INTERP_DURATIONS,
+        ];
+        let given = pointers
+            .into_iter()
+            .chain(conditions.map(|bit| (bit, interp)))
+            .filter(|&(_, given)| given)
+            .fold(0, |given, (bit, _)| given | bit);
+        let values = (
+            spline.rigidity.resolve_int("DCM_bs_rigidity"),
+            choices(spline),
+            i32::try_from(spline.control_count()),
+            i32::try_from(spline.interpolation.len()),
+        );
+        let (Ok(rigidity), Ok((dependence, parameterisation)), Ok(cp_n), Ok(interp_n)) = values else {
+            self.not_done(
+                step,
+                "the spline has a bad enum value or too many control points".to_owned(),
+            );
+            return None;
+        };
+        Some(SplineInput {
+            mask: spline.mask(),
+            given,
+            rigidity,
+            periodicity: i32::from(spline.periodic),
+            rationality: i32::from(!spline.weights.is_empty()),
+            dependence: dependence.max(0),
+            parameterisation: parameterisation.max(0),
+            degree: spline.degree,
+            cp_n,
+            interp_n,
+            ..SplineInput::default()
+        })
+    }
+
     /// Add the spline `id`: `DCM_add_spline_g`, as the C runner records it. The return gives the status and the second
     /// mask of the data as out values. O(n) in the control points.
     fn add_spline(&mut self, id: u32, spline: &SplineSpec) -> StepOutcome {
-        let mut values = Vec::with_capacity(spline.control_nodes.len());
-        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
-        for g in &spline.control_nodes {
-            match self.g_node(*g, "add") {
-                Some(node) => {
-                    values.push(self.system.app.number(PortPointer::G(node)));
-                    nodes.push(Some(node));
-                }
-                None => return Ok(()),
-            }
-        }
+        let Some((nodes, values)) = self.spline_nodes(spline, "add") else {
+            return Ok(());
+        };
         let args = match add_spline_args(id, spline, values) {
             Ok(args) => args,
             Err(error) => {
@@ -2209,43 +2295,16 @@ impl PortPlay {
                 return Ok(());
             }
         };
-        let (rigidity, cp_n) = match (
-            spline.rigidity.resolve_int("DCM_bs_rigidity"),
-            i32::try_from(spline.control_count()),
-        ) {
-            (Ok(rigidity), Ok(cp_n)) => (rigidity, cp_n),
-            _ => {
-                self.not_done(
-                    "add",
-                    "the spline has a bad rigidity or too many control points".to_owned(),
-                );
-                return Ok(());
-            }
+        let Some(scalars) = self.spline_scalars(spline, "add") else {
+            return Ok(());
         };
         self.call("DCM_add_spline_g", args);
-        // The C runner gives a null pointer for an empty array (`SplineArrays::data`).
-        let given = [
-            (KNOT_VECTOR, spline.knots.is_empty()),
-            (CP_G_NODES, nodes.is_empty()),
-            (CP_VECTORS, spline.control_points.is_empty()),
-            (CP_WEIGHTS, spline.weights.is_empty()),
-        ]
-        .into_iter()
-        .filter(|&(_, empty)| !empty)
-        .fold(0, |given, (bit, _)| given | bit);
         let input = SplineInput {
-            mask: spline.mask(),
-            given,
-            rigidity,
-            periodicity: i32::from(spline.periodic),
-            rationality: i32::from(!spline.weights.is_empty()),
-            degree: spline.degree,
-            cp_n,
             knots: &spline.knots,
             cp_g_nodes: &nodes,
             cp_vectors: &spline.control_points,
             cp_weights: &spline.weights,
-            ..SplineInput::default()
+            ..scalars
         };
         let added = self.guarded(|system| system.add_spline_g(app_ptr(id), &input))?;
         let result = added
@@ -2334,54 +2393,27 @@ impl PortPlay {
         let Some(g) = self.g_node(geometry, "replace_spline") else {
             return Ok(());
         };
-        let mut values = Vec::with_capacity(spline.control_nodes.len());
-        let mut nodes = Vec::with_capacity(spline.control_nodes.len());
-        for id in &spline.control_nodes {
-            let Some(node) = self.g_node(*id, "replace_spline") else {
-                return Ok(());
-            };
-            values.push(self.system.app.number(PortPointer::G(node)));
-            nodes.push(Some(node));
-        }
+        let Some((nodes, values)) = self.spline_nodes(spline, "replace_spline") else {
+            return Ok(());
+        };
         let first = self.system.app.number(PortPointer::G(g));
-        let (args, rigidity, cp_n) = match (
-            spline_args(first, spline, values),
-            spline.rigidity.resolve_int("DCM_bs_rigidity"),
-            i32::try_from(spline.control_count()),
-        ) {
-            (Ok(args), Ok(rigidity), Ok(cp_n)) => (args, rigidity, cp_n),
-            _ => {
-                self.not_done(
-                    "replace_spline",
-                    "the spline has a bad rigidity or too many control points".to_owned(),
-                );
+        let args = match spline_args(first, spline, values) {
+            Ok(args) => args,
+            Err(error) => {
+                self.not_done("replace_spline", error.to_string());
                 return Ok(());
             }
         };
+        let Some(scalars) = self.spline_scalars(spline, "replace_spline") else {
+            return Ok(());
+        };
         self.call(name, args);
-        // The C runner gives a null pointer for an empty array (`SplineArrays::data`).
-        let given = [
-            (KNOT_VECTOR, spline.knots.is_empty()),
-            (CP_G_NODES, nodes.is_empty()),
-            (CP_VECTORS, spline.control_points.is_empty()),
-            (CP_WEIGHTS, spline.weights.is_empty()),
-        ]
-        .into_iter()
-        .filter(|&(_, empty)| !empty)
-        .fold(0, |given, (bit, _)| given | bit);
         let input = SplineInput {
-            mask: spline.mask(),
-            given,
-            rigidity,
-            periodicity: i32::from(spline.periodic),
-            rationality: i32::from(!spline.weights.is_empty()),
-            degree: spline.degree,
-            cp_n,
             knots: &spline.knots,
             cp_g_nodes: &nodes,
             cp_vectors: &spline.control_points,
             cp_weights: &spline.weights,
-            ..SplineInput::default()
+            ..scalars
         };
         let changed = self.guarded(|system| {
             if update {

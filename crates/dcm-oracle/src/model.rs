@@ -272,18 +272,36 @@ impl Model {
     /// Do a check of the data of the spline `id`: one kind of control points, the count of the knots, and the count
     /// of the weights. Each control node must be a point that comes before the spline in the scenario. O(n) in the
     /// control points.
+    ///
+    /// An interpolating spline must have no control points, no control nodes, no knots, and no weights. Each g node
+    /// of its conditions must be a point that comes before the spline, and each type and duration must be a member
+    /// of its enum.
     fn check_spline(&self, id: u32, spline: &SplineSpec) -> Result<(), Error> {
+        let point = |g: &u32| matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_))));
+        if !spline.interpolation.is_empty() {
+            if spline.control_count() > 0 || !spline.knots.is_empty() || !spline.weights.is_empty() {
+                return Err(Error::new(format!(
+                    "the interpolating spline {id} must have no control points, no knots, and no weights"
+                )));
+            }
+            for condition in &spline.interpolation {
+                if let Some(node) = condition.node.filter(|g| !point(g)) {
+                    return Err(Error::new(format!(
+                        "the interpolation node {node} of the spline {id} is not a point that comes before the spline"
+                    )));
+                }
+                condition.kind.resolve("DCM_bs_itype")?;
+                condition.duration.resolve("DCM_bs_iduration")?;
+            }
+            return Ok(());
+        }
         let n = spline.control_count();
         if spline.control_points.is_empty() == spline.control_nodes.is_empty() {
             return Err(Error::new(format!(
                 "the spline {id} must have control points or control nodes, not the two and not none"
             )));
         }
-        if let Some(node) = spline
-            .control_nodes
-            .iter()
-            .find(|g| !matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_)))))
-        {
+        if let Some(node) = spline.control_nodes.iter().find(|g| !point(g)) {
             return Err(Error::new(format!(
                 "the control node {node} of the spline {id} is not a point that comes before the spline"
             )));
@@ -952,6 +970,28 @@ mod tests {
             let scenario = Scenario::from_json(text).unwrap();
             assert!(Model::from_scenario(&scenario).is_err(), "{text}");
         }
+    }
+
+    #[test]
+    fn an_interpolating_spline_needs_points_before_it_and_no_control_points() {
+        let model = |node: u32, extra: &str| {
+            let text = format!(
+                r#"{{ "name": "t", "geometry": [ {{ "id": 1, "point": [0, 0] }},
+                    {{ "id": 2, "spline": {{ "degree": 3, {extra} "interpolation": [ {{ "node": {node}, "parameter": 0,
+                    "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" }} ] }} }},
+                    {{ "id": 3, "point": [1, 0] }} ], "steps": [] }}"#
+            );
+            Model::from_scenario(&Scenario::from_json(&text).unwrap())
+        };
+        assert!(model(1, "").is_ok());
+        assert!(
+            model(3, "")
+                .unwrap_err()
+                .to_string()
+                .contains("comes before the spline")
+        );
+        let error = model(1, r#""knots": [0, 1],"#).unwrap_err().to_string();
+        assert!(error.contains("no control points, no knots"), "{error}");
     }
 
     #[test]
