@@ -388,18 +388,28 @@ impl<F: Application> System<F> {
     ///
     /// For a type other than 46 (`PARAMETER_VALUE`), the h node of `d` on `g` (the first h node if `g` is its g node,
     /// else the second) gives its p node (+88) if the parametric g node of that p node is `g`. Else, if the d node
-    /// has no bit 0x10 in +296, the result is null.
+    /// has no bit 0x10 in +296, the result is null. Else (also for the type 46), the search:
+    ///
+    /// 1. `an_internal_equal_parameter_value` (0x40caa0: the handler +288 is not null and the type is 46) with `g`
+    ///    as the g node of the first h node gives `equal_para_pnode`.
+    /// 2. Slot 78 (`var_para_d_node`, the base function 0x270ba0) gives null for each d node of the port. Then the
+    ///    type 46 with a `g` that is not the g node of the first h node gives null.
+    /// 3. The walk of the p node list of slot 63 of `g` (`original`, 0x5eef90), from the head: for the type 46, the
+    ///    first p node whose bond +120 ([`PNode::parameter_bond`]) is a bond of `d`, else the first p node whose bond
+    ///    is a bond of `d`. With no such node, the result is null.
+    ///
+    /// The search occurs for a d node whose p node `DCM_erase_p` erased: the bit 0x10 stays on the d node.
     ///
     /// # Panics
     ///
-    /// For the other paths: an internal equal parameter value (`an_internal_equal_parameter_value`, 0x40b6c0), slot
-    /// 624 of the d node, the type 46, and the walk of the p node list of the parametric owner (slot 504) of `g`.
+    /// For an internal equal parameter value (step 1): `equal_para_pnode` has no port.
     #[must_use]
     pub fn existing_p_node(&self, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
         let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        let first = self.bonds[h1].g_node;
         if node.kind.0 != 46 {
-            let [h1, h2] = node.bonds;
-            let h = if g == self.bonds[h1].g_node { h1 } else { h2 };
+            let h = if g == first { h1 } else { h2 };
             if let Some(&p) = self.p_nodes.by_bond.get(&h)
                 && self.parametric(p) == g
             {
@@ -409,11 +419,28 @@ impl<F: Application> System<F> {
                 return None;
             }
         }
-        not_ported(
-            "the search of DCM2_g_node::parameter_node(d) for a d node with a p node on a different bond or of the \
-             type 46",
-            0x85_4dc0,
-        )
+        if node.kind.0 == 46 && node.equal.is_some() && g == first {
+            not_ported(
+                "equal_para_pnode of an internal equal parameter value in DCM2_g_node::parameter_node(d)",
+                0x85_4dc0,
+            );
+        }
+        if node.kind.0 == 46 && g != first {
+            return None;
+        }
+        let owner = self.split_original(g);
+        let list = self.p_nodes.by_g.get(&owner)?;
+        let of_d = |bond: Id<Bond>| self.bonds.get(bond).is_some_and(|b| b.d_node == d);
+        crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, *list)
+            .into_iter()
+            .find(|&p| {
+                let q = &self.p_nodes.nodes[p];
+                if node.kind.0 == 46 {
+                    q.parameter_bond.is_some_and(of_d)
+                } else {
+                    of_d(q.bond)
+                }
+            })
     }
 
     /// `DCM2_p_node::DCM2_p_node(h, list, globals, data)` (0x856ec0) on the bond `h`: a new p node at the head of the
@@ -1213,6 +1240,29 @@ mod tests {
         // The list of the ellipse stays, and the d node keeps its bit.
         assert!(s.p_nodes.by_g.contains_key(&g[0]));
         assert_eq!(s.d_nodes[d10].flags & D_HAS_P_NODE, D_HAS_P_NODE);
+    }
+
+    #[test]
+    fn a_d_node_whose_p_node_was_erased_gets_a_new_p_node_after_the_search() {
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
+        let other = s.parameter_node(AppPtr::from_addr(21), g[0], d11).expect("a p node");
+        s.erase_application_p_node(p);
+        let _ = s.app.take_log();
+        assert_eq!(s.d_nodes[d10].flags & D_HAS_P_NODE, D_HAS_P_NODE, "the bit stays");
+        // The search walks the list of the ellipse: the p node of d11 is not a p node of d10.
+        assert_eq!(s.existing_p_node(g[0], d10), None);
+        assert_eq!(s.existing_p_node(g[0], d11), Some(other));
+        let q = s
+            .parameter_node(AppPtr::from_addr(22), g[0], d10)
+            .expect("a new p node");
+        assert_ne!(q, other);
+        assert_eq!(s.p_nodes.nodes[q].app, AppPtr::from_addr(22));
+        assert!(s.app.take_log().is_empty());
+        // A p node that is not on the bond of the d node: the search finds it in the list of the ellipse.
+        let h = s.p_nodes.nodes[q].bond;
+        s.p_nodes.by_bond.remove(&h);
+        assert_eq!(s.existing_p_node(g[0], d10), Some(q));
     }
 
     #[test]
