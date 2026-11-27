@@ -129,7 +129,8 @@
 //!
 //! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). These rules have no
 //! port and no guard. A guard of each rule needs most of its tests, because the body runs also in scenarios that the
-//! port does fully (for example `lk_vertical`). The port stops before each act in the recorded scenarios.
+//! port does fully (for example `lk_vertical`). In `x2_comsol_model1`, `x2_comsol_circles`, and `x2_comsol_mirror`,
+//! the port stops before the act (refer to the table of the `true` results).
 //!
 //! - 0xa3ed10 in `x2_comsol_circles`: each `true` result comes from one `make_constraint` of an IDENTICAL (0x5f12d0,
 //!   `esi` 8) between two free points with different identity classes (for example 20 and 21), with the system
@@ -147,10 +148,14 @@
 //!   `x2_comsol_model1`: the second argument is null. The static `prune_implied_circle_on_curve` (0x9f1720) puts a
 //!   COINCIDENT on a stack in `implied_circle_on_line_1`. Then the loop at 0x9f1e47 gives it `prune(14)` (slot 58) and
 //!   calls `DCM2_prune_repeated_constraint` and `DCM2_prune_repeated_equal_distance`. The result stays `false`.
-//! - 0xa810c0 at the line 1863 (after the loop, the result is ignored) in `x2_comsol_mirror`: 14 calls, and two of
-//!   them prune a COINCIDENT (status 14) through `prune_simple_constraints`, `DCM2_prune_symmetry_ladder`, and
-//!   `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the result `false` and no hit, thus a
-//!   guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
+//! - 0xa810c0 at the line 1863 (after the loop, and the caller does not read the result) in `x2_comsol_mirror`: 14
+//!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
+//!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the
+//!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
+//! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
+//!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
+//!   of a spline passive. The port keeps the bonds active, thus `b3_comsol_spline` stops at
+//!   `DCM2_prune_fixed_pnode_identities` (0xa20fb0).
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.
