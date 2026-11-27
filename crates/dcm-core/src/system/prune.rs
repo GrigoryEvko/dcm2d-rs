@@ -77,8 +77,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps that do nothing for the slice: `mark_defined_t_nodes` (0x25cab0) and `process_bf_ted_constraints`
     /// (0xb148c0) act only with t nodes (manager globals byte +16). "d_fixed_ert" stays empty, because
-    /// `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0, decompiled line 445) acts only if the global data count
-    /// +164 (the relative transforms) is not 0. The loop of the rules
+    /// `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0, decompiled line 445) acts only on a fixed relative
+    /// transform node (refer to `Self::imply_constraints_from_fixed_rt_nodes`). The loop of the rules
     /// calls the between-fixed steps one time each, because the rules between them give `false` for the slice.
     ///
     /// The other rules are not read. The measured classes of the star, the chain, the point with two distances, and
@@ -89,8 +89,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3). For a
-    /// partition with a relative transform: the relative transform passes come with task B.4.
+    /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3), and
+    /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.type_class_reads(p);
         self.equal_sizes_at_prune_start(p);
@@ -104,11 +104,7 @@ impl<F: Application> System<F> {
             ..fixed_eq
         };
         self.add_identicals(fixed_eq);
-        assert!(
-            self.partitions[p].global_data.relative_transforms == 0,
-            "DCM2_imply_constraints_from_fixed_rt_nodes (0x94f4b0) and the other relative transform passes of \
-             prune_overconstrained (0x644410) come with task B.4"
-        );
+        self.imply_constraints_from_fixed_rt_nodes(p);
         let done = self.prune_rules(p, fixed_eq, fixed_ne);
         self.erase_d_list(fixed_ne.list);
         self.erase_d_list(fixed_eq.list);
@@ -199,9 +195,16 @@ impl<F: Application> System<F> {
             return false;
         }
         self.strip_zero_triangles(p, fixed_ne.list);
-        // The tests of the lines 976 to 1020, `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), and the
-        // tests of the lines 1033 to 1106.
-        if self.abort_tests(5) || self.self_symmetry_triangles(p, true) || self.abort_tests(10) {
+        // The tests of the lines 976 to 1020, `DCM2_constraints_implied_by_symmetry(.., true)` (line 1026), the test of
+        // the line 1033, `DCM2_constraints_implied_by_pin` (line 1038), and the tests of the lines 1047 to 1106.
+        if self.abort_tests(5) || self.self_symmetry_triangles(p, true) || self.abort_tests(1) {
+            return false;
+        }
+        assert!(
+            !self.constraints_implied_by_pin(p),
+            "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
+        );
+        if self.abort_tests(9) {
             return false;
         }
         if best {
@@ -258,12 +261,33 @@ impl<F: Application> System<F> {
         if counts.classes == 0 {
             return true;
         }
-        if self.abort_tests(23) {
+        // The tests of the lines 1588 to 1642, `DCM2_mark_unresolvable_relative_transforms` (line 1644), and the tests
+        // of the lines 1646 to 1723.
+        if self.abort_tests(8) {
+            return false;
+        }
+        self.mark_unresolvable_relative_transforms(p);
+        if self.abort_tests(15) {
             return false;
         }
         self.class_buckets(p, counts.classes);
-        // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) comes after the 17th of the 34 tests.
-        if self.abort_tests(17) {
+        // The tests of the lines 1787 to 1845, `DCM2_rt_spider` (line 1851), the tests of the lines 1858 to 1921,
+        // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
+        // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
+        // of the lines 1935 to 2191.
+        if self.abort_tests(7) {
+            return false;
+        }
+        self.rt_spider(p);
+        if self.abort_tests(8) {
+            return false;
+        }
+        assert!(
+            !self.prune_constraints_from_fixed_rt_nodes(p),
+            "the start of the rules again after DCM2_prune_constraints_from_fixed_rt_nodes (0x9503f0) comes with task \
+             B.4"
+        );
+        if self.abort_tests(2) {
             return false;
         }
         self.guard_pattern_implies_coincident(p);
@@ -482,7 +506,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_list::reset_equivalence_classes()` (0x727750): `DCM2_g_node::reset_equivalence_classes`
     /// (0x5e82e0) writes 0 into the 16 bytes +148 to +163 of each node. The recursion into the sub-lists (slot 26)
     /// has no work in the slice, because no node has a sub-list. O(n).
-    fn reset_equivalence_classes(&mut self, nodes: &[Id<GNode>]) {
+    pub(crate) fn reset_equivalence_classes(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             self.g_nodes[g].classes = [0; 4];
         }
