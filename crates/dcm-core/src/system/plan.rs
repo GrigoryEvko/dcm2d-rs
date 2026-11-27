@@ -69,6 +69,10 @@ pub struct PlanState {
     /// The `DCM2_constraint_loop` objects that `lock_direction` (0x942240) puts into the loop list of the partition
     /// (+256): the internal PARALLEL of each loop. `clean_up_nodes` (0x640850) empties the loop list.
     pub lock_loops: Vec<Id<super::nodes::DNode>>,
+    /// The `DCM2_constraint_loop` objects that `DCM2_directed_distance_constructor::construct` (0x3bd930) puts into
+    /// the loop list of the partition (+256): the original DISTANCE and the d nodes of the d stack of the
+    /// constructor. Refer to [`super::directed::DirectedLoop`].
+    pub directed_loops: Vec<super::directed::DirectedLoop>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

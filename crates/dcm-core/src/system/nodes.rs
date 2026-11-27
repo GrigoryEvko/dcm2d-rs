@@ -414,6 +414,9 @@ pub struct GNode {
     /// for each other node. The parent of the child (+528) is [`Self::original`]. Refer to
     /// [`super::resolve::split_angular`].
     pub angular: Option<Box<super::resolve::split_angular::AngularData>>,
+    /// The object `DCM2_ig_dir_dist_line` at +336 of a line of a directed distance construction, or `None` for each
+    /// other node. Refer to [`super::directed`].
+    pub dir_dist_line: Option<super::directed::DirDistLine>,
 }
 
 impl GNode {
@@ -481,6 +484,7 @@ impl GNode {
             pattern_2d: None,
             relative_transform: None,
             angular: None,
+            dir_dist_line: None,
         }
     }
 }
@@ -564,6 +568,9 @@ pub struct DNode {
     /// (+336, +344, +352), or the equal distance handler (+288) of an internal distance. Each other d node has
     /// `None`. Refer to [`super::equal_distance`].
     pub equal: Option<super::equal_distance::EqualLink>,
+    /// The part of the d node in the construction of a directed distance (+272 of the original DISTANCE, +312 thru
+    /// +328 of the internal nodes), or `None` for each other d node. Refer to [`super::directed`].
+    pub directed_class: Option<super::directed::DirectedClass>,
 }
 
 impl Linked for DNode {
