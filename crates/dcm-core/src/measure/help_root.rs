@@ -8,11 +8,12 @@
 
 use d3u::geom::Vec2;
 
+use crate::branch::jbe;
 use crate::construct::bond::BondGlobals;
 use crate::construct::ellipse::plain_end_help_point;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::correct_points::hp_ref_vector;
-use crate::measure::dimension_points::{HelpVector, gm_near_point, gm_projected_point};
+use crate::measure::dimension_points::{HelpVector, circle_near_point, gm_near_point, gm_projected_point};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::help_vector::VectorEnd;
@@ -157,15 +158,97 @@ fn circle_line_turning_point(
     h_circle.new_vector(if (s - h).length() > (m - h).length() { m } else { s });
 }
 
-/// `DCM2_gm_turning_point(g1, h1, g2, h2, out1, out2, nr)` (0x5cf0e0): the turning point reads the input help points
-/// `h1` and `h2` and writes the outputs `out1` and `out2` with `new_vector`. The measured circle root gives the same
-/// help points as the inputs and the outputs, and `DCM2_get_dimension_points` (0x38dea0) gives new help points as
-/// the inputs. The result of the original is 1 for each pair that the port has. `linear` is L. O(1).
+/// The factor of the angle test of the turning point of two circles (`qword_B99A28` at 0x5cefb8, the bits
+/// 0x3fe69fbe76c8b439).
+const ANGLE_FACTOR: f64 = 0.707;
+
+/// The turning point of two circles with help points: the case of a circle of `circle_turning_point(c1, hc1, c2, hc2,
+/// out1, out2, nr)` (0x5ce3b0, the decompiled lines 133 to 267). `h1` and `h2` are the vectors of the input help points
+/// (slot 3 with `true`). `flip` is option 17401 (`FCIRCLE_HELPPTS_55078`). O(1).
+///
+/// With c1 and c2 the centres (slot 53) and r1 and r2 the radii (slot 54), read before the first write:
+///
+/// 1. If L ≤ |c2 − c1| (`comisd` with `jbe`, thus a NaN also takes this branch): s1 on the circle 1 and t2 on the
+///    circle 2 are the near points of the two circles (`circle_near_point(&t2, c2, c1)`, 0x5cdca0).
+/// 2. m1 = 2c1 − s1. `out1` gets m1 if |s1 − h1| > |m1 − h1|, else s1. m2 = 2c2 − t2. `out2` gets m2 if
+///    |t2 − h2| > |m2 − h2|, else t2. A NaN gives s1 and t2.
+/// 3. The function stops without `flip`, or if r2 ≤ L. With a = h1 − c1 and b = h2 − c2, it also stops if L > |a|,
+///    if L > |b|, or if |a · b| ≤ |b|·(|a|·0.707).
+/// 4. Else p and q are the vectors of `out1` and `out2` less c1 and c2. If a · b > 0 and p · q > 0 do not agree,
+///    `out2` gets the other point of the circle 2.
+///
+/// The function does not change the `nr_info`. Measured with `gdb` in `x2_comsol_circles`: each of the two-circle
+/// calls takes the branch 1, option 17401 is 1, the step 3 does not stop, and the two signs agree.
 ///
 /// # Panics
 ///
-/// For each pair that is not a point or a line with a circle: two circles (`circle_turning_point` with the option
-/// 17401), and the curves (tasks B.3 and B.4).
+/// For two concentric circles (|c2 − c1| < L, 0x5ce6eb), and for the second write of `out2` (0x5cf079): no scenario
+/// reaches these branches (task G.7).
+#[allow(clippy::too_many_arguments)]
+fn two_circle_turning_point(
+    g1: &BondGeometry,
+    h1: Vec2,
+    g2: &BondGeometry,
+    h2: Vec2,
+    out1: &mut HelpVector,
+    out2: &mut HelpVector,
+    view: &ViewContext,
+    linear: f64,
+    flip: bool,
+) {
+    let (c1, c2) = (g1.value(view), g2.value(view));
+    let r2 = g2.radius(view);
+    if !jbe(linear, (c2 - c1).length()) {
+        not_ported("the concentric circles of circle_turning_point", 0x5c_e6eb, "G.7");
+    }
+    let (s1, t2, _) = circle_near_point(g2, g1, view, linear);
+    let m1 = c1 * 2.0 - s1;
+    out1.new_vector(if (s1 - h1).length() > (m1 - h1).length() {
+        m1
+    } else {
+        s1
+    });
+    let m2 = c2 * 2.0 - t2;
+    out2.new_vector(if (t2 - h2).length() > (m2 - h2).length() {
+        m2
+    } else {
+        t2
+    });
+    if !flip || jbe(r2, linear) {
+        return;
+    }
+    let (a, b) = (h1 - c1, h2 - c2);
+    let (la, lb) = (a.length(), b.length());
+    if linear > la || !jbe(linear, lb) {
+        return;
+    }
+    if jbe(a.dot(b).abs(), lb * (la * ANGLE_FACTOR)) {
+        return;
+    }
+    let p = out1.vector(view.state, true) - c1;
+    let q = out2.vector(view.state, true) - c2;
+    if (a.dot(b) > 0.0) != (p.dot(q) > 0.0) {
+        not_ported(
+            "the second write of the help point of the second circle in circle_turning_point",
+            0x5c_f079,
+            "G.7",
+        );
+    }
+}
+
+/// `DCM2_gm_turning_point(g1, h1, g2, h2, out1, out2, nr)` (0x5cf0e0): the turning point reads the input help points
+/// `h1` and `h2` and writes the outputs `out1` and `out2` with `new_vector`. The measured circle root gives the same
+/// help points as the inputs and the outputs, and `DCM2_get_dimension_points` (0x38dea0) gives new help points as
+/// the inputs. The result of the original is 1 for each pair that the port has. `linear` is L, and `flip` is option
+/// 17401 (`FCIRCLE_HELPPTS_55078`), which only two circles read. O(1).
+///
+/// The types 2 and 12 at g1 go to `circle_turning_point(g1, h1, g2, h2, out1, out2)`, which gives two circles to
+/// [`two_circle_turning_point`] in this order.
+///
+/// # Panics
+///
+/// For each pair that is not a point, a line, or a circle with a circle: the curves (tasks B.3 and B.4). Also for the
+/// panics of [`two_circle_turning_point`].
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn help_turning_point(
     g1: &BondGeometry,
@@ -176,6 +259,7 @@ pub(crate) fn help_turning_point(
     out2: &mut HelpVector,
     view: &ViewContext,
     linear: f64,
+    flip: bool,
 ) {
     let (v1, v2) = (h1.vector(view.state, true), h2.vector(view.state, true));
     if g1.kind == GeometryKind::POINT && is_circle(g2) {
@@ -186,6 +270,8 @@ pub(crate) fn help_turning_point(
         circle_line_turning_point(g2, v2, g1, out2, out1, view, linear);
     } else if is_circle(g1) && g2.kind == GeometryKind::LINE {
         circle_line_turning_point(g1, v1, g2, out1, out2, view, linear);
+    } else if is_circle(g1) && is_circle(g2) {
+        two_circle_turning_point(g1, v1, g2, v2, out1, out2, view, linear, flip);
     } else {
         panic!(
             "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types {} and {} comes with task G.7",
@@ -241,9 +327,9 @@ pub fn non_minimum_distance_root(
 ///
 /// # Panics
 ///
-/// For an end with a help parameter (the ellipse path of 0x38c0c0, task B.3), for a turning point of a pair that is
-/// not a point or a line with a circle (task G.7), and for the panics of [`vector_end_help_point`], [`gm_projected_point`], and
-/// [`gm_near_point`].
+/// For an end with a help parameter (the ellipse path of 0x38c0c0, task B.3), for the turning points of the curves
+/// and for the two branches of two circles that no scenario reaches (`DCM2_gm_turning_point`, 0x5cf0e0), and for the
+/// panics of [`vector_end_help_point`], [`gm_projected_point`], and [`gm_near_point`].
 #[must_use]
 pub fn measured_circle_root_with_help(
     g1: &BondGeometry,
@@ -298,7 +384,17 @@ pub fn measured_circle_root_with_help(
         (true, true) => {}
     }
     let (in1, in2) = (h1, h2);
-    help_turning_point(g1, &in1, g2, &in2, &mut h1, &mut h2, view, globals.linear);
+    help_turning_point(
+        g1,
+        &in1,
+        g2,
+        &in2,
+        &mut h1,
+        &mut h2,
+        view,
+        globals.linear,
+        globals.circle_help_points,
+    );
     let (t1, t2) = (h1.vector(state, true), h2.vector(state, true));
     if !radius1 {
         p1 = t1;

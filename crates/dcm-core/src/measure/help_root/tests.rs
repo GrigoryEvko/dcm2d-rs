@@ -160,14 +160,73 @@ fn a_tangent_line_and_a_circle_with_a_help_point_on_the_circle_use_the_turning_p
     assert_eq!(measured_circle_root_with_help(&l, &c, &data, false, &g), CircleRoot(79));
 }
 
+/// A help vector with the base `v`.
+fn help_at(v: Vec2) -> HelpVector {
+    let mut h = HelpVector::default();
+    h.new_vector(v);
+    h
+}
+
+/// The bits of the base of a help vector.
+fn base_bits(h: &HelpVector) -> (u64, u64) {
+    (h.base.x.to_bits(), h.base.y.to_bits())
+}
+
 #[test]
-#[should_panic(expected = "DCM2_gm_turning_point (0x5cf0e0) with help points of the geometry types 2 and 2")]
-fn the_turning_point_of_two_circles_with_help_points_stops() {
-    let data = data_with_help(
-        ConstraintKind::TANGENT,
-        1,
-        Vec2::new(0.0, 1.0),
-        (GeometryKind::CIRCLE, GeometryKind::CIRCLE),
+fn the_turning_point_of_two_circles_gives_the_bits_of_the_original() {
+    // The first two-circle call of `circle_turning_point` (0x5ce3b0) in `x2_comsol_circles`, measured with gdb at
+    // 0x5ce6a4 (the inputs), 0x5ce98e and 0x5cea35 (the two writes), and 0x5cefd1 (the angle test passes, and the
+    // signs agree).
+    let bits = f64::from_bits;
+    let c1 = circle(
+        bits(0x3fd3_3333_3333_3333),
+        bits(0x3fe9_9999_9999_999a),
+        bits(0x3fe9_9999_9999_999a),
     );
-    let _ = measured_circle_root_with_help(&circle(0.0, 3.0, 2.0), &circle(0.0, 0.0, 1.0), &data, false, &globals());
+    let c2 = circle(
+        bits(0x4003_3333_3333_3333),
+        bits(0x3fec_cccc_cccc_cccd),
+        bits(0x3fe3_3333_3333_3333),
+    );
+    let h1 = help_at(Vec2::new(bits(0x3ff1_8956_7e50_1277), bits(0x3fe7_0d7e_0fb2_8baa)));
+    let h2 = help_at(Vec2::new(bits(0x3ffc_e406_4f4b_5732), bits(0x3fea_2aaa_503f_6621)));
+    let g = globals();
+    let (mut out1, mut out2) = (HelpVector::default(), HelpVector::default());
+    help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, true);
+    assert_eq!(base_bits(&out1), (0x3ff1_95e4_2006_f2ec, 0x3fea_d152_adb7_84da));
+    assert_eq!(base_bits(&out2), (0x3ffc_cf94_e7fa_c9ce, 0x3feb_e301_fdb6_5c5d));
+    // Without option 17401 the function stops before the angle test, with the same help points.
+    let (mut plain1, mut plain2) = (HelpVector::default(), HelpVector::default());
+    help_turning_point(&c1, &h1, &c2, &h2, &mut plain1, &mut plain2, &g.view, g.linear, false);
+    assert_eq!((plain1.base, plain2.base), (out1.base, out2.base));
+    assert_eq!(ANGLE_FACTOR.to_bits(), 0x3fe6_9fbe_76c8_b439);
+}
+
+#[test]
+#[should_panic(expected = "the concentric circles of circle_turning_point (0x5ce6eb)")]
+fn the_turning_point_of_two_concentric_circles_stops() {
+    let (c1, c2, g) = (circle(0.0, 0.0, 1.0), circle(0.0, 0.0, 2.0), globals());
+    let h = help_at(Vec2::new(1.0, 0.0));
+    let (mut out1, mut out2) = (HelpVector::default(), HelpVector::default());
+    help_turning_point(&c1, &h, &c2, &h, &mut out1, &mut out2, &g.view, g.linear, true);
+}
+
+#[test]
+fn the_turning_point_of_two_circles_stops_for_the_second_write_of_the_second_help_point() {
+    // The near points are (1, 0) and (2, 0). The two help points are above the centres, thus a · b > 0, but the
+    // nearer points give p · q = −1.
+    let (c1, c2, g) = (circle(0.0, 0.0, 1.0), circle(3.0, 0.0, 1.0), globals());
+    let (h1, h2) = (help_at(Vec2::new(0.1, 1.0)), help_at(Vec2::new(2.9, 1.0)));
+    let (mut out1, mut out2) = (HelpVector::default(), HelpVector::default());
+    // Without option 17401: the nearer points, and no second write.
+    help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, false);
+    assert_eq!((out1.base, out2.base), (Vec2::new(1.0, 0.0), Vec2::new(2.0, 0.0)));
+    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        help_turning_point(&c1, &h1, &c2, &h2, &mut out1, &mut out2, &g.view, g.linear, true);
+    }));
+    let text = *stop.expect_err("a panic").downcast::<String>().expect("a text");
+    assert!(
+        text.contains("the second write of the help point of the second circle in circle_turning_point (0x5cf079)"),
+        "{text}"
+    );
 }

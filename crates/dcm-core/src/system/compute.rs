@@ -48,6 +48,8 @@ const NOT_CONSISTENT_UNKNOWN: i32 = 8;
 const RESOLVED: i32 = 11;
 /// The node status `UNDER_DEF` (13): `restore_graph` writes it after a compute.
 const UNDER_DEF: i32 = 13;
+/// The key of option 17401 (`FCIRCLE_HELPPTS_55078`), which the turning point of two circles reads (0x5cea43).
+pub(crate) const CIRCLE_HELP_POINTS: i32 = 17_401;
 
 /// The type bits that are not a geometry (`DCM2_g_node::transform_geometry` and `dynamic_root_update` test them).
 pub(super) const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -192,6 +194,7 @@ impl<F: Application> System<F> {
             },
             correct_s_indices: self.globals.correct_s_indices_required,
             minimize_help_parameter_change: self.globals.options.flag(10120),
+            circle_help_points: self.globals.options.flag(CIRCLE_HELP_POINTS),
         }
     }
 

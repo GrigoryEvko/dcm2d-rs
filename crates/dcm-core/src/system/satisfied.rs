@@ -276,6 +276,7 @@ impl<F: Application> System<F> {
                 linear,
                 accuracy: globals.accuracy,
                 prepare_undone: self.globals.prepare_undone,
+                circle_help_points: globals.circle_help_points,
             };
             let target = if distance { t } else { 0.0 };
             let (measured, m) = dm_distance(&g1, &g2, &node.data, root, true, target, &view, tol);
