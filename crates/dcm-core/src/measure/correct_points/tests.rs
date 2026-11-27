@@ -17,6 +17,7 @@ const TOL: PointTolerances = PointTolerances {
     linear: 1.0e-8,
     accuracy: 1.0e-9,
     prepare_undone: false,
+    circle_help_points: true,
 };
 
 fn point(x: f64, y: f64) -> BondGeometry<'static> {

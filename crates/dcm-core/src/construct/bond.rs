@@ -53,6 +53,9 @@ pub struct BondGlobals {
     /// The option 10120 (`DCM_OPVAL_MINIMIZE_HELP_PARAMETER_CHANGE`): `ellipse_projected_point` (0x4451b0) gives it
     /// to `DCM2_newtraph_1D::run_solver`
     pub minimize_help_parameter_change: bool,
+    /// The option 17401 (`FCIRCLE_HELPPTS_55078`, default 1): the turning point of two circles (0x5cea43) can write
+    /// the help point of the second circle again
+    pub circle_help_points: bool,
 }
 
 /// The data of one bond: `DCM2_bond_data`. Each field gives its offset.
@@ -829,6 +832,7 @@ pub(crate) mod tests {
             },
             correct_s_indices: false,
             minimize_help_parameter_change: false,
+            circle_help_points: true,
         }
     }
 

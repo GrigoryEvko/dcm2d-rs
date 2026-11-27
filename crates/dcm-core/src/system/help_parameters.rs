@@ -540,7 +540,7 @@ impl<F: Application> System<F> {
     /// `DCM2_dm_like_minimum_distance`.
     ///
     /// The test `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) of a pair with a circle goes to
-    /// [`crate::measure::help_root::circle_like_minimum_distance`] with the root +244. The other pairs go to
+    /// [`crate::measure::help_root::circle_like_minimum_distance_with_help`] with the root +244. The other pairs go to
     /// [`crate::construct::ellipse::dm_like_minimum_distance`].
     ///
     /// # Panics
@@ -552,16 +552,7 @@ impl<F: Application> System<F> {
             self.geometry(self.bonds[h1].g_node).kind.0,
             self.geometry(self.bonds[h2].g_node).kind.0,
         );
-        let (t1, t2) = if k1 > k2 { (k2, k1) } else { (k1, k2) };
-        let n = self.d_nodes[d].data.help_points.iter().filter(|&&on| on).count();
-        let combination = match n {
-            1 if t1 == 0 => 2 - i32::from(t2 & !4 == 2),
-            1 if t1 == 1 && matches!(t2, 2 | 3) => 1,
-            1 => 2,
-            2 => 4 - i32::from(t1 == 2 && t2 == 2),
-            _ => 0,
-        };
-        let class = match combination {
+        let class = match self.help_point_combination(d) {
             0 => 0,
             1 if (k1 == 0 && k2 == 6) || (k1 == 6 && k2 == 0) => 0,
             1 => 1,
@@ -579,16 +570,41 @@ impl<F: Application> System<F> {
             let circle = |g: &crate::construct::geometry::BondGeometry| {
                 matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE)
             };
+            let data = self.d_nodes[d].data;
             let like = if circle(&g1) || circle(&g2) {
                 let root = crate::measure::roots::CircleRoot(self.d_nodes[d].circle_roots[1]);
-                crate::measure::help_root::circle_like_minimum_distance(&g1, &g2, root)
+                crate::measure::help_root::circle_like_minimum_distance_with_help(
+                    &g1,
+                    &g2,
+                    root,
+                    &data,
+                    &self.bond_globals(),
+                )
             } else {
-                let data = self.d_nodes[d].data;
                 crate::construct::ellipse::dm_like_minimum_distance(&g1, &g2, &data, &self.bond_globals())
             };
             if like {
                 self.d_nodes[d].help_point_class = 0;
             }
+        }
+    }
+
+    /// `DCM2_d_node::help_point_combination()` (0x40af20): the combination of the two geometry types (t1 ≤ t2) and
+    /// the number n of help points of the dimension data (slot 40). Refer to [`Self::classify_help_point_type`] for
+    /// the values. O(1).
+    pub(crate) fn help_point_combination(&self, d: Id<DNode>) -> i32 {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (k1, k2) = (
+            self.geometry(self.bonds[h1].g_node).kind.0,
+            self.geometry(self.bonds[h2].g_node).kind.0,
+        );
+        let (t1, t2) = if k1 > k2 { (k2, k1) } else { (k1, k2) };
+        match self.d_nodes[d].data.help_points.iter().filter(|&&on| on).count() {
+            1 if t1 == 0 => 2 - i32::from(t2 & !4 == 2),
+            1 if t1 == 1 && matches!(t2, 2 | 3) => 1,
+            1 => 2,
+            2 => 4 - i32::from(t1 == 2 && t2 == 2),
+            _ => 0,
         }
     }
 }

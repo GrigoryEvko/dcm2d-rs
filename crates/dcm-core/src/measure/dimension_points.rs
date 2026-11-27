@@ -446,7 +446,7 @@ pub fn get_dimension_points_with_tolerances(
     } else if help1 && !help2 {
         v2.new_vector(gm_projected_point(v1.vector(view.state, true), g2, view).0);
     }
-    help_turning_point(g1, &v1, g2, &v2, h1, h2, view, tol.linear);
+    help_turning_point(g1, &v1, g2, &v2, h1, h2, view, tol.linear, tol.circle_help_points);
     find_help_points(g1, g2, root, h1, h2, 0, view, tol)
 }
 

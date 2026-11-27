@@ -433,6 +433,7 @@ fn port_bond(case: &BondCase) -> BondData<'static> {
         },
         correct_s_indices: false,
         minimize_help_parameter_change: false,
+        circle_help_points: true,
     };
     BondData::new(
         Some(port_geometry(&case.moving)),

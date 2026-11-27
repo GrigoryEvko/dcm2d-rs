@@ -732,14 +732,18 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::satisfied(1, 0, 0)` (slot 107, 0x40f150) of an internal distance of two points, for the case 4
     /// of `passify_unusable_dimensions`. O(1).
     ///
-    /// The handler (+288) gives no equal derivative handler (its slot 6). Then the measure m (slot 93) and the target
-    /// t, which is the size of the equal size (slot 377). The d node is satisfied if `tol > | |m| − |t| |` and
-    /// `verify_min_dist_satisfied` is true. The port does not compute `tol`: it gives `false` only if the difference
-    /// is more than 1000·L (manager globals +88), which no tolerance of the original reaches.
+    /// The handler (+288) gives no equal derivative handler (its slot 6). Then the measure m and the target t, which is
+    /// the size of the equal size (slot 377). The d node is satisfied if `L > | |m| − |t| |` (0x4114a3 thru 0x4114d7,
+    /// `comisd` with `setnbe`, L the linear resolution of the manager globals +88) and `verify_min_dist_satisfied`
+    /// (0x40a650) is true. That function gives `true` with no circle end. Two point ends have no half space test.
+    ///
+    /// Measured with `gdb` in the step 448 of `x2_comsol_polygon`: the two internal distances give |m| = |t| (the bits
+    /// 0x3ff23e2896280f23) and the result 1.
     ///
     /// # Panics
     ///
-    /// For an end that is not a point, and for a difference of 1000·L or less (the exact tolerance, task B.4).
+    /// For an end that is not a point, and for ||m| − |t|| in [L/2, 2L]: the port measures m with
+    /// `dm_measured_value`, not with `DCM2_m_1d`, whose last bits can change the result there (task N.3).
     #[must_use]
     pub fn internal_distance_satisfied(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.equal_ends(d);
@@ -756,12 +760,41 @@ impl<F: Application> System<F> {
             .equal_size_of_d(d)
             .expect("an internal distance has its equal size");
         let t = self.equal_size(size).size;
+        let linear = self.globals.resolutions.linear;
         let difference = (m.abs() - t.abs()).abs();
         assert!(
-            difference > 1000.0 * self.globals.resolutions.linear,
-            "the tolerance of satisfied (0x40f150) of an internal distance near its target comes with task B.4"
+            !(difference >= 0.5 * linear && difference <= 2.0 * linear),
+            "the exact measure of DCM2_m_1d near the linear resolution in satisfied (0x40f150) of an internal distance \
+             comes with task N.3"
         );
-        false
+        linear > difference
+    }
+
+    /// The tail of `DCM2_d_node::activate` (0x414b30, decompiled lines 38 thru 52) for an internal distance (a d node
+    /// with a handler at +288): slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`) and, if the measure succeeds,
+    /// `DCM2_dimension_data::set_value(m)` (0x3849a0). O(1).
+    ///
+    /// Measured with a `gdb` watchpoint on the value (+48) of the data in `b4_comsol`: `initialise` in
+    /// `make_eqd_and_merge` (0x465f10) gives the two internal distances sqrt(10) (0x40094c583ada5b53) and sqrt(6.5)
+    /// (0x400465655f122ff7), the lengths of their pairs. Then `compute_size` (0x4803e0) gives the size to each hes
+    /// node that is not the defining one. The port measures m of two points with `dm_measured_value` in the present
+    /// view, as [`Self::internal_distance_satisfied`] does.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point (task B.4).
+    pub fn activate_internal_distance_value(&mut self, d: Id<DNode>) {
+        let [g1, g2] = self.equal_ends(d);
+        assert!(
+            [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT),
+            "the measure of activate (0x414b30) of an internal distance that is not between two points comes with \
+             task B.4"
+        );
+        let ends = [g1, g2].map(|x| self.view_value(x));
+        let angular = self.globals.resolutions.angular;
+        if let Some(m) = dm_measured_value(ConstraintKind::DISTANCE, &ends[0], &ends[1], angular) {
+            self.d_nodes[d].data.set_value(m);
+        }
     }
 
     /// The equal sizes of `unknown_list`, from the head. O(n) in the g nodes.
@@ -933,52 +966,14 @@ impl<F: Application> System<F> {
     ///    keeps only the equal distance loops, and each internal distance is in one loop, thus nothing changes.
     /// 4. `mark_zero_valued_equal_sizes` (0x483470): refer to [`Self::mark_zero_valued_equal_size`].
     ///
-    /// Then the guard of the resolve that follows: refer to [`Self::assert_resolvable_equal_size`].
-    ///
-    /// # Panics
-    ///
-    /// For an equal size with no unmovable end (task B.4).
+    /// The resolve levels of the four free segment ends of the step 362 of `x2_comsol_polygon` agree with the original
+    /// (measured with `gdb` at 0x6402fa in `empty_unknown_list`: each level, the code +288, and the sequence).
     pub fn equal_sizes_at_prune_end(&mut self, p: Id<Partition>) {
         self.mark_unresolvable_equal_distances(p);
         self.unify_statuses_after_preprocessing(p);
         for g in self.equal_sizes_of(p) {
             self.mark_zero_valued_equal_size(g);
         }
-        for g in self.equal_sizes_of(p) {
-            self.assert_resolvable_equal_size(g);
-        }
-    }
-
-    /// The guard of the resolve of an equal size with no unmovable end: the free configuration of
-    /// [`Self::assert_measured_equal_size`]. O(h) in the hes nodes.
-    ///
-    /// The measure of the step 362 of `x2_comsol_polygon` with `gdb` (the result of `resolve_level`, called at 0x6402fa
-    /// in `empty_unknown_list`, and the geometry creation numbers) sees these differences of the resolve levels:
-    ///
-    /// - In the first call of `empty_unknown_list`, the lines 14 and 10 get the level 3. The port gives 2.
-    /// - After the resolve of the line 10, the point 8 (an end of the pair (4, 8)) gets the level 2, thus the s index
-    ///   heap resolves the point 12 first. The port gives 1 and resolves the point 8 first.
-    ///
-    /// Thus the port does two more abort tests in `empty_unknown_list`: 48, and the original 46. The cause is not
-    /// identified. From reading only: `resolve_level` (0x9141f0) of the port has no count of the internal equal
-    /// dimensions, and `check_set_resolvable` (0x900300) counts them into V of the util, which the port writes as 0.
-    /// The levels of the lines 14 and 10 are not measured in a solve with no EQUAL_DISTANCE. The equal sizes with one
-    /// fixed end in each pair (`b4_equal_distance`, `b4_comsol`) resolve as the original.
-    ///
-    /// # Panics
-    ///
-    /// For an equal size with no unmovable end: its resolve levels come with task B.4.
-    pub fn assert_resolvable_equal_size(&self, g: Id<GNode>) {
-        let free = self
-            .equal_size(g)
-            .hes
-            .iter()
-            .all(|&d| self.equal_ends(d).iter().all(|&x| !self.unmovable(x)));
-        assert!(
-            !free,
-            "the resolve levels (resolve_level, 0x9141f0) with the internal equal dimensions of an equal size with no \
-             unmovable end come with task B.4"
-        );
     }
 
     /// The step of `mark_zero_valued_equal_sizes` (0x483470) for one equal size: the byte +548 gets
@@ -1009,6 +1004,39 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn equal_size_fixed_freedoms(&self, g: Id<GNode>) -> (i32, i32) {
         (i32::from(self.equal_size(g).active > 0), 0)
+    }
+
+    /// `DCM2_equal_size::all_active_in_subdiagram(s)` (0x482c60): `true` if the subdiagram contains the d node of each
+    /// of the first `active` hes nodes of the list +528 (its count +16). O(h·v) in the hes nodes and the v records.
+    ///
+    /// `DCM2_subdiagram::contains(v)` (0xab0370) also accepts a v record whose d node has an internal equal derivative
+    /// (`an_internal_equal_derivative`, 0x40b710, slot 6 of the handler +288) with v as its slot 81. The handler of an
+    /// internal distance does not change slot 6 (`equal_derivative_handler`, the base 0x471340 gives null). Thus
+    /// only the record of the d node itself counts.
+    #[must_use]
+    pub fn all_active_in_subdiagram(&self, size: Id<GNode>, s: &crate::numeric::subdiagram::Subdiagram) -> bool {
+        let es = self.equal_size(size);
+        es.hes
+            .iter()
+            .take(es.active)
+            .all(|&d| s.v.iter().any(|r| r.node == super::nodes::VNode::D(d)))
+    }
+
+    /// The equal size step of `DCM2_subdiagram::process_members` (0xaa7a30, decompiled lines 169 thru 279): each
+    /// member that is an equal size (slot 267) and is not [`Self::all_active_in_subdiagram`] leaves the g records. The
+    /// result is `true` if a member left (the original then clears +357). O(n·h·v).
+    ///
+    /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400, thus no node goes on the
+    /// stack of the external equal distances. Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the walk of
+    /// the points 4, 8, and 16 gives two members (the equal size and the point), and `process_members` keeps only the
+    /// point.
+    pub fn remove_partial_equal_size_members(&self, s: &mut crate::numeric::subdiagram::Subdiagram) -> bool {
+        let partial: Vec<Id<GNode>> = (s.g.iter())
+            .map(|r| r.node)
+            .filter(|&g| self.g_nodes[g].equal_size.is_some() && !self.all_active_in_subdiagram(g, s))
+            .collect();
+        s.g.retain(|r| !partial.contains(&r.node));
+        !partial.is_empty()
     }
 
     /// `true` if the d node has a variable (+128): a public variable or the variable of a chain. O(n) in the g nodes.
@@ -1091,14 +1119,19 @@ pub(crate) mod tests {
             "the equal size is at the head of unknown_list"
         );
         let system = s.partitions[main].system_dimensions;
-        for (x, ends) in internal.iter().zip([[g[0], g[1]], [g[2], g[3]]]) {
+        // `activate` (0x414b30) gives each internal distance the length of its pair: sqrt(10) is 0x40094c583ada5b53,
+        // measured with `gdb` in `b4_comsol` for the same pair. `set_value` also writes the internal source.
+        let lengths = [d3u::maths::sqrt(10.0), d3u::maths::sqrt(4.25)];
+        assert_eq!(lengths[0].to_bits(), 0x4009_4c58_3ada_5b53);
+        for ((x, ends), length) in internal.iter().zip([[g[0], g[1]], [g[2], g[3]]]).zip(lengths) {
             let node = &s.d_nodes[*x];
             assert_eq!(node.kind, ConstraintKind::DISTANCE);
             assert_eq!(node.rows, 1, "slot 51 activates the d node and writes its rows");
             assert_eq!(node.links.list(), Some(system));
             assert_eq!(s.equal_ends(*x), ends);
             assert_eq!(node.equal, Some(EqualLink::Handler { size, origin: d }));
-            assert_eq!(node.data.internal_source, Some(0.0));
+            assert_eq!(node.data.internal_source, Some(length));
+            assert_eq!(node.data.value.to_bits(), length.to_bits());
             assert!(s.an_internal_equal_distance(*x));
         }
         assert!(!s.an_internal_equal_distance(d));
@@ -1158,6 +1191,35 @@ pub(crate) mod tests {
         let g2 = s.equal_ends(internal[0])[1];
         s.g_nodes[g2].identity_class = 3;
         assert_eq!(s.distance_in_parallel(internal[0]), Some(d10));
+    }
+
+    /// Two pairs of the same length: the size of the equal size is the length, thus each internal distance is
+    /// satisfied (L > ||m| − |t||, as in the step 448 of `x2_comsol_polygon`).
+    #[test]
+    fn an_internal_distance_at_the_size_is_satisfied() {
+        let equal = [[0.0, 0.0], [3.0, 4.0], [0.0, 5.0], [3.0, 9.0]];
+        let (mut s, _, _, d) = model(equal, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        assert_eq!(s.equal_size(size).size, 5.0);
+        assert!(internal.iter().all(|&x| s.internal_distance_satisfied(x)));
+    }
+
+    #[test]
+    #[should_panic(expected = "the exact measure of DCM2_m_1d near the linear resolution")]
+    fn an_internal_distance_near_the_tolerance_stops() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        let m = d3u::maths::sqrt(10.0);
+        s.equal_size_mut(size).size = m + s.globals.resolutions.linear;
+        let _ = s.internal_distance_satisfied(internal[0]);
     }
 
     #[test]
@@ -1239,7 +1301,7 @@ pub(crate) mod tests {
     /// The equal distance 30 of `x2_comsol_polygon` before the step 362: the free points 1 thru 4 at the positions of
     /// the points 4, 8, 2, and 16 of the polygon, the line 5 through 1 and 2, the line 6 through 3 and 4, a COINCIDENT
     /// of each point and its line, and the equal distance 30 of the pairs (1, 2) and (3, 4).
-    fn polygon_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+    pub(crate) fn polygon_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
         let points = [
             [2.022_374_841_615_668_4, 0.0],
             [2.330_345_869_224_035_7, 1.129_227_101_230_681],
@@ -1285,13 +1347,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "of an equal size with no unmovable end come with task B.4")]
-    fn the_prune_end_stops_before_the_resolve_of_four_free_segment_ends() {
-        let (mut s, _, _) = polygon_model();
+    fn the_prune_end_of_four_free_segment_ends_gives_the_zero_mark() {
+        let (mut s, _, d) = polygon_model();
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.equal_sizes_at_prune_start(main);
         s.equal_sizes_at_prune_end(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert_eq!(s.equal_size(size).zero, Some(false));
     }
 
     #[test]
@@ -1338,6 +1401,84 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.equal_sizes_at_prune_start(main);
+    }
+
+    /// The internal distances of the polygon model: the pair (1, 2) and the pair (3, 4).
+    fn internal_distances(s: &System<TestApp>, d: Id<DNode>) -> [Id<DNode>; 2] {
+        let Some(EqualLink::Owner { internal, .. }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        internal
+    }
+
+    /// Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the walk of a free segment end gives two members
+    /// (the equal size and the point, in the order of the array), and `process_members` keeps only the point. With
+    /// the two internal distances in the v records, the equal size stays.
+    #[test]
+    fn a_partial_equal_size_member_leaves_the_subdiagram() {
+        use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+        let (mut s, g, d) = polygon_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        let data = s.collect_local_data(g[1]).expect("the walk of the point 2 succeeds");
+        assert_eq!(data.members, [g[1], size], "the order of the pushes");
+        let freedoms = [g[1], size].map(|x| i32::try_from(s.g_nodes[x].freedoms).unwrap());
+        assert_eq!(data.freedoms, freedoms[0] + freedoms[1]);
+        let mut sub = Subdiagram::new(g[1], true);
+        sub.g = data.members.iter().rev().map(|&x| NumericG::new(x)).collect();
+        let internal = internal_distances(&s, d);
+        sub.v = vec![NumericV::new(crate::system::nodes::VNode::D(internal[0]))];
+        assert!(!s.all_active_in_subdiagram(size, &sub));
+        let mut full = sub.clone();
+        assert!(s.remove_partial_equal_size_members(&mut sub));
+        assert_eq!(sub.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
+        assert!(s.process_members(&sub));
+        full.v.push(NumericV::new(crate::system::nodes::VNode::D(internal[1])));
+        assert!(s.all_active_in_subdiagram(size, &full));
+        assert!(!s.remove_partial_equal_size_members(&mut full));
+        assert_eq!(full.g.len(), 2);
+    }
+
+    /// From the decompiled text of `get_possibly_resolvable_set` (0x8ff560, line 132): an internal distance adds no
+    /// rows to the walk of a set. The set of the points 7 and 3 (as the points 20 and 2 of `x2_comsol_polygon`) has
+    /// three rows with no internal distance (the COINCIDENT 25 to the line 5, the DISTANCE 26 to the point 1, and the
+    /// COINCIDENT of the point 3 to the line 6). Thus the walk passes (3 rows, the maximum for a point) only with the
+    /// skip. Then `check_set_resolvable` gives the util the four supports of the set, and V (v61) is 1: the internal
+    /// distance of the point 3, as the original gives V = 1 to the set of the points 20 and 2 (measured with `gdb`).
+    #[test]
+    fn an_internal_distance_adds_no_rows_to_the_walk_of_a_set() {
+        let (mut s, g, d) = polygon_model();
+        s.app.shapes.insert(7, Shape::Point([0.0, 0.0]));
+        let p7 = s.add_g(AppPtr::from_addr(7)).unwrap();
+        s.app.dimensions.insert(24, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(25, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(26, (DType::Distance, 2.0));
+        let d24 = s
+            .add_d(AppPtr::from_addr(24), p7, g[2])
+            .expect("a COINCIDENT of two points");
+        let d25 = s
+            .add_d(AppPtr::from_addr(25), p7, g[4])
+            .expect("a COINCIDENT to a line");
+        let d26 = s.add_d(AppPtr::from_addr(26), p7, g[0]).expect("a distance");
+        // The two facts of the prune for a set of the kind 0: the identity flag (bit 0 of +296) of the COINCIDENT of
+        // two points (the required bond), and the same concentric class (+152) of the two points (an internal bond).
+        s.d_nodes[d24].flags |= 1;
+        s.g_nodes[p7].classes[1] = 5;
+        s.g_nodes[g[2]].classes[1] = 5;
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let internal = internal_distances(&s, d);
+        let mut u = s.resolving_util(p7);
+        assert_eq!(u.bonds.len(), 3);
+        let _ = s.check_set_resolvable(p7, 0, &mut u, true);
+        let supports: Vec<_> = u.bonds.iter().map(|&h| s.bonds[h].d_node).collect();
+        assert_eq!(supports.len(), 4, "the supports of the set");
+        for x in [d25, d26, internal[1]] {
+            assert!(supports.contains(&x));
+        }
+        assert!(!supports.contains(&d24), "the bond in the set is not a support");
+        assert_eq!(u.v, 1);
     }
 
     #[test]

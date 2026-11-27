@@ -27,6 +27,8 @@ mod centre_test;
 mod circle_s_index;
 mod circles;
 mod concentric;
+#[cfg(test)]
+mod equal_level_tests;
 mod split;
 pub mod split_angular;
 #[cfg(test)]
@@ -386,8 +388,12 @@ impl<F: Application> System<F> {
             return u;
         }
         // V counts first (decompiled lines 43 to 75): the bonds with a variable (the cf node at d +128) or an internal
-        // equal dimension (d +288, none in the port), then the radius nodes with a variable (none in the port).
-        // Measured in `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
+        // equal dimension (d +288), then the radius nodes with a variable (none in the port). Measured in
+        // `x2_comsol_params` (step 130): the point 9 with the DISTANCE 47 of the parameter M.
+        // The port does not count an internal equal dimension (task B.4). Measured with `gdb` in the step 362 of
+        // `x2_comsol_polygon`: the original gives V = 1 to the ends of the internal distances, and each such call of
+        // `locally_numerical_resolvable` gives 0, as the port with V = 0. The walk of the local subdiagram with an
+        // equal size member is not ported (0x684c40 and 0xaa7a30).
         let variable_bonds = u
             .bonds
             .iter()
@@ -1062,7 +1068,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        // GEN (0x914d58). No internal equal dimension, and e = v = 0 in the slice.
+        // GEN (0x914d58). e = v = 0 in the slice.
         if !want {
             return 1;
         }
@@ -1070,6 +1076,11 @@ impl<F: Application> System<F> {
         // function reads d +128) gives the level 2 (0x914cd0). Measured with `gdb` in `x2_comsol_fillet` (step 1135):
         // the point 58 with the DISTANCE 62 of the variable 64 asks no R of its partners.
         if self.dimension_has_variable(e1.d) || self.dimension_has_variable(e2.d) {
+            return 2;
+        }
+        // 0x914db7 thru 0x914de2: an internal equal dimension (`an_internal_equal_dimension`, 0x40b6e0, d +288 is not
+        // null) gives the level 2. The port has the handler +288 only for an internal DISTANCE.
+        if self.an_internal_equal_distance(e1.d) || self.an_internal_equal_distance(e2.d) {
             return 2;
         }
         // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
@@ -1088,12 +1099,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
+        // 0x9162cb jumps to 0x914cd0, which writes the level 2 and goes to the common end (0x91443f). Measured with
+        // `gdb` in `x2_comsol_model1` (step 762): the dot product of the centre test is 0xbfe78e1960e6011f.
         if is_circle(t) && self.centre_test(g, e1, e2) {
-            not_in_slice(
-                "the level 2 (0x914cd0) of the centre test of resolve_level",
-                0x91_62cb,
-                "G.7",
-            );
+            return 2;
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {
@@ -1187,11 +1196,38 @@ impl<F: Application> System<F> {
             // `being_dragged_directly` is false without a drag.
             return 2;
         }
-        // The test of two COINCIDENT bonds to the same parametric needs +144 > 0: 0 in the slice.
+        // 0x91673b and 0x916adb thru 0x916b25: a line with two COINCIDENT bonds whose own end nodes have the same
+        // identity class (+144) that is more than 0 gives 3.
+        if t == line && self.coincident_pair_in_class(e1, e2) {
+            return 3;
+        }
         if self.d_angle(e1.d) {
             return 3;
         }
         2 + i32::from(self.d_angle(e2.d))
+    }
+
+    /// The test of L443 at 0x916adb thru 0x916b25: `true` if d1 and d2 have the type 6 (COINCIDENT), and the own end
+    /// nodes e1 and e2 of the two bonds (the node at +24 of the pointer at h +8, the owner of the bond list) have
+    /// the same identity class (+144) that is more than 0. O(1).
+    ///
+    /// Measured with `gdb` in the steps 280 and 362 of `x2_comsol_polygon`: for the lines 14, 10, and 18 with two
+    /// COINCIDENT bonds to points, e1 and e2 are the line itself, and its class is more than 0. Thus the level is 3.
+    fn coincident_pair_in_class(&self, e1: End, e2: End) -> bool {
+        let coincident = ConstraintKind::COINCIDENT;
+        if self.d_nodes[e1.d].kind != coincident || self.d_nodes[e2.d].kind != coincident {
+            return false;
+        }
+        let class = self.g_nodes[self.own_end(e1)].identity_class;
+        class > 0 && class == self.g_nodes[self.own_end(e2)].identity_class
+    }
+
+    /// The own end node of a bond of the stack: the node at +24 of the pointer at h +8 (e1 of notes section 114.1),
+    /// that is the g node of the bond of `e.d` whose partner is `e.other`. O(1).
+    fn own_end(&self, e: End) -> Id<GNode> {
+        let [h1, h2] = self.d_nodes[e.d].bonds;
+        let own = if self.bonds[h1].g_node == e.other { h2 } else { h1 };
+        self.bonds[own].g_node
     }
 
     /// The normalised direction of a line from its cache: slot 52 `line_direction(true, true)` in the

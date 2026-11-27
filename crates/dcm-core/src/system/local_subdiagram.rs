@@ -179,6 +179,8 @@ impl<F: Application> System<F> {
         if s.g.is_empty() {
             return None;
         }
+        // The equal size step of `process_members` (measured with `gdb` in the step 362 of `x2_comsol_polygon`).
+        let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut counts = LocateCounts::default();
         for r in &s.g {

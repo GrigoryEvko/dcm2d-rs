@@ -162,8 +162,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that the scenarios do not reach: a partner of the star type 15, an internal equal dimension
-    /// (d +288), a variable of a chain, and the panics of `count_v`. The port has no variable r node and no FOA solve
+    /// For the paths that the scenarios do not reach: a partner of the star type 15, a variable of a chain, and the
+    /// panics of `count_v`. An internal equal dimension (d +288) adds its equal size: refer to
+    /// [`Self::local_walk_equal_size`]. The port has no variable r node and no FOA solve
     /// (`solving_for_foa` is false), thus the walk does not test them.
     ///
     /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
@@ -253,11 +254,7 @@ impl<F: Application> System<F> {
                 self.count_d_rows(data, d);
             }
             if self.an_internal_equal_distance(d) {
-                not_in_slice(
-                    "the equal size node of an internal equal dimension in collect_local_subdiagram",
-                    0x68_4c40,
-                    "N.3",
-                );
+                self.local_walk_equal_size(d, data);
             }
         }
         if let Some(list) = self.g_nodes[g].radius_bonds {
@@ -350,6 +347,26 @@ impl<F: Application> System<F> {
             if let Cf::Equation(e) = cf {
                 self.count_v(data, LocalV::E(e));
             }
+        }
+    }
+
+    /// The equal size step of `collect_local_subdiagram` (0x6850f9 thru 0x6854e2) for a bond with an internal equal
+    /// dimension `d` (d +288). O(n) in the pushed nodes.
+    ///
+    /// The equal size of `d` (slot 77) goes onto the fixed neighbours if it is unmovable (slot 94 with 0), has active
+    /// radius bonds (+176), or has active bonds (+168). Else it goes onto the members, and a new member adds its
+    /// freedoms (+136) to the dword +20. Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the equal size of
+    /// the points 4, 8, 2, and 16 is not unmovable and has no bonds, thus it becomes a member.
+    fn local_walk_equal_size(&self, d: Id<DNode>, data: &mut LocalData) {
+        let size = self
+            .equal_size_of_d(d)
+            .expect("an internal equal dimension has an equal size");
+        let node = &self.g_nodes[size];
+        let radius = node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0;
+        if self.unmovable(size) || radius || node.bond_counts.0[0] > 0 {
+            data.push_fixed(size);
+        } else if data.push_member(size) {
+            data.freedoms += i32::try_from(node.freedoms).unwrap_or(i32::MAX);
         }
     }
 
