@@ -21,9 +21,11 @@ use super::nodes::{Bond, GNode};
 use crate::model::arena::{Arena, Id};
 use crate::model::kinds::GeometryKind;
 
+pub(crate) mod coincident;
 pub(crate) mod make;
 pub(crate) mod merge;
 
+pub use coincident::MutualCoincident;
 pub use make::sub_class;
 pub use merge::geometries_can_be_merged;
 
