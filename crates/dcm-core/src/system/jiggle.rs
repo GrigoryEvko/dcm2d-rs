@@ -404,14 +404,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idimension_system::jiggle_resolved_list(size, null)` (0x64be80). O(n) in the nodes and the bonds.
     ///
-    /// For each node of the resolved list from the head, the node gets the numerator of the jiggler at +48 (also a
-    /// fixed node), then [`Self::jiggle_g_node`] with the rotation. Then `DCM2_jiggle_misc` and `reset_int` on the
-    /// resolved and the unresolved list.
+    /// First the pass that flags the lines parallel to a split child of a fixed line
+    /// ([`Self::lines_parallel_to_fixed_parents`]). For each node of the resolved list from the head, the node gets
+    /// the numerator of the jiggler at +48 (also a fixed node), then [`Self::jiggle_g_node`], with the rotation only
+    /// for a node with no flag of the pass. Then `DCM2_jiggle_misc` and `reset_int` on the resolved and the unresolved
+    /// list.
     ///
     /// The steps that have no effect in the slice:
     ///
-    /// - The pass that flags the lines parallel or perpendicular to a fixed parent: slot 48 (`parent`) calls the
-    ///   split parent data (+112), which gives null (0x9b05f0). Thus no node is flagged, and each node turns.
     /// - `DCM2_jiggle_off_inequality_limits` (0x665780): slot 310 (`variable_g`) gives null for a plain g node.
     /// - Slot 281 (`value_g_node`, 0x2775e0) gives null.
     ///
@@ -431,10 +431,11 @@ impl<F: Application> System<F> {
         if nodes.is_empty() {
             return;
         }
+        let flagged = self.lines_parallel_to_fixed_parents(&nodes);
         let mut jiggler = self.select_jiggler(p);
         for &g in &nodes {
             self.g_nodes[g].number = jiggler.numerator;
-            self.jiggle_g_node(g, &mut jiggler, size, true);
+            self.jiggle_g_node(g, &mut jiggler, size, !flagged.contains(&g));
         }
         self.store_jiggler(p, jiggler);
         self.jiggle_misc(resolved, &jiggler, size);
@@ -470,9 +471,14 @@ impl<F: Application> System<F> {
     ///    an angle constraint (`DCM2_d_node::angle(false)`, 0x3fe120) and the same +48. The bond of the point is
     ///    then the only bond of the line, and no point-line constraint of the slice is an angle. Thus this step does
     ///    not occur in the slice, but the port keeps it.
-    /// 3. A line with a PARALLEL bond to a line of the same list: the partner needs a parent (slot 48), and the
-    ///    slice has none.
+    /// 3. A line with a PARALLEL bond to a line of the same list (`jiggle_misc_line`). Steps 2 and 3 are one
+    ///    loop over the nodes in the original. Step 3 changes no state in the port, thus the port does it after step
+    ///    2.
     /// 4. The other types: slot 270 (`equal_dist`) is the base function, and slot 310 (`variable_g`) gives null.
+    ///
+    /// # Panics
+    ///
+    /// For a split child of a fixed or frozen line in the line step (`jiggle_misc_line`, task G.7).
     pub fn jiggle_misc(&mut self, list: Id<NodeList<GNode>>, jiggler: &Jiggler, size: f64) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.is_empty() {
@@ -510,6 +516,52 @@ impl<F: Application> System<F> {
             if self.geometry(g).kind == GeometryKind::POINT {
                 self.jiggle_point_with_one_bond(g, jiggler, size);
             }
+        }
+        for &g in &nodes {
+            if self.geometry(g).kind == GeometryKind::LINE {
+                self.jiggle_misc_line(g);
+            }
+        }
+    }
+
+    /// The line branch of `DCM2_jiggle_misc` (0x664f50, decompiled lines 169 thru 202, the disassembly 0x6652c0 thru
+    /// 0x6653ac) for the line `g`. O(b) in the bonds of the line.
+    ///
+    /// For each of the first n bonds from the head (n is the active count +16): a PARALLEL (the type +236 is 4) whose
+    /// other end is a line in the same list (+8) asks slot 48 (`parent`, [`Self::split_parent`]) of the other end. A
+    /// parent that is fixed or frozen (+140 at most 1, unsigned) gives the jiggle of the other end: a copy of the
+    /// jiggler with `reset(+48 of g)` and `inc_jiggle_factor`, then `DCM2_gm_jiggle(other, factor, size, false,
+    /// false)`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 538): the lines cn 30 and cn 23 have a PARALLEL to the split
+    /// children cn 31 and cn 36, whose parent cn 1 has +140 = 2. Thus no jiggle.
+    ///
+    /// # Panics
+    ///
+    /// For a parent that is fixed or frozen: no scenario measured the jiggle of the other end (task G.7).
+    fn jiggle_misc_line(&self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        let count = usize::try_from(node.bond_counts.0[0]).unwrap_or(0);
+        let list = node.links.list();
+        for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds)
+            .into_iter()
+            .take(count)
+        {
+            if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::PARALLEL {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.geometry(other).kind != GeometryKind::LINE || self.g_nodes[other].links.list() != list {
+                continue;
+            }
+            let fixed_parent = self
+                .split_parent(other)
+                .is_some_and(|parent| (self.g_nodes[parent].fixed.0 as u32) <= 1);
+            assert!(
+                !fixed_parent,
+                "the jiggle of a split child of a fixed or frozen line in DCM2_jiggle_misc (0x664f50) comes with \
+                 task G.7"
+            );
         }
     }
 
