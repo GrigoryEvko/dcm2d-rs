@@ -15,6 +15,9 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 
+/// The bit 1 of the d node flag word +296: the d node is between two fixed geometries.
+const D_BETWEEN_FIXED: u32 = 2;
+
 /// The arguments of `DCM2_g_node::stack_d_nodes_on_path` (0x5f3650) that do not change in the recursion.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PathWalk {
@@ -85,8 +88,14 @@ impl<F: Application> System<F> {
     /// 15) from the statuses of its two ends. `process_statuses` calls it for each d node of the dimension list. A
     /// passive MIDPOINT d node has the status 15. O(1).
     ///
-    /// The manager globals byte +29 is 0 in the slice. [`Self::equivalence_chain`] (0x415230) comes first. With the
-    /// result `false`, and with the status s1 of g1 (the first bond) and s2 of g2 (the second bond):
+    /// The manager globals byte +29 is 0 in the slice. [`Self::equivalence_chain`] (0x415230) comes first. If it finds
+    /// a chain, the result is the smallest internal status (`DCM2_s_node::status`) of the d nodes of the stack that
+    /// are not between fixed geometries (bit 1 of +296 clear), and 16 if there is no such d node. Measured with `gdb`
+    /// in `x2_comsol_circles` (the abort 5202): the redundant CONCENTRIC 31 has the chain of the CONCENTRIC d nodes 117
+    /// and 1 and the IDENTICAL 133 of `DCM2_imply_identical_concentric_points`, each with the status 11. The 233 calls
+    /// of `equivalence_chain` in `x2_comsol_mirror` give `false`.
+    ///
+    /// With no chain, and with the status s1 of g1 (the first bond) and s2 of g2 (the second bond):
     ///
     /// 1. v = 16 if g1 is fixed (+140 is 0) with the status 1, else v = s1.
     /// 2. If g2 is fixed with the status 1: the result is 16 if v is 16, else v.
@@ -95,20 +104,27 @@ impl<F: Application> System<F> {
     ///
     /// Then slot 30 (`set_worse_status`, 0x9d65f0) with the result, and slot 33 (`copy_status_to_computing_slots`,
     /// 0x9d6590).
-    ///
-    /// # Panics
-    ///
-    /// For an equivalence chain that [`Self::equivalence_chain`] finds: the minimum status of the d nodes of the
-    /// stack is task K.2. Measured, the 233 calls of `equivalence_chain` in `x2_comsol_mirror` give `false`.
     pub(crate) fn correct_pruned_status(&mut self, d: Id<DNode>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         if !matches!(self.d_nodes[d].s_status[k], 14 | 15) {
             return;
         }
-        assert!(
-            self.equivalence_chain(d).is_none(),
-            "the status of an equivalence chain in correct_pruned_status (0x4155b0) comes with task K.2"
-        );
+        let status = match self.equivalence_chain(d) {
+            Some(chain) => chain
+                .into_iter()
+                .filter(|&x| self.d_nodes[x].flags & D_BETWEEN_FIXED == 0)
+                .map(|x| self.d_nodes[x].s_status[k])
+                .fold(16, |least, s| if s < least { s } else { least }),
+            None => self.pruned_status_of_ends(d),
+        };
+        self.set_worse_d_status(d, status);
+        let node = &mut self.d_nodes[d];
+        node.s_status = [node.s_status[k]; 3];
+    }
+
+    /// The status of the two ends of a pruned d node with no equivalence chain: the steps 1 to 4 of
+    /// [`Self::correct_pruned_status`] (0x4155b0, decompiled lines 52 to 96). O(1).
+    fn pruned_status_of_ends(&self, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
         let [h1, h2] = node.bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -125,10 +141,7 @@ impl<F: Application> System<F> {
                 _ => s2,
             }
         };
-        let status = if matches!(status, 12 | 13) { 11 } else { status };
-        self.set_worse_d_status(d, status);
-        let node = &mut self.d_nodes[d];
-        node.s_status = [node.s_status[k]; 3];
+        if matches!(status, 12 | 13) { 11 } else { status }
     }
 
     /// The static `equivalence_chain(d, stack)` (0x415230, a clone): the d nodes of a path of equivalent bonds from the
@@ -317,11 +330,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the status of an equivalence chain in correct_pruned_status (0x4155b0)")]
-    fn a_pruned_parallel_with_a_chain_stops() {
-        let (mut s, _, [_, _, d13]) = three_parallel_lines();
+    fn a_pruned_parallel_with_a_chain_gets_the_least_status_of_the_chain() {
+        let (mut s, _, [d12, d23, d13]) = three_parallel_lines();
+        for h in s.d_nodes[d13].bonds {
+            s.bonds[h].passive = true;
+        }
+        // The measured chain of `x2_comsol_circles` has three d nodes with the status 11. Here the chain is d12 and d23
+        // with 11 and 13: the result is 11, and the conversion of 12 and 13 to 11 of the ends does not apply.
+        s.d_nodes[d12].s_status = [11; 3];
+        s.d_nodes[d23].s_status = [13; 3];
         s.d_nodes[d13].s_status = [14; 3];
         s.correct_pruned_status(d13);
+        assert_eq!(s.d_nodes[d13].s_status, [11; 3]);
+        // With 12 as the least status of the chain, the result stays 12.
+        s.d_nodes[d12].s_status = [12; 3];
+        s.d_nodes[d13].s_status = [14; 3];
+        s.correct_pruned_status(d13);
+        assert_eq!(s.d_nodes[d13].s_status, [12; 3]);
     }
 
     #[test]
