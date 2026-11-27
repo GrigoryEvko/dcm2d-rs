@@ -92,12 +92,23 @@ impl<F: Application> System<F> {
 
     /// `DCM2_spline_g_node_data::control_point(i)` (0x987ec0) of the spline `g`: the g node of the other bond of the
     /// bond at +8 of the control point info `i`, else the g node at +0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a bond that is not in the arena: `clean_up_nodes` erased its DEPENDENCE, and the original first writes null
+    /// into the infos with `null_system_pointers` (0x9899e0, task B.3).
     #[must_use]
     pub fn control_point(&self, g: Id<GNode>, i: usize) -> Option<Id<GNode>> {
         let spline = self.spline(g);
         match spline.control_bonds.get(i).copied().flatten() {
             Some(h) => {
-                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let bond = self.bonds.get(h).unwrap_or_else(|| {
+                    panic!(
+                        "control_point (0x987ec0) of a spline with an erased DEPENDENCE: null_system_pointers \
+                         (0x9899e0) comes with task B.3"
+                    )
+                });
+                let pair = bond.pair.expect("a bond of a d node has a pair");
                 Some(self.bonds[pair].g_node)
             }
             None => spline.control_nodes[i],
@@ -113,8 +124,9 @@ impl<F: Application> System<F> {
     /// 2. With the mask bit `CP_G_NODES`: each control g node that has no DEPENDENCE gets one, in the sequence of the
     ///    array (refer to [`Self::make_control_point_dependence`]). A repeated control g node gets the bond of its
     ///    first info. A `DCM2_flag` marks the nodes during the loop.
-    /// 3. A null control point of a spline that is not periodic, or of a fixed spline with no `CP_G_NODES`, gets a new
-    ///    internal point g node. Each control point of the port is not null, thus this does not occur.
+    /// 3. The loop over the control points stops at the first null control point for the control point type 0, and for
+    ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (task B.3). A spline
+    ///    with control vectors has only null control points.
     /// 4. `internal_refresh(true)` (refer to [`Self::internal_refresh_spline`]), then
     ///    [`Self::add_implied_control_point_cois`].
     /// 5. `add_internal_interpolation_conditions` (0x99fbe0) and `order_interpolation_conditions` (0x98c950) act only
@@ -149,10 +161,16 @@ impl<F: Application> System<F> {
         }
         let n = self.spline(g).control_nodes.len();
         for i in 0..n {
-            assert!(
-                self.control_point(g, i).is_some(),
-                "the internal control point of process_spline (0x9a07a0) with the control point type {cp_type} comes \
-                 with task B.3"
+            if self.control_point(g, i).is_some() {
+                continue;
+            }
+            // The loop stops at the first null control point for the type 0, and for the type 1 after the index 0.
+            if cp_type == 0 || (cp_type == 1 && i > 0) {
+                break;
+            }
+            panic!(
+                "the internal control point {i} of process_spline (0x9a07a0) with the control point type {cp_type} \
+                 comes with task B.3"
             );
         }
         self.internal_refresh_spline(g);
@@ -548,6 +566,45 @@ mod tests {
     fn a_fixed_spline_goes_into_the_rigid_stack() {
         let (mut s, p, g, _) = comsol(&UNIFORM);
         s.fix(g);
+        s.process_spline_g_nodes(p);
+    }
+
+    /// A spline of the type `rigidity` with four control vectors in its partition with the spline count 1.
+    fn vectors(rigidity: i32) -> (System<TestApp>, Id<Partition>, Id<GNode>) {
+        let vectors = [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]];
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let data = SplineInput {
+            mask: 0x5c7,
+            given: KNOT_VECTOR | crate::system::spline::bits::CP_VECTORS,
+            rigidity,
+            degree: 3,
+            cp_n: 4,
+            knots: &CLAMPED,
+            cp_vectors: &vectors,
+            ..SplineInput::default()
+        };
+        let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        (s, p, g)
+    }
+
+    #[test]
+    #[should_panic(expected = "process_spline_and_set_stack (0x9a1ad0) with the rigidity RIGID")]
+    fn a_fixed_rigid_spline_with_control_vectors_makes_no_node() {
+        let (mut s, p, g) = vectors(0);
+        s.fix(g);
+        assert_eq!(s.control_point_type(g), 0);
+        s.process_spline_g_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the internal control point 0 of process_spline (0x9a07a0) with the control point type 2"
+    )]
+    fn a_free_flexible_spline_with_control_vectors_needs_internal_points() {
+        let (mut s, p, _) = vectors(3);
         s.process_spline_g_nodes(p);
     }
 
