@@ -283,28 +283,47 @@ impl std::error::Error for ParseError {}
 /// through the wrapper, but its lines never end with `\`. O(n) in the bytes.
 #[must_use]
 pub fn join_wrapped(text: &str) -> Vec<String> {
+    join_wrapped_numbered(text).into_iter().map(|(_, line)| line).collect()
+}
+
+/// Return the lines of [`join_wrapped`], each with the number of its first line in the text, from 1. The line wrapper
+/// of the original is `D3U_line_wrapper::write` (0xb6b3e0). O(n) in the bytes.
+#[must_use]
+pub fn join_wrapped_numbered(text: &str) -> Vec<(usize, String)> {
     let mut lines = Vec::new();
-    let mut pending: Option<String> = None;
-    for line in text.lines() {
-        let line = match pending.take() {
-            Some(mut start) => {
+    let mut pending: Option<(usize, String)> = None;
+    for (index, line) in text.lines().enumerate() {
+        let (first, mut joined) = match pending.take() {
+            Some((first, mut start)) => {
                 let comment = start.trim_start().starts_with('#');
                 start.push_str(if comment {
                     line.strip_prefix("# ").unwrap_or(line)
                 } else {
                     line
                 });
-                start
+                (first, start)
             }
-            None => line.to_owned(),
+            None => (index + 1, line.to_owned()),
         };
-        match line.strip_suffix('\\') {
-            Some(start) => pending = Some(start.to_owned()),
-            None => lines.push(line),
+        if joined.ends_with('\\') {
+            joined.pop();
+            pending = Some((first, joined));
+        } else {
+            lines.push((first, joined));
         }
     }
     lines.extend(pending);
     lines
+}
+
+/// Return `true` for the time token `(%f)` at the end of the second line of an entry (`jendl`, 0xb6d290). The format
+/// `%f` always writes a decimal point. O(n) in the token.
+#[must_use]
+pub fn is_time_token(token: &str) -> bool {
+    token
+        .strip_prefix('(')
+        .and_then(|rest| rest.strip_suffix(')'))
+        .is_some_and(|number| number.contains('.') && number.parse::<f64>().is_ok())
 }
 
 /// Return the kind of one line of a journal, without its end-of-line characters. Join the wrapped lines first with
@@ -437,6 +456,29 @@ mod tests {
             ]
         );
         assert!(matches!(parse_line(1, &lines[0]), Ok(Line::Entry { indent: 0, .. })));
+    }
+
+    #[test]
+    fn a_numbered_line_has_the_number_of_its_first_part() {
+        let lines = join_wrapped_numbered("1 a ( b \\\nc ) (0.1)\n# x \\\n# y\nend\\");
+        assert_eq!(
+            lines,
+            [
+                (1, "1 a ( b c ) (0.1)".to_owned()),
+                (3, "# x y".to_owned()),
+                (5, "end".to_owned())
+            ]
+        );
+    }
+
+    #[test]
+    fn a_time_token_has_a_decimal_point() {
+        assert!(is_time_token("(0.000008)"));
+        assert!(is_time_token("(12.5)"));
+        assert!(!is_time_token("(5)"));
+        assert!(!is_time_token("()"));
+        assert!(!is_time_token("(0.1"));
+        assert!(!is_time_token(")"));
     }
 
     #[test]
