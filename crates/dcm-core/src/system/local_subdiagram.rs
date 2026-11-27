@@ -57,6 +57,19 @@ pub fn new_local_subdiagram(g: Id<GNode>) -> Subdiagram {
     s
 }
 
+/// `DCM2_local_subdiagram::DCM2_local_subdiagram(system, g, kind, a4, a5)` (0x6839b0): the base constructor with the
+/// flag 1 (+176), the set bond type `kind` (+3680), a4 at +3678, and a5 at +3674. The bytes +3673, +3675, +3676, and
+/// +3677 are 0. O(1).
+///
+/// The only caller, the case 1 of the three bonds of `calculate_s_index` (0x910b33), gives the set bond type of the
+/// node (+292) and a4 = a5 = 0 (`xor r8d, r8d` and `xor r9d, r9d`). Thus the port takes only the kind.
+#[must_use]
+pub fn new_local_subdiagram_of_kind(g: Id<GNode>, kind: i32) -> Subdiagram {
+    let mut s = new_local_subdiagram(g);
+    s.local_kind = Some(kind);
+    s
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_g_node::n_active_cf()` (0x60e660): the active count (+16) of the cf list (+344) of `g`. O(e·t) in the e
     /// nodes and their terms, because the port finds the g node terms in the stacks of the e nodes.
@@ -118,8 +131,15 @@ impl<F: Application> System<F> {
     /// with `gdb`). In `x2_comsol_params` (step 130) the walk of the point 9 gives the members (the variable 48, the
     /// point 9), the fixed neighbours (the line 7, the point 6, the circle 12), and the v records (the COINCIDENT 10,
     /// the DISTANCE 44, the DISTANCE 47).
+    ///
+    /// The kind of the walk is [`Subdiagram::local_kind`], or the kind of [`Self::collect_local_data`] for the
+    /// constructor 0x683910.
     fn collect_local_members(&self, s: &mut Subdiagram) {
-        let Some(data) = self.collect_local_data(s.seed) else {
+        let data = match s.local_kind {
+            Some(kind) => self.collect_local_data_of_kind(s.seed, kind),
+            None => self.collect_local_data(s.seed),
+        };
+        let Some(data) = data else {
             return;
         };
         s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
@@ -159,6 +179,8 @@ impl<F: Application> System<F> {
         if s.g.is_empty() {
             return None;
         }
+        // The equal size step of `process_members` (measured with `gdb` in the step 362 of `x2_comsol_polygon`).
+        let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut counts = LocateCounts::default();
         for r in &s.g {
@@ -356,23 +378,12 @@ impl<F: Application> System<F> {
             self.geometry(g).kind.0 != 3,
             "the ellipse of the local subdiagram of determine_resolve_level (0x908a00) comes with task N.3"
         );
-        // The byte +3673 (`code == 22`): `init_members` (0x683f10) calls `make_position_only` (0x683d90) for it.
-        assert!(
-            code != 22,
-            "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
-        );
         let mut s = new_local_subdiagram(g);
-        self.collect_local_members(&mut s);
-        let _ = self.process_members(&s);
-        let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
         let mut estimate = 0.0;
-        let level = self.subdiagram_resolvable(&mut s, &mut params, false, Some(&mut estimate));
+        let level = self.local_mark_resolved(&mut s, &mut estimate, code == 22);
         if level != 1 {
             return level;
         }
-        // The level 1 of `mark_resolved`: slot 12 of the offset data (+120) of each member is the base, which gives
-        // `false` (refer to `n_freedoms`, 0xab7560). Thus `regenerating_offset_to_endpoint` does not run, and the
-        // estimate stays.
         let node = &mut self.g_nodes[g];
         let mut index = crate::resolve::s_index::SIndex {
             value: estimate,
@@ -383,6 +394,39 @@ impl<F: Application> System<F> {
         (node.s_index, node.s_index_case) = (index.value, index.case);
         node.flags |= super::resolve::S_INDEX_SET;
         if want { 2 } else { 1 }
+    }
+
+    /// `DCM2_local_subdiagram::mark_resolved(&estimate, position_only)` (0x683c90) of the local subdiagram `s`. The
+    /// result is the state of `DCM2_subdiagram::resolvable` (0xaca400). O(n²) for the walk, and the cost of the rank
+    /// test.
+    ///
+    /// 1. The byte +3673 gets `position_only`. With it, `init_members` (0x683f10) calls `make_position_only`
+    ///    (0x683d90).
+    /// 2. `DCM2_subdiagram::resolvable(&estimate, build_for_single_subdiagram(), true)`. The collect of slot 96
+    ///    (`collect_members`, 0x686440, with `init_members`) and `process_members` come first in the port, then
+    ///    [`Self::subdiagram_resolvable`] with `collect` false: `resolvable` clears the result of `process_members`
+    ///    (+357) after the collect. A walk that fails gives no member.
+    /// 3. With the result 1, each member whose node data (+120) has slot 12 calls `regenerating_offset_to_endpoint`,
+    ///    and a result `true` writes 0.0 to `estimate`. Slot 12 is the base function of each node of the port, which
+    ///    gives `false` (refer to `n_freedoms`, 0xab7560). Thus the estimate stays.
+    ///
+    /// The trial path of `resolvable` asks `abort_dcm` two times. Measured with `gdb` in `x2_comsol_model1` (step
+    /// 762, the call of `calculate_s_index` at 0x910b51): the kind 0, n = m = s = 3, 2 members, 4 v records, 3 fixed
+    /// neighbours, the result 1, and the estimate 0x3fc822161b75eddd.
+    ///
+    /// # Panics
+    ///
+    /// For `position_only` (the code 22 of `determine_resolve_level`, task N.3), and for the panics of the collect
+    /// and of the rank test.
+    pub fn local_mark_resolved(&mut self, s: &mut Subdiagram, estimate: &mut f64, position_only: bool) -> i32 {
+        assert!(
+            !position_only,
+            "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
+        );
+        self.collect_local_members(s);
+        let _ = self.process_members(s);
+        let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
+        self.subdiagram_resolvable(s, &mut params, false, Some(estimate))
     }
 
     /// `DCM2_g_node::locally_numerical_resolve(R, U)` (0x903b00): the resolve of the code 23 of

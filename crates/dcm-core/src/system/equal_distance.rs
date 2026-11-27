@@ -770,6 +770,33 @@ impl<F: Application> System<F> {
         linear > difference
     }
 
+    /// The tail of `DCM2_d_node::activate` (0x414b30, decompiled lines 38 thru 52) for an internal distance (a d node
+    /// with a handler at +288): slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`) and, if the measure succeeds,
+    /// `DCM2_dimension_data::set_value(m)` (0x3849a0). O(1).
+    ///
+    /// Measured with a `gdb` watchpoint on the value (+48) of the data in `b4_comsol`: `initialise` in
+    /// `make_eqd_and_merge` (0x465f10) gives the two internal distances sqrt(10) (0x40094c583ada5b53) and sqrt(6.5)
+    /// (0x400465655f122ff7), the lengths of their pairs. Then `compute_size` (0x4803e0) gives the size to each hes
+    /// node that is not the defining one. The port measures m of two points with `dm_measured_value` in the present
+    /// view, as [`Self::internal_distance_satisfied`] does.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point (task B.4).
+    pub fn activate_internal_distance_value(&mut self, d: Id<DNode>) {
+        let [g1, g2] = self.equal_ends(d);
+        assert!(
+            [g1, g2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT),
+            "the measure of activate (0x414b30) of an internal distance that is not between two points comes with \
+             task B.4"
+        );
+        let ends = [g1, g2].map(|x| self.view_value(x));
+        let angular = self.globals.resolutions.angular;
+        if let Some(m) = dm_measured_value(ConstraintKind::DISTANCE, &ends[0], &ends[1], angular) {
+            self.d_nodes[d].data.set_value(m);
+        }
+    }
+
     /// The equal sizes of `unknown_list`, from the head. O(n) in the g nodes.
     fn equal_sizes_of(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
         nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
@@ -1092,14 +1119,19 @@ pub(crate) mod tests {
             "the equal size is at the head of unknown_list"
         );
         let system = s.partitions[main].system_dimensions;
-        for (x, ends) in internal.iter().zip([[g[0], g[1]], [g[2], g[3]]]) {
+        // `activate` (0x414b30) gives each internal distance the length of its pair: sqrt(10) is 0x40094c583ada5b53,
+        // measured with `gdb` in `b4_comsol` for the same pair. `set_value` also writes the internal source.
+        let lengths = [d3u::maths::sqrt(10.0), d3u::maths::sqrt(4.25)];
+        assert_eq!(lengths[0].to_bits(), 0x4009_4c58_3ada_5b53);
+        for ((x, ends), length) in internal.iter().zip([[g[0], g[1]], [g[2], g[3]]]).zip(lengths) {
             let node = &s.d_nodes[*x];
             assert_eq!(node.kind, ConstraintKind::DISTANCE);
             assert_eq!(node.rows, 1, "slot 51 activates the d node and writes its rows");
             assert_eq!(node.links.list(), Some(system));
             assert_eq!(s.equal_ends(*x), ends);
             assert_eq!(node.equal, Some(EqualLink::Handler { size, origin: d }));
-            assert_eq!(node.data.internal_source, Some(0.0));
+            assert_eq!(node.data.internal_source, Some(length));
+            assert_eq!(node.data.value.to_bits(), length.to_bits());
             assert!(s.an_internal_equal_distance(*x));
         }
         assert!(!s.an_internal_equal_distance(d));
@@ -1389,8 +1421,12 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         let size = s.equal_size_of_d(d).unwrap();
+        let data = s.collect_local_data(g[1]).expect("the walk of the point 2 succeeds");
+        assert_eq!(data.members, [g[1], size], "the order of the pushes");
+        let freedoms = [g[1], size].map(|x| i32::try_from(s.g_nodes[x].freedoms).unwrap());
+        assert_eq!(data.freedoms, freedoms[0] + freedoms[1]);
         let mut sub = Subdiagram::new(g[1], true);
-        sub.g = vec![NumericG::new(size), NumericG::new(g[1])];
+        sub.g = data.members.iter().rev().map(|&x| NumericG::new(x)).collect();
         let internal = internal_distances(&s, d);
         sub.v = vec![NumericV::new(crate::system::nodes::VNode::D(internal[0]))];
         assert!(!s.all_active_in_subdiagram(size, &sub));
@@ -1408,7 +1444,8 @@ pub(crate) mod tests {
     /// rows to the walk of a set. The set of the points 7 and 3 (as the points 20 and 2 of `x2_comsol_polygon`) has
     /// three rows with no internal distance (the COINCIDENT 25 to the line 5, the DISTANCE 26 to the point 1, and the
     /// COINCIDENT of the point 3 to the line 6). Thus the walk passes (3 rows, the maximum for a point) only with the
-    /// skip. Then `check_set_resolvable` gives the util the four supports of the set, and V stays 0 in the port.
+    /// skip. Then `check_set_resolvable` gives the util the four supports of the set, and V (v61) is 1: the internal
+    /// distance of the point 3, as the original gives V = 1 to the set of the points 20 and 2 (measured with `gdb`).
     #[test]
     fn an_internal_distance_adds_no_rows_to_the_walk_of_a_set() {
         let (mut s, g, d) = polygon_model();
@@ -1441,7 +1478,7 @@ pub(crate) mod tests {
             assert!(supports.contains(&x));
         }
         assert!(!supports.contains(&d24), "the bond in the set is not a support");
-        assert_eq!(u.v, 0);
+        assert_eq!(u.v, 1);
     }
 
     #[test]

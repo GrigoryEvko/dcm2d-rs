@@ -363,8 +363,11 @@ impl<F: Application> System<F> {
     ///
     /// If the walk (`get_possibly_resolvable_set`, 0x8ff560) succeeds with a required set bond, the util loses its
     /// bonds and gets the supports of the set (`load_bonds`), also when the member test fails. With `write_v`, V of the
-    /// util gets 0 in the port. The original gives v61: the active bonds of the tested members with a variable or an
-    /// internal equal dimension.
+    /// util gets v61 (decompiled line 496): the sum, for each member up to the end of the loop, of its active bonds with
+    /// a variable (`DCM2_v_node::variable_g`) or an internal equal dimension. A fixed member ends the loop before its
+    /// bonds count. In `x2_comsol_measure` the original gives each free point the code 23 of
+    /// `locally_numerical_resolvable` (0x909090, measured with `gdb`), and V = 1 from the DISTANCE with a variable gives
+    /// the same code in the port. The value of V in the original is from reading only.
     ///
     /// Each member, in the order of the walk: a fixed or frozen member stops the test with no set. Each active bond to
     /// a node that is not a member is a support: its rows count, and it goes on the bond stack. A type 12 bond, and
@@ -412,10 +415,11 @@ impl<F: Application> System<F> {
         // The sums of the original: the support rows v78, the angle supports v65, the internal bonds that are not set
         // bonds v58, the concentric COINCIDENT bonds v59, the support rows of a variable circle that do not go to its
         // centre v67, the bonds of the types 46 and 71 v63, and the supports with an internal equal distance v60. The
-        // sums v64 (the partners that are not geometries) and v66 (the star partners) stay 0 in the port, and the port
-        // does not keep v61 (V of the util).
+        // sums v64 (the partners that are not geometries) and v66 (the star partners) stay 0 in the port.
         let (mut rows, mut angles, mut internal, mut coincident) = (0, 0, 0, 0);
         let (mut radial_rows, mut parametric, mut equal_supports) = (0, 0, 0);
+        // v61: the sum of v89 of each member, the active bonds with a variable or an internal equal dimension.
+        let mut variable_bonds = 0;
         for &m in &walk.members {
             if u32::try_from(self.g_nodes[m].fixed.0).is_ok_and(|f| f <= 1) {
                 variable = None;
@@ -426,9 +430,14 @@ impl<F: Application> System<F> {
             let mut circle_variable = self.a_variable_circle(m);
             let mut own_rows = 0;
             let mut own_radial_rows = 0;
+            let mut own_variable_bonds = 0;
             for h in self.active_bonds(m) {
                 let d = self.bonds[h].d_node;
                 let dt = self.d_nodes[d].kind.0;
+                // v89 (decompiled lines 241 and 242): `DCM2_v_node::variable_g` or `an_internal_equal_dimension`.
+                if self.v_variable_g(super::nodes::VNode::D(d)).is_some() || self.an_internal_equal_distance(d) {
+                    own_variable_bonds += 1;
+                }
                 if dt == 46 || dt == 71 {
                     parametric += 1;
                 }
@@ -468,6 +477,7 @@ impl<F: Application> System<F> {
             }
             rows += own_rows;
             radial_rows += own_radial_rows;
+            variable_bonds += own_variable_bonds;
             if kind == 3 && own_rows == 0 && self.resolving_bias_kind(m) == 2 {
                 variable = None;
                 head = None;
@@ -531,13 +541,11 @@ impl<F: Application> System<F> {
         } else if head.is_none() && !variable_ok {
             head = variable;
         }
-        // Decompiled lines 495 and 496: with `write_v`, V (+1108) gets v61, which counts each active bond of the tested
-        // members with a variable or an internal equal dimension (decompiled lines 241 and 242). The port writes 0
-        // (task B.4). Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the set of the points 20 and 2 gives
-        // V = 1 (the internal distance of the point 2), and `locally_numerical_resolvable` gives 0, as the port with
-        // V = 0.
+        // Decompiled lines 495 and 496: with `write_v`, V (+1108) gets v61. Measured with `gdb` in the step 362 of
+        // `x2_comsol_polygon`: the set of the points 20 and 2 gives V = 1 (the internal distance of the point 2), and
+        // `locally_numerical_resolvable` gives 0.
         if write_v {
-            u.v = 0;
+            u.v = variable_bonds;
         }
         head
     }
@@ -822,6 +830,28 @@ mod tests {
         assert_eq!(m.s.resolvable_code(m.g[&1]), 4);
         let (code, _, alt) = m.s.resolvable_with(m.g[&1], true, false, true);
         assert_eq!((code, alt), (4, m.g[&1]));
+    }
+
+    /// With `write_v`, V of the util is the count of the active bonds of the members with a variable (v61): 0 for the
+    /// set {2, 1}, and 1 after the support 13 gets a dimension variable. Without `write_v`, V stays.
+    #[test]
+    fn the_set_writes_the_bonds_with_a_variable_into_v() {
+        let mut m = concentric_radius();
+        let c2 = m.g[&2];
+        let mut u = m.s.resolving_util(c2);
+        u.v = 7;
+        let _ = m.s.check_set_resolvable(c2, 0, &mut u, true);
+        assert_eq!(u.v, 0);
+        let support = m.s.bonds[m.h[&(13, 2)]].d_node;
+        let _ = m.s.add_dimension_variable(dcm_types::AppPtr::from_addr(99), support);
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(u.v, 1);
+        u.v = 7;
+        let _ = m.s.check_set_resolvable(c2, 0, &mut u, true);
+        assert_eq!(u.v, 1);
+        u.v = 7;
+        let _ = m.s.check_set_resolvable(c2, 2, &mut u, false);
+        assert_eq!(u.v, 7);
     }
 
     /// `a_minimum` (0x923b90) of `resolvable_within_set` (0x9014c0): a minimum support of a set with a circle head

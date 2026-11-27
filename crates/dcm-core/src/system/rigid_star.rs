@@ -184,12 +184,13 @@ impl<F: Application> System<F> {
     /// 6. Slot 258 (`DCM2_d_node::set_alignment(null)`, 0x3ff6b0).
     /// 7. `prune_unintended_symmetric_components` (0x40e250): the switch on +352 does nothing for the component 3.
     ///    `add_d` (0x642db0) always gives the component 3 to a new SYMMETRIC d node.
-    /// 8. Two circles, two ellipses, or two fixed-radius circles get the internal EQUAL_RADIUS (or the two internal
-    ///    equal radius constraints of an ellipse) in `system_dimension_list`.
+    /// 8. Two circles get the internal EQUAL_RADIUS in `system_dimension_list`: refer to
+    ///    `make_symmetric_equal_radii`.
     ///
     /// # Panics
     ///
-    /// For two circles or two ellipses (step 8): task B.4.
+    /// For two circles, if slot 276 with the bond members 1 ([`Self::ends_solvability_state`]) does not give 4, and for
+    /// two ellipses: task B.4.
     pub fn prepare_symmetric_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
         let star = self.make_symmetry_star(d, true);
         for x in self.star_d_nodes(star) {
@@ -199,11 +200,97 @@ impl<F: Application> System<F> {
         self.set_d_status(d, REDUNDANT);
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
-        let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.make_symmetric_equal_radii(d, a1);
+    }
+
+    /// Step 8 of [`Self::prepare_symmetric_for_resolve`] (0x413850 thru 0x413a80): the internal equal radius d nodes
+    /// of a SYMMETRIC d node of two circles. O(1).
+    ///
+    /// 1. If g1 (the g node of the first bond) is not a circle (2), an ellipse (3), or a fixed-radius circle (12),
+    ///    the function makes nothing.
+    /// 2. Slot 276 of this (`constraint_solvability_state(1, 0, 0)`, 0x3ffe90): refer to
+    ///    [`Self::ends_solvability_state`]. The states 2 and 4 go to the make. The states 0 and 1 go to the make only
+    ///    if `DCM2_equal_radii(g1, g2, L)` (0x5c0600, L the linear resolution of the manager globals +88) is false.
+    ///    The other states make nothing.
+    /// 3. Two circles (the types 2 and 12): `make_constraint(g1, g2, EQUAL_RADIUS, system_dimension_list, null, false,
+    ///    null, a1, NOT_SPECIFIED, 3, false)` (0x5f0ff0) goes to +328 ([`System::symmetric_equal_radii`]). The
+    ///    argument a5 is false (`r9d` = 0), thus `prune_identity_class` does not occur: refer to
+    ///    `make_unpruned_constraint`. Two ellipses get EQUAL_MAJOR_RADIUS (44) at +328 and EQUAL_MINOR_RADIUS
+    ///    (45) at +336.
+    /// 4. If the constraint loop of step 3 of [`Self::prepare_symmetric_for_resolve`] exists, the new d nodes go into
+    ///    it, then `loop_complete` (0x316910). The port keeps no loop. `set_loop_statuses` stops for each loop of a
+    ///    symmetry star, thus the members of the loop change no result.
+    ///
+    /// The argument a1 goes to slot 51 of the new d node (`initialise(0, a1, 0)`, 0x414740). There, a1 lets slot 210
+    /// (`update_type_classes`) run, and that slot returns at once because `modify_type_classes` is false (measured).
+    ///
+    /// Measured with `gdb` in each of the eight solves of `x2_comsol_mirror`: the SYMMETRIC d node of the two circles
+    /// has a null +288, its two circles are free (+140 = 2), and slot 276 gives 4. The new EQUAL_RADIUS has the
+    /// creation number 92 in the first solve and 139 in the second, 1 row, and the flag word +296 = 0. It is the head
+    /// of `system_dimension_list`. `process_new_constraint` (0x85d640) does not occur. The type 12 goes to the same
+    /// block as the type 2 (0x413930): the port of the type 12 is from the disassembly only.
+    ///
+    /// # Panics
+    ///
+    /// For a1 false, for a state other than 4, and for two ellipses: task B.4. No scenario gives them.
+    fn make_symmetric_equal_radii(&mut self, d: Id<DNode>, a1: bool) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let kind = self.geometry(g1).kind.0;
+        if !matches!(kind, 2 | 3 | 12) {
+            return;
+        }
+        match self.ends_solvability_state(d, 0) {
+            4 => {}
+            state @ (0 | 1) => panic!(
+                "DCM2_equal_radii (0x5c0600) of symmetric_d_node::prepare_for_resolve (0x413700) with the \
+                 solvability state {state} comes with task B.4"
+            ),
+            2 => panic!(
+                "the solvability state 2 (a frozen end) of symmetric_d_node::prepare_for_resolve (0x413700) comes \
+                 with task B.4"
+            ),
+            state => panic!(
+                "the solvability state {state} of symmetric_d_node::prepare_for_resolve (0x413700), which makes no \
+                 equal radius, comes with task B.4"
+            ),
+        }
         assert!(
-            !matches!(self.geometry(g1).kind.0, 2 | 3 | 12),
-            "the equal radius constraints of symmetric_d_node::prepare_for_resolve (0x413700) come with task B.4"
+            kind != 3,
+            "EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS of symmetric_d_node::prepare_for_resolve (0x413700) for two \
+             ellipses come with task B.4"
         );
+        assert!(
+            a1,
+            "the EQUAL_RADIUS of symmetric_d_node::prepare_for_resolve (0x413700) with a1 false comes with task B.4"
+        );
+        let list = self.partitions[self.partition_of_d(d)].system_dimensions;
+        let radius = self.make_unpruned_constraint(g1, g2, ConstraintKind::EQUAL_RADIUS, list);
+        self.symmetric_equal_radii.insert(d, [Some(radius), None]);
+    }
+
+    /// `DCM2_d_node::constraint_solvability_state(1, graph, false)` (slot 276, 0x3ffe90) with the bond members 1: the
+    /// solvability state of the two ends of `d`. O(1).
+    ///
+    /// The computer (0x540420) holds g1 (+1016) and g2 (+1008). Only the bond members 0 and 2 (`(a2 & ~2) == 0` at
+    /// line 79 of the decompiled constructor) add the third node (slot 172), the fourth node (slot 173), the variable,
+    /// and the node of slot 77, and only the members 0 add the t nodes. Thus the axis of a SYMMETRIC d node does not
+    /// count. The states of the two ends give the result as for [`Self::constraint_solvability_state`].
+    ///
+    /// # Panics
+    ///
+    /// For a star d node (slot 276 of its class, 0x9cb1e0) and for a d node with the equal distance handler (+288,
+    /// whose slot 8 can give 4): task B.4.
+    #[must_use]
+    pub fn ends_solvability_state(&self, d: Id<DNode>, graph: i32) -> i32 {
+        assert!(
+            self.star_of_d(d).is_none() && self.d_nodes[d].equal.is_none(),
+            "constraint_solvability_state(1, {graph}, false) (0x3ffe90) of a star d node or of a d node with +288 \
+             comes with task B.4"
+        );
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let states = [self.bonds[h2].g_node, self.bonds[h1].g_node].map(|g| self.solvability_global_state(g, graph));
+        Self::solvability_of_states(&states)
     }
 
     /// `DCM2_symmetric_d_node::make_star(a1)` (0x40e0a0). The result is the star g node. O(1).
@@ -614,6 +701,92 @@ mod tests {
             .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
             .expect("two points and an axis");
         (s, g, d)
+    }
+
+    /// A system with the circles 1 and 2, the line 3 (the x axis), and a SYMMETRIC d node of the three.
+    fn symmetric_circles() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Circle([0.5, 1.0], 0.25));
+        s.app.shapes.insert(2, Shape::Circle([0.5, -1.0], 0.3));
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two circles and an axis");
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_symmetry_of_two_circles_gets_an_internal_equal_radius_until_the_clean_up() {
+        let (mut s, g, d) = symmetric_circles();
+        let p = s.partition_of_d(d);
+        s.prepare_symmetric_for_resolve(d, true);
+        let [radius, minor] = s.symmetric_equal_radii[&d];
+        let radius = radius.expect("two free circles get the EQUAL_RADIUS at +328");
+        assert_eq!(minor, None, "+336 is only for two ellipses");
+        let node = &s.d_nodes[radius];
+        assert_eq!((node.kind, node.rows, node.flags), (ConstraintKind::EQUAL_RADIUS, 1, 0));
+        assert_eq!(node.bonds.map(|h| s.bonds[h].g_node), [g[0], g[1]]);
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
+        assert_eq!(system.len(), 4, "the three star d nodes and the EQUAL_RADIUS");
+        assert_eq!(system.first(), Some(&radius), "make_constraint puts it at the head");
+        s.clean_up_nodes(p);
+        assert!(
+            s.symmetric_equal_radii.is_empty(),
+            "0x414e50 writes null into +328 and +336"
+        );
+        assert!(
+            s.d_nodes.get(radius).is_none(),
+            "step 2 of the clean up erases the system d nodes"
+        );
+    }
+
+    #[test]
+    fn two_points_get_no_equal_radius() {
+        let (mut s, _, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        assert!(!s.symmetric_equal_radii.contains_key(&d));
+    }
+
+    #[test]
+    fn the_solvability_state_of_the_ends_does_not_read_the_axis() {
+        let (mut s, g, d) = symmetric_points();
+        assert_eq!(s.ends_solvability_state(d, 0), 4, "two free points");
+        s.fix(g[0]);
+        s.fix(g[1]);
+        assert_eq!(s.ends_solvability_state(d, 0), 1, "two fixed points and no lock");
+        assert_eq!(
+            s.constraint_solvability_state(d, 0),
+            4,
+            "the bond members 0 add the free axis"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_equal_radii (0x5c0600) of symmetric_d_node::prepare_for_resolve (0x413700)")]
+    fn two_fixed_circles_stop_at_the_test_of_the_radii() {
+        let (mut s, g, d) = symmetric_circles();
+        s.fix(g[0]);
+        s.fix(g[1]);
+        s.prepare_symmetric_for_resolve(d, true);
+    }
+
+    #[test]
+    fn the_output_status_of_a_symmetry_of_two_circles_takes_the_status_of_its_equal_radius() {
+        let (mut s, _, d) = symmetric_circles();
+        s.prepare_symmetric_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        s.g_nodes[star].s_status = [13; 3];
+        let radius = s.symmetric_equal_radii[&d][0].expect("the EQUAL_RADIUS");
+        s.d_nodes[radius].s_status = [13; 3];
+        assert_eq!(s.symmetric_compute_output_status(d, 11), 11);
+        s.d_nodes[radius].s_status = [6; 3];
+        assert_eq!(
+            s.symmetric_compute_output_status(d, 11),
+            6,
+            "NOT_CONSISTENT of the EQUAL_RADIUS is worse"
+        );
     }
 
     #[test]

@@ -443,6 +443,13 @@ impl<F: Application> System<F> {
             [false, false] => node.help_point_class = 0,
             _ => self.classify_help_point_type(d),
         }
+        // Decompiled lines 38 thru 52: a d node with a handler (+288) gets the value of its measure.
+        if matches!(
+            self.d_nodes[d].equal,
+            Some(super::equal_distance::EqualLink::Handler { .. })
+        ) {
+            self.activate_internal_distance_value(d);
+        }
     }
 
     /// `DCM2_d_node::update_cache(full)` (slot 50, 0x4080d0): the dimension refresh of a d node with its callbacks

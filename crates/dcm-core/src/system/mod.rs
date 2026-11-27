@@ -85,6 +85,7 @@ pub mod spline;
 pub mod spline_interp;
 pub mod spline_process;
 pub mod spline_replace;
+pub mod spline_solver;
 pub mod split;
 pub mod split_line_set;
 pub mod split_off;
@@ -178,6 +179,10 @@ pub struct Globals {
     /// the defaults at 0xb98680 give 0. `check_constraints_satisfied` (0x6389b0) tests the constraints only if it is
     /// set.
     pub please_check_constraints: bool,
+    /// The two doubles of the manager globals +296 and +304: the constructor writes (1.0, 1.0), and
+    /// `DCM2_spline_solver::solve` (0x2cf930) writes s / 2π and s² / 100 for the size s of the control points
+    /// ([`spline_solver::SolveOutcome::scale`]). The tangent rows of the spline solver read them (0x2cb300).
+    pub spline_scale: [f64; 2],
 }
 
 impl Globals {
@@ -210,6 +215,7 @@ impl Globals {
             decompose_before_numeric: true,
             allow_num_occ: true,
             please_check_constraints: false,
+            spline_scale: [1.0, 1.0],
         }
     }
 }
@@ -525,6 +531,11 @@ pub struct System<F> {
     /// writes 4 (`DCM_DOS_UNKNOWN`), and only `degree_of_singularity` (0x697310) changes it. Refer to
     /// [`enquiries`].
     pub dos_status: i32,
+    /// The internal equal radius d nodes (+328 and +336) of each SYMMETRIC (9) d node of two circles: slot 89
+    /// (`prepare_for_resolve`, 0x413700) makes them in `system_dimension_list`, and slot 37 (`clean_up`, 0x414e50)
+    /// writes null into them. A SYMMETRIC d node with no internal d node has no entry. The port keeps them here, thus
+    /// the d node has no field for them. Refer to [`rigid_star`].
+    pub symmetric_equal_radii: std::collections::HashMap<Id<DNode>, [Option<Id<DNode>>; 2]>,
 }
 
 impl<F: Application> System<F> {
@@ -591,6 +602,7 @@ impl<F: Application> System<F> {
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),
             dos_status: enquiries::DOS_UNKNOWN,
+            symmetric_equal_radii: std::collections::HashMap::new(),
         }
     }
 }

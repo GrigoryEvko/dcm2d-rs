@@ -510,6 +510,20 @@ fn prune_overconstrained_keeps_a_concentric_active_and_the_reset_erases_it() {
     assert_eq!(bond_counts(&s), [1, 1, 1, 1]);
 }
 
+/// `prune_overconstrained` (0x644410) writes the result of its `prune_identity` (decompiled line 535, the store at
+/// 0x64488f) into +2508: the next identity class after the classes of the unknown list and of the resolved list.
+#[test]
+fn prune_overconstrained_writes_the_identity_count() {
+    let mut s = point_and_fixed_circle([1.0, 1.0], [1.0, 1.0]);
+    s.partition();
+    let p = s.partition_list[0];
+    s.partitions[p].plan.identity_count = -7;
+    assert!(s.prune_overconstrained(p));
+    let last = s.g_nodes.iter().map(|(_, g)| g.identity_class).max();
+    assert_eq!(last, Some(4));
+    assert_eq!(s.partitions[p].plan.identity_count, 5);
+}
+
 #[test]
 fn prune_overconstrained_tests_for_an_abort_166_times_and_an_abort_erases_the_between_fixed_d_nodes() {
     let mut s = point_and_fixed_circle([1.0, 1.0], [1.0, 1.0]);

@@ -6,18 +6,22 @@
 //! holds its values in column order, with the rows at +8 and the columns at +12. The step limits are a vector of n
 //! values, one for each unknown.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, MatrixRank, matrix_rank, matrix_rank_with_dependence};
 
 use super::process::{MatrixRow, angle_component};
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::construct::geometry::BondGeometry;
+use crate::measure::correct_points::PointTolerances;
 use crate::measure::derivative::{
-    DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives,
+    DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives, zero_derivatives,
 };
+use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances};
 use crate::measure::residual::effective_type;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
@@ -263,15 +267,7 @@ impl<F: Application> System<F> {
     ///
     /// If the geometry has no value (`System::read_value`), and for a type other than a point, a line, or a circle.
     pub fn numeric_geometry(&self, r: &NumericG) -> NumericGeometry {
-        let geometry = self.geometry(r.node);
-        let bond = BondGeometry {
-            kind: geometry.kind,
-            value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
-            slots: geometry.slots,
-            copy: false,
-            frustum: None,
-            spline: None,
-        };
+        let bond = self.numeric_bond_geometry(r);
         let view = self.bond_globals().view;
         let value = match bond.kind {
             GeometryKind::POINT => GeometryValue::Point {
@@ -296,6 +292,112 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The geometry of a record (+136, the pointer at +0 of `DCM2_numeric_geometry`) with its value in the present
+    /// view, which [`Self::numeric_geometry`] reads. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the geometry has no value (`System::read_value`).
+    fn numeric_bond_geometry(&self, r: &NumericG) -> BondGeometry<'_> {
+        let geometry = self.geometry(r.node);
+        BondGeometry {
+            kind: geometry.kind,
+            value: self.read_value(r.node).expect("a geometry of a subdiagram has a value"),
+            slots: geometry.slots,
+            copy: false,
+            frustum: None,
+            spline: None,
+        }
+    }
+
+    /// `DCM2_derivatives::dm_derivatives_special(ng1, ng2, data, root)` (0x3f4240): the derivatives of a COINCIDENT
+    /// of a point and a circle with the help point (refer to [`Self::use_hp_for_deriv_and_residual`]). `r` gives the
+    /// records of the two ends. O(1).
+    ///
+    /// With (s1, s2, s3) the signs of the root (`DCM2_dm_circle_signs`) and L and 10ε the manager globals +88 and +104:
+    ///
+    /// 1. h1 and h2 are new help points of the two geometries (`DCM2_help_point(g, false)`), and
+    ///    `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) gives the count k of the dimension
+    ///    points.
+    /// 2. u = p1 − p2 with p the value (slot 169, `value(true)`) of each geometry. If |u| > 10ε (`comisd` with
+    ///    `jbe`), u becomes u / |u|. Then u = s3·u.
+    /// 3. k = 0 gives v = u. For k = 1 or 2, w = h1 − h2 (`vector(true)`): L > |w| (`comisd` with `ja`) gives v = u,
+    ///    else v = −s3·`D3U_normalise(w)`. For k = 3 the same, but with s3·`D3U_normalise(w)` (`comisd` with `jbe`).
+    ///    Each other k gives v = (0, 0). A NaN length takes the path of `D3U_normalise` in the two cases.
+    /// 4. The derivatives of g1 are (v.x, v.y), and of g2 (−v.x, −v.y) (`xorpd`). A g1 of the numeric type 2 (a
+    ///    circle) gets s1 as its third derivative. Else a g2 of the type 2 gets −s2. A fixed-radius circle has the
+    ///    type 12, thus it gets no third derivative.
+    ///
+    /// The original writes only these derivatives into the vectors (+88) of the two numeric geometries. The other
+    /// derivatives and the step limits (+104) keep the values of an earlier row. The port gives them the values of
+    /// `zero_derivatives` (0x74f260). A point has two freedoms and a circle three, thus `write_derivative_terms`
+    /// reads only the written derivatives. The rank test does not read the step limits, and a Newton step with this
+    /// row stops at its residual ([`Self::write_residual`] of a root that is not a minimum distance root).
+    ///
+    /// Measured with `gdb` in `x2_comsol_circles` (step 896): the first three `mark_resolved` calls (0x683c90) of
+    /// `calculate_s_index` call this function one time each, with the root 79.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with no help vector (`DCM2_help_point` of a curve, task B.3), and for the panics of
+    /// `get_dimension_points`.
+    #[must_use]
+    pub fn dm_derivatives_special(
+        &self,
+        r: [&NumericG; 2],
+        ng: [&NumericGeometry; 2],
+        data: &DimensionData,
+        root: i32,
+    ) -> [GeometryDerivatives; 2] {
+        let res = &self.globals.resolutions;
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let [s1, s2, s3] = CircleRoot(root).signs();
+        let [b1, b2] = r.map(|x| self.numeric_bond_geometry(x));
+        let help = |b: &BondGeometry| {
+            HelpVector::new(b.kind).unwrap_or_else(|| {
+                panic!("the help parameter of dm_derivatives_special (0x3f4240) comes with task B.3")
+            })
+        };
+        let (mut h1, mut h2) = (help(&b1), help(&b2));
+        let tol = PointTolerances {
+            linear: res.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+        };
+        let points = get_dimension_points_with_tolerances(&b1, &b2, data, root, &mut h1, &mut h2, &view, tol);
+        let mut u = b1.value(&view) - b2.value(&view);
+        let length = u.length();
+        if length > res.relative {
+            u = Vec2::new(u.x / length, u.y / length);
+        }
+        let u = u * f64::from(s3);
+        let v = match points {
+            0 => u,
+            1..=3 => {
+                let w = h1.vector(view.state, true) - h2.vector(view.state, true);
+                if res.linear > w.length() {
+                    u
+                } else {
+                    let sign = if points == 3 { s3 } else { s3.wrapping_neg() };
+                    w.normalised() * f64::from(sign)
+                }
+            }
+            _ => Vec2::ZERO,
+        };
+        let [g1, g2] = ng;
+        let mut d1 = zero_derivatives(g1, res.linear, res.angular);
+        let mut d2 = zero_derivatives(g2, res.linear, res.angular);
+        (d1.values[0], d1.values[1]) = (v.x, v.y);
+        (d2.values[0], d2.values[1]) = (-v.x, -v.y);
+        if g1.kind() == 2 {
+            d1.values[2] = f64::from(s1);
+        } else if g2.kind() == 2 {
+            d2.values[2] = f64::from(s2.wrapping_neg());
+        }
+        [d1, d2]
+    }
+
     /// `DCM2_dimension_row::write_derivative(J, limits)` (slot 280, 0x709c50) for the slice. O(k) in the components.
     ///
     /// For each component k with a row number of 0 or more:
@@ -304,7 +406,8 @@ impl<F: Application> System<F> {
     ///    the two ends, with `shared` from `shared_line_angle_freedoms` (0xaba6c0). The byte +379 of the subdiagram
     ///    (`snap_special_case`) is clear. The row is not the minimum row. `use_hp_for_deriv_and_residual` (0x709b90)
     ///    is false for each type other than 6 (+236), before it reads slot 104 of the subdiagram
-    ///    (`contains_pp_symmetry` or `local_subdiagram`).
+    ///    (`contains_pp_symmetry` or `local_subdiagram`). If it is true, [`Self::dm_derivatives_special`] gives the
+    ///    derivatives.
     /// 2. If the effective type of the data is not an angle (slot 1240, `effective_type`), a circle end (the types 2
     ///    and 12) whose bond goes to its centre (`DCM2_h_node::to_circle_centre`, 0x61dce0) gets dr = 0.
     /// 3. `write_derivative_terms` (0x708cb0) for g1 and for g2. Each end is not in a numerical set.
@@ -331,10 +434,8 @@ impl<F: Application> System<F> {
             !(d.kind.0 == 7 && d.data.flags & 0x40 != 0),
             "fa_derivative (write_derivative, 0x709c50) is not in the slice"
         );
-        assert!(
-            !self.use_hp_for_deriv_and_residual(s, d_id),
-            "dm_derivatives_special (0x3f4240) of a COINCIDENT with a help point comes with task N.3"
-        );
+        // 0x709ebd: the decompiled lines 96 thru 103 call `dm_derivatives_special` for each component.
+        let special = self.use_hp_for_deriv_and_residual(s, d_id);
         assert!(
             !matches!(d.equal, Some(EqualLink::Handler { .. })),
             "write_equal_dist_and_angle_derivative (0x7099b0) of an internal equal distance (write_derivative, \
@@ -369,7 +470,11 @@ impl<F: Application> System<F> {
                 concentric: false,
                 internal_equal_distance: false,
             };
-            let [mut d1, mut d2] = dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None);
+            let [mut d1, mut d2] = if special {
+                self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
+            } else {
+                dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None)
+            };
             for (end, ng, centre) in [(&mut d1, &ng1, to_centre[0]), (&mut d2, &ng2, to_centre[1])] {
                 if CIRCLE_TYPES.contains(&ng.kind()) && centre {
                     end.values[2] = 0.0;
@@ -490,8 +595,25 @@ impl<F: Application> System<F> {
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
+        self.maths_frustum_svd_line(&j);
         let r = &self.globals.resolutions;
         matrix_rank(&j, singular, strategy, r.angular, r.relative, None, None)
+    }
+
+    /// The journal line number of `DCM2_internal_maths_frustum::form_nr_svd` (0x55bac0), which `DCM2_matrix_rank`
+    /// (0x6812f0) calls for `J`. O(s²) for the largest entry.
+    ///
+    /// `DCM2_matrix_rank` calls the frustum function only if 10ε (manager globals +104) is not more than
+    /// `max |J_ij|` (`comisd` with `jbe`). The frustum function takes a line number with `D3U_journaller::next_line`
+    /// (0xb6aff0) each time. It writes its two lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external solution,
+    /// and the open of the port stops for that option (task B.7, part a). Thus the port only takes the number.
+    ///
+    /// Measured by the coordinator in `j7_comsol_variable_journal`: the two calls of `mark_resolved` (0x683c90)
+    /// take the line numbers 58 and 59 and write no line.
+    fn maths_frustum_svd_line(&self, j: &Matrix) {
+        if crate::branch::jbe(self.globals.resolutions.relative, j.max_absolute_value()) {
+            let _ = self.app.journaller().next_line();
+        }
     }
 
     /// The row dependence of the trial path of `resolvable` (0xaca400): `re_init` of the
@@ -527,6 +649,7 @@ impl<F: Application> System<F> {
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
+        self.maths_frustum_svd_line(&j);
         let r = &self.globals.resolutions;
         let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
         dependence.unwrap_or_else(|| zero_matrix_values(side, side))
@@ -545,6 +668,76 @@ pub fn zero_matrix_values(k: usize, count: usize) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// A point 1 at (2, 0) and a circle 2 at (0, 0) with the radius 1 and its cached value, and a COINCIDENT 10 of the
+    /// two. The result gives the system, the records of the point and the circle, and the d node.
+    fn point_off_circle() -> (System<crate::system::test_app::TestApp>, [NumericG; 2], Id<DNode>) {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let mut add = |app: usize, shape: Shape, value: GeometryValue| {
+            s.app.shapes.insert(app, shape);
+            let g = s.add_g(AppPtr::from_addr(app)).expect("add_g gives a node");
+            s.geometry_mut(g).cached = Some(value);
+            g
+        };
+        let p = add(
+            1,
+            Shape::Point([2.0, 0.0]),
+            GeometryValue::Point {
+                position: Vec2::new(2.0, 0.0),
+            },
+        );
+        let c = add(
+            2,
+            Shape::Circle([0.0, 0.0], 1.0),
+            GeometryValue::Circle {
+                centre: Vec2::ZERO,
+                radius: 1.0,
+            },
+        );
+        s.app.dimensions.insert(10, (DType::Coincident, 0.0));
+        let d = s.add_d(AppPtr::from_addr(10), p, c).expect("add_d gives a node");
+        (s, [NumericG::new(p), NumericG::new(c)], d)
+    }
+
+    /// The special derivatives of a point off its circle with the root 79 of `x2_comsol_circles` (the signs 1, 1, 1).
+    ///
+    /// - The point as g1: the help points are the point (2, 0) and its projection (1, 0). The minimum distance root
+    ///   1 has m2 = 1, thus s2 + m2 ≠ 0 gives 3 dimension points and v = s3·(1, 0). The circle g2 gets −s2.
+    /// - The circle as g1: the help points are (1, 0) and (2, 0), and m1 = −1 gives s1 + m1 = 0 and 2 dimension
+    ///   points. Thus v = −s3·`D3U_normalise`(−1, 0) = (1, −0), and the circle g1 gets s1.
+    #[test]
+    fn the_special_derivatives_use_the_dimension_points() {
+        let (s, [rp, rc], d) = point_off_circle();
+        assert_eq!(CircleRoot(79).signs(), [1, 1, 1]);
+        let (np, nc) = (s.numeric_geometry(&rp), s.numeric_geometry(&rc));
+        let bits = |d: &GeometryDerivatives| d.values[..3].iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        let [d1, d2] = s.dm_derivatives_special([&rp, &rc], [&np, &nc], &s.d_nodes[d].data, 79);
+        assert_eq!(bits(&d1), [1.0, 0.0, 0.0].map(f64::to_bits));
+        assert_eq!(bits(&d2), [-1.0, -0.0, -1.0].map(f64::to_bits));
+        let [d1, d2] = s.dm_derivatives_special([&rc, &rp], [&nc, &np], &s.d_nodes[d].data, 79);
+        assert_eq!(bits(&d1), [1.0, -0.0, 1.0].map(f64::to_bits));
+        assert_eq!(bits(&d2), [-1.0, 0.0, 0.0].map(f64::to_bits));
+        // The step limits are the limits of `zero_derivatives`.
+        let r = &s.globals.resolutions;
+        assert_eq!(d1.step_limits, zero_derivatives(&nc, r.linear, r.angular).step_limits);
+    }
+
+    /// The maths frustum takes one journal line number for a matrix with an entry of 10ε or more, and none for a zero
+    /// matrix, which `DCM2_matrix_rank` stops before the decomposition.
+    #[test]
+    fn the_decomposition_of_the_maths_frustum_takes_a_line_number() {
+        let (s, ..) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let first = s.app.journaller().last_line();
+        s.maths_frustum_svd_line(&Matrix::zeros(2, 2));
+        assert_eq!(s.app.journaller().last_line(), first);
+        let mut j = Matrix::zeros(2, 2);
+        *j.get_mut(0, 1).expect("an entry of J") = s.globals.resolutions.relative;
+        s.maths_frustum_svd_line(&j);
+        assert_eq!(s.app.journaller().last_line(), first + 1);
+    }
 
     /// The variable column gets −1.0, or +1.0 for a distance variable with the start sign 1. A variable with no record
     /// or with a fixed component 0 writes nothing.

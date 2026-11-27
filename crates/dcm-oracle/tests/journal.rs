@@ -282,7 +282,23 @@ fn line_number(line: &str) -> Option<i64> {
 ///
 /// The text of the first difference.
 fn compare_journal(name: &str, k: usize, record: &str, normal: &str) -> Result<(), String> {
-    match (difference(record, normal), known_journal_difference(name, k)) {
+    compare_journal_with(name, k, known_journal_difference(name, k), record, normal)
+}
+
+/// The comparison of [`compare_journal`] with the row `known` (the line, the offset, and the task) in place of the row
+/// of `dcm_oracle::known::KNOWN_JOURNAL_DIFFERENCES`. O(n) in the lines.
+///
+/// # Errors
+///
+/// The text of the first difference.
+fn compare_journal_with(
+    name: &str,
+    k: usize,
+    known: Option<(usize, i32, &str)>,
+    record: &str,
+    normal: &str,
+) -> Result<(), String> {
+    match (difference(record, normal), known) {
         (None, None) => Ok(()),
         (Some(text), None) => Err(text),
         (None, Some((line, _, task))) => Err(format!(
@@ -334,21 +350,26 @@ fn a_known_journal_difference_accepts_only_other_line_numbers() {
     assert_eq!(first_line(record, record), None);
     assert_eq!(first_line(record, &record[..30]), Some(2));
     let known = "j7_comsol_variable_journal";
-    let (line, offset, _) = known_journal_difference(known, 0).expect("a row");
-    assert_eq!(offset, 2, "the texts of this test have the offset 2");
+    // A row with the offset 2 of the texts of this test.
+    let line = 128;
+    let row = Some((line, 2, "a task"));
     let shift = |text: &str| format!("{}{text}", "# a line\n".repeat(line - 3));
-    assert!(compare_journal(known, 0, &shift(record), &shift(numbers)).is_ok());
+    assert!(compare_journal_with(known, 0, row, &shift(record), &shift(numbers)).is_ok());
     assert!(
-        compare_journal(known, 0, &shift(record), &shift(one)).is_err(),
+        compare_journal_with(known, 0, row, &shift(record), &shift(one)).is_err(),
         "the offset is 1, not 2"
     );
-    assert!(compare_journal(known, 0, &shift(record), &shift(text)).is_err());
-    assert!(compare_journal(known, 0, record, numbers).is_err(), "the line moved");
+    assert!(compare_journal_with(known, 0, row, &shift(record), &shift(text)).is_err());
     assert!(
-        compare_journal(known, 0, record, record).is_err(),
+        compare_journal_with(known, 0, row, record, numbers).is_err(),
+        "the line moved"
+    );
+    assert!(
+        compare_journal_with(known, 0, row, record, record).is_err(),
         "the difference is gone"
     );
     assert!(compare_journal("j1_b4_journal", 0, record, numbers).is_err());
+    assert!(compare_journal(known, 0, record, record).is_ok(), "the list has no row");
 }
 
 /// Read the record of the file `k` of a scenario with the maths of `libm.so.6`.

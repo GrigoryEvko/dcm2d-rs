@@ -321,6 +321,10 @@ pub struct Subdiagram {
     /// `DCM2_set_force_min_dist_drag`, 0 in the port), or slot 64 of a subdiagram class with a different function.
     /// With it, `second_derivatives` (0x6f2fb0) adds the second derivatives of the rows.
     pub flag_359: bool,
+    /// The set bond type (+3680) of a `DCM2_local_subdiagram` of the constructor 0x6839b0, which gives the kind of
+    /// the walk of `collect_members` (slot 96, 0x686440). `None` for the constructor 0x683910, which writes 3 for a
+    /// line seed and 1 for each other seed, and for each other subdiagram.
+    pub local_kind: Option<i32>,
 }
 
 impl Subdiagram {
@@ -378,6 +382,7 @@ impl Subdiagram {
             partition: None,
             min_rows: Vec::new(),
             flag_359: false,
+            local_kind: None,
         }
     }
 
@@ -751,16 +756,22 @@ impl<F: Application> System<F> {
     /// 3. The renormalised d nodes (+96) get a second walk, which clears +357.
     /// 4. Without the constructor flag, +357 becomes 1 again.
     ///
-    /// The slice has none of the nodes of the steps 2 and 3, thus the result is `true`.
+    /// The slice has none of the nodes of the step 3, thus the result is `true`. `locate_subdiagram` removes the equal
+    /// size members of the step 2 first (`remove_partial_equal_size_members`).
     ///
     /// # Panics
     ///
-    /// For a member of type 24 and for renormalised d nodes (task N.3).
+    /// For a member of type 24 and for renormalised d nodes (task N.3), and for an equal size member that is not
+    /// fully in the subdiagram (task B.4).
     #[must_use]
     pub fn process_members(&self, s: &Subdiagram) -> bool {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
+        );
+        assert!(
+            (s.g.iter()).all(|r| self.g_nodes[r.node].equal_size.is_none() || self.all_active_in_subdiagram(r.node, s)),
+            "the equal size member of process_members (0xaa7a30) that is not fully in the subdiagram comes with task B.4"
         );
         assert!(
             s.renormalised.is_empty(),

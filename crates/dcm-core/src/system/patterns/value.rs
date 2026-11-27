@@ -11,26 +11,65 @@ use crate::system::nodes::{DNode, GNode};
 use crate::system::pattern_star::PATTERN_STAR_D;
 use crate::system::{Partition, System};
 
-/// `DCM2_best_pattern_init(n, values, tolerance)` (0x7a2910) for one value: the result is that value. O(1).
+/// The largest number of values that `DCM2_best_pattern_init` (0x7a2910) sorts with an insertion sort (`cmp rax,
+/// 118h` at 0x7a29d0). More values go to a random quicksort with the seed 1234.
+const INSERTION_SORT_LIMIT: usize = 35;
+
+/// `DCM2_best_pattern_init(n, values, tolerance)` (0x7a2910): the start value of a pattern from the values of its
+/// patterned d nodes. The result is in `xmm0` (`xmm5` at 0x7a29ab). O(n²) in the values, for the insertion sort.
 ///
-/// The function sorts the values, puts each value within the tolerance of the last group into that group, sorts
-/// the groups by their sizes (`D3U_sort3`), and gives the value of the largest group that is nearest to the mean.
-/// With one value, the one group gives the value. The disassembly gives the result in `xmm0`.
+/// 1. No value gives +0.0 (`pxor xmm5` at 0x7a299b).
+/// 2. An insertion sort (0x7a2db1) puts the values in increasing sequence. A value moves before the previous value
+///    while the previous value is more than it (`comisd` with `ja`, thus a NaN stops the move). The original sorts
+///    the vector of the caller, but no caller reads it again.
+/// 3. The groups (0x7a2ac3): the first value starts the first group and is its leader. If the tolerance is more
+///    than |x − leader| (`comisd` with `ja`, thus a NaN starts a group), x goes into the last group. Else x starts
+///    and leads a new group.
+/// 4. `D3U_sort3` (0xb72c40, a heapsort of Numerical Recipes) sorts the group counts with the group indices, and
+///    the mean is the sum of the values from +0.0, in sequence, divided by n. The result is the leader of the last
+///    group of the sort. Each previous group with the same count and a leader nearer to the mean (`cmpltsd`, with
+///    `minsd` for the best distance) replaces it.
+///
+/// With one group, the result is the smallest value, and `D3U_sort3` of one entry does nothing.
 ///
 /// # Panics
 ///
-/// For more than one value: the sort of the groups (`D3U_sort3`) is not read (task B.4). For no value: the caller
-/// does not call the function.
+/// For more than 35 values (the random quicksort at 0x7a2e02), and for more than one group (`D3U_sort3` and the
+/// selection at 0x7a2c70): task B.4.
 #[must_use]
 pub fn best_pattern_init(values: &[f64], tolerance: f64) -> f64 {
-    let _ = tolerance;
-    match values {
-        [value] => *value,
-        _ => panic!(
-            "DCM2_best_pattern_init (0x7a2910) of {} values comes with task B.4",
-            values.len()
-        ),
+    let Some(&first) = values.first() else {
+        return 0.0;
+    };
+    assert!(
+        values.len() <= INSERTION_SORT_LIMIT,
+        "the random quicksort of DCM2_best_pattern_init (0x7a2e02) for {} values comes with task B.4",
+        values.len()
+    );
+    let mut sorted = values.to_vec();
+    for i in 1..sorted.len() {
+        let x = sorted[i];
+        let mut j = i;
+        while j > 0 && sorted[j - 1] > x {
+            sorted[j] = sorted[j - 1];
+            j -= 1;
+        }
+        sorted[j] = x;
     }
+    let mut leader = sorted[0];
+    let mut groups = 1;
+    for &x in &sorted[1..] {
+        if crate::branch::jbe(tolerance, (x - leader).abs()) {
+            leader = x;
+            groups += 1;
+        }
+    }
+    assert!(
+        groups == 1,
+        "D3U_sort3 (0xb72c40) of {groups} groups in DCM2_best_pattern_init (0x7a2910) comes with task B.4 (the \
+         values start at {first})"
+    );
+    sorted[0]
 }
 
 /// `lpattern_value(bond, &value)` (0x7b8f80, thunk `DCM2_lpattern_value` 0x7b9350): the step of a linear pattern from
@@ -175,9 +214,35 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_best_pattern_init (0x7a2910) of 2 values")]
-    fn the_best_start_of_two_values_stops() {
+    #[should_panic(expected = "D3U_sort3 (0xb72c40) of 2 groups")]
+    fn the_best_start_of_two_groups_stops() {
         let _ = best_pattern_init(&[1.0, 2.0], 1.0e-8);
+    }
+
+    #[test]
+    fn the_best_start_of_no_value_is_zero() {
+        assert_eq!(best_pattern_init(&[], 1.0e-8).to_bits(), 0.0_f64.to_bits());
+    }
+
+    #[test]
+    fn the_best_start_of_one_group_is_its_smallest_value() {
+        let above = f64::from_bits(0.8_f64.to_bits() + 1);
+        assert_eq!(
+            best_pattern_init(&[above, 0.8, above, 0.8], 1.0e-8).to_bits(),
+            0.8_f64.to_bits()
+        );
+        // The insertion sort does not move a value past an equal value, thus +0.0 stays before −0.0.
+        assert_eq!(
+            best_pattern_init(&[0.0, -0.0, 0.0, -0.0], 1.0e-8).to_bits(),
+            0.0_f64.to_bits()
+        );
+        assert_eq!(best_pattern_init(&[-0.0, 0.0], 1.0e-8).to_bits(), (-0.0_f64).to_bits());
+    }
+
+    #[test]
+    #[should_panic(expected = "the random quicksort of DCM2_best_pattern_init (0x7a2e02) for 36 values")]
+    fn the_best_start_of_more_than_35_values_stops() {
+        let _ = best_pattern_init(&[1.0; 36], 1.0e-8);
     }
 
     #[test]

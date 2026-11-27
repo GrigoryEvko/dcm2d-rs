@@ -130,7 +130,8 @@ impl<F: Application> System<F> {
     /// 4. `internal_refresh(true)` (refer to [`Self::internal_refresh_spline`]), then
     ///    [`Self::add_implied_control_point_cois`].
     /// 5. `add_internal_interpolation_conditions` (0x99fbe0) and `order_interpolation_conditions` (0x98c950) act only
-    ///    on the interpolation conditions (+344), which the port does not have. `create_cp_dependence_bonds`
+    ///    on the interpolation conditions (+344): the port stops for the dependence `INTERP` and for a spline with
+    ///    conditions. `create_cp_dependence_bonds`
     ///    (0x99ff70) returns for the dependence `CP`. Then [`Self::create_parametric_dependence_bonds`] and
     ///    `create_fast_spline_solver` (0x98f360): `spline_attributes_ok` (0x9abd00) is false for the dependence `CP`
     ///    (slot 52, `an_interp_dependent_spline`), thus +384 stays null (measured in `b3_comsol_spline`).
@@ -147,6 +148,10 @@ impl<F: Application> System<F> {
         assert!(
             dependence != 1,
             "process_spline (0x9a07a0) of a spline with the dependence INTERP comes with task B.3"
+        );
+        assert!(
+            spline.conditions.is_empty(),
+            "add_internal_interpolation_conditions (0x99fbe0) in process_spline (0x9a07a0) comes with task B.3"
         );
         assert!(
             !self.use_t_nodes(p),
@@ -220,20 +225,25 @@ impl<F: Application> System<F> {
     /// bonds.
     ///
     /// 1. A spline that is not rigid (`+36` is not 0) and not in a rigid set gives 2 if it is not fixed (+140).
-    /// 2. The interpolation conditions (+344) can give 2: the port has none.
+    /// 2. The interpolation conditions (+344) can give 2: the port stops for a spline with conditions.
     /// 3. With the mask bit `CP_G_NODES`, a control point that is not null gives 2.
     /// 4. Each bond of the spline: a COINCIDENT to a spline that is not rigid and not fixed gives 2, and to each other
     ///    spline the result 1. The star types 40, 42, 62, 64, 73, 75, 76, 77, and 80 to a spline give 2.
     ///
     /// # Panics
     ///
-    /// For a bond of a star type of step 4 (`star_partner`, task B.3).
+    /// For a bond of a star type of step 4 (`star_partner`, task B.3), and for a rigid or fixed spline with
+    /// interpolation conditions (step 2, task B.3).
     #[must_use]
     pub(crate) fn control_point_type(&self, g: Id<GNode>) -> i32 {
         let spline = self.spline(g);
         if spline.rigidity != RIGID && self.g_nodes[g].fixed != FixedState::FIXED {
             return 2;
         }
+        assert!(
+            spline.conditions.is_empty(),
+            "the interpolation conditions of a rigid or fixed spline in control_point_type (0x98c390) come with task B.3"
+        );
         if spline.mask & super::spline::bits::CP_G_NODES != 0
             && (0..spline.control_nodes.len()).any(|i| self.control_point(g, i).is_some())
         {
@@ -524,6 +534,15 @@ mod tests {
             assert!(s.spline(g).control_bonds[i].is_some());
         }
         assert_eq!(s.control_point_type(g), 2);
+        // The base `satisfied` (0x40f150) gives true for a DEPENDENCE with no measure.
+        for &x in &d {
+            assert_eq!(
+                s.d_satisfied_measure(x),
+                crate::system::satisfied::SatisfiedMeasure::Measured
+            );
+            assert!(s.d_node_satisfied(x));
+        }
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

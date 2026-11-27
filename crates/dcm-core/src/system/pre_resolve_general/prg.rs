@@ -31,6 +31,10 @@ pub(super) const KEEP_MARK: i32 = 1845;
 pub(super) const RECURSION_BUDGET: i32 = 400_000;
 /// The part of the recursion budget that one level of `prg_propagate_keep` uses
 const KEEP_LEVEL: i32 = 120;
+/// The type of a star d node of a pattern (42) that `prg_order_fn` (0x85fe20) counts
+const PATTERN_STAR: i32 = 42;
+/// The largest array of candidates (0x118 bytes) that gets the insertion sort of `DCM2_pre_resolve_general`
+const INSERTION_SORT_LIMIT: usize = 35;
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node::external_dof()` (0x5e68f0): the freedoms of the geometry type of `g` (+24). O(1).
@@ -326,6 +330,125 @@ impl<F: Application> System<F> {
         let mut solver = GeometrySolver::new(vec![b]);
         solver.s_index(true).resolvable()
     }
+
+    /// `prg_order_fn(a, b)` (0x85fe20): `true` if `a` comes before `b` in the sort of the candidates of
+    /// `DCM2_pre_resolve_general`. O(b) in the active bonds of the two nodes.
+    ///
+    /// 1. If the integers +48 differ, the result is `true` if the integer of `b` is 1845 (the mark of
+    ///    [`Self::prg_propagate_keep`]).
+    /// 2. With n the active count of the bond list (+168, then +16) and k the number of bonds of the type 42 in the
+    ///    first n bonds from the head: if n − k differs, the result is `true` if n − k of `b` is larger. Then k = 1 for
+    ///    `a` and k = 2 for `b` gives `false`, and k = 2 for `a` and k = 1 for `b` gives `true`.
+    /// 3. The bonds of the type 42 with slot 107 (`satisfied(1, 0, 0)`): if their numbers differ, the result is `true`
+    ///    if the number of `b` is larger.
+    /// 4. With p = slot 169 (`value(true)`) of the geometry, read for `a` and then `b` (once for x and once for y):
+    ///    `a.x > b.x` gives `true`, then `b.x > a.x` gives `false`, and the same for y (`comisd` with `ja`, thus a NaN
+    ///    goes to the next test).
+    /// 5. Else the result is `true` if slot 22 (`creation_number`, 0x5e5290) of `a` is larger.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 42 (step 3, task B.4), and as `creation_number` for a geometry with a type bit of
+    /// 0xA703800 (task B.5).
+    #[must_use]
+    pub fn prg_order(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (int_a, int_b) = (self.g_nodes[a].number, self.g_nodes[b].number);
+        if int_a != int_b {
+            return int_b == KEEP_MARK;
+        }
+        let (bonds_a, bonds_b) = (self.prg_active_bonds(a), self.prg_active_bonds(b));
+        let stars = |bonds: &[Id<Bond>]| -> i32 {
+            let n = bonds
+                .iter()
+                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == PATTERN_STAR)
+                .count();
+            i32::try_from(n).expect("a bond list holds less than 2^31 bonds")
+        };
+        let (k_a, k_b) = (stars(&bonds_a), stars(&bonds_b));
+        let len = |bonds: &[Id<Bond>]| i32::try_from(bonds.len()).expect("a bond list holds less than 2^31 bonds");
+        let (n_a, n_b) = (len(&bonds_a) - k_a, len(&bonds_b) - k_b);
+        if n_b != n_a {
+            return n_b > n_a;
+        }
+        if k_a == 1 && k_b == 2 {
+            return false;
+        }
+        if k_b == 1 && k_a == 2 {
+            return true;
+        }
+        assert!(
+            k_a == 0 && k_b == 0,
+            "the satisfied pattern stars (slot 107 of the type 42) of prg_order_fn (0x85fe20) come with task B.4"
+        );
+        let view = self.bond_globals().view;
+        let value = |g: Id<GNode>| self.bond_geometry(g).value(&view);
+        let (xa, xb) = (value(a).x, value(b).x);
+        if xa > xb {
+            return true;
+        }
+        if xb > xa {
+            return false;
+        }
+        let (ya, yb) = (value(a).y, value(b).y);
+        if ya > yb {
+            return true;
+        }
+        if yb > ya {
+            return false;
+        }
+        let number = |g: Id<GNode>| {
+            self.creation_number(g)
+                .unwrap_or_else(|cause| panic!("prg_order_fn (0x85fe20): {cause}"))
+        };
+        number(a) > number(b)
+    }
+
+    /// The first n bonds of the bond list of `g` from the head, with n the active count (+16 of the list), as
+    /// `prg_order_fn` (0x85fe20) walks them. The active bonds are at the head of the list. O(b) in the bonds of `g`.
+    fn prg_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let n = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .take(n)
+            .collect()
+    }
+
+    /// The sort of the candidates of `DCM2_pre_resolve_general` with `prg_order_fn` (0x862300 thru 0x863545). The
+    /// stack `candidates` is in the sequence of the pushes, thus its last item is the top. O(n²) comparisons in the n
+    /// candidates.
+    ///
+    /// The original stack grows down in memory: the array from the top to the bottom is the reverse of `candidates`.
+    /// An array of 2 to 35 items (0x118 bytes or less) gets the insertion sort at 0x863500: each item from the second
+    /// moves back while `prg_order_fn(item, previous)` is true. Then the loop of the candidates reads the array from
+    /// the top.
+    ///
+    /// Measured with `gdb` in the first two solves of `x2_comsol_mirror` (22 and 23 candidates): the sorted arrays
+    /// start with the nodes with the integer 0 and the smallest number of active bonds, and end with the nodes with
+    /// the integer 1845.
+    ///
+    /// # Panics
+    ///
+    /// For more than 35 candidates: the quick sort with the random pivots (0x863573) comes with task B.4. Also as
+    /// [`Self::prg_order`].
+    pub fn prg_sort_candidates(&self, candidates: &mut [Id<GNode>]) {
+        assert!(
+            candidates.len() <= INSERTION_SORT_LIMIT,
+            "the quick sort of {} candidates with prg_order_fn (0x863573) in DCM2_pre_resolve_general comes with task \
+             B.4",
+            candidates.len()
+        );
+        candidates.reverse();
+        for i in 1..candidates.len() {
+            let item = candidates[i];
+            let mut j = i;
+            while j > 0 && self.prg_order(item, candidates[j - 1]) {
+                candidates[j] = candidates[j - 1];
+                j -= 1;
+            }
+            candidates[j] = item;
+        }
+        candidates.reverse();
+    }
 }
 
 #[cfg(test)]
@@ -382,6 +505,63 @@ pub(crate) mod tests {
             s.activate(x);
         }
         (s, g, node, d)
+    }
+
+    /// The points 1 (0, 0) and 2 (1, 2) with a DISTANCE between them, and the points 3 (1, 0), 4 (1, 0), and 5 (1, 5)
+    /// with no bond, in this sequence of creation.
+    fn order_points() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let points = [[0.0, 0.0], [1.0, 2.0], [1.0, 0.0], [1.0, 0.0], [1.0, 5.0]];
+        for (a, p) in (1..).zip(points) {
+            s.app.shapes.insert(a, Shape::Point(p));
+        }
+        s.app.dimensions.insert(10, (DType::Distance, 2.0));
+        let g: Vec<Id<GNode>> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let _ = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        (s, g)
+    }
+
+    #[test]
+    fn the_order_puts_the_keep_mark_last_then_compares_the_bonds_the_positions_and_the_creation() {
+        let (mut s, g) = order_points();
+        s.g_nodes[g[0]].number = super::KEEP_MARK;
+        assert!(s.prg_order(g[1], g[0]), "the mark 1845 comes last");
+        assert!(!s.prg_order(g[0], g[1]));
+        s.g_nodes[g[0]].number = 0;
+        assert!(s.prg_order(g[2], g[0]), "no bond comes before one bond");
+        assert!(!s.prg_order(g[0], g[2]));
+        assert!(s.prg_order(g[1], g[0]), "the same bonds: the larger x comes first");
+        assert!(!s.prg_order(g[0], g[1]));
+        assert!(s.prg_order(g[4], g[2]), "the same x: the larger y comes first");
+        assert!(!s.prg_order(g[2], g[4]));
+        assert!(
+            s.prg_order(g[3], g[2]),
+            "the same position: the larger creation number comes first"
+        );
+        assert!(!s.prg_order(g[2], g[3]));
+        assert!(!s.prg_order(g[2], g[2]));
+    }
+
+    #[test]
+    fn the_sort_gives_the_first_node_of_the_order_at_the_top_of_the_stack() {
+        let (s, g) = order_points();
+        let mut candidates = g.clone();
+        s.prg_sort_candidates(&mut candidates);
+        let pops: Vec<Id<GNode>> = candidates.iter().rev().copied().collect();
+        assert_eq!(pops, [g[4], g[3], g[2], g[1], g[0]]);
+        let mut one = vec![g[0]];
+        s.prg_sort_candidates(&mut one);
+        assert_eq!(one, [g[0]]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the quick sort of 36 candidates with prg_order_fn (0x863573)")]
+    fn more_than_35_candidates_stop_at_the_quick_sort() {
+        let (s, g) = order_points();
+        let mut candidates: Vec<Id<GNode>> = g.iter().copied().cycle().take(36).collect();
+        s.prg_sort_candidates(&mut candidates);
     }
 
     #[test]

@@ -639,8 +639,8 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::underdefined_system_nodes()` (0x636420): the freedoms of the system nodes of the
     /// unknown list that their bonds do not fix. O(n + b) in the nodes and the bonds.
     ///
-    /// The first loop acts only on the splines (type 5), which the slice does not have, thus no node gets the flag.
-    /// The second loop takes each system node (slot 55) that is not fixed (+140 is not 0) and has a type bit of
+    /// The first loop acts only on the interpolation conditions of the splines (type 5): refer to
+    /// [`Self::underdefined_condition_lines`]. The second loop takes each system node (slot 55) that is not fixed (+140 is not 0) and has a type bit of
     /// 0xF047F. The rows of the d nodes of its first active bonds (the count +16 of the bond list) go from its
     /// freedoms (+136). A positive rest adds to the result.
     ///
@@ -648,8 +648,7 @@ impl<F: Application> System<F> {
     ///
     /// For a bond to a spline or a conic (type 5 or 6), which comes with task B.3.
     fn underdefined_system_nodes(&self, p: Id<Partition>) -> i32 {
-        self.stop_at_splines("the first loop of underdefined_system_nodes (0x636420)");
-        let mut result = 0_i32;
+        let mut result = self.underdefined_condition_lines(p);
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let node = &self.g_nodes[g];
             if !self.system_node(g)

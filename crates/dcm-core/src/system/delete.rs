@@ -155,8 +155,8 @@ impl<F: Application> System<F> {
                 // (0x6ef160) writes +344, and the port has no such rule. The reset before erased the star.
                 crate::model::kinds::ConstraintKind::SYMMETRIC => {
                     assert!(
-                        self.d_nodes[d].star.is_none(),
-                        "the erase of a SYMMETRIC d node with its star (0x415110) is not in the slice"
+                        self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
+                        "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) is not in the slice"
                     );
                 }
                 _ => self.stop_at_override(d, 21),

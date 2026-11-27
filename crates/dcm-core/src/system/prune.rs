@@ -368,7 +368,8 @@ impl<F: Application> System<F> {
         // to 589, and the test of the line 594. The guards and the rows with no guard are in the module `prune_rules`.
         self.equal_sizes_at_prune_start(p);
         self.aborts(1)?;
-        self.prune_identity(p);
+        // The original writes the result into +2508 (0x64488f), and the constructor of a split child reads it.
+        self.partitions[p].plan.identity_count = self.prune_identity(p);
         self.aborts(6)?;
         self.guard_process_zero_distance_rigid(p);
         self.imply_ellipse_cardinal_points(p);
