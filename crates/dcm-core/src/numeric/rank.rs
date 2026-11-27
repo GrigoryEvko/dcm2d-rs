@@ -490,8 +490,25 @@ impl<F: Application> System<F> {
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
+        self.maths_frustum_svd_line(&j);
         let r = &self.globals.resolutions;
         matrix_rank(&j, singular, strategy, r.angular, r.relative, None, None)
+    }
+
+    /// The journal line number of `DCM2_internal_maths_frustum::form_nr_svd` (0x55bac0), which `DCM2_matrix_rank`
+    /// (0x6812f0) calls for `J`. O(s²) for the largest entry.
+    ///
+    /// `DCM2_matrix_rank` calls the frustum function only if 10ε (manager globals +104) is not more than
+    /// `max |J_ij|` (`comisd` with `jbe`). The frustum function takes a line number with `D3U_journaller::next_line`
+    /// (0xb6aff0) each time. It writes its two lines only with `DCM_JOU_OPT_MATHS_FRU_ON` and an external solution,
+    /// and the open of the port stops for that option (task B.7, part a). Thus the port only takes the number.
+    ///
+    /// Measured by the coordinator in `j7_comsol_variable_journal`: the two calls of `mark_resolved` (0x683c90)
+    /// take the line numbers 58 and 59 and write no line.
+    fn maths_frustum_svd_line(&self, j: &Matrix) {
+        if crate::branch::jbe(self.globals.resolutions.relative, j.max_absolute_value()) {
+            let _ = self.app.journaller().next_line();
+        }
     }
 
     /// The row dependence of the trial path of `resolvable` (0xaca400): `re_init` of the
@@ -527,6 +544,7 @@ impl<F: Application> System<F> {
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
+        self.maths_frustum_svd_line(&j);
         let r = &self.globals.resolutions;
         let (_, dependence) = matrix_rank_with_dependence(&j, false, 0, r.angular, r.relative, None, None);
         dependence.unwrap_or_else(|| zero_matrix_values(side, side))
@@ -545,6 +563,20 @@ pub fn zero_matrix_values(k: usize, count: usize) -> Vec<f64> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    /// The maths frustum takes one journal line number for a matrix with an entry of 10ε or more, and none for a zero
+    /// matrix, which `DCM2_matrix_rank` stops before the decomposition.
+    #[test]
+    fn the_decomposition_of_the_maths_frustum_takes_a_line_number() {
+        let (s, ..) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let first = s.app.journaller().last_line();
+        s.maths_frustum_svd_line(&Matrix::zeros(2, 2));
+        assert_eq!(s.app.journaller().last_line(), first);
+        let mut j = Matrix::zeros(2, 2);
+        *j.get_mut(0, 1).expect("an entry of J") = s.globals.resolutions.relative;
+        s.maths_frustum_svd_line(&j);
+        assert_eq!(s.app.journaller().last_line(), first + 1);
+    }
 
     /// The variable column gets −1.0, or +1.0 for a distance variable with the start sign 1. A variable with no record
     /// or with a fixed component 0 writes nothing.
