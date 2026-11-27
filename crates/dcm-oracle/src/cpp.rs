@@ -235,6 +235,8 @@ impl DcmApi {
                 c"_ZN16dimension_system16spline_evaluatorEP6g_nodedi22DCM_discontinuity_sidePd"
             ),
             add_dp: method!(library, c"_ZN16dimension_system5add_dEPvP6p_nodeS2_"),
+            replace_spline: method!(library, c"_ZN16dimension_system14replace_splineEP6g_nodeP11DCM_bs_data"),
+            update_spline: method!(library, c"_ZN16dimension_system13update_splineEP6g_nodeP11DCM_bs_data"),
         })
     }
 }

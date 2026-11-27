@@ -2214,22 +2214,6 @@ pub unsafe extern "C" fn DCM_register_maths_frustum_functions(
 pub unsafe extern "C" fn DCM_register_thread() {
     crate::not_implemented("DCM_register_thread")
 }
-/// `DCM_replace_spline` calls `dimension_system::replace_spline(g_node *, DCM_bs_data *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_replace_spline(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    bs_data: *mut ffi::DCM_bs_data,
-) -> ffi::DCM_bs_status {
-    crate::not_implemented("DCM_replace_spline")
-}
 /// `DCM_reset_d` calls `dimension_system::reset(d_node *)`.
 ///
 /// - Return type: the wrapper returns no value
@@ -2605,20 +2589,4 @@ pub unsafe extern "C" fn DCM_update_extensions(
     gn: *mut ffi::g_node,
 ) -> core::ffi::c_uint {
     crate::not_implemented("DCM_update_extensions")
-}
-/// `DCM_update_spline` calls `dimension_system::update_spline(g_node *, DCM_bs_data *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_update_spline(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    bs_data: *mut ffi::DCM_bs_data,
-) -> ffi::DCM_bs_status {
-    crate::not_implemented("DCM_update_spline")
 }

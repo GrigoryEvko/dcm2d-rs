@@ -195,4 +195,10 @@ api_table! {
     /// `DCM_add_dp(ds, app_ptr, p1, p2)`: the d node `DCM_EQUAL_PARAMETER` between two p nodes
     add_dp = c"DCM_add_dp":
         fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::p_node, *mut ffi::p_node) -> *mut ffi::d_node;
+    /// `DCM_replace_spline(ds, g, data)`: replace the data of a spline
+    replace_spline = c"DCM_replace_spline":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
+    /// `DCM_update_spline(ds, g, data)`: change the data of a spline
+    update_spline = c"DCM_update_spline":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::DCM_bs_data) -> ffi::DCM_bs_status;
 }

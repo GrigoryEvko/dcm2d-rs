@@ -518,6 +518,23 @@ pub enum Step {
         #[serde(default = "lower_side")]
         side: EnumValue,
     },
+    /// `DCM_replace_spline(ds, g, data)`: replace the data of the spline `geometry` with a `DCM_bs_data` of `spline`,
+    /// as `CGSpline::createOrUpdateGNode` (BCH 0x87230) does. The log gives the result, a `DCM_bs_status`, and the
+    /// second mask of the data as an out value.
+    ReplaceSpline {
+        /// The id of the spline
+        geometry: u32,
+        /// The new data
+        spline: SplineSpec,
+    },
+    /// `DCM_update_spline(ds, g, data)`: change the data of the spline `geometry` with a `DCM_bs_data` of `spline`.
+    /// The log gives the result, a `DCM_bs_status`, and the second mask of the data as an out value.
+    UpdateSpline {
+        /// The id of the spline
+        geometry: u32,
+        /// The new data
+        spline: SplineSpec,
+    },
 }
 
 /// The default of the side of [`Step::SplineEvaluator`].
