@@ -1,0 +1,10228 @@
+{
+  "name": "x2_comsol_mirror",
+  "description": "A COMSOL sketch with a Mirror of a line segment and a circle about a sketch line (specify edge, keep on), and a midpoint from a point on a line segment with an EqualDistance to its two ends. The sketch has no Symmetric and no Midpoint constraint. Then Vertical, Position, Horizontal, Distance, Radius, a Position of a vertex of the mirror copy, and a Distance from a point to a circle (task X.2, part c, group 4)",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        0.05,
+        -0.2
+      ]
+    },
+    {
+      "id": 2,
+      "line": {
+        "point": [
+          0.05,
+          -0.2
+        ],
+        "direction": [
+          -0.15000000000000002,
+          2.4000000000000004
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        -0.1,
+        2.2
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        0.4,
+        0.3
+      ]
+    },
+    {
+      "id": 7,
+      "line": {
+        "point": [
+          0.4,
+          0.3
+        ],
+        "direction": [
+          1.2000000000000002,
+          0.8999999999999999
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "point": [
+        1.6,
+        1.2
+      ]
+    },
+    {
+      "id": 11,
+      "point": [
+        1.2,
+        1.8
+      ]
+    },
+    {
+      "id": 12,
+      "circle": {
+        "center": [
+          1.2,
+          1.8
+        ],
+        "radius": 0.3
+      }
+    },
+    {
+      "id": 14,
+      "line": {
+        "point": [
+          1.2,
+          1.8
+        ],
+        "direction": [
+          0.3,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "line": {
+        "point": [
+          1.2,
+          1.8
+        ],
+        "direction": [
+          -0.0,
+          0.3
+        ]
+      }
+    },
+    {
+      "id": 19,
+      "point": [
+        0.8999999999999999,
+        1.8
+      ]
+    },
+    {
+      "id": 21,
+      "point": [
+        1.2,
+        1.5
+      ]
+    },
+    {
+      "id": 23,
+      "point": [
+        1.5,
+        1.8
+      ]
+    },
+    {
+      "id": 25,
+      "point": [
+        1.2,
+        2.1
+      ]
+    },
+    {
+      "id": 31,
+      "line": {
+        "point": [
+          1.2,
+          1.8
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 35,
+      "point": [
+        0.9,
+        0.9
+      ]
+    },
+    {
+      "id": 36,
+      "line": {
+        "point": [
+          0.05,
+          -0.2
+        ],
+        "direction": [
+          0.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": 40,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 42,
+      "line": {
+        "point": [
+          0.0,
+          0.0
+        ],
+        "direction": [
+          0.0,
+          2.40468293128221
+        ]
+      }
+    },
+    {
+      "id": 44,
+      "point": [
+        -0.4,
+        0.3
+      ]
+    },
+    {
+      "id": 46,
+      "point": [
+        -1.6,
+        1.2
+      ]
+    },
+    {
+      "id": 48,
+      "line": {
+        "point": [
+          -0.4,
+          0.3
+        ],
+        "direction": [
+          -1.2000000000000002,
+          0.8999999999999999
+        ]
+      }
+    },
+    {
+      "id": 52,
+      "point": [
+        -0.8999999999999999,
+        1.8
+      ]
+    },
+    {
+      "id": 54,
+      "point": [
+        -1.2,
+        1.5
+      ]
+    },
+    {
+      "id": 56,
+      "point": [
+        -1.5,
+        1.8
+      ]
+    },
+    {
+      "id": 58,
+      "point": [
+        -1.2,
+        2.1
+      ]
+    },
+    {
+      "id": 60,
+      "point": [
+        -1.2,
+        1.8
+      ]
+    },
+    {
+      "id": 62,
+      "circle": {
+        "center": [
+          -1.2,
+          1.8
+        ],
+        "radius": 0.3
+      }
+    },
+    {
+      "id": 64,
+      "line": {
+        "point": [
+          -1.2,
+          1.8
+        ],
+        "direction": [
+          -0.3,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 66,
+      "line": {
+        "point": [
+          -1.2,
+          1.8
+        ],
+        "direction": [
+          0.0,
+          0.3
+        ]
+      }
+    },
+    {
+      "id": 81,
+      "line": {
+        "point": [
+          0.4,
+          0.3
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 87,
+      "point": [
+        -1.8,
+        0.5
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        2
+      ]
+    },
+    {
+      "id": 8,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        6,
+        7
+      ]
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        9,
+        7
+      ]
+    },
+    {
+      "id": 13,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        11,
+        12
+      ]
+    },
+    {
+      "id": 15,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        14,
+        11
+      ]
+    },
+    {
+      "id": 17,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        16,
+        11
+      ]
+    },
+    {
+      "id": 18,
+      "type": "DCM_ANGLE",
+      "value": 1.5707963267948966,
+      "geometry": [
+        14,
+        16
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_RIGID"
+      }
+    },
+    {
+      "id": 20,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        19,
+        12
+      ],
+      "help_points": {
+        "12": [
+          0.8999999999999999,
+          1.8
+        ]
+      }
+    },
+    {
+      "id": 22,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        21,
+        12
+      ],
+      "help_points": {
+        "12": [
+          1.2,
+          1.5
+        ]
+      }
+    },
+    {
+      "id": 24,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        23,
+        12
+      ],
+      "help_points": {
+        "12": [
+          1.5,
+          1.8
+        ]
+      }
+    },
+    {
+      "id": 26,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        25,
+        12
+      ],
+      "help_points": {
+        "12": [
+          1.2,
+          2.1
+        ]
+      }
+    },
+    {
+      "id": 27,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        19,
+        14
+      ]
+    },
+    {
+      "id": 28,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        21,
+        16
+      ]
+    },
+    {
+      "id": 29,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        23,
+        14
+      ]
+    },
+    {
+      "id": 30,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        25,
+        16
+      ]
+    },
+    {
+      "id": 32,
+      "type": "DCM_LOCK_DIRECTION",
+      "value": 0.0,
+      "geometry": [
+        31
+      ]
+    },
+    {
+      "id": 33,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        31,
+        11
+      ]
+    },
+    {
+      "id": 34,
+      "type": "DCM_ANGLE",
+      "value": 0.0,
+      "geometry": [
+        31,
+        14
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_RIGID"
+      }
+    },
+    {
+      "id": 37,
+      "type": "DCM_LOCK_DIRECTION",
+      "value": 0.0,
+      "geometry": [
+        36
+      ]
+    },
+    {
+      "id": 38,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        36,
+        2
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 39,
+      "type": "DCM_PARALLEL",
+      "value": 0.0,
+      "geometry": [
+        2,
+        36
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 41,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        40
+      ]
+    },
+    {
+      "id": 43,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        42,
+        2
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 45,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        6,
+        44,
+        42
+      ]
+    },
+    {
+      "id": 47,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        9,
+        46,
+        42
+      ]
+    },
+    {
+      "id": 49,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        7,
+        48,
+        42
+      ]
+    },
+    {
+      "id": 50,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        44,
+        48
+      ]
+    },
+    {
+      "id": 51,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        46,
+        48
+      ]
+    },
+    {
+      "id": 53,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        19,
+        52,
+        42
+      ]
+    },
+    {
+      "id": 55,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        21,
+        54,
+        42
+      ]
+    },
+    {
+      "id": 57,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        23,
+        56,
+        42
+      ]
+    },
+    {
+      "id": 59,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        25,
+        58,
+        42
+      ]
+    },
+    {
+      "id": 61,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        11,
+        60,
+        42
+      ]
+    },
+    {
+      "id": 63,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        12,
+        62,
+        42
+      ]
+    },
+    {
+      "id": 65,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        14,
+        64,
+        42
+      ]
+    },
+    {
+      "id": 67,
+      "type": "DCM_SYMMETRIC",
+      "value": 0.0,
+      "geometry": [
+        16,
+        66,
+        42
+      ]
+    },
+    {
+      "id": 68,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        60,
+        62
+      ]
+    },
+    {
+      "id": 69,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        64,
+        60
+      ]
+    },
+    {
+      "id": 70,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        66,
+        60
+      ]
+    },
+    {
+      "id": 71,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        52,
+        62
+      ],
+      "help_points": {
+        "62": [
+          -0.8999999999999999,
+          1.8
+        ]
+      }
+    },
+    {
+      "id": 72,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        54,
+        62
+      ],
+      "help_points": {
+        "62": [
+          -1.2,
+          1.5
+        ]
+      }
+    },
+    {
+      "id": 73,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        56,
+        62
+      ],
+      "help_points": {
+        "62": [
+          -1.5,
+          1.8
+        ]
+      }
+    },
+    {
+      "id": 74,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        58,
+        62
+      ],
+      "help_points": {
+        "62": [
+          -1.2,
+          2.1
+        ]
+      }
+    },
+    {
+      "id": 75,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        52,
+        64
+      ]
+    },
+    {
+      "id": 76,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        54,
+        66
+      ]
+    },
+    {
+      "id": 77,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        56,
+        64
+      ]
+    },
+    {
+      "id": 78,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        58,
+        66
+      ]
+    },
+    {
+      "id": 79,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        35,
+        7
+      ]
+    },
+    {
+      "id": 80,
+      "type": "DCM_EQUAL_DISTANCE",
+      "value": 0.0,
+      "geometry": [
+        35,
+        6,
+        35,
+        9
+      ]
+    },
+    {
+      "id": 82,
+      "type": "DCM_LOCK_DIRECTION",
+      "value": 0.0,
+      "geometry": [
+        81
+      ]
+    },
+    {
+      "id": 83,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        81,
+        7
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 84,
+      "type": "DCM_PARALLEL",
+      "value": 0.0,
+      "geometry": [
+        7,
+        81
+      ],
+      "answers": {
+        "dimension_alignment": "DCM_ALIGNMENT_NOT_SPECIFIED"
+      }
+    },
+    {
+      "id": 85,
+      "type": "DCM_DISTANCE",
+      "value": 1.2,
+      "geometry": [
+        6,
+        9
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 86,
+      "type": "DCM_RADIUS",
+      "value": 0.25,
+      "geometry": [
+        12
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 88,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        44,
+        87
+      ]
+    },
+    {
+      "id": 89,
+      "type": "DCM_DISTANCE",
+      "value": 0.5,
+      "geometry": [
+        35,
+        12
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      },
+      "help_points": {
+        "12": [
+          0.0,
+          0.0
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 15
+    },
+    {
+      "op": "add",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 18
+    },
+    {
+      "op": "add",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 20
+    },
+    {
+      "op": "add",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 22
+    },
+    {
+      "op": "add",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 24
+    },
+    {
+      "op": "add",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 30
+    },
+    {
+      "op": "add",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "add",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "add",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "add",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "add",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "fix",
+      "id": 40
+    },
+    {
+      "op": "add",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "set_shape",
+      "id": 1,
+      "shape": {
+        "point": [
+          0.05,
+          -0.2
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 2,
+      "shape": {
+        "line": {
+          "point": [
+            0.05,
+            -0.2
+          ],
+          "direction": [
+            0.0,
+            2.40468293128221
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "add",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "add",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "add",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "add",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "add",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "add",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "add",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "add",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "add",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "add",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "add",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "add",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "add",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "add",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 35,
+      "shape": {
+        "point": [
+          1.008,
+          0.756
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "add",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "add",
+      "id": 84
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 46,
+      "shape": {
+        "point": [
+          -1.616,
+          1.212
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 48,
+      "shape": {
+        "line": {
+          "point": [
+            -0.4,
+            0.3
+          ],
+          "direction": [
+            -1.2160000000000002,
+            0.9119999999999999
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          1.616,
+          1.212
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            0.4,
+            0.3
+          ],
+          "direction": [
+            1.2160000000000002,
+            0.9119999999999999
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 84
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 85
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 46,
+      "shape": {
+        "point": [
+          -1.92,
+          0.3
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 48,
+      "shape": {
+        "line": {
+          "point": [
+            -0.4,
+            0.3
+          ],
+          "direction": [
+            -1.52,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 9,
+      "shape": {
+        "point": [
+          1.92,
+          0.3
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 35,
+      "shape": {
+        "point": [
+          1.16,
+          0.3
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 6,
+      "shape": {
+        "point": [
+          0.4,
+          0.3
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            0.4,
+            0.3
+          ],
+          "direction": [
+            1.52,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 84
+    },
+    {
+      "op": "status",
+      "id": 85
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 86
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 48,
+      "shape": {
+        "line": {
+          "point": [
+            -0.4,
+            0.3
+          ],
+          "direction": [
+            -1.2000000000000002,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            0.4,
+            0.3
+          ],
+          "direction": [
+            1.2000000000000002,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 84
+    },
+    {
+      "op": "status",
+      "id": 85
+    },
+    {
+      "op": "status",
+      "id": 86
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "add",
+      "id": 87
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "fix",
+      "id": 87
+    },
+    {
+      "op": "add",
+      "id": 88
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 66,
+      "shape": {
+        "line": {
+          "point": [
+            -1.2,
+            1.8
+          ],
+          "direction": [
+            0.0,
+            0.25
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 64,
+      "shape": {
+        "line": {
+          "point": [
+            -1.2,
+            1.8
+          ],
+          "direction": [
+            -0.25,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 14,
+      "shape": {
+        "line": {
+          "point": [
+            1.2,
+            1.8
+          ],
+          "direction": [
+            0.25,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 16,
+      "shape": {
+        "line": {
+          "point": [
+            1.2,
+            1.8
+          ],
+          "direction": [
+            -0.0,
+            0.25
+          ]
+        }
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 84
+    },
+    {
+      "op": "status",
+      "id": 85
+    },
+    {
+      "op": "status",
+      "id": 86
+    },
+    {
+      "op": "status",
+      "id": 88
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 89
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "set_shape",
+      "id": 48,
+      "shape": {
+        "line": {
+          "point": [
+            -1.8,
+            0.5
+          ],
+          "direction": [
+            -1.2,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 81,
+      "shape": {
+        "line": {
+          "point": [
+            1.8,
+            0.5
+          ],
+          "direction": [
+            1.0,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 7,
+      "shape": {
+        "line": {
+          "point": [
+            1.8,
+            0.5
+          ],
+          "direction": [
+            1.2,
+            0.0
+          ]
+        }
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 6,
+      "shape": {
+        "point": [
+          1.8,
+          0.5
+        ]
+      }
+    },
+    {
+      "op": "set_shape",
+      "id": 44,
+      "shape": {
+        "point": [
+          -1.8,
+          0.5
+        ]
+      }
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 35
+    },
+    {
+      "op": "status",
+      "id": 36
+    },
+    {
+      "op": "status",
+      "id": 40
+    },
+    {
+      "op": "status",
+      "id": 42
+    },
+    {
+      "op": "status",
+      "id": 44
+    },
+    {
+      "op": "status",
+      "id": 46
+    },
+    {
+      "op": "status",
+      "id": 48
+    },
+    {
+      "op": "status",
+      "id": 52
+    },
+    {
+      "op": "status",
+      "id": 54
+    },
+    {
+      "op": "status",
+      "id": 56
+    },
+    {
+      "op": "status",
+      "id": 58
+    },
+    {
+      "op": "status",
+      "id": 60
+    },
+    {
+      "op": "status",
+      "id": 62
+    },
+    {
+      "op": "status",
+      "id": 64
+    },
+    {
+      "op": "status",
+      "id": 66
+    },
+    {
+      "op": "status",
+      "id": 81
+    },
+    {
+      "op": "status",
+      "id": 87
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "status",
+      "id": 34
+    },
+    {
+      "op": "status",
+      "id": 37
+    },
+    {
+      "op": "status",
+      "id": 38
+    },
+    {
+      "op": "status",
+      "id": 39
+    },
+    {
+      "op": "status",
+      "id": 41
+    },
+    {
+      "op": "status",
+      "id": 43
+    },
+    {
+      "op": "status",
+      "id": 45
+    },
+    {
+      "op": "status",
+      "id": 47
+    },
+    {
+      "op": "status",
+      "id": 49
+    },
+    {
+      "op": "status",
+      "id": 50
+    },
+    {
+      "op": "status",
+      "id": 51
+    },
+    {
+      "op": "status",
+      "id": 53
+    },
+    {
+      "op": "status",
+      "id": 55
+    },
+    {
+      "op": "status",
+      "id": 57
+    },
+    {
+      "op": "status",
+      "id": 59
+    },
+    {
+      "op": "status",
+      "id": 61
+    },
+    {
+      "op": "status",
+      "id": 63
+    },
+    {
+      "op": "status",
+      "id": 65
+    },
+    {
+      "op": "status",
+      "id": 67
+    },
+    {
+      "op": "status",
+      "id": 68
+    },
+    {
+      "op": "status",
+      "id": 69
+    },
+    {
+      "op": "status",
+      "id": 70
+    },
+    {
+      "op": "status",
+      "id": 71
+    },
+    {
+      "op": "status",
+      "id": 72
+    },
+    {
+      "op": "status",
+      "id": 73
+    },
+    {
+      "op": "status",
+      "id": 74
+    },
+    {
+      "op": "status",
+      "id": 75
+    },
+    {
+      "op": "status",
+      "id": 76
+    },
+    {
+      "op": "status",
+      "id": 77
+    },
+    {
+      "op": "status",
+      "id": 78
+    },
+    {
+      "op": "status",
+      "id": 79
+    },
+    {
+      "op": "status",
+      "id": 80
+    },
+    {
+      "op": "status",
+      "id": 82
+    },
+    {
+      "op": "status",
+      "id": 83
+    },
+    {
+      "op": "status",
+      "id": 84
+    },
+    {
+      "op": "status",
+      "id": 85
+    },
+    {
+      "op": "status",
+      "id": 86
+    },
+    {
+      "op": "status",
+      "id": 88
+    },
+    {
+      "op": "status",
+      "id": 89
+    },
+    {
+      "op": "constraint_balance"
+    }
+  ]
+}
