@@ -109,14 +109,14 @@ impl<F: Application> System<F> {
     /// `seta`, thus a NaN gives `false`), with L the linear resolution (manager globals +88). Then a `true` result
     /// asks slot 183 ([`Self::symmetric_pp_alignment_satisfied`]).
     ///
-    /// # Panics
-    ///
     /// For two lines, `DCM2_geometries_symmetric` gives [`geometries_symmetric_lines`] with L and the angular
-    /// resolution A (manager globals +96).
+    /// resolution A (manager globals +96). For two circles (the types 2 and 12, case 2 of the switch on the type of
+    /// g1), it gives [`geometries_symmetric_circles`].
     ///
     /// # Panics
     ///
-    /// For a component other than 3, and for two geometries that are not two points or two lines: task B.4.
+    /// For a component other than 3, and for two geometries that are not two points, two lines, or two circles: task
+    /// B.4.
     #[must_use]
     pub fn symmetric_satisfied(&self, d: Id<DNode>) -> bool {
         use crate::model::kinds::GeometryKind;
@@ -142,6 +142,16 @@ impl<F: Application> System<F> {
                 &self.bond_geometry(axis),
                 linear,
                 self.globals.resolutions.angular,
+                &view,
+            ),
+            (
+                GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE,
+                GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE,
+            ) => geometries_symmetric_circles(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                &self.bond_geometry(axis),
+                linear,
                 &view,
             ),
             _ => panic!(
@@ -297,6 +307,29 @@ pub fn geometries_symmetric_lines(
     super::failure::rig::identical(a, &reflected, linear, angular, view)
 }
 
+/// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0) for two circles (cases 2 and 12, 0x5c9f10 thru
+/// 0x5c9f91). O(1).
+///
+/// Slot 53 (`circle_centre(true)`) of `b` comes first, then of `a`. The reflection of the centre of `a` about the axis
+/// (`DCM2_gm_reflect`) minus the centre of `b` gives the vector r. If `2L > |length(r)|` (`comisd` with `ja`, thus a
+/// NaN gives `false`), the result is `DCM2_equal_radii(a, b, L)` (0x5c0600, a tail jump). Else it is `false`.
+///
+/// Measured with `gdb` in `x2_comsol_mirror` (step 516, the SYMMETRIC d node with the creation number 45): the length
+/// is 0 and |r1 − r2| is 0, thus the result is `true`.
+#[must_use]
+pub fn geometries_symmetric_circles(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    linear: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    let cb = b.value(view);
+    let ca = a.value(view);
+    let r = super::rigid_star::gm_reflect(ca, axis, view) - cb;
+    linear + linear > r.length().abs() && crate::construct::identical::equal_radii(a, b, linear, view)
+}
+
 /// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`
 /// (0x2f916c thru 0x2f91c5). O(1).
 ///
@@ -415,6 +448,27 @@ mod tests {
             6,
             "NOT_CONSISTENT of the star is worse"
         );
+    }
+
+    #[test]
+    fn two_mirror_circles_with_equal_radii_are_symmetric() {
+        let mut s = system(Shape::Circle([1.0, 2.0], 0.5), Shape::Circle([1.0, -2.0], 0.5));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two circles and an axis");
+        assert!(s.symmetric_satisfied(d));
+        // A different radius, or a centre that is not the mirror centre, gives `false`.
+        let circle = |x: f64, y: f64, radius: f64| crate::model::geometry::GeometryValue::Circle {
+            centre: d3u::geom::Vec2::new(x, y),
+            radius,
+        };
+        s.geometry_mut(g[1]).cached = Some(circle(1.0, -2.0, 0.75));
+        assert!(!s.symmetric_satisfied(d));
+        s.geometry_mut(g[1]).cached = Some(circle(1.5, -2.0, 0.5));
+        assert!(!s.symmetric_satisfied(d));
+        s.geometry_mut(g[1]).cached = Some(circle(f64::NAN, -2.0, 0.5));
+        assert!(!s.symmetric_satisfied(d), "a NaN distance gives false");
     }
 
     #[test]
