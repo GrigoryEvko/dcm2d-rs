@@ -77,7 +77,7 @@ pub fn ported(name: &str) -> bool {
 ///
 /// If the lines of `name` have no port and the journal is open.
 pub fn api_guard<F>(s: &System<F>, name: &str) {
-    if ported(name) {
+    if ported(name) || NO_LINE.contains(&name) {
         return;
     }
     let journaller = s.app.journaller();
@@ -86,7 +86,12 @@ pub fn api_guard<F>(s: &System<F>, name: &str) {
         !journaller.is_open(),
         "the journal lines of the API call {name} (dimension_system) have no port (task B.7, part a)"
     );
+    journaller.guess(name);
 }
+
+/// The C functions that take no line number: the backdoor `DCM2_set_all_numerical` (0x2aeeb0) writes one byte of the
+/// globals and calls no method of `dimension_system`.
+const NO_LINE: [&str; 1] = ["DCM2_set_all_numerical"];
 
 /// Run `work` as the API call `name`: the first line with the tokens of `first`, the work, and the second line with the
 /// tokens of `second`.
@@ -293,6 +298,21 @@ fn open<F: Application>(s: &mut System<F>, name: &[u8], options: u32, start_sect
     assert!(
         options & MATHS_FRU_ON == 0,
         "the journal of the maths frustum has no port (task B.7, part a)"
+    );
+    assert!(
+        options & XMIT == 0,
+        "the transmit sections of the journal (DCM_JOU_OPT_XMIT, xmit_into_journal 0x699790) have no port (task B.7, part b)"
+    );
+    if let Some(call) = journaller.guessed() {
+        panic!(
+            "the line numbers of the journal are not known: the call {call} took a line number before the open, and its \
+             rule has no port (task B.7, part a)"
+        );
+    }
+    assert!(
+        s.behaviour_version() == [78, 3, 0],
+        "fake_state (0x39b8a0): the entry DCM_set_behaviour_version of a behaviour version that is not the build version \
+         has no port (task B.7, part a)"
     );
     let out: Box<dyn std::io::Write + Send> = if name.is_empty() {
         Box::new(std::io::sink())

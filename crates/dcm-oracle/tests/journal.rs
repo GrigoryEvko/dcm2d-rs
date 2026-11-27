@@ -13,6 +13,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::journal::normal_form;
 use dcm_oracle::port::PortRunner;
 use dcm_oracle::scenario::Step;
@@ -29,13 +30,8 @@ const END: &str = "<</dcm-journal>>";
 
 /// Play the scenario file `file` through the library of `path` (`capi` or `cpp`) in this process, and give the normal
 /// form of each journal.
-fn play_library(path: &str, file: &str) -> Vec<String> {
-    let scenario = Scenario::read(
-        &Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("scenarios")
-            .join(format!("{file}.json")),
-    )
-    .expect("read the scenario");
+fn play_library(path: &str, file: &str, queries: bool) -> Vec<String> {
+    let scenario = read_scenario(file, queries);
     let name = if path == "capi" {
         "libdcm_capi.so"
     } else {
@@ -68,14 +64,17 @@ fn child_process() {
     let Ok(request) = std::env::var(CHILD_VARIABLE) else {
         return;
     };
-    let (path, file) = request.split_once(':').expect("the request is path:file");
-    for journal in play_library(path, file) {
+    let parts: Vec<&str> = request.split(':').collect();
+    let &[path, file, queries] = parts.as_slice() else {
+        panic!("{CHILD_VARIABLE} must be path:file:queries, not {request}");
+    };
+    for journal in play_library(path, file, queries == "1") {
         println!("{BEGIN}{journal}{END}");
     }
 }
 
 /// Play a scenario file through the library of `path` in a child process, and give the normal form of each journal.
-fn run_child(path: &str, file: &str) -> Vec<String> {
+fn run_child(path: &str, file: &str, queries: bool) -> Vec<String> {
     let program = std::env::current_exe().expect("find the test program");
     let output = Command::new(program)
         .args([
@@ -86,7 +85,7 @@ fn run_child(path: &str, file: &str) -> Vec<String> {
             "--test-threads=1",
             "--quiet",
         ])
-        .env(CHILD_VARIABLE, format!("{path}:{file}"))
+        .env(CHILD_VARIABLE, format!("{path}:{file}:{}", u8::from(queries)))
         .output()
         .expect("start the child process");
     let stdout = String::from_utf8_lossy(&output.stdout);
@@ -112,19 +111,19 @@ fn run_child(path: &str, file: &str) -> Vec<String> {
 /// the original.
 #[test]
 fn the_journals_of_the_two_libraries_agree_with_the_records() {
-    for scenario in journal_scenarios() {
-        let file = scenario.name.as_str();
+    for (file, queries, scenario) in journal_scenarios() {
+        let name = scenario.name.as_str();
         for path in ["capi", "cpp"] {
-            let journals = run_child(path, file);
+            let journals = run_child(path, &file, queries);
             let expected = scenario
                 .steps
                 .iter()
                 .filter(|step| matches!(step, Step::Journal { .. }))
                 .count();
-            assert_eq!(journals.len(), expected, "the journals of {file} on {path}");
+            assert_eq!(journals.len(), expected, "the journals of {name} on {path}");
             for (k, journal) in journals.iter().enumerate() {
-                if let Some(difference) = difference(&read_record(file, k), journal) {
-                    panic!("the journal {k} of {file} on {path} differs at {difference}");
+                if let Some(difference) = difference(&read_record(name, k), journal) {
+                    panic!("the journal {k} of {name} on {path} differs at {difference}");
                 }
             }
         }
@@ -137,8 +136,25 @@ const BLESS_VARIABLE: &str = "DCM_ORACLE_BLESS";
 /// The environment variable that selects the scenarios by the start of their names.
 const ONLY_VARIABLE: &str = "DCM_ORACLE_ONLY";
 
-/// Return each scenario file with a `journal` step, sorted by file name.
-fn journal_scenarios() -> Vec<Scenario> {
+/// The suffix of the name of the variant that registers the query callbacks.
+const QUERIES_SUFFIX: &str = "_with_queries";
+
+/// Read the scenario file `file`, or its variant with the query callbacks of `QUERY_CALLBACKS` if `queries` is set.
+fn read_scenario(file: &str, queries: bool) -> Scenario {
+    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("scenarios")
+        .join(format!("{file}.json"));
+    let scenario = Scenario::read(&path).expect("read the scenario");
+    if queries {
+        scenario.with_callbacks(QUERIES_SUFFIX, &QUERY_CALLBACKS)
+    } else {
+        scenario
+    }
+}
+
+/// Return each scenario file with a `journal` step and its variant with the query callbacks, sorted by file name: the
+/// file name, the variant flag, and the scenario.
+fn journal_scenarios() -> Vec<(String, bool, Scenario)> {
     let directory = Path::new(env!("CARGO_MANIFEST_DIR")).join("scenarios");
     let mut paths: Vec<PathBuf> = std::fs::read_dir(directory)
         .expect("read the scenario directory")
@@ -150,6 +166,10 @@ fn journal_scenarios() -> Vec<Scenario> {
         .iter()
         .map(|path| Scenario::read(path).expect("read a scenario"))
         .filter(|scenario| scenario.steps.iter().any(|step| matches!(step, Step::Journal { .. })))
+        .flat_map(|scenario| {
+            let file = scenario.name.clone();
+            [false, true].map(|queries| (file.clone(), queries, read_scenario(&file, queries)))
+        })
         .collect()
 }
 
@@ -203,7 +223,7 @@ fn read_record(name: &str, k: usize) -> String {
 /// journals agrees with the record of the original.
 #[test]
 fn the_journals_of_the_port_agree_with_the_records() {
-    for scenario in journal_scenarios() {
+    for (_, _, scenario) in journal_scenarios() {
         let run = PortRunner.run(&scenario).expect("run the scenario on the port");
         if let Some(stop) = &run.stop {
             panic!(
@@ -239,7 +259,7 @@ fn the_journals_of_the_original_agree_with_the_records() {
     let bless = std::env::var_os(BLESS_VARIABLE).is_some();
     let only = std::env::var(ONLY_VARIABLE).ok();
     let maths = oracle.paths().maths;
-    for scenario in journal_scenarios() {
+    for (_, _, scenario) in journal_scenarios() {
         if only
             .as_ref()
             .is_some_and(|prefix| !scenario.name.starts_with(prefix.as_str()))

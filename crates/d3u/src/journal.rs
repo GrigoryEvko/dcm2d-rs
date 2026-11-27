@@ -213,6 +213,8 @@ struct State {
     name: String,
     /// The journal options and the count of `set_jou_opts` (manager +2208 and +2212, 0x6949e0)
     options: (u32, i32),
+    /// The first call that took a line number with no known rule, before a file was open
+    guessed: Option<String>,
 }
 
 /// The journaller of one system: `D3U_journaller` (globals +0 of the manager). A clone refers to the same journaller.
@@ -252,8 +254,25 @@ impl Journaller {
                 frustum: true,
                 name: String::new(),
                 options: (0, 0),
+                guessed: None,
             })),
         }
+    }
+
+    /// Tell the journaller that the call `name` took a line number with no known rule (a call with no port of its
+    /// lines). If no file is open, keep the first such name: refer to [`Self::guessed`].
+    pub fn guess(&self, name: &str) {
+        let mut state = self.lock();
+        if state.file.is_none() && state.guessed.is_none() {
+            state.guessed = Some(name.to_owned());
+        }
+    }
+
+    /// Return the first call that took a line number with no known rule while no file was open. A journal that opens
+    /// after such a call can have incorrect line numbers.
+    #[must_use]
+    pub fn guessed(&self) -> Option<String> {
+        self.lock().guessed.clone()
     }
 
     /// Keep the journal options and the count: `set_jou_opts` (0x6949e0).

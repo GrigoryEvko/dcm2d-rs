@@ -159,6 +159,7 @@ impl<F: Application> AppFrustum<F> {
             !call.writes(),
             "the journal lines of the callback {name} (frus_app.cpp) have no port (task B.7, part a)"
         );
+        self.journal.guess(name);
     }
 
     /// Write the two lines of a callback with one application pointer and a result, around `run`.
@@ -413,6 +414,11 @@ impl<F: Application> AppFrustum<F> {
             if want.0 { out.as_ptr().addr() } else { 0 },
             if want.1 { out[1..].as_ptr().addr() } else { 0 },
         ];
+        assert!(
+            (want.0 && want.1) || !call.writes(),
+            "DCM2_application_frustum::dimension_half_space: the journal lines of an output with no pointer are not \
+             measured (task B.7, part a)"
+        );
         call.line(|l| {
             l.pointer(d.addr())
                 .pointer(g1.addr())
@@ -900,5 +906,59 @@ forward! {
         fn pattern_value_update(pattern: AppPtr, value: f64);
         fn pattern_2d_value_update(pattern: AppPtr, value1: f64, value2: f64);
         fn circular_pattern_alignment(pattern: AppPtr) -> ffi::DCM_circ_patt_alignment;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// The callback traits that `Application` holds.
+    const TRAITS: [&str; 11] = [
+        "GeometryRead",
+        "GeometryProperty",
+        "DimensionRead",
+        "Resolution",
+        "GeometryOutput",
+        "StatusOutput",
+        "Control",
+        "Equations",
+        "Patterns",
+        "Ellipses",
+        "HelpParameters",
+    ];
+
+    /// Each method of a callback trait has a method of the adapter and a line of `forward!`. A missing method makes the
+    /// core call the application with no journal lines, or the default of the trait in place of the method of the
+    /// application. O(n·m) in the lines of the two files.
+    #[test]
+    fn each_callback_of_the_traits_has_a_method_of_the_adapter() {
+        let app = include_str!("../../dcm-frustum/src/app.rs");
+        let adapter = include_str!("frustum_adapter.rs");
+        let body = app.split("#[cfg(test)]").next().unwrap_or(app);
+        let (mut inside, mut count, mut missing) = (false, 0, Vec::new());
+        for line in body.lines() {
+            if let Some(rest) = line.strip_prefix("pub trait ") {
+                inside = TRAITS
+                    .iter()
+                    .any(|name| rest.split([' ', ':', '{']).next() == Some(name));
+            } else if line == "}" {
+                inside = false;
+            } else if inside && let Some(rest) = line.strip_prefix("    fn ") {
+                let name = rest.split(['(', '<']).next().unwrap_or(rest);
+                count += 1;
+                let method = adapter.contains(&format!("pub(crate) fn {name}("));
+                let forward = adapter.contains(&format!("        fn {name}("));
+                if !method || !forward {
+                    missing.push(name);
+                }
+            }
+        }
+        assert!(
+            count >= 76,
+            "the scan found {count} callbacks, and the traits have 76 or more"
+        );
+        assert!(
+            missing.is_empty(),
+            "the adapter has no method or no forward for {missing:?}"
+        );
     }
 }
