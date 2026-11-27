@@ -1657,8 +1657,9 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 6, 8, and 9. The result is the
-    /// stack: the first item is the bottom, and the last item is the top. O(n) in the active bonds.
+    /// `DCM2_g_node::get_active_bonds(stack)` (0x905980) for the codes other than 8 and 9. The result is the stack: the
+    /// first item is the bottom, and the last item is the top. O(n) in the active bonds. The code 6 gives
+    /// [`Self::find_external_bonds`] with the set bond type (+292).
     ///
     /// The code goes over the first (active count, +16) bonds of the list +168 from the head. It drops a bond whose
     /// d node has the bit 2 at +296, the types 71 and 46, the second and the next bonds of the type 12, and the bonds
@@ -1668,18 +1669,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes 6 (`find_external_bonds`, task B.5), 8, and 9 (`get_symmetric_pair_bonds`, task B.4), and for
-    /// the mask 1 of +491 (task K.5).
+    /// For the codes 8 and 9 (`get_symmetric_pair_bonds`, task B.4), and for the mask 1 of +491 (task K.5).
     #[must_use]
     pub fn get_active_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
         let node = &self.g_nodes[g];
-        match node.resolvable_type {
-            6 => not_in_slice("find_external_bonds of get_active_bonds", 0x90_5980, "B.5"),
-            8 | 9 => not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4"),
-            _ => {}
+        if matches!(node.resolvable_type, 8 | 9) {
+            not_in_slice("get_symmetric_pair_bonds of get_active_bonds", 0x90_5980, "B.4");
         }
         if node.flags & DANGLING != 0 {
             not_in_slice("DCM2_g_node::remove_dangling", 0x90_5980, "K.5");
+        }
+        if node.resolvable_type == 6 {
+            // `find_external_bonds(this, stack, +292)` (0x905980, decompiled line 39).
+            return self.find_external_bonds(g, node.set_bond_type);
         }
         let mut equal_radius = 0;
         let mut stack = Vec::new();
