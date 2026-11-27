@@ -71,7 +71,10 @@ impl<F: Application> System<F> {
         let tt = self.active_tt(p);
         self.type_classes
             .assert_complete(p, tt, "DCM2_rt_diamond_searcher::find_diamonds (0x951510)");
-        let Some(r) = self.type_classes.type_class(node, GComp::RELATIVE_TRANSFORM, tt) else {
+        let Some(r) = self
+            .type_classes
+            .type_class_unchecked(node, GComp::RELATIVE_TRANSFORM, tt)
+        else {
             return false;
         };
         let mut stack: Vec<Id<Bond>> = Vec::new();
@@ -95,8 +98,8 @@ impl<F: Application> System<F> {
             }
             let c = self.rigid_star_g_comp(star);
             let ends = (
-                self.type_classes.type_class(gact, c, tt),
-                self.type_classes.type_class(self.goth_node(star), c, tt),
+                self.type_classes.type_class_unchecked(gact, c, tt),
+                self.type_classes.type_class_unchecked(self.goth_node(star), c, tt),
             );
             let (Some(t1), Some(t2)) = ends else {
                 panic!("a star end with no type class in DCM2_rt_diamond_searcher::find_diamonds (0x951510)");
@@ -126,7 +129,7 @@ impl<F: Application> System<F> {
                 (self.goth_node(star), &mut searcher.goth),
             ] {
                 for comp in [GComp::LINE, GComp::POSITION] {
-                    if let Some(c) = self.type_classes.type_class(g, comp, tt) {
+                    if let Some(c) = self.type_classes.type_class_unchecked(g, comp, tt) {
                         let _ = set.push(c);
                     }
                 }
