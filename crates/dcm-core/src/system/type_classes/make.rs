@@ -5,7 +5,8 @@
 //!
 //! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
 //! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
-//! points, the lines, the circles, and the relative transform nodes, the internal freedoms of the circles (module
+//! points, the lines, the circles, and the relative transform nodes, the scalar classes of the variable g nodes
+//! ([`System::make_new_scalar_type_class`]), the internal freedoms of the circles (module
 //! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
 //! of module `type_classes/merge.rs`. At the first other case (for example a pattern, a set, or a drag), the port
 //! writes the name of that case into the types tables ([`super::TypesTables::unported`]) and continues the walk,
@@ -677,8 +678,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::create_new_type_classes()` (0xb39630) of a new equal size in
     /// `DCM2_equal_distance_d_node::prepare_for_resolve` (0x4664b0): for the tt 0 and 1 with the status 1 or 2, the
     /// original makes a `DCM2_scalar_type_class` (`DCM2_scalar_type_class_data::make_new_type_class`, 0x614b40,
-    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has no scalar class: the tables get
-    /// the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
+    /// measured in `split_off_two_point` of `p4_relative_transform`). The port has the scalar class of a variable g
+    /// node ([`Self::make_new_scalar_type_class`]), but not the scalar type class data of an equal size: the tables
+    /// get the mark. In the pre-process, the tables have the status 0 or 3, thus no class occurs. O(1).
     pub fn mark_scalar_type_classes(&mut self, p: Id<Partition>) {
         for tt in 0..2 {
             if self.type_classes.status(p, tt).classes_exist() {
@@ -1350,5 +1352,58 @@ pub(crate) mod tests {
               variable (task B.5, part t)"
             ]
         );
+    }
+
+    /// The case of `x2_comsol_fillet`: two variables of two DISTANCE d nodes in one partition get the scalar type 0
+    /// and the numbers 1 and 2 of the table 0x40000. The merge and the satisfied test of a scalar class stop with
+    /// their names.
+    #[test]
+    fn two_dimension_variables_get_the_numbers_1_and_2() {
+        use crate::system::System;
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([3.0, 4.0])),
+            (3, Shape::Point([6.0, 8.0])),
+        ]);
+        app.dimensions
+            .extend([(4, (DType::Distance, 5.0)), (5, (DType::Distance, 10.0))]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"))
+            .collect();
+        let d4 = s.add_d(AppPtr::from_addr(4), g[0], g[1]).expect("a distance");
+        let d5 = s.add_d(AppPtr::from_addr(5), g[0], g[2]).expect("a distance");
+        let v = [
+            s.add_dimension_variable(AppPtr::from_addr(6), d4),
+            s.add_dimension_variable(AppPtr::from_addr(7), d5),
+        ];
+        let p = s.partition_of(v[0]);
+        assert_eq!(s.partition_of(v[1]), p);
+        s.set_types_status(p, TtStatus::MODIFY);
+        for &x in &v {
+            s.create_new_type_classes_of_node(p, x, 0);
+        }
+        let tc = &s.type_classes;
+        let rows: Vec<_> = tc
+            .classes_of(p, 0, 17)
+            .into_iter()
+            .map(|c| {
+                (
+                    tc.classes[c].flavour,
+                    tc.classes[c].number,
+                    tc.classes[c].members.clone(),
+                )
+            })
+            .collect();
+        let scalar = super::super::ClassFlavour::Scalar(0);
+        assert_eq!(rows, [(scalar, 1, vec![v[0]]), (scalar, 2, vec![v[1]])]);
+        let [a, b] = v.map(|x| tc.type_class(x, GComp::SCALAR, 0).expect("a scalar class"));
+        assert!(s.can_be_merged(a, b).is_err_and(|e| e.contains("0xb33100")));
+        assert!(s.satisfied(a).is_err_and(|e| e.contains("0xb31680")));
     }
 }
