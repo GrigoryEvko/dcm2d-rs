@@ -16,14 +16,20 @@
 //!   `solve_geometry` (0x9eabd0) and `DCM2_fixed_finder` (0x4c2290).
 //! - `implied_parallels`: the loop of slot 253 (`DCM2_d_node::add_implied_parallel`, 0x408890, decompiled lines 709
 //!   to 785).
+//! - `concentric_points`: `DCM2_imply_identical_concentric_points` (0xa3ed10, decompiled line 843) with
+//!   `collect_concentric_points` (0xa2b710).
+//! - `prune_identical`: `DCM2_prune_identical` (0xa405e0, decompiled lines 616 and 1577) with `gn_prune_identical`
+//!   (0xa3f4e0) and `DCM2_id_pruner::do_prune` (0xa3e740).
 //! - `symmetry_diamonds`: the diamond rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled line 1199), with the
 //!   symmetry tests of the g nodes in `symmetry_tests`.
 
 mod circle_on_curve;
+mod concentric_points;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
 mod parameter_bonds;
+mod prune_identical;
 mod spline_controls;
 mod symmetry_diamonds;
 mod symmetry_tests;

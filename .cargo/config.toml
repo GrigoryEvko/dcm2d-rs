@@ -1,2 +1,20 @@
 [alias]
 xtask = "run --quiet --package xtask --"
+
+# The dev profile of this repository. These settings take precedence over the profile of `~/.cargo/config.toml`,
+# which sets opt-level 1 and debug 1 for all projects.
+#
+# Measured on 2026-11-28 (28 cores, mold, nightly 1.95, a test build of the workspace):
+# - debug 0 in place of 1: the rebuild after one edit in dcm-core takes 18 s in place of 21 s, and a target
+#   directory takes 2.2 GB in place of 4.2 GB. The test run time does not change. A backtrace still gives the
+#   function names, but not the file and line of each frame. A panic message still gives its own file and line.
+# - Keep opt-level 1. At opt-level 0 the rebuild takes 6 s, but the tests run 323 s in place of 42 s. With only
+#   dcm-core at opt-level 0, the rebuild takes 34 s, because the crates at opt-level 1 no longer share its generics.
+# - Do not use the Cranelift backend. `catch_unwind` in code that Cranelift compiles does not catch a panic, and
+#   the oracle, the journal, and the C interface depend on it. Cranelift also has no f64 argument of a variadic C
+#   call (the `snprintf` of d3u and dcm-capi).
+# - The largest part of the rebuild is the unit-test binary of dcm-core (17 s of 18 s). Run the tests with
+#   `cargo nextest run --workspace`: it runs each test in its own process, thus the lock of the original library
+#   does not make the tests of one binary wait for each other. The run takes 9 s in place of 42 s.
+[profile.dev]
+debug = 0
