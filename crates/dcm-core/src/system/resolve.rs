@@ -915,6 +915,58 @@ impl<F: Application> System<F> {
         0
     }
 
+    /// `DCM2_g_node::mark_resolved(&alt, want, prune)` (slot 178, 0x908ee0) with an alt that is not null, as
+    /// `resolvable_if_split` (0x903920) calls it. The result is the level. O(n).
+    ///
+    /// Slot 165 gets the alt ([`Self::resolvable_with`]): a member of a set can give the code 6 with the head of the set
+    /// in the alt. Then `determine_resolve_level(alt, ...)` (0x908a00, decompiled lines 178 to 186): in the default
+    /// case, the alt node gets the code (+288) and `resolve_level` runs on the alt node with the stack of the util.
+    ///
+    /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the split child cn 29 in the set of the points cn 27 and
+    /// cn 28 gives the code 6 and the level 1. Without the alt, the code is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a plain geometry node (a star, a chain, an equal size, a pattern node, or a variable),
+    /// and for an alt that is not the node in a case of `determine_resolve_level` other than the default case: no
+    /// scenario measured them (task B.5).
+    pub fn mark_resolved_with_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        let _ = prune;
+        let node = &self.g_nodes[g];
+        assert!(
+            node.star.is_none()
+                && node.chain.is_none()
+                && node.equal_size.is_none()
+                && node.pattern.is_none()
+                && node.variable.is_none()
+                && !self.is_public_variable(g),
+            "mark_resolved (slot 178) with an alt of a node that is not a plain g node comes with task B.5"
+        );
+        self.g_nodes[g].flags &= !S_INDEX_SET;
+        if self.g_status(g) == STATUS_2 {
+            return 0;
+        }
+        let (code, mut stack, alt) = self.resolvable_with(g, want, true, true);
+        self.g_nodes[g].flags &= !PRUNED;
+        self.g_nodes[g].resolvable_type = code;
+        if code == 0 {
+            return 0;
+        }
+        if alt == g {
+            return self.determine_resolve_level(p, g, &mut stack, want);
+        }
+        let kind = self.geometry(g).kind.0;
+        let own_case =
+            matches!(code, 0 | 2 | 3 | 5 | 7..=15 | 22..=26 | 30 | 31) || (code == 1 && (4..=6).contains(&kind));
+        assert!(
+            !own_case,
+            "determine_resolve_level (0x908a00) of the code {code} with an alt that is not the node comes with task B.5"
+        );
+        self.process_active_bond_stack(&mut stack);
+        self.g_nodes[alt].resolvable_type = code;
+        self.node_resolve_level(p, alt, &stack, want)
+    }
+
     /// `DCM2_g_node::determine_resolve_level(alt, stack, want, prune)` (0x908a00, notes section 104.1). O(n).
     ///
     /// The default case (the codes 4, 6, 16 to 21, 27 to 29, and more than 31, and the code 1 of a node that is not
@@ -1569,7 +1621,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::passify_all_active()` (slot 181, 0x904990). O(n) in the bonds.
     ///
-    /// Each active bond of the node, from the head: its d node gets the status 11. `valid_within_scalable_set`
+    /// A fixed or frozen node with more than one active bond gets `rearrange_between_fixed` first (the call at
+    /// 0x904a73, `System::rearrange_between_fixed`). `my_set` is null in the port. Then each active bond of the node,
+    /// from the head: its d node gets the status 11. `valid_within_scalable_set`
     /// (slot 264) is false in the slice, thus the pair bond (h +64) in the list of the partner becomes passive.
     /// `free_subgraph` (slot 61, 0x400cc0) does nothing without a variable (d +128). For a star d node it is
     /// [`Self::star_free_subgraph`] (0x9cad50). The bonds of the node keep
@@ -1577,10 +1631,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a fixed or frozen node with more than one active bond: `rearrange_between_fixed` is not ported.
+    /// Where `rearrange_between_fixed` panics.
     pub fn passify_all_active(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].fixed.0 <= 1 && self.g_nodes[g].bond_counts.0[0] > 1 {
-            not_in_slice("DCM2_g_node::rearrange_between_fixed", 0x90_4a73, "K.5");
+            self.rearrange_between_fixed(g);
         }
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;

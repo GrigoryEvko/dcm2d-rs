@@ -651,12 +651,12 @@ impl<F: Application> System<F> {
     /// The root of two bonds as a rigid body: `DCM2_rigid_set_g_g_root(h1, h2, tr, null, ok)` (0x946e30).
     ///
     /// The solver `(2, ok)` gives +1656 = 1, and +1657 = `tr`. The two loaders take no value. With no star set, the
-    /// copies of the geometry are not used. Two bonds with the effective type 0 and two circle partners need
-    /// `common_line_for_pp_pp_translate`.
+    /// copies of the geometry are not used. If the effective types of the two d nodes (slot 155) are 0 (DISTANCE),
+    /// `common_line_for_pp_pp_translate` (0x946750) can give a line for the third end (+48) of the two bonds.
     ///
     /// # Panics
     ///
-    /// For two circle partners (`common_line_for_pp_pp_translate`, task G.7).
+    /// For a point with two circle partners (`common_line_for_pp_pp_translate`, task G.7).
     pub fn rigid_set_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>, tr: bool) -> i32 {
         self.rigid_set_g_g_root_keep(h1, h2, tr, None)
     }
@@ -669,16 +669,19 @@ impl<F: Application> System<F> {
     pub fn rigid_set_g_g_root_keep(&mut self, h1: Id<Bond>, h2: Id<Bond>, tr: bool, ok: Option<&mut bool>) -> i32 {
         let (b1, _) = self.load_into_bond(h1, false);
         let (b2, _) = self.load_into_bond(h2, false);
-        let circle = |s: &Self, h: Id<Bond>| {
-            let k = s.geometry(s.partner(h)).kind;
-            k == GeometryKind::CIRCLE || k == GeometryKind::FIXED_RADIUS_CIRCLE
-        };
-        if b1.effective_type() == ConstraintKind::DISTANCE
-            && b2.effective_type() == ConstraintKind::DISTANCE
-            && circle(self, h1)
-            && circle(self, h2)
-        {
-            not_ported("common_line_for_pp_pp_translate", 0x94_6750, "G.7");
+        let distance = |h: Id<Bond>| self.d_effective_type(self.bonds[h].d_node) == ConstraintKind::DISTANCE;
+        if distance(h1) && distance(h2) {
+            let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            if self
+                .common_line_for_pp_pp_translate(g1, g2, self.partner(h1), self.partner(h2))
+                .is_some()
+            {
+                not_ported(
+                    "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_root",
+                    0x94_6e30,
+                    "G.7",
+                );
+            }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);
         solver.apply = true;
@@ -1019,13 +1022,14 @@ impl<F: Application> System<F> {
     /// again)` (0x2fad50, notes section 105.3).
     ///
     /// The solver gets the root at +1644 and `tr` at +1657. The propagation transform moves T and the two copies
-    /// of the geometry. `common_line_for_pp_pp_translate` (0x946750) gives null unless the two partners are
-    /// circles. The π-flip guard acts only if partition +3280 is set, which the slice does not set.
+    /// of the geometry. For two bonds of the effective type 0 (DISTANCE) with two partners (+8),
+    /// `common_line_for_pp_pp_translate` (0x946750) can give a line for the third end (+48) of the two bonds. The
+    /// π-flip guard acts only if partition +3280 is set, which the slice does not set.
     ///
     /// # Panics
     ///
-    /// For "use best code" (the copy constructor with two arguments is not read) and for two circle partners (task
-    /// G.7).
+    /// For "use best code" (the copy constructor with two arguments is not read) and for a point with two circle
+    /// partners (task G.7).
     pub fn rigid_set_g_g_compute(
         &mut self,
         h1: Id<Bond>,
@@ -1067,13 +1071,19 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let circle = |k: GeometryKind| k == GeometryKind::CIRCLE || k == GeometryKind::FIXED_RADIUS_CIRCLE;
         if b1.effective_type() == ConstraintKind::DISTANCE
             && b2.effective_type() == ConstraintKind::DISTANCE
-            && circle(pk(p1))
-            && circle(pk(p2))
+            && b1.fixed.is_some()
+            && b2.fixed.is_some()
         {
-            not_ported("common_line_for_pp_pp_translate", 0x94_6750, "G.7");
+            let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            if self.common_line_for_pp_pp_translate(g1, g2, p1, p2).is_some() {
+                not_ported(
+                    "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_compute",
+                    0x2f_ad50,
+                    "G.7",
+                );
+            }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);
         solver.root = root;
@@ -1738,6 +1748,7 @@ fn root_with_flag(solver: &mut GeometrySolver, ok: Option<&mut bool>) -> i32 {
 }
 
 mod circles;
+mod common_line;
 mod equal_radius;
 #[cfg(test)]
 mod tests;
