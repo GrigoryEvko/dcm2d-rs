@@ -241,8 +241,8 @@ impl<F: Application> System<F> {
     ///
     /// - For ||m| − |t|| in [L/2, 2L] with `DCM2_m_1d`: its last bits can change the result there (task N.3).
     ///   Also for two lines that are not parallel, for which [`dm_measured_value`] has no value.
-    /// - For an offset (+296 bit 2), a directed distance, the help points of the dimension data, a specified half
-    ///   space, and the alignment flag of a TANGENT (task S.3).
+    /// - For an offset (+296 bit 2), a directed distance, the help points of the dimension data (bit 0x40 of +122) with
+    ///   an end that is not a point, a specified half space, and the alignment flag of a TANGENT (task S.3).
     /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
     #[must_use]
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
@@ -252,15 +252,21 @@ impl<F: Application> System<F> {
         }
         let distance = node.kind == ConstraintKind::DISTANCE;
         assert!(
-            node.flags & 4 == 0 && node.data.directed.is_none() && node.data.flags & DATA_HELP_POINTS == 0,
-            "satisfied (0x40f150) of an offset, a directed distance, or the help points of the data comes with \
-             task S.3"
+            node.flags & 4 == 0 && node.data.directed.is_none(),
+            "satisfied (0x40f150) of an offset or a directed distance comes with task S.3"
         );
         let globals = self.bond_globals();
         let view = globals.view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
+        let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
+        // `DCM2_dm_distance` (0x395570) reads the bit only after its `DCM2_m_1d` path, which two points always take.
+        // `DCM2_d_node::make_readout` (0x413620) sets the bit for the d node of a measured variable.
+        assert!(
+            two_points || node.data.flags & DATA_HELP_POINTS == 0,
+            "satisfied (0x40f150) with the help points of the dimension data comes with task S.3"
+        );
         let root = node.circle_roots[1];
         // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
         let ellipse = kinds.contains(&GeometryKind::ELLIPSE);
@@ -307,7 +313,6 @@ impl<F: Application> System<F> {
                 "the alignment test of DCM2_dm_tangent_alignment_satisfied (0x3946a0) comes with task S.3"
             );
         }
-        let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         if satisfied && distance && !two_points {
             assert!(
                 node.data.half_spaces == [0, 0],

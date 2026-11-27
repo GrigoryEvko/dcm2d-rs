@@ -244,7 +244,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. `resolve_common` (0x902ef0): the head of R, the next sequence number, and the status 11.
     /// 2. For each active cf node, from the head (the count is read again after each node):
-    ///    - a d node: slot 56 (`make_readout`) and slot 85 (`move_supports`) of the d node (not ported).
+    ///    - a d node: slot 56 (`make_readout`) and slot 85 (`move_supports`) of the d node
+    ///      ([`Self::public_variable_resolve_dimension`]).
     ///    - an e node: an equation that is not linear (slot 154) calls `set_undo_for_dynamic(0, 0, 1)` (0xb7be10), which
     ///      clears the byte +128 of the scalar freedom. Then for each term of the e node, the newest first: the term of
     ///      the variable gives the e node the status 11 (slot 29). Each other term becomes passive
@@ -254,14 +255,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that are not ported: a d node at the head of the cf list, and the d node of an other variable
-    /// that is not resolved (task K.6c).
+    /// For the path that is not ported: the d node of an other variable that is not resolved (task K.6c). Also for the
+    /// panics of [`Self::public_variable_resolve_dimension`].
     pub fn public_variable_resolve(&mut self, p: Id<Partition>, v: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         self.chain_resolve_common(p, v);
         let mut i = 0;
         while let Some(&cf) = self.active_cfs(v).get(i) {
-            let Cf::Equation(e) = cf else {
-                panic!("make_readout of the d node in DCM2_variable_g_node::resolve (0xb7cbf0) comes with task K.6c");
+            let e = match cf {
+                Cf::Equation(e) => e,
+                Cf::Dimension(d) => {
+                    self.public_variable_resolve_dimension(p, v, d, unknown);
+                    i += 1;
+                    continue;
+                }
             };
             if !matches!(self.e_nodes[e].equation.kind, EType::LINEAR | EType::RIGID_LINEAR) {
                 // Slot 75 (`set_undo_for_dynamic(0, 0, 1)`, 0xb7be10): the byte +128 of the scalar freedom.
@@ -384,17 +390,19 @@ impl<F: Application> System<F> {
     ///
     /// 1. A variable that is not `RESOLVED`, or with the root −1, gives `true`.
     /// 2. More than one active cf node: the t status 0 and `false`.
-    /// 3. The head of the active cf list gives the value through slot 94 (`required_value`). A failure with an active
-    ///    cf node gives the t status 0 and `false`. An angle variable wraps the value (not ported). A free variable
-    ///    with no active cf node keeps the value of the present state.
+    /// 3. The head of the active cf list gives the value through slot 94: `required_value` of an e node, or of a d
+    ///    node ([`Self::public_variable_dimension_value`]). A failure with an active cf node gives the t status 0 and
+    ///    `false`. An angle variable wraps the value (not ported). A free variable with no active cf node keeps the
+    ///    value of the present state.
     /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
-    /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0)
-    ///    does nothing while the head is an e node, and the status 11 becomes 13.
+    /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0,
+    ///    [`Self::public_variable_activate_transient_bonds`]) makes the bonds of a d node active if its cf node is the
+    ///    only active cf node. Then the status 11 becomes 13.
     ///
     /// # Panics
     ///
-    /// For a d node at the head of the cf list, for no cf node (the d node cf of `use_t_nodes`), and for an angle
-    /// variable (task K.6c).
+    /// For a dimension variable with no active cf node (the passive cf node of its d node, or `use_t_nodes`), and for
+    /// an angle variable (task K.6c).
     pub fn public_variable_compute(&mut self, v: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
             return true;
@@ -418,14 +426,26 @@ impl<F: Application> System<F> {
                 };
                 value
             }
+            // The cf node of the d node at the head: slot 94 of the d node (task X.7).
+            (Some(&Cf::Dimension(d)), _) => {
+                let Some(value) = self.public_variable_dimension_value(v, d) else {
+                    self.g_nodes[v].t_status[k] = TStatus::Failed;
+                    return false;
+                };
+                value
+            }
             // No active cf node and no d node: the cf node v4 is null, thus the value stays (v11 = v6, reading only).
             (None, None) => old,
-            _ => panic!("the compute of a variable from its d node (0xb7d2a0) comes with task K.6c"),
+            (None, Some(_)) => panic!(
+                "the compute of a variable with a passive cf node of its d node (+128, 0xb7d2a0) comes with task K.6c"
+            ),
         };
         if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
             self.mark_incremental(v);
         }
         self.public_variable_set_value(v, value);
+        // `restore_graph` (slot 186, 0xb7bd80): slot 214, then the status 11 becomes 13.
+        self.public_variable_activate_transient_bonds(v);
         if self.s_status(v) == RESOLVED {
             self.set_node_status(v, UNDER_DEF);
         }
