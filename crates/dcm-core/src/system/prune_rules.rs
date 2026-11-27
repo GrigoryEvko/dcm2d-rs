@@ -120,7 +120,7 @@
 //! |---|---|---|---|---|
 //! | `zero_triangle` (0xa261c0) of `DCM2_strip_zero_triangles` (line 969) | m1, m2, pg, ci, pt, mi, fi, pa | 6, 5, 9, 13, 8, 9, 10, 1 | 18, 15, 27, 159, 27, 51, 30, 3 | before `split_angular`, in the `re_evaluate` where the port stops |
 //! | 0x9e3690 (line 983) | m1 | 2 (one in the tenth and one in the eleventh `re_evaluate`) | 4 | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
-//! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
+//! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate` (the abort 4550). The rule has a port (the module `graph_rules`) |
 //! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 (one prune in each of the tenth and the eleventh `re_evaluate`) | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each of the first seven prunes from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
 //!
@@ -141,10 +141,9 @@
 //!   `esi` 8) between two free points with different identity classes (for example 20 and 21), with the system
 //!   dimension list as D. `collect_constraint_loops(0)` is `true` at 0xa3f205, thus the rule also makes a
 //!   `DCM2_constraint_loop` ("imply_identical_concentric_points"). In the next pass, the redundant CONCENTRIC of
-//!   `partition_concentrics` (0x48de50, the named panic of task L.3 in the module `prune`) gets `prune(14)`. The port
-//!   of the rule needs `prune_identity_class` (0x48d470) in `make_constraint` (the panic of task K.3 in
-//!   `partition::between_fixed`), the redundant CONCENTRIC, `collect_concentric_points` (0xa2b710),
-//!   `allowed_implication` (0x5e6f50), and the loop list of the partition.
+//!   `partition_concentrics` (0x48de50) gets `prune(14)`. The module `graph_rules::concentric_points` has the
+//!   measured acts (one in each of the seven `re_evaluate` calls from the seventh), and the module `prune` has the
+//!   prune of the redundant CONCENTRIC.
 //! - 0x9e3690 at the line 983 in `x2_comsol_model1`: the first loop (the TANGENT d nodes of `dimension_list`) calls
 //!   `add_implied_perpendicular` (0x9d9440), which makes a PERPENDICULAR (0x5f12d0, `esi` 5) between two lines with
 //!   the identity classes 9 and 7. The functions `add_implied_perpendicular4` to `8` give 0. The call at the line 1683

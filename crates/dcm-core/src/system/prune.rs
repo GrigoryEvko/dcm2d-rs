@@ -12,13 +12,14 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::partition::BetweenFixed;
 use super::pp_alignment::PpAlignmentHandler;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
 
 /// The bit of d node +296 for an identity: a COINCIDENT between two geometries of the same type.
 const D_IDENTITY: u32 = 1;
@@ -758,20 +759,12 @@ impl<F: Application> System<F> {
     /// a node with a different class stops. Then the node gets a1. A fixed or frozen node (+140 ≤ 1) then runs
     /// [`Self::fixed_identities`] (lines 84 to 108). `my_set` is null in the slice.
     ///
-    /// Then the loop over the active bonds from the head, without the bond of `from`, for the d nodes with the bit
-    /// 2 of +296 equal to `a2`: a CONCENTRIC to a node of the class a1 or of the mark is redundant, and a
-    /// CONCENTRIC to a different node and an identity recurse. A CONCENTRIC between two points is an identity of
-    /// the type 6 (`just_constructed`). The loop of the original counts the visited bonds against the active
-    /// count (+16), which it reads again after each recursion. A recursion of the slice changes no bond, thus the
-    /// loop visits the first active bonds once each.
-    ///
-    /// The first pass (`a2` true) reads only the between-fixed d nodes (bit 2 of +296): a between-fixed CONCENTRIC
-    /// gives its class to the partner.
+    /// Then the loop over the active bonds ([`Self::concentric_bonds`]). The first pass (`a2` true) reads only the
+    /// between-fixed d nodes (bit 2 of +296): a between-fixed CONCENTRIC gives its class to the partner.
     ///
     /// # Panics
     ///
-    /// For a redundant CONCENTRIC: `DCM2_d_node::prune(PRUNED)` (slot 58, 0x4145f0) makes the two bonds passive and
-    /// moves the cursor of the loop (task L.3).
+    /// As [`Self::concentric_bonds`].
     fn partition_concentrics(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
         let class = self.g_nodes[g].classes[1];
         let mark = a1 + 1;
@@ -799,23 +792,99 @@ impl<F: Application> System<F> {
             }
         }
         self.g_nodes[g].classes[1] = a1;
-        for h in self.active_bonds(g) {
-            let d = self.bonds[h].d_node;
-            if Some(d) == from || a2 != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
-                continue;
-            }
-            let other = self.other_node(h);
-            if self.d_nodes[d].kind.0 == CONCENTRIC {
-                let other_class = self.g_nodes[other].classes[1];
-                if other_class == a1 || other_class == mark {
-                    not_in_slice("the redundant CONCENTRIC of partition_concentrics", 0x48_de50, "L.3");
-                }
-                self.partition_concentrics(other, a1, a2, Some(d));
-            } else if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                self.partition_concentrics(other, a1, a2, Some(d));
-            }
-        }
+        self.concentric_bonds(g, a1, a2, from);
         true
+    }
+
+    /// The loop of `partition_concentrics` (0x48de50, decompiled lines 115 to 185) over the active bonds of `g` from
+    /// the head, without the bond of `from`, for the d nodes with the bit 2 of +296 equal to `a2`. O(b) for b bonds,
+    /// plus the recursion.
+    ///
+    /// A CONCENTRIC to a node of the class a1 or of the mark a1 + 1 is redundant, and a CONCENTRIC to a different node
+    /// and an identity recurse. A CONCENTRIC between two points is an identity of the type 6 (`just_constructed`).
+    ///
+    /// The loop counts the visited bonds against the active count (+16), which it reads again after each recursion and
+    /// each prune. A recursion can prune a bond of `g` (measured in `x2_comsol_circles`: the walk from the point F goes
+    /// through the new IDENTICAL of `DCM2_imply_identical_concentric_points` and back to the circle of F, which prunes
+    /// the CONCENTRIC of F), thus the loop follows the cursor of the original. For a redundant CONCENTRIC, the loop
+    /// keeps the next bond, calls slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0, measured), and continues from the
+    /// bond before the kept one: the passive bond goes to the tail of the list. The count increases only if the prune
+    /// gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a redundant CONCENTRIC in the first pass (`DCM2_d_node::make_passive`, 0x4077b0), and as
+    /// [`Self::prune_redundant_concentric`]: task L.3.
+    fn concentric_bonds(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) {
+        let mark = a1 + 1;
+        let list = self.g_nodes[g].bonds;
+        let mut active = self.g_nodes[g].bond_counts.0[0];
+        let mut visited = 0;
+        let mut cursor = self.bond_lists[list].head();
+        while let Some(h) = cursor.filter(|_| active > 0) {
+            let d = self.bonds[h].d_node;
+            let mut h = h;
+            if Some(d) == from || a2 != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
+                visited += 1;
+            } else {
+                let other = self.other_node(h);
+                let other_class = self.g_nodes[other].classes[1];
+                let concentric = self.d_nodes[d].kind.0 == CONCENTRIC;
+                if concentric && (other_class == a1 || other_class == mark) {
+                    assert!(
+                        !a2,
+                        "DCM2_d_node::make_passive of a redundant CONCENTRIC in the first pass of partition_concentrics \
+                         (0x48de50) comes with task L.3"
+                    );
+                    let next = self.next_bond(h);
+                    visited += i32::from(!self.prune_redundant_concentric(d));
+                    h = self.bonds[next]
+                        .links
+                        .prev()
+                        .expect("a bond of a circular list has a previous bond");
+                } else {
+                    visited += 1;
+                    if concentric || self.d_nodes[d].flags & D_IDENTITY != 0 {
+                        self.partition_concentrics(other, a1, a2, Some(d));
+                    }
+                }
+                active = self.g_nodes[g].bond_counts.0[0];
+            }
+            cursor = (visited < active).then(|| self.next_bond(h));
+        }
+    }
+
+    /// The next bond of `h` in the circular bond list (h +16). O(1).
+    fn next_bond(&self, h: Id<Bond>) -> Id<Bond> {
+        self.bonds[h]
+            .links
+            .next()
+            .expect("a bond of a circular list has a next bond")
+    }
+
+    /// Slot 58 of a redundant CONCENTRIC of `partition_concentrics` (0x48e0c0): `DCM2_d_node::prune(14)` (0x4145f0).
+    /// The result is the result of `prune_without_t_nodes(14)` (0x4144f0). O(1).
+    ///
+    /// Measured in the seven prunes of `x2_comsol_circles`: the slot is 0x4145f0, the helper object (+288) is null, and
+    /// the result is `true`. The port has no t node at the bonds (+80), thus `in_parallel_with_dependence` and the t
+    /// node steps do not occur.
+    ///
+    /// # Panics
+    ///
+    /// For a helper object (+288, slot 13 of the helper) and for the result `false`: task L.3.
+    fn prune_redundant_concentric(&mut self, d: Id<DNode>) -> bool {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a redundant CONCENTRIC with a helper object (+288) in \
+             partition_concentrics (0x48de50) comes with task L.3"
+        );
+        let pruned = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+        assert!(
+            pruned,
+            "a prune of a redundant CONCENTRIC with the result false in partition_concentrics (0x48de50) comes with \
+             task L.3"
+        );
+        pruned
     }
 
     /// The loop of a fixed or frozen node of `partition_concentrics` (decompiled lines 88 to 106): a do-while over
@@ -1549,5 +1618,58 @@ mod tests {
         // The flood of the mark goes through the concentric.
         s.concentric_unbreakable_class(g[0], 3);
         assert_eq!(s.g_nodes[g[1]].classes[1], 3);
+    }
+
+    /// The cycle of `x2_comsol_circles` after `DCM2_imply_identical_concentric_points`: a circle C, the free points F
+    /// and q with a CONCENTRIC to C each, and an IDENTICAL of F and q at the head of the bond list of F. Return the
+    /// system, the nodes [C, F, q], and the d nodes [C–F, C–q, F–q].
+    fn concentric_cycle() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        app.shapes.insert(3, Shape::Point([0.0, 0.0]));
+        app.dimensions.insert(10, (DType::Concentric, 0.0));
+        app.dimensions.insert(11, (DType::Concentric, 0.0));
+        app.dimensions.insert(12, (DType::Coincident, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [c, f, q] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        let d = [(10, c, f), (11, c, q), (12, f, q)]
+            .map(|(a, g1, g2)| s.add_d(AppPtr::from_addr(a), g1, g2).expect("a d node"));
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        (s, [c, f, q], d)
+    }
+
+    #[test]
+    fn a_walk_back_to_the_start_prunes_the_redundant_concentric_once() {
+        let (mut s, [c, f, q], [cf, cq, fq]) = concentric_cycle();
+        let head = s.bond_lists[s.g_nodes[f].bonds].head().expect("a bond");
+        assert_eq!(
+            s.bonds[head].d_node, fq,
+            "the IDENTICAL is at the head of the bonds of F"
+        );
+        assert!(s.partition_concentrics(f, 17, false, None));
+        // F, q, and C get the class 17. The walk goes from F through the IDENTICAL to q, then to C, where the
+        // CONCENTRIC to F is redundant: it gets the status 14, and its two bonds become passive. The loop of F then
+        // stops, because its active count decreased: a second prune of the same d node does not occur.
+        assert_eq!([c, f, q].map(|g| s.g_nodes[g].classes[1]), [17; 3]);
+        assert_eq!(s.d_status(cf), NodeStatus::Pruned as i32);
+        assert!(s.d_nodes[cf].bonds.iter().all(|&h| s.bonds[h].passive));
+        assert!(
+            [cq, fq]
+                .iter()
+                .all(|&d| s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive))
+        );
+        assert_eq!([c, f, q].map(|g| s.g_nodes[g].bond_counts.0[0]), [1, 1, 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::make_passive of a redundant CONCENTRIC in the first pass")]
+    fn a_redundant_concentric_of_the_first_pass_stops() {
+        let (mut s, [_, f, _], d) = concentric_cycle();
+        for x in d {
+            s.d_nodes[x].flags |= D_BETWEEN_FIXED;
+        }
+        let _ = s.partition_concentrics(f, 17, true, None);
     }
 }
