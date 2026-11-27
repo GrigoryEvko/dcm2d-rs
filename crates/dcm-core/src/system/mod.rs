@@ -85,6 +85,7 @@ pub mod symmetric_pair;
 pub mod symmetry_rules;
 #[cfg(test)]
 pub(crate) mod test_app;
+pub mod type_classes;
 pub mod undo;
 pub mod undo_dynamic;
 pub mod variable_output;
@@ -495,6 +496,9 @@ pub struct System<F> {
     /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
     /// [`relative_transform`].
     pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
+    /// The type classes of all partitions (`DCM2_types_tables` of each global data, notes section 124). Refer to
+    /// [`type_classes`].
+    pub type_classes: type_classes::TypeClasses,
 }
 
 impl<F: Application> System<F> {
@@ -557,6 +561,7 @@ impl<F: Application> System<F> {
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
+            type_classes: type_classes::TypeClasses::default(),
         }
     }
 }
