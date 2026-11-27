@@ -24,7 +24,7 @@
 //! | `UNIFY_STATUSES` | 3 (removed) |
 //! | `SPLIT_CHILD_STATUS` | 1 (removed) |
 //! | [`PP_ALIGNMENT_FREE_STAGE`] | 6 |
-//! | [`CHAIN_VARIABLE_SOLVED_STATUS`] | 4 |
+//! | `CHAIN_VARIABLE_SOLVED_STATUS` | 4 (removed) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -80,8 +80,15 @@
 //! the s status of the higher rank of its slots 0 and 1 in its three slots. A solve writes the s statuses again, thus
 //! only a constraint balance shows the difference. No new row showed.
 //!
-//! The 6 rows of the root lock bit 0x00800000 have the measured cause [`PP_ALIGNMENT_FREE_STAGE`], and the 4 rows of
-//! the chain variable of `k6_chain_four` and `k6_square` have the measured cause [`CHAIN_VARIABLE_SOLVED_STATUS`].
+//! The 6 rows of the root lock bit 0x00800000 have the measured cause [`PP_ALIGNMENT_FREE_STAGE`].
+//!
+//! The scalar freedom of the chain variable (task B.2, part f) removed the 4 rows of `CHAIN_VARIABLE_SOLVED_STATUS`:
+//! the s status 13 (the port had 11) and the status 11 (the port had 10) of the variable g node of the chain of
+//! `k6_chain_four` and `k6_square`. The port gave the slot 102 of `DCM2_variable_g_node` (0xb4bb30) only to a public
+//! variable, and the variable of a chain kept one value. The variable of a chain now keeps the five transforms of
+//! its scalar freedom, and it gets the slots 102, 239 (0xb7e220), 243 (0xb7e280), and 244 (0xb7eb30) of its class.
+//! Measured with `gdb` in `k6_chain_four`: the value 0x4012f9422c23c47e in the state 4 and 0x4012fa6e9a2fda2c in the
+//! state 5 (`at` = 5) give 13, and the jiggle of the variable takes the numerator 2 of the jiggler. No new row showed.
 //!
 //! The split child of `make_split_child` (0x9c06d0, task X.6, part d) removed the row of the order of the unresolved
 //! list after step 62 of `c8_over_defined_rectangle`. The node at the position 2 is the split child of the fixed point
@@ -119,32 +126,10 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 pub const PP_ALIGNMENT_FREE_STAGE: &str =
     "DCM2_pp_alignment_handler::free_stage (0x85de10) and set_roots (0x85c890) have no port (task X.6)";
 
-/// The cause of the s status and the status of the chain variable g node (task X.6, part d): the port gives no
-/// `set_solved_status` to the variable of a chain.
-///
-/// Measured with `gdb` in `k6_chain_four` (the same in each of the two solves): the variable with no application
-/// pointer gets slot 102 of its class (`DCM2_variable_g_node::set_solved_status`, 0xb4bb30) with `at` = 5 (option
-/// 17703 is 0). Its value is 4.7434164902525691 (0x4012f9422c23c47e) in the state 4 and 4.7445625392634092
-/// (0x4012fa6e9a2fda2c) in the state 5, thus the difference 0.00115 is more than the tolerance 2.22e-12, and the s
-/// status of the state 4 becomes 13 (the public status 11). +508 does not change (−1). In `k6_square`, the two values
-/// are 3.0413812651491101 and 3.0435991259454154.
-///
-/// The port calls this slot only for a public variable (`is_public_variable`), and the generic slot 102 (0xb4b960)
-/// does not change a node that is not a geometry. A fix needs the five transforms of the scalar freedom of the chain
-/// variable (`VariableData` of `system::chain::variable` keeps one value) and the slots 239 (0xb7e220) and 243
-/// (0xb7e280) of the chain variable, as the public variable has them (task X.6, open, in the files of the variable
-/// task).
-pub const CHAIN_VARIABLE_SOLVED_STATUS: &str =
-    "the chain variable gets no DCM2_variable_g_node::set_solved_status (0xb4bb30) in the port (task X.6)";
-
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("k6_chain_four", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", CHAIN_VARIABLE_SOLVED_STATUS),
-    ("k6_chain_four", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", CHAIN_VARIABLE_SOLVED_STATUS),
-    ("k6_square", "s_status after step 8, partition 0, list resolved, position 2, node 0: original [13, 11, 11], port [11, 11, 11]", CHAIN_VARIABLE_SOLVED_STATUS),
-    ("k6_square", "status after step 8, partition 0, list resolved, position 2, node 0: original 11, port 10", CHAIN_VARIABLE_SOLVED_STATUS),
     ("p4_linear_pattern", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
     ("p4_linear_pattern_numeric", "data_flags after step 14, partition 0, list system_dimensions, position 4, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),
     ("x2_comsol_circles", "data_flags after step 215, partition 2, list system_dimensions, position 2, node 0: original 0x228000d0, port 0x220000d0", PP_ALIGNMENT_FREE_STAGE),

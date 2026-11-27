@@ -308,8 +308,9 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_solved_status(f, at)` (slot 102, 0xb4b960): the internal status 13 if the under-defined
     /// bits c are more than 0 (signed), else 12, and +508 = c. O(1).
     pub fn set_solved_status(&mut self, g: Id<GNode>, f: bool, at: ApplyState) {
-        if self.is_public_variable(g) {
-            self.public_variable_set_solved_status(g, f, at);
+        // Slot 102 of a public variable and of the variable of a chain is 0xb4bb30.
+        if self.is_variable_g(g) {
+            self.variable_g_set_solved_status(g, f, at);
             return;
         }
         if self.g_nodes[g].equal_size.is_some() {
