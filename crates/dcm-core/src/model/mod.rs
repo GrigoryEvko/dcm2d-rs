@@ -26,6 +26,7 @@ pub mod dimension;
 pub mod geometry;
 pub mod heap;
 pub mod help_parameter;
+pub mod help_vector;
 pub mod kinds;
 pub mod list;
 pub mod spline;
