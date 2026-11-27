@@ -214,6 +214,10 @@ pub struct SplineGeometry {
     pub previous: BsCurve,
     /// The curve of the `DCM2_spl_2d` "inter" (+2104): `inter_eq_current` (0x5dd300) copies the current curve into it
     pub inter: BsCurve,
+    /// The bond (+8) of each control point info: the first bond (on the spline) of the DEPENDENCE that
+    /// `process_spline` (0x9a07a0) makes, else `None`. `control_point(i)` (0x987ec0) gives the g node of the other
+    /// bond. Refer to [`super::spline_process`].
+    pub control_bonds: Vec<Option<Id<super::nodes::Bond>>>,
 }
 
 impl SplineGeometry {
@@ -238,6 +242,7 @@ impl SplineGeometry {
             control_nodes: Vec::new(),
             previous: BsCurve::new(0, Vec::new(), Vec::new()),
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
+            control_bonds: Vec::new(),
         }
     }
 }
@@ -343,6 +348,18 @@ impl<F: Application> System<F> {
         self.geometry(g)
             .spline
             .as_deref()
+            .expect("the g node is a spline (type 5)")
+    }
+
+    /// The spline data of the g node `g` for a change.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is not a spline.
+    pub(crate) fn spline_mut(&mut self, g: Id<GNode>) -> &mut SplineGeometry {
+        self.geometry_mut(g)
+            .spline
+            .as_deref_mut()
             .expect("the g node is a spline (type 5)")
     }
 
@@ -591,6 +608,7 @@ impl<F: Application> System<F> {
                 })
                 .collect()
         };
+        spline.control_bonds = vec![None; n];
         spline.mask |= m;
         spline.periodic = false;
         let points = vectors
@@ -1409,11 +1427,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints) of a spline")]
-    fn the_pre_process_of_a_spline_stops() {
+    #[should_panic(expected = "the first loop of underdefined_system_nodes (0x636420) of a spline")]
+    fn the_stop_at_the_splines_names_its_step() {
         let mut s = system();
         let _ = s.add_spline_g(AppPtr::from_addr(9), &vectors());
-        s.stop_at_splines("process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints)");
+        s.stop_at_splines("the first loop of underdefined_system_nodes (0x636420)");
     }
 
     #[test]

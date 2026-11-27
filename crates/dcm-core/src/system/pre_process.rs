@@ -73,8 +73,8 @@ impl<F: Application> System<F> {
     /// 14. `process_degenerate_e_nodes` (0x62d480): it walks the e node list (+184). The slice has no e node.
     /// 15. `prune_identity` (0x632cd0): ported (`System::prune_identity` in `partition/identity.rs`). The result goes to +2508
     ///     (`PlanState::identity_count`), which the constructor of a split child reads.
-    /// 16. `process_spline_g_nodes` (0x9a3d80) and `process_conic_g_nodes` (0x312420): they return if the global
-    ///     data counts +28 (splines) and +32 (conics) are 0.
+    /// 16. `process_spline_g_nodes` (0x9a3d80): refer to the module `spline_process`. `process_conic_g_nodes`
+    ///     (0x312420) returns if the global data count +32 (conics) is 0.
     /// 17. `process_conic_circular` (0x30a0e0): slot 154 (`conic_circular_r_node`, 0x287ab0) of a plain r node is
     ///     null.
     /// 18. `process_non_rigid_sets`: only if the global data counts +104, +108, and +112 (the sets) are not all 0.
@@ -100,13 +100,13 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 4 | 7),
             "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
         );
-        self.stop_at_splines("process_spline_g_nodes (0x9a3d80, step 16 of pre_process_constraints)");
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
         self.process_midpoint_constraints(p);
         self.mark_unresolvable_identities(p);
         self.partitions[p].plan.identity_count = self.prune_identity(p);
+        self.process_spline_g_nodes(p);
         self.mark_unresolvable_equal_distances(p);
         self.preprocess_pp_aligned(p);
     }
