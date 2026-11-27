@@ -5,12 +5,13 @@ use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::nodes::GNode;
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
 /// The bit of +296 of a d node for an identity bond (`set_identity`).
 const D_IDENTITY: u32 = 1;
-/// The bit of +296 of a d node that the identity walk reads as a separate case.
+/// The bit of +296 of a d node between two fixed geometries (the value 2): the identity walk reads it as a separate
+/// case.
 const D_FLAG_2: u32 = 2;
 /// The constraint type 72 that is an identity bond also without the bit 1.
 const IDENTITY_TYPE: i32 = 72;
@@ -67,21 +68,22 @@ impl<F: Application> System<F> {
     /// The steps:
     ///
     /// 1. With an empty unknown list of main, the function stops.
-    /// 2. `reset_identity_class` (0x724ff0) writes 0 into +144 of each node of the list. The pass for the fixed and
-    ///    frozen nodes (the bool 1) runs only if the counts of the global data are more than 0, and the second reset
-    ///    clears its classes. Its other effect, the prune of a cycle, is the stop of `assert_no_identity_cycle`.
-    /// 3. Each node of the list, from the head: `partition_identities(g, n, false)` (0x48d7e0) with the case of its
+    /// 2. `reset_identity_class` ([`Self::reset_identity_classes`]) writes 0 into +144 of each node of the list.
+    /// 3. If the global data has a fixed or a frozen node (+0 or +4 more than 0), the first pass: each fixed or frozen
+    ///    node (+140 is 0 or 1) of the list, from the head, gets `partition_identities(g, n, true)`. That pass follows
+    ///    only the between-fixed identities (the bits 1 and 2 of d +296), and its classes go at the second reset. Its
+    ///    only other effect is `make_passive` of a redundant between-fixed identity, which stops the port.
+    /// 4. Each node of the list, from the head: `partition_identities(g, n, false)` (0x48d7e0) with the case of its
     ///    type ([`identity_case`]). For the walk, a node with the class 0 gets the next number from 1, and
-    ///    `prune_identity_class` (0x48d470) gives the same number to each node that an active identity bond connects:
-    ///    the type 72, or the bit 1 of d +296. A set gets the next number with no walk, and a star node gets −1 and
-    ///    no number. The parametric types 4 to 6 (`DCM2_partition_parametric_identities`) are not in the slice: the
-    ///    port gives them the walk.
-    /// 4. Each node of the resolved list of main gets the next number.
+    ///    `prune_identity_class` (0x48d470, [`Self::prune_identity_class`]) gives the same number to each node that an
+    ///    active identity bond connects. A set gets the next number with no walk, and a star node gets −1 and no
+    ///    number. The parametric types 4 to 6 (`DCM2_partition_parametric_identities`) are not in the slice: the port
+    ///    gives them the walk.
+    /// 5. Each node of the resolved list of main gets the next number.
     ///
     /// # Panics
     ///
-    /// For an active identity bond with the bit 2 of d +296: the second walk of `prune_identity_class` and
-    /// `identity_unbreakable_class` (0x48ca40) are not ported (task K.3).
+    /// As [`Self::prune_identity_class`] (task K.3).
     pub(super) fn write_identity_classes(&mut self) {
         self.prune_identity(self.main);
     }
@@ -99,32 +101,21 @@ impl<F: Application> System<F> {
         if nodes.is_empty() {
             return 0;
         }
-        for &g in &nodes {
-            self.g_nodes[g].identity_class = 0;
+        self.reset_identity_classes(p);
+        let data = &self.partitions[p].global_data;
+        if data.fixed > 0 || data.frozen > 0 {
+            let mut next = 1;
+            for &g in &nodes {
+                // The unsigned compare of +140 (`<= 1u`): the fixed (0) and the frozen (1) nodes.
+                if (0..=1).contains(&self.g_nodes[g].fixed.0) {
+                    next = self.partition_identities(g, next, true);
+                }
+            }
+            self.reset_identity_classes(p);
         }
         let mut next = 1;
         for &g in &nodes {
-            let kind = self.geometry(g).kind.0;
-            let case = if (4..=6).contains(&kind) {
-                IdentityCase::Walk
-            } else {
-                identity_case(kind)
-            };
-            match case {
-                IdentityCase::Walk => {
-                    if self.g_nodes[g].identity_class != 0 {
-                        continue;
-                    }
-                    self.fill_identity_class(g, next);
-                    next += 1;
-                }
-                IdentityCase::Own => {
-                    self.g_nodes[g].identity_class = next;
-                    next += 1;
-                }
-                IdentityCase::None => self.g_nodes[g].identity_class = -1,
-                IdentityCase::Skip => {}
-            }
+            next = self.partition_identities(g, next, false);
         }
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
             self.g_nodes[g].identity_class = next;
@@ -133,25 +124,161 @@ impl<F: Application> System<F> {
         next
     }
 
-    /// The walk of `prune_identity_class(g, class, false, d)` (0x48d470): the node and each node that an active
-    /// identity bond connects get the class. O(n + bonds) in the class.
-    fn fill_identity_class(&mut self, start: Id<GNode>, class: i32) {
-        let mut stack = vec![start];
-        while let Some(g) = stack.pop() {
-            if self.g_nodes[g].identity_class == class {
+    /// `DCM2_ds_g_node_list::reset_identity_class()` (0x724ef0) on the unknown list of `p`: +144 of each node is 0.
+    /// The original also resets the members of a set (slot 26), and the slice has no set. O(n).
+    ///
+    /// `prune_identity` calls it, and `prune_overconstrained` calls it at its start (0x64447c, measured with `gdb` in
+    /// `x2_comsol_pattern`: the classes of the two identical fixed lines are 0 at `make_identical`).
+    pub(crate) fn reset_identity_classes(&mut self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            self.g_nodes[g].identity_class = 0;
+        }
+    }
+
+    /// `DCM2_g_node::partition_identities(g, n, a2)` (0x48d7e0) with the case of the type of g ([`identity_case`]).
+    /// The result is the next class number. The parametric types 4 to 6 get the walk (refer to
+    /// [`Self::prune_identity`]). O(n + bonds) in the class.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_identity_class`].
+    fn partition_identities(&mut self, g: Id<GNode>, n: i32, a2: bool) -> i32 {
+        let kind = self.geometry(g).kind.0;
+        let case = if (4..=6).contains(&kind) {
+            IdentityCase::Walk
+        } else {
+            identity_case(kind)
+        };
+        match case {
+            IdentityCase::Walk => n + i32::from(self.prune_identity_class(g, n, a2, None)),
+            IdentityCase::Own => {
+                self.g_nodes[g].identity_class = n;
+                n + 1
+            }
+            IdentityCase::None => {
+                self.g_nodes[g].identity_class = -1;
+                n
+            }
+            IdentityCase::Skip => n,
+        }
+    }
+
+    /// `DCM2_g_node::prune_identity_class(g, a1, a2, from)` (0x48d470): give the class `a1` to `g` and to each node
+    /// that an identity bond connects. The result is `false` with no change if `from` is null and the class of g is not
+    /// 0, or if `from` is set and the class of g is `a1`. O(n + bonds) in the class.
+    ///
+    /// m is −|a1|, the mark of the class. An identity bond has the type 72 or bit 0 of d +296. A between-fixed bond
+    /// has bit 1 of d +296 (the value 2). With `a2` false:
+    ///
+    /// 1. If the class of g is not m: g gets m. Each of the first c bonds of g (c is the active count, +16) with an
+    ///    unbreakable d node (bits 0 and 1) whose other node o has a class that is not m: o gets m, and
+    ///    `identity_unbreakable_class(x, m)` ([`Self::identity_unbreakable_class`]) runs on the other node x of each
+    ///    unbreakable bond of o.
+    /// 2. g gets `a1`. If g is fixed or frozen (+140 is 0 or 1), or `my_set(g)` is not null (no set in the slice): each
+    ///    of the first c bonds to the first passive one (+52) with a between-fixed d node, whose other node has the
+    ///    class m, gets `prune_identity_class(other, a1, false, d)`.
+    ///
+    /// With `a2` true, g gets `a1` and steps 1 and 2 do not occur. Then the walk (both values): each of the first c
+    /// bonds (the original reads c again after each recursion) whose d node is not `from`, is an identity, and is
+    /// between fixed if and only if `a2` is true. If the class of the other node is not `a1` and not m,
+    /// `prune_identity_class(other, a1, a2, d)`. Else the d node is redundant: `make_passive` with `a2`, or slot 58
+    /// (`prune(14)`) without it.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: the two fixed lines of the IDENTICAL of `add_identicals` (the flags
+    /// 0x103) get one class in the first `prune_identity` of `prune_overconstrained`.
+    ///
+    /// # Panics
+    ///
+    /// For a redundant identity: the prune (slot 58) and `make_passive` in this walk are not ported (task K.3).
+    fn prune_identity_class(&mut self, g: Id<GNode>, a1: i32, a2: bool, from: Option<Id<DNode>>) -> bool {
+        let own = self.g_nodes[g].identity_class;
+        let stop = match from {
+            Some(_) => a1 == own,
+            None => own != 0,
+        };
+        if stop {
+            return false;
+        }
+        let mark = a1.wrapping_abs().wrapping_neg();
+        if a2 {
+            self.g_nodes[g].identity_class = a1;
+        } else {
+            if mark != own {
+                self.g_nodes[g].identity_class = mark;
+                for h in self.active_bonds(g) {
+                    if !self.unbreakable_identity(h) {
+                        continue;
+                    }
+                    let o = self.other_node(h);
+                    if self.g_nodes[o].identity_class == mark {
+                        continue;
+                    }
+                    self.g_nodes[o].identity_class = mark;
+                    for h2 in self.active_bonds(o) {
+                        if self.unbreakable_identity(h2) {
+                            self.identity_unbreakable_class(self.other_node(h2), mark);
+                        }
+                    }
+                }
+            }
+            let fixed_or_frozen = (0..=1).contains(&self.g_nodes[g].fixed.0);
+            self.g_nodes[g].identity_class = a1;
+            if fixed_or_frozen {
+                for h in self.active_bonds(g) {
+                    if self.bonds[h].passive {
+                        break;
+                    }
+                    let d = self.bonds[h].d_node;
+                    if self.d_nodes[d].flags & D_FLAG_2 == 0 {
+                        continue;
+                    }
+                    let o = self.other_node(h);
+                    if self.g_nodes[o].identity_class == mark {
+                        self.prune_identity_class(o, a1, false, Some(d));
+                    }
+                }
+            }
+        }
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            let identity = node.kind.0 == IDENTITY_TYPE || node.flags & D_IDENTITY != 0;
+            if Some(d) == from || !identity || a2 != (node.flags & D_FLAG_2 != 0) {
                 continue;
             }
-            self.g_nodes[g].identity_class = class;
-            for h in self.active_bonds(g) {
-                let d = &self.d_nodes[self.bonds[h].d_node];
-                if d.kind.0 != IDENTITY_TYPE && d.flags & D_IDENTITY == 0 {
-                    continue;
+            let o = self.other_node(h);
+            let class = self.g_nodes[o].identity_class;
+            assert!(
+                class != a1 && class != mark,
+                "the prune of a redundant identity (make_passive or slot 58) in prune_identity_class (0x48d470) comes \
+                 with task K.3"
+            );
+            self.prune_identity_class(o, a1, a2, Some(d));
+        }
+        true
+    }
+
+    /// `true` if the d node of the bond `h` is an unbreakable identity: the bits 0 and 1 of d +296 (an identity
+    /// between fixed geometries). O(1).
+    fn unbreakable_identity(&self, h: Id<Bond>) -> bool {
+        self.d_nodes[self.bonds[h].d_node].flags & (D_IDENTITY | D_FLAG_2) == D_IDENTITY | D_FLAG_2
+    }
+
+    /// `identity_unbreakable_class(g, a2)` (0x48ca40, static): if the class of g is not `a2`, g gets `a2`, and the
+    /// function runs again on the other node of each of the first c bonds of g with an unbreakable identity (refer to
+    /// [`Self::unbreakable_identity`]). The original unrolls four levels of the recursion. Only the classes change,
+    /// thus the sequence of the walk has no effect. O(n + bonds) in the class.
+    fn identity_unbreakable_class(&mut self, g: Id<GNode>, a2: i32) {
+        let mut stack = vec![g];
+        while let Some(x) = stack.pop() {
+            if self.g_nodes[x].identity_class == a2 {
+                continue;
+            }
+            self.g_nodes[x].identity_class = a2;
+            for h in self.active_bonds(x) {
+                if self.unbreakable_identity(h) {
+                    stack.push(self.other_node(h));
                 }
-                assert!(
-                    d.flags & D_FLAG_2 == 0,
-                    "an identity bond with the bit 2 of d +296 needs identity_unbreakable_class (0x48ca40): task K.3"
-                );
-                stack.push(self.other_node(h));
             }
         }
     }
@@ -163,9 +290,12 @@ mod tests {
     use dcm_types::enums::DType;
 
     use super::{IdentityCase, identity_case};
-    use crate::model::kinds::GeometryKind;
+    use crate::model::arena::Id;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::nodes_of;
     use crate::system::System;
+    use crate::system::nodes::GNode;
+    use crate::system::partition::BetweenFixed;
     use crate::system::test_app::{Shape, TestApp};
 
     #[test]
@@ -212,5 +342,79 @@ mod tests {
         let classes: Vec<i32> = unknown.iter().map(|&x| s.g_nodes[x].identity_class).collect();
         assert_eq!(classes, [-1, 1, 2, 3, 4], "the measured class 4 of the pattern node");
         assert_eq!(next, 5);
+    }
+
+    /// The fixed lines 1, 2, and 3 (all on the x axis) in main, with an unbreakable identity (the COINCIDENT of
+    /// `make_identical`, flags 0x103) for each pair of `pairs`. Return the system and the g nodes.
+    fn lines_with_identities(pairs: &[(usize, usize)]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, x) in [(1, 1.0), (2, 2.0), (3, 3.0)] {
+            s.app.shapes.insert(a, Shape::Line([x, 0.0], [1.0, 0.0]));
+        }
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        for &x in &g {
+            s.fix(x);
+        }
+        let main = s.main;
+        let b = BetweenFixed {
+            system: main,
+            list: s.temporary_d_list(main),
+            in_partition: false,
+        };
+        for &(i, j) in pairs {
+            let d = s.make_between_fixed(b, g[i - 1], g[j - 1], ConstraintKind::COINCIDENT);
+            assert_eq!(s.d_nodes[d].flags, 0x103);
+        }
+        (s, g)
+    }
+
+    #[test]
+    fn an_unbreakable_identity_joins_the_classes_of_two_fixed_lines() {
+        // Main holds [3, 2, 1]. As measured in x2_comsol_pattern: the identity of the lines 1 and 2 gives them one
+        // class, and the class of the first node of the pair in the list is the class of the two.
+        let (mut s, g) = lines_with_identities(&[(1, 2)]);
+        for &x in &g {
+            s.g_nodes[x].identity_class = 9;
+        }
+        let next = s.prune_identity(s.main);
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [2, 2, 1]);
+        assert_eq!(next, 3);
+        s.reset_identity_classes(s.main);
+        assert!(g.iter().all(|&x| s.g_nodes[x].identity_class == 0));
+    }
+
+    #[test]
+    fn identity_unbreakable_class_follows_each_unbreakable_identity() {
+        let (mut s, g) = lines_with_identities(&[(1, 2), (2, 3)]);
+        s.identity_unbreakable_class(g[0], -7);
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [-7, -7, -7]);
+        // A node with the class stops the walk.
+        let (mut s, g) = lines_with_identities(&[(1, 2), (2, 3)]);
+        s.g_nodes[g[1]].identity_class = -7;
+        s.identity_unbreakable_class(g[0], -7);
+        assert_eq!(s.g_nodes[g[2]].identity_class, 0);
+    }
+
+    #[test]
+    fn a_chain_of_unbreakable_identities_gets_one_class_in_the_second_pass() {
+        let (mut s, g) = lines_with_identities(&[(1, 2), (2, 3)]);
+        assert!(s.prune_identity_class(g[2], 4, false, None));
+        let classes: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].identity_class).collect();
+        assert_eq!(classes, [4, 4, 4]);
+        assert!(
+            !s.prune_identity_class(g[2], 5, false, None),
+            "a node with a class gives false"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the prune of a redundant identity (make_passive or slot 58) in prune_identity_class")]
+    fn a_cycle_of_unbreakable_identities_stops_in_the_first_pass() {
+        let (mut s, _) = lines_with_identities(&[(1, 2), (2, 3), (1, 3)]);
+        let main = s.main;
+        s.partitions[main].global_data.fixed = 3;
+        s.prune_identity(main);
     }
 }

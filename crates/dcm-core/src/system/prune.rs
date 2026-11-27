@@ -135,7 +135,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice, in the order of the original:
     ///
-    /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
+    /// 1. `reset_identity_class` of the unknown list (slot 8 at 0x64447c, `reset_identity_classes`). The
+    ///    temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
     /// 2. `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (line 415, [`Self::initialise_type_classes`]) with the
     ///    reads of the part children, then `add_identicals(d_fixed_eq)` (line 424).
@@ -162,6 +163,8 @@ impl<F: Application> System<F> {
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.guard_geometry_count_rules(p);
+        // Slot 8 of the unknown list (0x64447c): `DCM2_ds_g_node_list::reset_identity_class`.
+        self.reset_identity_classes(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
