@@ -327,7 +327,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::allowed_implication(a1)` (0x5e6f50) of `g`: `false` if the two nodes are fixed (+140 is 0). Else
     /// `false` if the two nodes are unmovable (slot 94, [`Self::unmovable`]), and `true` in the other cases. O(1).
-    fn allowed_implication(&self, g: Id<GNode>, a1: Id<GNode>) -> bool {
+    pub(crate) fn allowed_implication(&self, g: Id<GNode>, a1: Id<GNode>) -> bool {
         if self.g_nodes[g].fixed.0 == 0 && self.g_nodes[a1].fixed.0 == 0 {
             return false;
         }
