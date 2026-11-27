@@ -19,6 +19,8 @@ pub mod enums;
 #[path = "generated/ffi.rs"]
 pub mod ffi;
 pub mod handles;
+#[path = "generated/texts.rs"]
+pub mod texts;
 
 pub use app::AppPtr;
 

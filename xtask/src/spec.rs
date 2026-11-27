@@ -94,6 +94,9 @@ pub struct Enum {
     pub members_basis: String,
     /// The source of the kind
     pub kind_basis: String,
+    /// The values whose members come from the code, not from `enum_to_string`
+    #[serde(default)]
+    pub added_from_code: Vec<i64>,
 }
 
 /// One member of an enum.
