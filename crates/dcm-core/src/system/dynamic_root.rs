@@ -617,10 +617,11 @@ impl<F: Application> System<F> {
         if !centres_have_swapped(&geometry1, &geometry2, &self.d_nodes[d].data, globals) {
             return;
         }
+        let (kind1, kind2) = (geometry1.kind, geometry2.kind);
         let apply = self.globals.root_writes;
         let node = &mut self.d_nodes[d];
         let root = CircleRoot(node.circle_roots[1]);
-        let adjusted = adjust_roots_for_swapped_centres(geometry1.kind, geometry2.kind, &mut node.data, root, apply);
+        let adjusted = adjust_roots_for_swapped_centres(kind1, kind2, &mut node.data, root, apply);
         if apply && adjusted != root {
             write_unless_locked(node.data.root_locked(), &mut node.circle_roots[1], adjusted.0);
         }

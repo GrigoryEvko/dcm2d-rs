@@ -13,8 +13,8 @@ use super::edit::status_slot;
 use super::nodes::{Bond, DNode, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::branch::jbe;
-use crate::construct::bond::BondData;
 use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
 use crate::model::list::nodes_of;
 use crate::model::status::TStatus;
@@ -78,9 +78,11 @@ impl<F: Application> System<F> {
     /// The original keeps a pointer to the dimension data of the d node in the bond (+16), thus
     /// `DCM2_dm_set_help_parameter` (0x38c9b0) of a construction (for example [`crate::construct::ellipse::t_p_pa`])
     /// writes the d node directly. The port keeps a copy, and this function writes only its help parameter ends. A d
-    /// node with no help parameter end does not change.
-    pub(crate) fn store_bond_help_parameters(&mut self, h: Id<Bond>, b: &BondData) {
-        let Some(data) = b.dimension else {
+    /// node with no help parameter end does not change. The argument is the copy
+    /// ([`crate::construct::bond::BondData::dimension`]) and not the bond, because a bond can borrow a spline curve of
+    /// the system.
+    pub(crate) fn store_bond_help_parameters(&mut self, h: Id<Bond>, dimension: Option<DimensionData>) {
+        let Some(data) = dimension else {
             return;
         };
         let d = self.bonds[h].d_node;
@@ -862,20 +864,19 @@ mod tests {
     fn the_store_writes_the_help_parameters_of_the_bond_to_the_d_node() {
         let (mut s, d) = system_with_distance();
         let h = s.d_nodes[d].bonds[0];
-        let (mut b, _) = s.load_into_bond(h, false);
-        let data = b.dimension.as_mut().expect("dimension data");
+        let mut dimension = s.load_into_bond(h, false).0.dimension;
+        let data = dimension.as_mut().expect("dimension data");
         let end = data.parameters[1].as_mut().expect("an end");
         end.help.set_value(crate::model::view::ApplyState(2), 1.5);
         end.mask |= 1;
         let expected = data.parameters;
         let kind = data.kind;
-        s.store_bond_help_parameters(h, &b);
+        s.store_bond_help_parameters(h, dimension);
         assert_eq!(s.d_nodes[d].data.parameters, expected);
         // Only the help parameters change.
         assert_eq!(s.d_nodes[d].data.kind, kind);
         // A bond with no dimension data changes nothing.
-        b.dimension = None;
-        s.store_bond_help_parameters(h, &b);
+        s.store_bond_help_parameters(h, None);
         assert_eq!(s.d_nodes[d].data.parameters, expected);
     }
 

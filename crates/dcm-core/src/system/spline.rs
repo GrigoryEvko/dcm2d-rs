@@ -752,16 +752,17 @@ impl<F: Application> System<F> {
     ///    (0x997ff0). `interppolation_conditions_update` (0x9995c0) adds nothing, because the port has no
     ///    interpolation condition. A rational spline that is not rigid adds 0x800 (slot 139, `spline_rational`).
     ///    `cp_vectors_update` (0x999950) adds 0x400 if the mask has `CP_VECTORS` and a control point is null or a
-    ///    system node. A mask of 0 makes `spline_update_int` give 0 with no other step.
+    ///    system node. The original does not read the result of [`Self::spline_update_int`].
     /// 4. [`Self::synchronise_control_points`].
     ///
     /// Measured in `b3_comsol_spline`: the refresh of `re_evaluate` gives the options 3, the flag +488 is 0, and the
-    /// mask is 0.
+    /// mask is 0. Measured in `b3_spline_point` (a fixed spline of four control vectors with no g node): the mask is
+    /// 0x400.
     ///
     /// # Panics
     ///
-    /// For the flag 0x20 of g node +488, and for a mask that is not 0: the application callout of `spline_update_int`
-    /// comes with task B.3. The partition object +3280 is not read: the port assumes that it is null.
+    /// For the flag 0x20 of g node +488: `will_call_application_spline_update` comes with task B.3. The partition
+    /// object +3280 is not read: the port assumes that it is null.
     pub(crate) fn update_spline_cache(&mut self, g: Id<GNode>, all: bool, opts: u32) {
         if opts & 1 == 0 {
             return;
@@ -785,12 +786,36 @@ impl<F: Application> System<F> {
             {
                 update |= 0x400;
             }
-            assert!(
-                update == 0,
-                "the application callout of spline_update_int (0x997ff0) with the mask {update:#x} comes with task B.3"
-            );
+            let _ = self.spline_update_int(g, update, all);
         }
         self.synchronise_control_points(g, all, opts);
+    }
+
+    /// `DCM2_spline_g_node_data::spline_update_int(change, apply, mask, all)` (0x997ff0) with `change` and `apply`
+    /// false, as `update_cache` (0x999e80) calls it. The result is `callback_made`. O(1).
+    ///
+    /// 1. A mask of 0 gives `false` with no other step.
+    /// 2. With no shape changer (the node data +392), the application callout: `DCM2_making_spline_callout` (0x9878a0)
+    ///    gives the system (+2728) a descriptor with the function 1, the reason 3, `all`, and `callback_made` (+32)
+    ///    equal to 0. Then slot 54 of the frustum, `DCM_spline_update(ag, mask)` (0x545960), with the application
+    ///    pointer of the spline (slot 10, `app_frustum_pointer`). The result is `callback_made` (0x9876c0). The
+    ///    destructor (0x987950) gives the system its last descriptor again.
+    ///
+    /// Measured in `b3_spline_point`: the mask 0x400, slot 54 at 0x545960, and the result 0.
+    ///
+    /// Only a call of `DCM_update_spline` from the callback sets `callback_made`. The port does not let the
+    /// application call the system from its callback (the busy flag of `dcm-capi`), thus the result is `false`, and
+    /// the descriptor is not necessary. The port has no shape changer yet (`DCM2_spline_shape_changer`, task B.3):
+    /// the node data +392 is null.
+    fn spline_update_int(&mut self, g: Id<GNode>, mask: u32, all: bool) -> bool {
+        if mask == 0 {
+            return false;
+        }
+        // `all` goes into the descriptor, which only a call from the callback reads.
+        let _ = all;
+        let app = self.geometry(g).app;
+        self.app.spline_update(app, mask);
+        false
     }
 
     /// `DCM2_spline_update_rules::shape_is_rigid` (0x999340) for the spline `g`: `true` for a fixed spline, a `RIGID`
@@ -985,6 +1010,30 @@ mod tests {
             cp_vectors: &VECTORS,
             ..SplineInput::default()
         }
+    }
+
+    #[test]
+    fn the_refresh_of_a_spline_of_control_vectors_asks_the_application_for_the_vectors() {
+        let mut s = system();
+        let g = s.add_spline_g(AppPtr::from_addr(9), &vectors()).node.expect("a spline");
+        s.app.take_log();
+        // The options 0 of the add do nothing, and a mask of 0 gives no callout.
+        s.update_spline_cache(g, true, 0);
+        assert!(!s.spline_update_int(g, 0, true));
+        assert!(s.app.take_log().is_empty());
+        // The refresh of `re_evaluate` gives the options 3. The four control points are null, thus the mask is 0x400.
+        s.update_spline_cache(g, true, 3);
+        assert_eq!(s.app.take_log(), ["spline_update(9, 0x400)"]);
+        assert!(!s.spline_update_int(g, 0x400, true));
+        // A spline of control g nodes has no mask bit 0x400, thus its refresh reads the points with no callout.
+        let (mut s, g, _) = linked();
+        s.app.take_log();
+        s.update_spline_cache(g, true, 3);
+        let log = s.app.take_log();
+        assert!(
+            !log.is_empty() && log.iter().all(|line| !line.starts_with("spline_update")),
+            "{log:?}"
+        );
     }
 
     #[test]

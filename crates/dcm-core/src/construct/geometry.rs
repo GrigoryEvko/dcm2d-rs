@@ -69,8 +69,11 @@ pub fn take_frustum_reads() -> Vec<FrustumRead> {
 /// The original keeps the cached value of a point at +392, of a line at +424 (the base point) and +440 (the
 /// direction), and of a circle at +424 (the centre) and +440 (the radius). The transform slots are at +56
 /// thru +335.
+///
+/// The lifetime `'a` is the lifetime of the spline curve that the geometry borrows from its system
+/// ([`Self::spline`]). A geometry with no spline can have each lifetime, for example `'static`.
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub struct BondGeometry {
+pub struct BondGeometry<'a> {
     /// The type (+24)
     pub kind: GeometryKind,
     /// The cached value of the application
@@ -84,12 +87,12 @@ pub struct BondGeometry {
     /// [`Self::value`] holds the last answers of the application, and each read of the base point or of the
     /// direction goes into the read log ([`record_frustum_read`]).
     pub frustum: Option<AppPtr>,
-    /// The key of the curve of a spline in the spline table of this thread, or `None`. A curve has no fixed size,
-    /// thus the bond keeps only the key. Refer to [`super::spline_root`].
-    pub spline: Option<super::spline_root::SplineKey>,
+    /// The curve of a spline, borrowed from the spline data of the system, or `None`. The original reads the curve
+    /// through the pointer of the geometry. Refer to [`super::spline_root`].
+    pub spline: Option<super::spline_root::SplineRef<'a>>,
 }
 
-impl BondGeometry {
+impl BondGeometry<'_> {
     /// Make a geometry with identity transforms that is not a copy.
     #[must_use]
     pub fn new(kind: GeometryKind, value: GeometryValue) -> Self {
@@ -99,6 +102,30 @@ impl BondGeometry {
             slots: TransformSlots::default(),
             copy: false,
             frustum: None,
+            spline: None,
+        }
+    }
+
+    /// The geometry with no borrow of a spline curve. O(1).
+    ///
+    /// A caller that changes its system while it keeps a geometry of that system uses this form, because the borrow
+    /// of a curve does not let the system change. The original keeps a pointer and has no such limit.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry is a spline: `function` (at `address`) of a spline comes with task `task`.
+    #[must_use]
+    pub fn detached(self, function: &str, address: u32, task: &str) -> BondGeometry<'static> {
+        assert!(
+            self.spline.is_none(),
+            "{function} ({address:#x}) of a spline comes with task {task}"
+        );
+        BondGeometry {
+            kind: self.kind,
+            value: self.value,
+            slots: self.slots,
+            copy: self.copy,
+            frustum: self.frustum,
             spline: None,
         }
     }
@@ -427,7 +454,7 @@ mod tests {
         }
     }
 
-    fn line() -> BondGeometry {
+    fn line() -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::LINE,
             GeometryValue::Line {
@@ -476,6 +503,32 @@ mod tests {
         g.slots.slots[0].offset_1 = 0.5;
         assert_eq!(g.radius(&ctx(0)), 2.0);
         assert_eq!(g.radius(&ctx(1)), 2.5);
+    }
+
+    #[test]
+    fn a_detached_geometry_keeps_each_field() {
+        let mut g = line();
+        g.slots.slots[0].set_translation(Vec2::new(5.0, 0.0));
+        g.copy = true;
+        g.frustum = Some(AppPtr::from_addr(0x40));
+        assert_eq!(g.detached("the read", 0x5b_0f50, "B.3"), g);
+    }
+
+    #[test]
+    #[should_panic(expected = "the read (0x5b0f50) of a spline comes with task B.3")]
+    fn a_detached_spline_stops() {
+        let curve =
+            crate::model::spline::BsCurve::new(1, vec![0.0, 0.0, 1.0, 1.0], vec![[0.0, 0.0, 1.0], [1.0, 0.0, 1.0]]);
+        let limits = crate::model::help_parameter::ParametricLimits {
+            limited: true,
+            lo: 0.0,
+            hi: 1.0,
+        };
+        let g = BondGeometry {
+            spline: Some(super::super::spline_root::SplineRef { curve: &curve, limits }),
+            ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
+        };
+        let _ = g.detached("the read", 0x5b_0f50, "B.3");
     }
 
     #[test]

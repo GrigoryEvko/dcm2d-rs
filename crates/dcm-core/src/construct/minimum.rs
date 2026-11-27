@@ -76,7 +76,7 @@ mod tests {
     use crate::model::kinds::ConstraintKind;
 
     /// The bond of a point at `p` to `partner`, with the dimension `kind` and the value `v`.
-    fn bond(p: Vec2, partner: BondGeometry, kind: ConstraintKind, v: f64) -> BondData {
+    fn bond(p: Vec2, partner: BondGeometry<'static>, kind: ConstraintKind, v: f64) -> BondData<'static> {
         BondData::new(
             Some(point(p.x, p.y)),
             Some(partner),
@@ -89,7 +89,7 @@ mod tests {
     }
 
     /// The bonds of a point on the circle at (0, 0) with the radius 2.5, and the partner at `target`.
-    fn bonds(p: Vec2, target: Vec2) -> (BondData, BondData) {
+    fn bonds(p: Vec2, target: Vec2) -> (BondData<'static>, BondData<'static>) {
         let a = bond(p, circle(0.0, 0.0, 2.5), ConstraintKind::DISTANCE, 2.5);
         let m = bond(p, point(target.x, target.y), ConstraintKind::DISTANCE, 0.0);
         (a, m)

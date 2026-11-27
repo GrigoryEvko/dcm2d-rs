@@ -54,7 +54,7 @@ pub struct EllipseDerivatives {
 }
 
 /// The reads of an ellipse (the slots 55 thru 58 and 61 of `DCM2_ellipse`).
-impl BondGeometry {
+impl BondGeometry<'_> {
     /// The four cached values of the ellipse.
     ///
     /// # Panics
@@ -1068,7 +1068,7 @@ mod tests {
 
     /// The fixed ellipse of `b3_point_ellipse_distance`: the centre (1, 0.5), the direction (0.6, 0.8), and the radii 3
     /// and 1.5.
-    fn ellipse() -> BondGeometry {
+    fn ellipse() -> BondGeometry<'static> {
         BondGeometry::new(
             GeometryKind::ELLIPSE,
             GeometryValue::Ellipse {
@@ -1121,7 +1121,7 @@ mod tests {
     }
 
     /// A bond of the point (0, 3) and the ellipse with the help parameter 1.2 at the end of the ellipse (end 1).
-    fn bond(kind: ConstraintKind) -> BondData {
+    fn bond(kind: ConstraintKind) -> BondData<'static> {
         let mut d = data(kind, 1.0);
         let mut end = ParameterEnd::new(false);
         end.help.base = 1.2;
@@ -1278,7 +1278,7 @@ mod tests {
 
     /// The bond of a call of `DCM2_t_p_pa` in the second `re_evaluate` of `b3_point_ellipse_distance` (the value 0.5):
     /// the state, the point p in bits, the slots 0 to 2 of the help parameter in bits, and +72.
-    fn bond_of_the_second_solve(state: i32, p: [u64; 2], slots: [u64; 3], reset_state: i32) -> BondData {
+    fn bond_of_the_second_solve(state: i32, p: [u64; 2], slots: [u64; 3], reset_state: i32) -> BondData<'static> {
         let mut d = data(ConstraintKind::DISTANCE, 0.5);
         let mut end = ParameterEnd::new(false);
         end.help.base = f64::from_bits(0x3FF2_8EAD_A516_302B);

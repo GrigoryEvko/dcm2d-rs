@@ -297,6 +297,9 @@ impl GeometryOutput for TestApp {
     fn set_radius(&self, g: AppPtr, radius: f64) {
         self.record(format!("set_radius({}, {radius})", g.addr()));
     }
+    fn spline_update(&self, g: AppPtr, mask: u32) {
+        self.record(format!("spline_update({}, {mask:#x})", g.addr()));
+    }
 }
 
 impl StatusOutput for TestApp {

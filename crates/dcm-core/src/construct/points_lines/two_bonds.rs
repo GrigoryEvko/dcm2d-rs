@@ -943,7 +943,12 @@ mod tests {
     use crate::construct::bond::tests::{data, globals, line, point};
     use crate::model::kinds::ConstraintKind;
 
-    fn bond(moving: BondGeometry, fixed: BondGeometry, kind: ConstraintKind, v: f64) -> BondData {
+    fn bond(
+        moving: BondGeometry<'static>,
+        fixed: BondGeometry<'static>,
+        kind: ConstraintKind,
+        v: f64,
+    ) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
     }
 
