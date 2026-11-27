@@ -405,6 +405,17 @@ impl<F: Application> System<F> {
         let g = self
             .equal_size_of_d(d)
             .expect("an internal distance has its equal size");
+        self.equal_scalar_size(g)
+    }
+
+    /// Slot 377 of an equal size `g` (`DCM2_equal_scalar::size`, 0x480350): +552, because the byte +560 is clear in
+    /// the port. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 (the x2d workflow or the localised solve, task K.5), and if `g` is not an equal size.
+    #[must_use]
+    pub fn equal_scalar_size(&self, g: Id<GNode>) -> f64 {
         let es = self.equal_size(g);
         assert!(
             !es.scalar_size,
@@ -674,7 +685,7 @@ pub(crate) mod tests {
 
     /// The model of `b4_equal_distance` after slot 89: the system, the equal size, the two internal distances, and
     /// the EQUAL_DISTANCE d node.
-    fn prepared() -> (System<TestApp>, Id<GNode>, [Id<DNode>; 2], Id<DNode>) {
+    pub(crate) fn prepared() -> (System<TestApp>, Id<GNode>, [Id<DNode>; 2], Id<DNode>) {
         let (mut s, _, _, d) = model(B4, &[0, 2]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
@@ -988,6 +999,18 @@ pub(crate) mod tests {
         let (mut s, size, _, _) = prepared();
         s.equal_size_mut_for_resolve(size).active = 3;
         s.equal_size_mark_resolved(size);
+    }
+
+    /// `count_active` (0x923070) counts each bond whose d node is an internal equal dimension (+288) in V: the point 2
+    /// of `b4_equal_distance` has one bond of an internal distance, thus V is 1 (measured with `gdb` in step 3).
+    #[test]
+    fn count_active_counts_the_internal_distance_in_v() {
+        let (s, _, internal, _) = prepared();
+        let g2 = s.bonds[s.d_nodes[internal[0]].bonds[1]].g_node;
+        let u = s.resolving_util(g2);
+        let internal_bonds = u.bonds.iter().filter(|&&h| internal.contains(&s.bonds[h].d_node));
+        assert_eq!(internal_bonds.count(), 1);
+        assert_eq!(u.v, 1);
     }
 
     /// The equal size of an EQUAL_DISTANCE, as a fixed neighbour, is not a `DCM2_external_equal_dist`: the walk of

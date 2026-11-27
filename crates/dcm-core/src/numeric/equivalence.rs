@@ -122,7 +122,7 @@ pub fn a_concentric_type(kind: i32) -> bool {
 impl<F: Application> System<F> {
     /// `DCM2_g_node::concentric(other)` (0x48d0f0): the concentric class (+152) of `a` is not 0, and `b` has the same
     /// class. O(1).
-    fn concentric_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(super) fn concentric_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].classes[1];
         class != 0 && self.g_nodes[b].classes[1] == class
     }

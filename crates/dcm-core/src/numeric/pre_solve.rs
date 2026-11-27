@@ -18,7 +18,6 @@ use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
 use crate::model::kinds::ConstraintKind;
 use crate::system::System;
-use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::VNode;
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on and no object at partition +3280, the mode is 2.
@@ -334,8 +333,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c). For an internal equal
-    /// dimension, which gives true in the original (task B.4).
+    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         // Slot 632 of a singular tangent row and of a pattern row (0x6cf2e0) gives 1.
@@ -354,12 +352,9 @@ impl<F: Application> System<F> {
                     "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
                      K.6c"
                 );
-                assert!(
-                    !matches!(node.equal, Some(EqualLink::Handler { .. })),
-                    "DCM2_dimension_row::solve_constraints_row (0x6d3330) of an internal equal dimension comes with \
-                     task B.4"
-                );
-                node.rigid
+                // `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle` (0x406160) come after the test of
+                // the internal equal dimension, and they give `false` in the port.
+                self.an_internal_equal_dimension(d) || node.rigid
             }
         }
     }
