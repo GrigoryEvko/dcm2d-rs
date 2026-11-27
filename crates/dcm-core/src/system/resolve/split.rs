@@ -170,6 +170,20 @@ impl<F: Application> System<F> {
         parent
     }
 
+    /// The references d +256 and +264 of `d`: the initial g nodes of its two bonds ([`Self::initial_g_node`]). O(1).
+    ///
+    /// The port does not keep the references. A bond on a split child has its reference on the parent, because
+    /// `split_radius` and the one-point split move the bond with no `replace_ref` (0x403150). Step 62 of
+    /// `c8_over_defined_rectangle` reads such a reference in `verify_support_statuses` (0x412cd0).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::initial_g_node`].
+    #[must_use]
+    pub(crate) fn reference_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+        self.d_nodes[d].bonds.map(|h| self.initial_g_node(h))
+    }
+
     /// The bond part of `DCM2_d_node::clean_up` (slot 37, 0x414c90): each bond, the first bond first, goes back to its
     /// initial g node with [`Self::move_bond_to_g_node`] if it is on a different node. O(1).
     ///

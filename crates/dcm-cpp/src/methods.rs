@@ -1,6 +1,6 @@
 //! The C++ methods of `dimension_system` that call the core: the 49 of the 50 COMSOL imports that the core supports,
-//! and 5 more symbols of the original for the test oracle (the second names of the constructors and the destructor,
-//! the constructors with two resolution values, and `evaluate`).
+//! and more symbols of the original for the test oracle: the second names of the constructors and the destructor, the
+//! constructors with two resolution values, `evaluate`, and the accessors of `dcm_capi::accessors`.
 //!
 //! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
 //! documentation).
@@ -8,7 +8,7 @@
 use core::ffi::{c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{balance, curves, edit, equations, patterns, query, solve, system};
+use dcm_capi::{accessors, balance, curves, edit, equations, patterns, query, solve, system, versions};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -408,4 +408,84 @@ forward! {
         => equations::DCM_status_v: fn(vn: *mut ffi::v_node) -> ffi::g_node_status;
     /// `dimension_system::value(v_node *)` (0x3a4fb0). Refer to `DCM_value` (0x39aae0).
     value = "_ZN16dimension_system5valueEP6v_node" => equations::DCM_value: fn(vn: *mut ffi::v_node) -> f64;
+    /// `dimension_system::application_pointer(g_node *)` (0x3ace10). Refer to `DCM_application_g_pointer` (0x39b050).
+    application_g_pointer = "_ZN16dimension_system19application_pointerEP6g_node"
+        => accessors::DCM_application_g_pointer: fn(gn: *mut ffi::g_node) -> *mut c_void;
+    /// `dimension_system::application_pointer(d_node *)` (0x3acfb0). Refer to `DCM_application_d_pointer` (0x39b060).
+    application_d_pointer = "_ZN16dimension_system19application_pointerEP6d_node"
+        => accessors::DCM_application_d_pointer: fn(dn: *mut ffi::d_node) -> *mut c_void;
+    /// `dimension_system::application_pointer(r_node *)` (0x3ad150). Refer to `DCM_application_r_pointer` (0x39b070).
+    application_r_pointer = "_ZN16dimension_system19application_pointerEP6r_node"
+        => accessors::DCM_application_r_pointer: fn(rn: *mut ffi::r_node) -> *mut c_void;
+    /// `dimension_system::application_pointer(e_node *)` (0x3ad2f0). Refer to `DCM_application_e_pointer` (0x39b080).
+    application_e_pointer = "_ZN16dimension_system19application_pointerEP6e_node"
+        => accessors::DCM_application_e_pointer: fn(en: *mut ffi::e_node) -> *mut c_void;
+    /// `dimension_system::application_pointer(v_node *)` (0x3ad490). Refer to `DCM_application_v_pointer` (0x39b090).
+    application_v_pointer = "_ZN16dimension_system19application_pointerEP6v_node"
+        => accessors::DCM_application_v_pointer: fn(vn: *mut ffi::v_node) -> *mut c_void;
+    /// `dimension_system::application_pointer(p_node *)` (0x3ad630). Refer to `DCM_application_p_pointer` (0x39b0a0).
+    application_p_pointer = "_ZN16dimension_system19application_pointerEP6p_node"
+        => accessors::DCM_application_p_pointer: fn(pn: *mut ffi::p_node) -> *mut c_void;
+    /// `dimension_system::change_pointer(g_node *, void *)` (0x3ab230). Refer to `DCM_change_g_pointer` (0x39af80).
+    change_g_pointer = "_ZN16dimension_system14change_pointerEP6g_nodePv"
+        => accessors::DCM_change_g_pointer: fn(gn: *mut ffi::g_node, app_ptr: *mut c_void);
+    /// `dimension_system::change_pointer(d_node *, void *)` (0x3ab3e0). Refer to `DCM_change_d_pointer` (0x39af90).
+    change_d_pointer = "_ZN16dimension_system14change_pointerEP6d_nodePv"
+        => accessors::DCM_change_d_pointer: fn(dn: *mut ffi::d_node, app_ptr: *mut c_void);
+    /// `dimension_system::change_pointer(r_node *, void *)` (0x3ab580). Refer to `DCM_change_r_pointer` (0x39afa0).
+    change_r_pointer = "_ZN16dimension_system14change_pointerEP6r_nodePv"
+        => accessors::DCM_change_r_pointer: fn(rn: *mut ffi::r_node, app_ptr: *mut c_void);
+    /// `dimension_system::change_pointer(v_node *, void *)` (0x3ab720). Refer to `DCM_change_v_pointer` (0x39afb0).
+    change_v_pointer = "_ZN16dimension_system14change_pointerEP6v_nodePv"
+        => accessors::DCM_change_v_pointer: fn(vn: *mut ffi::v_node, app_ptr: *mut c_void);
+    /// `dimension_system::change_pointer(e_node *, void *)` (0x3ab8c0). Refer to `DCM_change_e_pointer` (0x39afc0).
+    change_e_pointer = "_ZN16dimension_system14change_pointerEP6e_nodePv"
+        => accessors::DCM_change_e_pointer: fn(en: *mut ffi::e_node, app_ptr: *mut c_void);
+    /// `dimension_system::change_pointer(p_node *, void *)` (0x3aba60). Refer to `DCM_change_p_pointer` (0x39afd0).
+    change_p_pointer = "_ZN16dimension_system14change_pointerEP6p_nodePv"
+        => accessors::DCM_change_p_pointer: fn(pn: *mut ffi::p_node, app_ptr: *mut c_void);
+    /// `dimension_system::last_evaluation_type()` (0x3b67c0). Refer to `DCM_last_evaluation_type` (0x39ae00).
+    last_evaluation_type = "_ZN16dimension_system20last_evaluation_typeEv"
+        => accessors::DCM_last_evaluation_type: fn() -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(g_node *)` (0x3b6940). Refer to `DCM_last_evaluation_type_g` (0x39ae20).
+    last_evaluation_type_g = "_ZN16dimension_system20last_evaluation_typeEP6g_node"
+        => accessors::DCM_last_evaluation_type_g: fn(gn: *mut ffi::g_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(d_node *)` (0x3b6ae0). Refer to `DCM_last_evaluation_type_d` (0x39ae30).
+    last_evaluation_type_d = "_ZN16dimension_system20last_evaluation_typeEP6d_node"
+        => accessors::DCM_last_evaluation_type_d: fn(dn: *mut ffi::d_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(r_node *)` (0x3b6c80). Refer to `DCM_last_evaluation_type_r` (0x39ae40).
+    last_evaluation_type_r = "_ZN16dimension_system20last_evaluation_typeEP6r_node"
+        => accessors::DCM_last_evaluation_type_r: fn(rn: *mut ffi::r_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(v_node *)` (0x3b6e20). Refer to `DCM_last_evaluation_type_v` (0x39ae50).
+    last_evaluation_type_v = "_ZN16dimension_system20last_evaluation_typeEP6v_node"
+        => accessors::DCM_last_evaluation_type_v: fn(vn: *mut ffi::v_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(e_node *)` (0x3b6fc0). Refer to `DCM_last_evaluation_type_e` (0x39ae60).
+    last_evaluation_type_e = "_ZN16dimension_system20last_evaluation_typeEP6e_node"
+        => accessors::DCM_last_evaluation_type_e: fn(en: *mut ffi::e_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::last_evaluation_type(p_node *)` (0x3b7160). Refer to `DCM_last_evaluation_type_p` (0x39ae70).
+    last_evaluation_type_p = "_ZN16dimension_system20last_evaluation_typeEP6p_node"
+        => accessors::DCM_last_evaluation_type_p: fn(pn: *mut ffi::p_node) -> ffi::DCM_evaluation_type;
+    /// `dimension_system::get_version(DCM_version_info *)` (0x3b7500). Refer to `DCM_get_version` (0x39aa10).
+    get_version = "_ZN16dimension_system11get_versionEP16DCM_version_info"
+        => versions::DCM_get_version: fn(version_info: *mut ffi::DCM_version_info);
+    /// `dimension_system::get_behaviour_version(DCM_version_info *)` (0x3b2bd0). Refer to `DCM_get_behaviour_version`
+    /// (0x39b280).
+    get_behaviour_version = "_ZN16dimension_system21get_behaviour_versionEP16DCM_version_info"
+        => versions::DCM_get_behaviour_version:
+            fn(version_info: *mut ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `dimension_system::set_behaviour_version(DCM_version_info)` (0x3b29e0). Refer to `DCM_set_behaviour_version`
+    /// (0x39b270).
+    set_behaviour_version = "_ZN16dimension_system21set_behaviour_versionE16DCM_version_info"
+        => versions::DCM_set_behaviour_version:
+            fn(version: ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `dimension_system::get_all_behaviour_versions(int, DCM_version_info *)` (0x3b2e00). Refer to
+    /// `DCM_get_all_behaviour_versions` (0x39b290).
+    get_all_behaviour_versions = "_ZN16dimension_system26get_all_behaviour_versionsEiP16DCM_version_info"
+        => versions::DCM_get_all_behaviour_versions: fn(n: c_int, version_info: *mut ffi::DCM_version_info) -> c_int;
+    /// `dimension_system::option_state(int, int *)` (0x3b1320). Refer to `DCM_option_state` (0x39af20).
+    option_state = "_ZN16dimension_system12option_stateEiPi"
+        => versions::DCM_option_state: fn(n: c_int, counts: *mut c_int) -> ffi::DCM_set_option_return;
+    /// `dimension_system::option_default(int, int *)` (0x3b14e0). Refer to `DCM_option_default` (0x39af30).
+    option_default = "_ZN16dimension_system14option_defaultEiPi"
+        => versions::DCM_option_default: fn(n: c_int, counts: *mut c_int) -> ffi::DCM_set_option_return;
 }

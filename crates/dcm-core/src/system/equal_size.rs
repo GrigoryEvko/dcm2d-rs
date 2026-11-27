@@ -371,7 +371,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_equal_dimension_d_node::reset_for_compute(a1)` (slot 189, 0x4658e0) of an EQUAL_DISTANCE d node: the
-    /// base function (0x3fe9c0), then slot 17 of the dimension data (`initialise(false, a1)`) again, and slot 17 of
+    /// base function (0x3fe9c0), then slot 17 of the dimension data (`reset_help_points(false, a1)`) again, and slot 17 of
     /// the internal dimension data (+328). The base steps are in `reset_d_statuses`. Slot 17 has no effect with no
     /// help point and with the roots kept, as in the base function. O(1).
     ///

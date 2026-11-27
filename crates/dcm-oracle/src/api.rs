@@ -195,4 +195,64 @@ api_table! {
     /// `DCM_add_dp(ds, app_ptr, p1, p2)`: the d node `DCM_EQUAL_PARAMETER` between two p nodes
     add_dp = c"DCM_add_dp":
         fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::p_node, *mut ffi::p_node) -> *mut ffi::d_node;
+    /// `DCM_application_g_pointer(ds, g)`: the application pointer of a g node
+    application_g_pointer = c"DCM_application_g_pointer": fn(*mut ffi::dimension_system, *mut ffi::g_node) -> *mut c_void;
+    /// `DCM_application_d_pointer(ds, d)`
+    application_d_pointer = c"DCM_application_d_pointer": fn(*mut ffi::dimension_system, *mut ffi::d_node) -> *mut c_void;
+    /// `DCM_application_r_pointer(ds, r)`
+    application_r_pointer = c"DCM_application_r_pointer": fn(*mut ffi::dimension_system, *mut ffi::r_node) -> *mut c_void;
+    /// `DCM_application_v_pointer(ds, v)`
+    application_v_pointer = c"DCM_application_v_pointer": fn(*mut ffi::dimension_system, *mut ffi::v_node) -> *mut c_void;
+    /// `DCM_application_e_pointer(ds, e)`
+    application_e_pointer = c"DCM_application_e_pointer": fn(*mut ffi::dimension_system, *mut ffi::e_node) -> *mut c_void;
+    /// `DCM_application_p_pointer(ds, p)`
+    application_p_pointer = c"DCM_application_p_pointer": fn(*mut ffi::dimension_system, *mut ffi::p_node) -> *mut c_void;
+    /// `DCM_change_g_pointer(ds, g, app_ptr)`
+    change_g_pointer = c"DCM_change_g_pointer": fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut c_void);
+    /// `DCM_change_d_pointer(ds, d, app_ptr)`
+    change_d_pointer = c"DCM_change_d_pointer": fn(*mut ffi::dimension_system, *mut ffi::d_node, *mut c_void);
+    /// `DCM_change_r_pointer(ds, r, app_ptr)`
+    change_r_pointer = c"DCM_change_r_pointer": fn(*mut ffi::dimension_system, *mut ffi::r_node, *mut c_void);
+    /// `DCM_change_v_pointer(ds, v, app_ptr)`
+    change_v_pointer = c"DCM_change_v_pointer": fn(*mut ffi::dimension_system, *mut ffi::v_node, *mut c_void);
+    /// `DCM_change_e_pointer(ds, e, app_ptr)`
+    change_e_pointer = c"DCM_change_e_pointer": fn(*mut ffi::dimension_system, *mut ffi::e_node, *mut c_void);
+    /// `DCM_change_p_pointer(ds, p, app_ptr)`
+    change_p_pointer = c"DCM_change_p_pointer": fn(*mut ffi::dimension_system, *mut ffi::p_node, *mut c_void);
+    /// `DCM_last_evaluation_type(ds)`: the result of the last evaluation
+    last_evaluation_type = c"DCM_last_evaluation_type": fn(*mut ffi::dimension_system) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_g(ds, g)`
+    last_evaluation_type_g = c"DCM_last_evaluation_type_g":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_d(ds, d)`
+    last_evaluation_type_d = c"DCM_last_evaluation_type_d":
+        fn(*mut ffi::dimension_system, *mut ffi::d_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_r(ds, r)`
+    last_evaluation_type_r = c"DCM_last_evaluation_type_r":
+        fn(*mut ffi::dimension_system, *mut ffi::r_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_v(ds, v)`
+    last_evaluation_type_v = c"DCM_last_evaluation_type_v":
+        fn(*mut ffi::dimension_system, *mut ffi::v_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_e(ds, e)`
+    last_evaluation_type_e = c"DCM_last_evaluation_type_e":
+        fn(*mut ffi::dimension_system, *mut ffi::e_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_last_evaluation_type_p(ds, p)`
+    last_evaluation_type_p = c"DCM_last_evaluation_type_p":
+        fn(*mut ffi::dimension_system, *mut ffi::p_node) -> ffi::DCM_evaluation_type;
+    /// `DCM_get_version(ds, version_info)`
+    get_version = c"DCM_get_version": fn(*mut ffi::dimension_system, *mut ffi::DCM_version_info);
+    /// `DCM_get_behaviour_version(ds, version_info)`
+    get_behaviour_version = c"DCM_get_behaviour_version":
+        fn(*mut ffi::dimension_system, *mut ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `DCM_set_behaviour_version(ds, version)`: the struct goes by value
+    set_behaviour_version = c"DCM_set_behaviour_version":
+        fn(*mut ffi::dimension_system, ffi::DCM_version_info) -> ffi::DCM_behaviour_version_result;
+    /// `DCM_get_all_behaviour_versions(ds, n, version_info)`
+    get_all_behaviour_versions = c"DCM_get_all_behaviour_versions":
+        fn(*mut ffi::dimension_system, c_int, *mut ffi::DCM_version_info) -> c_int;
+    /// `DCM_option_state(ds, key, value)`
+    option_state = c"DCM_option_state": fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
+    /// `DCM_option_default(ds, key, value)`
+    option_default = c"DCM_option_default":
+        fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
 }

@@ -27,6 +27,10 @@
 //! - [`solve`]: `DCM_evaluate`, `DCM_re_evaluate`, `DCM_reset`, `DCM_undo_evaluation`, and `DCM_dynamic_evaluateg`
 //! - [`query`]: `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, `DCM_set_option`, and `DCM_set_option2`.
 //! - [`balance`]: the constraint balance, `DCM_constraint_balance`.
+//! - [`accessors`]: the application pointers of the nodes and the evaluation types, `DCM_application_*_pointer`,
+//!   `DCM_change_*_pointer`, and `DCM_last_evaluation_type*`.
+//! - [`versions`]: the version queries and the option queries, `DCM_get_version`, `DCM_get_behaviour_version`,
+//!   `DCM_set_behaviour_version`, `DCM_get_all_behaviour_versions`, `DCM_option_default`, and `DCM_option_state`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -43,6 +47,7 @@
 //! - The application calls a system during a call of the same system, for example from a callback.
 //! - The library must call a callback that has no function and no default.
 
+pub mod accessors;
 pub mod app_pointer;
 pub mod balance;
 pub mod curves;
@@ -59,6 +64,7 @@ pub mod solve_values;
 #[path = "generated/stubs.rs"]
 pub mod stubs;
 pub mod system;
+pub mod versions;
 
 /// Write the name of a function with no implementation, and stop the process.
 #[cold]

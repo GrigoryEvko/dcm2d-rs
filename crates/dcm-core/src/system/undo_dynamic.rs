@@ -1,0 +1,144 @@
+//! The undo flags of a dynamic solve: `set_undo_for_dynamic` of the g nodes, of the v nodes, and of their help
+//! objects (notes section 123.4).
+//!
+//! A geometry keeps the flag in bit 0 of +372 (`DCM2_geometry::set_undo_for_dynamic`, 0x5b0440), and a help object
+//! keeps it in its byte +24 (`DCM2_help_point::set_undo_for_dynamic`, 0x61c450). The resets of the geometry (0x5b4eb0)
+//! and of the help parameter (0x61bcf0) read the flag in the states 4, 5, and 8. The plain resolve of a node clears
+//! the flags if a root construction cleared `keep` (measured with `gdb` in `b3_point_ellipse_distance`), and
+//! `clean_up_nodes` sets them again.
+
+use dcm_frustum::app::Application;
+
+use super::compute::NOT_GEOMETRY_BITS;
+use super::nodes::{Bond, GNode, VNode};
+use super::{Partition, System};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::set_undo_for_dynamic(on, false, true)` (slot 75, 0x5ee770) of the g node `g`. O(1).
+    ///
+    /// A geometry with none of the type bits 0xA703800 gets slot 41 (`set_undo_for_dynamic(on)`, 0x5b0440): bit 0 of
+    /// +372 becomes `on`. With `on` false, the third argument also stacks the split sets of the node
+    /// (`DCM2_g_node_util::stack_all_split_sets`, 0x604bf0) and calls slot 75 with (false, false, true) on each. The
+    /// second argument is false, thus the d nodes of the bonds do not change.
+    ///
+    /// # Panics
+    ///
+    /// With `on` false, for a split parent or a split child: the port does not stack the split sets (task G.7).
+    pub(crate) fn set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
+        if !on {
+            let split = self.g_nodes[g].original.is_some()
+                || self.split_nodes.children.contains_key(&g)
+                || self.split_nodes.parent.contains_key(&g);
+            assert!(
+                !split,
+                "DCM2_g_node_util::stack_all_split_sets (0x604bf0) in DCM2_g_node::set_undo_for_dynamic (0x5ee770) \
+                 comes with task G.7"
+            );
+        }
+        let geometry = self.geometry_mut(g);
+        if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
+            geometry.flags_372 = if on {
+                geometry.flags_372 | 1
+            } else {
+                geometry.flags_372 & !1
+            };
+        }
+    }
+
+    /// `DCM2_d_node::set_undo_for_dynamic(on)` (slot 114, 0x416690) of a d node, or `DCM2_v_node::set_undo_for_dynamic`
+    /// (0xb85950) of an r node. O(1).
+    ///
+    /// The port has no equal derivative d node, thus the d node function goes to the v node function. That function
+    /// calls `DCM2_dimension_data::set_undo_hp_for_dynamic(on)` (0x3871f0): the help object of each end gets +24 = `on`.
+    /// The port keeps the flag only for a help parameter. No function of the port reads the flag of a help vector,
+    /// because the reset of a help vector stops (task G.7).
+    pub(crate) fn set_v_undo_for_dynamic(&mut self, v: VNode, on: bool) {
+        for end in self.data_mut(v).parameters.iter_mut().flatten() {
+            end.help.undo_for_dynamic = on;
+        }
+    }
+
+    /// The undo step of `DCM2_g_node::resolve` (0x90f437 thru 0x90f490) after `DCM2_roots::calculate` gave `keep`
+    /// false: for each bond h of the stack of `resolvable`, from the index 0, slot 75 of the g node of the bond list of
+    /// h with (false, false, true), then slot 114 of the d node of h with `false`. O(s) in the stack.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::set_g_undo_for_dynamic`].
+    pub(crate) fn clear_undo_for_dynamic(&mut self, stack: &[Id<Bond>]) {
+        for &h in stack {
+            let (g, d) = (self.bonds[h].g_node, self.bonds[h].d_node);
+            self.set_g_undo_for_dynamic(g, false);
+            self.set_v_undo_for_dynamic(VNode::D(d), false);
+        }
+    }
+
+    /// The undo step of `clean_up_nodes` (0x640850, decompiled lines 145 and 146):
+    /// `DCM2_g_node_list::set_undo_for_dynamic(true)` (0x72c160) on the unknown list (+56) and
+    /// `DCM2_d_node_list::set_undo_for_dynamic(true)` (0x72e190) on `dimension_list` (+104) of the partition `p`. O(n)
+    /// in the nodes.
+    ///
+    /// Each g node gets slot 75 with (true, false, true). The list function also walks the member list of a node
+    /// (slot 26), but the clean up erased each set before this step. Each d node gets slot 114 with `true`.
+    pub(crate) fn set_lists_undo_for_dynamic(&mut self, p: Id<Partition>) {
+        let (unknown, dimensions) = (self.partitions[p].unknown, self.partitions[p].dimensions);
+        for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+            self.set_g_undo_for_dynamic(g, true);
+        }
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.set_v_undo_for_dynamic(VNode::D(d), true);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::kinds::ConstraintKind;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// A system with an ellipse 1, a point 2, and a DISTANCE 10 with a help parameter on the ellipse.
+    fn system() -> (System<TestApp>, Id<GNode>, Id<GNode>, Id<super::super::nodes::DNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([3.5, 1.0]));
+        app.dimensions.insert(10, (DType::Distance, 1.0));
+        app.help_parameters.borrow_mut().insert((10, 1), 0.5);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.new_d_node(s.main, AppPtr::from_addr(10), p, e, ConstraintKind::DISTANCE);
+        (s, p, e, d)
+    }
+
+    #[test]
+    fn the_resolve_step_clears_the_flags_of_the_node_and_of_the_help_parameter() {
+        let (mut s, p, e, d) = system();
+        let help = |s: &System<TestApp>| s.d_nodes[d].data.parameters[1].expect("an end").help.undo_for_dynamic;
+        assert!(help(&s));
+        assert_eq!(s.geometry(p).flags_372 & 1, 1);
+        let h = s.d_nodes[d].bonds[0];
+        assert_eq!(s.bonds[h].g_node, p);
+        s.clear_undo_for_dynamic(&[h]);
+        assert_eq!(s.geometry(p).flags_372 & 1, 0);
+        assert_eq!(s.geometry(e).flags_372 & 1, 1, "the partner keeps its flag");
+        assert!(!help(&s));
+        // The clean up sets the flags of the unknown list and of the dimension list again.
+        let main = s.main;
+        s.set_lists_undo_for_dynamic(main);
+        assert_eq!(s.geometry(p).flags_372 & 1, 1);
+        assert!(help(&s));
+    }
+
+    #[test]
+    #[should_panic(expected = "stack_all_split_sets (0x604bf0)")]
+    fn the_resolve_step_stops_for_a_split_parent() {
+        let (mut s, p, e, _) = system();
+        s.split_nodes.children.insert(p, vec![e]);
+        s.set_g_undo_for_dynamic(p, false);
+    }
+}

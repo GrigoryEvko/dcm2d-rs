@@ -44,8 +44,8 @@ impl<F: Application> System<F> {
     /// 3. The node gets the status 11. The decompiled text gives `NOT_CONSISTENT_PENDING|NOT_RESOLVABLE`, that is
     ///    9 | 2 = 11 (`RESOLVED`).
     /// 4. `set_undo_for_dynamic(false, false, true)` (slot 75, 0x5ee770) of each member and `set_undo_for_dynamic(false)`
-    ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo data of the help points, and
-    ///    the slice has no help point and no split set. For a geometry with none of the type bits 0xA703800, the g
+    ///    (slot 114, 0x416690) of each v node. The v node function changes only the undo flag (+24) of the help objects
+    ///    (`System::set_v_undo_for_dynamic`), and the slice has no split set. For a geometry with none of the type bits 0xA703800, the g
     ///    node function also calls slot 41 of the geometry with `false`: `DCM2_copy_geometry::set_undo_for_dynamic`
     ///    (0x5b0440) clears the bit 0 of the flag word +372.
     /// 5. `seek_numerical` writes the plan counter of the partition (+2524) into +320 of the node, and adds 1 to the
@@ -72,6 +72,9 @@ impl<F: Application> System<F> {
             if geometry.type_bit & NOT_GEOMETRY_BITS == 0 {
                 geometry.flags_372 &= !1;
             }
+        }
+        for r in &subdiagram.v {
+            self.set_v_undo_for_dynamic(r.node, false);
         }
         self.g_nodes[node].subdiagram = Some(Box::new(subdiagram));
         let partition = &mut self.partitions[p];

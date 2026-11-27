@@ -223,13 +223,39 @@ impl<F: Application> System<F> {
             || self.symmetry_diamond_tests(p)
             || self.abort_tests(1)
             || self.self_symmetry_triangles(p, false)
-            || self.abort_tests(8)
+            || self.abort_tests(1)
         {
             return false;
         }
-        // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1583.
+        // The pattern rules of the lines 1219 to 1261, each after its abort test.
+        self.guard_pattern_diamonds(p);
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_identical_pattern_diamonds(p);
+        if self.abort_tests(4) {
+            return false;
+        }
+        self.guard_pattern_implies_coincident(p);
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_imply_identical_patterns(p);
+        if self.abort_tests(1) {
+            return false;
+        }
+        // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1583, with
+        // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
         self.guard_simplify_2d_patterns(p);
-        if self.abort_tests(24) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_symmetry_implies_pattern(p);
+        if self.abort_tests(14) {
+            return false;
+        }
+        self.guard_imply_equal_radius_pattern_diamonds(p);
+        if self.abort_tests(9) {
             return false;
         }
         if counts.classes == 0 {
@@ -246,7 +272,9 @@ impl<F: Application> System<F> {
         }
         self.class_buckets(p, counts.classes);
         // The tests of the lines 1787 to 1845, `DCM2_rt_spider` (line 1851), the tests of the lines 1858 to 1921,
-        // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 to 2191.
+        // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
+        // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
+        // of the lines 1935 to 2191.
         if self.abort_tests(7) {
             return false;
         }
@@ -259,7 +287,11 @@ impl<F: Application> System<F> {
             "the start of the rules again after DCM2_prune_constraints_from_fixed_rt_nodes (0x9503f0) comes with task \
              B.4"
         );
-        if self.abort_tests(19 + usize::from(!best) + 29) {
+        if self.abort_tests(2) {
+            return false;
+        }
+        self.guard_pattern_implies_coincident(p);
+        if self.abort_tests(17 + usize::from(!best) + 29) {
             return false;
         }
         self.post_process_bf_bonds(p);
@@ -360,14 +392,16 @@ impl<F: Application> System<F> {
     ///
     /// Not ported: the rules of the d nodes (`zero_triangle`, `zero_tangent_triangle`,
     /// `DCM2_imply_symmetry_identicals`, `DCM2_symmetry_triangle`, and `DCM2_pattern_identical`). The port uses the
-    /// result `false`, as for the other rules.
+    /// result `false`, as for the other rules. After the abort test of each d node,
+    /// [`Self::guard_pattern_identical`] stops where `DCM2_pattern_identical` (0x7d72b0) can act.
     fn strip_zero_triangles(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
         let q = &self.partitions[p];
         for list in [fixed_ne, q.dimensions, q.system_dimensions] {
-            for _ in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
                 if self.user_abort(false) {
                     break;
                 }
+                self.guard_pattern_identical(d);
             }
         }
     }

@@ -441,8 +441,10 @@ impl<F: Application> System<F> {
     /// 1. The row number 0 of the minimum row becomes 0 (`set_row_number(0, 0)`, 0x6db790).
     /// 2. g = 0. A 1 × n matrix D gets slot 280 of the minimum row ([`Self::write_minimum_derivative`]) with
     ///    limits of the value L/A, which the function does not keep.
-    /// 3. `deactivate_all` and `activate_all` of the list +304 write the byte +68 of each row, and the dependence rows
-    ///    (+344) of the slice are empty.
+    /// 3. `deactivate_all` (0x6da250) and `activate_all` (0x6da230) of the list +304 write the byte +68 of each row
+    ///    to 0 and then to 1. Only the dependence rows (+344) read the byte between the two calls. The port does not
+    ///    keep the byte, because the list +344 is always empty: only `make_dependence_row` (0xaaab70) of the type 15 of
+    ///    `d_node_row` makes such a row, and the port stops at the type 15.
     /// 4. g_i = D(0, i). Then g_i = g_i − (Jᵀλ)_i, with each `(Jᵀλ)_i = Σ_k Jᵀ(i, k)·λ_k` from 0.0 in the order of k.
     #[must_use]
     pub fn minimum_derivatives(&self, s: &mut Subdiagram, g: &mut [f64], j: &Matrix, lambda: &[f64]) -> f64 {
