@@ -143,7 +143,11 @@ const MEASURE_ONLY: &[&str] = &["x2_comsol_measure"];
 /// The scenarios that move nothing and change statuses only. In each of them, COMSOL 6.4 gives a start that satisfies
 /// all the dimensions: a Fillet or a Chamfer builds its result in a temporary dimension system, and a sketch can stay
 /// under-defined with a satisfied start (task X.8). Thus the solve gives new statuses, and no geometry moves.
-const STATUS_ONLY: &[&str] = &["x2_comsol_model2_sys1"];
+const STATUS_ONLY: &[&str] = &[
+    "x2_comsol_fillet_sys1",
+    "x2_comsol_fillet_sys5",
+    "x2_comsol_model2_sys1",
+];
 
 /// The start of the names of the status functions, for example `DCM_status_g`.
 const STATUS_FUNCTION: &str = "DCM_status_";
