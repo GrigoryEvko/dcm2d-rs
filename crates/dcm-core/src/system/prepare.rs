@@ -38,8 +38,10 @@ const UNRESOLVED: i32 = 1;
 /// The counters of the global data: `DCM2_global_data` (0x138 bytes at partition +2400).
 ///
 /// `DCM2_global_data::zero` (0x5a6160) writes 0 into all of them. The port has each counter of `count_geometry`
-/// (0x5a6230) and of `count_dimension` (0x5a62e0). Only `DCM2_midpt_star::remove_all` (0x6e56d0, +92) and
-/// `DCM2_t_node::erase` (0xb02470, +148 and +152) decrease a counter. The port has no port of the two functions.
+/// (0x5a6230) and of `count_dimension` (0x5a62e0). A text search of the decompiled functions found two functions
+/// that decrease a counter: `DCM2_midpt_star::remove_all` (0x6e56d0, +92) and `DCM2_t_node::erase` (0xb02470, +148
+/// and +152). The port has no port of the two functions. The search did not find all forms of the decrement, thus
+/// other decrements are possible (task B.5, open).
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub struct GlobalData {
     /// The count of the fixed g nodes (+0)
