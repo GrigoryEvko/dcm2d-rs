@@ -189,15 +189,15 @@ impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::add_internal_bonds()` (0x678f70). O(n·b) in the nodes and their bonds.
     ///
     /// 1. Each node of `resolved_list` of the type 0, 1, or 12 with a bond whose ends are not both passive and whose
-    ///    d node is directed (slot 82) goes on to the tests of the original sets. The slice has no directed d node
-    ///    (`DCM2_directed_d_node::directed`, 0x3fe3a0, is the only slot that gives `true`), thus no bond goes on.
+    ///    d node is renormalised (slot 82, [`Self::d_directed`]) goes on to the tests of the original sets. The port has
+    ///    no renormalised d node, thus no bond goes on.
     /// 2. Each node of `resolved_list` with a split marker (slot 50) goes on to the tests of the sets. Only
     ///    `DCM2_marker_g_node` and `DCM2_split_marker_g_node` have a split marker, and the slice has neither.
     /// 3. The new d nodes (the stack +8936) become passive. The stack stays empty (measured).
     ///
     /// # Panics
     ///
-    /// For a directed d node or a split marker (task N.6, part b).
+    /// For a renormalised d node or a split marker (task N.6, part b).
     fn lc_add_internal_bonds(&self, p: Id<Partition>) {
         let list = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -229,13 +229,19 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Slot 82 (+656) of a d node. The base (0x3fe240) gives `false`. The symbol of the base is
-    /// `DCM2_d_node::directed() const`, but the identical functions share one address: slot 166 (+1328) has the same
-    /// address in the vtable 0xdb7590, and only `DCM2_directed_d_node` (vtable 0xdb94e0) replaces slot 166, with
-    /// 0x3fe3a0 (read with `gdb`). Thus slot 82 is not the directed test: it gives `false` also for a directed d node.
-    /// The slot 166 test is `System::d_is_directed` (module `system::directed`). The only class that replaces slot 82
-    /// is not in the port (interpretation: `DCM2_renormalise_d_node::renormalised`, which also has the address
-    /// 0x3fe3a0). O(1).
+    /// Slot 82 (+656) of a d node: `renormalised() const`. The name `d_directed` is a former name of this function.
+    /// O(1).
+    ///
+    /// The vtables of `gdb` (task B.4, part q) give the name: slot 82 is `DCM2_v_node::renormalised` (0x45bdd0) in
+    /// the v node vtable, `DCM2_r_node::renormalised` (0x93dd40) in the r node vtable, and
+    /// `DCM2_renormalise_d_node::renormalised` (0x3fe3a0, `mov eax, 1`) in the renormalise d node vtable. The d node
+    /// vtable (0xdb7590) and the vtables of 30 other d node classes (also `DCM2_directed_d_node`) give 0x3fe240 (`xor
+    /// eax, eax`). The symbol of
+    /// 0x3fe240 is `DCM2_d_node::directed() const`, because identical functions share one address: slot 166
+    /// (+1328, `directed`) of the d node vtable has the same address. `DCM2_directed_d_node` (vtable 0xdb94e0)
+    /// replaces only slot 166, with 0x3fe3a0. Thus slot 82 gives `false` also for a directed d node. The slot 166 test
+    /// is `System::d_is_directed` (module `system::directed`). The port has no renormalised d node, thus the result
+    /// is `false`.
     #[must_use]
     pub(crate) const fn d_directed(&self, d: Id<DNode>) -> bool {
         let _ = d;

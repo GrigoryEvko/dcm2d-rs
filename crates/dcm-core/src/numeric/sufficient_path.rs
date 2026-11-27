@@ -79,7 +79,8 @@ impl<F: Application> System<F> {
     ///    the type 2 (+236) of the d node, and a member at the other end. For a fixed neighbour `from`, the other end
     ///    must have a record.
     /// 2. The v record of the d node (slot 824) must be `required` and not `partially_occ`. The diagnostic step of
-    ///    slot 656 (`directed`) is false for a plain d node, and the byte +368 is clear (measured).
+    ///    slot 656 (slot 82, `renormalised`) is false for a plain d node and for a directed d node, and the byte +368
+    ///    is clear (measured).
     /// 3. A set at the other end does not count for the bond types 0 to 2 and 4 to 6.
     /// 4. The other end `to` gives `true`. Else the walk continues from the other end if that node does not have the
     ///    flag.
