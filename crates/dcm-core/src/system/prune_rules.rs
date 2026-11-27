@@ -154,8 +154,10 @@
 //!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
 //! - 0x9ab940 (`DCM2_imply_spline_control_constraints`, lines 1061 and 1801), measured by the agent of the p node
 //!   symmetries with a watchpoint: `create_coi` and `DCM2_d_node::prune` make the PARAMETER_VALUE and COINCIDENT bonds
-//!   of a spline passive. The port keeps the bonds active, thus `b3_comsol_spline` stops at
-//!   `DCM2_prune_fixed_pnode_identities` (0xa20fb0).
+//!   of a spline passive. The rule has a port (task B.5, part z, the module `graph_rules`). In `b3_comsol_spline` and
+//!   `x2_comsol_spline`, the call of the line 1061 gives `false` with no change, and the call of the line 1801 prunes
+//!   the two implied COINCIDENT d nodes of the clamped ends and their PARAMETER_VALUE d nodes (status 14). The caller
+//!   of the line 1801 does not read the result `true`.
 //!
 //! The port does not read the other rules of the lines 1283 to 2271. The guard of `DCM2_prune_identical_pins`
 //! (0x847510, line 696) reads the pins of the PATTERNED and of the EQUAL_RELATIVE_TRANSFORM constraints.

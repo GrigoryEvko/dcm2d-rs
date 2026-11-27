@@ -277,7 +277,14 @@ impl<F: Application> System<F> {
         // `DCM2_prune_constraints_from_fixed_rt_nodes` (line 1923), and the tests of the lines 1925 and 1929. Then
         // `DCM2_pattern_implies_coincident(unknown_list, null)` (line 1931) after the 17th of the 34 tests, and the tests
         // of the lines 1935 to 2191, with the p node rules after the line 2093 (`p_node_rules_at_prune_end`).
-        if self.abort_tests(7) {
+        // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, true)` (line 1801) comes after
+        // the second test, and the caller does not read its result.
+        if self.abort_tests(2) {
+            return false;
+        }
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let _ = self.imply_spline_control_constraints(unknown, system, true);
+        if self.abort_tests(5) {
             return false;
         }
         self.rt_spider(p);
@@ -389,7 +396,12 @@ impl<F: Application> System<F> {
             !self.constraints_implied_by_pin(p),
             "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
         );
-        self.aborts(9)?;
+        // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
+        // the third of the nine tests.
+        self.aborts(3)?;
+        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        again(self.imply_spline_control_constraints(unknown, system, false))?;
+        self.aborts(6)?;
         if best {
             self.strip_zero_diamonds(p);
             self.aborts(1)?;
