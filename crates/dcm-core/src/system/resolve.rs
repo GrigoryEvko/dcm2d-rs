@@ -889,8 +889,9 @@ impl<F: Application> System<F> {
     /// The path k = 3 of a circle starts at 0x9152d0. Measured with `gdb` in `x2_comsol_model1` (step 762, the circle
     /// of the arc with a COINCIDENT to a line, the TANGENT to a line, and a COINCIDENT to a point): the three
     /// `would_be_to_circle_centre` give 1, 0, and 0, the three `constrained_to` give null, null, and a d node, the
-    /// first `equivalent` gives `false`, and `DCM2_unresolvable_circle` (0xb65ac0) gives `false`. Then the TANGENT
-    /// stack of the circle has one bond, and the result is 2.
+    /// first `equivalent` gives `false`, and `DCM2_unresolvable_circle` (0xb65ac0) gives `false` (`test al, al` at
+    /// 0x915494). The first return after the entry gives 2. From reading only: the next step is the TANGENT stack of
+    /// the circle (`store_all_active(7)`), and the circle of the scenario has one TANGENT.
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
         // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.

@@ -2,12 +2,12 @@
 //! `prune_overconstrained` (0x644410).
 //!
 //! `class_buckets` of [`super::prune`] puts the nodes of `unknown_list` into the 2c + 1 lists of the c classes. Then
-//! this function marks the lists of points and circles, sorts them by the position of their head, and gives each node
-//! of each marked list to `possible_pp_node` (0xa21480). Only a node with two active TANGENT bonds or more starts the
-//! search of a pair (`DCM2_parallel_profile::pp_pair`, 0xa30980).
+//! this function gives a mark to each list of points and circles, sorts these lists by the position of their head, and
+//! gives each node of each list with a mark to `possible_pp_node` (0xa21480). Only a node with two active TANGENT bonds
+//! or more starts the search of a pair (`DCM2_parallel_profile::pp_pair`, 0xa30980).
 //!
-//! Measured with `gdb` in `x2_comsol_model1`: the two calls with a TANGENT (the steps 762 and 855) mark the four
-//! lists 2, 3, 4, and 6 (and 2, 4, 5, and 6), and the sort gives 2, 6, 4, 3 (and 2, 5, 4, 6). `possible_pp_node`
+//! Measured with `gdb` in `x2_comsol_model1`: the two calls with a TANGENT (the steps 762 and 855) give a mark to the
+//! four lists 2, 3, 4, and 6 (and 2, 4, 5, and 6), and the sort gives 2, 6, 4, 3 (and 2, 5, 4, 6). `possible_pp_node`
 //! gives `false` for each node, thus `pp_pair` does not run, and the function does not change the graph.
 
 use d3u::geom::Vec2;
@@ -20,11 +20,11 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::{NodeList, nodes_of};
 
-/// The geometry types of the marked lists: the bits 0 (point), 2 (circle), and 12 (fixed-radius circle) of the
+/// The geometry types of the lists with a mark: the bits 0 (point), 2 (circle), and 12 (fixed-radius circle) of the
 /// constant 4101.
 const PROFILE_TYPES: u64 = 4101;
 
-/// A record of a marked list (0x20 bytes, `operator new(0x20)` at 0xa31094): the index of the list (+0) and the
+/// A record of a list with a mark (0x20 bytes, `operator new(0x20)` at 0xa31094): the index of the list (+0) and the
 /// position of its head (+8 and +16). The original also writes the linear resolution into +24, which this function
 /// does not read.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -58,14 +58,14 @@ pub fn ppp_class_sort(a: Vec2, b: Vec2) -> i32 {
 
 impl<F: Application> System<F> {
     /// `DCM2_prune_parallel_profiles(data, lists, n, tangents, L)` (0xa30f00) on the n = 2c + 1 lists of
-    /// `class_buckets`. Return the indexes of the marked lists in the sequence of the search. O(n + k + m log m + k·b)
-    /// for k nodes in the lists, m marked lists, and b bonds of a node.
+    /// `class_buckets`. Return the indexes of the lists with a mark in the sequence of the search. O(n + k + m log m +
+    /// k·b) for k nodes in the lists, m lists with a mark, and b bonds of a node.
     ///
     /// 1. If the count of the TANGENT constraints of the global data (+44) is 0, the function returns.
-    /// 2. Each list 1 to c with two nodes or more whose head is a point, a circle, or a fixed-radius circle gets a
-    ///    mark. With one marked list or less, the function returns.
-    /// 3. Each marked list gets a record with the position of its head (slot 169, `value(true)`), in the sequence of
-    ///    the lists. `D3U_heapsort` (0xb72720) with [`ppp_class_sort`] sorts the records.
+    /// 2. A list 1 to c gets a mark if it has two nodes or more, and its head is a point, a circle, or a fixed-radius
+    ///    circle. With one list with a mark or less, the function returns.
+    /// 3. Each list with a mark gets a record with the position of its head (slot 169, `value(true)`), in the sequence
+    ///    of the lists. `D3U_heapsort` (0xb72720) with [`ppp_class_sort`] sorts the records.
     /// 4. `DCM2_global_data::reserve_ints` (0x5a6140) writes 1 into the byte +240 of the global data. The port has no
     ///    model of this byte, and no callback occurs.
     /// 5. For each record with a mark, the mark goes to 0. Then each node of its list, from the head, gets
@@ -96,7 +96,9 @@ impl<F: Application> System<F> {
         let mut records: Vec<ClassRecord> = marked
             .into_iter()
             .map(|list| {
-                let head = self.g_lists[buckets[list]].head().expect("a marked list has a head");
+                let head = self.g_lists[buckets[list]]
+                    .head()
+                    .expect("a list with a mark has a head");
                 ClassRecord {
                     list,
                     key: self.bond_geometry(head).value(&view),
@@ -250,7 +252,7 @@ mod tests {
         assert!(s.prune_parallel_profiles(main, &one).is_empty());
         // The function returns before the reset of the integers.
         assert_eq!(s.g_nodes[g[0]].number, 7);
-        // Two marked lists with no TANGENT in the partition.
+        // Two lists with a mark, and no TANGENT in the partition.
         let two = lists(&mut s, 5, &[&[], &[g[0], g[1]], &[g[2], g[3]]]);
         s.partitions[main].global_data.tangents = 0;
         assert!(s.prune_parallel_profiles(main, &two).is_empty());
