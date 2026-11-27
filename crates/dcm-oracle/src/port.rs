@@ -41,11 +41,11 @@ use dcm_core::system::e_node::ENode;
 use dcm_core::system::nodes::{DNode, GNode, RNode};
 use dcm_core::system::p_node::PNode;
 use dcm_core::system::queries::{Walk, Walked};
-use dcm_core::system::spline::SplineInput;
 use dcm_core::system::spline::bits::{
     CP_G_NODES, CP_VECTORS, CP_WEIGHTS, INTERP_DURATIONS, INTERP_G_NODES, INTERP_PARAMETERS, INTERP_TYPES,
     INTERP_V_NODES, INTERP_VECTORS, KNOT_VECTOR,
 };
+use dcm_core::system::spline::{InterpInput, SplineInput};
 use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
@@ -57,10 +57,41 @@ use dcm_types::enums::{
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
 
-use crate::curves::{add_spline_args, choices, spline_args, spline_values};
+use crate::curves::{add_spline_args, choices, condition_enums, spline_args, spline_values};
 
 /// The control g nodes of the data of a spline, in their sequence.
 type ControlNodes = Vec<Option<Id<GNode>>>;
+
+/// The owned interpolation arrays of one spline step, for the borrowed [`InterpInput`] of the core.
+struct InterpArrays {
+    /// The g node of each condition
+    g_nodes: ControlNodes,
+    /// The two v nodes of each condition: `false` for the null pointers of the C runner
+    v_nodes: Vec<bool>,
+    /// The vector of each condition
+    vectors: Vec<[f64; 2]>,
+    /// The parameter of each condition
+    parameters: Vec<f64>,
+    /// The `DCM_bs_itype` of each condition
+    types: Vec<i32>,
+    /// The `DCM_bs_iduration` of each condition
+    durations: Vec<i32>,
+}
+
+impl InterpArrays {
+    /// Return the borrowed view of the arrays. The C runner gives no weights. O(1).
+    fn input(&self) -> InterpInput<'_> {
+        InterpInput {
+            g_nodes: &self.g_nodes,
+            v_nodes: &self.v_nodes,
+            vectors: &self.vectors,
+            parameters: &self.parameters,
+            types: &self.types,
+            weights: &[],
+            durations: &self.durations,
+        }
+    }
+}
 use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
@@ -2276,13 +2307,42 @@ impl PortPlay {
         Some((nodes, values))
     }
 
+    /// Return the interpolation arrays of the spline, as the C runner gives them (`SplineArrays::data`): the g nodes,
+    /// two null v nodes for each condition, the vectors, the parameters, the types, and the durations. Return `None`,
+    /// and record the cause for the step `step`, if a node has no live g node or an enum value is not a member of its
+    /// enum. O(n) in the conditions.
+    fn interp_arrays(&self, spline: &SplineSpec, step: &str) -> Option<InterpArrays> {
+        let mut g_nodes = Vec::with_capacity(spline.interpolation.len());
+        for condition in &spline.interpolation {
+            g_nodes.push(match condition.node {
+                Some(g) => Some(self.g_node(g, step)?),
+                None => None,
+            });
+        }
+        let (types, durations) = match condition_enums(spline) {
+            Ok(enums) => enums,
+            Err(error) => {
+                self.not_done(step, error.to_string());
+                return None;
+            }
+        };
+        Some(InterpArrays {
+            g_nodes,
+            v_nodes: vec![false; 2 * spline.interpolation.len()],
+            vectors: spline.interpolation.iter().map(|c| c.vector).collect(),
+            parameters: spline.interpolation.iter().map(|c| c.parameter).collect(),
+            types,
+            durations,
+        })
+    }
+
     /// Return the scalar fields and the bits of the given pointers of the spline data, with empty arrays. Return
     /// `None`, and record the cause for the step `step`, if an enum value is not a member of its enum or a count is
     /// not a C `int`.
     ///
     /// The bits of the given pointers agree with the pointers of the C runner (`SplineArrays::data`). An empty array
     /// gives a null pointer. An interpolating spline gives the g nodes, the v nodes, the vectors, the parameters, the
-    /// types, and the durations. The core gets the number of conditions, but no array of conditions.
+    /// types, and the durations. [`Self::interp_arrays`] gives these arrays.
     fn spline_scalars(&self, spline: &SplineSpec, step: &str) -> Option<SplineInput<'static>> {
         let interp = !spline.interpolation.is_empty();
         let pointers = [
@@ -2348,12 +2408,16 @@ impl PortPlay {
         let Some(scalars) = self.spline_scalars(spline, "add") else {
             return Ok(());
         };
+        let Some(interp) = self.interp_arrays(spline, "add") else {
+            return Ok(());
+        };
         self.call("DCM_add_spline_g", args);
         let input = SplineInput {
             knots: &spline.knots,
             cp_g_nodes: &nodes,
             cp_vectors: &spline.control_points,
             cp_weights: &spline.weights,
+            interp: interp.input(),
             ..scalars
         };
         let added = self.guarded(|system| system.add_spline_g(app_ptr(id), &input))?;
@@ -2457,12 +2521,16 @@ impl PortPlay {
         let Some(scalars) = self.spline_scalars(spline, "replace_spline") else {
             return Ok(());
         };
+        let Some(interp) = self.interp_arrays(spline, "replace_spline") else {
+            return Ok(());
+        };
         self.call(name, args);
         let input = SplineInput {
             knots: &spline.knots,
             cp_g_nodes: &nodes,
             cp_vectors: &spline.control_points,
             cp_weights: &spline.weights,
+            interp: interp.input(),
             ..scalars
         };
         let changed = self.guarded(|system| {
