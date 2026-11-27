@@ -222,8 +222,9 @@ pub unsafe extern "C" fn DCM_erase_g(ds: *mut ffi::dimension_system, gn: *mut ff
             system.erase_g(g);
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, gn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_erase_d(ds, dn)` (0x39a920): `dimension_system::erase(d_node *)` (0x3a2130) calls
@@ -245,8 +246,9 @@ pub unsafe extern "C" fn DCM_erase_d(ds: *mut ffi::dimension_system, dn: *mut ff
             }
         }
     };
+    let journalled = |s: &mut System<CApp>| journal::erase(s, NAME, dn.addr(), work);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
-    unsafe { with_system(ds, NAME, (), work) }
+    unsafe { with_system(ds, NAME, (), journalled) }
 }
 
 /// `DCM_erase_r(ds, rn)` (0x39a930): `dimension_system::erase(r_node *)` (0x3a22b0) calls

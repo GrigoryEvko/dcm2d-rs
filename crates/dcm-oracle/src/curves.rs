@@ -157,7 +157,7 @@ pub fn choices(spline: &SplineSpec) -> Result<(c_int, c_int), Error> {
 /// # Errors
 ///
 /// If a value is not a member of its enum.
-fn condition_enums(spline: &SplineSpec) -> Result<(Vec<c_int>, Vec<c_int>), Error> {
+pub fn condition_enums(spline: &SplineSpec) -> Result<(Vec<c_int>, Vec<c_int>), Error> {
     let types = spline.interpolation.iter().map(|c| c.kind.resolve_int("DCM_bs_itype"));
     let durations = spline
         .interpolation

@@ -21,7 +21,7 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 24] = [
+pub const PORTED_API: [&str; 30] = [
     "DCM_dynamic_evaluateg",
     "DCM_undo_evaluation",
     "DCM_add_d",
@@ -29,8 +29,12 @@ pub const PORTED_API: [&str; 24] = [
     "DCM_add_d4",
     "DCM_add_g",
     "DCM_add_r",
+    "DCM_add_vd",
     "DCM_constraint_balance",
     "DCM_delete_dimension_system",
+    "DCM_enquire_frustum_functions",
+    "DCM_erase_d",
+    "DCM_erase_g",
     "DCM_fix",
     "DCM_journal",
     "DCM_journal2",
@@ -43,6 +47,8 @@ pub const PORTED_API: [&str; 24] = [
     "DCM_status_d",
     "DCM_status_g",
     "DCM_status_r",
+    "DCM_status_v",
+    "DCM_value",
     "DCM_debug_xmit",
     "DCM_debug_xmit_opts",
     "DCM_debug_xmit_opts2",
@@ -274,11 +280,17 @@ pub const TABLE_ORDER: [&str; 122] = [
 /// Write the frustum table of the application: `&{ { "name" PTR } ... }` in the order of [`TABLE_ORDER`]
 /// (0x667bb0). O(n) in the 122 fields.
 fn frustum_table<F: Application>(l: &mut Line<'_>, app: &F) {
+    table_of(l, |field| app.registered_function(field));
+}
+
+/// Write a frustum table with the function address `function(field)` of each field, in the order of [`TABLE_ORDER`]
+/// (0x667bb0). The address 0 gives `NULL`. O(n) in the 122 fields, plus the cost of `function`.
+fn table_of(l: &mut Line<'_>, function: impl Fn(&str) -> usize) {
     l.token("&{");
     for field in TABLE_ORDER {
         l.token("{")
             .quoted(Some(field.as_bytes()))
-            .pointer(app.registered_function(field))
+            .pointer(function(field))
             .token("}");
     }
     l.token("}");
@@ -559,10 +571,55 @@ pub fn register_frustum_functions<F, R>(s: &mut System<F>, work: impl FnOnce(&mu
         .call("DCM_register_frustum_functions", s.app.journal_system());
     assert!(
         !call.writes(),
-        "the journal lines of DCM_register_frustum_functions in an open journal have no port (task B.7, part a)"
+        "the journal lines of DCM_register_frustum_functions with no table in an open journal have no port (task B.7, \
+         part a)"
     );
     drop(call);
     work(s)
+}
+
+/// `dimension_system::register_frustum_functions(DCM_frustum_functions *)` (0x3b16a0) with the table of the call:
+/// `function(field)` gives the address of the field `field` in the table, or 0. The two lines write the table in the
+/// order of [`TABLE_ORDER`], and the second line ends with `: TRUE` for the result 1. The work gives the result.
+/// O(n) in the 122 fields, plus the cost of `function`.
+///
+/// Measured in the journal of a COMSOL session (`DCM_JOU_OPT_ON` before the registration): the two lines
+/// `DCM_register_frustum_functions ( &{ { "g_identify" %0x... } ... } )`, with `NULL` for each field with no function.
+pub fn register_frustum_functions_with_table<F>(
+    s: &mut System<F>,
+    function: impl Fn(&str) -> usize,
+    work: impl FnOnce(&mut System<F>) -> i32,
+) -> i32 {
+    let mut call = s
+        .app
+        .journaller()
+        .call("DCM_register_frustum_functions", s.app.journal_system());
+    call.line(|l| table_of(l, &function));
+    let result = work(s);
+    call.line(|l| {
+        table_of(l, &function);
+        l.returning().boolean(result);
+    });
+    result
+}
+
+/// `dimension_system::enquire_frustum_functions(DCM_frustum_functions *)` (0x3b1b30): the first line has the address
+/// `table` of the output table. The second line has the table that the work wrote: the registered function of each
+/// field, and `NULL` for a field with no function or with a default (`set_default_frustum(table, false)`, 0x550de0).
+/// The call has no result. O(n) in the 122 fields.
+///
+/// Measured in the journal of a COMSOL session before the registration: `DCM_enquire_frustum_functions ( %0x... )`,
+/// then `DCM_enquire_frustum_functions ( &{ { "g_identify" NULL } ... } )`.
+pub fn enquire_frustum_functions<F: Application>(s: &mut System<F>, table: usize, work: impl FnOnce(&mut System<F>)) {
+    let mut call = s
+        .app
+        .journaller()
+        .call("DCM_enquire_frustum_functions", s.app.journal_system());
+    call.line(|l| {
+        l.pointer(table);
+    });
+    work(s);
+    call.line(|l| frustum_table(l, &*s.app));
 }
 
 /// `dimension_system::set_option(DCM_option)` (0x3b0fe0).
@@ -628,6 +685,49 @@ pub fn add_r<F, T>(s: &mut System<F>, app: usize, g: usize, work: impl FnOnce(&m
         write(l);
         l.returning().pointer(result.addr());
     })
+}
+
+/// `dimension_system::add_v(void *, d_node *)` (0x3a01c0): the entry `DCM_add_vd`. The work gives the C pointer of
+/// the variable, or null. Measured in a COMSOL journal: `DCM_add_vd ( %av %d )`, then the callbacks, then
+/// `DCM_add_vd ( %av %d ) : %v`.
+pub fn add_vd<F, T>(s: &mut System<F>, app: usize, d: usize, work: impl FnOnce(&mut System<F>) -> *mut T) -> *mut T {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(app).pointer(d);
+    };
+    api(s, "DCM_add_vd", write, work, |l, result| {
+        write(l);
+        l.returning().pointer(result.addr());
+    })
+}
+
+/// `dimension_system::value(v_node *)` (0x3a4fb0): the entry `DCM_value`. The work gives the value. Measured in a
+/// COMSOL journal: `DCM_value ( %v )`, then `DCM_value ( %v ) : 1.0390666902542236`.
+pub fn value<F>(s: &mut System<F>, v: usize, work: impl FnOnce(&mut System<F>) -> f64) -> f64 {
+    let write = |l: &mut Line<'_>| {
+        l.pointer(v);
+    };
+    api(s, "DCM_value", write, work, |l, &result| {
+        write(l);
+        l.returning().double(result);
+    })
+}
+
+/// `dimension_system::erase(g_node *)` (0x3a1fb0) and `erase(d_node *)` (0x3a2130): the entries `DCM_erase_g` and
+/// `DCM_erase_d`. The two lines are the same, and the call has no result. Measured in a COMSOL journal:
+/// `DCM_erase_g ( %g )`, then the `erased_node` callbacks, then `DCM_erase_g ( %g )`.
+///
+/// # Panics
+///
+/// For an entry name that is not one of the two.
+pub fn erase<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>)) {
+    assert!(
+        matches!(name, "DCM_erase_g" | "DCM_erase_d"),
+        "the entry {name} is not an erase entry with a port of its journal lines"
+    );
+    let write = |l: &mut Line<'_>| {
+        l.pointer(node);
+    };
+    api(s, name, write, work, |l, ()| write(l));
 }
 
 /// `dimension_system::fix(g_node *)`.
@@ -776,15 +876,16 @@ pub fn constraint_balance<F>(
     })
 }
 
-/// `dimension_system::status(g_node *)`, `status(d_node *)`, and `status(r_node *)`: the entries `DCM_status_g`,
-/// `DCM_status_d`, and `DCM_status_r`. The work gives the status value.
+/// `dimension_system::status(g_node *)`, `status(d_node *)`, `status(r_node *)`, and `status(v_node *)` (0x3a41a0):
+/// the entries `DCM_status_g`, `DCM_status_d`, `DCM_status_r`, and `DCM_status_v`. The work gives the status value.
+/// A variable has a `g_node_status` (measured in a COMSOL journal: `DCM_status_v ( %v ) : G_WELL_DEFINED`).
 ///
 /// # Panics
 ///
-/// For an entry name that is not one of the three.
+/// For an entry name that is not one of the four.
 pub fn status<F>(s: &mut System<F>, name: &'static str, node: usize, work: impl FnOnce(&mut System<F>) -> i32) -> i32 {
     let text: fn(i32) -> Option<&'static str> = match name {
-        "DCM_status_g" => texts::g_node_status,
+        "DCM_status_g" | "DCM_status_v" => texts::g_node_status,
         "DCM_status_d" | "DCM_status_r" => texts::d_node_status,
         _ => panic!("the entry {name} is not a status entry"),
     };
@@ -901,6 +1002,199 @@ mod tests {
         assert!(lines[lines.len() - 3].starts_with(&format!("3 %0x10 -> DCM_journal2 ( {quoted} ) : TRUE (")));
         assert_eq!(lines[lines.len() - 2], format!("4 %0x10 -> DCM_journal2 ( {quoted} )"));
         assert!(lines[lines.len() - 1].starts_with(&format!("4 %0x10 -> DCM_journal2 ( {quoted} ) : FALSE (")));
+    }
+
+    /// The first line of `DCM_register_frustum_functions` in the journal 1 of the COMSOL session of `Erase.java`
+    /// (`j_erase_orig.1.jou`, the lines 136 thru 175), with the wraps of the original.
+    const COMSOL_REGISTRATION: &str = r#"10 %0x7f699204fa50 -> DCM_register_frustum_functions ( &{ { "g_identify" %0x7f69804464a0 } { "point_point" \
+%0x7f69804464b0 } { "line_point" %0x7f69804464d0 } { "line_direction" %0x7f69804464f0 } { "circle_center" \
+%0x7f6980446540 } { "circle_radius" %0x7f6980446560 } { "set_radius" %0x7f6980446590 } { "ellipse_center" \
+%0x7f69804465c0 } { "ellipse_direction" %0x7f69804465e0 } { "ellipse_major_radius" %0x7f6980446600 } { \
+"ellipse_minor_radius" %0x7f6980446610 } { "set_major_radius" %0x7f6980446620 } { "set_minor_radius" %0x7f6980446650 \
+} { "circle_allow_zero_radius" %0x7f6980446570 } { "circle_allow_inversion" %0x7f6980446580 } { "transform" \
+%0x7f6980446510 } { "scale_transform" NULL } { "bi_scale_transform" NULL } { "dimension_type" %0x7f69804466a0 } { \
+"equal_value_dimension_type" NULL } { "dimension_value" %0x7f69804466b0 } { "directed_distance" %0x7f69804466c0 } { \
+"dimension_point" %0x7f6980446730 } { "dimension_point_update" %0x7f6980446740 } { "equal_distance_dimension_point" \
+%0x7f69804467f0 } { "equal_distance_dimension_point_update" %0x7f6980446800 } { "pattern_multiplier" %0x7f69804468a0 \
+} { "pattern_2d_multipliers" %0x7f69804468b0 } { "pattern_value_update" %0x7f69804468c0 } { "pattern_2d_value_update" \
+%0x7f69804468f0 } { "size_transform" NULL } { "pattern_start_value" NULL } { "pattern_2d_start_value" NULL } { \
+"size_start_value" NULL } { "circle_inverted" NULL } { "circle_just_inverted" NULL } { "parametric_limits" NULL } { \
+"parametric_period" NULL } { "parametric_evaluator" NULL } { "parametric_direction" NULL } { "parametric_regenerate" \
+NULL } { "parametric_undo_regenerate" NULL } { "parametric_n_discons" NULL } { "parametric_discon_data" NULL } { \
+"p_node_discon_side" NULL } { "parametric_extension_data" NULL } { "parametric_extension_parameters" NULL } { \
+"parametric_extension_evaluator" NULL } { "dimension_parameter" %0x7f6980446770 } { "dimension_parameters" \
+%0x7f69804467b0 } { "dimension_parameter_update" %0x7f6980446780 } { "dimension_parameters_update" %0x7f69804467c0 } \
+{ "equal_distance_dimension_parameter" %0x7f6980446840 } { "equal_distance_dimension_parameter_update" \
+%0x7f6980446850 } { "ellipse_dimension_parameter" %0x7f6980446680 } { "offset_orientation" NULL } { "offset_distance" \
+NULL } { "update_offset_data" NULL } { "spline_update" NULL } { "spline_changed" %0x7f6980446690 } { "spline_status" \
+NULL } { "conic_update" NULL } { "conic_changed" NULL } { "variable_start_value" %0x7f6980446980 } { \
+"variable_new_value" %0x7f6980446990 } { "variable_dist_start_sign" NULL } { "variable_angle_value" NULL } { \
+"equation_type" %0x7f69804469c0 } { "equation_constant_value" %0x7f69804469d0 } { "equation_coefficient_value" \
+%0x7f69804469e0 } { "equation_derivative_value" %0x7f6980446a10 } { "equation_p_node_derivative_value" \
+%0x7f6980446a30 } { "equation_residual" %0x7f69804469f0 } { "inequality_minimum" NULL } { "inequality_maximum" NULL } \
+{ "g_status" NULL } { "new_underdefined_status" NULL } { "v_status" NULL } { "d_status" NULL } { "e_status" NULL } { \
+"p_status" NULL } { "abort_dcm" %0x7f6980446b70 } { "abort" NULL } { "resolve_zero_diamond" NULL } { \
+"equal_derivative_alignment" NULL } { "tangent_alignment" %0x7f69804466f0 } { "normal_alignment" NULL } { \
+"dimension_alignment" %0x7f69804466e0 } { "symmetry_alignment" NULL } { "circular_pattern_alignment" NULL } { \
+"dimension_rigid" %0x7f6980446720 } { "winding_angle_start_value" %0x7f6980446890 } { "winding_angle_new_value" NULL \
+} { "g_transform_bias" NULL } { "v_transform_bias" NULL } { "autodim_weight" NULL } { "autodim_dir_weight" NULL } { \
+"automatic_dimension" NULL } { "automatic_dir_dimension" NULL } { "autocon_weight" NULL } { "autocon_weight3" NULL } \
+{ "automatic_class" NULL } { "automatic_constraint" NULL } { "automatic_constraint3" NULL } { "deduced_class" NULL } \
+{ "deduced_constraint" NULL } { "deduced_constraint4" NULL } { "erased_node" %0x7f6980446a50 } { \
+"integration_debug_message" %0x7f6980446b80 } { "debug_message" NULL } { "scaling_centre" NULL } { "scale_direction" \
+NULL } { "relative_transform_transform" %0x7f6980446960 } { "copy_transform" %0x7f6980446920 } { \
+"update_copy_transform" %0x7f6980446930 } { "dimension_half_space" %0x7f6980446700 } { "equal_distance_half_space" \
+NULL } { "dd_alignment" %0x7f69804466d0 } { "d_satisfied_status" NULL } { "r_satisfied_status" NULL } { \
+"e_satisfied_status" NULL } { "run_multiple_tasks" NULL } } )"#;
+
+    /// Return the address of each field of the table in [`COMSOL_REGISTRATION`]. O(n) in the text.
+    fn comsol_table() -> std::collections::HashMap<String, usize> {
+        let text = COMSOL_REGISTRATION.replace("\\\n", "");
+        let tokens: Vec<&str> = text.split(' ').collect();
+        tokens
+            .windows(2)
+            .filter_map(|pair| {
+                let name = pair[0].strip_prefix('"')?.strip_suffix('"')?;
+                let address = match pair[1] {
+                    "NULL" => 0,
+                    text => usize::from_str_radix(text.strip_prefix("%0x")?, 16).ok()?,
+                };
+                Some((name.to_owned(), address))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_enquire_and_the_registration_in_an_open_journal_write_the_lines_of_the_original() {
+        let directory = TestDirectory::new("dcm-core-journal-register");
+        let path = directory.0.join("r.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x7f69_9204_fa50);
+        // The calls of COMSOL before the registration: the lines 0 thru 8.
+        assert!(journal_by_name(&mut s, Some(&name), 1, 0));
+        for option in [
+            dcm_types::ffi::DCM_option::DCM_OP_USE_WORST_PARTIAL_STATUS_ON,
+            dcm_types::ffi::DCM_option::DCM_OP_CHAIN_SOLVING_ON,
+            dcm_types::ffi::DCM_option::DCM_OP_ABORT_ON,
+        ] {
+            set_option(&mut s, option.0, |_| ());
+        }
+        for key in [17703, 10440] {
+            set_option2(&mut s, key, 0, |_| 0);
+        }
+        enquire_frustum_functions(&mut s, 0x7f69_9d9f_c718, |_| ());
+        let table = comsol_table();
+        assert_eq!(table.len(), TABLE_ORDER.len());
+        let result = register_frustum_functions_with_table(&mut s, |field| table[field], |_| 1);
+        assert_eq!(result, 1);
+        drop(s);
+        let text = std::fs::read_to_string(&path).expect("read the journal");
+        drop(directory);
+        // The raw text: the enquire of the lines 100 and 101 thru 135, and the registration of the lines 136 thru 175.
+        let start = text
+            .find("9 %0x7f699204fa50 -> DCM_enquire")
+            .expect("the line of the enquire");
+        let raw: Vec<&str> = text[start..].lines().collect();
+        assert_eq!(
+            raw[0],
+            "9 %0x7f699204fa50 -> DCM_enquire_frustum_functions ( %0x7f699d9fc718 )"
+        );
+        assert_eq!(
+            raw[1],
+            "9 %0x7f699204fa50 -> DCM_enquire_frustum_functions ( &{ { \"g_identify\" NULL } { \"point_point\" NULL } { \
+             \"line_point\" \\"
+        );
+        assert!(
+            raw[35].starts_with("\"run_multiple_tasks\" NULL } } ) (0."),
+            "{}",
+            raw[35]
+        );
+        let registration: Vec<&str> = COMSOL_REGISTRATION.lines().collect();
+        assert_eq!(raw[36..76], registration[..]);
+        // The second line of the original (the lines 176 thru 215) is the first line with the result.
+        let joined = raw[76..].join("\n").replace("\\\n", "");
+        let expected = COMSOL_REGISTRATION
+            .replace("\\\n", "")
+            .replace(" } } )", " } } ) : TRUE (0.");
+        assert!(joined.starts_with(&expected), "{joined}");
+    }
+
+    #[test]
+    fn the_lines_of_the_variable_calls_and_of_the_erase_have_the_form_of_the_original() {
+        let directory = TestDirectory::new("dcm-core-journal-variables");
+        let path = directory.0.join("v.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        assert!(journal_by_name(&mut s, Some(&name), 1, 0));
+        let v = add_vd(&mut s, 0xdc0_0080, 0x70, |_| {
+            std::ptr::without_provenance_mut::<u8>(0x80)
+        });
+        assert_eq!(v.addr(), 0x80);
+        // The status 10 of the record of `x2_comsol_measure`, `G_WELL_DEFINED` in the journal of COMSOL.
+        assert_eq!(status(&mut s, "DCM_status_v", 0x80, |_| 10), 10);
+        assert!((value(&mut s, 0x80, |_| 1.039_066_690_254_223_6) - 1.039_066_690_254_223_6).abs() < f64::EPSILON);
+        erase(&mut s, "DCM_erase_d", 0x30, |_| ());
+        erase(&mut s, "DCM_erase_g", 0, |_| ());
+        let stop = panic_text(|| erase(&mut s, "DCM_erase_r", 0x40, |_| ())).expect("a stop");
+        assert!(stop.contains("DCM_erase_r"), "{stop}");
+        drop(s);
+        let text = std::fs::read_to_string(&path).expect("read the journal");
+        drop(directory);
+        let untimed: Vec<&str> = text
+            .lines()
+            .skip_while(|line| !line.contains("DCM_add_vd"))
+            .map(|line| line.rsplit_once(" (0.").map_or(line, |(head, _)| head))
+            .collect();
+        // The forms of the journal of the COMSOL session of `Erase.java` (`j_erase_orig.1.jou`, the lines 298 thru 302
+        // and 963 thru 980), and of `j_erase_orig.0.jou` for `DCM_erase_d`.
+        assert_eq!(
+            untimed,
+            [
+                "4 %0x10 -> DCM_add_vd ( %0xdc00080 %0x70 )",
+                "4 %0x10 -> DCM_add_vd ( %0xdc00080 %0x70 ) : %0x80",
+                "5 %0x10 -> DCM_status_v ( %0x80 )",
+                "5 %0x10 -> DCM_status_v ( %0x80 ) : G_WELL_DEFINED",
+                "6 %0x10 -> DCM_value ( %0x80 )",
+                "6 %0x10 -> DCM_value ( %0x80 ) : 1.0390666902542236",
+                "7 %0x10 -> DCM_erase_d ( %0x30 )",
+                "7 %0x10 -> DCM_erase_d ( %0x30 )",
+                "8 %0x10 -> DCM_erase_g ( NULL )",
+                "8 %0x10 -> DCM_erase_g ( NULL )",
+            ]
+        );
+    }
+
+    #[test]
+    fn the_lines_of_dimension_alignment_have_the_form_of_the_original() {
+        let directory = TestDirectory::new("dcm-core-journal-alignment");
+        let path = directory.0.join("a.jou");
+        let name = std::ffi::CString::new(path.to_string_lossy().into_owned()).expect("no zero byte");
+        let mut s = System::new(TestApp::default(), 1e-8, 1000.0);
+        s.app.set_journal_system(0x10);
+        assert!(journal_by_name(&mut s, Some(&name), 1, 0));
+        let answer = s.app.dimension_alignment(dcm_types::AppPtr::from_addr(0xdc0_0040));
+        drop(s);
+        let text = std::fs::read_to_string(&path).expect("read the journal");
+        drop(directory);
+        let lines: Vec<&str> = text
+            .lines()
+            .skip_while(|line| !line.contains("DCM_dimension_alignment"))
+            .map(|line| line.rsplit_once(" (0.").map_or(line, |(head, _)| head))
+            .filter(|line| !line.trim_start().starts_with('#'))
+            .collect();
+        let value = texts::DCM_alignment(answer.0).expect("a text of the answer");
+        // The form of the journal 0 of the COMSOL session of `Erase.java` (`j_erase_orig.0.jou`, the lines 1298 and
+        // 1299): `DCM_dimension_alignment ( %d )`, then `DCM_dimension_alignment ( %d ) : DCM_ALIGNMENT_NOT_SPECIFIED`.
+        // There the call is in a `DCM_add_d`, thus it has the indent of the depth 1. Here no API call holds it.
+        assert_eq!(
+            lines,
+            [
+                "4 DCM_dimension_alignment ( %0xdc00040 )".to_owned(),
+                format!("4 DCM_dimension_alignment ( %0xdc00040 ) : {value}"),
+            ]
+        );
     }
 
     #[test]

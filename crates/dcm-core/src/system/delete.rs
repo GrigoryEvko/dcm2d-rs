@@ -194,18 +194,11 @@ impl<F: Application> System<F> {
     /// The variable of a d node in `erase_all`: the erase of the d node (slot 21) first erases its variable (the cf
     /// node +128), which sends `erased_node(4, v, av)` before the callback of the d node. Measured in the records of
     /// `e2_variable_distance` and `e2_linear_two_variables`: the variable of the distance comes immediately before the
-    /// distance. O(1).
+    /// distance. Refer to `erase_variable_g_node`. O(t) in the terms of the variable.
     fn erase_dimension_variable(&mut self, d: Id<DNode>) {
-        let Some(v) = self.dimension_variables.remove(&d) else {
-            return;
-        };
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, None, None);
-        let node = self.g_nodes.remove(v).expect("the variable of a d node");
-        let geometry = self
-            .geometries
-            .remove(node.geometry)
-            .expect("the geometry of a variable");
-        self.app.erased_node(NodeType::VNode, v_handle(v), geometry.app);
+        if let Some(v) = self.dimension_variables.remove(&d) {
+            self.erase_variable_g_node(v);
+        }
     }
 
     /// The e node list (+184) in `erase_all`, after the radius list: the erase of the head (slot 21) until the list is

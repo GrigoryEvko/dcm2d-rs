@@ -146,6 +146,28 @@ pub struct SplineInput<'a> {
     pub cp_vectors: &'a [[f64; 2]],
     /// The weights (offset 72): `cp_n` values
     pub cp_weights: &'a [f64],
+    /// The arrays of the interpolation conditions (offsets 96 thru 144)
+    pub interp: InterpInput<'a>,
+}
+
+/// The arrays of the interpolation conditions of a `DCM_bs_data` (offsets 96 thru 144), as borrowed views. The lifetime
+/// rule is the rule of [`SplineInput`]. An array that the mask does not give, or that has a null pointer, is empty.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct InterpInput<'a> {
+    /// The g node of each condition (offset 96): `interp_n` values, `None` for a null pointer
+    pub g_nodes: &'a [Option<Id<GNode>>],
+    /// The two v nodes of each condition (offset 104): `2 interp_n` values, `true` for a pointer that is not null
+    pub v_nodes: &'a [bool],
+    /// The vector of each condition (offset 112): `interp_n` (x, y) pairs
+    pub vectors: &'a [[f64; 2]],
+    /// The parameter of each condition (offset 120): `interp_n` values
+    pub parameters: &'a [f64],
+    /// The `DCM_bs_itype` of each condition (offset 128): `interp_n` values
+    pub types: &'a [i32],
+    /// The weight of each condition (offset 136): `interp_n` values
+    pub weights: &'a [f64],
+    /// The `DCM_bs_iduration` of each condition (offset 144): `interp_n` values
+    pub durations: &'a [i32],
 }
 
 impl SplineInput<'_> {
@@ -229,6 +251,9 @@ pub struct SplineGeometry {
     /// `process_spline` (0x9a07a0) makes, else `None`. `control_point(i)` (0x987ec0) gives the g node of the other
     /// bond. Refer to [`super::spline_process`].
     pub control_bonds: Vec<Option<Id<super::nodes::Bond>>>,
+    /// The interpolation conditions: the `DCM2_ic_node` objects of the list +344, in the sequence of the list. Refer
+    /// to [`super::spline_interp`].
+    pub conditions: Vec<super::spline_interp::InterpCondition>,
 }
 
 impl SplineGeometry {
@@ -254,6 +279,7 @@ impl SplineGeometry {
             previous: BsCurve::new(0, Vec::new(), Vec::new()),
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
             control_bonds: Vec::new(),
+            conditions: Vec::new(),
         }
     }
 }
@@ -270,10 +296,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// These parts come with task B.3: the interpolation form (the mask bits `INTERP_N`, `INTERP_G_NODES`,
-    /// `INTERP_VECTORS`, and `INTERP_V_NODES`, and the dependence `INTERP`), a periodic spline, `CP_FREEDOMS`, a null
-    /// control g node, control g nodes with control vectors, an internal control point, and a scalable spline (the
-    /// scaling centre).
+    /// These parts come with task B.3: the spline solver of the interpolation form
+    /// (`write_interp_spline_data` of [`super::spline_interp`]), control g nodes with no `CP_N`, a v node of a
+    /// condition that is not null, a periodic spline, `CP_FREEDOMS`, a null control g node, control g nodes with control
+    /// vectors, an internal control point, and a scalable spline (the scaling centre). The interpolation g nodes merge
+    /// their partitions (`merge_interp_partitions`).
     pub fn add_spline_g(&mut self, ap: AppPtr, data: &SplineInput<'_>) -> SplineAdd {
         let mask = data.mask;
         let mut target: Option<Id<Partition>> = None;
@@ -295,11 +322,7 @@ impl<F: Application> System<F> {
                 target = Some(target.map_or(p, |t| self.merge(t, p)));
             }
         }
-        let interp_nodes = INTERP_G_NODES | INTERP_V_NODES;
-        assert!(
-            mask & data.given & interp_nodes == 0,
-            "the interpolation g nodes and v nodes of DCM_add_spline_g (0x68c7b0) come with task B.3"
-        );
+        self.merge_interp_partitions(data, &mut target);
         let p = target.unwrap_or(self.main);
         let result = self.add_spline_to_partition(p, ap, data);
         self.re_evaluate_checker = None;
@@ -409,7 +432,7 @@ impl<F: Application> System<F> {
                 *bad |= INTERP_N | CP_N;
                 return false;
             }
-            panic!("is_spline (0x99a040) of the interpolation form comes with task B.3");
+            return self.is_interp_spline(data, bad);
         }
         let interp = m & (INTERP_G_NODES | INTERP_VECTORS);
         if m & (CP_G_NODES | CP_VECTORS) != 0 {
@@ -567,7 +590,12 @@ impl<F: Application> System<F> {
     /// For a periodic spline, for `CP_FREEDOMS`, for a null control g node, for control g nodes with control vectors,
     /// and for a control g node of a system (slot 55): these paths come with task B.3.
     fn copy_spline_data(&mut self, g: Id<GNode>, data: &SplineInput<'_>) {
-        self.write_spline_data(g, data, super::spline_replace::DataChange::Add);
+        if data.mask & CP_N == 0 {
+            // `is_spline` gives true for a mask with no `CP_N` only with `INTERP_N`.
+            self.write_interp_spline_data(g, data);
+        } else {
+            self.write_spline_data(g, data, super::spline_replace::DataChange::Add);
+        }
     }
 
     /// The parameter of a dimension end on a parametric curve `g` (slot 84 is true) in
@@ -642,6 +670,10 @@ impl<F: Application> System<F> {
         assert!(
             !self.split_nodes.parent.contains_key(&g),
             "DCM2_spline_g_node_data::initialise (0x999790) of a split spline comes with task B.3"
+        );
+        assert!(
+            self.spline(g).conditions.is_empty(),
+            "DCM2_ic_node::initialise in DCM2_spline_g_node_data::initialise (0x999790) comes with task B.3"
         );
         let spline = self
             .geometry_mut(g)
@@ -772,6 +804,11 @@ impl<F: Application> System<F> {
             "will_call_application_spline_update (0x999410) in DCM2_spline_g_node_data::update_cache (0x999e80) comes \
              with task B.3"
         );
+        assert!(
+            self.spline(g).conditions.is_empty(),
+            "interppolation_conditions_update (0x9995c0) in DCM2_spline_g_node_data::update_cache (0x999e80) comes with \
+             task B.3"
+        );
         if self.globals.options.flag(CP_VECTOR_RULES) && !self.system_node(g) {
             let mut update = 0;
             if !self.spline_shape_is_rigid(g) && self.spline(g).curve.rational {
@@ -900,11 +937,12 @@ impl<F: Application> System<F> {
         assert!(!splines, "{step} of a spline comes with task B.3");
     }
 
-    /// Stop the erase of a spline or of a control g node of a spline. O(n) in the geometries.
+    /// Stop the erase of a spline, of a control g node of a spline, or of the g node of an interpolation condition.
+    /// O(n) in the geometries.
     ///
     /// # Panics
     ///
-    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00) and for a control g node
+    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00), and for a control g node or a condition g node
     /// (`DCM2_spline_g_node_data::on_erase_g_node`, 0x98ceb0): the erase of the links comes with task B.3.
     pub(crate) fn stop_at_spline_erase(&self, g: Id<GNode>) {
         assert!(
@@ -912,14 +950,14 @@ impl<F: Application> System<F> {
             "DCM2_spline_g_node_data::on_erase (0x98cd00) of a spline comes with task B.3"
         );
         let control = self.geometries.iter().any(|(_, geometry)| {
-            geometry
-                .spline
-                .as_ref()
-                .is_some_and(|spline| spline.control_nodes.contains(&Some(g)))
+            geometry.spline.as_ref().is_some_and(|spline| {
+                spline.control_nodes.contains(&Some(g)) || spline.conditions.iter().any(|c| c.g_node == Some(g))
+            })
         });
         assert!(
             !control,
-            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point comes with task B.3"
+            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point or a condition point comes with \
+             task B.3"
         );
     }
 

@@ -16,7 +16,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::curves::HelpDimension;
 use dcm_core::system::nodes::GNode;
-use dcm_core::system::spline::{SplineInput, bits};
+use dcm_core::system::spline::{InterpInput, SplineInput, bits};
 use dcm_types::AppPtr;
 use dcm_types::enums::BsStatus;
 use dcm_types::ffi;
@@ -97,7 +97,7 @@ unsafe fn array<'a, T>(mask: u32, bit: u32, pointer: *const T, count: c_int) -> 
 }
 
 /// Read the data of a `DCM_bs_data` as a [`SplineInput`], and give it to `work` with the system. The slices live only
-/// during the call of `work`. O(n) in the control points.
+/// during the call of `work`. O(n) in the control points and the interpolation conditions.
 ///
 /// A spline that is not periodic has `cp_n + degree + 1` knots. A periodic spline stops in the core (task B.3), thus
 /// it gets no slice of knots. Each control g node that is not null must be a node of the system.
@@ -132,6 +132,30 @@ unsafe fn with_input<R>(
         .iter()
         .map(|&p| (!p.is_null()).then(|| g_node(system, name, p)))
         .collect();
+    let m = data.interp_n;
+    // SAFETY: the caller gives the interpolation arrays of the mask bits with `interp_n` values (two v nodes for each
+    // condition), and they live during the call.
+    let (interp_pointers, v_pointers, vectors, parameters, types, weights, durations) = unsafe {
+        (
+            array(mask, bits::INTERP_G_NODES, data.interp[0].cast::<*mut ffi::g_node>(), m),
+            array(
+                mask,
+                bits::INTERP_V_NODES,
+                data.interp[1].cast::<*const c_void>(),
+                m.saturating_mul(2),
+            ),
+            array(mask, bits::INTERP_VECTORS, data.interp[2].cast::<[f64; 2]>(), m),
+            array(mask, bits::INTERP_PARAMETERS, data.interp[3].cast::<f64>(), m),
+            array(mask, bits::INTERP_TYPES, data.interp[4].cast::<c_int>(), m),
+            array(mask, bits::INTERP_WEIGHTS, data.interp[5].cast::<f64>(), m),
+            array(mask, bits::INTERP_DURATIONS, data.interp[6].cast::<c_int>(), m),
+        )
+    };
+    let interp_g_nodes: Vec<Option<Id<GNode>>> = interp_pointers
+        .iter()
+        .map(|&p| (!p.is_null()).then(|| g_node(system, name, p)))
+        .collect();
+    let v_nodes: Vec<bool> = v_pointers.iter().map(|p| !p.is_null()).collect();
     let pointer_bits = [
         (bits::KNOT_VECTOR, data.knots.is_null()),
         (bits::CP_G_NODES, data.cp_g_nodes.is_null()),
@@ -170,6 +194,15 @@ unsafe fn with_input<R>(
         cp_g_nodes: &cp_g_nodes,
         cp_vectors,
         cp_weights,
+        interp: InterpInput {
+            g_nodes: &interp_g_nodes,
+            v_nodes: &v_nodes,
+            vectors,
+            parameters,
+            types,
+            weights,
+            durations,
+        },
     };
     work(system, &input)
 }
