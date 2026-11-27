@@ -10,6 +10,13 @@
 //! The slots of the vtable 0xdea860 that are not the slots of a `DCM2_dimension_row` (0xde8f90) are in this file, or
 //! give a named panic in their consumer. Slot 632 (0x6cf2e0) gives 1, slot 656 (`my_dnode`, 0x4566e0) gives null, and
 //! the slots 368 and 392 are empty.
+//!
+//! The vtable offsets 440 (`omit_from_solve_overconstrained`, 0 from 0x6cf9d0) and 448
+//! (`DCM2_sing_tang_para_row::omit_from_solve_constraints`, 0x6cfc40) have no function here. Their consumers are
+//! `solve_constraints` (0x765850) with the mode 1, which stops with a named panic (task N.4), and
+//! `solve_overconstrained` (0x7644d0) of the inequality path, which the port does not have. The iq of
+//! [`System::store_singular_iq`] (+64 of the v record) has readers only in the occurrence functions (`occ_row`,
+//! 0x6d3070, and `mark_occ_row`, 0x6d6800). `numerical_occs_solved` stops at a row with an occurrence (task N.4).
 
 use core::cell::Cell;
 

@@ -1,0 +1,74 @@
+{
+  "name": "x1_accessors_equations",
+  "description": "X.1 q: the application pointers and the evaluation types of the variables and the equations of the model of e2_linear_two_variables. A variable, an equation, and the d node get a different pointer and then their pointer again before the solve.",
+  "callbacks": [
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 9, "point": [3.0, 4.0] }
+  ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_DISTANCE", "value": 5.0, "geometry": [1, 9] }
+  ],
+  "variables": [
+    { "id": 2, "value": 1.0 },
+    { "id": 3, "dimension": 20, "value": 5.0 }
+  ],
+  "equations": [
+    {
+      "id": 4,
+      "constant": 0.0,
+      "terms": [
+        { "id": 5, "node": 2, "coefficient": 1.0 },
+        { "id": 6, "node": 3, "coefficient": -2.0 }
+      ]
+    },
+    { "id": 7, "constant": -3.0, "terms": [ { "id": 8, "node": 3, "coefficient": 1.0 } ] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 9 },
+    { "op": "add", "id": 20 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "add", "id": 7 },
+    { "op": "add", "id": 8 },
+    { "op": "application_pointer", "id": 2 },
+    { "op": "application_pointer", "id": 3 },
+    { "op": "application_pointer", "id": 4 },
+    { "op": "application_pointer", "id": 7 },
+    { "op": "application_pointer", "id": 20 },
+    { "op": "last_evaluation_type", "id": 2 },
+    { "op": "last_evaluation_type", "id": 3 },
+    { "op": "last_evaluation_type", "id": 4 },
+    { "op": "change_pointer", "id": 2, "app": 30 },
+    { "op": "change_pointer", "id": 4, "app": 31 },
+    { "op": "change_pointer", "id": 20, "app": 32 },
+    { "op": "application_pointer", "id": 2 },
+    { "op": "application_pointer", "id": 4 },
+    { "op": "application_pointer", "id": 20 },
+    { "op": "change_pointer", "id": 2, "app": 2 },
+    { "op": "change_pointer", "id": 4, "app": 4 },
+    { "op": "change_pointer", "id": 20, "app": 20 },
+    { "op": "re_evaluate" },
+    { "op": "last_evaluation_type" },
+    { "op": "last_evaluation_type", "id": 2 },
+    { "op": "last_evaluation_type", "id": 3 },
+    { "op": "last_evaluation_type", "id": 4 },
+    { "op": "last_evaluation_type", "id": 7 },
+    { "op": "last_evaluation_type", "id": 20 },
+    { "op": "application_pointer", "id": 3 },
+    { "op": "application_pointer", "id": 7 },
+    { "op": "value", "id": 2 },
+    { "op": "snapshot" }
+  ]
+}

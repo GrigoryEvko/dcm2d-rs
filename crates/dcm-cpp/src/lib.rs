@@ -1,5 +1,5 @@
-//! The drop-in `libdcu2d.so`: the C++ methods of `dimension_system` that COMSOL 6.4 imports, and the `DCM_*` functions
-//! of `dcm-capi`.
+//! The drop-in `libdcu2d.so`: the C++ methods of `dimension_system` that COMSOL 6.4 imports, more methods for the test
+//! oracle (refer to [`methods`]), and the `DCM_*` functions of `dcm-capi`.
 //!
 //! # The object
 //!

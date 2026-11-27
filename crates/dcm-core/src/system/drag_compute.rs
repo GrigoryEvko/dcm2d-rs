@@ -442,8 +442,9 @@ impl<F: Application> System<F> {
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
     ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a spline or a conic
     ///    (0x5e5700, 0x5dff60). The slice has none of them, thus the port does not compute b.
-    /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: the reset of
-    ///    the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
+    /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
+    ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
+    ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
     ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]). The e lists of the drag scenarios
     ///    are empty.
     /// 5. `reset_drag_status` on each drag, then the abort test.
@@ -452,7 +453,6 @@ impl<F: Application> System<F> {
     ///    (manager globals byte +28, 0).
     /// 7. [`Self::reset_inversions_to_inter`], then [`Self::dynamic_root_update_lists`].
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
-        let _ = a1;
         let q = &self.partitions[p];
         let (resolved, unresolved, unknown) = (q.resolved, q.unresolved, q.unknown);
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -472,6 +472,12 @@ impl<F: Application> System<F> {
         let q = &self.partitions[p];
         for list in [q.dimensions, q.system_dimensions] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+                if self.d_nodes[d].kind.0 == 13 {
+                    self.equal_distance_reset_for_compute(d);
+                } else {
+                    self.stop_at_override(d, 189);
+                    self.reset_dimension_help_points(p, d, a1);
+                }
                 self.reset_d_status(d);
             }
         }

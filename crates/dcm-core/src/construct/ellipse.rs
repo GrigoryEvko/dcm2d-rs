@@ -527,6 +527,70 @@ pub fn r_p_pa(b: &mut BondData) -> i32 {
     0
 }
 
+/// The root of a parametric geometry that moves with a point partner: `DCM2_r_pa_p(b)` (0x789d00) for an ellipse.
+/// The result is 0. O(k) in the iterations of the projection.
+///
+/// 1. q is the value of the partner (`gm_value_f`). The side of the end of the ellipse ([`pn_discon_side`]) 2 gives t
+///    of [`dm_relax_parameter`] on that end. The original does not read the success, and the discontinuity of the
+///    `nr_info` is null for an ellipse. The other sides give `parameter(true)` of that end (`current_parameter`,
+///    0x2be2d0).
+/// 2. P and P′ of the ellipse at t (slot 61 with `true`).
+/// 3. If L is more than |P − q| and the partner is a circle (`f_a_circle`), q becomes 2q − (dimension point of the
+///    partner).
+/// 4. v = (q − P) × P′ (`D3U_vec2::operator*`), and `set_alignment_on_dim_data((−L)·L > v, false)`.
+/// 5. `anti_aligned_offset` is `false` for an ellipse. The root is 2 if 0 > v, else 1.
+///
+/// # Panics
+///
+/// For a geometry that moves that is not an ellipse (task G.7), for a bond with no dimension data, and for the panics
+/// of [`dm_relax_parameter`] and [`current_parameter_f`].
+pub fn r_pa_p(b: &mut BondData) -> i32 {
+    let globals = b.globals;
+    let ctx = globals.view;
+    let curve = *b.moving();
+    assert!(
+        curve.kind == GeometryKind::ELLIPSE,
+        "DCM2_r_pa_p (0x789d00) of the geometry type {} comes with task G.7",
+        curve.kind.0
+    );
+    let mut q = b.gm_value_f();
+    let data = b
+        .dimension
+        .expect("DCM2_r_pa_p (0x789d00) of a bond with no dimension data comes with task B.3");
+    let moving_first = b.order;
+    let t = if pn_discon_side(b) == 2 {
+        dm_relax_parameter(&data, moving_first, &curve, b.fixed(), &globals).1
+    } else {
+        current_parameter_f(&data, moving_first, &ctx)
+    };
+    let e = curve.ellipse_evaluator(&ctx, t, true);
+    let l = globals.linear;
+    if l > (e.point - q).length() && b.f_a_circle() {
+        q = q * 2.0 - b.dimension_point_f();
+    }
+    let v = (q - e.point).cross(e.first);
+    b.set_alignment_on_dim_data((-l) * l > v, false);
+    b.set_root(i32::from(v < 0.0) + 1);
+    0
+}
+
+/// `DCM2_bond_data::pn_discon_side()` (0x2be120): slot 10 of the dimension data with the geometry that moves, that is
+/// the side of the discontinuity at the end of that geometry. 2 with no dimension data, with no help parameter at
+/// that end, or with the bit 0x10 of the mask of that end clear. Else 1 if the bit 0x20 is clear, and 0 if it is set.
+/// O(1).
+#[must_use]
+pub fn pn_discon_side(b: &BondData) -> i32 {
+    b.dimension
+        .and_then(|d| d.parameters[end_index(b.order)])
+        .map_or(2, |e| {
+            if e.mask & 0x10 == 0 {
+                2
+            } else {
+                i32::from(e.mask & 0x20 == 0)
+            }
+        })
+}
+
 /// `DCM2_bond_data::pn_discon_side_f()` (0x2be150): the side of the discontinuity at the end of the partner. 2 with no
 /// dimension data, with no help parameter at the end of the partner, or with the bit 0x10 of the mask of that end clear.
 /// Else 1 if the bit 0x20 is clear, and 0 if it is set. O(1).
@@ -695,6 +759,18 @@ pub fn point_ellipse_dimension_points(
         g1.kind.0,
         g2.kind.0
     );
+    let help = point_ellipse_help_parameter(data, ctx);
+    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+}
+
+/// The help point h2 of [`point_ellipse_dimension_points`]: a new help parameter (`DCM2_new_help_point`, 0x61c610,
+/// +72 = 3) with `new_parameter(parameter(true))` of the help object of end 1. O(1).
+///
+/// # Panics
+///
+/// If end 1 has no help parameter (task G.7).
+#[must_use]
+pub fn point_ellipse_help_parameter(data: &DimensionData, ctx: &ViewContext) -> HelpParameter {
     let end = data.parameters[1]
         .expect("DCM2_get_dimension_points (0x38dea0) of an ellipse end with no help parameter comes with task G.7");
     let mut help = HelpParameter::new(false);
@@ -703,7 +779,45 @@ pub fn point_ellipse_dimension_points(
         ParametricLimits::ELLIPSE,
         ctx.epsilon,
     );
-    (3, g1.value(ctx), help_parameter_point(g2, &help, ctx))
+    help
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a point g1 and an ellipse g2
+/// with a help parameter at end 1. The result is the result of the original and the help parameter of h2. O(1).
+///
+/// [`point_ellipse_dimension_points`] gives the result 3, thus s = 1 and e = |w1 − w2|. If L > |e − target|, the
+/// result is 1. The two ends have no radius, thus if L > |−e − target|, the result is −1. In the two cases, h2 gets the
+/// help parameter of the ellipse end ([`point_ellipse_help_parameter`]). Each compare is `comisd` with `ja`: a NaN
+/// does not agree.
+///
+/// # Panics
+///
+/// With no agreement: the near points and `check_ends` of the original (task B.3). Also for the panics of
+/// [`point_ellipse_dimension_points`].
+#[must_use]
+pub fn point_ellipse_correct_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    ctx: &ViewContext,
+    linear: f64,
+) -> (i32, HelpParameter) {
+    let (_, w1, w2) = point_ellipse_dimension_points(g1, g2, data, ctx);
+    let agrees = |e: f64| !crate::branch::jbe(linear, (e - target).abs());
+    let e = (w1 - w2).length();
+    let result = if agrees(e) {
+        1
+    } else if agrees(-e) {
+        -1
+    } else {
+        not_ported(
+            "the near points and check_ends of DCM2_correct_dimension_points of an ellipse",
+            0x38_f3c0,
+            "B.3",
+        )
+    };
+    (result, point_ellipse_help_parameter(data, ctx))
 }
 
 /// `DCM2_dm_distance(&m, g1, g2, data, root, correct, target, h1, h2, null, false)` (0x395570) for a point g1 and an
@@ -982,6 +1096,87 @@ mod tests {
         assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
         let e = ellipse().ellipse_evaluator(&globals().view, f64::from_bits(0x3FF2_8EAD_A516_302B), true);
         assert_eq!(Vec2::new(t.tx, t.ty), e.point - Vec2::new(0.0, 3.0));
+    }
+
+    #[test]
+    fn r_pa_p_of_b3_ellipse_point_radii_gives_the_root_of_the_original() {
+        // Measured with gdb at 0x789d00 and at set_root (0x2bea40): order 0 and the root 1.
+        let mut d = data(ConstraintKind::COINCIDENT, 0.0);
+        let mut end = ParameterEnd::new(false);
+        end.help.base = 0.5;
+        d.parameters[1] = Some(end);
+        d.help_points = [false, true];
+        let free = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::ZERO,
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 3.0,
+                minor_radius: 2.0,
+            },
+        );
+        let mut b = BondData::new(Some(free), Some(point(3.5, 1.0)), Some(d), false, 0.0, None, globals());
+        assert_eq!(pn_discon_side(&b), 2);
+        assert_eq!(r_pa_p(&mut b), 0);
+        assert_eq!(b.kept_root(), 1);
+        // A point on the other side of the tangent gives the root 2.
+        let mut b = BondData::new(Some(free), Some(point(0.5, 0.2)), Some(d), false, 0.0, None, globals());
+        assert_eq!(r_pa_p(&mut b), 0);
+        assert_eq!(b.kept_root(), 2);
+    }
+
+    /// The bond of a call of `DCM2_t_p_pa` in the second `re_evaluate` of `b3_point_ellipse_distance` (the value 0.5):
+    /// the state, the point p in bits, the slots 0 to 2 of the help parameter in bits, and +72.
+    fn bond_of_the_second_solve(state: i32, p: [u64; 2], slots: [u64; 3], reset_state: i32) -> BondData {
+        let mut d = data(ConstraintKind::DISTANCE, 0.5);
+        let mut end = ParameterEnd::new(false);
+        end.help.base = f64::from_bits(0x3FF2_8EAD_A516_302B);
+        for (k, bits) in slots.into_iter().enumerate() {
+            end.help.slots[k] = f64::from_bits(bits);
+        }
+        (end.help.reset_state, end.status) = (reset_state, 2);
+        d.parameters[1] = Some(end);
+        d.help_points = [false, true];
+        // `DCM2_r_p_pa` of the activate wrote the root 1 (the point is on the outer side).
+        d.set_root(1, true, 1);
+        let mut g = globals();
+        g.view.state = crate::model::view::ApplyState(state);
+        let [x, y] = p.map(f64::from_bits);
+        BondData::new(Some(point(x, y)), Some(ellipse()), Some(d), true, 0.5, None, g)
+    }
+
+    #[test]
+    fn t_p_pa_of_the_second_solve_gives_the_bits_of_the_original() {
+        // Measured with gdb in `b3_point_ellipse_distance` (the calls 3 and 4 of DCM2_t_p_pa, in the states 5 and 4).
+        // The inputs are the inputs of the port in the same calls, which give the measured results.
+        let cases = [
+            (
+                5,
+                [0xBFA1_6813_23A7_7274, 0x4008_56C0_36C8_1BAB],
+                [0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_5422_7A51_2220],
+                2,
+                0x3FF2_8C48_62FC_67EC,
+                (0x3FD4_F440_7FA8_1830, 0xBFD8_425B_39B3_6455),
+            ),
+            (
+                4,
+                [0xBFA1_E161_93BE_4FF0, 0x4008_52BF_41FB_8060],
+                [0xBFA4_90B1_C3A0_6100, 0x3FA4_90B1_C3A0_6100, 0xBFA4_DD5A_06D9_68E0],
+                0,
+                0x3FF2_8EAD_A516_302B,
+                (0x3FD4_ECF3_084A_1A6F, 0xBFD8_35BC_F4F2_C6E9),
+            ),
+        ];
+        for (state, p, slots, reset_state, parameter, translation) in cases {
+            let mut b = bond_of_the_second_solve(state, p, slots, reset_state);
+            assert_eq!(b.kept_root(), 1);
+            let mut t = Transform2d::IDENTITY;
+            assert_eq!(t_p_pa(&mut b, &mut t), TStatus::Exact);
+            assert_eq!((t.tx.to_bits(), t.ty.to_bits()), translation, "the state {state}");
+            let end = b.dimension.expect("dimension data").parameters[1].expect("an end");
+            let state = crate::model::view::ApplyState(state);
+            assert_eq!(end.help.parameter(state, true).to_bits(), parameter);
+        }
     }
 
     #[test]

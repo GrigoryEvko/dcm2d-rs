@@ -11,6 +11,10 @@ use std::ffi::{CStr, c_char, c_int, c_longlong, c_void};
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
 
+use dcm_capi::accessors::{
+    DCM_application_d_pointer, DCM_application_g_pointer, DCM_application_v_pointer, DCM_change_d_pointer,
+    DCM_change_g_pointer, DCM_last_evaluation_type, DCM_last_evaluation_type_d, DCM_last_evaluation_type_g,
+};
 use dcm_capi::balance::DCM_constraint_balance;
 use dcm_capi::edit::{DCM_add_d, DCM_add_g, DCM_erase_d, DCM_erase_g, DCM_fix};
 use dcm_capi::globals::DCM_application_pointer;
@@ -19,7 +23,11 @@ use dcm_capi::solve::DCM_re_evaluate;
 use dcm_capi::system::{
     DCM_delete_dimension_system, DCM_dimension_system1, DCM_dimension_system3, DCM_register_frustum_functions,
 };
-use dcm_types::enums::{ConstraintBalanceResult, Option as DcmOption};
+use dcm_capi::versions::{
+    DCM_get_all_behaviour_versions, DCM_get_behaviour_version, DCM_get_version, DCM_option_default, DCM_option_state,
+    DCM_set_behaviour_version,
+};
+use dcm_types::enums::{ConstraintBalanceResult, EvaluationType, Option as DcmOption};
 use dcm_types::ffi;
 
 /// The tests change the process-wide `DCM_application_pointer`, thus they run one at a time.
@@ -197,6 +205,63 @@ fn the_callbacks_get_the_pointers_of_the_application() {
             format!("erased 0 {:#x} 1", g1.addr()),
         ]
     );
+}
+
+#[test]
+fn the_accessors_give_and_change_the_pointers_of_the_application() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ds = DCM_dimension_system1(app(0));
+    let mut table = base_table();
+    // SAFETY: `ds` is live, the table has 976 bytes, and each function has the signature of its field. Each node
+    // pointer comes from this system, and the test changes each pointer back before the delete.
+    unsafe {
+        assert_eq!(DCM_register_frustum_functions(ds, &raw mut table), 1);
+        let [g1, g2, d] = two_points(ds);
+        take_log();
+        assert_eq!(DCM_application_g_pointer(ds, g1.cast()), app(1));
+        assert_eq!(DCM_application_v_pointer(ds, g2.cast()), app(2));
+        assert_eq!(DCM_application_d_pointer(ds, d.cast()), app(3));
+        DCM_change_g_pointer(ds, g2.cast(), app(7));
+        DCM_change_d_pointer(ds, core::ptr::null_mut(), app(8));
+        assert_eq!(DCM_application_g_pointer(ds, g2.cast()), app(7));
+        DCM_change_g_pointer(ds, g2.cast(), app(2));
+        assert_eq!(DCM_application_g_pointer(ds, g2.cast()), app(2));
+        let system = DCM_last_evaluation_type(ds).0;
+        assert_eq!(system, EvaluationType::FullEval as i32);
+        assert_eq!(DCM_last_evaluation_type_g(ds, core::ptr::null_mut()).0, system);
+        assert_eq!(DCM_last_evaluation_type_d(ds, d.cast()).0, system);
+        assert_eq!(DCM_last_evaluation_type_g(ds, g2.cast()).0, system);
+        assert!(take_log().is_empty());
+        DCM_delete_dimension_system(ds);
+    }
+    assert_eq!(take_log().len(), 3);
+}
+
+#[test]
+fn the_version_queries_give_78_3_0_and_the_option_queries_give_the_values() {
+    let _serial = SERIAL.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let ds = DCM_dimension_system1(app(0));
+    let version = |major, minor, patch| ffi::DCM_version_info { major, minor, patch };
+    // SAFETY: `ds` is live. Each pointer points to writable memory of the size that the function writes.
+    unsafe {
+        let mut info = version(-1, -1, -1);
+        DCM_get_version(ds, &raw mut info);
+        assert_eq!((info.major, info.minor, info.patch), (78, 3, 0));
+        assert_eq!(DCM_get_behaviour_version(ds, core::ptr::null_mut()).0, 2);
+        assert_eq!(DCM_set_behaviour_version(ds, version(78, 3, 999)).0, 0);
+        assert_eq!(DCM_set_behaviour_version(ds, version(78, 3, 1)).0, 1);
+        let mut all = [version(-1, -1, -1); 2];
+        assert_eq!(DCM_get_all_behaviour_versions(ds, 0, all.as_mut_ptr()), 1);
+        assert_eq!(all[0].major, -1);
+        assert_eq!(DCM_get_all_behaviour_versions(ds, -3, all.as_mut_ptr()), 1);
+        assert_eq!((all[0].major, all[1].major), (78, -1));
+        let mut value = 0;
+        assert_eq!(DCM_option_default(ds, 10060, &raw mut value).0, 1);
+        assert_eq!(value, 420);
+        assert_eq!(DCM_option_state(ds, 12345, &raw mut value).0, 2);
+        assert_eq!(value, -1);
+        DCM_delete_dimension_system(ds);
+    }
 }
 
 #[test]

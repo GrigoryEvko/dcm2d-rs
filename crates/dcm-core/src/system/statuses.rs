@@ -940,12 +940,13 @@ impl<F: Application> System<F> {
     ///
     /// The constructors write the g nodes of the two bonds into +256 and +264, and only `replace_ref` (0x403150)
     /// changes them. A trace of the original under `gdb` measures the g node of the first bond at +256 in
-    /// `k2c_over_defined` and `o4_tangent_circles`.
+    /// `k2c_over_defined` and `o4_tangent_circles`. For a bond on a split child, the reference is the parent (refer to
+    /// `reference_ends`).
     pub fn verify_d_support(&mut self, d: Id<super::nodes::DNode>) -> bool {
         if self.d_nodes[d].status != D_OVER_DEFINED {
             return true;
         }
-        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let [g1, g2] = self.reference_ends(d);
         let (old1, old2) = (self.g_nodes[g1].status, self.g_nodes[g2].status);
         self.keep_worse_g_node_status(g1, G_OVER_DEFINED);
         self.keep_worse_g_node_status(g2, G_OVER_DEFINED);
@@ -1024,9 +1025,13 @@ impl<F: Application> System<F> {
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
-    /// 4. `process_excitation_comps` has no effect in the slice. `update_help_points` does nothing for a d node
-    ///    with no help object, and stops for the other d nodes. A line of the resolved list
-    ///    for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
+    /// 4. `process_excitation_comps` (0x6343b0) on the unresolvable list (+88) and the unresolved list (+80) acts only
+    ///    on a node that is not fixed and has an x2d freedom (slot 356). The base `DCM2_g_node::x2d_freedom`
+    ///    (0x2777a0) gives +480, which only the constructor (0x5e4ee0) and `construct` (0x5e38d0) write, with null.
+    ///    Only `DCM2_p_node::x2d_freedom` (0x859120) gives an object, and the p node constructor of the port stops
+    ///    (`system/p_node.rs`). Thus the function has no effect in the port. Measured with `gdb`: the two lists are
+    ///    empty in each call of the four ellipse scenarios. Then `update_help_points` (`system/ellipse.rs`). A line of
+    ///    the resolved list for which `angle_underconstrained_line` is true gets the bit 0x10000 at +488.
     /// 5. `e_status` (+2788) becomes 1 and the last `e_status` (+2792) its old value. The cache status becomes 3.
     ///    `reset_drag_and_move_arrays(true)` deletes the drag arrays. The caches and the temporary t nodes have no
     ///    state in the port. The watermark and the byte "eqd resolution issues" become 0, and +2796 becomes 1.

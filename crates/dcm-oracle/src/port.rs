@@ -46,8 +46,8 @@ use dcm_frustum::app::{
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_types::enums::{
-    DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, Option as DcmOption, SatisfiedStatus,
-    SolvingMode, UndoMode,
+    BehaviourVersionResult, DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType,
+    Option as DcmOption, SatisfiedStatus, SolvingMode, UndoMode,
 };
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -57,7 +57,7 @@ use crate::frustum::{self, ellipse_radius_of};
 use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
-use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step};
+use crate::scenario::{PatternKind, Profile, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
 
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
@@ -218,6 +218,11 @@ impl PortApp {
     /// Return the log value of an object of the port.
     fn number(&self, object: PortPointer) -> Value {
         self.state.borrow_mut().number(object)
+    }
+
+    /// Return the log value of an application pointer, as the C runner records a pointer that the library returns.
+    fn app_value(&self, pointer: AppPtr) -> Value {
+        self.state.borrow_mut().pointer(pointer)
     }
 
     /// Run the body of the callback `name` and record it, as the function `callback` of [`frustum`] does.
@@ -1357,6 +1362,14 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::HelpParameter { .. } => "help_parameter",
         Step::HelpParameters { .. } => "help_parameters",
         Step::SplineEvaluator { .. } => "spline_evaluator",
+        Step::ApplicationPointer { .. } => "application_pointer",
+        Step::ChangePointer { .. } => "change_pointer",
+        Step::LastEvaluationType { .. } => "last_evaluation_type",
+        Step::GetVersion => "get_version",
+        Step::BehaviourVersion => "behaviour_version",
+        Step::SetBehaviourVersion { .. } => "set_behaviour_version",
+        Step::AllBehaviourVersions { .. } => "all_behaviour_versions",
+        Step::OptionQuery { .. } => "option_query",
         Step::ReplaceSpline { .. } => "replace_spline",
         Step::UpdateSpline { .. } => "update_spline",
     }
@@ -1644,6 +1657,54 @@ impl PortPlay {
                 *derivatives,
                 side.resolve_int("DCM_discontinuity_side")?,
             ),
+            Step::ApplicationPointer { id } => self.application_pointer(*id),
+            Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
+            Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
+            Step::GetVersion => {
+                self.call("DCM_get_version", Vec::new());
+                let out = ints(&self.system.version());
+                self.finish_with("DCM_get_version", out, None);
+                Ok(())
+            }
+            Step::BehaviourVersion => {
+                self.call("DCM_get_behaviour_version", Vec::new());
+                let out = ints(&self.system.behaviour_version());
+                let result = Some(Value::Int(BehaviourVersionResult::Set as i64));
+                self.finish_with("DCM_get_behaviour_version", out, result);
+                Ok(())
+            }
+            Step::SetBehaviourVersion { version } => {
+                self.call("DCM_set_behaviour_version", ints(version));
+                let result = self.system.set_behaviour_version(*version) as i32;
+                self.finish_return("DCM_set_behaviour_version", Some(Value::Int(result.into())));
+                Ok(())
+            }
+            Step::AllBehaviourVersions { n } => {
+                const NAME: &str = "DCM_get_all_behaviour_versions";
+                self.call(NAME, vec![Value::Int((*n).into())]);
+                let (copied, count) = self.system.all_behaviour_versions(*n);
+                let mut buffer = [[-1; 3]; VERSION_BUFFER];
+                buffer[..copied.len()].copy_from_slice(copied);
+                let result = Some(Value::Int(count.into()));
+                self.finish_with(NAME, ints(buffer.as_flattened()), result);
+                Ok(())
+            }
+            Step::OptionQuery { key, default } => {
+                let name = if *default {
+                    "DCM_option_default"
+                } else {
+                    "DCM_option_state"
+                };
+                self.call(name, vec![Value::Int((*key).into())]);
+                let query = if *default {
+                    self.system.option_default(*key)
+                } else {
+                    self.system.option_state(*key)
+                };
+                let result = Some(Value::Int((query.code as i32).into()));
+                self.finish_with(name, ints(&[query.value]), result);
+                Ok(())
+            }
             Step::ReplaceSpline { geometry, spline } => self.replace_spline(*geometry, spline, false),
             Step::UpdateSpline { geometry, spline } => self.replace_spline(*geometry, spline, true),
         })
@@ -2436,6 +2497,129 @@ impl PortPlay {
             self.guarded(|system| system.reset_manager(false, false))?;
         }
         self.finish_return("DCM_set_option2", Some(Value::Int((outcome.code as i32).into())));
+        Ok(())
+    }
+}
+
+/// Return the log values of C `int` values.
+fn ints(values: &[i32]) -> Vec<Value> {
+    values.iter().map(|&value| Value::Int(value.into())).collect()
+}
+
+impl PortPlay {
+    /// Add a return entry with output values.
+    fn finish_with(&self, name: &str, out: Vec<Value>, result: Option<Value>) {
+        self.system.app.push(Entry::Return {
+            name: name.to_owned(),
+            out,
+            result,
+        });
+    }
+}
+
+/// Return the letter of the kind of a node in the names of the C functions, for example `g` in
+/// `DCM_application_g_pointer`.
+fn kind_letter(object: PortPointer) -> char {
+    match object {
+        PortPointer::G(_) => 'g',
+        PortPointer::D(_) => 'd',
+        PortPointer::R(_) => 'r',
+        PortPointer::V(_) => 'v',
+        PortPointer::E(_) => 'e',
+        PortPointer::P(_) => 'p',
+        other => unreachable!("a step of an accessor gives a node, not {other:?}"),
+    }
+}
+
+/// The steps of the accessors: `application_pointer`, `change_pointer`, and `last_evaluation_type`, as the C runner
+/// records them.
+impl PortPlay {
+    /// Return the object of the live node of an id, or record why the runner does not do the step, with the texts of
+    /// the C runner.
+    fn live_object(&self, id: u32, op: &str) -> Option<PortPointer> {
+        let object = match self.nodes.get(&id).copied() {
+            Some(PortNode::G(Some(g))) => PortPointer::G(g),
+            Some(PortNode::D(Some(d))) => PortPointer::D(d),
+            Some(PortNode::R(Some(r))) => PortPointer::R(r),
+            Some(PortNode::E(Some(e))) => PortPointer::E(e),
+            Some(PortNode::V(v)) => PortPointer::V(v),
+            Some(PortNode::P(Some(p))) => PortPointer::P(p),
+            Some(_) => {
+                self.not_done(op, format!("the library gave a null node for {id}"));
+                return None;
+            }
+            None => {
+                self.not_done(op, format!("the node {id} is not in the system"));
+                return None;
+            }
+        };
+        Some(object)
+    }
+
+    /// The step `application_pointer`: `DCM_application_*_pointer` by the kind of the node.
+    fn application_pointer(&mut self, id: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "application_pointer") else {
+            return Ok(());
+        };
+        let name = format!("DCM_application_{}_pointer", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        let app = self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.application_pointer_g(g),
+            PortPointer::D(d) => system.application_pointer_d(d),
+            PortPointer::R(r) => system.application_pointer_r(r),
+            PortPointer::E(e) => system.application_pointer_e(e),
+            PortPointer::P(p) => system.application_pointer_p(p),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        let value = self.system.app.app_value(app);
+        self.finish_return(&name, Some(value));
+        Ok(())
+    }
+
+    /// The step `change_pointer`: `DCM_change_*_pointer` by the kind of the node, with the application pointer of the
+    /// id `app`.
+    fn change_pointer(&mut self, id: u32, app: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "change_pointer") else {
+            return Ok(());
+        };
+        let name = format!("DCM_change_{}_pointer", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object), Value::App(app)]);
+        let to = app_ptr(app);
+        self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.change_pointer_g(g, to),
+            PortPointer::D(d) => system.change_pointer_d(d, to),
+            PortPointer::R(r) => system.change_pointer_r(r, to),
+            PortPointer::E(e) => system.change_pointer_e(e, to),
+            PortPointer::P(p) => system.change_pointer_p(p, to),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(&name, None);
+        Ok(())
+    }
+
+    /// The step `last_evaluation_type`: `DCM_last_evaluation_type`, or `DCM_last_evaluation_type_*` by the kind of the
+    /// node.
+    fn last_evaluation_type(&mut self, id: Option<u32>) -> StepOutcome {
+        let Some(id) = id else {
+            self.call("DCM_last_evaluation_type", Vec::new());
+            let result = self.system.last_evaluation_type() as i32;
+            self.finish_return("DCM_last_evaluation_type", Some(Value::Int(result.into())));
+            return Ok(());
+        };
+        let Some(object) = self.live_object(id, "last_evaluation_type") else {
+            return Ok(());
+        };
+        let name = format!("DCM_last_evaluation_type_{}", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        let result = self.guarded(|system| match object {
+            PortPointer::G(g) | PortPointer::V(g) => system.last_evaluation_type_g(g),
+            PortPointer::D(d) => system.last_evaluation_type_d(d),
+            PortPointer::R(r) => system.last_evaluation_type_r(r),
+            PortPointer::E(e) => system.last_evaluation_type_e(e),
+            PortPointer::P(p) => system.last_evaluation_type_p(p),
+            other => unreachable!("the step gives a node, not {other:?}"),
+        })?;
+        self.finish_return(&name, Some(Value::Int(result.into())));
         Ok(())
     }
 }

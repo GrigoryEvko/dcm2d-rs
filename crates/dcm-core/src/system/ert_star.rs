@@ -376,6 +376,22 @@ mod tests {
         assert_eq!(s.ert_star_of_d(d), None);
     }
 
+    /// Slot 21 of the star (0x94b950) writes null into the star of the EQUAL_RELATIVE_TRANSFORM d node.
+    #[test]
+    fn the_erase_of_the_star_removes_it_from_its_d_node() {
+        let (mut s, _, _, d) = system();
+        s.activate(d);
+        let star = s
+            .equal_relative_transform_d(d)
+            .and_then(|data| data.star)
+            .expect("the star");
+        let list = s.partitions[s.partition_of_d(d)].system_dimensions;
+        s.erase_d_list(list);
+        s.erase_star_g_node(star);
+        assert_eq!(s.equal_relative_transform_d(d).and_then(|data| data.star), None);
+        assert!(s.g_nodes.get(star).is_none());
+    }
+
     /// The clean-up before a second solve erases the star in the original (slot 37 of the d node and slot 21 of the
     /// star). The port stops there with a name.
     #[test]

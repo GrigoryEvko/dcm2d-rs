@@ -635,9 +635,9 @@ impl<F: Application> System<F> {
     /// `None` is the null g node of the arms with a circle of `DCM2_dynamic_root_update`. The original also compares
     /// `g` with d node +256 and +264. The constructors (0x405390 and 0x405980) write the g nodes of the two ends there,
     /// and only `replace_ref` (0x403150) changes them. Thus they are not null, and a null g node gives k = 0. The port
-    /// does not keep +256 and +264 (an assumption: no replaced end).
+    /// does not keep +256 and +264: refer to `reference_ends`.
     pub fn flip_circle_root(&mut self, d: Id<DNode>, g: Option<Id<GNode>>) {
-        let (g1, g2) = self.ends(d);
+        let [g1, g2] = self.reference_ends(d);
         let node = &mut self.d_nodes[d];
         let k = if g == Some(g1) {
             node.data.flags ^= 0x2_0000;
