@@ -10,7 +10,10 @@
 //! - `spline_controls`: `DCM2_imply_spline_control_constraints` (0x9ab940, decompiled lines 1061 and 1801).
 //! - `implied_perpendiculars`: `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690, decompiled lines
 //!   983 and 1683).
+//! - `circle_on_curve`: `DCM2_prune_implied_circle_on_curve` (0x9f1920, decompiled line 1232 and through
+//!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
 
+mod circle_on_curve;
 mod implied_perpendiculars;
 mod parameter_bonds;
 mod spline_controls;

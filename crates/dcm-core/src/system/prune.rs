@@ -266,7 +266,18 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_relative_transforms(p);
-        if self.abort_tests(15) {
+        // The tests of the lines 1646 to 1672, `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the
+        // test of the line 1680, `DCM2_prune_imply_perpendiculars_from_circles_ellipses` with no system dimension list
+        // (line 1683), and the tests of the lines 1689 to 1723. The caller reads no result of the two rules.
+        if self.abort_tests(7) {
+            return false;
+        }
+        let _ = self.prune_overconstrained_circle_cases(p);
+        if self.abort_tests(1) {
+            return false;
+        }
+        let _ = self.prune_imply_perpendiculars(p, false);
+        if self.abort_tests(7) {
             return false;
         }
         self.class_buckets(p, counts.classes);
@@ -423,7 +434,11 @@ impl<F: Application> System<F> {
         self.guard_pattern_diamonds(p);
         self.aborts(1)?;
         self.guard_identical_pattern_diamonds(p);
-        self.aborts(4)?;
+        // `DCM2_prune_implied_circle_on_curve(unknown_list, system_dimension_list)` (line 1232) after the first of the
+        // four tests.
+        self.aborts(1)?;
+        again(self.prune_implied_circle_on_curve(p, true))?;
+        self.aborts(3)?;
         self.guard_pattern_implies_coincident(p);
         self.aborts(1)?;
         self.guard_imply_identical_patterns(p);
