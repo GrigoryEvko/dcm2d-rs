@@ -661,16 +661,21 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_r_node_list::initialise(false)` (0x72e8c0) on the radius list (+160), with `DCM2_r_node::initialise`
-    /// (0x943780) and `DCM2_v_node::initialise` (0xb85c00) for each r node from the head (task G.7). O(n).
+    /// (0x943780) and `DCM2_v_node::initialise` (0xb85c00) for each r node (task G.7). O(n).
     ///
-    /// The status 1 goes into the slot of the state and then into each slot. With manager +2224 = 1, the two
-    /// previous statuses get the current status. The fields that the port does not keep: +84, +88, +228, +136, +248,
-    /// and the activity (slot 52).
+    /// The sequence of the calls comes from [`super::locks::r_node_initialise_sequence`]: the r nodes that are not
+    /// locks from the head, then the locks in the opposite sequence of the list. The status 1 goes into the slot of
+    /// the state and then into each slot. With manager +2224 = 1, the two previous statuses get the current status.
+    /// The fields that the port does not keep: +84, +88, +228, +136, +248, and the activity (slot 52).
     fn initialise_r_nodes(&mut self, p: Id<Partition>) {
         let Some(radii) = self.partitions[p].radii else {
             return;
         };
-        for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
+        let nodes: Vec<_> = nodes_of(&self.r_nodes, &self.r_lists, radii)
+            .into_iter()
+            .map(|r| (r, self.r_nodes[r].lock.map(|_| self.r_nodes[r].kind)))
+            .collect();
+        for r in super::locks::r_node_initialise_sequence(&nodes) {
             if self.r_nodes[r].lock.is_some() {
                 // Slot 51 of a lock r node (0x943c40) makes the internal nodes of the lock.
                 self.initialise_lock_r_node(r);
