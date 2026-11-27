@@ -82,6 +82,7 @@ pub mod rigid_star;
 pub mod satisfied;
 pub mod sets;
 pub mod spline;
+pub mod spline_interp;
 pub mod spline_process;
 pub mod spline_replace;
 pub mod split;

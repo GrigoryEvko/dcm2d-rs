@@ -1,0 +1,115 @@
+{
+  "name": "j7_comsol_variable_journal",
+  "description": "B.7: the measure system of x2_comsol_measure (COMSOL in batch mode) with a journal (DCM_JOU_OPT_ON) from the first step after the registration until the delete: two fixed points, a coincident free copy of each point, a distance between the copies with its variable, a solve, the statuses, the value of the variable, and the erase of the four points. The erase of the second point erases the variable of the distance. The option DCM_OP_ABORT_ON is not set, thus the solve asks no abort_dcm (refer to the known difference of x2_comsol_measure).",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        1.3369316876852984,
+        0.2
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        1.3369316876852984,
+        0.2
+      ]
+    },
+    {
+      "id": 4,
+      "point": [
+        2.0,
+        1.0
+      ]
+    },
+    {
+      "id": 5,
+      "point": [
+        2.0,
+        1.0
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 6,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        5
+      ]
+    },
+    {
+      "id": 7,
+      "type": "DCM_DISTANCE",
+      "value": 0.0,
+      "geometry": [
+        2,
+        5
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "variables": [
+    {
+      "id": 8,
+      "dimension": 7,
+      "value": 0.0
+    }
+  ],
+  "steps": [
+    { "op": "journal", "options": 1 },
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 },
+    { "op": "status", "id": 1 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "status", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "status", "id": 4 },
+    { "op": "fix", "id": 4 },
+    { "op": "add", "id": 5 },
+    { "op": "status", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 5 },
+    { "op": "add", "id": 7 },
+    { "op": "status", "id": 1 },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 5 },
+    { "op": "add", "id": 8 },
+    { "op": "re_evaluate", "flag": 1 },
+    { "op": "status", "id": 1 },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 4 },
+    { "op": "status", "id": 5 },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 6 },
+    { "op": "status", "id": 7 },
+    { "op": "status", "id": 8 },
+    { "op": "value", "id": 8 },
+    { "op": "erase", "id": 1 },
+    { "op": "erase", "id": 2 },
+    { "op": "erase", "id": 4 },
+    { "op": "erase", "id": 5 }
+  ]
+}

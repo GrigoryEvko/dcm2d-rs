@@ -296,15 +296,27 @@ fn without_aborts(log: &Log) -> Log {
 }
 
 /// `x2_comsol_measure` differs from the original only in 4 `abort_dcm` callbacks of the solve (refer to
-/// `dcm_oracle::known`). With no `abort_dcm` callback in the two logs, the logs agree up to the stop of the port at the
-/// erase: the reads of the solve, the statuses, and the bits of `DCM_value`.
+/// `dcm_oracle::known`). With no `abort_dcm` callback in the two logs, the full logs agree: the reads of the solve, the
+/// statuses, the bits of `DCM_value`, the four `DCM_erase_g` with the `erased_node` of the variable, and the delete.
 #[test]
 fn the_measure_differs_only_in_the_abort_callbacks() {
     for queries in [false, true] {
         let scenario = scenario("x2_comsol_measure", queries);
         let run = PortRunner.run(&scenario).expect("run the scenario on the port");
-        let mut expected = without_aborts(&without_registration(&record(&scenario.name)));
+        assert!(
+            run.stop.is_none(),
+            "{}: the port stopped: {:?}",
+            scenario.name,
+            run.stop.as_ref().map(|stop| &stop.cause)
+        );
+        let expected = without_aborts(&without_registration(&record(&scenario.name)));
         let actual = without_aborts(&run.log);
+        assert_eq!(
+            expected.entries.len(),
+            actual.entries.len(),
+            "{}: the logs with no abort_dcm have different lengths",
+            scenario.name
+        );
         assert!(
             actual
                 .entries
@@ -313,7 +325,6 @@ fn the_measure_differs_only_in_the_abort_callbacks() {
             "{}: the port gives no DCM_value",
             scenario.name
         );
-        expected.entries.truncate(actual.entries.len());
         if let Some(difference) = first_difference(&expected, &actual) {
             panic!("{}: {difference}", scenario.name);
         }

@@ -211,6 +211,15 @@ impl<F: Application> System<F> {
             self.update_pattern_2d_cache(node, all);
             return;
         }
+        if self.g_nodes[node].public_variable.is_some() {
+            // `DCM2_variable_g_node::update_cache` (slot 45, 0xb7f790): the base function does nothing for the type
+            // bits 0xA703800, then the resolving bias (0x5f5f20) with slot 298 (`v_transform_bias`, 0xb7f390). The
+            // angle start value (0xb7b790) needs the byte +131, which only an angle variable sets (task B.2).
+            if all && opts & 2 == 2 {
+                self.update_resolving_bias(node);
+            }
+            return;
+        }
         if self.geometry(node).is_not_geometry() {
             return;
         }
@@ -334,7 +343,13 @@ impl<F: Application> System<F> {
             return;
         }
         let ag = self.geometries[g.geometry].app;
-        let (kind, weight): (ffi::DCM_transform_bias, f64) = self.app.g_transform_bias(ag);
+        // Slot 298 of a public variable is `DCM2_variable_g_node::enquire_transform_bias_data_from_frustum` (0xb7f390):
+        // the callback `v_transform_bias` (measured in the journal of `j7_comsol_variable_journal`).
+        let (kind, weight): (ffi::DCM_transform_bias, f64) = if g.public_variable.is_some() {
+            self.app.v_transform_bias(ag)
+        } else {
+            self.app.g_transform_bias(ag)
+        };
         let record = &mut self.g_nodes[node].bias;
         match kind.0 {
             1 => *record = Some((0, weight)),

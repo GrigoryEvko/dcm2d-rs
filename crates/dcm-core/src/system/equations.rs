@@ -9,7 +9,7 @@ use dcm_types::AppPtr;
 use dcm_types::enums::NodeType;
 
 use super::System;
-use super::delete::{e_handle, v_handle};
+use super::delete::e_handle;
 use super::e_node::ENode;
 use super::nodes::{DNode, GNode, RNode};
 use super::p_node::PNode;
@@ -42,6 +42,46 @@ impl<F: Application> System<F> {
         let variables = self.g_nodes.iter().any(|(_, g)| g.public_variable.is_some());
         if equations || variables {
             not_ported(function, address, "B.2 (the solve of the variables and the equations)");
+        }
+    }
+
+    /// Stop at `DCM_erase_g` (0x39a910) of a node whose erase path with equations has no port. A g node with no term of
+    /// an e node continues, also in a system with variables and equations. O(t) in the terms of the e nodes, for each
+    /// node of `g` and of its part children.
+    ///
+    /// The two stops:
+    ///
+    /// - A public variable: the manager erase (0x691ca0) then calls `DCM2_variable_g_node::erase` (0xb7f840), the path
+    ///   of `DCM_erase_v`. The C interface has no such call, and the path is not measured.
+    /// - A g node that is a term of an e node: `DCM2_g_node::erase` (0x5fb5b0) erases the cf list (+344) with
+    ///   `DCM2_e_node::remove_reference` (0x458e00), and [`Self::isolated`] reads no e node (slot 159).
+    ///
+    /// # Panics
+    ///
+    /// For the two stops (task B.2, the erase of the equations).
+    #[track_caller]
+    pub(crate) fn stop_at_erase_of_a_term(&self, g: Id<GNode>) {
+        if self.is_public_variable(g) {
+            not_ported(
+                "DCM_erase_g of a variable (DCM2_variable_g_node::erase, 0xb7f840)",
+                0x39_a910,
+                "B.2 (the erase of the variables)",
+            );
+        }
+        let term = std::iter::once(g)
+            .chain(self.g_nodes[g].part_children.iter().copied())
+            .any(|node| {
+                self.e_nodes
+                    .iter()
+                    .any(|(_, e)| e.terms.iter().any(|term| term.variable == node))
+            });
+        if term {
+            not_ported(
+                "DCM_erase_g of a g node term of an e node (DCM2_cf_node_list::erase, 0x2d5810, and \
+                 DCM2_e_node::remove_reference, 0x458e00)",
+                0x39_a910,
+                "B.2 (the erase of the equations)",
+            );
         }
     }
 
@@ -166,8 +206,8 @@ impl<F: Application> System<F> {
     /// (0x642420): the variable has no d node, no r node, and no bond, thus it is isolated. It leaves the state check
     /// of the partition, and the balance becomes not valid. Then slot 21 (`DCM2_variable_g_node::erase`, 0xb7f840):
     /// with no cf node of a d node (+528) and no ic node (+536), `DCM2_g_node::erase` (0x5fb5b0), whose slot 43
-    /// (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)`. Then the changed status 4 and the
-    /// delete of the two checkers.
+    /// (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)` (refer to
+    /// `erase_variable_g_node`). Then the changed status 4 and the delete of the two checkers.
     ///
     /// # Panics
     ///
@@ -187,14 +227,7 @@ impl<F: Application> System<F> {
             nodes.retain(|&node| node != v);
         }
         partition.balance_valid = false;
-        let av = self.geometry(v).app;
-        self.app.erased_node(NodeType::VNode, v_handle(v), av);
-        move_to_list(&mut self.g_nodes, &mut self.g_lists, v, None, None);
-        let node = self.g_nodes.remove(v).expect("a live variable");
-        self.bond_lists.remove(node.bonds);
-        self.geometries
-            .remove(node.geometry)
-            .expect("the geometry of a variable");
+        self.erase_variable_g_node(v);
         self.partitions[p].changed_status = CHANGED_NOT_KNOWN;
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
