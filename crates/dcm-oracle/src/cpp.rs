@@ -438,6 +438,11 @@ impl DcmApi {
             measured_value: method!(library, c"_ZN16dimension_system14measured_valueEP6d_nodePd"),
             enquire_winding_angle: method!(library, c"_ZN16dimension_system21enquire_winding_angleEP6d_nodePd"),
             underdefined_status: method!(library, c"_ZN16dimension_system19underdefined_statusEP6g_node"),
+            d_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6d_nodedd"),
+            r_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6r_nodedd"),
+            e_satisfied: method!(library, c"_ZN16dimension_system9satisfiedEP6e_nodedd"),
+            model_satisfied: method!(library, c"_ZN16dimension_system15model_satisfiedEidd"),
+            degree_of_singularity: method!(library, c"_ZN16dimension_system21degree_of_singularityEPi"),
         })
     }
 }

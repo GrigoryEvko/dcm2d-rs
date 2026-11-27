@@ -300,23 +300,6 @@ pub unsafe extern "C" fn DCM_conic_evaluator(
 ) -> ffi::DCM_conic_status {
     crate::not_implemented("DCM_conic_evaluator")
 }
-/// `DCM_d_satisfied` calls `dimension_system::satisfied(d_node *, double, double)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_d_satisfied(
-    ds: *mut ffi::dimension_system,
-    dn: *mut ffi::d_node,
-    value1: f64,
-    value2: f64,
-) -> ffi::DCM_satisfied_status {
-    crate::not_implemented("DCM_d_satisfied")
-}
 /// `DCM_debug_xmit` calls `dimension_system::debug_xmit(char const*, int, int)`.
 ///
 /// Fixed values: argument 1 is the text "dcmdebug.xmt", argument 2 is 10, argument 3 is 1.
@@ -461,21 +444,6 @@ pub unsafe extern "C" fn DCM_deduce_constraints4(
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_deduce_constraints4")
 }
-/// `DCM_degree_of_singularity` calls `dimension_system::degree_of_singularity(int *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_degree_of_singularity(
-    ds: *mut ffi::dimension_system,
-    counts: *mut core::ffi::c_int,
-) -> ffi::DCM_dos_status {
-    crate::not_implemented("DCM_degree_of_singularity")
-}
 /// `DCM_dynamic_evaluate_partitionsg` calls `dimension_system::dynamic_evaluate_partitions(int, void **, int, g_node **, double (**)[3], double *, DCM_dragging_transformation *, DCM_dragging_result *, DCM_dragging_option, DCM_solving_mode)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -499,23 +467,6 @@ pub unsafe extern "C" fn DCM_dynamic_evaluate_partitionsg(
     solving_mode: ffi::DCM_solving_mode,
 ) -> ffi::DCM_evaluation_type {
     crate::not_implemented("DCM_dynamic_evaluate_partitionsg")
-}
-/// `DCM_e_satisfied` calls `dimension_system::satisfied(e_node *, double, double)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_e_satisfied(
-    ds: *mut ffi::dimension_system,
-    en: *mut ffi::e_node,
-    value1: f64,
-    value2: f64,
-) -> ffi::DCM_satisfied_status {
-    crate::not_implemented("DCM_e_satisfied")
 }
 /// `DCM_enquire_conic` calls `dimension_system::enquire_conic(g_node *, DCM_conic_data *)`.
 ///
@@ -840,23 +791,6 @@ pub unsafe extern "C" fn DCM_journal_by_ptr(
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_journal_by_ptr")
 }
-/// `DCM_model_satisfied` calls `dimension_system::model_satisfied(int, double, double)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_model_satisfied(
-    ds: *mut ffi::dimension_system,
-    n: core::ffi::c_int,
-    value1: f64,
-    value2: f64,
-) -> ffi::DCM_satisfied_status {
-    crate::not_implemented("DCM_model_satisfied")
-}
 /// `DCM_move_and_evaluate` calls `dimension_system::move_and_evaluate(int, g_node **, double (**)[3], double *, double *, DCM_solving_mode)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -1129,23 +1063,6 @@ pub unsafe extern "C" fn DCM_query_offset_distance(
     offset_side: *mut ffi::DCM_offset_side,
 ) -> f64 {
     crate::not_implemented("DCM_query_offset_distance")
-}
-/// `DCM_r_satisfied` calls `dimension_system::satisfied(r_node *, double, double)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: the Windows x64 prototype, because Windows uses the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_r_satisfied(
-    ds: *mut ffi::dimension_system,
-    rn: *mut ffi::r_node,
-    value1: f64,
-    value2: f64,
-) -> ffi::DCM_satisfied_status {
-    crate::not_implemented("DCM_r_satisfied")
 }
 /// `DCM_re_evaluate_mode` calls `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)`.
 ///

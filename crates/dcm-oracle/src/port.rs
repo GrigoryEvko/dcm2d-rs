@@ -1384,6 +1384,8 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::IsEvaluated => "is_evaluated",
         Step::MeasuredValue { .. } => "measured_value",
         Step::UnderdefinedStatus { .. } => "underdefined_status",
+        Step::Satisfied { .. } => "satisfied",
+        Step::DegreeOfSingularity => "degree_of_singularity",
     }
 }
 
@@ -1738,6 +1740,8 @@ impl PortPlay {
             }
             Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
             Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
+            Step::Satisfied { id, linear, size, all } => self.satisfied(*id, *linear, *size, *all),
+            Step::DegreeOfSingularity => self.degree_of_singularity(),
         })
     }
 
@@ -2894,6 +2898,47 @@ impl PortPlay {
         };
         let value = written.unwrap_or_else(|| f64::from(OUT_SENTINEL));
         self.finish_with(name, vec![Value::F64(value.into())], Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `satisfied`: `DCM_<kind>_satisfied` or `DCM_model_satisfied` of the port, as the C runner records it.
+    fn satisfied(&mut self, id: Option<u32>, linear: f64, size: f64, all: bool) -> StepOutcome {
+        let values = [Value::F64(linear.into()), Value::F64(size.into())];
+        let Some(id) = id else {
+            const NAME: &str = "DCM_model_satisfied";
+            self.call(NAME, [vec![Value::Int(all.into())], values.to_vec()].concat());
+            let result = self.guarded(|system| system.model_satisfied(all, linear, size))?;
+            self.finish_return(NAME, Some(Value::Int(result.into())));
+            return Ok(());
+        };
+        let Some(object) = self.live_object(id, "satisfied") else {
+            return Ok(());
+        };
+        if !matches!(object, PortPointer::D(_) | PortPointer::R(_) | PortPointer::E(_)) {
+            self.not_done(
+                "satisfied",
+                format!("the node {id} is not a d node, an r node, or an e node"),
+            );
+            return Ok(());
+        }
+        let name = format!("DCM_{}_satisfied", kind_letter(object));
+        self.call(&name, [vec![self.system.app.number(object)], values.to_vec()].concat());
+        let result = self.guarded(|system| match object {
+            PortPointer::D(d) => system.d_satisfied(d, linear, size),
+            PortPointer::R(r) => system.r_satisfied(r, linear, size),
+            PortPointer::E(e) => system.e_satisfied(e, linear, size),
+            other => unreachable!("the test before the call accepts only these kinds, not {other:?}"),
+        })?;
+        self.finish_return(&name, Some(Value::Int(result.into())));
+        Ok(())
+    }
+
+    /// The step `degree_of_singularity`: `DCM_degree_of_singularity` of the port, as the C runner records it.
+    fn degree_of_singularity(&mut self) -> StepOutcome {
+        const NAME: &str = "DCM_degree_of_singularity";
+        self.call(NAME, Vec::new());
+        let (status, degree) = self.guarded(System::degree_of_singularity)?;
+        self.finish_with(NAME, ints(&[degree]), Some(Value::Int(status.into())));
         Ok(())
     }
 

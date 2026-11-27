@@ -706,4 +706,20 @@ forward! {
     /// `dimension_system::underdefined_status(g_node *)` (0x3a4510). Refer to `DCM_underdefined_status` (0x39aa80).
     underdefined_status = "_ZN16dimension_system19underdefined_statusEP6g_node"
         => enquiries::DCM_underdefined_status: fn(gn: *mut ffi::g_node) -> c_int;
+    /// `dimension_system::satisfied(d_node *, double, double)` (0x3b7a70). Refer to `DCM_d_satisfied` (0x39aeb0).
+    d_satisfied = "_ZN16dimension_system9satisfiedEP6d_nodedd" => enquiries::DCM_d_satisfied:
+        fn(dn: *mut ffi::d_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::satisfied(r_node *, double, double)` (0x3b7c60). Refer to `DCM_r_satisfied` (0x39aed0).
+    r_satisfied = "_ZN16dimension_system9satisfiedEP6r_nodedd" => enquiries::DCM_r_satisfied:
+        fn(rn: *mut ffi::r_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::satisfied(e_node *, double, double)` (0x3b7e50). Refer to `DCM_e_satisfied` (0x39aec0).
+    e_satisfied = "_ZN16dimension_system9satisfiedEP6e_nodedd" => enquiries::DCM_e_satisfied:
+        fn(en: *mut ffi::e_node, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::model_satisfied(int, double, double)` (0x3b7880). Refer to `DCM_model_satisfied`
+    /// (0x39aea0).
+    model_satisfied = "_ZN16dimension_system15model_satisfiedEidd" => enquiries::DCM_model_satisfied:
+        fn(n: c_int, value1: f64, value2: f64) -> ffi::DCM_satisfied_status;
+    /// `dimension_system::degree_of_singularity(int *)` (0x3b8040). Refer to `DCM_degree_of_singularity` (0x39b340).
+    degree_of_singularity = "_ZN16dimension_system21degree_of_singularityEPi" => enquiries::DCM_degree_of_singularity:
+        fn(counts: *mut c_int) -> ffi::DCM_dos_status;
 }

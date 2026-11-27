@@ -12,7 +12,7 @@ use dcm_core::system::nodes::DNode;
 use dcm_core::system::queries::Walked;
 use dcm_types::ffi;
 
-use crate::accessors::{is_d, is_g, is_v, node_of};
+use crate::accessors::{is_d, is_e, is_g, is_r, is_v, node_of};
 use crate::fatal;
 use crate::frustum::CApp;
 use crate::handles::NodeId;
@@ -229,6 +229,145 @@ pub unsafe extern "C" fn DCM_enquire_winding_angle(
             s.enquire_winding_angle(d)
         })
     }
+}
+
+/// The result of a satisfied query for a failed system: `DCM_SS_NOT_CHECKED`.
+const NOT_CHECKED: ffi::DCM_satisfied_status = ffi::DCM_satisfied_status::DCM_SS_NOT_CHECKED;
+
+/// The work of the three satisfied queries of a node: a null node gives 2 (`DCM_SS_UNSUPPORTED_TYPE`), else `run`
+/// gives the result for the node of `kind`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `node` null or a live node of it of the kind.
+unsafe fn satisfied(
+    ds: *mut ffi::dimension_system,
+    name: &str,
+    node: *mut c_void,
+    kind: fn(NodeId) -> bool,
+    run: impl FnOnce(&mut System<CApp>, NodeId) -> i32,
+) -> ffi::DCM_satisfied_status {
+    let work = |system: &mut System<CApp>| {
+        if node.is_null() {
+            return ffi::DCM_satisfied_status::DCM_SS_UNSUPPORTED_TYPE;
+        }
+        let id = node_of(system, name, node, &[kind]);
+        ffi::DCM_satisfied_status(run(system, id))
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, name, NOT_CHECKED, work) }
+}
+
+/// `DCM_d_satisfied(ds, dn, linear, size)` (0x39aeb0): `dimension_system::satisfied(d_node *, double, double)`
+/// (0x3b7a70) calls the manager (0x6faff0). Refer to `System::d_satisfied`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `dn` null or a live d node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_d_satisfied(
+    ds: *mut ffi::dimension_system,
+    dn: *mut ffi::d_node,
+    value1: f64,
+    value2: f64,
+) -> ffi::DCM_satisfied_status {
+    const NAME: &str = "DCM_d_satisfied";
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe {
+        satisfied(ds, NAME, dn.cast(), is_d, |s, id| match id {
+            NodeId::D(d) => s.d_satisfied(d, value1, value2),
+            _ => fatal(NAME, "the node is not a d node"),
+        })
+    }
+}
+
+/// `DCM_r_satisfied(ds, rn, linear, size)` (0x39aed0): `dimension_system::satisfied(r_node *, double, double)`
+/// (0x3b7c60) calls the manager (0x6fb270). Refer to `System::r_satisfied`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `rn` null or a live r node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_r_satisfied(
+    ds: *mut ffi::dimension_system,
+    rn: *mut ffi::r_node,
+    value1: f64,
+    value2: f64,
+) -> ffi::DCM_satisfied_status {
+    const NAME: &str = "DCM_r_satisfied";
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe {
+        satisfied(ds, NAME, rn.cast(), is_r, |s, id| match id {
+            NodeId::R(r) => s.r_satisfied(r, value1, value2),
+            _ => fatal(NAME, "the node is not an r node"),
+        })
+    }
+}
+
+/// `DCM_e_satisfied(ds, en, linear, size)` (0x39aec0): `dimension_system::satisfied(e_node *, double, double)`
+/// (0x3b7e50) calls the manager (0x6fb480). Refer to `System::e_satisfied`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `en` null or a live e node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_e_satisfied(
+    ds: *mut ffi::dimension_system,
+    en: *mut ffi::e_node,
+    value1: f64,
+    value2: f64,
+) -> ffi::DCM_satisfied_status {
+    const NAME: &str = "DCM_e_satisfied";
+    // SAFETY: the caller obeys the contract of the helper.
+    unsafe {
+        satisfied(ds, NAME, en.cast(), is_e, |s, id| match id {
+            NodeId::E(e) => s.e_satisfied(e, value1, value2),
+            _ => fatal(NAME, "the node is not an e node"),
+        })
+    }
+}
+
+/// `DCM_model_satisfied(ds, all, linear, size)` (0x39aea0): `dimension_system::model_satisfied(int, double, double)`
+/// (0x3b7880) calls the manager (0x6fdd40) with `all != 0` and the last argument `true`. Refer to
+/// `System::model_satisfied`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_model_satisfied(
+    ds: *mut ffi::dimension_system,
+    n: c_int,
+    value1: f64,
+    value2: f64,
+) -> ffi::DCM_satisfied_status {
+    let work = |s: &mut System<CApp>| ffi::DCM_satisfied_status(s.model_satisfied(n != 0, value1, value2));
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, "DCM_model_satisfied", NOT_CHECKED, work) }
+}
+
+/// `DCM_degree_of_singularity(ds, &degree)` (0x39b340): `dimension_system::degree_of_singularity` (0x3b8040) calls
+/// the manager (0x697310), which writes 0 into `degree` first with no null test. Refer to
+/// `System::degree_of_singularity`.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `counts` a writable `int`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_degree_of_singularity(
+    ds: *mut ffi::dimension_system,
+    counts: *mut c_int,
+) -> ffi::DCM_dos_status {
+    let work = |s: &mut System<CApp>| {
+        // SAFETY: the caller guarantees that `counts` is writable.
+        unsafe { counts.write(0) };
+        let (status, degree) = s.degree_of_singularity();
+        // SAFETY: as above.
+        unsafe { counts.write(degree) };
+        ffi::DCM_dos_status(status)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, "DCM_degree_of_singularity", DOS_FAILED, work) }
 }
 
 /// `DCM_underdefined_status(ds, gn)` (0x39aa80): `dimension_system::underdefined_status` (0x3a4510) calls the

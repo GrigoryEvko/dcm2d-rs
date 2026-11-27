@@ -338,6 +338,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 }
             }
             Step::MeasuredValue { id: Some(id), .. } => need_dimension(*id, "measured_value")?,
+            Step::Satisfied { id: Some(id), .. } => need(*id, Accept::Nodes, "satisfied")?,
             Step::UnderdefinedStatus { id: Some(id) } => need(*id, Accept::Nodes, "underdefined_status")?,
             _ => {}
         }
@@ -659,6 +660,15 @@ impl Play<'_> {
             }
             Step::MeasuredValue { id, winding } => self.measured_value(*id, *winding),
             Step::UnderdefinedStatus { id } => self.underdefined_status(*id),
+            Step::Satisfied { id, linear, size, all } => self.satisfied(*id, *linear, *size, *all),
+            Step::DegreeOfSingularity => {
+                let mut degree: c_int = OUT_SENTINEL;
+                // SAFETY: `ds` is active, and `degree` is one writable `int`.
+                let result = self.call("DCM_degree_of_singularity", Vec::new(), || unsafe {
+                    (api.degree_of_singularity)(ds, &raw mut degree)
+                });
+                self.finish_return(Some(int(result.0)), vec![int(degree)]);
+            }
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {
                     ("DCM_option_default", api.option_default)
@@ -1631,6 +1641,43 @@ impl Play<'_> {
             }
         });
         self.finish_return(Some(int(result)), vec![Value::F64(value.into())]);
+    }
+
+    /// The step `satisfied`: `DCM_<kind>_satisfied` of the node `id` by its kind, or `DCM_model_satisfied` with no
+    /// node.
+    fn satisfied(&self, id: Option<u32>, linear: f64, size: f64, all: bool) {
+        let (api, ds) = (self.api, self.ds);
+        let values = [Value::F64(linear.into()), Value::F64(size.into())];
+        let Some(id) = id else {
+            let args = [vec![int(all.into())], values.to_vec()].concat();
+            // SAFETY: `ds` is active.
+            self.int_call("DCM_model_satisfied", args, || unsafe {
+                (api.model_satisfied)(ds, all.into(), linear, size).0
+            });
+            return;
+        };
+        let Some(node) = self.live_node(id, "satisfied") else {
+            return;
+        };
+        if !matches!(node, NodePtr::D(_) | NodePtr::R(_) | NodePtr::E(_)) {
+            not_done(
+                "satisfied",
+                format!("the node {id} is not a d node, an r node, or an e node"),
+            );
+            return;
+        }
+        let name = format!("DCM_{}_satisfied", node_letter(node));
+        let args = [vec![pointer_value(node.raw())], values.to_vec()].concat();
+        let result = self.call(&name, args, || match node {
+            // SAFETY: `ds` is active, and the node is an active d node of it.
+            NodePtr::D(d) => unsafe { (api.d_satisfied)(ds, d, linear, size) },
+            // SAFETY: as above, for an r node.
+            NodePtr::R(r) => unsafe { (api.r_satisfied)(ds, r, linear, size) },
+            // SAFETY: as above, for an e node.
+            NodePtr::E(e) => unsafe { (api.e_satisfied)(ds, e, linear, size) },
+            _ => unreachable!("the test before the call accepts only these kinds"),
+        });
+        self.finish_return(Some(int(result.0)), Vec::new());
     }
 
     /// The step `underdefined_status`: `DCM_underdefined_status` of the g node or the variable `id`, or of a null

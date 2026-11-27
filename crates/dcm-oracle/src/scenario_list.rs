@@ -153,6 +153,8 @@ macro_rules! for_each_scenario {
             x1_enquiries,
             x1_labels_resets,
             x1_lists,
+            x1_satisfied,
+            x1_singularity,
             x1_versions,
             x1_walks,
             x1_walks_equations,

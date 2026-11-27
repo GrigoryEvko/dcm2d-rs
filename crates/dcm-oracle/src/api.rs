@@ -355,6 +355,19 @@ api_table! {
     enquire_winding_angle = c"DCM_enquire_winding_angle": fn(*mut ffi::dimension_system, *mut ffi::d_node, *mut f64) -> c_int;
     /// `DCM_underdefined_status(ds, gn)`
     underdefined_status = c"DCM_underdefined_status": fn(*mut ffi::dimension_system, *mut ffi::g_node) -> c_int;
+    /// `DCM_d_satisfied(ds, dn, linear, size)`
+    d_satisfied = c"DCM_d_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::d_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_r_satisfied(ds, rn, linear, size)`
+    r_satisfied = c"DCM_r_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::r_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_e_satisfied(ds, en, linear, size)`
+    e_satisfied = c"DCM_e_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::e_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_model_satisfied(ds, all, linear, size)`
+    model_satisfied = c"DCM_model_satisfied": fn(*mut ffi::dimension_system, c_int, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_degree_of_singularity(ds, degree)`
+    degree_of_singularity = c"DCM_degree_of_singularity": fn(*mut ffi::dimension_system, *mut c_int) -> ffi::DCM_dos_status;
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

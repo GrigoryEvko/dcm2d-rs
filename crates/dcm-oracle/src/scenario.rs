@@ -666,6 +666,23 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<u32>,
     },
+    /// `DCM_d_satisfied`, `DCM_r_satisfied`, or `DCM_e_satisfied(ds, node, linear, size)` by the kind of the node, or
+    /// `DCM_model_satisfied(ds, all, linear, size)` with no node. The log gives the `DCM_satisfied_status`.
+    Satisfied {
+        /// The id of the dimension or the equation, or `None` for the model
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// The linear resolution of the test
+        linear: f64,
+        /// The size of the model of the test
+        size: f64,
+        /// The argument `all` of `DCM_model_satisfied`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// `DCM_degree_of_singularity(ds, &degree)`. The degree starts at [`OUT_SENTINEL`]. The log gives the
+    /// `DCM_dos_status` and the degree.
+    DegreeOfSingularity,
 }
 
 /// The start value of each output of [`Step::ListSingular`] and [`Step::MeasuredValue`]: a value that the library
