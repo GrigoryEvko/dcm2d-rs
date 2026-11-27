@@ -391,11 +391,46 @@ impl<F: Application> System<F> {
         let data = &mut self.d_nodes[node].data;
         let mut end = crate::model::help_parameter::ParameterEnd::new(false);
         end.help.new_parameter(t, limits, tol);
+        data.help_point_source[0] = Some(end.help);
         data.parameters[0] = Some(end);
         data.help_points[0] = true;
         self.initialise_new_d_node(node);
         let h = self.d_nodes[node].bonds[0];
         self.make_fixed_parameter(h, 0);
+    }
+
+    /// The internal path of `DCM2_dimension_data::update_hp_cache(end, a2)` (0x386960, decompiled lines 45 to 53) for
+    /// the help parameter end `i` of `v`: a `DCM2_help_point_dimension` at the data +136 with a help point on the
+    /// geometry of the end. Return `true` if the source has such a help point. O(1).
+    ///
+    /// Slot 20 (`dimension_point(null, g)`, 0x380800) gives `true` if the geometry of the end is a geometry of the
+    /// source. Then with `a2` false, slot 20 (`dimension_point(help, g)`) calls `new_value` (slot 6 of the help
+    /// parameter, 0x619c00): the base parameter (+120) of the end gets `parameter(true)` (slot 4) of the help point of
+    /// the source. `store_in_cache` has no effect in the port. The source of the implied COINCIDENT of a clamped
+    /// spline end ([`Self::make_implied_coincident`]) holds the help point of `new_parameter(t)`.
+    ///
+    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: `reset_locked_help` (0x389b40) calls this path 10
+    /// times for each of the two implied COINCIDENT nodes of the CubicBezier, each time with `a2` false.
+    ///
+    /// # Panics
+    ///
+    /// For `a2` true: `set_dimension_point` (slot 21, 0x3808b0) calls slot 28 of the help point of the source (task
+    /// B.3).
+    pub(crate) fn help_point_source_update(&mut self, v: super::nodes::VNode, i: usize, a2: bool) -> bool {
+        let state = self.globals.apply_state;
+        let data = self.data_mut(v);
+        let Some(source) = data.help_point_source[i] else {
+            return false;
+        };
+        assert!(
+            !a2,
+            "set_dimension_point (0x3808b0) of a help point dimension in update_hp_cache (0x386960) comes with task B.3"
+        );
+        let end = data.parameters[i]
+            .as_mut()
+            .expect("a help point of the source is on an end with a help parameter");
+        end.help.base = source.parameter(state, true);
+        true
     }
 
     /// `DCM2_spline_g_node_data::create_parametric_dependence_bonds(D)` (0x98c6e0) of the spline `g`: each g node that
@@ -637,6 +672,41 @@ mod tests {
             let help = node.data.parameters[0].expect("a help parameter on the spline").help;
             assert_eq!(help.parameter(s.globals.apply_state, true).to_bits(), f64::to_bits(end));
         }
+    }
+
+    #[test]
+    fn the_reset_of_a_locked_end_copies_the_help_point_of_the_source_and_sets_bit_0() {
+        use crate::system::nodes::VNode;
+        let (mut s, p, _, _) = comsol(&CLAMPED);
+        assert!(s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        let last = nodes_of(&s.d_nodes, &s.d_lists, list)[1];
+        let data = &mut s.d_nodes[last].data;
+        let source = data.help_point_source[0].expect("the source holds the help point of the spline end");
+        assert_eq!(source.base.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(data.help_point_source[1], None);
+        let end = data.parameters[0].as_mut().expect("a help parameter on the spline");
+        assert!(end.help.locked());
+        assert_eq!(end.mask & 1, 0);
+        end.help.base = 0.5;
+        s.reset_all_locked_help(VNode::D(last));
+        let end = s.d_nodes[last].data.parameters[0].expect("a help parameter on the spline");
+        assert_eq!(end.help.base.to_bits(), 1.0_f64.to_bits());
+        assert_eq!(end.mask & 1, 1);
+        assert!(s.app.take_log().is_empty(), "the internal path calls no callback");
+        // An end with no help point in the source takes the other path.
+        assert!(!s.help_point_source_update(VNode::D(last), 1, false));
+    }
+
+    #[test]
+    #[should_panic(expected = "set_dimension_point (0x3808b0)")]
+    fn the_store_into_a_help_point_source_stops() {
+        use crate::system::nodes::VNode;
+        let (mut s, p, _, _) = comsol(&CLAMPED);
+        assert!(s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        let last = nodes_of(&s.d_nodes, &s.d_lists, list)[1];
+        s.help_point_source_update(VNode::D(last), 0, true);
     }
 
     #[test]

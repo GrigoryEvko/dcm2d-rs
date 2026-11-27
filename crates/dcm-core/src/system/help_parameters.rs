@@ -152,20 +152,30 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_data::reset_all_locked_help()` (slot 20, 0x37ffc0): `DCM2_dim_end::reset_locked_help`
     /// (0x389b40) on end 0, then end 1. O(1).
     ///
-    /// An end whose help object has +28 or +32 equal to 1 calls `update_hp_cache(end, byte +371 of the geometry)` and
-    /// sets bit 0 of +36. The other ends do not change.
+    /// An end whose help object has +28 or +32 equal to 1 calls [`Self::update_hp_cache`] with the byte +371 of the
+    /// manager globals (the dim end +0 is the dimension data +16), and sets bit 0 of +36. The other ends do not change.
+    /// Only `DCM2_profile_itf_impl::set_pgm_main_solving_loop_flag` (0x80e4b0) writes that byte, thus it is 0 in the
+    /// port (measured in `x2_comsol_spline`).
     ///
     /// # Panics
     ///
-    /// For a locked help parameter or help vector: the port does not keep the geometry byte +371 (task B.3).
-    pub(crate) fn reset_all_locked_help(&self, v: VNode) {
-        let data = self.data(v);
-        let locked = data.parameters.iter().flatten().any(|end| end.help.locked())
-            || data.vectors.iter().flatten().any(VectorEnd::locked);
-        assert!(
-            !locked,
-            "DCM2_dim_end::reset_locked_help (0x389b40) of a locked help object reads the geometry byte +371: task B.3"
-        );
+    /// For the stops of [`Self::update_hp_cache`].
+    pub(crate) fn reset_all_locked_help(&mut self, v: VNode) {
+        for i in 0..2 {
+            let data = self.data(v);
+            let locked = data.parameters[i].is_some_and(|end| end.help.locked())
+                || data.vectors[i].as_ref().is_some_and(VectorEnd::locked);
+            if !locked {
+                continue;
+            }
+            self.update_hp_cache(v, i, false);
+            let data = self.data_mut(v);
+            if let Some(end) = data.parameters[i].as_mut() {
+                end.mask |= 1;
+            } else if let Some(end) = data.vectors[i].as_mut() {
+                end.mask |= 1;
+            }
+        }
     }
 
     /// `DCM2_dimension_data::update_cached_help_points()` (slot 19, 0x37fe70), which
@@ -226,6 +236,10 @@ impl<F: Application> System<F> {
         if end.mask & 8 != 0 || (a2 && end.help.locked()) {
             return;
         }
+        if self.help_point_source_update(v, i, a2) {
+            return;
+        }
+        let data = self.data(v);
         assert!(
             data.internal_source.is_none(),
             "update_hp_cache (0x386960) with an internal source (+136) comes with task B.2"
