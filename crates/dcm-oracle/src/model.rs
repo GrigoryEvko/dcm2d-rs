@@ -277,8 +277,8 @@ impl Model {
     /// control points.
     ///
     /// An interpolating spline must have no control points, no control nodes, no knots, and no weights. Each g node
-    /// of its conditions must be a point that comes before the spline, and each type and duration must be a member
-    /// of its enum.
+    /// of its conditions must be a point that comes before the spline. Each type and duration must be a member of its
+    /// enum.
     fn check_spline(&self, id: u32, spline: &SplineSpec) -> Result<(), Error> {
         let point = |g: &u32| matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_))));
         if !spline.interpolation.is_empty() {

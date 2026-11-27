@@ -133,13 +133,17 @@ impl Shape {
 
 /// The data of a B-spline: the fields of its `DCM_bs_data`.
 ///
-/// The runner computes the mask from the fields. A spline of control points gets RIGIDITY, PERIODICITY, RATIONALITY,
-/// DEGREE, KNOT_VECTOR, and CP_N (0x1c7), CP_G_NODES (0x200) with `control_nodes`, CP_VECTORS (0x400) with
-/// `control_points`, and CP_WEIGHTS (0x800) with `weights`. COMSOL gives 0x3c7 or 0xbc7 for a `CubicBezier` (notes,
-/// section 123.5). An interpolating spline (with `interpolation`) gets RIGIDITY, PERIODICITY, RATIONALITY, and DEGREE
-/// (0x47), and INTERP_N, INTERP_G_NODES, INTERP_V_NODES, INTERP_VECTORS, INTERP_PARAMETERS, INTERP_TYPES, and
-/// INTERP_DURATIONS (0x17e000), as COMSOL gives them for an `InterpolationCurve`. KNOT_VECTOR and CP_N then come only
-/// with knots and control points. DEPENDENCE (0x8) and PARAMETERISATION (0x20) come with their fields.
+/// The runner computes the mask from the fields:
+///
+/// - A spline of control points gets RIGIDITY, PERIODICITY, RATIONALITY, DEGREE, KNOT_VECTOR, and CP_N (0x1c7).
+/// - An interpolating spline (with `interpolation`) gets RIGIDITY, PERIODICITY, RATIONALITY, and DEGREE (0x47). It
+///   also gets [`INTERPOLATION_MASK`] (0x17e000), as COMSOL gives it for an `InterpolationCurve`. KNOT_VECTOR and
+///   CP_N then come only with knots and control points.
+/// - CP_G_NODES (0x200) comes with `control_nodes`, CP_VECTORS (0x400) with `control_points`, and CP_WEIGHTS
+///   (0x800) with `weights`.
+/// - DEPENDENCE (0x8) and PARAMETERISATION (0x20) come with their fields.
+///
+/// COMSOL gives 0x3c7 or 0xbc7 for a `CubicBezier` (notes, section 123.5).
 #[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SplineSpec {

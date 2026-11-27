@@ -1170,10 +1170,10 @@ pub const QUERY_CALLBACKS: [&str; 7] = [
     "normal_alignment",
 ];
 
-/// `DCM_directed_distance`: tell if a distance has a direction. A dimension with a direction in the model
-/// ([`crate::model::Dimension::direction`]) writes the direction and gives `DCM_FIXED_DIRECTION` (1), as COMSOL does
-/// for the displacement of a `Copy`. A different node gives `DCM_NOT_DIRECTED`, the default of the library. The
-/// callback does not write the line output, which only the other directed types use.
+/// `DCM_directed_distance`: tell if a distance has a direction. For a dimension with a direction in the model
+/// ([`crate::model::Dimension::direction`]), the callback writes the direction and gives `DCM_FIXED_DIRECTION` (1).
+/// COMSOL does the same for the displacement of a `Copy`. A different node gives `DCM_NOT_DIRECTED`, the default of
+/// the library. The callback does not write the line output, which only the other directed types use.
 unsafe extern "C" fn directed_distance(
     pointer: *mut c_void,
     values: *mut f64,

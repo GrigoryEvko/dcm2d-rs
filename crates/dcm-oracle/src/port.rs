@@ -2215,9 +2215,10 @@ impl PortPlay {
         Ok(())
     }
 
-    /// Return the control g nodes of the spline data, and the log values of the control nodes and of the nodes of the
-    /// conditions (null for a condition with no node), as the C runner gives them. Return `None`, and record the cause
-    /// for the step `step`, if a node is not in the system. O(n) in the control points and the conditions.
+    /// Return the control g nodes of the spline data and the log values of its g nodes, as the C runner gives them.
+    /// The log values are the control nodes, then the nodes of the conditions (null for a condition with no node).
+    /// Return `None`, and record the cause for the step `step`, if a node is not in the system. O(n) in the control
+    /// points and the conditions.
     fn spline_nodes(&self, spline: &SplineSpec, step: &str) -> Option<(ControlNodes, Vec<Value>)> {
         let mut nodes = Vec::with_capacity(spline.control_nodes.len());
         let mut values = Vec::with_capacity(spline.control_nodes.len() + spline.interpolation.len());
@@ -2239,9 +2240,9 @@ impl PortPlay {
     /// `None`, and record the cause for the step `step`, if an enum value is not a member of its enum or a count is
     /// not a C `int`.
     ///
-    /// The bits of the given pointers agree with the pointers of the C runner (`SplineArrays::data`): an empty array
-    /// gives a null pointer, and an interpolating spline gives the g nodes, the v nodes, the vectors, the parameters,
-    /// the types, and the durations. The core gets the number of conditions, but no array of conditions.
+    /// The bits of the given pointers agree with the pointers of the C runner (`SplineArrays::data`). An empty array
+    /// gives a null pointer. An interpolating spline gives the g nodes, the v nodes, the vectors, the parameters, the
+    /// types, and the durations. The core gets the number of conditions, but no array of conditions.
     fn spline_scalars(&self, spline: &SplineSpec, step: &str) -> Option<SplineInput<'static>> {
         let interp = !spline.interpolation.is_empty();
         let pointers = [

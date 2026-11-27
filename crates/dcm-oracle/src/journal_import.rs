@@ -84,15 +84,19 @@
 //! different answer after it is an error. COMSOL gives each term the application pointer of its equation: the term
 //! then gets [`TermSpec::equation_pointer`].
 //!
-//! Three answers of COMSOL can change between calls. A help point of `dimension_point` can be different in the last
-//! bits from the last `dimension_point_update`, a help parameter of `dimension_parameter` can be different in the last
-//! bits from the last `dimension_parameter_update`, and a change of the distance of a chamfer changes the answer of
-//! `equation_constant_value`. The importer then adds a `set_help_point`, a `set_help_parameter`, or a `set_constant`
-//! step before the call.
+//! Three answers of COMSOL can change between calls:
+//!
+//! - A help point of `dimension_point` can be different in the last bits from the last `dimension_point_update`.
+//! - A help parameter of `dimension_parameter` can be different in the last bits from the last
+//!   `dimension_parameter_update`.
+//! - A change of the distance of a chamfer changes the answer of `equation_constant_value`.
+//!
+//! The importer then adds a `set_help_point`, a `set_help_parameter`, or a `set_constant` step before the call.
 //!
 //! A COMSOL `Array` gives `DCM_add_pattern_2d` on two direction lines, and `DCM_PATTERNED_2D` dimensions. A `Copy`
-//! gives `DCM_add_pattern` on a direction line, `DCM_PATTERNED` dimensions, and distances whose `directed_distance`
-//! gives `DCM_FIXED_DIRECTION` ([`DimensionSpec::direction`]). A `Rotate` gives `DCM_add_pattern` on a center point.
+//! gives `DCM_add_pattern` on a direction line, `DCM_PATTERNED` dimensions, and distances of a fixed direction. For
+//! these distances, `directed_distance` gives `DCM_FIXED_DIRECTION` ([`DimensionSpec::direction`]). A `Rotate` gives
+//! `DCM_add_pattern` on a center point.
 //! The first answer of `pattern_multiplier` or `pattern_2d_multipliers` gives the multipliers of the dimension, with
 //! the sign rule of the application of the oracle. A different answer after it is an error. COMSOL in batch mode
 //! registers no start value callback of a pattern, thus [`crate::scenario::PatternSpec::start`] stays empty.
@@ -746,10 +750,10 @@ impl Importer {
     }
 
     /// Compare the multipliers of a `pattern_multiplier` or a `pattern_2d_multipliers` for the dimension `d` and its
-    /// geometries `g1` and `g2` with the model of the oracle. The application of the oracle gives the multipliers of
-    /// the scenario for the sequence of the first two geometries of the dimension, and their negative values for the
-    /// opposite sequence (`multipliers` of [`crate::frustum`]). The first answer gives the multipliers of the
-    /// scenario. A different answer after it is an error.
+    /// geometries `g1` and `g2` with the model of the oracle. For the sequence of the first two geometries of the
+    /// dimension, the application of the oracle gives the multipliers of the scenario. For the opposite sequence, it
+    /// gives their negative values (`multipliers` of [`crate::frustum`]). The first answer gives the multipliers of
+    /// the scenario. A different answer after it is an error.
     fn multipliers(&mut self, d: u32, g1: u32, g2: u32, values: &[i32]) -> Result<(), String> {
         let dimension = self.dimension(d)?;
         let sign = match dimension.geometry.as_slice() {
@@ -978,13 +982,17 @@ impl Importer {
         Ok(())
     }
 
-    /// Read the `DCM_bs_data` of the second line of a `DCM_add_spline_g`: the mask, the second mask (an output, which
-    /// must be empty), and one item for each bit of the mask, in the sequence of the bits, as the journal writer
-    /// (0x669930) writes them. O(n) in the items.
+    /// Read the `DCM_bs_data` of the second line of a `DCM_add_spline_g`. The data has the mask, the second mask (an
+    /// output, which must be empty), and one item for each bit of the mask. The journal writer (0x669930) writes the
+    /// items in the sequence of the bits. O(n) in the items.
     ///
-    /// The result must give the same data to the runner: the mask of [`SplineSpec::mask`] must be the mask of the
-    /// journal, the rationality must agree with the weights, each count must agree with its arrays, and each v node
-    /// must be null. A different data is an error.
+    /// The result must give the same data to the runner. Thus these conditions are necessary, and a different data
+    /// is an error:
+    ///
+    /// - The mask of [`SplineSpec::mask`] is the mask of the journal.
+    /// - The rationality agrees with the weights.
+    /// - Each count agrees with its arrays.
+    /// - Each v node is null.
     fn spline_data(&self, item: Option<&Item>) -> Result<SplineSpec, String> {
         let items = item.and_then(Item::items).ok_or("the spline data is missing")?;
         let mask = mask_bits(items.first())?;
@@ -1699,9 +1707,10 @@ struct Conditions {
 }
 
 impl Conditions {
-    /// Return the conditions of the arrays. No `interp_n` gives no conditions. The runner gives all six arrays and
-    /// two null v nodes for each condition, thus a missing array, a count that does not agree, or a v node that is not
-    /// null is an error. O(n) in the conditions.
+    /// Return the conditions of the arrays. No `interp_n` gives no conditions. O(n) in the conditions.
+    ///
+    /// The runner gives all six arrays and two null v nodes for each condition. Thus a missing array is an error. A
+    /// count that does not agree and a v node that is not null are also errors.
     fn specs(self) -> Result<Vec<InterpolationSpec>, String> {
         let Some(n) = self.n else {
             return Ok(Vec::new());

@@ -12,9 +12,9 @@ use crate::loader::Error;
 use crate::log::Value;
 use crate::scenario::SplineSpec;
 
-/// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields. The runner
-/// gives the g nodes, the v nodes, the vectors, the parameters, the types, and the durations of an interpolating
-/// spline, and null for the other pointers.
+/// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields. For an
+/// interpolating spline, the runner gives the g nodes, the v nodes, the vectors, the parameters, the types, and the
+/// durations. The other pointers are null.
 #[repr(C)]
 #[derive(Debug)]
 pub struct BsData {
@@ -94,10 +94,15 @@ pub fn add_spline_args(id: u32, spline: &SplineSpec, nodes: Vec<Value>) -> Resul
 /// of `DCM_replace_spline` and `DCM_update_spline`), then the values of [`add_spline_args`]. O(n) in the control
 /// points and the conditions.
 ///
-/// An interpolating spline also gets, before `nodes`: the dependence, the parameterisation (−1 for a field that is
-/// not given), the number of conditions, the vectors, the parameters, the types, and the durations of its conditions.
+/// An interpolating spline also gets these values before `nodes`:
+///
+/// - The dependence and the parameterisation (−1 for a field that is not given)
+/// - The number of conditions
+/// - The vectors and the parameters of the conditions
+/// - The types and the durations of the conditions.
+///
 /// Then `nodes` gives the control g nodes and the g nodes of the conditions. A spline of control points gets none of
-/// these values, thus its log is the same as before the interpolating form.
+/// these values. Thus its log is the same as before the interpolating form.
 ///
 /// # Errors
 ///
@@ -187,9 +192,9 @@ pub struct SplineArrays {
 }
 
 impl SplineArrays {
-    /// Make the arrays of a spline. `nodes` gives the g nodes of the control nodes, and `interp_nodes` the g nodes of
-    /// the conditions (null for a condition with no node), in their sequence. O(n) in the control points and the
-    /// conditions.
+    /// Make the arrays of a spline. `nodes` gives the g nodes of the control nodes, and `interp_nodes` gives the g
+    /// nodes of the conditions (null for a condition with no node), in their sequence. O(n) in the control points and
+    /// the conditions.
     #[must_use]
     pub fn new(spline: &SplineSpec, nodes: Vec<*mut ffi::g_node>, interp_nodes: Vec<*mut ffi::g_node>) -> Self {
         let conditions = &spline.interpolation;
