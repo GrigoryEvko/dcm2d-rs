@@ -409,8 +409,10 @@ impl<F: Application> System<F> {
     /// the source. `store_in_cache` has no effect in the port. The source of the implied COINCIDENT of a clamped
     /// spline end ([`Self::make_implied_coincident`]) holds the help point of `new_parameter(t)`.
     ///
-    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: `reset_locked_help` (0x389b40) calls this path 10
-    /// times for each of the two implied COINCIDENT nodes of the CubicBezier, each time with `a2` false.
+    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: `reset_locked_help` (0x389b40) calls this path 5
+    /// times for each locked end, each time with `a2` false. The ends are the spline ends of the two implied COINCIDENT
+    /// nodes of the CubicBezier, then of two such nodes of the second spline (interpretation from the addresses: the
+    /// `InterpolationCurve`).
     ///
     /// # Panics
     ///

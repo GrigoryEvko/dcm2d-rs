@@ -1,11 +1,11 @@
 //! The p nodes in the steps of a solve after the prune. The module has `DCM2_artificially_fixed::fix_p_nodes`
-//! (0xb41320) of `do_fix` (0xb43ef0) in `resolve_geometries` (0x64f210).
+//! (0xb41320) of `do_fix` (0xb43ef0) in `resolve_geometries` (0x64f210), and
+//! `DCM2_g_node::set_p_node_compute_statuses` (0x8563d0) of `restore_graph` in `DCM2_g_node::compute` (from
+//! `compute_node`).
 //!
 //! `gdb` measured the callers of the next p node steps in the solve of `e2_p_node_term` (step 23) and of
 //! `b3_comsol_spline` (step 19). These steps have no port:
 //!
-//! - `DCM2_g_node::set_p_node_compute_statuses` (0x8563d0) in `DCM2_g_node::compute` (from `compute_node`). The port
-//!   stops for a g node with p nodes in `restore_graph` (the module `compute`).
 //! - `set_p_node_solved_status` (0xb476e0) in `set_solved_statuses` (0xb4ca80), with `DCM2_p_node::values_differ`
 //!   (0x8534c0) for each p node of the node. The port stops for a partition with p nodes (the module `statuses`).
 //! - `DCM2_d_node::find_pnodes` (0x8564b0) and `DCM2_p_node::check_solved_status` (0xb4b560) in
@@ -18,7 +18,9 @@
 
 use dcm_frustum::app::Application;
 
-use super::p_node::not_ported;
+use super::edit::status_slot;
+use super::nodes::{Bond, FixedState, GNode};
+use super::p_node::{D_HAS_P_NODE, PNode, not_ported};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -60,6 +62,83 @@ impl<F: Application> System<F> {
             );
         }
         false
+    }
+
+    /// `DCM2_g_node::parameter_node(h)` (0x854f50) of `g`: the p node of the bond `h`, or `None`. O(n) in the p nodes of
+    /// the original of `g`.
+    ///
+    /// 1. A d node of `h` that is not a PARAMETER_VALUE (46) and has no bit 0x10 of +296 gives `None`.
+    /// 2. An internal equal parameter value on the first bond gives `equal_para_pnode` (not ported).
+    /// 3. Slot 78 (`var_para_d_node`) gives null for each d node of the port. Thus a type 46 with `h` that is not the
+    ///    first bond (+120) gives `None`.
+    /// 4. The walk of the p node list (+184) of the original of `g` (slot 63), from the head: for the type 46, the first
+    ///    p node whose bond +120 is `h`, else the first p node whose bond +112 is `h`.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal parameter value on the first bond (`equal_para_pnode`, 0x854dc0).
+    #[must_use]
+    pub fn parameter_node_of_bond(&self, g: Id<GNode>, h: Id<Bond>) -> Option<Id<PNode>> {
+        let d = self.bonds[h].d_node;
+        let node = &self.d_nodes[d];
+        let parameter_value = node.kind.0 == 46;
+        if !parameter_value && node.flags & D_HAS_P_NODE == 0 {
+            return None;
+        }
+        let first = node.bonds[0] == h;
+        if parameter_value && node.equal.is_some() && first {
+            not_ported(
+                "equal_para_pnode of an internal equal parameter value in DCM2_g_node::parameter_node(h)",
+                0x85_4f50,
+            );
+        }
+        if parameter_value && !first {
+            return None;
+        }
+        let list = self.p_nodes.by_g.get(&self.split_original(g))?;
+        nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, *list)
+            .into_iter()
+            .find(|&p| {
+                let q = &self.p_nodes.nodes[p];
+                if parameter_value {
+                    q.parameter_bond == Some(h)
+                } else {
+                    q.bond == h
+                }
+            })
+    }
+
+    /// `DCM2_g_node::set_p_node_compute_statuses(status, a2)` (0x8563d0) of `g`: the p nodes at the two ends of the
+    /// bonds of `g` get the internal status `status`. O(b·n) for b bonds and n p nodes.
+    ///
+    /// The walk takes each bond of the list +168, from the head, for the count of the list. With `a2` false, only a bond
+    /// whose other bond (+64) has a passive state (+52) that is not 0 counts. For such a bond, `parameter_node` of the g
+    /// node of the first bond of the d node, then of the second bond ([`Self::parameter_node_of_bond`]). A p node with a
+    /// fixed state (+248) that is not 0 gets slot 29 (`DCM2_s_node::set_status(status, false)`, 0x9d6660): the status
+    /// goes into the slot of the apply-transforms state.
+    ///
+    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: 30 walks find 32 p nodes, and each one is fixed,
+    /// thus no status changes. The later solves of the scenario give 12 writes. `b3_comsol_spline` has 12 walks and no
+    /// write.
+    pub fn set_p_node_compute_statuses(&mut self, g: Id<GNode>, status: i32, a2: bool) {
+        let k = status_slot(self.globals.apply_state.0);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            if !a2 && !self.bonds[pair].passive {
+                continue;
+            }
+            let [h1, h2] = self.d_nodes[self.bonds[h].d_node].bonds;
+            let ends = [
+                self.parameter_node_of_bond(self.bonds[h1].g_node, h1),
+                self.parameter_node_of_bond(self.bonds[h2].g_node, h2),
+            ];
+            for p in ends.into_iter().flatten() {
+                let node = &mut self.p_nodes.nodes[p];
+                if node.fixed != FixedState::FIXED {
+                    node.s_status[k] = status;
+                }
+            }
+        }
     }
 }
 

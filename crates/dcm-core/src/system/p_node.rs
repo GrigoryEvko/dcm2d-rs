@@ -1287,7 +1287,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_p_node_compute_statuses in restore_graph of a g node with p nodes (0x8563d0)")]
+    #[should_panic(expected = "set_p_node_solved_status in set_solved_statuses of a partition with p nodes (0xb476e0)")]
     fn a_solve_with_a_p_node_stops_after_the_prune() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
