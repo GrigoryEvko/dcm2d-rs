@@ -3,6 +3,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::{D_IDENTITY, PATTERN_STAR_BOND};
 use crate::construct::dispatch::GeometrySolver;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
@@ -22,8 +23,6 @@ const NO_PRE_RESOLVE: u32 = 0x20;
 const NOT_SUITABLE_TYPES: u64 = 0xFFFF_CDFF_FFFF_EF0B;
 /// The types of `prg_prune_type` (0x860420): the bits 2, 4, 5, and 7 of 0xB4
 const PRUNE_TYPES: u32 = 0xB4;
-/// Bit 0 of the d node flags (+296): an identity
-const D_IDENTITY: u32 = 1;
 /// The integer +48 that `prg_propagate_keep` (0x860590) writes into each node that it finds
 pub(super) const KEEP_MARK: i32 = 1845;
 /// The recursion budget of the system (+2672) at the start of the pre-resolve. The partition constructor writes
@@ -31,8 +30,6 @@ pub(super) const KEEP_MARK: i32 = 1845;
 pub(super) const RECURSION_BUDGET: i32 = 400_000;
 /// The part of the recursion budget that one level of `prg_propagate_keep` uses
 const KEEP_LEVEL: i32 = 120;
-/// The type of a star d node of a pattern (42) that `prg_order_fn` (0x85fe20) counts
-const PATTERN_STAR: i32 = 42;
 /// The largest array of candidates (0x118 bytes) that gets the insertion sort of `DCM2_pre_resolve_general`
 const INSERTION_SORT_LIMIT: usize = 35;
 
@@ -319,6 +316,24 @@ impl<F: Application> System<F> {
         self.bonds[last].g_node
     }
 
+    /// `DCM2_d_node::pre_resolve_and_passify(g, &next)` (slot 185, 0x8617c0) of a d node `d` that is not a star d
+    /// node. The result is the next node. O(1), plus the move of the bond.
+    ///
+    /// `DCM2_do_pre_resolve(d)` ([`Self::do_pre_resolve_d`]). Then, if `g` is the end of the first bond (+120), the
+    /// second bond (+64 of the first) becomes passive. Else the first bond becomes passive. The next node is the end
+    /// of the passive bond.
+    pub fn d_pre_resolve_and_passify(&mut self, d: Id<DNode>, g: Id<GNode>) -> Id<GNode> {
+        self.do_pre_resolve_d(d);
+        let first = self.d_nodes[d].bonds[0];
+        let h = if self.bonds[first].g_node == g {
+            self.bonds[first].pair.expect("a bond of a d node has a pair")
+        } else {
+            first
+        };
+        self.passify_bond(h);
+        self.bonds[h].g_node
+    }
+
     /// The s index test of a point with one bond in `DCM2_pre_resolve_general` (0x861a20, decompiled lines 1617 thru
     /// 1651): `load_into_bond(b, h, null, false)` (slot 326), a `DCM2_geometry_solver` with the bond, and
     /// `s_index(true)`. The result is [`crate::resolve::s_index::SIndex::resolvable`]. O(1).
@@ -360,7 +375,7 @@ impl<F: Application> System<F> {
         let stars = |bonds: &[Id<Bond>]| -> i32 {
             let n = bonds
                 .iter()
-                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind.0 == PATTERN_STAR)
+                .filter(|&&h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_BOND)
                 .count();
             i32::try_from(n).expect("a bond list holds less than 2^31 bonds")
         };
@@ -673,5 +688,19 @@ pub(crate) mod tests {
         assert_eq!(passive, [[true, false], [false, true], [true, false]]);
         assert_eq!(s.bonds[s.d_nodes[d3].bonds[0]].g_node, node);
         assert!(s.g_nodes[star].flags & 0x8000 != 0, "the star is pre-resolved");
+    }
+
+    /// The pre-resolve of a COINCIDENT from its second end passifies the first bond, and from its first end the
+    /// second bond. Each gives the end of the passive bond and the status 11.
+    #[test]
+    fn the_pre_resolve_of_a_plain_d_node_passifies_the_bond_of_the_other_end() {
+        let mut m = crate::system::pre_resolve_general::pruned::tests::mirror();
+        let [a, a2, l, l2, ..] = m.g;
+        let [own, mirrored, _] = m.coincident;
+        assert_eq!(m.s.d_pre_resolve_and_passify(own, l), a);
+        assert_eq!(m.s.d_nodes[own].bonds.map(|h| m.s.bonds[h].passive), [true, false]);
+        assert_eq!(m.s.d_status(own), 11);
+        assert_eq!(m.s.d_pre_resolve_and_passify(mirrored, a2), l2);
+        assert_eq!(m.s.d_nodes[mirrored].bonds.map(|h| m.s.bonds[h].passive), [false, true]);
     }
 }
