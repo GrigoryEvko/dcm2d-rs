@@ -5,10 +5,10 @@
 //! Each method takes `this` as its first argument: the address of the object of 8 bytes (refer to the crate
 //! documentation).
 
-use core::ffi::{c_int, c_void};
+use core::ffi::{c_char, c_int, c_void};
 
 use dcm_capi::frustum::CApp;
-use dcm_capi::{accessors, balance, curves, edit, equations, patterns, query, solve, system, versions, walks};
+use dcm_capi::{accessors, balance, curves, edit, equations, labels, patterns, query, solve, system, versions, walks};
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::enums::{EvaluationType, SolvingMode};
@@ -548,6 +548,36 @@ forward! {
     /// `dimension_system::get_v_of_r(r_node *, v_node **, void **)` (0x3af0b0). Refer to `DCM_get_v_of_r`.
     get_v_of_r = "_ZN16dimension_system10get_v_of_rEP6r_nodePP6v_nodePPv" => walks::DCM_get_v_of_r:
         fn(rn: *mut ffi::r_node, vns: *mut *mut ffi::v_node, app_ptrs: *mut *mut c_void) -> c_int;
+    /// `dimension_system::set_label(g_node *, const char *)`. Refer to `DCM_set_g_label` (0x39a970).
+    set_g_label = "_ZN16dimension_system9set_labelEP6g_nodePKc" => labels::DCM_set_g_label:
+        fn(gn: *mut ffi::g_node, text: *const c_char);
+    /// `dimension_system::set_label(d_node *, const char *)`. Refer to `DCM_set_d_label` (0x39a980).
+    set_d_label = "_ZN16dimension_system9set_labelEP6d_nodePKc" => labels::DCM_set_d_label:
+        fn(dn: *mut ffi::d_node, text: *const c_char);
+    /// `dimension_system::set_label(r_node *, const char *)`. Refer to `DCM_set_r_label` (0x39a990).
+    set_r_label = "_ZN16dimension_system9set_labelEP6r_nodePKc" => labels::DCM_set_r_label:
+        fn(rn: *mut ffi::r_node, text: *const c_char);
+    /// `dimension_system::set_label(v_node *, const char *)` (0x3a3010). Refer to `DCM_set_v_label` (0x39a9a0).
+    set_v_label = "_ZN16dimension_system9set_labelEP6v_nodePKc" => labels::DCM_set_v_label:
+        fn(vn: *mut ffi::v_node, text: *const c_char);
+    /// `dimension_system::set_label(e_node *, const char *)`. Refer to `DCM_set_e_label` (0x39a9b0).
+    set_e_label = "_ZN16dimension_system9set_labelEP6e_nodePKc" => labels::DCM_set_e_label:
+        fn(en: *mut ffi::e_node, text: *const c_char);
+    /// `dimension_system::set_label(p_node *, const char *)`. Refer to `DCM_set_p_label` (0x39a9c0).
+    set_p_label = "_ZN16dimension_system9set_labelEP6p_nodePKc" => labels::DCM_set_p_label:
+        fn(pn: *mut ffi::p_node, text: *const c_char);
+    /// `dimension_system::reset(g_node *)` (0x3a8a30). Refer to `DCM_reset_g` (0x39acb0).
+    reset_g = "_ZN16dimension_system5resetEP6g_node" => labels::DCM_reset_g: fn(gn: *mut ffi::g_node);
+    /// `dimension_system::reset(d_node *)`. Refer to `DCM_reset_d` (0x39acc0).
+    reset_d = "_ZN16dimension_system5resetEP6d_node" => labels::DCM_reset_d: fn(dn: *mut ffi::d_node);
+    /// `dimension_system::reset(r_node *)`. Refer to `DCM_reset_r` (0x39acd0).
+    reset_r = "_ZN16dimension_system5resetEP6r_node" => labels::DCM_reset_r: fn(rn: *mut ffi::r_node);
+    /// `dimension_system::reset(v_node *)` (0x3a9030). Refer to `DCM_reset_v` (0x39ace0).
+    reset_v = "_ZN16dimension_system5resetEP6v_node" => labels::DCM_reset_v: fn(vn: *mut ffi::v_node);
+    /// `dimension_system::reset(e_node *)`. Refer to `DCM_reset_e` (0x39acf0).
+    reset_e = "_ZN16dimension_system5resetEP6e_node" => labels::DCM_reset_e: fn(en: *mut ffi::e_node);
+    /// `dimension_system::reset(p_node *)`. Refer to `DCM_reset_p` (0x39ad00).
+    reset_p = "_ZN16dimension_system5resetEP6p_node" => labels::DCM_reset_p: fn(pn: *mut ffi::p_node);
 }
 
 /// Define a method whose C function takes the first argument of the method before the object, as

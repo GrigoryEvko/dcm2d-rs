@@ -1374,6 +1374,8 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::OptionQuery { .. } => "option_query",
         Step::GetNodes { .. } => "get_nodes",
         Step::ListNodes { .. } => "list_nodes",
+        Step::SetLabel { .. } => "set_label",
+        Step::ResetNode { .. } => "reset_node",
     }
 }
 
@@ -1715,6 +1717,8 @@ impl PortPlay {
                 variables,
                 apps,
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
+            Step::SetLabel { id, text } => self.set_label(*id, text.as_deref()),
+            Step::ResetNode { id } => self.reset_node(*id),
         })
     }
 
@@ -2474,6 +2478,18 @@ const fn walked_pointer(node: Walked) -> PortPointer {
     }
 }
 
+/// Return the walk node of the object of a node, or `None` for a p node. O(1).
+const fn port_walked(object: PortPointer) -> Option<Walked> {
+    match object {
+        PortPointer::G(g) => Some(Walked::G(g)),
+        PortPointer::V(v) => Some(Walked::V(v)),
+        PortPointer::D(d) => Some(Walked::D(d)),
+        PortPointer::R(r) => Some(Walked::R(r)),
+        PortPointer::E(e) => Some(Walked::E(e)),
+        _ => None,
+    }
+}
+
 /// Do the walk `DCM_get_<to>_of_<kind of object>` of the port with the count `n`. `name` is the name of the C
 /// function. A pair of letters with no function in [`WALKS`] does not come here.
 fn walk_of(system: &System<PortApp>, object: PortPointer, to: char, n: i32, name: &str) -> Walk {
@@ -2632,6 +2648,43 @@ impl PortPlay {
         }
         let out = slots.into_iter().flatten().collect();
         self.finish_with(&name, out, Some(Value::Int(walk.count.into())));
+        Ok(())
+    }
+
+    /// The step `set_label`: `DCM_set_<kind>_label` of the port, as the C runner records it.
+    fn set_label(&mut self, id: u32, text: Option<&str>) -> StepOutcome {
+        let Some(object) = self.live_object(id, "set_label") else {
+            return Ok(());
+        };
+        let text = text
+            .map(std::ffi::CString::new)
+            .transpose()
+            .map_err(|error| format!("the label of the node {id} has a zero byte: {error}"))?;
+        let name = format!("DCM_set_{}_label", kind_letter(object));
+        let argument = text
+            .as_ref()
+            .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
+        self.call(&name, vec![self.system.app.number(object), argument]);
+        self.guarded(|system| match port_walked(object) {
+            Some(node) => system.set_label(node, text.as_deref()),
+            None => panic!("DCM_set_p_label (0x39a9c0) of a p node comes with task B.2"),
+        })?;
+        self.finish_return(&name, None);
+        Ok(())
+    }
+
+    /// The step `reset_node`: `DCM_reset_<kind>` of the port, as the C runner records it.
+    fn reset_node(&mut self, id: u32) -> StepOutcome {
+        let Some(object) = self.live_object(id, "reset_node") else {
+            return Ok(());
+        };
+        let name = format!("DCM_reset_{}", kind_letter(object));
+        self.call(&name, vec![self.system.app.number(object)]);
+        self.guarded(|system| match port_walked(object) {
+            Some(node) => system.reset_node(node),
+            None => panic!("DCM_reset_p (0x39ad00) of a p node comes with task B.2"),
+        })?;
+        self.finish_return(&name, None);
         Ok(())
     }
 

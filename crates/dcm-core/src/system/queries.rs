@@ -8,6 +8,8 @@
 //! The port makes no p node (task B.2): a walk to p nodes gives 0, and a walk from a p node stops with a named
 //! panic.
 
+use core::ffi::CStr;
+
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -82,6 +84,34 @@ impl Walk {
 /// Return a count of entries as the `int` of the C interface.
 fn count_of(len: usize) -> i32 {
     i32::try_from(len).expect("a walk has less than 2^31 entries")
+}
+
+/// The maximum length of a text label: 255 bytes and the zero at the end.
+const LABEL_BYTES: usize = 255;
+
+/// `D3U_text_label::set_text_label(text)` (0x330550): the label that a text gives. O(k) in the bytes of the text.
+///
+/// - A null text or an empty text gives no label (`None`).
+/// - Else the label is the text until its first control byte (`iscntrl` of the C locale: 0 thru 31 and 127), with a
+///   maximum of 255 bytes. A text that starts with a control byte gives an empty label, which is not `None`.
+/// - A text of 256 bytes or more with no control byte in its first 255 bytes gives the first 252 bytes and `...`.
+#[must_use]
+pub fn text_label(text: Option<&CStr>) -> Option<Vec<u8>> {
+    let bytes = text?.to_bytes();
+    if bytes.is_empty() {
+        return None;
+    }
+    let end = (bytes.iter().take(LABEL_BYTES))
+        .position(|&byte| byte < 0x20 || byte == 0x7f)
+        .unwrap_or_else(|| bytes.len().min(LABEL_BYTES));
+    let mut label = bytes[..end].to_vec();
+    // The original writes "..." and a zero at 252 thru 255 for each text of 256 bytes or more. A control byte before
+    // 252 ends the label first, and the write goes after the end of the copy.
+    if bytes.len() > LABEL_BYTES && end >= LABEL_BYTES - 3 {
+        label.truncate(LABEL_BYTES - 3);
+        label.extend_from_slice(b"...");
+    }
+    Some(label)
 }
 
 /// Stop with the name, the address, and the task of a part that the port does not have.
@@ -378,14 +408,18 @@ impl<F: Application> System<F> {
         Walk::first(entries, n)
     }
 
-    /// Return the public variable whose dimension is `node`: the v node of the first cf node of the cf list +128 of
-    /// the dimension. O(n) in the g nodes.
+    /// Return the public variable whose dimension is `node` (`DCM2_v_node::variable_g`): the v node of the first cf
+    /// node of the cf list +128 of the dimension. A d node reads `System::dimension_variables` in O(1). An r node
+    /// reads the g nodes in O(n): the port has no `DCM_add_vr` (task B.2), thus it finds none.
     ///
     /// # Panics
     ///
-    /// If two variables have the same dimension: the port does not keep the sequence of the cf list of a dimension
+    /// If two variables have the same r node: the port does not keep the sequence of the cf list of a dimension
     /// (task X.1, part r).
     fn dimension_variable(&self, node: VNode, address: u32) -> Option<Id<GNode>> {
+        if let VNode::D(d) = node {
+            return self.dimension_variables.get(&d).copied();
+        }
         let mut found = (self.g_nodes.iter())
             .filter(|(_, g)| (g.public_variable.as_ref()).is_some_and(|variable| variable.dimension == Some(node)))
             .map(|(v, _)| v);
@@ -666,6 +700,79 @@ impl<F: Application> System<F> {
         Walk::default()
     }
 
+    /// `DCM2_idim_sys_manager::set_label(node, text)` (0x6924e0 thru 0x6925a0): `D3U_text_label::set_text_label`
+    /// (0x330550) of the node. Refer to [`text_label`]. A label sends no callback, and no function of the API reads
+    /// it. O(k) in the bytes of the text.
+    ///
+    /// # Panics
+    ///
+    /// If the node is stale.
+    pub fn set_label(&mut self, node: Walked, text: Option<&CStr>) {
+        let _ = self.partition_of_walked(node);
+        match text_label(text) {
+            Some(label) => self.labels.insert(node, label),
+            None => self.labels.remove(&node),
+        };
+    }
+
+    /// Return the text label of a node, or `None` for a node with no label. O(1).
+    #[must_use]
+    pub fn label(&self, node: Walked) -> Option<&[u8]> {
+        self.labels.get(&node).map(Vec::as_slice)
+    }
+
+    /// Return the partition of a node (slot 28, +224, of the node). O(p) in the partitions for a d node or an r node.
+    ///
+    /// # Panics
+    ///
+    /// If the node is stale, or if it is in no list of a partition.
+    fn partition_of_walked(&self, node: Walked) -> Id<super::Partition> {
+        match node {
+            Walked::G(g) | Walked::V(g) => self.partition_of(g),
+            Walked::D(d) => self.partition_of_d(d),
+            Walked::R(r) => self.partition_of_r(r),
+            Walked::E(e) => {
+                let list = (self.e_nodes[e].links.list_field()).expect("an application e node is in a list");
+                self.e_owner[&list]
+            }
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::reset(node)` (0x693650 thru 0x693740): `DCM2_idimension_system::reset(false, false,
+    /// true, false)` (0x641bd0) of the partition of the node. Refer to `System::reset_with`. A g node and a variable
+    /// have the same manager function (0x693650, 0x693710). O(n) in the nodes of the partition.
+    ///
+    /// # Panics
+    ///
+    /// If the node is stale. The original reads the node with no check.
+    pub fn reset_node(&mut self, node: Walked) {
+        let p = self.partition_of_walked(node);
+        self.reset_with(p, false, false, true, false);
+    }
+
+    /// `DCM2_idim_sys_manager::changed(node, longevity)` (0x6937c0 thru 0x693a00): the change mark of the node, the
+    /// changed status of its partition, and the incremental state of the manager (+2240, +2200). A g node also marks
+    /// each part child.
+    ///
+    /// # Panics
+    ///
+    /// Always: `DCM2_g_node::propagate_changed` and the incremental evaluation of a changed partition come with task
+    /// K.4. The C functions do not call this function for a null node.
+    pub fn changed_node(&mut self, node: Walked, longevity: i32) {
+        let _ = (self.partition_of_walked(node), longevity);
+        let (function, address) = match node {
+            Walked::G(_) | Walked::V(_) => ("DCM_changed_g", 0x69_37c0),
+            Walked::D(_) => ("DCM_changed_d", 0x69_3840),
+            Walked::R(_) => ("DCM_changed_r", 0x69_3920),
+            Walked::E(_) => ("DCM_changed_e", 0x69_3a00),
+        };
+        not_ported(
+            function,
+            address,
+            "K.4 (the incremental evaluation of the changed nodes)",
+        )
+    }
+
     /// `DCM2_idim_sys_manager::get_d_of_p` (0x697f30), `get_e_of_p` (0x697fa0), and `get_g_of_p` (0x697f70): the
     /// walks from a p node. `function` is the name of the C function, and `address` its address.
     ///
@@ -766,6 +873,54 @@ mod tests {
         assert_eq!(s.list_of_e_nodes(8), Walk::default());
         assert_eq!(s.list_of_v_nodes(8), Walk::default());
         assert_eq!(s.list_of_p_nodes(), Walk::default());
+    }
+
+    #[test]
+    fn a_text_label_stops_at_a_control_byte_and_at_255_bytes() {
+        assert_eq!(text_label(None), None);
+        assert_eq!(text_label(Some(c"")), None);
+        assert_eq!(text_label(Some(c"line 1")).as_deref(), Some(&b"line 1"[..]));
+        assert_eq!(text_label(Some(c"ab\tcd")).as_deref(), Some(&b"ab"[..]));
+        assert_eq!(text_label(Some(c"\ncd")).as_deref(), Some(&b""[..]));
+        let long = std::ffi::CString::new(vec![b'x'; 300]).expect("no zero");
+        let label = text_label(Some(&long)).expect("a label");
+        assert_eq!(label.len(), 255);
+        assert!(label.ends_with(b"x..."));
+        let exact = std::ffi::CString::new(vec![b'y'; 255]).expect("no zero");
+        assert_eq!(text_label(Some(&exact)).map(|l| l.len()), Some(255));
+        let mut early = vec![b'z'; 300];
+        early[10] = 1;
+        let early = std::ffi::CString::new(early).expect("no zero");
+        assert_eq!(text_label(Some(&early)).map(|l| l.len()), Some(10));
+    }
+
+    #[test]
+    fn a_label_goes_to_its_node_and_a_null_text_removes_it() {
+        let (mut s, g, d, _) = system();
+        s.set_label(Walked::G(g[0]), Some(c"base"));
+        s.set_label(Walked::D(d[0]), Some(c"gap"));
+        assert_eq!(s.label(Walked::G(g[0])), Some(&b"base"[..]));
+        assert_eq!(s.label(Walked::D(d[0])), Some(&b"gap"[..]));
+        s.set_label(Walked::G(g[0]), None);
+        assert_eq!(s.label(Walked::G(g[0])), None);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn a_reset_of_a_node_resets_its_partition() {
+        let (mut s, g, _, r) = system();
+        s.partitions[s.main].e_status = 3;
+        s.reset_node(Walked::R(r));
+        assert_eq!(s.partitions[s.main].e_status, 0);
+        s.reset_node(Walked::G(g[1]));
+        assert_eq!(s.partitions[s.main].e_status, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_changed_d (0x693840) comes with task K.4")]
+    fn a_change_mark_stops() {
+        let (mut s, _, d, _) = system();
+        s.changed_node(Walked::D(d[0]), 0);
     }
 
     #[test]

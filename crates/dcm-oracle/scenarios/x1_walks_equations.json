@@ -113,6 +113,12 @@
     { "op": "list_nodes", "kind": "e" },
     { "op": "list_nodes", "kind": "v" },
     { "op": "list_nodes", "kind": "d" },
-    { "op": "list_nodes", "kind": "g" }
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "set_label", "id": 2, "text": "v" },
+    { "op": "set_label", "id": 4, "text": "e" },
+    { "op": "reset_node", "id": 2 },
+    { "op": "reset_node", "id": 4 },
+    { "op": "status", "id": 4 },
+    { "op": "get_nodes", "id": 2, "to": "e" }
   ]
 }

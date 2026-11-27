@@ -602,6 +602,20 @@ pub enum Step {
         #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
         apps: bool,
     },
+    /// `DCM_set_g_label` thru `DCM_set_p_label` by the kind of the node, with a text or a null text. No function of the
+    /// API reads a label, thus the log gives only the call.
+    SetLabel {
+        /// The id of the node
+        id: u32,
+        /// The text, or `None` for a null text
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// `DCM_reset_g` thru `DCM_reset_p` by the kind of the node: the reset of the partition of the node.
+    ResetNode {
+        /// The id of the node
+        id: u32,
+    },
 }
 
 /// The number of entries in each buffer of [`Step::GetNodes`].

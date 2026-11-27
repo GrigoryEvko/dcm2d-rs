@@ -4,7 +4,7 @@
 //! Thus [`DcmApi::load`] works for the two libraries, and the runner gets the library only through
 //! this table. The signatures agree with `crates/dcm-capi/src/generated/stubs.rs`.
 
-use std::ffi::{c_int, c_void};
+use std::ffi::{c_char, c_int, c_void};
 
 use dcm_types::ffi;
 
@@ -307,6 +307,30 @@ api_table! {
     list_v_nodes = c"DCM_list_v_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
     /// `DCM_list_p_nodes(n, ds, pns, app_ptrs)`
     list_p_nodes = c"DCM_list_p_nodes": fn(c_int, *mut ffi::dimension_system, Nodes, Nodes) -> c_int;
+    /// `DCM_set_g_label(ds, gn, text)`
+    set_g_label = c"DCM_set_g_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_set_d_label(ds, dn, text)`
+    set_d_label = c"DCM_set_d_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_set_r_label(ds, rn, text)`
+    set_r_label = c"DCM_set_r_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_set_v_label(ds, vn, text)`
+    set_v_label = c"DCM_set_v_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_set_e_label(ds, en, text)`
+    set_e_label = c"DCM_set_e_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_set_p_label(ds, pn, text)`
+    set_p_label = c"DCM_set_p_label": fn(*mut ffi::dimension_system, *mut c_void, *const c_char);
+    /// `DCM_reset_g(ds, gn)`
+    reset_g = c"DCM_reset_g": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_reset_d(ds, dn)`
+    reset_d = c"DCM_reset_d": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_reset_r(ds, rn)`
+    reset_r = c"DCM_reset_r": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_reset_v(ds, vn)`
+    reset_v = c"DCM_reset_v": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_reset_e(ds, en)`
+    reset_e = c"DCM_reset_e": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_reset_p(ds, pn)`
+    reset_p = c"DCM_reset_p": fn(*mut ffi::dimension_system, *mut c_void);
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

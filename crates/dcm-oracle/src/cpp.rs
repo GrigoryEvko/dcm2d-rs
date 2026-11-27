@@ -366,6 +366,18 @@ impl DcmApi {
             list_e_nodes,
             list_v_nodes,
             list_p_nodes,
+            set_g_label: method!(library, c"_ZN16dimension_system9set_labelEP6g_nodePKc"),
+            set_d_label: method!(library, c"_ZN16dimension_system9set_labelEP6d_nodePKc"),
+            set_r_label: method!(library, c"_ZN16dimension_system9set_labelEP6r_nodePKc"),
+            set_v_label: method!(library, c"_ZN16dimension_system9set_labelEP6v_nodePKc"),
+            set_e_label: method!(library, c"_ZN16dimension_system9set_labelEP6e_nodePKc"),
+            set_p_label: method!(library, c"_ZN16dimension_system9set_labelEP6p_nodePKc"),
+            reset_g: method!(library, c"_ZN16dimension_system5resetEP6g_node"),
+            reset_d: method!(library, c"_ZN16dimension_system5resetEP6d_node"),
+            reset_r: method!(library, c"_ZN16dimension_system5resetEP6r_node"),
+            reset_v: method!(library, c"_ZN16dimension_system5resetEP6v_node"),
+            reset_e: method!(library, c"_ZN16dimension_system5resetEP6e_node"),
+            reset_p: method!(library, c"_ZN16dimension_system5resetEP6p_node"),
         })
     }
 }

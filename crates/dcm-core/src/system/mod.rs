@@ -493,6 +493,10 @@ pub struct System<F> {
     /// (+312) and the star (+320). The port keeps the data here, thus the d node has no field for it. Refer to
     /// [`relative_transform`].
     pub equal_relative_transforms: std::collections::HashMap<Id<DNode>, relative_transform::EqualRelativeTransformD>,
+    /// The text label of each node that has one (`D3U_text_label` at g node +384 and at v node +152): the bytes
+    /// without the zero at the end. The port keeps the labels here, thus the nodes have no field for them. Refer to
+    /// [`queries::text_label`]. An erased node keeps its entry until the system ends, and its id is stale.
+    pub labels: std::collections::HashMap<queries::Walked, Vec<u8>>,
 }
 
 impl<F: Application> System<F> {
@@ -555,6 +559,7 @@ impl<F: Application> System<F> {
             split_nodes: split_off::SplitNodes::default(),
             patterned_2d: std::collections::HashMap::new(),
             equal_relative_transforms: std::collections::HashMap::new(),
+            labels: std::collections::HashMap::new(),
         }
     }
 }

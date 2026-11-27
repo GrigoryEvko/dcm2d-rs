@@ -149,6 +149,7 @@ macro_rules! for_each_scenario {
             x1_accessors,
             x1_accessors_equations,
             x1_accessors_incremental,
+            x1_labels_resets,
             x1_lists,
             x1_versions,
             x1_walks,

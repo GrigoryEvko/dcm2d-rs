@@ -289,6 +289,8 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
             Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
             Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
+            Step::SetLabel { id, .. } => need(*id, Accept::Nodes, "set_label")?,
+            Step::ResetNode { id } => need(*id, Accept::Nodes, "reset_node")?,
             Step::GetNodes { n, .. } | Step::ListNodes { n, .. } => {
                 if let Step::GetNodes { id, .. } = step {
                     need(*id, Accept::Nodes, "get_nodes")?;
@@ -630,6 +632,8 @@ impl Play<'_> {
                 variables,
                 apps,
             } => self.list_nodes(*kind, *n, [*nodes, *variables, *apps]),
+            Step::SetLabel { id, text } => self.set_label(*id, text.as_deref())?,
+            Step::ResetNode { id } => self.reset_node(*id),
             Step::OptionQuery { key, default } => {
                 let (name, query) = if *default {
                     ("DCM_option_default", api.option_default)
@@ -1372,6 +1376,65 @@ impl Play<'_> {
             .map(|pointer| pointer_value(*pointer))
             .collect();
         self.finish_return(Some(int(result)), out);
+    }
+
+    /// The step `set_label`: `DCM_set_<kind>_label` with the text, or with a null text. The log gives the node and the
+    /// text (null for a null text).
+    ///
+    /// # Errors
+    ///
+    /// If the text has a zero byte: a C string cannot hold it.
+    fn set_label(&self, id: u32, text: Option<&str>) -> Result<(), Error> {
+        let Some(node) = self.live_node(id, "set_label") else {
+            return Ok(());
+        };
+        let text = text
+            .map(std::ffi::CString::new)
+            .transpose()
+            .map_err(|error| Error::new(format!("the label of the node {id} has a zero byte: {error}")))?;
+        let api = self.api;
+        let function = match node {
+            NodePtr::G(_) => api.set_g_label,
+            NodePtr::D(_) => api.set_d_label,
+            NodePtr::R(_) => api.set_r_label,
+            NodePtr::V(_) => api.set_v_label,
+            NodePtr::E(_) => api.set_e_label,
+            NodePtr::P(_) => api.set_p_label,
+        };
+        let argument = text
+            .as_ref()
+            .map_or(Value::Null, |text| Value::Text(text.to_string_lossy().into_owned()));
+        let pointer = text.as_ref().map_or(std::ptr::null(), |text| text.as_ptr());
+        let name = format!("DCM_set_{}_label", node_letter(node));
+        let ds = self.ds;
+        // SAFETY: `ds` is active, the node is an active node of it of the kind of the function, and the text is null or
+        // a C string that lives until the end of the call.
+        self.void_call(&name, vec![pointer_value(node.raw()), argument], || unsafe {
+            function(ds, node.raw(), pointer);
+        });
+        Ok(())
+    }
+
+    /// The step `reset_node`: `DCM_reset_<kind>` of the node.
+    fn reset_node(&self, id: u32) {
+        let Some(node) = self.live_node(id, "reset_node") else {
+            return;
+        };
+        let api = self.api;
+        let function = match node {
+            NodePtr::G(_) => api.reset_g,
+            NodePtr::D(_) => api.reset_d,
+            NodePtr::R(_) => api.reset_r,
+            NodePtr::V(_) => api.reset_v,
+            NodePtr::E(_) => api.reset_e,
+            NodePtr::P(_) => api.reset_p,
+        };
+        let name = format!("DCM_reset_{}", node_letter(node));
+        let ds = self.ds;
+        // SAFETY: `ds` is active, and the node is an active node of it of the kind of the function.
+        self.void_call(&name, vec![pointer_value(node.raw())], || unsafe {
+            function(ds, node.raw());
+        });
     }
 
     /// The step `list_nodes`: `DCM_list_<kind>_nodes` with buffers of [`WALK_BUFFER`] null entries. `arrays` gives
