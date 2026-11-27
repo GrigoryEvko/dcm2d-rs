@@ -653,6 +653,9 @@ pub struct RNode {
     pub drag_construction: bool,
     /// The fields of a lock r node (`DCM2_lock_r_node`, the types 32 to 34), or `None` for each other r node
     pub lock: Option<LockData>,
+    /// The original DISTANCE (+256) of a `DCM2_directed_r_node` (0x108 bytes, vtable 0xe110f8), the PATTERN_VALUE of
+    /// a dd alignment that `make_directed_r` (0x3bdac0) makes. `None` for each other r node.
+    pub directed: Option<Id<DNode>>,
 }
 
 impl RNode {
