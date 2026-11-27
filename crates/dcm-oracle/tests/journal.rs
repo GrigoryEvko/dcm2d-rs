@@ -243,8 +243,11 @@ fn read_record(scenario: &Scenario, k: usize) -> String {
 /// of the stop of the port. The port must stop with this cause, and each file before the stop must agree with its
 /// record. When the port does all steps of a scenario, remove its row.
 const OPEN: [(&str, &str); 2] = [
-    ("j5_xmit_points", "(0x694160) has no port (task B.7, part b)"),
-    ("j6_xmit_lines_circles", "(0x694160) has no port (task B.7, part b)"),
+    ("j5_xmit_points", "debug_xmit_ostream (0x694160): the partition count"),
+    (
+        "j6_xmit_lines_circles",
+        "debug_xmit_ostream (0x694160): the partition count",
+    ),
 ];
 
 /// Return the row of [`OPEN`] of a scenario, if it has one.
