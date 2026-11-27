@@ -162,9 +162,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths that the scenarios do not reach: a node with offsets (`n_offsets`), a partner of the star type
-    /// 15, an internal equal dimension (d +288), a variable of a chain, a variable r node, the FOA solve
-    /// (`solving_for_foa`), and the panics of `count_v`.
+    /// For the paths that the scenarios do not reach: a partner of the star type 15, an internal equal dimension
+    /// (d +288), a variable of a chain, and the panics of `count_v`. The port has no variable r node and no FOA solve
+    /// (`solving_for_foa` is false), thus the walk does not test them.
+    ///
+    /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
+    /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
+    /// example the type 19). Thus the walk does not test them.
     fn local_walk(
         &self,
         seed: Id<GNode>,
