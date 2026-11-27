@@ -306,6 +306,87 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// Make a system with a circle, a radius on it, and an equation.
+    fn system_with_r_and_e() -> (System<TestApp>, Id<RNode>, Id<ENode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
+        app.dimensions.insert(2, (DType::Radius, 2.0));
+        app.equations.insert(3, (0, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(2), c).expect("a radius");
+        let e = s.add_e(AppPtr::from_addr(3)).expect("an equation");
+        s.app.take_log();
+        (s, r, e)
+    }
+
+    /// Make a system and a p node that is not in it: the port makes no p node.
+    fn system_and_p_node() -> (System<TestApp>, Id<PNode>) {
+        let mut arena = crate::model::arena::Arena::new();
+        let p = arena.insert(PNode {
+            app: AppPtr::from_addr(20),
+        });
+        (System::new(TestApp::default(), 1.0e-8, 1000.0), p)
+    }
+
+    #[test]
+    fn the_pointers_of_an_r_node_and_an_e_node_change() {
+        let (mut s, r, e) = system_with_r_and_e();
+        assert_eq!(s.application_pointer_r(r), AppPtr::from_addr(2));
+        assert_eq!(s.application_pointer_e(e), AppPtr::from_addr(3));
+        s.change_pointer_r(r, AppPtr::from_addr(7));
+        s.change_pointer_e(e, AppPtr::from_addr(8));
+        assert_eq!(s.application_pointer_r(r), AppPtr::from_addr(7));
+        assert_eq!(s.application_pointer_e(e), AppPtr::from_addr(8));
+        assert_eq!(s.last_evaluation_type_r(r), 4);
+        assert_eq!(s.last_evaluation_type_e(e), 4);
+        s.last_result = EvaluationType::FullyIncrementalEval;
+        s.r_nodes[r].status = 11;
+        s.e_nodes[e].previous_status[0] = 11;
+        assert_eq!(s.last_evaluation_type_r(r), 2);
+        assert_eq!(s.last_evaluation_type_e(e), 2);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "0x6970d0")]
+    fn a_partially_incremental_type_of_an_r_node_stops() {
+        let (mut s, r, _) = system_with_r_and_e();
+        s.r_nodes[r].status = 11;
+        s.last_result = EvaluationType::PartiallyIncrementalEval;
+        let _ = s.last_evaluation_type_r(r);
+    }
+
+    #[test]
+    #[should_panic(expected = "0x697150")]
+    fn a_partially_incremental_type_of_an_e_node_stops() {
+        let (mut s, _, e) = system_with_r_and_e();
+        s.e_nodes[e].status = 11;
+        s.last_result = EvaluationType::PartiallyIncrementalEval;
+        let _ = s.last_evaluation_type_e(e);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_application_p_pointer (0x39b0a0)")]
+    fn the_pointer_of_a_p_node_stops() {
+        let (s, p) = system_and_p_node();
+        let _ = s.application_pointer_p(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_change_p_pointer (0x39afd0)")]
+    fn the_change_of_a_p_node_stops() {
+        let (mut s, p) = system_and_p_node();
+        s.change_pointer_p(p, AppPtr::NULL);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_last_evaluation_type_p (0x39ae70)")]
+    fn the_evaluation_type_of_a_p_node_stops() {
+        let (s, p) = system_and_p_node();
+        let _ = s.last_evaluation_type_p(p);
+    }
+
     #[test]
     fn a_node_that_is_not_computed_gives_not_eval() {
         let (mut s, g, d) = system();
