@@ -1412,14 +1412,15 @@ impl<F: Application> System<F> {
     /// 1. If a is split and c1 is not p1: `resolvable_at_split(c1, p1)`. A `true` result gives `true` if b is not
     ///    split or if it is the second result. Else, if b is split and c2 is not p2: `resolvable_at_split(c2, p2)`.
     /// 2. With no `true` result (`LABEL_11`): `DCM2_scale_or_affine(c1, p1, c2, p2, sets)`. A `false` result gives
-    ///    `false` if a split node (+552 or +560) is c1 or c2, else `true`.
-    /// 3. `LABEL_22` with a list: `move_splitting_equivalent` on the nodes of each split side (task B.5).
+    ///    `false` if a split node (+552 or +560) is c1 or c2, else `true`, and the function returns at once.
+    /// 3. `LABEL_22` with a list: [`Self::move_splitting_equivalent`] on c1 and p1 if a is split, then on c2 and p2 if
+    ///    b is split. The result is `true`.
     ///
     /// The regenerated parametric tests give `false` in the slice.
     ///
     /// # Panics
     ///
-    /// For `move_splitting_equivalent` with a list (task B.5), and where the called functions panic.
+    /// Where the called functions panic.
     pub fn verify_two_point(
         &mut self,
         p: Id<Partition>,
@@ -1432,8 +1433,7 @@ impl<F: Application> System<F> {
         let (c1, c2) = self.split_d_ends(m.split);
         let (p1, p2) = self.split_d_ends(r1);
         let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
-        let mut result = line(m.a) && line(m.b);
-        if !result {
+        if !(line(m.a) && line(m.b)) {
             let mut found = None;
             if m.split_a && p1 != c1 {
                 let first = self.resolvable_at_split(p, c1, p1);
@@ -1447,23 +1447,27 @@ impl<F: Application> System<F> {
                 Some(found) => found,
                 None => self.resolvable_at_split(p, c2, p2),
             };
-            result = found || {
+            if !found {
                 self.split_check_free_radius(c1);
                 self.split_check_free_radius(c2);
-                if self.scale_or_affine([c1, p1, c2, p2], sets) {
-                    true
-                } else {
+                if !self.scale_or_affine([c1, p1, c2, p2], sets) {
+                    // The return of the decompiled lines 133 to 144: no move of the classes.
                     let hit = |x: Id<GNode>| x == c2 || x == c1;
                     let a_off = !m.split_a || hit(m.a);
-                    !(a_off && (!m.split_b || hit(m.b)))
+                    return !(a_off && (!m.split_b || hit(m.b)));
                 }
-            };
-            if !result {
-                return false;
             }
         }
-        if list.is_some() && (m.split_a || m.split_b) {
-            not_ported("move_splitting_equivalent in verify", 0x9b_1120);
+        // `LABEL_22`: with a list, the classes of the split side go to the list.
+        if let Some(list) = list {
+            if m.split_a {
+                self.move_splitting_equivalent(c1, list);
+                self.move_splitting_equivalent(p1, list);
+            }
+            if m.split_b {
+                self.move_splitting_equivalent(c2, list);
+                self.move_splitting_equivalent(p2, list);
+            }
         }
         true
     }
@@ -2009,6 +2013,26 @@ mod tests {
                 (s.mark_resolved(main, x, false, true), s.g_nodes[x].resolvable_type)
             );
             assert!(level > 0 && code > 0);
+        }
+    }
+
+    #[test]
+    fn the_last_test_of_a_marker_moves_the_split_sides_to_the_list() {
+        let (mut s, p) = square();
+        let main = s.main;
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
+        let m = s.split_nodes.markers[&marker];
+        // Two lines at +552 and +560 pass the test at once (`LABEL_22`).
+        for g in [m.a, m.b] {
+            s.geometry_mut(g).kind = GeometryKind::LINE;
+        }
+        let list = s.g_lists.insert(NodeList::new());
+        s.owner.insert(list, main);
+        assert!(s.verify_marker(main, marker, Some(list), None));
+        // The child a and the corner 1 go first, then the child b and the corner 4: the corner 4 is the head.
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, list), [p[3], m.b, p[0], m.a]);
+        for g in [m.a, m.b] {
+            s.geometry_mut(g).kind = GeometryKind::POINT;
         }
     }
 
