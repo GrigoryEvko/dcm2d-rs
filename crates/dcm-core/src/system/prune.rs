@@ -135,7 +135,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice, in the order of the original:
     ///
-    /// 1. The temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
+    /// 1. `reset_identity_class` of the unknown list (slot 8 at 0x64447c, `reset_identity_classes`). The
+    ///    temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
     /// 2. `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (line 415, [`Self::initialise_type_classes`]) with the
     ///    reads of the part children, then `add_identicals(d_fixed_eq)` (line 424).
@@ -162,6 +163,8 @@ impl<F: Application> System<F> {
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
         self.guard_geometry_count_rules(p);
+        // Slot 8 of the unknown list (0x64447c): `DCM2_ds_g_node_list::reset_identity_class`.
+        self.reset_identity_classes(p);
         let fixed_eq = BetweenFixed {
             system: p,
             list: self.temporary_d_list(p),
@@ -231,8 +234,8 @@ impl<F: Application> System<F> {
     ///
     /// - The forced abort of `DCM2_manager_globals::set_force_abort` (0x5a6840). If the manager globals dword +132
     ///   is 6, line 1563 sets the sticky flag. Only that function writes the dword, and nothing in the port calls it.
-    /// - The rules of the symmetry stars (the type 41) in `DCM2_symmetry_diamonds` and in
-    ///   `DCM2_constraints_implied_by_symmetry` (task B.4). The port does only their abort tests.
+    /// - The rules of the symmetry stars (the type 41) in `DCM2_constraints_implied_by_symmetry`, and the TANGENT rule
+    ///   of `DCM2_symmetry_diamonds` (task B.4). The port does their abort tests, and guards stop where a rule can act.
     ///
     /// A rule that gives `true` stops the pass ([`Pass`]), and the rules start again with the flags of
     /// [`RuleFlags::start_again`]. The abort tests of each pass come again. In a pass after a start again, the loop
@@ -386,6 +389,8 @@ impl<F: Application> System<F> {
             self.guard_tan_tan_par_alignments(p);
         }
         self.prune_identical_parameter_equations(p);
+        // `DCM2_prune_identical` (line 616) with an IDENTICAL of `add_identicals`.
+        self.guard_prune_identical(p);
         self.aborts(1)?;
         if !flags.equivalents {
             self.add_equivalents(fixed_eq);
@@ -546,10 +551,10 @@ impl<F: Application> System<F> {
     /// `unknown_list` is empty. Else it puts each d node of the type 41 with an active first bond (+120, +52 is not 1)
     /// of `system_dimension_list` onto a stack, and does one abort test before each d node of the stack.
     ///
-    /// Not ported: the rules after each test (the zero diamonds of a symmetry star, task B.4). The stack gives the d
-    /// nodes from its top, thus in the opposite sequence of the list. After each test,
-    /// [`Self::guard_symmetry_diamond`] stops where a rule can act. The measure of `b4_comsol` with `gdb` sees 1 test
-    /// and no change in the prune.
+    /// The stack gives the d nodes from its top, thus in the opposite sequence of the list. After each test, the rules
+    /// of the d node follow ([`Self::symmetry_diamond_rules`]): the guard of the TANGENT rule and the port of the
+    /// diamond rule, which make no constraint in the recorded scenarios. The measure of `b4_comsol` with `gdb` sees 1
+    /// test and no change in the prune.
     fn symmetry_diamond_tests(&mut self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         if q.global_data.symmetric == 0 || self.g_lists[q.unknown].is_empty() {
@@ -563,7 +568,8 @@ impl<F: Application> System<F> {
             if self.user_abort(false) {
                 return true;
             }
-            self.guard_symmetry_diamond(d);
+            // The stops of the pairs are for the tests: each pair stops with no constraint.
+            let _stops = self.symmetry_diamond_rules(d);
         }
         false
     }

@@ -649,6 +649,112 @@ mod tests {
         assert_eq!(heads, vec![(46, n + 1), (6, n)]);
     }
 
+    /// A fixed p node of a spline COINCIDENT at the start of the clamped spline, as in the test above. Return the
+    /// system, the spline, the d node, and the p node.
+    fn spline_p_node() -> (
+        System<TestApp>,
+        Id<GNode>,
+        Id<crate::system::nodes::DNode>,
+        Id<crate::system::p_node::PNode>,
+    ) {
+        let (mut s, p, g, points) = comsol(&CLAMPED);
+        let list = s.partitions[p].system_dimensions;
+        let node = s.construct_plain_d_node(g, points[0], ConstraintKind::COINCIDENT, list);
+        s.just_constructed(node);
+        let limits = s.spline(g).limits;
+        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
+        end.help.new_parameter(0.0, limits, s.globals.resolutions.relative);
+        s.d_nodes[node].data.parameters[0] = Some(end);
+        s.d_nodes[node].data.help_points[0] = true;
+        let h = s.d_nodes[node].bonds[0];
+        let pn = s.make_fixed_parameter(h, 0);
+        (s, g, node, pn)
+    }
+
+    #[test]
+    fn the_p_node_of_a_spline_gets_the_status_12_if_its_parameter_does_not_move() {
+        let (mut s, g, node, pn) = spline_p_node();
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        assert_eq!(s.find_pnodes(node), [Some(pn), None]);
+        s.set_p_node_solved_status(g, false);
+        assert_eq!(
+            s.p_nodes.nodes[pn].s_status,
+            [12, 16, 16],
+            "the slot of the state 4 is slot 0"
+        );
+        s.check_p_node_solved_statuses(&[g]);
+        // The jiggled parameter (slot 2 of the state 5) moves by more than the tolerance: the status 13.
+        let end = s.d_nodes[node].data.parameters[0].as_mut().expect("the end");
+        end.help.slots[2] = 1.0e-3;
+        s.set_p_node_solved_status(g, false);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
+        // A movement that is less than the tolerance (at least the parametric accuracy) gives 12 again.
+        let end = s.d_nodes[node].data.parameters[0].as_mut().expect("the end");
+        end.help.slots[2] = 1.0e-17;
+        s.set_p_node_solved_status(g, false);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 12);
+        // A node with no p node list does not change.
+        s.set_p_node_solved_status(node_of_point(&s, node), false);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 12);
+    }
+
+    /// The g node of the second bond of `d`: the point of the COINCIDENT.
+    fn node_of_point(s: &System<TestApp>, d: Id<crate::system::nodes::DNode>) -> Id<GNode> {
+        s.bonds[s.d_nodes[d].bonds[1]].g_node
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_p_node::check_solved_status of an under-defined p node (0xb4b560)")]
+    fn the_check_of_an_under_defined_p_node_stops() {
+        let (mut s, g, node, pn) = spline_p_node();
+        s.d_nodes[node].data.parameters[0].as_mut().expect("the end").help.slots[2] = 1.0e-3;
+        s.set_p_node_solved_status(g, false);
+        assert_eq!(s.p_nodes.nodes[pn].s_status[0], 13);
+        s.check_p_node_solved_statuses(&[g]);
+    }
+
+    #[test]
+    fn the_output_status_of_a_free_p_node_comes_from_its_d_node() {
+        use crate::system::nodes::FixedState;
+        let (mut s, g, node, pn) = spline_p_node();
+        s.p_nodes.nodes[pn].status = 5;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 5, "a fixed p node does not change");
+        s.p_nodes.nodes[pn].fixed = FixedState::FREE;
+        s.p_nodes.nodes[pn].s_status[0] = 12;
+        for (d_status, expected) in [(11, 10), (0, 4), (2, 3), (8, 8), (10, 9), (15, 0)] {
+            s.d_nodes[node].s_status[0] = d_status;
+            s.g_set_p_node_statuses(g);
+            assert_eq!(s.p_nodes.nodes[pn].status, expected, "the d node status {d_status}");
+        }
+        s.p_nodes.nodes[pn].fixed = FixedState::FROZEN;
+        s.d_nodes[node].s_status[0] = 13;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
+        // An unknown d node status (17) does not change the p node.
+        s.d_nodes[node].s_status[0] = 17;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
+        // The output: no callback without the application bit, then +260 for `sel` and +252 else.
+        let _ = s.app.take_log();
+        s.p_nodes.nodes[pn].previous_status = [1, 2];
+        s.p_node_list_output_status(g, false);
+        assert!(s.app.take_log().is_empty(), "no application bit");
+        s.p_nodes.nodes[pn].flags |= crate::system::p_node::APPLICATION;
+        s.p_nodes.nodes[pn].app = AppPtr::from_addr(20);
+        s.p_node_list_output_status(g, true);
+        assert!(s.app.take_log().is_empty(), "+260 is the status");
+        s.p_node_list_output_status(g, false);
+        assert_eq!(s.app.take_log(), vec!["p_status(1, 2, 20)".to_owned()]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the scale L / (10 Lg) of the tolerance of DCM2_p_node::values_differ")]
+    fn the_box_flag_of_values_differ_stops() {
+        let (s, _, _, pn) = spline_p_node();
+        let _ = s.p_node_values_differ(pn, true, crate::model::view::ApplyState(5));
+    }
+
     #[test]
     fn the_clamped_spline_of_comsol_gets_two_coincidents_with_the_root_1() {
         // Measured with gdb: DCM2_r_pa_p gives the root 1 at the two ends, and the list holds from the head the types

@@ -136,7 +136,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::equal_radius(other, false)` (0x48d110): two circle types (2 or 12, or the same type), and the
     /// equal radius class (+156) of `a` is not 0 and equal to the class of `b`. O(1).
-    fn equal_radius_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn equal_radius_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let (ta, tb) = (self.geometry(a).kind.0, self.geometry(b).kind.0);
         let circle = |t: i32| matches!(t, 2 | 12);
         if !(ta == tb || (circle(ta) && circle(tb))) {

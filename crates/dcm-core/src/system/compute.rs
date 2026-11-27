@@ -588,7 +588,7 @@ impl<F: Application> System<F> {
         }
         let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;
         if u32::try_from(rows(h1) + rows(h2)).ok() != Some(self.g_nodes[n].freedoms) {
-            return self.variable_circle_set_g_g_root(n, h1, h2);
+            return self.variable_circle_set_g_g_root_keep(n, h1, h2, ok);
         }
         let (p1, p2) = (self.partner(h1), self.partner(h2));
         if self.geometry(p1).type_bit & NOT_GEOMETRY_BITS != 0 || self.geometry(p2).type_bit & NOT_GEOMETRY_BITS != 0 {
@@ -601,13 +601,51 @@ impl<F: Application> System<F> {
     }
 
     /// The root of two bonds of a variable circle: `DCM2_variable_circle_set_g_g_root(g, h1, h2, null, ok)`
-    /// (0x9470c0).
+    /// (0x9470c0). O(1) plus the root function.
+    ///
+    /// 1. A solver of two bonds (the constructor `(2, ok)`, 0x58a880) gets the geometry of `g` (+208,
+    ///    [`GeometrySolver::set_geometry`]). Thus the byte +1656 is 0 and +1657 is 1.
+    /// 2. Each bond comes from the loader with the node `g` and no value ([`Self::load_into_bond_with_node`]). The
+    ///    star set is null, thus the copies of the geometries are not used.
+    /// 3. A bond whose pair (+64) has a t node (+80) can get the count of constraints 2 (0x947340 and 0x947350). The
+    ///    port has no t node, thus the counts stay.
+    /// 4. The root of the solver ([`GeometrySolver::root`]): for a circle,
+    ///    [`GeometrySolver::variable_circle_root_from_two_non_rigid`]. The copies of the dimension data go back to
+    ///    the d nodes.
+    ///
+    /// Measured with `gdb` in `x2_comsol_circles` (three calls from `DCM2_g_g_g_root`): no star set, no t node at the
+    /// two pairs, +1656 = 0, +1657 = 1, one row in each bond, and the root 1.
     ///
     /// # Panics
     ///
-    /// Always: the loader with the node g and `variable_circle_root_from_two_non_rigid` come with task G.7.
-    pub fn variable_circle_set_g_g_root(&mut self, _g: Id<GNode>, _h1: Id<Bond>, _h2: Id<Bond>) -> i32 {
-        not_ported("DCM2_variable_circle_set_g_g_root", 0x94_70c0, "G.7")
+    /// As the loader and the root function.
+    pub fn variable_circle_set_g_g_root(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        self.variable_circle_set_g_g_root_keep(g, h1, h2, None)
+    }
+
+    /// [`Self::variable_circle_set_g_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::variable_circle_set_g_g_root`].
+    pub fn variable_circle_set_g_g_root_keep(
+        &mut self,
+        g: Id<GNode>,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        ok: Option<&mut bool>,
+    ) -> i32 {
+        let (b1, _) = self.load_into_bond_with_node(h1, g, false);
+        let (b2, _) = self.load_into_bond_with_node(h2, g, false);
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.apply = true;
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        let root = root_with_flag(&mut solver, ok);
+        let (data1, data2) = (solver.bonds[0].dimension, solver.bonds[1].dimension);
+        self.store_bond_roots(h1, data1);
+        self.store_bond_roots(h2, data2);
+        root
     }
 
     /// The root of two bonds as a rigid body: `DCM2_rigid_set_g_g_root(h1, h2, tr, null, ok)` (0x946e30).
@@ -1095,14 +1133,15 @@ impl<F: Application> System<F> {
     ///    transform after it.
     /// 3. With b, or for a node that is not a variable circle:
     ///    `DCM2_rigid_set_g_g_compute(h1, h2, root_number, prop, false, T, null, false)`.
-    /// 4. Else `DCM2_variable_circle_set_g_g_compute(n, h1, h2, root_number, prop, T, null)`, and a failure with a
-    ///    curve partner goes to the subdiagram.
+    /// 4. Else [`Self::variable_circle_set_g_g_compute`]`(n, h1, h2, root_number, prop, T)`. A failure with a curve
+    ///    partner (the type 3) goes to the subdiagram (0x561bd4), and a failure with no curve partner gives `Failed`.
     ///
     /// After a success of the steps 3 and 4, `DCM2_gm_transform(T, geometry)`.
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3), for the step 4 (task G.7), and in the step 2 for the root flips of `var_circ_compute`
+    /// For an ellipse (task B.3), for the subdiagram of the step 4 (task B.3), as
+    /// [`Self::variable_circle_set_g_g_compute`], and in the step 2 for the root flips of `var_circ_compute`
     /// (task G.7) and the branches of `DCM2_t_c_cp_1d` that the port does not have.
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
         let n = self.bonds[h1].g_node;
@@ -1115,7 +1154,27 @@ impl<F: Application> System<F> {
             return self.variable_circle_g_g_g_compute(n, h1, h2, prop);
         }
         if !b && variable {
-            not_ported("DCM2_variable_circle_set_g_g_compute", 0x2f_c8a0, "G.7");
+            let mut t = Transform2d::IDENTITY;
+            let root = self.g_nodes[n].root_number;
+            let r = self.variable_circle_set_g_g_compute(n, h1, h2, root, prop, &mut t);
+            if r == TStatus::Failed {
+                let curve = |h: Id<Bond>| self.geometry(self.partner(h)).kind == GeometryKind(3);
+                if curve(h1) || curve(h2) {
+                    not_ported(
+                        "the subdiagram of a failed variable circle compute with a curve partner",
+                        0x56_1bd4,
+                        "B.3",
+                    );
+                }
+                // The original gives 0 (0x561dd7). No scenario reaches this branch.
+                not_ported(
+                    "a failed variable circle compute in DCM2_g_g_g_compute",
+                    0x56_1dd7,
+                    "G.7",
+                );
+            }
+            self.gm_transform(n, &t);
+            return r;
         }
         let mut t = Transform2d::IDENTITY;
         let root = self.g_nodes[n].root_number;

@@ -575,7 +575,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pn_change_status(old, new, ap, version, globals)` (0x5c2240): the callback `p_status` on a change of the
     /// public status. `DCM2_frustum_wrapper::p_status` (0x560600) converts the two values for the status version, and
     /// it has no test of a null application pointer. O(1).
-    fn p_change_status(&self, old: i32, new: i32, ap: AppPtr) {
+    pub(crate) fn p_change_status(&self, old: i32, new: i32, ap: AppPtr) {
         if old == new {
             return;
         }
@@ -1286,9 +1286,11 @@ mod tests {
         assert!(s.p_nodes.nodes[p].terms.is_empty());
     }
 
+    /// The p node statuses of `set_solved_statuses` have a port for a spline only: the solve of an ellipse with a p
+    /// node stops in `values_differ`.
     #[test]
-    #[should_panic(expected = "set_p_node_solved_status in set_solved_statuses of a partition with p nodes (0xb476e0)")]
-    fn a_solve_with_a_p_node_stops_after_the_prune() {
+    #[should_panic(expected = "DCM2_p_node::values_differ of a p node on the geometry type 3 (0x8534c0)")]
+    fn a_solve_with_a_p_node_on_an_ellipse_stops_in_values_differ() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.

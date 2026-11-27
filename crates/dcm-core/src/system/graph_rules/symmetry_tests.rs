@@ -1,0 +1,266 @@
+//! The symmetry tests of two g nodes and an axis, which the rules of the symmetry stars use (task B.4, part y).
+//!
+//! - `DCM2_g_node::symmetric(b, axis, h)` (0xaded20): [`System::g_symmetric`]
+//! - `DCM2_g_node::self_symmetric(axis, a2, h)` (slot 261, 0x270be0, and the node data slot 41,
+//!   `DCM2_g_node_data::self_symmetric`, 0xade9f0): [`System::self_symmetric`]
+//! - `DCM2_g_node::centre_on_line(line, a2, h)` (0xade880) with the static `is_centre_on_line` (0xade060)
+//! - `DCM2_g_node::symmetric_with(b, axis)` (0xade860) with `symmetry_bond(b, axis, null)` (0xade560)
+//! - `DCM2_d_node::class_number()` (0x40b820)
+//!
+//! The functions read the graph and change nothing. The port has the measured path of each function. Each other
+//! branch stops with a named panic.
+//!
+//! Measured with `gdb` in `x2_comsol_mirror` (step 735, the abort 2846, the two pairs of `DCM2_symmetry_diamonds`):
+//! `symmetric` of two points with different identity classes walks the SYMMETRY bonds of the first point and finds
+//! none. `is_centre_on_line` runs one time for each point (no walk through a CONCENTRIC property), and
+//! `symmetry_bond` runs one time (no walk through an identity). Each result is 0. A probe of each branch in the port
+//! (all scenarios of `tests/port.rs`) sees only these branches and the handler branch of `class_number` (two times in
+//! `b4_comsol` and in `j1_b4_journal`, from reading, with the agreement of each callback).
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+use crate::system::System;
+use crate::system::equal_distance::EqualLink;
+use crate::system::nodes::{DNode, GNode};
+
+/// The bit 0x8000 of the g node flags (+488, the sign bit of the byte +489): `is_centre_on_line` ignores a
+/// COINCIDENT to a node with the bit.
+const STOP_FLAG: u32 = 0x8000;
+/// The property bit 1 (d +284, the value 2): `is_centre_on_line` goes through the bonds of a d node with the bit.
+const CONCENTRIC_PROPERTY: i32 = 2;
+/// The bit 0 of the d node flag word (+296): an identity
+const D_IDENTITY: u32 = 1;
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::symmetric(b, axis, null)` (0xaded20) of `a`. O(n + b) in the identicals of `a`.
+    ///
+    /// The measured path: the identity classes (+144) of `a` and `b` are different, and `store_all_bonds(40, stack,
+    /// null)` (0x5ecc80, [`Self::store_all_bonds_of_kind`]) of `a` gives no bond. The result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the two other branches (task B.4): `a` and `b` in one identity class more than 0 (slot 261 of `a`), and a
+    /// SYMMETRY bond of `a` (its star partner and its axis decide).
+    pub(crate) fn g_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].identity_class;
+        assert!(
+            class <= 0 || self.g_nodes[b].identity_class != class,
+            "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class comes with task B.4"
+        );
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(a, ConstraintKind::SYMMETRY, None, &mut stack);
+        assert!(
+            stack.is_empty(),
+            "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20) about the axis {axis:?} come with task B.4"
+        );
+        false
+    }
+
+    /// `DCM2_g_node::self_symmetric(axis, true, null)` (slot 261, 0x270be0) of `g`: the slot 41 of the node data,
+    /// `DCM2_g_node_data::self_symmetric` (0xade9f0). For a point, the result is
+    /// [`Self::centre_on_line`]. O(b) in the bonds of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For each other type (task B.4): a line, a circle, and the type 12 have their own branches, and the node data
+    /// of a conic (0x308720) and of a spline (0x987f50) have their own slot 41. Also as [`Self::centre_on_line`].
+    pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind;
+        assert!(
+            kind == GeometryKind::POINT,
+            "self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"
+        );
+        self.centre_on_line(g, axis)
+    }
+
+    /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`, with the static `is_centre_on_line`
+    /// (0xade060). O(b) in the bonds of `g`.
+    ///
+    /// The result is 1 if a COINCIDENT bond of the list (+168), passive bonds also, goes to a node without the bit
+    /// 0x8000 of +488 and with the identity class of `line` (more than 0). Then the original walks the first (active
+    /// count) COINCIDENT bonds for a t node at their pair (h +64, +80), which the bonds of the port do not have (task
+    /// B.2).
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a point, and for a bond whose d node has the property bit 1 (d +284, the value 2): the
+    /// walk of `is_centre_on_line` through such a bond comes with task B.4.
+    pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>) -> bool {
+        assert!(
+            self.geometry(g).kind == GeometryKind::POINT,
+            "is_centre_on_line (0xade060) of a node that is not a point comes with task B.4"
+        );
+        let class = self.g_nodes[line].identity_class;
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let on_line = bonds.iter().any(|&h| {
+            let other = self.other_node(h);
+            let c = self.g_nodes[other].identity_class;
+            self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
+                && self.g_nodes[other].flags & STOP_FLAG == 0
+                && c > 0
+                && c == class
+        });
+        if on_line {
+            return true;
+        }
+        assert!(
+            bonds
+                .iter()
+                .all(|&h| self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY == 0),
+            "the walk of is_centre_on_line (0xade060) through a CONCENTRIC property comes with task B.4"
+        );
+        false
+    }
+
+    /// `DCM2_g_node::symmetric_with(b, axis)` (0xade860) of `g`: `symmetry_bond(b, axis, null)` (0xade560) is not
+    /// null. O(b) in the active bonds of `g`.
+    ///
+    /// The measured path: the identity class (+144) of `g` is not the class of `b` or of `axis`, and the first
+    /// (active count) bonds of `g` have no SYMMETRY d node and no identity (bit 0 of d +296). The result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the other branches (task B.4): the class of `g` (more than 0) in the class of `b` or of `axis`, a SYMMETRY
+    /// bond (its star partner and its axis decide), and an identity bond (a recursive call on the other node).
+    pub(crate) fn symmetric_with(&self, g: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
+        let class = |n: Id<GNode>| self.g_nodes[n].identity_class;
+        assert!(
+            class(g) <= 0 || (class(b) != class(g) && class(axis) != class(g)),
+            "symmetry_bond (0xade560) of a node in the identity class of its partner or of the axis comes with task B.4"
+        );
+        let walked = self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            self.d_nodes[d].kind == ConstraintKind::SYMMETRY || self.d_nodes[d].flags & D_IDENTITY != 0
+        });
+        assert!(
+            !walked,
+            "the SYMMETRY and identity bonds of symmetry_bond (0xade560) come with task B.4"
+        );
+        false
+    }
+
+    /// `DCM2_d_node::class_number()` (0x40b820): the class (+544) of the equal size of the helper object (+288), or 0
+    /// with no helper object. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an EQUAL_DISTANCE d node: the port does not read its +288 (task B.4).
+    pub(crate) fn class_number(&self, d: Id<DNode>) -> i32 {
+        match self.d_nodes[d].equal {
+            None => 0,
+            Some(EqualLink::Handler { size, .. }) => self.equal_size(size).class,
+            Some(EqualLink::Owner { .. }) => {
+                panic!("class_number (0x40b820) of an EQUAL_DISTANCE d node reads its +288, which comes with task B.4")
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::{DNode, GNode};
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The points 1 and 2 symmetric about the line 3, and the point 4 with a COINCIDENT 11 to the line 3. Each node
+    /// gets its own identity class, from 1. The result has the g nodes 1 to 4, the SYMMETRIC d node, and the
+    /// COINCIDENT.
+    fn symmetric_points() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let shapes = [
+            Shape::Point([0.5, 1.0]),
+            Shape::Point([0.5, -1.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([2.0, 0.0]),
+        ];
+        for (a, shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
+        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a SYMMETRIC");
+        let c = s.add_d(AppPtr::from_addr(11), g[3], g[2]).expect("a COINCIDENT");
+        s.activate(c);
+        s.prepare_symmetric_for_resolve(d, true);
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        (s, g, d, c)
+    }
+
+    #[test]
+    fn a_point_with_no_symmetry_bond_is_not_symmetric() {
+        let (s, g, ..) = symmetric_points();
+        assert!(!s.g_symmetric(g[3], g[0], g[2]));
+        assert!(!s.symmetric_with(g[3], g[0], g[2]));
+    }
+
+    #[test]
+    #[should_panic(expected = "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20)")]
+    fn the_symmetry_bond_of_a_point_stops_symmetric() {
+        let (s, g, ..) = symmetric_points();
+        s.g_symmetric(g[0], g[1], g[2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class")]
+    fn two_identical_nodes_stop_symmetric() {
+        let (s, g, ..) = symmetric_points();
+        s.g_symmetric(g[3], g[3], g[2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the SYMMETRY and identity bonds of symmetry_bond (0xade560)")]
+    fn the_symmetry_bond_of_a_point_stops_symmetric_with() {
+        let (s, g, ..) = symmetric_points();
+        s.symmetric_with(g[0], g[1], g[2]);
+    }
+
+    #[test]
+    fn a_point_is_self_symmetric_with_a_coincident_to_the_axis() {
+        let (mut s, g, _, c) = symmetric_points();
+        assert!(s.self_symmetric(g[3], g[2]));
+        assert!(!s.self_symmetric(g[0], g[2]));
+        // A passive COINCIDENT also counts.
+        let h = s.d_nodes[c].bonds[0];
+        s.passify_bond(h);
+        assert!(s.self_symmetric(g[3], g[2]));
+        // The bit 0x8000 of the line stops the test.
+        s.g_nodes[g[2]].flags |= super::STOP_FLAG;
+        assert!(!s.self_symmetric(g[3], g[2]));
+        s.g_nodes[g[2]].flags &= !super::STOP_FLAG;
+        // An identity class of 0 does not agree.
+        s.g_nodes[g[2]].identity_class = 0;
+        assert!(!s.self_symmetric(g[3], g[2]));
+    }
+
+    #[test]
+    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type LINE")]
+    fn a_line_stops_self_symmetric() {
+        let (s, g, ..) = symmetric_points();
+        s.self_symmetric(g[2], g[2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the walk of is_centre_on_line (0xade060) through a CONCENTRIC property")]
+    fn a_concentric_property_stops_the_walk() {
+        let (mut s, g, _, c) = symmetric_points();
+        s.d_nodes[c].properties |= super::CONCENTRIC_PROPERTY;
+        s.self_symmetric(g[3], g[0]);
+    }
+
+    #[test]
+    fn the_class_number_of_a_d_node_without_a_helper_is_zero() {
+        let (s, _, d, c) = symmetric_points();
+        assert_eq!(s.class_number(c), 0);
+        assert_eq!(s.class_number(d), 0);
+    }
+}

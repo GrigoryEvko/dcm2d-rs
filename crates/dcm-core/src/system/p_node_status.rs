@@ -3,31 +3,57 @@
 //! `DCM2_g_node::set_p_node_compute_statuses` (0x8563d0) of `restore_graph` in `DCM2_g_node::compute` (from
 //! `compute_node`).
 //!
-//! `gdb` measured the callers of the next p node steps in the solve of `e2_p_node_term` (step 23) and of
-//! `b3_comsol_spline` (step 19). These steps have no port:
+//! The module also has the p node steps of `set_solved_statuses` (0xb4ca80): `set_p_node_solved_status` (0xb476e0)
+//! with `DCM2_p_node::values_differ` (0x8534c0), and `DCM2_d_node::find_pnodes` (0x8564b0) with
+//! `DCM2_p_node::check_solved_status` (0xb4b560).
 //!
-//! - `set_p_node_solved_status` (0xb476e0) in `set_solved_statuses` (0xb4ca80), with `DCM2_p_node::values_differ`
-//!   (0x8534c0) for each p node of the node. The port stops for a partition with p nodes (the module `statuses`).
-//! - `DCM2_d_node::find_pnodes` (0x8564b0) and `DCM2_p_node::check_solved_status` (0xb4b560) in
-//!   `set_solved_statuses`.
-//! - `set_p_node_statuses` (0x62e1e0) in `process_g_node_statuses` and in `process_statuses` (from `tidy_up`), with
-//!   `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node.
-//! - `DCM2_p_node_list::output_status` (0x8546e0) in `DCM2_g_node_data::output_status` of `output_all_g_statuses`.
+//! The output steps are `set_p_node_statuses` (0x62e1e0) at the end of `process_g_node_statuses`, with
+//! `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node, and `DCM2_p_node_list::output_status` (0x8546e0) in
+//! `DCM2_g_node_data::output_status` of `output_all_g_statuses`. No scenario gets to them at this time: the solve of
+//! the two COMSOL spline scenarios stops before them in `set_solved_statuses`. Their measured branches are those of
+//! `x2_comsol_spline` (a fixed p node gives no write, and no p node has the application bit).
 //!
 //! `e2_p_node_term` has two calls of `fix_p_nodes` in each solve, both from `do_fix`.
+//!
+//! # The measured p node statuses of the two COMSOL spline scenarios
+//!
+//! `gdb` measured each call of `set_p_node_solved_status` in `b3_comsol_spline` (5 calls) and in `x2_comsol_spline`
+//! (132 calls, 8 `re_evaluate` steps). Only a spline has a p node list. Each p node (fixed or free) gets
+//! `values_differ` with the box flag `false` and the state 5. The p node has no variable (+144 is null), the side of
+//! its end is 2, the dimension data is not single-geometry data, and the worse t status of the two g nodes is 2. The
+//! two help parameters are the same (the difference is 0.0), thus each p node gets the status 12. Then each
+//! `check_solved_status` reads the status 12 and returns.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::edit::status_slot;
-use super::nodes::{Bond, FixedState, GNode};
-use super::p_node::{D_HAS_P_NODE, PNode, not_ported};
+use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::p_node::{APPLICATION, D_HAS_P_NODE, PNode, not_ported};
+use super::prepare::maxsd;
+use super::statuses::jiggled_state;
 use super::{Partition, System};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
+use crate::model::help_parameter::ParameterEnd;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::{TStatus, g_node_status_of};
+use crate::model::view::ApplyState;
 
 /// The option key 10290: `DCM_OP_NORMAL_ROTATION` gives it the value 1, and `DCM_OP_NORMAL_TRANSLATION` the value 0.
 const NORMAL_OPTION: i32 = 10290;
+/// The factor of the linear accuracy in the tolerance of `values_differ` (the double at 0xb883e0).
+const TOLERANCE_FACTOR: f64 = 10.0;
+/// The internal status `WELL_DEF`
+const WELL_DEF: i32 = 12;
+/// The internal status `UNDER_DEF`
+const UNDER_DEF: i32 = 13;
+/// The bit 0x10 of the flag word +36 of a dimension end: the end has a side of a discontinuity
+const END_HAS_SIDE: u32 = 0x10;
+/// The bit 0x20 of the flag word +36 of a dimension end: the side is the lower side (0), else the upper side (1)
+const END_LOWER_SIDE: u32 = 0x20;
+/// The side `DCM_PN_DEFAULT` of `DCM2_dim_end::pn_discon_side` (0x389400) for an end with no side
+const PN_DEFAULT: i32 = 2;
 
 impl<F: Application> System<F> {
     /// `DCM2_artificially_fixed::fix_p_nodes()` (0xb41320) in `do_fix` (0xb43ef0) of the partition `p`. The result is
@@ -136,6 +162,289 @@ impl<F: Application> System<F> {
                 let node = &mut self.p_nodes.nodes[p];
                 if node.fixed != FixedState::FIXED {
                     node.s_status[k] = status;
+                }
+            }
+        }
+    }
+
+    /// `DCM2_d_node::find_pnodes(&p1, &p2)` (0x8564b0) of `d`: the p node of the first bond (+120) and the p node of its
+    /// other bond (+64), each from `DCM2_g_node::parameter_node(h)` of the g node of the bond
+    /// ([`Self::parameter_node_of_bond`]). O(n) in the p nodes of the two g nodes.
+    #[must_use]
+    pub fn find_pnodes(&self, d: Id<DNode>) -> [Option<Id<PNode>>; 2] {
+        let h1 = self.d_nodes[d].bonds[0];
+        let h2 = self.bonds[h1]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        [h1, h2].map(|h| self.parameter_node_of_bond(self.bonds[h].g_node, h))
+    }
+
+    /// The dimension end of the bond of the p node `p` (`DCM2_h_node::dim_end`, 0x61dc70): the end of the dimension
+    /// data of the d node of the bond, by the position of the bond in the d node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end with no help parameter: the original reads a null help object.
+    fn p_node_end(&self, p: Id<PNode>) -> ParameterEnd {
+        let h = self.p_nodes.nodes[p].bond;
+        let node = &self.d_nodes[self.bonds[h].d_node];
+        let i = usize::from(node.bonds[1] == h);
+        node.data.parameters[i]
+            .unwrap_or_else(|| panic!("DCM2_h_node::dim_end (0x61dc70) of a p node with no help parameter"))
+    }
+
+    /// `DCM2_d_node::enquire_computed_help_parameter(g, &t)` (slot 198, 0x400930) of `d` in the apply state `state`:
+    /// the parameter of the help point of the end of `g` (`DCM2_dim_end::parameter_value`, 0x389830: slot 4 of the help
+    /// object with `true`). The end is the first end if `g` is the g node of the first bond, else the second end if
+    /// `g` is the g node of the second bond. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a `g` that is not the g node of a bond: the original then compares `g` with the g nodes +256 and +264 of the
+    /// d node, which the port does not have. Also for an end with no help parameter.
+    fn computed_help_parameter(&self, d: Id<DNode>, g: Id<GNode>, state: ApplyState) -> f64 {
+        let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        let i = if g == self.bonds[h1].g_node {
+            0
+        } else if g == self.bonds[h2].g_node {
+            1
+        } else {
+            not_ported(
+                "enquire_computed_help_parameter of a g node that is not on a bond (the d node +256 and +264)",
+                0x40_0930,
+            )
+        };
+        let Some(end) = node.data.parameters[i] else {
+            panic!("DCM2_dim_end::parameter_value (0x389830) of an end with no help parameter")
+        };
+        end.help.parameter(state, true)
+    }
+
+    /// `DCM2_p_node::values_differ(f, at)` (0x8534c0) of the p node `p`: `true` if the parameter of the help point of
+    /// the p node in the state `at` and in the present state differ by more than a tolerance. O(p²) in the degree of
+    /// the spline.
+    ///
+    /// 1. The tolerance τ is the parametric accuracy of the curve (slot 187).
+    /// 2. t is `DCM2_p_node::parameter_value` (0x853440), snapped with slot 227. The port keeps no discontinuity map:
+    ///    `snapped_parameter` gives t (refer to `parameter_values_equal`).
+    /// 3. P′ at t from slot 61 with `transformed` = 1 and the side of the end (`DCM2_dim_end::pn_discon_side`,
+    ///    0x389400). If |P′| > E (the manager globals +104, `comisd` with `ja`), τ = `maxsd((10.0 · Lg) / |P′|, τ)`.
+    /// 4. The p node +144 (a variable g node) is null: no function of the port makes such a variable.
+    /// 5. The worse t status of the two g nodes of the d node, each the worse of +216 and the t status of the slot of
+    ///    `at` (2 for `at` = 0). The status 1 or `f` multiplies τ by L / (10.0 · Lg) (not ported).
+    /// 6. Slot 6 of the dimension data (`single_geometry`) is `false` for the data of the port. Thus v1 is slot 198
+    ///    (`enquire_computed_help_parameter`, 0x400930) in the state `at` (`DCM2_apply_transforms`), and v0 is slot 198
+    ///    in the present state.
+    /// 7. The result is |v0 − v1| > τ (`comisd` with `setnbe`, thus a NaN gives `false`).
+    ///
+    /// The bits of τ agree with `gdb` for three of the four p nodes of the first solves of `b3_comsol_spline` and
+    /// `x2_comsol_spline`. At the end t = 1.0 of the spline of b3, the port gives P′ = (3.0, −6.0) and τ =
+    /// 0x3d32a24742139ed9, but the original gives P′ = (1.5, −6.0) and τ = 0x3d343617e4be7f57. The cause is in the
+    /// compute: the case of no positioning bond in `compute_root` (0x8fe870) of a regenerated parametric calls
+    /// `regenerate_during_compute` (0x8fd980) and `DCM2_spline_g_node_data::apply_shape_change` (0x99b250). That call
+    /// writes the control point 2 = (3.5, 2.0) into the curve in the state 4, and the port does not have it. The
+    /// difference of the two parameters is 0.0, thus the status is the same.
+    ///
+    /// # Panics
+    ///
+    /// For a p node on a geometry that is not a spline (the slots 187, 227, and 61 of the other parametric types), for
+    /// the worse t status 1 or `f` (the scale of step 5), and for the panics of the called functions.
+    #[must_use]
+    pub fn p_node_values_differ(&self, p: Id<PNode>, f: bool, at: ApplyState) -> bool {
+        let g = self.parametric(p);
+        let kind = self.geometry(g).kind;
+        if kind != GeometryKind::SPLINE {
+            not_ported(
+                &format!("DCM2_p_node::values_differ of a p node on the geometry type {}", kind.0),
+                0x85_34c0,
+            );
+        }
+        let r = &self.globals.resolutions;
+        let lg = self.globals.linear_accuracy;
+        let mut tolerance = self.spline(g).limits.accuracy(r.relative);
+        let end = self.p_node_end(p);
+        let side = if end.mask & END_HAS_SIDE == 0 {
+            PN_DEFAULT
+        } else {
+            i32::from(end.mask & END_LOWER_SIDE == 0)
+        };
+        let t = end.help.parameter(self.globals.apply_state, true);
+        let globals = self.bond_globals();
+        let first: Vec2 = self
+            .bond_geometry(g)
+            .spline_evaluator(&globals.view, t, true, side)
+            .first;
+        if first.length() > r.relative {
+            tolerance = maxsd((TOLERANCE_FACTOR * lg) / first.length(), tolerance);
+        }
+        let d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
+        let h1 = self.d_nodes[d].bonds[0];
+        let h2 = self.bonds[h1]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        let worse = |h: Id<Bond>| {
+            let node = &self.g_nodes[self.bonds[h].g_node];
+            let t_at = if at.0 == 0 {
+                TStatus::Exact
+            } else {
+                node.t_status[at.slot()]
+            };
+            node.t_status[0].worse(t_at)
+        };
+        if worse(h1).worse(worse(h2)) == TStatus::Resolution || f {
+            not_ported(
+                "the scale L / (10 Lg) of the tolerance of DCM2_p_node::values_differ for the t status 1 or the box \
+                 flag",
+                0x85_3860,
+            );
+        }
+        let then = self.computed_help_parameter(d, g, at);
+        let now = self.computed_help_parameter(d, g, self.globals.apply_state);
+        (now - then).abs() > tolerance
+    }
+
+    /// `set_p_node_solved_status(g, f)` (0xb476e0) in `set_solved_statuses`: each p node of the p node list of `g`
+    /// (slot 216, `DCM2_g_node::p_list`: the list +184), from the head, gets the internal status 13 if
+    /// [`Self::p_node_values_differ`] with `f` and the state `at`, else 12 (slot 29, `DCM2_s_node::set_status(s,
+    /// false)`). `at` is 5 for the states 4, 5, 8, and 13, and 2 for each other state (0xb47738 thru 0xb47788): the
+    /// function does not read option 17703. O(n) in the p nodes of `g`.
+    ///
+    /// The fixed state of a p node has no effect: `gdb` measured the status 12 on the fixed p nodes of the two COMSOL
+    /// spline scenarios.
+    pub fn set_p_node_solved_status(&mut self, g: Id<GNode>, f: bool) {
+        let Some(&list) = self.p_nodes.by_g.get(&g) else {
+            return;
+        };
+        let k = status_slot(self.globals.apply_state.0);
+        let at = jiggled_state(self.globals.apply_state, false);
+        for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            let status = if self.p_node_values_differ(p, f, at) {
+                UNDER_DEF
+            } else {
+                WELL_DEF
+            };
+            self.p_nodes.nodes[p].s_status[k] = status;
+        }
+    }
+
+    /// `DCM2_p_node::check_solved_status()` (0xb4b560) of `p`: a p node with an internal status that is not 13 does
+    /// not change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the status 13: the tests of the two g nodes of the d node, `find_equal_p_nodes`, and
+    /// `DCM2_ud_wd_check_p_node_statuses_of_p_node` have no port.
+    pub fn check_p_node_solved_status(&self, p: Id<PNode>) {
+        let k = status_slot(self.globals.apply_state.0);
+        if self.p_nodes.nodes[p].s_status[k] == UNDER_DEF {
+            not_ported("DCM2_p_node::check_solved_status of an under-defined p node", 0xb4_b560);
+        }
+    }
+
+    /// `DCM2_g_node::set_p_node_statuses()` (0x8561d0) of `g`: the public status +256 of each p node of the p node list
+    /// of `g` (+184), from the head, from the internal status of the d node of its bond. A fixed p node (+248 is 0)
+    /// does not change. O(n) in the p nodes of `g`.
+    ///
+    /// | d node status | +256 |
+    /// |---|---|
+    /// | 0 | 4 |
+    /// | 1 thru 3 | 3 |
+    /// | 6, 7 | 6, 7 |
+    /// | 8, 9 | 8 |
+    /// | 10 | 9 |
+    /// | 11 thru 13 | 2 for a frozen p node, else the map `CSWTCH.576` of the internal status of the p node |
+    /// | 14 thru 16 | 0 |
+    /// | other | no change |
+    ///
+    /// `gdb` measured the free p node of `x2_comsol_spline` (`re_evaluate` 6 thru 8): the d node status 11 and the
+    /// p node status 12 give 10.
+    ///
+    /// # Panics
+    ///
+    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port.
+    pub fn g_set_p_node_statuses(&mut self, g: Id<GNode>) {
+        let Some(&list) = self.p_nodes.by_g.get(&g) else {
+            return;
+        };
+        let k = status_slot(self.globals.apply_state.0);
+        for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            let node = &self.p_nodes.nodes[p];
+            if node.fixed == FixedState::FIXED {
+                continue;
+            }
+            let d = self.bonds[node.bond].d_node;
+            let status = match self.d_nodes[d].s_status[k] {
+                0 => 4,
+                1..=3 => 3,
+                4 | 5 => not_ported(
+                    "DCM2_g_node::set_p_node_statuses with the d node status 4 or 5 (the partition +3280)",
+                    0x85_62b0,
+                ),
+                6 => 6,
+                7 => 7,
+                8 | 9 => 8,
+                10 => 9,
+                11..=13 if node.fixed == FixedState::FROZEN => 2,
+                11..=13 if node.fixed == FixedState::FREE => g_node_status_of(node.s_status[k]),
+                11..=13 => 0,
+                14..=16 => 0,
+                _ => continue,
+            };
+            self.p_nodes.nodes[p].status = status;
+        }
+    }
+
+    /// `set_p_node_statuses(list)` (0x62e1e0) at the end of `process_g_node_statuses` (0x633df0):
+    /// [`Self::g_set_p_node_statuses`] on each node of `list`, from the head. O(n) in the nodes and their p nodes.
+    ///
+    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26. The port has no member
+    /// list, thus it stops for such a node in a partition with a p node.
+    ///
+    /// # Panics
+    ///
+    /// For a set node in a partition with p nodes (task B.5), and for the panics of [`Self::g_set_p_node_statuses`].
+    pub fn set_p_node_statuses(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.g_set_p_node_statuses(g);
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                self.stop_at_p_nodes_in(p, "set_p_node_statuses of the members of a set", 0x62_e1e0);
+            }
+        }
+    }
+
+    /// `DCM2_p_node_list::output_status(sel)` (0x8546e0) of the p node list of `g`, in
+    /// `DCM2_g_node_data::output_status` (0x5de910) between the status callback and the under-defined callback of the
+    /// node: each p node with the application bit (bit 0 of +184), from the head, sends `p_status(old, +256)` if old is
+    /// not +256. Old is +260 for `sel` and +252 else (0x854704): the opposite index of the g node. O(n) in the p nodes.
+    ///
+    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback.
+    pub fn p_node_list_output_status(&self, g: Id<GNode>, sel: bool) {
+        let Some(&list) = self.p_nodes.by_g.get(&g) else {
+            return;
+        };
+        for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            let node = &self.p_nodes.nodes[p];
+            if node.flags & APPLICATION == 0 {
+                continue;
+            }
+            let old = node.previous_status[usize::from(sel)];
+            if old != node.status {
+                self.p_change_status(old, node.status, node.app);
+            }
+        }
+    }
+
+    /// The last loop of `set_solved_statuses` (0xb4ca80, the decompiled lines 198 thru 217) on the nodes `nodes` of the
+    /// resolved list: for each bond of the bond list +168 of each node, from the head, [`Self::find_pnodes`] of its d
+    /// node, then [`Self::check_p_node_solved_status`] of the first and of the second p node. A d node between two
+    /// nodes of the list thus gets two walks. O(b·n) for b bonds and n p nodes.
+    pub fn check_p_node_solved_statuses(&self, nodes: &[Id<GNode>]) {
+        for &g in nodes {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                for p in self.find_pnodes(self.bonds[h].d_node).into_iter().flatten() {
+                    self.check_p_node_solved_status(p);
                 }
             }
         }
