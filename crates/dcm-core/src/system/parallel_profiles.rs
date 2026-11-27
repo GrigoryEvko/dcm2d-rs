@@ -172,6 +172,12 @@ impl<F: Application> System<F> {
                     if self.geometry(b).kind.0 == POINT {
                         self.pp_pair(&mut profile, a, b, 1, None);
                     } else {
+                        let circle = |s: &Self, x| matches!(s.geometry(x).kind.0, CIRCLE | FIXED_RADIUS_CIRCLE);
+                        assert!(
+                            circle(self, a) && circle(self, b),
+                            "slot 54 (circle_radius) of DCM2_prune_parallel_profiles (0xa312ef) for a node that is not \
+                             a circle comes with task L.3"
+                        );
                         let ra = self.bond_geometry(a).radius(&view);
                         let rb = self.bond_geometry(b).radius(&view);
                         if jbe(ra, rb) == (i >= j) {
