@@ -34,6 +34,10 @@ const MAKE_INTERNAL_SET: u32 = 0x2000_0000;
 /// The types of `make_internal` that do not change the flag word: the set bits of the mask −3082 (0xF3F6) for the
 /// types 0 thru 11.
 const MAKE_INTERNAL_KEEP: u64 = 0xF3F6;
+/// The number of different ends of an equal size of two pairs with no shared end, in the guard of the prune.
+const FOUR_ENDS: usize = 4;
+/// The number of different ends of an equal size of two pairs with one shared end, in the guard of the prune.
+const SHARED_ENDS: usize = 3;
 
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
 /// 0x483c40), +528 thru +561.
@@ -833,20 +837,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(h·b) in the hes
-    /// nodes and the bonds of their ends.
+    /// The guard of the equal size rules of `prune_overconstrained` that the port does not read. O(s·h·b) in the equal
+    /// sizes of the partition, their hes nodes, and the bonds of their ends.
     ///
-    /// Each measured configuration has two hes nodes, and each hes node is a DISTANCE of two points. The two fixed
-    /// configurations have exactly one fixed or frozen end in each pair, and no bond of the type COINCIDENT (6) or
-    /// CONCENTRIC (2) on an end, thus no merged type class. Their ends are one of these:
+    /// Each measured configuration has two hes nodes for each equal size, and each hes node is a DISTANCE of two
+    /// points. A partition with one equal size has one of these configurations:
     ///
-    /// - Four different points (`b4_equal_distance` and `b4e_comsol_equal_lengths`)
-    /// - Three different points, with the fixed end in the two pairs (`b4_comsol`, the pairs (1, 2) and (1, 4)).
+    /// - The two fixed configurations: exactly one fixed or frozen end in each pair, and no bond of the type COINCIDENT
+    ///   (6) or CONCENTRIC (2) on an end, thus no merged type class. The ends are four different points
+    ///   (`b4_equal_distance` and `b4e_comsol_equal_lengths`), or three different points with the fixed end in the two
+    ///   pairs (`b4_comsol`, the pairs (1, 2) and (1, 4)).
+    /// - The free configuration: four different free points, and each point is the end of a segment (refer to
+    ///   [`Self::free_segment_end`]). This is the EQUAL_DISTANCE 30 of `x2_comsol_polygon` on the pairs (4, 8) and
+    ///   (2, 16) of a closed polygon of five segments, in the steps 362 and 448. The point 2 also has a COINCIDENT to
+    ///   the point 20 and to the fixed point 23. The other constraints of the polygon are on its lines.
     ///
-    /// The free configuration has four different free points, and each point is the end of a segment (refer to
-    /// [`Self::free_segment_end`]): the EQUAL_DISTANCE 30 of `x2_comsol_polygon` on the pairs (4, 8) and (2, 16) of a
-    /// closed polygon of five segments, in the steps 362 and 448. The point 2 also has a COINCIDENT to the point 20
-    /// and to the fixed point 23. The other constraints of the polygon are on its lines.
+    /// A partition with two equal sizes has the pair configuration of the step 538 of `x2_comsol_polygon`. The first
+    /// equal size has the free configuration (the EQUAL_DISTANCE 30). The second equal size (the EQUAL_DISTANCE 32) is
+    /// on the pairs (8, 12) and (12, 16), with the shared free end 12. Its two other ends are ends of the first one.
+    /// Each end is a free segment end, and the internal distances of the two equal sizes count as permitted bonds
+    /// (refer to [`Self::free_segment_end_of`]).
     ///
     /// The measure of `b4_comsol` with `gdb` puts a breakpoint on the entry of each of the 554 functions whose name
     /// has an equal distance word, and on each constructor of a d node or a g node, `make_passive`, `set_status`, and
@@ -880,14 +890,96 @@ impl<F: Application> System<F> {
     /// - `DCM2_prune_repeated_equal_distance` (0x8e62a0) and `DCM2_repeating_constraint::prune_equal_distance`
     ///   (0x8e5dc0), from `analyse_symmetry_ladders` of `DCM2_prune_constrained_to_fixed`.
     ///
+    /// The measure of the pair configuration with `gdb` has its window in the one call of 0x644410 of the step 538
+    /// (the seventh `re_evaluate`, the abort counts 2363 thru 2628). It uses the breakpoints of the measure of the
+    /// steps 362 and 448, also `DCM2_d_node::make_active` (0x3ff160), `DCM2_g_node::set_status` (0x930f20),
+    /// `DCM2_ap_node::passify` (0x61da80), the type class functions (0x27aa10, 0x27d5c0, 0x27d600, 0x27d660,
+    /// 0x2802a0, 0xb32920, and 0xb33250), `merge_equal_size_classes` (0x4822b0), and `new_equal_size_class`
+    /// (0x634ad0). Each change of the graph comes from a rule that is not an equal distance rule, as in the steps 362
+    /// and 448. Each call of a type class function comes from `initialise_type_classes` or from the `initialise` of a
+    /// d node of `make_constraint`, and no call comes from an equal distance rule. A list of the flags (+296), the
+    /// statuses, the values, the roots, and the data flags of each d node, and of the classes of each g node, at the
+    /// start and at the end of the prune shows only the changes of these rules. The two equal sizes keep their sizes,
+    /// their classes (+544), and their two active hes nodes. They get the zero mark `false` (+548 0, +549 1).
+    ///
+    /// A breakpoint on each function whose name has an equal distance word (1035 breakpoints) finds 162 functions in
+    /// the prune. These six functions are new with respect to the steps 362 and 448:
+    ///
+    /// - `DCM2_equal_dist::should_merge` (0x488440), from `DCM2_merge_equal_distance` (0x8b6a80) at the lines 1368 and
+    ///   1501. Each of the two calls tests one pair: the equal size of the class 3 (the EQUAL_DISTANCE 32) and the
+    ///   equal size of the class 2. `causes_tc_contradiction` gives 0, and slot 94 (`unmovable`) of the first gives 0.
+    ///   Each of the four pairs of hes d nodes gets the relative result 2 from
+    ///   `DCM2_equal_distance_handler::calculate_relative_measuring_definition` (0x46f820), thus the result is 0 and
+    ///   the rule does not merge
+    /// - `calculate_relative_measuring_definition` (0x46f820), `DCM2_equal_distance_handler::equivalent_bond`
+    ///   (0x46f6d0), `DCM2_d_node::equal_distance_handler` (0x40b740), and
+    ///   `DCM2_equal_distance_handler::equal_distance_handler` (0x4713b0), eight calls each, from `should_merge` and
+    ///   the functions that it calls
+    /// - `imply_ed_case_26` (0x8bffd0), eight calls. It makes a constraint only with `make_constraint`, which gets no
+    ///   call from it.
+    ///
     /// # Panics
     ///
-    /// For a different configuration, for example a shared free end: the rules of the prune for it come with task B.4.
+    /// For a different configuration, for example one equal size with a shared free end, or a DISTANCE on a free
+    /// segment end: the rules of the prune for it come with task B.4.
     pub fn assert_measured_equal_size(&self, g: Id<GNode>) {
+        let p = self.equal_size(g).hes.first().map(|&d| self.partition_of_d(d));
+        assert!(
+            p.is_some_and(|p| self.measured_equal_size(p, g)),
+            "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (one \
+             equal size with two pairs of four different points, or of three points with a shared fixed end, with \
+             exactly one fixed end in each pair, or with two pairs of four free segment ends, or two equal sizes on \
+             free segment ends, one with four ends and one with a shared end and two ends of the first) come with \
+             task B.4"
+        );
+    }
+
+    /// `true` if the equal size `g` of the partition `p` is in a measured configuration of
+    /// [`Self::assert_measured_equal_size`]. O(s·h·b) in the equal sizes of `p`, their hes nodes, and the bonds of
+    /// their ends.
+    fn measured_equal_size(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
+        let sizes = self.equal_sizes_of(p);
+        match sizes.as_slice() {
+            [only] if *only == g => self.fixed_equal_size(g) || self.free_equal_size(g, &sizes) == Some(FOUR_ENDS),
+            &[a, b] if sizes.contains(&g) => {
+                let (ea, eb) = (self.free_equal_size(a, &sizes), self.free_equal_size(b, &sizes));
+                match (ea, eb) {
+                    (Some(FOUR_ENDS), Some(SHARED_ENDS)) => self.ends_in(b, a),
+                    (Some(SHARED_ENDS), Some(FOUR_ENDS)) => self.ends_in(a, b),
+                    _ => false,
+                }
+            }
+            _ => false,
+        }
+    }
+
+    /// The different ends of the two hes nodes of the equal size `g`, in the sequence of the hes list, if each hes
+    /// node is a DISTANCE of two points. `None` for a different shape. O(h²).
+    fn point_pair_ends(&self, g: Id<GNode>) -> Option<Vec<Id<GNode>>> {
         let hes = &self.equal_size(g).hes;
-        let mut ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
+        let ends: Vec<Id<GNode>> = hes.iter().flat_map(|&d| self.equal_ends(d)).collect();
         let points = ends.iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT);
         let distances = hes.iter().all(|&d| self.d_nodes[d].kind == ConstraintKind::DISTANCE);
+        if hes.len() != 2 || !points || !distances {
+            return None;
+        }
+        let mut unique = Vec::with_capacity(ends.len());
+        for x in ends {
+            if !unique.contains(&x) {
+                unique.push(x);
+            }
+        }
+        Some(unique)
+    }
+
+    /// The fixed configurations of [`Self::assert_measured_equal_size`]: two DISTANCE hes nodes of points, exactly one
+    /// fixed or frozen end in each pair, no COINCIDENT (6) or CONCENTRIC (2) bond on an end, and four different ends or
+    /// three ends with a shared fixed end. O(h·b).
+    fn fixed_equal_size(&self, g: Id<GNode>) -> bool {
+        let Some(ends) = self.point_pair_ends(g) else {
+            return false;
+        };
+        let hes = &self.equal_size(g).hes;
         let one_fixed_end = hes.iter().all(|&d| {
             let [a, b] = self.equal_ends(d);
             self.unmovable(a) != self.unmovable(b)
@@ -897,34 +989,49 @@ impl<F: Application> System<F> {
                 .into_iter()
                 .any(|h| matches!(self.d_nodes[self.bonds[h].d_node].kind.0, 2 | 6))
         });
-        let segment_ends = ends.iter().all(|&x| self.free_segment_end(x, g));
-        let shared = self.shared_equal_end(g);
-        let count = ends.len();
-        ends.sort_unstable();
-        ends.dedup();
-        let four = ends.len() == count;
-        let shared_fixed = ends.len() + 1 == count && shared.is_some_and(|x| self.unmovable(x));
-        let fixed = one_fixed_end && !identity && (four || shared_fixed);
-        let free = four && segment_ends;
-        assert!(
-            hes.len() == 2 && points && distances && (fixed || free),
-            "the equal size rules of prune_overconstrained (0x644410) for a configuration that is not measured (two \
-             pairs of four different points, or of three points with a shared fixed end, with exactly one fixed end in \
-             each pair, or two pairs of four free segment ends) come with task B.4"
-        );
+        let shared_fixed = ends.len() == SHARED_ENDS && self.shared_equal_end(g).is_some_and(|x| self.unmovable(x));
+        one_fixed_end && !identity && (ends.len() == FOUR_ENDS || shared_fixed)
+    }
+
+    /// The number of different ends of the equal size `g` if it is in a free configuration of
+    /// [`Self::assert_measured_equal_size`]: two DISTANCE hes nodes of points, each end a free segment end (with the
+    /// internal distances of `sizes`), and four different ends or three ends with a shared end. Else `None`. O(h·s·b).
+    fn free_equal_size(&self, g: Id<GNode>, sizes: &[Id<GNode>]) -> Option<usize> {
+        let ends = self.point_pair_ends(g)?;
+        let segment_ends = ends.iter().all(|&x| self.free_segment_end_of(x, sizes));
+        let shape = ends.len() == FOUR_ENDS || (ends.len() == SHARED_ENDS && self.shared_equal_end(g).is_some());
+        (segment_ends && shape).then_some(ends.len())
+    }
+
+    /// `true` if the two ends of the equal size `shared` that are not its shared end are ends of the equal size
+    /// `other`. O(h).
+    fn ends_in(&self, shared: Id<GNode>, other: Id<GNode>) -> bool {
+        let (Some(ends), Some(others)) = (self.point_pair_ends(shared), self.point_pair_ends(other)) else {
+            return false;
+        };
+        let middle = self.shared_equal_end(shared);
+        ends.iter().filter(|&&x| Some(x) != middle).all(|x| others.contains(x))
     }
 
     /// `true` if the end `x` of a hes node of the equal size `g` is a free segment end, as in the free configuration
-    /// of [`Self::assert_measured_equal_size`]. O(b) in the bonds of `x`.
+    /// of [`Self::assert_measured_equal_size`]. Refer to [`Self::free_segment_end_of`] with `g` as the only equal size.
+    /// O(b) in the bonds of `x`.
+    #[must_use]
+    pub fn free_segment_end(&self, x: Id<GNode>, g: Id<GNode>) -> bool {
+        self.free_segment_end_of(x, &[g])
+    }
+
+    /// `true` if the end `x` is a free segment end for the equal sizes `sizes`. O(b·s) in the bonds of `x` and the
+    /// equal sizes.
     ///
     /// The end is not unmovable, and it has a COINCIDENT to a line. Its other bonds are COINCIDENT bonds to points or
-    /// lines, internal distances of `g`, and passive EQUAL_DISTANCE bonds.
+    /// lines, internal distances of an equal size of `sizes`, and passive EQUAL_DISTANCE bonds.
     ///
     /// The COINCIDENT to a line can be passive. In the first pass of the prune of the step 362 of `x2_comsol_polygon`,
     /// `zero_triangle` prunes the COINCIDENT of the point 2 and the line 1 (the status 14). Thus in the second pass the
     /// point 2 has only active COINCIDENT bonds to the points 20 and 23.
     #[must_use]
-    pub fn free_segment_end(&self, x: Id<GNode>, g: Id<GNode>) -> bool {
+    pub fn free_segment_end_of(&self, x: Id<GNode>, sizes: &[Id<GNode>]) -> bool {
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds);
         let partner = |h: Id<Bond>| self.geometry(self.partner(h)).kind;
         let coincident = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
@@ -932,7 +1039,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind;
             (coincident(h) && matches!(partner(h), GeometryKind::POINT | GeometryKind::LINE))
-                || (self.an_internal_equal_distance(d) && self.equal_size_of_d(d) == Some(g))
+                || (self.an_internal_equal_distance(d) && self.equal_size_of_d(d).is_some_and(|e| sizes.contains(&e)))
                 || (kind == ConstraintKind::EQUAL_DISTANCE && self.bonds[h].passive)
         });
         let on_line = bonds.iter().any(|&h| coincident(h) && partner(h) == GeometryKind::LINE);
@@ -1398,6 +1505,98 @@ pub(crate) mod tests {
         let (mut s, g, _) = polygon_model();
         s.app.dimensions.insert(33, (DType::Distance, 2.0));
         s.add_d(AppPtr::from_addr(33), g[2], g[0]).expect("a distance");
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    /// The segments of `x2_comsol_polygon` in the step 538: the free points 1 thru 5 at the positions of the points 2,
+    /// 4, 8, 12, and 16 of the polygon, the lines 6 thru 10 of the five segments, and a COINCIDENT of each point and
+    /// each line of its two segments.
+    fn polygon_segments() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let points = [
+            [0.0, 0.0],
+            [2.022_374_841_615_668_4, 0.0],
+            [2.322_374_841_615_668, 1.1],
+            [0.855_502_102_418_037_4, 2.002_690_916_429_311_4],
+            [0.3, 1.1],
+        ];
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (k, p) in points.iter().enumerate() {
+            let q = points[(k + 1) % points.len()];
+            s.app.shapes.insert(k + 1, Shape::Point(*p));
+            s.app.shapes.insert(k + 6, Shape::Line(*p, [q[0] - p[0], q[1] - p[1]]));
+        }
+        let g: Vec<_> = (1..=10).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        for k in 0..points.len() {
+            for (ad, point) in [(20 + 2 * k, k), (21 + 2 * k, (k + 1) % points.len())] {
+                s.app.dimensions.insert(ad, (DType::Coincident, 0.0));
+                s.add_d(AppPtr::from_addr(ad), g[point], g[k + 5])
+                    .expect("a COINCIDENT");
+            }
+        }
+        (s, g)
+    }
+
+    /// The EQUAL_DISTANCE 32 of the pairs (3, 4) and (4, 5) of the polygon segments, with the shared end 4.
+    fn add_second_equal_distance(s: &mut System<TestApp>, g: &[Id<GNode>]) -> Id<DNode> {
+        s.app.dimensions.insert(32, (DType::EqualDistance, 0.0));
+        s.add_d4(AppPtr::from_addr(32), g[2], g[3], g[3], g[4])
+            .expect("the equal distance 32")
+    }
+
+    /// The two equal sizes of `x2_comsol_polygon` in the step 538: the polygon segments, the EQUAL_DISTANCE 30 of the
+    /// pairs (2, 3) and (1, 5), and the EQUAL_DISTANCE 32.
+    pub(crate) fn polygon_pair_model() -> (System<TestApp>, Vec<Id<GNode>>, [Id<DNode>; 2]) {
+        let (mut s, g) = polygon_segments();
+        s.app.dimensions.insert(30, (DType::EqualDistance, 0.0));
+        let first = s
+            .add_d4(AppPtr::from_addr(30), g[1], g[2], g[0], g[4])
+            .expect("the equal distance 30");
+        let second = add_second_equal_distance(&mut s, &g);
+        (s, g, [first, second])
+    }
+
+    #[test]
+    fn the_two_equal_sizes_of_the_polygon_give_the_measured_start_values() {
+        let (mut s, g, d) = polygon_pair_model();
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let [first, second] = d.map(|x| s.equal_size_of_d(x).unwrap());
+        assert_eq!(s.shared_equal_end(second), Some(g[3]));
+        assert!(
+            !s.free_segment_end(g[2], first),
+            "the point 3 has an internal distance of the second size"
+        );
+        assert!(s.free_segment_end_of(g[2], &[first, second]));
+        s.equal_sizes_at_prune_start(main);
+        // The calls of `set_start_size` (0x480070) in the two passes of the prune of the step 538, measured with `gdb`:
+        // the class 3 (the EQUAL_DISTANCE 32) and then the class 2 (the EQUAL_DISTANCE 30).
+        assert_eq!(s.equal_size(second).start_value.to_bits(), 0x3ff6_4223_40ad_075f);
+        assert_eq!(s.equal_size(first).start_value.to_bits(), 0x3ff2_3e28_9628_0f23);
+        // `zero_value` (0x4832b0) gives `false` for the two (+548 is 0 and +549 is 1 at the end of the prune).
+        s.equal_sizes_at_prune_end(main);
+        assert_eq!([first, second].map(|x| s.equal_size(x).zero), [Some(false); 2]);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_one_equal_size_with_a_shared_free_segment_end() {
+        let (mut s, g) = polygon_segments();
+        let d = add_second_equal_distance(&mut s, &g);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let size = s.equal_size_of_d(d).unwrap();
+        assert!(g[2..5].iter().all(|&x| s.free_segment_end(x, size)));
+        s.equal_sizes_at_prune_start(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a configuration that is not measured")]
+    fn the_prune_stops_at_a_distance_on_an_end_of_the_two_equal_sizes() {
+        let (mut s, g, _) = polygon_pair_model();
+        s.app.dimensions.insert(33, (DType::Distance, 2.0));
+        s.add_d(AppPtr::from_addr(33), g[0], g[1]).expect("a distance");
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.equal_sizes_at_prune_start(main);
