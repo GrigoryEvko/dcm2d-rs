@@ -122,7 +122,7 @@
 //! | 0x9e3690 (line 983) | m1 | 2 (one in the tenth and one in the eleventh `re_evaluate`) | 4 | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
 //! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 (one prune in each of the tenth and the eleventh `re_evaluate`) | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
-//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each prune from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
+//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each of the first seven prunes from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
 //!
 //! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status

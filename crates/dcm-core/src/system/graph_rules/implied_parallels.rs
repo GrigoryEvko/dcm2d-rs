@@ -11,8 +11,8 @@
 //!
 //! # The path of `x2_comsol_mirror` (measured with `gdb`)
 //!
-//! In the first pass of the rules of each prune from step 516, the loop of `dimension_list` acts on its 46th d node:
-//! the COINCIDENT with the creation number 34 (the flag word +296 0x101, the property bits +284 5) between the line
+//! In the first pass of the rules of each measured prune from step 516 (the first seven), the loop of
+//! `dimension_list` acts on one d node: the COINCIDENT with the creation number 34 (the flag word +296 0x101, the property bits +284 5) between the line
 //! with the creation number 25 (parallel class 11, later 12) and the line with the creation number 2 (parallel class
 //! −1). The new PARALLEL (the creation number 99 in the first act) goes to the head of `system_dimension_list`. At the
 //! return of `make_constraint`, it has the flag word 0, the property bits 8, the rows 1, the three statuses 1, the
@@ -151,6 +151,49 @@ mod tests {
         // The PARALLEL joins the two lines, thus a second walk makes no new d node.
         assert!(!s.implied_parallels_of_the_prune(s.main));
         assert_eq!(system_kinds(&s).len(), 1);
+    }
+
+    /// A PATTERNED d node of the points 2 and 3 with a linear pattern of the line 1, and its pattern star, as in the
+    /// tests of the module `patterns::prune_guards`. With `lines`, the two ends get the type of a line after the star
+    /// is made. The result is the system and the three star d nodes.
+    fn pattern_star(lines: bool) -> (System<TestApp>, [Id<DNode>; 3]) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let g: Vec<_> = (1..=3).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        s.prepare_patterned_for_resolve(d, true);
+        if lines {
+            s.geometry_mut(g[1]).kind = GeometryKind::LINE;
+            s.geometry_mut(g[2]).kind = GeometryKind::LINE;
+        }
+        let stars = s.star_d_nodes(s.d_nodes[d].star.expect("the PATTERNED d node has its star"));
+        (s, stars)
+    }
+
+    #[test]
+    fn the_pattern_guard_of_slot_253_passes_for_a_star_of_two_points() {
+        let (mut s, stars) = pattern_star(false);
+        assert!(stars.iter().all(|&x| s.d_nodes[x].kind.0 == PATTERN_STAR_D));
+        for x in stars {
+            s.guard_pattern_implied_parallel(x);
+        }
+        assert!(!s.implied_parallels_of_the_prune(s.main));
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) of the loop of slot 253")]
+    fn the_pattern_guard_of_slot_253_stops_for_a_star_of_two_lines() {
+        let (s, stars) = pattern_star(true);
+        for x in stars {
+            s.guard_pattern_implied_parallel(x);
+        }
     }
 
     #[test]
