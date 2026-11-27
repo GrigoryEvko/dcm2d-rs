@@ -63,8 +63,8 @@ pub fn make_midstar_axis(a1: &BondGeometry, a2: &BondGeometry, root: i32, ctx: &
 /// The constructor of each ray (0x567000) reads the point with slot 169 `value(true)` (the base point of a line)
 /// and the direction with slot 172 `direction(true, true)` (slot 52, normalised one time). With `k = d1 × d2`, the
 /// lines are parallel if `|k| <= A`. Else `x = q1 + ((q2 − q1) × (d2 / k))·d1`. The flag of a far intersection
-/// (`k < 0.02` and `|x| > 1000·L/A`) has no reader in `DCM2_make_midstar_axis`.
-fn lines_intersect(a1: &BondGeometry, a2: &BondGeometry, ctx: &ViewContext) -> Option<Vec2> {
+/// (`k < 0.02` and `|x| > 1000·L/A`) has no reader in `DCM2_make_midstar_axis` and in `lpattern_value` (0x7b8f80).
+pub(crate) fn lines_intersect(a1: &BondGeometry, a2: &BondGeometry, ctx: &ViewContext) -> Option<Vec2> {
     let (q1, d1) = (a1.value(ctx), a1.direction(ctx));
     let (q2, d2) = (a2.value(ctx), a2.direction(ctx));
     let k = d1.cross(d2);

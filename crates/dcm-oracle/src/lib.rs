@@ -31,6 +31,7 @@ pub mod curves;
 pub mod elf;
 pub mod floors;
 pub mod frustum;
+pub mod generate;
 pub mod internal;
 pub mod journal;
 pub mod journal_import;

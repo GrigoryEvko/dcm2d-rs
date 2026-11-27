@@ -189,6 +189,32 @@ fn a_reference_line_stops_with_a_named_panic() {
 fn a_dd_alignment_stops_with_a_named_panic() {
     let (mut s, _, d) = system();
     s.d_nodes[d].data.dd_alignment_state = 1;
+    let _ = s.globals.options.set_key(1_038_100, 1, || false);
+    s.prepare_distance_for_resolve(d);
+}
+
+/// Without option 1038100, the plain constructor takes a dd alignment, and its slot 2 follows the PARALLEL of F and
+/// L1. COMSOL sets option 10440 to 0, as in `x2_comsol_pattern`.
+#[test]
+#[should_panic(
+    expected = "add_pattern_constraints of constrain_dd_alignment (slot 2, 0x3be880) with option 10440 off \
+                           (0x3bdbb0)"
+)]
+fn a_dd_alignment_without_the_x2d_behaviour_gets_the_plain_constructor() {
+    let (mut s, _, d) = system();
+    s.d_nodes[d].data.dd_alignment_state = 1;
+    let _ = s
+        .globals
+        .options
+        .set_key(crate::options::keys::DIRECTED_DISTANCE_MODE, 0, || false);
+    s.prepare_distance_for_resolve(d);
+}
+
+#[test]
+#[should_panic(expected = "constrain_dd_alignment (slot 2) with option 10440 on (0x3be880)")]
+fn a_dd_alignment_with_the_directed_distance_mode_stops_before_the_half_spaces() {
+    let (mut s, _, d) = system();
+    s.d_nodes[d].data.dd_alignment_state = 1;
     s.prepare_distance_for_resolve(d);
 }
 

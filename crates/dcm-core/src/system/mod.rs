@@ -536,7 +536,9 @@ pub struct System<F> {
     /// The internal equal radius d nodes (+328 and +336) of each SYMMETRIC (9) d node of two circles: slot 89
     /// (`prepare_for_resolve`, 0x413700) makes them in `system_dimension_list`, and slot 37 (`clean_up`, 0x414e50)
     /// writes null into them. A SYMMETRIC d node with no internal d node has no entry. The port keeps them here, thus
-    /// the d node has no field for them. Refer to [`rigid_star`].
+    /// the d node has no field for them. Refer to [`rigid_star`]. A PATTERNED (16) d node of two circles keeps its
+    /// internal equal radius d nodes at the same offsets (slot 89, 0x7bda80, and slot 37, 0x7bd940), thus also here.
+    /// Refer to [`pattern_star`].
     pub symmetric_equal_radii: std::collections::HashMap<Id<DNode>, [Option<Id<DNode>>; 2]>,
 }
 

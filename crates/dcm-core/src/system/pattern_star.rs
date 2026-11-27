@@ -154,12 +154,12 @@ impl<F: Application> System<F> {
     ///    the star. The port keeps no constraint loop (refer to `statuses/overdefined.rs`).
     /// 5. `DCM2_d_node::make_passive` (0x4077b0) of this, slot 29 `set_status(REDUNDANT, 0)`, the bit 0x800000 of the
     ///    dimension flags goes, and slot 258 (`set_alignment(null)`).
-    /// 6. Two circles (the types 2 and 12) get an internal EQUAL_RADIUS at +328, and two ellipses get the two equal
-    ///    radius constraints at +328 and +336, in `system_dimension_list`.
+    /// 6. Two circles (the types 2 and 12) get an internal EQUAL_RADIUS at +328, in `system_dimension_list`: refer to
+    ///    `make_patterned_equal_radii`.
     ///
     /// # Panics
     ///
-    /// For the step 6 (task B.4), and if the d node is not a PATTERNED d node.
+    /// For two ellipses (task B.4), and if the d node is not a PATTERNED d node.
     pub fn prepare_patterned_for_resolve(&mut self, d: Id<DNode>, a1: bool) {
         let star = self.make_pattern_star(d);
         let ds = self.star_d_nodes(star);
@@ -173,11 +173,52 @@ impl<F: Application> System<F> {
         self.set_d_status(d, REDUNDANT);
         self.d_nodes[d].data.flags &= !FLAG_800000;
         self.set_alignment(d);
-        let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        assert!(
-            !matches!(self.geometry(g1).kind.0, 2 | 3 | 12),
-            "the equal radius constraints of patterned_d_node::prepare_for_resolve (0x7bda80) come with task B.4"
-        );
+        self.make_patterned_equal_radii(d);
+    }
+
+    /// Step 6 of [`Self::prepare_patterned_for_resolve`] (0x7bdd3e thru 0x7bde04): the internal equal radius d nodes
+    /// of a PATTERNED d node of two circles. The d nodes go to +328 and +336 ([`System::symmetric_equal_radii`], the
+    /// same offsets as in a SYMMETRIC d node). O(1).
+    ///
+    /// 1. If g1 (the g node of the first bond) is not a circle (2), an ellipse (3), or a fixed-radius circle (12),
+    ///    the function makes nothing. Different from the SYMMETRIC d node (0x413700), no solvability state is read.
+    /// 2. Two circles (the types 2 and 12, 0x7bdd90): `make_constraint(g1, g2, EQUAL_RADIUS, system_dimension_list,
+    ///    null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0, `r9d` = 1 and the pushes 0, 1, 0, 3, 0) goes to
+    ///    +328. Its slot 51 (`initialise(0, true, false)`, 0x414740) calls slot 210 (`update_type_classes(true,
+    ///    true)`, 0x2802a0): refer to [`Self::update_type_classes_of_new_d`]. The argument a5 is true, thus
+    ///    [`Self::make_constraint`] has the prune of the identity. Only the type 6 sets bit 0 of +296, thus the prune
+    ///    does nothing for an EQUAL_RADIUS, and the sequence of the prune and slot 210 does not change the result.
+    /// 3. Two ellipses (0x7bde80) get EQUAL_MAJOR_RADIUS (44) at +328 and EQUAL_MINOR_RADIUS (45) at +336.
+    /// 4. `collect_constraint_loops(2)` (0x316130): if it is true, the new d nodes go into the constraint loop of the
+    ///    star. Then `loop_complete` (0x316910) if the loop exists. The port keeps no loop.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern` at step 1219 (the sixth `re_evaluate`): of eight PATTERNED d nodes,
+    /// only the eighth (c157, the circles c9 and c59 of the type 2) gets an EQUAL_RADIUS. It has the creation number
+    /// 263, 1 row, the flag word +296 = 0, and the internal statuses 1, 1, 1. Slot 210 runs with (1, 1), and
+    /// `modify_type_classes` (0xb32240) gives false. `prune_identity_class` (0x48d470) and `process_new_constraint`
+    /// (0x85d640) do not occur. `collect_constraint_loops(2)` gives false, and the loop of step 4 of
+    /// [`Self::prepare_patterned_for_resolve`] is not null. The solves 7 to 10 give the same path (c394, c551, c678).
+    /// The type 12 goes to the same block as the type 2: the port of the type 12 is from the disassembly only.
+    ///
+    /// # Panics
+    ///
+    /// For two ellipses: task B.4. No scenario gives them.
+    fn make_patterned_equal_radii(&mut self, d: Id<DNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        match self.geometry(g1).kind.0 {
+            2 | 12 => {}
+            3 => panic!(
+                "EQUAL_MAJOR_RADIUS and EQUAL_MINOR_RADIUS of patterned_d_node::prepare_for_resolve (0x7bde80) for two \
+                 ellipses come with task B.4"
+            ),
+            _ => return,
+        }
+        let p = self.partition_of_d(d);
+        let list = self.partitions[p].system_dimensions;
+        let radius = self.make_constraint(g1, g2, ConstraintKind::EQUAL_RADIUS, list);
+        self.update_type_classes_of_new_d(p, radius);
+        self.symmetric_equal_radii.insert(d, [Some(radius), None]);
     }
 
     /// The star of [`Self::prepare_patterned_for_resolve`]: `DCM2_pattern_star(this, unknown_list, global data,
@@ -561,15 +602,20 @@ impl<F: Application> System<F> {
     /// 1. The base `DCM2_v_node::compute_output_status` (0xb85600): `DCM2_worse_d_node_status(+216, s)`.
     /// 2. The worse of that and `DCM2_star_node::d_status` of the pattern star (+320), or of `D_UNKNOWN` (0) with no
     ///    star.
-    /// 3. The internal equal radius d nodes (+328 and +336) add their `dcm_status`. The port has none: they are only
-    ///    for circles and ellipses (refer to [`Self::prepare_patterned_for_resolve`]).
+    /// 3. The internal equal radius d nodes at +328 and then +336 ([`System::symmetric_equal_radii`], refer to
+    ///    `make_patterned_equal_radii`) add their `dcm_status` ([`Self::d_dcm_status`]).
     #[must_use]
     pub fn patterned_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
         let base = super::statuses::worse_d_node_status(self.d_nodes[d].status, s);
         let star = self.d_nodes[d]
             .star
             .map_or(0, |star| super::symmetric::star_d_status(self.s_status(star)));
-        super::statuses::worse_d_node_status(star, base)
+        let mut status = super::statuses::worse_d_node_status(star, base);
+        let radii = self.symmetric_equal_radii.get(&d).copied().unwrap_or_default();
+        for radius in radii.into_iter().flatten() {
+            status = super::statuses::worse_d_node_status(self.d_dcm_status(radius), status);
+        }
+        status
     }
 
     /// Slot 43 (`set_output_status(s, flagged)`) of a PATTERNED d node (0x7bd960) and of a star d node of a pattern
@@ -738,6 +784,82 @@ mod tests {
         assert!(s.bonds[h1].passive && s.bonds[h2].passive);
         assert_eq!(s.d_status(d), REDUNDANT);
         assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(3));
+    }
+
+    /// A system with the fixed line 1, the circles 2 and 3, a linear pattern of the line, and a PATTERNED d node of
+    /// the two circles and the pattern with the multiplier 1, as the d node c157 of `x2_comsol_pattern`.
+    fn patterned_circles() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(2, Shape::Circle([0.0, 0.0], 0.2));
+        s.app.shapes.insert(3, Shape::Circle([2.0, 2.0], 0.2));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 1);
+        let mut g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        g.push(pattern);
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_pattern_of_two_circles_gets_an_internal_equal_radius_until_the_clean_up() {
+        let (mut s, g, d) = patterned_circles();
+        let p = s.partition_of_d(d);
+        s.prepare_patterned_for_resolve(d, true);
+        let [radius, minor] = s.symmetric_equal_radii[&d];
+        let radius = radius.expect("two circles get the EQUAL_RADIUS at +328");
+        assert_eq!(minor, None, "+336 is only for two ellipses");
+        let node = &s.d_nodes[radius];
+        assert_eq!((node.kind, node.rows, node.flags), (ConstraintKind::EQUAL_RADIUS, 1, 0));
+        assert_eq!(node.bonds.map(|h| s.bonds[h].g_node), [g[1], g[2]]);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[p].system_dimensions);
+        assert_eq!(
+            system,
+            [radius, ds[2], ds[1], ds[0]],
+            "make_constraint puts the EQUAL_RADIUS at the head, after the three star d nodes"
+        );
+        assert_eq!(
+            s.d_nodes[radius].creation_number,
+            s.d_nodes[ds[2]].creation_number + 1,
+            "the next creation number after the star d nodes"
+        );
+        s.clean_up_nodes(p);
+        assert!(
+            s.symmetric_equal_radii.is_empty(),
+            "0x7bd940 writes null into +328 and +336"
+        );
+        assert!(
+            s.d_nodes.get(radius).is_none(),
+            "the clean up erases the system d nodes"
+        );
+    }
+
+    #[test]
+    fn two_patterned_points_get_no_equal_radius() {
+        let (mut s, _, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        assert!(!s.symmetric_equal_radii.contains_key(&d));
+    }
+
+    #[test]
+    fn the_output_status_of_a_pattern_of_two_circles_takes_the_status_of_its_equal_radius() {
+        let (mut s, _, d) = patterned_circles();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        s.g_nodes[star].s_status = [13; 3];
+        let radius = s.symmetric_equal_radii[&d][0].expect("the EQUAL_RADIUS");
+        s.d_nodes[radius].s_status = [13; 3];
+        assert_eq!(s.patterned_compute_output_status(d, 11), 11);
+        s.d_nodes[radius].s_status = [6; 3];
+        assert_eq!(
+            s.patterned_compute_output_status(d, 11),
+            6,
+            "NOT_CONSISTENT of the EQUAL_RADIUS is worse"
+        );
     }
 
     #[test]
