@@ -1510,7 +1510,11 @@ impl PortRunner {
         };
         let mut stop = None;
         for (index, step) in scenario.steps.iter().enumerate() {
-            if let Err(cause) = play.step(step)? {
+            // A step can panic outside `guarded`, for example in the journal guard of `PortPlay::call`: that is also a
+            // stop.
+            let outcome = catch_unwind(AssertUnwindSafe(|| play.step(step)))
+                .unwrap_or_else(|payload| Ok(Err(format!("the port panicked: {}", panic_text(payload.as_ref())))));
+            if let Err(cause) = outcome? {
                 stop = Some(Stop {
                     index,
                     op: op_name(step),
@@ -1622,7 +1626,8 @@ impl PortPlay {
     ///
     /// # Panics
     ///
-    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`).
+    /// If the journal lines of the call have no port and the journal is open (refer to `journal::api_guard`). The
+    /// step loop of [`PortRunner::run_with`] gives the panic as a [`Stop`].
     fn call(&self, name: &str, args: Vec<Value>) {
         journal::api_guard(&self.system, name);
         self.system.app.push(Entry::Call {

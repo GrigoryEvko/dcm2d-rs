@@ -250,6 +250,29 @@ fn the_journals_of_the_port_agree_with_the_records() {
     }
 }
 
+/// An API call with no port of its journal lines, in an open journal, gives a stop at its step: the panic of the
+/// journal guard does not end the test thread.
+#[test]
+fn a_call_with_no_port_of_its_lines_in_an_open_journal_is_a_stop() {
+    let scenario = Scenario::from_json(
+        r#"{
+            "name": "a_guard_in_an_open_journal",
+            "description": "A journal step, then a call with no port of its journal lines.",
+            "geometry": [{ "id": 1, "point": [0.0, 0.0] }],
+            "steps": [{ "op": "journal", "options": 1 }, { "op": "add_all" }, { "op": "get_version" }]
+        }"#,
+    )
+    .expect("read the scenario");
+    let run = PortRunner.run(&scenario).expect("run the scenario on the port");
+    let stop = run.stop.expect("the port stops at the call");
+    assert_eq!((stop.index, stop.op), (2, "get_version"));
+    assert!(
+        stop.cause.contains("DCM_get_version") && stop.cause.contains("have no port"),
+        "the cause gives the named panic of the guard: {}",
+        stop.cause
+    );
+}
+
 /// Return the number of callbacks in the log of a run.
 fn callbacks(run: &dcm_oracle::port::PortRun) -> usize {
     run.log
