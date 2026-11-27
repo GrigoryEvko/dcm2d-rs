@@ -317,6 +317,9 @@ fn census(file: &str) -> Vec<String> {
 ///
 /// `undesirable_circle_resolve` (0x913d70, task G.7, part u) moved the stop of `x2_comsol_circles` past step 896. In the
 /// steps after it, the make merges two geometry freedoms that are both defined or both fixed, as in `x2_comsol_points`.
+///
+/// The artificially fixed points of a 2D pattern (`fix_g_nodes`, 0xb42a30, task K.3, part f) moved the stop of
+/// `x2_comsol_pattern` from step 801 to step 1219. The steps after step 801 have the same merge case.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
     ("x2_comsol_fillet", &[]),
@@ -329,7 +332,10 @@ const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
         "x2_comsol_points",
         &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
     ),
-    ("x2_comsol_pattern", &[]),
+    (
+        "x2_comsol_pattern",
+        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
+    ),
 ];
 
 #[test]
