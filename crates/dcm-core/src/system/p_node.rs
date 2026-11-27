@@ -55,8 +55,11 @@
 //!
 //! The solve of a partition with p nodes calls about 40 functions of the p nodes (`gdb` hit counts in the two
 //! scenarios): `set_p_node_statuses`, `set_p_node_compute_statuses`, `mark_effectively_fixed_p_nodes`,
-//! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. They are not in the port. Thus
-//! the walk of `partition()` and `initialise_nodes` stop with `stop_at_p_nodes_in` for a partition with a p node.
+//! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. The walk of `partition()` is in
+//! the module `partition::p_nodes`, the initialise and the preprocess are in the module `p_node_solve`, and the first
+//! p node rules of `prune_overconstrained` are in the module `p_node_rules`. The p node symmetries and the steps after
+//! them have no port. Thus `prune_overconstrained` stops at `DCM2_prune_part_symmetries` with `stop_at_p_nodes_in`
+//! for a partition with a p node.
 
 use std::collections::HashMap;
 
@@ -121,7 +124,7 @@ pub const EQUAL_PARAMETER_D_OVERRIDES: &[(u16, &str, u32)] = &[
 /// Stop at a path of the p nodes that has no port.
 #[cold]
 #[track_caller]
-fn not_ported(function: &str, address: u32) -> ! {
+pub(crate) fn not_ported(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of the p nodes comes with task {CURVES}")
 }
 
@@ -160,6 +163,14 @@ pub struct PNode {
     pub terms: Vec<PTerm>,
     /// The application EQUAL_PARAMETER d nodes (the array +168), the newest first
     pub equal_parameters: Vec<Id<DNode>>,
+    /// The walk flag of `partition()` (the flag word +32 with the flag of `DCM2_all_associated`)
+    pub walk: bool,
+    /// The parametric end (+216, `set_parametric_end`, 0x854120). The constructor and `initialise_before_preprocess`
+    /// (0x858500) write 0. `on_the_end` (0x8544a0) tests for 1 and 2.
+    pub parametric_end: i32,
+    /// The bond +120: the first bond of the PARAMETER_VALUE d node of `make_parameter_bond` (0x858440). The clean up
+    /// of the g node (`DCM2_p_node::clean_up`, 0x856840) writes null.
+    pub parameter_bond: Option<Id<Bond>>,
 }
 
 impl Linked for PNode {
@@ -277,7 +288,7 @@ impl<F: Application> System<F> {
     /// 5. A new p node (0x856ec0) in the p node list of `g` (+184). Refer to `new_p_node`.
     /// 6. The inline copy of `DCM2_p_node::initialise` (0x856fd0): `DCM2_s_node::set_status_slots_from_current`
     ///    (0x9d6530, measured: not the p node override 0x857070), the statuses +252 and +260 from +256 if the PGM solve
-    ///    iteration (manager +2224) is 1, and the counters of `count_p_node`.
+    ///    iteration (manager +2224) is 1, and the counters. Refer to [`Self::initialise_p_node`].
     /// 7. The application pointer +192, the bit 0 of +184 (and the bit 6 cleared for a pointer that is not null), and
     ///    the bit 3 of +184.
     ///
@@ -313,12 +324,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let p = self.new_p_node(h);
-        self.p_status_slots_from_current(p);
-        if self.solve_iteration == 1 {
-            let node = &mut self.p_nodes.nodes[p];
-            node.previous_status = [node.status; 2];
-        }
-        self.count_p_node(p);
+        self.initialise_p_node(p);
         self.set_p_node_application(p, ap);
         Some(p)
     }
@@ -362,12 +368,7 @@ impl<F: Application> System<F> {
             return None;
         }
         let p = self.new_p_node(h);
-        self.p_status_slots_from_current(p);
-        if self.solve_iteration == 1 {
-            let node = &mut self.p_nodes.nodes[p];
-            node.previous_status = [node.status; 2];
-        }
-        self.count_p_node(p);
+        self.initialise_p_node(p);
         Some((p, true))
     }
 
@@ -387,18 +388,28 @@ impl<F: Application> System<F> {
     ///
     /// For a type other than 46 (`PARAMETER_VALUE`), the h node of `d` on `g` (the first h node if `g` is its g node,
     /// else the second) gives its p node (+88) if the parametric g node of that p node is `g`. Else, if the d node
-    /// has no bit 0x10 in +296, the result is null.
+    /// has no bit 0x10 in +296, the result is null. Else (also for the type 46), the search:
+    ///
+    /// 1. `an_internal_equal_parameter_value` (0x40caa0: the handler +288 is not null and the type is 46) with `g`
+    ///    as the g node of the first h node gives `equal_para_pnode`.
+    /// 2. Slot 78 (`var_para_d_node`, the base function 0x270ba0) gives null for each d node of the port. Then the
+    ///    type 46 with a `g` that is not the g node of the first h node gives null.
+    /// 3. The walk of the p node list of slot 63 of `g` (`original`, 0x5eef90), from the head: for the type 46, the
+    ///    first p node whose bond +120 ([`PNode::parameter_bond`]) is a bond of `d`, else the first p node whose bond
+    ///    is a bond of `d`. With no such node, the result is null.
+    ///
+    /// The search occurs for a d node whose p node `DCM_erase_p` erased: the bit 0x10 stays on the d node.
     ///
     /// # Panics
     ///
-    /// For the other paths: an internal equal parameter value (`an_internal_equal_parameter_value`, 0x40b6c0), slot
-    /// 624 of the d node, the type 46, and the walk of the p node list of the parametric owner (slot 504) of `g`.
+    /// For an internal equal parameter value (step 1): `equal_para_pnode` has no port.
     #[must_use]
     pub fn existing_p_node(&self, g: Id<GNode>, d: Id<DNode>) -> Option<Id<PNode>> {
         let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        let first = self.bonds[h1].g_node;
         if node.kind.0 != 46 {
-            let [h1, h2] = node.bonds;
-            let h = if g == self.bonds[h1].g_node { h1 } else { h2 };
+            let h = if g == first { h1 } else { h2 };
             if let Some(&p) = self.p_nodes.by_bond.get(&h)
                 && self.parametric(p) == g
             {
@@ -408,11 +419,28 @@ impl<F: Application> System<F> {
                 return None;
             }
         }
-        not_ported(
-            "the search of DCM2_g_node::parameter_node(d) for a d node with a p node on a different bond or of the \
-             type 46",
-            0x85_4dc0,
-        )
+        if node.kind.0 == 46 && node.equal.is_some() && g == first {
+            not_ported(
+                "equal_para_pnode of an internal equal parameter value in DCM2_g_node::parameter_node(d)",
+                0x85_4dc0,
+            );
+        }
+        if node.kind.0 == 46 && g != first {
+            return None;
+        }
+        let owner = self.split_original(g);
+        let list = self.p_nodes.by_g.get(&owner)?;
+        let of_d = |bond: Id<Bond>| self.bonds.get(bond).is_some_and(|b| b.d_node == d);
+        crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, *list)
+            .into_iter()
+            .find(|&p| {
+                let q = &self.p_nodes.nodes[p];
+                if node.kind.0 == 46 {
+                    q.parameter_bond.is_some_and(of_d)
+                } else {
+                    of_d(q.bond)
+                }
+            })
     }
 
     /// `DCM2_p_node::DCM2_p_node(h, list, globals, data)` (0x856ec0) on the bond `h`: a new p node at the head of the
@@ -445,40 +473,15 @@ impl<F: Application> System<F> {
             previous_status: [0, 0],
             terms: Vec::new(),
             equal_parameters: Vec::new(),
+            walk: false,
+            parametric_end: 0,
+            parameter_bond: None,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);
         let d = self.bonds[h].d_node;
         self.d_nodes[d].flags |= D_HAS_P_NODE;
         p
-    }
-
-    /// `DCM2_s_node::set_status_slots_from_current()` (0x9d6530) of the p node `p`: the internal status of the apply
-    /// state goes into the three statuses and the two stored statuses. O(1).
-    fn p_status_slots_from_current(&mut self, p: Id<PNode>) {
-        let k = status_slot(self.globals.apply_state.0);
-        let node = &mut self.p_nodes.nodes[p];
-        let current = node.s_status[k];
-        node.s_status = [current; 3];
-        node.stored_status = [current; 2];
-    }
-
-    /// The counters of `DCM2_p_node::initialise` (0x856fd0, also inline in `parameter_node`): the bit 1 of +184 is
-    /// cleared. A node with a fixed state that is not 0 adds 1 to +136, and also to +140 with the bit 0 of +184. A
-    /// fixed node adds 1 to +144. The counters are the global data of the partition of the node (+56). O(1).
-    fn count_p_node(&mut self, p: Id<PNode>) {
-        let partition = self.partition_of_p(p);
-        let node = &mut self.p_nodes.nodes[p];
-        node.flags &= !INCREMENTAL;
-        let counts = &mut self.partitions[partition].global_data.p_nodes;
-        if node.fixed == FixedState::FIXED {
-            counts.fixed += 1;
-        } else {
-            counts.free += 1;
-            if node.flags & APPLICATION != 0 {
-                counts.application += 1;
-            }
-        }
     }
 
     /// `DCM2_combination_ok_for_p_node(g, d)` (0x856090): `true` if the d node `d` can have a p node on the geometry
@@ -604,19 +607,7 @@ impl<F: Application> System<F> {
         let node = &self.p_nodes.nodes[p];
         let to_fixed = node.fixed != FixedState::FIXED;
         if node.flags & APPLICATION == 0 {
-            let counts = &mut self.partitions[partition].global_data.p_nodes;
-            let node = &mut self.p_nodes.nodes[p];
-            if to_fixed {
-                node.fixed = FixedState::FIXED;
-                node.flags |= FIXED_BIT;
-                counts.fixed += 1;
-                counts.free -= 1;
-            } else {
-                node.fixed = FixedState::FREE;
-                node.flags &= !FIXED_BIT;
-                counts.fixed -= 1;
-                counts.free += 1;
-            }
+            self.fix_internal_p_node(p);
             self.re_evaluate_checker = None;
             self.dynamic_checker = None;
             return;
@@ -670,7 +661,7 @@ impl<F: Application> System<F> {
     /// 3. The dimension data of the d node of the h node is not single-geometry data (slot 48), thus
     ///    `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0): if `help_point_available(g)`, the help object of the
     ///    end of `g` gets 0 at +28.
-    /// 4. The object +120 is null in the port.
+    /// 4. The object +120 ([`PNode::parameter_bond`]): the port stops if it is not null.
     /// 5. `erase_multi_way_constraints(p)` (0x63a820): the EQUAL_PARAMETER d nodes of the bond list of the g node
     ///    (and of its dormant list, which the port does not have) whose slot 180 or 181 is `p`.
     /// 6. An application node with no bit 6 sends `erased_node(5, p, ap)`.
@@ -679,9 +670,15 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If an EQUAL_PARAMETER d node of the bond list of the g node has `p` (step 5): the erase of that d node
-    /// (`DCM2_equal_parameter_d_node::erase`, 0x46a9b0) has no port.
+    /// (`DCM2_equal_parameter_d_node::erase`, 0x46a9b0) has no port. Also for an object +120 (step 4).
     pub(crate) fn erase_p_node(&mut self, p: Id<PNode>) {
         let h = self.p_nodes.nodes[p].bond;
+        if self.p_nodes.nodes[p].parameter_bond.is_some() {
+            not_ported(
+                "DCM2_p_node::erase of a p node with a PARAMETER_VALUE d node (the object +120)",
+                0x85_7eb0,
+            );
+        }
         self.p_nodes.by_bond.remove(&h);
         let (d, g) = (self.bonds[h].d_node, self.bonds[h].g_node);
         self.unlock_help_point(d, g);
@@ -735,12 +732,14 @@ impl<F: Application> System<F> {
     ///
     /// `DCM2_p_node::clean_up`: the fields +120 and +128 become null, the d node of the bond loses the bits 0x20,
     /// 0x40, and 0x80 of +296, and `DCM2_d_node::unlock_help_points(d, g)` (0x8566f0) writes 0 into +28 of the help
-    /// object of the end of `g`. Then +152 and +160 become null. The port keeps no field +120 to +160.
+    /// object of the end of `g`. Then +152 and +160 become null. Of the fields +120 to +160, the port keeps only +120
+    /// ([`PNode::parameter_bond`]).
     pub(crate) fn clean_up_p_nodes_of_g(&mut self, g: Id<GNode>) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
         };
         for p in crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            self.p_nodes.nodes[p].parameter_bond = None;
             let h = self.p_nodes.nodes[p].bond;
             let d = self.bonds[h].d_node;
             self.d_nodes[d].flags &= !0xE0;
@@ -1244,6 +1243,29 @@ mod tests {
     }
 
     #[test]
+    fn a_d_node_whose_p_node_was_erased_gets_a_new_p_node_after_the_search() {
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        let p = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
+        let other = s.parameter_node(AppPtr::from_addr(21), g[0], d11).expect("a p node");
+        s.erase_application_p_node(p);
+        let _ = s.app.take_log();
+        assert_eq!(s.d_nodes[d10].flags & D_HAS_P_NODE, D_HAS_P_NODE, "the bit stays");
+        // The search walks the list of the ellipse: the p node of d11 is not a p node of d10.
+        assert_eq!(s.existing_p_node(g[0], d10), None);
+        assert_eq!(s.existing_p_node(g[0], d11), Some(other));
+        let q = s
+            .parameter_node(AppPtr::from_addr(22), g[0], d10)
+            .expect("a new p node");
+        assert_ne!(q, other);
+        assert_eq!(s.p_nodes.nodes[q].app, AppPtr::from_addr(22));
+        assert!(s.app.take_log().is_empty());
+        // A p node that is not on the bond of the d node: the search finds it in the list of the ellipse.
+        let h = s.p_nodes.nodes[q].bond;
+        s.p_nodes.by_bond.remove(&h);
+        assert_eq!(s.existing_p_node(g[0], d10), Some(q));
+    }
+
+    #[test]
     fn a_term_goes_into_each_equation_and_a_second_add_removes_it() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.parameter_node(AppPtr::from_addr(20), g[0], d10).expect("a p node");
@@ -1266,8 +1288,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the walk of partition() of a partition with p nodes (0x6ac5a0)")]
-    fn a_solve_with_a_p_node_stops_in_the_walk_of_partition() {
+    #[should_panic(
+        expected = "prune_fixed_p_node_symmetries in DCM2_prune_part_symmetries (0xa9b8d0) of a partition with p nodes \
+                    (0xa90120)"
+    )]
+    fn a_solve_with_a_p_node_stops_at_the_p_node_symmetries() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.

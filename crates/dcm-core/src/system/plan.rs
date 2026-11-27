@@ -230,7 +230,8 @@ impl<F: Application> System<F> {
     /// - `DCM2_artificially_fixed::do_fix` (0xb43ef0): `fix_g_nodes` (0xb42a30) returns 0 at once if
     ///   `resolved_list` is empty (decompiled lines 184 to 190), and the preparation moves each node into
     ///   `unknown_list`. `fix_p_nodes` (0xb41320) acts only on the TANGENT d nodes of +144 with a normal d node (slot
-    ///   212), which the slice does not have.
+    ///   212), which the slice does not have. `gdb` measured a call for each partition. The port stops after
+    ///   `prepare_for_resolve` for a partition with p nodes.
     /// - `unfix_and_resolve`: no drag, no fixed spline freedom, no artificially fixed node.
     /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
     ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
@@ -260,6 +261,8 @@ impl<F: Application> System<F> {
         if !self.prepare_for_resolve_with(p, list, first) {
             return false;
         }
+        // `fix_p_nodes` (0xb41320) of `do_fix` and the p node steps after it have no port.
+        self.stop_at_p_nodes_in(p, "DCM2_artificially_fixed::fix_p_nodes in do_fix", 0xb4_1320);
         self.partitions[p].plan.byte_2660 = false;
         let second = jiggle && (!first || self.partitions[p].global_data.fixed != 0);
         if second {
