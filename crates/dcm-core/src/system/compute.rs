@@ -392,7 +392,15 @@ impl<F: Application> System<F> {
         b.minimum = self.is_a_minimum(d);
         b.kind = dn.kind;
         if gg.kind == GeometryKind::ELLIPSE {
-            not_ported("the ellipse case of DCM2_d_node::load_into_bond", 0x68_2450, "B.3");
+            // 0x682450, decompiled lines 234 to 247: +129 is 1 for a CONCENTRIC, else slot 82 (0x3fe240, `false`).
+            // With a value: +88 gets the result of `effective_value`, +72 gets +64, and +80 gets `solved_value`.
+            self.stop_at_override(d, 82);
+            b.to_centre = dn.kind == ConstraintKind::CONCENTRIC;
+            if with_value {
+                b.value_valid = ok;
+                b.effective_value = b.value;
+                b.solved_value = self.solved_value(d);
+            }
         }
         b.circle_root = dn.circle_roots[0];
         if with_value && dn.rows > 1 {
@@ -421,8 +429,14 @@ impl<F: Application> System<F> {
     ///
     /// A d node type outside the two masks (0x50F7 for the types 0 to 14, 0x42_8300_01BF for the types 40 to 78)
     /// gives the root 0. Without bit 2 of d node +296: [`Self::rigid_set_g_root`]. With it: a solver `(1, ok)`
-    /// with +1656 = 0, the loader with no value, and `root()`.
+    /// with +1656 = 0, the loader with no value, and `root()`. The flag `ok` is null.
     pub fn g_g_root(&mut self, h: Id<Bond>) -> i32 {
+        self.g_g_root_keep(h, None)
+    }
+
+    /// [`Self::g_g_root`] with the flag `ok` of the caller (a `bool *`, solver +1648): a root construction can write
+    /// `false` into it (for example `root_from_one` before `DCM2_r_p_pa`).
+    pub fn g_g_root_keep(&mut self, h: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let d = self.bonds[h].d_node;
         let t = self.d_nodes[d].kind.0;
         let allowed = match u32::try_from(t) {
@@ -434,12 +448,12 @@ impl<F: Application> System<F> {
             return 0;
         }
         if self.d_nodes[d].flags & 4 == 0 {
-            return self.rigid_set_g_root(h);
+            return self.rigid_set_g_root_keep(h, ok);
         }
         let (b, _) = self.load_into_bond(h, false);
         let mut solver = GeometrySolver::new(vec![b]);
         solver.apply = false;
-        let root = solver.root();
+        let root = root_with_flag(&mut solver, ok);
         self.store_bond_roots(h, &solver.bonds[0]);
         root
     }
@@ -509,13 +523,18 @@ impl<F: Application> System<F> {
 
     /// The root of one bond as a rigid body: `DCM2_rigid_set_g_root(h, b, null, ok)` (0x944840). The solver
     /// `(1, ok)` (0x58a880) writes the word 257 at +1656, thus +1656 = 1 and +1657 = 1. Then the loader with no value
-    /// and `root()`.
+    /// and `root()`. The flag `ok` is null.
     pub fn rigid_set_g_root(&mut self, h: Id<Bond>) -> i32 {
+        self.rigid_set_g_root_keep(h, None)
+    }
+
+    /// [`Self::rigid_set_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).
+    pub fn rigid_set_g_root_keep(&mut self, h: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let (b, _) = self.load_into_bond(h, false);
         let mut solver = GeometrySolver::new(vec![b]);
         solver.apply = true;
         solver.translate_only = true;
-        let root = solver.root();
+        let root = root_with_flag(&mut solver, ok);
         self.store_bond_roots(h, &solver.bonds[0]);
         root
     }
@@ -536,12 +555,21 @@ impl<F: Application> System<F> {
     ///
     /// For an ellipse and for an ellipse partner in step 2 (task B.3).
     pub fn g_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        self.g_g_g_root_keep(h1, h2, None)
+    }
+
+    /// [`Self::g_g_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::g_g_g_root`].
+    pub fn g_g_g_root_keep(&mut self, h1: Id<Bond>, h2: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let n = self.bonds[h1].g_node;
         if self.geometry(n).kind == GeometryKind::ELLIPSE {
             not_ported("DCM2_ellipse_set_g_g_root", 0x61_3dc0, "B.3");
         }
         if !self.a_variable_circle(n) {
-            return self.rigid_set_g_g_root(h1, h2, false);
+            return self.rigid_set_g_g_root_keep(h1, h2, false, ok);
         }
         let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;
         if u32::try_from(rows(h1) + rows(h2)).ok() != Some(self.g_nodes[n].freedoms) {
@@ -577,6 +605,15 @@ impl<F: Application> System<F> {
     ///
     /// For two circle partners (`common_line_for_pp_pp_translate`, task G.7).
     pub fn rigid_set_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>, tr: bool) -> i32 {
+        self.rigid_set_g_g_root_keep(h1, h2, tr, None)
+    }
+
+    /// [`Self::rigid_set_g_g_root`] with the flag `ok` of the caller (refer to [`Self::g_g_root_keep`]).
+    ///
+    /// # Panics
+    ///
+    /// For the stop of [`Self::rigid_set_g_g_root`].
+    pub fn rigid_set_g_g_root_keep(&mut self, h1: Id<Bond>, h2: Id<Bond>, tr: bool, ok: Option<&mut bool>) -> i32 {
         let (b1, _) = self.load_into_bond(h1, false);
         let (b2, _) = self.load_into_bond(h2, false);
         let circle = |s: &Self, h: Id<Bond>| {
@@ -593,7 +630,7 @@ impl<F: Application> System<F> {
         let mut solver = GeometrySolver::new(vec![b1, b2]);
         solver.apply = true;
         solver.translate_only = tr;
-        let root = solver.root();
+        let root = root_with_flag(&mut solver, ok);
         self.store_bond_roots(h1, &solver.bonds[0]);
         self.store_bond_roots(h2, &solver.bonds[1]);
         root
@@ -1507,10 +1544,11 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node gets the status `RESOLVED`.
     ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
     /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
-    ///    writes the same d status again, and calls `initialise(false, a1)` and `reset_all_locked_help` of the
-    ///    dimension data. These two have no effect with no help point and with the roots kept. A d node with a help
-    ///    object goes to `reset_dimension_help_points` (`system/ellipse.rs`), which stops where the reset changes
-    ///    something.
+    ///    writes the same d status again, and calls slot 17 (`reset_help_points(false, a1)`) and slot 20
+    ///    (`reset_all_locked_help`) of the dimension data. These two have no effect with no help point. A d node with
+    ///    a help object goes to `reset_dimension_help_points` (`system/ellipse.rs`). The original then calls
+    ///    `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
+    ///    `system_dimension_list` (+144): each d node gets [`Self::reset_d_status`] and the help points.
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
     ///    that the port does not keep.
@@ -1533,10 +1571,17 @@ impl<F: Application> System<F> {
                 self.equal_distance_reset_for_compute(d);
             } else {
                 self.stop_at_override(d, 189);
-                self.reset_dimension_help_points(d, a1);
+                self.reset_dimension_help_points(p, d, a1);
             }
         }
         self.reset_d_statuses(p);
+        // `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
+        // `system_dimension_list` (+144): `DCM2_v_node::reset_status`, then the help points.
+        for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions) {
+            self.stop_at_override(d, 189);
+            self.reset_d_status(d);
+            self.reset_dimension_help_points(p, d, a1);
+        }
         self.reset_e_statuses(p);
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -1567,6 +1612,18 @@ impl<F: Application> System<F> {
         self.do_the_compute(p, jiggled, incremental);
         !self.user_abort(false)
     }
+}
+
+/// Run `root()` of a solver with the flag `ok` of the caller at +1648: the solver starts with the value of the flag,
+/// and the flag gets the value of the solver after the root. With no flag, the solver has a null pointer. O(1) plus the
+/// root.
+fn root_with_flag(solver: &mut GeometrySolver, ok: Option<&mut bool>) -> i32 {
+    solver.flag = ok.as_deref().copied();
+    let root = solver.root();
+    if let (Some(ok), Some(value)) = (ok, solver.flag) {
+        *ok = value;
+    }
+    root
 }
 
 mod circles;

@@ -199,7 +199,7 @@ impl GeometrySolver {
             }
             84 => {
                 self.clear_flag();
-                not_ported("DCM2_r_pa_p", 0x78_9d00, "G.7")
+                super::ellipse::r_pa_p(&mut self.bonds[0])
             }
             28 => r_l_p(b),
             29 | 44 => {

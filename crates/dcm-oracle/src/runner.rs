@@ -15,7 +15,7 @@ use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
-use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step};
+use crate::scenario::{Drag, EnumValue, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER};
 
 /// A node of the library, by the kind of its pointer.
 #[derive(Clone, Copy, Debug)]
@@ -286,6 +286,17 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
                 need_dimension(*dimension, "help_parameter")?;
             }
             Step::HelpParameters { dimension } => need_dimension(*dimension, "help_parameters")?,
+            Step::ApplicationPointer { id } => need(*id, Accept::Nodes, "application_pointer")?,
+            Step::ChangePointer { id, .. } => need(*id, Accept::Nodes, "change_pointer")?,
+            Step::LastEvaluationType { id: Some(id) } => need(*id, Accept::Nodes, "last_evaluation_type")?,
+            Step::AllBehaviourVersions { n } => {
+                if usize::try_from(*n).is_ok_and(|n| n > VERSION_BUFFER) {
+                    return Err(Error::new(format!(
+                        "the step all_behaviour_versions has n = {n}. Give {VERSION_BUFFER} or less: the buffer has \
+                         room for {VERSION_BUFFER} versions"
+                    )));
+                }
+            }
             Step::SplineEvaluator {
                 geometry, derivatives, ..
             } => {
@@ -585,6 +596,31 @@ impl Play<'_> {
                     unsafe { (api.spline_evaluator)(ds, g, *parameter, *derivatives, side, values.as_mut_ptr()) }
                 });
                 self.finish_return(Some(int(result.0)), vec![Value::doubles(&values)]);
+            }
+            Step::ApplicationPointer { id } => self.application_pointer(*id),
+            Step::ChangePointer { id, app } => self.change_pointer(*id, *app),
+            Step::LastEvaluationType { id } => self.last_evaluation_type(*id),
+            Step::GetVersion => self.get_version(),
+            Step::BehaviourVersion => self.behaviour_version(),
+            Step::SetBehaviourVersion { version } => {
+                let info = version_info(*version);
+                let args = version.iter().copied().map(int).collect();
+                // SAFETY: `ds` is active. The struct goes by value.
+                self.int_call("DCM_set_behaviour_version", args, || unsafe {
+                    (api.set_behaviour_version)(ds, info).0
+                });
+            }
+            Step::AllBehaviourVersions { n } => self.all_behaviour_versions(*n),
+            Step::OptionQuery { key, default } => {
+                let (name, query) = if *default {
+                    ("DCM_option_default", api.option_default)
+                } else {
+                    ("DCM_option_state", api.option_state)
+                };
+                let mut value: c_int = -7;
+                // SAFETY: `ds` is active, and `value` is one writable `int`.
+                let result = self.call(name, vec![int(*key)], || unsafe { query(ds, *key, &raw mut value) });
+                self.finish_return(Some(int(result.0)), vec![int(value)]);
             }
             Step::Snapshot => {
                 with_session(|session| {
@@ -1022,4 +1058,191 @@ impl Play<'_> {
         self.finish_return(Some(int(result.0)), vec![int(outcome.0)]);
         Ok(())
     }
+}
+
+/// The steps of the accessors: `application_pointer`, `change_pointer`, and `last_evaluation_type`.
+impl Play<'_> {
+    /// Return the live node of an id, or record why the runner does not do the step. The port runner writes the same
+    /// texts.
+    fn live_node(&self, id: u32, op: &str) -> Option<NodePtr> {
+        match self.nodes.get(&id).copied() {
+            Some(node) if !node.raw().is_null() => Some(node),
+            Some(_) => {
+                not_done(op, format!("the library gave a null node for {id}"));
+                None
+            }
+            None => {
+                not_done(op, format!("the node {id} is not in the system"));
+                None
+            }
+        }
+    }
+
+    /// The step `application_pointer`: `DCM_application_*_pointer` by the kind of the node.
+    fn application_pointer(&self, id: u32) {
+        let Some(node) = self.live_node(id, "application_pointer") else {
+            return;
+        };
+        let (api, ds) = (self.api, self.ds);
+        let (name, run): (&str, Box<dyn FnOnce() -> *mut c_void>) = match node {
+            // SAFETY (each closure): `ds` is active, and the node is an active node of it of the kind of the function.
+            NodePtr::G(g) => (
+                "DCM_application_g_pointer",
+                Box::new(move || unsafe { (api.application_g_pointer)(ds, g) }),
+            ),
+            NodePtr::D(d) => (
+                "DCM_application_d_pointer",
+                Box::new(move || unsafe { (api.application_d_pointer)(ds, d) }),
+            ),
+            NodePtr::R(r) => (
+                "DCM_application_r_pointer",
+                Box::new(move || unsafe { (api.application_r_pointer)(ds, r) }),
+            ),
+            NodePtr::V(v) => (
+                "DCM_application_v_pointer",
+                Box::new(move || unsafe { (api.application_v_pointer)(ds, v) }),
+            ),
+            NodePtr::E(e) => (
+                "DCM_application_e_pointer",
+                Box::new(move || unsafe { (api.application_e_pointer)(ds, e) }),
+            ),
+            NodePtr::P(p) => (
+                "DCM_application_p_pointer",
+                Box::new(move || unsafe { (api.application_p_pointer)(ds, p) }),
+            ),
+        };
+        let pointer = self.call(name, vec![pointer_value(node.raw())], run);
+        self.finish_return(Some(pointer_value(pointer)), Vec::new());
+    }
+
+    /// The step `change_pointer`: `DCM_change_*_pointer` by the kind of the node, with the application pointer of the
+    /// id `app`.
+    fn change_pointer(&self, id: u32, app: u32) {
+        let Some(node) = self.live_node(id, "change_pointer") else {
+            return;
+        };
+        let (api, ds, to) = (self.api, self.ds, app_pointer(app));
+        let (name, run): (&str, Box<dyn FnOnce()>) = match node {
+            // SAFETY (each closure): `ds` is active, and the node is an active node of it of the kind of the function.
+            // The scenario changes the pointer back before a callback of the node.
+            NodePtr::G(g) => (
+                "DCM_change_g_pointer",
+                Box::new(move || unsafe { (api.change_g_pointer)(ds, g, to) }),
+            ),
+            NodePtr::D(d) => (
+                "DCM_change_d_pointer",
+                Box::new(move || unsafe { (api.change_d_pointer)(ds, d, to) }),
+            ),
+            NodePtr::R(r) => (
+                "DCM_change_r_pointer",
+                Box::new(move || unsafe { (api.change_r_pointer)(ds, r, to) }),
+            ),
+            NodePtr::V(v) => (
+                "DCM_change_v_pointer",
+                Box::new(move || unsafe { (api.change_v_pointer)(ds, v, to) }),
+            ),
+            NodePtr::E(e) => (
+                "DCM_change_e_pointer",
+                Box::new(move || unsafe { (api.change_e_pointer)(ds, e, to) }),
+            ),
+            NodePtr::P(p) => (
+                "DCM_change_p_pointer",
+                Box::new(move || unsafe { (api.change_p_pointer)(ds, p, to) }),
+            ),
+        };
+        self.void_call(name, vec![pointer_value(node.raw()), Value::App(app)], run);
+    }
+
+    /// The step `last_evaluation_type`: `DCM_last_evaluation_type`, or `DCM_last_evaluation_type_*` by the kind of the
+    /// node.
+    fn last_evaluation_type(&self, id: Option<u32>) {
+        let (api, ds) = (self.api, self.ds);
+        let Some(id) = id else {
+            // SAFETY: `ds` is active.
+            self.int_call("DCM_last_evaluation_type", Vec::new(), || unsafe {
+                (api.last_evaluation_type)(ds).0
+            });
+            return;
+        };
+        let Some(node) = self.live_node(id, "last_evaluation_type") else {
+            return;
+        };
+        let (name, run): (&str, Box<dyn FnOnce() -> c_int>) = match node {
+            // SAFETY (each closure): `ds` is active, and the node is an active node of it of the kind of the function.
+            NodePtr::G(g) => (
+                "DCM_last_evaluation_type_g",
+                Box::new(move || unsafe { (api.last_evaluation_type_g)(ds, g).0 }),
+            ),
+            NodePtr::D(d) => (
+                "DCM_last_evaluation_type_d",
+                Box::new(move || unsafe { (api.last_evaluation_type_d)(ds, d).0 }),
+            ),
+            NodePtr::R(r) => (
+                "DCM_last_evaluation_type_r",
+                Box::new(move || unsafe { (api.last_evaluation_type_r)(ds, r).0 }),
+            ),
+            NodePtr::V(v) => (
+                "DCM_last_evaluation_type_v",
+                Box::new(move || unsafe { (api.last_evaluation_type_v)(ds, v).0 }),
+            ),
+            NodePtr::E(e) => (
+                "DCM_last_evaluation_type_e",
+                Box::new(move || unsafe { (api.last_evaluation_type_e)(ds, e).0 }),
+            ),
+            NodePtr::P(p) => (
+                "DCM_last_evaluation_type_p",
+                Box::new(move || unsafe { (api.last_evaluation_type_p)(ds, p).0 }),
+            ),
+        };
+        self.int_call(name, vec![pointer_value(node.raw())], run);
+    }
+
+    /// The step `get_version`: `DCM_get_version`. The struct holds −1 at the start.
+    fn get_version(&self) {
+        let (api, ds) = (self.api, self.ds);
+        let mut info = version_info([-1; 3]);
+        // SAFETY: `ds` is active, and `info` is one writable struct.
+        self.call("DCM_get_version", Vec::new(), || unsafe {
+            (api.get_version)(ds, &raw mut info)
+        });
+        self.finish_return(None, version_values(&info));
+    }
+
+    /// The step `behaviour_version`: `DCM_get_behaviour_version`. The struct holds −1 at the start.
+    fn behaviour_version(&self) {
+        let (api, ds) = (self.api, self.ds);
+        let mut info = version_info([-1; 3]);
+        // SAFETY: `ds` is active, and `info` is one writable struct.
+        let result = self.call("DCM_get_behaviour_version", Vec::new(), || unsafe {
+            (api.get_behaviour_version)(ds, &raw mut info)
+        });
+        self.finish_return(Some(int(result.0)), version_values(&info));
+    }
+
+    /// The step `all_behaviour_versions`: `DCM_get_all_behaviour_versions` with a buffer of [`VERSION_BUFFER`]
+    /// versions, each −1 at the start.
+    fn all_behaviour_versions(&self, n: c_int) {
+        let (api, ds) = (self.api, self.ds);
+        let mut buffer = [version_info([-1; 3]); VERSION_BUFFER];
+        // SAFETY: `ds` is active, and the buffer has room for the versions that the library copies: `n` is
+        // `VERSION_BUFFER` or less (`validate_steps`), and a negative `n` copies all the versions, one in 78.3.0.
+        let result = self.call("DCM_get_all_behaviour_versions", vec![int(n)], || unsafe {
+            (api.get_all_behaviour_versions)(ds, n, buffer.as_mut_ptr())
+        });
+        self.finish_return(Some(int(result)), buffer.iter().flat_map(version_values).collect());
+    }
+}
+
+/// Return the C struct of a version.
+const fn version_info(version: [c_int; 3]) -> ffi::DCM_version_info {
+    ffi::DCM_version_info {
+        major: version[0],
+        minor: version[1],
+        patch: version[2],
+    }
+}
+
+/// Return the three log values of a version: the major, minor, and patch values.
+pub(crate) fn version_values(info: &ffi::DCM_version_info) -> Vec<Value> {
+    [info.major, info.minor, info.patch].map(int).to_vec()
 }
