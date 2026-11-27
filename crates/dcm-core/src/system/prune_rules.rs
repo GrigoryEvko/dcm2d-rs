@@ -17,13 +17,10 @@
 //! | 571 | `process_normal_constraints` (0x73e7f0) | +96 is not 0 | the same |
 //! | 599 | `DCM2_between_fixed::mark_defined_t_nodes` (0x25cab0) | t nodes | the port has no t node |
 //! | 601, 1079 | `DCM2_make_t_node_implications` (0xb0fb60) | `use_t_nodes` | the port has no t node and no backdoor for the manager globals byte +16 |
-//! | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 | `count_geometry` stops for the types 18 to 21 |
-//! | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of the set counts +104, +108, and +112 is not 0 | `count_geometry` stops for the types 7 to 9 |
+//! | 403, 660, 666, 909, 1314, 2099 | the rules of the geometry counts | refer to `guard_geometry_count_rules` | `assert_counted_geometry` (module `prepare`) and the guard |
 //! | 684 | `DCM2_prune_identical_equal_distances` (0x8c59b0) | the EQUAL_DISTANCE count (+60) is not 0 | the shape guard `assert_measured_equal_size` (module `equal_distance`) |
 //! | 789 | `DCM2_identities_implied_by_equal_distances` (0x8c9180) | +60 is not 0 | the same |
-//! | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the count +20 (the type 4) is not 0 | `count_geometry` stops for the type 4 |
 //! | 931 | `create_lines_between_equal_dist_ends` (0x4785a0) | +60 is more than 0 | the shape guard `assert_measured_equal_size` |
-//! | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 | `count_geometry` stops for the types 18 to 21 |
 //! | 1368, 1501 | `DCM2_merge_equal_distance` (0x8b6a80) | +60 is more than 1 | the shape guard `assert_measured_equal_size` |
 //!
 //! `DCM2_tan_tan_par_alignments` (0x267a60, line 608) runs only after a rule of the lines 684 to 879 gives `true`.
@@ -98,6 +95,45 @@ impl<F: Application> System<F> {
     fn use_type_classes(&self) -> bool {
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+    }
+
+    /// The guard of the rules of `prune_overconstrained` (0x644410) that act only with a count of the geometry types 4,
+    /// 7 to 10, or 18 to 21. The port calls it at the start of the prune, because no rule of the port changes these
+    /// counters. O(1).
+    ///
+    /// | Line | Rule | Entry test |
+    /// |---|---|---|
+    /// | 403 | `prune_identity` (+2508) and `DCM2_move_passive_in_set` (before the loop) | +116, +104, +108, or +112 more than 0 |
+    /// | 660 | `DCM2_process_offset_angle_constraints` (0xa36b40) | the offset count (+36) is not 0 |
+    /// | 666 | `DCM2_process_scalable_sets` (0x93d270) | the sum of +104, +108, and +112 is not 0 |
+    /// | 909 | `DCM2_imply_in_parallel_with_dependence` (0xa1e2c0) | the parametric count (+20) is not 0 |
+    /// | 1314, 2099 | `DCM2_constraints_implied_by_offsets` (0xa1eb30) | +36 is not 0 |
+    ///
+    /// The stop [`super::prepare::assert_counted_geometry`] stops before such a count, thus this guard stops only
+    /// without that stop.
+    ///
+    /// # Panics
+    ///
+    /// For a count that is not 0: tasks B.3 and B.5.
+    pub(crate) fn guard_geometry_count_rules(&self, p: Id<Partition>) {
+        let data = &self.partitions[p].global_data;
+        let rows = [
+            (
+                data.sets + data.scalable_sets + data.uni_scalable_sets + data.bi_scalable_sets,
+                "DCM2_move_passive_in_set before the rules of prune_overconstrained (0x644410, decompiled line 403)",
+            ),
+            (
+                data.offsets,
+                "DCM2_process_offset_angle_constraints (0xa36b40) and DCM2_constraints_implied_by_offsets (0xa1eb30)",
+            ),
+            (data.parametrics, "DCM2_imply_in_parallel_with_dependence (0xa1e2c0)"),
+        ];
+        for (count, rule) in rows {
+            assert!(
+                count == 0,
+                "{rule}: the rule can act with the count {count} (tasks B.3 and B.5)"
+            );
+        }
     }
 
     /// The guard of the two calls `DCM2_process_zero_distance_rigid(globals, list, system_dimension_list)` (0xa0dd50,
@@ -467,6 +503,40 @@ mod tests {
             classes[0] > 0 && classes[1] > 0 && classes[0] != classes[1],
             "{classes:?}"
         );
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_imply_in_parallel_with_dependence (0xa1e2c0): the rule can act with the count 1")]
+    fn a_parametric_count_stops_at_the_geometry_count_rules() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.guard_geometry_count_rules(main);
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::PARAMETRIC);
+        s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_process_offset_angle_constraints (0xa36b40)")]
+    fn an_offset_count_stops_at_the_geometry_count_rules() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::OFFSET_SPLINE);
+        s.guard_geometry_count_rules(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_move_passive_in_set before the rules")]
+    fn a_set_count_stops_at_the_geometry_count_rules() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let main = s.main;
+        s.partitions[main]
+            .global_data
+            .count_geometry(crate::model::kinds::GeometryKind::UNI_SCALABLE_SET);
+        s.guard_geometry_count_rules(main);
     }
 
     #[test]

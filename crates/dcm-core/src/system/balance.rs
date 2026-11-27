@@ -413,6 +413,7 @@ impl<F: Application> System<F> {
     fn activate_g_node(&mut self, p: Id<Partition>, g: Id<GNode>) {
         self.stop_at_pattern_node_slot(g, 195);
         let (kind, fixed) = (self.geometry(g).kind, self.g_nodes[g].fixed);
+        super::prepare::assert_counted_geometry(kind);
         let data = &mut self.partitions[p].global_data;
         data.count_geometry(kind);
         match fixed {

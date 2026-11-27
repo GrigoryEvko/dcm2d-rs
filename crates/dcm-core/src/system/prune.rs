@@ -92,6 +92,7 @@ impl<F: Application> System<F> {
     /// For the stops of the between-fixed steps, for example a read of a fixed geometry with no cache (task K.3), and
     /// for the stops of the relative transform passes (task B.4).
     pub fn prune_overconstrained(&mut self, p: Id<Partition>) -> bool {
+        self.guard_geometry_count_rules(p);
         self.type_class_reads(p);
         self.equal_sizes_at_prune_start(p);
         let fixed_eq = BetweenFixed {
