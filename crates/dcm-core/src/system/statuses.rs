@@ -616,13 +616,43 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node_data::set_output_status(s)` (slot 34 of the node data, 0x5de500): refer to
     /// [`Self::set_output_status`]. O(1).
+    ///
+    /// A split child of `make_split_child` (0x9c06d0) has a `DCM2_split_child_data` at +112 (slot 2 of the data
+    /// gives it), thus it gets [`Self::split_child_set_output_status`], and its own +496 does not change.
     pub fn node_data_set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        if let Some(&parent) = self.split_nodes.parent.get(&g) {
+            self.split_child_set_output_status(g, parent, s);
+            return;
+        }
         let status = match self.g_nodes[g].fixed.0 {
             0 => G_FIXED,
             1 => G_FROZEN,
             _ => s,
         };
         self.keep_worse_g_node_status(g, status);
+    }
+
+    /// `DCM2_split_child_data::set_output_status(s)` (0x9aef50) of the split child `g` of `parent`: slot 68 of the
+    /// parent ([`Self::set_output_status`]) gets `s`. O(1).
+    ///
+    /// The steps that the port does not have, with a named panic: a frozen child (+140 = 1, the decompiled lines 35 to
+    /// 56: `G_FROZEN` to a free node of the parent), and a child in a set (`my_set`, the lines 90 to 132: the status
+    /// of the parent to the set). `make_split_child` gives the child the fixed state 2 (free), and the port stops for
+    /// a parent in a set.
+    ///
+    /// # Panics
+    ///
+    /// For a frozen child and for a child in a set.
+    pub fn split_child_set_output_status(&mut self, g: Id<GNode>, parent: Id<GNode>, s: i32) {
+        assert!(
+            self.g_nodes[g].fixed != FixedState::FROZEN,
+            "DCM2_split_child_data::set_output_status (0x9aef50) of a frozen split child comes with task X.6"
+        );
+        self.set_output_status(parent, s);
+        assert!(
+            self.g_nodes[g].set.is_none(),
+            "DCM2_split_child_data::set_output_status (0x9aef50) of a split child in a set comes with task X.6"
+        );
     }
 
     /// `set_list_output_statuses(DCM2_g_node_list *, bool)` (0x62d610): each node of the list from the head whose
@@ -1320,6 +1350,34 @@ mod tests {
             [3; 3],
             "a negative status is its own rank"
         );
+    }
+
+    /// A split child of `make_split_child` gives its output status to its parent (0x9aef50), and its own +496 does not
+    /// change. Measured in `c8_over_defined_rectangle` after step 62: the split child of the fixed point 1 has the
+    /// status 0 in the unresolved list, and the point 1 keeps `G_FIXED`.
+    #[test]
+    fn a_split_child_gives_its_output_status_to_its_parent() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        let (parent, child) = (g[0], g[1]);
+        s.split_nodes.parent.insert(child, parent);
+        s.g_nodes[parent].status = 0;
+        s.g_nodes[child].status = 0;
+        s.set_output_status(child, G_OVER_DEFINED);
+        assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_OVER_DEFINED, 0));
+        s.g_nodes[parent].status = 0;
+        s.g_nodes[parent].fixed = FixedState::FIXED;
+        s.set_output_status(child, G_OVER_DEFINED);
+        assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_FIXED, 0));
+    }
+
+    /// A frozen split child stops: its branch of 0x9aef50 has no port.
+    #[test]
+    #[should_panic(expected = "of a frozen split child comes with task X.6")]
+    fn a_frozen_split_child_stops() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        s.split_nodes.parent.insert(g[1], g[0]);
+        s.g_nodes[g[1]].fixed = FixedState::FROZEN;
+        s.set_output_status(g[1], G_OVER_DEFINED);
     }
 
     /// The unify of a partition writes the s statuses of each node of the resolved list (0x6336a0).
