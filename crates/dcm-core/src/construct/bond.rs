@@ -743,7 +743,9 @@ impl<'a> BondData<'a> {
     /// The original keeps the list at +304 (the entries) and +312 (the count). Only `add_support_relationship`
     /// (0x2bed50, 0x2bee90) adds an entry. In the s index of a node, `DCM2_g_node::add_support_relationships`
     /// (0x904cf0) calls it, and only with the g2 globals byte +8 (correct s indices). The port stops at that call
-    /// (task K.5), thus the list is empty and the result is `false`.
+    /// (task K.5), thus the list is empty and the result is `false`. `DCM2_variable_circle_set_g_g_g_root` (0x9474c0)
+    /// also adds entries: the port keeps them in [`super::dispatch::GeometrySolver::support_relationships`], and no
+    /// caller of this function sees that list.
     #[must_use]
     pub fn support_relationship(&self, other: &Self, kind: ConstraintKind) -> bool {
         let _ = (other, kind);
