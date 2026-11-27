@@ -11,7 +11,8 @@
 //! (`DCM2_tc_h_node`) are in two arenas of [`TypeClasses`], with ids, as the nodes are in the arenas of the system.
 //!
 //! A `Vec` keeps the order of a circular list of the original from its head. A new class, a new type node, and a new
-//! bond item go to the tail of their lists.
+//! bond item go to the lists as in the original: the `DCM2_node` constructor (0x730330) puts a node at the head of
+//! its list, and the class constructor (0xb32570) then moves the class to the tail of its table.
 
 use std::collections::HashMap;
 
@@ -19,6 +20,10 @@ use super::Partition;
 use super::nodes::{Bond, GNode};
 use crate::model::arena::{Arena, Id};
 use crate::model::kinds::GeometryKind;
+
+mod make;
+
+pub use make::sub_class;
 
 /// The count of the types tables of one `DCM2_types_tables` (+16 thru +168): one for each index of
 /// [`GComp::index`].
@@ -287,6 +292,9 @@ pub struct TypeClasses {
     /// The bond item of each bond and tt: `DCM2_h_node::set_tc_h_node` and `tc_h_node` (0x61e920) of the
     /// `DCM2_h_type_class_data` (h +72)
     pub bond_items: HashMap<(Id<Bond>, u8), Id<TcItem>>,
+    /// The component of the `DCM2_h_type_class_data` of each bond (+72 → +8): `verify_h_type_class_data` (0x61eef0)
+    /// keeps the first value of `applies_to_dynamic`. The data lives as long as the bond.
+    pub bond_comps: HashMap<Id<Bond>, GComp>,
 }
 
 impl TypeClasses {

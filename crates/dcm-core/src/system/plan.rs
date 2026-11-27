@@ -352,7 +352,7 @@ impl<F: Application> System<F> {
         if !drag {
             self.count_constraints(p);
         }
-        self.partitions[p].plan.types_table_status = 2;
+        self.set_types_status(p, crate::system::type_classes::TtStatus::READ_ONLY);
         if drag {
             self.apply_drags(p);
         }

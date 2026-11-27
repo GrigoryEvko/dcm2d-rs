@@ -1,0 +1,1050 @@
+//! The make of the type classes in `prune_overconstrained` (notes 124.8), the bond items of slot 210 (notes 124.6),
+//! the status, and the erase.
+//!
+//! # The cases that the port does not have
+//!
+//! Option 10510 (`FEQUIVALENCE_PROCESSING`) is 1 by default, thus the gate of
+//! `update_type_classes_from_constraints` (0x280d90) passes in almost all models. The port makes the classes of the
+//! points, of the relative transform nodes, and the bond items of the plain d nodes and of the rigid stars. At the
+//! first other case (for example a merge of two classes, or a line), the port writes the name of that case into the
+//! types tables ([`super::TypesTables::unported`]) and continues the walk, because the walk also sends the geometry
+//! reads of the part children. Each reader of the classes panics with that name (refer to
+//! [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives the same
+//! callbacks as before.
+
+use dcm_frustum::app::Application;
+
+use super::{ClassFlavour, FcState, GComp, TcItem, TtStatus, TypeClass};
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::model::list::{NodeList, nodes_of};
+use crate::system::no_cache::LineRead;
+use crate::system::nodes::{Bond, DNode, FixedState, GNode};
+use crate::system::star::StarKind;
+use crate::system::{Partition, System};
+
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+/// The key of option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default)
+const EQUIVALENCE_PROCESSING: i32 = 10_510;
+/// The type bits of a set geometry (+28 of the geometry): the sets, the scalable sets, and the bi-scalable sets
+const SET_BITS: u32 = 0x0400_0380;
+/// Bit 3 of the g node flag word +492: `effective_fixed_state` (0x5e63a0) and `unmovable` (0x5e6530) read it
+const UNMOVABLE_IF_FIXED: u32 = 8;
+/// Bit 16 of the d node flag word +296: `DCM2_d_node::drag_construction` (slot 88, 0x281420)
+const D_DRAG_CONSTRUCTION: u32 = 0x1_0000;
+/// Bit 0 of the d node flag word +296: an identity d node
+const D_IDENTITY: u32 = 1;
+/// `CSWTCH.1357` (0xbaa300, measured with `gdb` on the file): the count of the sub classes of each geometry type 0
+/// thru 27 (`DCM2_g_node::n_sub_classes`, 0xb35f70)
+const SUB_CLASS_COUNTS: [usize; 28] = [
+    1, 2, 2, 3, 2, 2, 2, 1, 0, 0, 1, 1, 2, 1, 1, 0, 2, 2, 3, 4, 3, 3, 0, 0, 0, 1, 1, 1,
+];
+
+impl<F: Application> System<F> {
+    /// The gate of `update_type_classes_from_constraints` (0x280d90) and of `DCM2_manager_globals::use_type_classes`
+    /// (0x62fa30) with its caller: the manager globals byte +16 (0 in the port), option 1038100, or option 10510 above
+    /// 0. O(1).
+    #[must_use]
+    pub fn type_class_gate(&self) -> bool {
+        let options = &self.globals.options;
+        options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
+    }
+
+    /// The active tt of the global data of `p` (+216). O(1).
+    #[must_use]
+    pub fn active_tt(&self, p: Id<Partition>) -> u8 {
+        u8::try_from(self.partitions[p].global_data.types_table).expect("the tt is 0, 1, or 2")
+    }
+
+    /// `DCM2_idimension_system::modify_type_classes()` (0xb32240): the status of the active types tables is 1. O(1).
+    #[must_use]
+    pub fn modify_type_classes(&self, p: Id<Partition>) -> bool {
+        self.type_classes.status(p, self.active_tt(p)) == TtStatus::MODIFY
+    }
+
+    /// `DCM2_types_tables::set_status(s)` (0xb35ea0) on the active types tables of `p`. The status of the plan
+    /// ([`crate::system::plan::PlanState::types_table_status`]) is the copy of the status of the active tables. O(1).
+    pub fn set_types_status(&mut self, p: Id<Partition>, status: TtStatus) {
+        let tt = self.active_tt(p);
+        self.type_classes.tables.entry((p, tt)).or_default().status = status;
+        self.partitions[p].plan.types_table_status = status.0;
+    }
+
+    /// Write the first case that the port does not have into the types tables of `p` and `tt`. O(1).
+    pub(crate) fn mark_type_classes_unported(&mut self, p: Id<Partition>, tt: u8, reason: impl Into<String>) {
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        if tables.unported.is_none() {
+            tables.unported = Some(reason.into());
+        }
+    }
+
+    /// `DCM2_idimension_system::initialise_type_classes(tt, a1, a2)` (0x280fc0, decompiled line 415 of
+    /// `prune_overconstrained`): the global data +216 becomes `tt`, then [`Self::update_type_classes_from_constraints`].
+    /// O(n + d) for n nodes and d d nodes.
+    pub fn initialise_type_classes(
+        &mut self,
+        p: Id<Partition>,
+        tt: u8,
+        a1: Id<NodeList<DNode>>,
+        a2: Id<NodeList<DNode>>,
+    ) {
+        self.partitions[p].global_data.types_table = i32::from(tt);
+        self.update_type_classes_from_constraints(p, a1, a2);
+    }
+
+    /// `DCM2_idimension_system::update_type_classes_from_constraints(a1, a2)` (0x280d90). O(n + d) for n nodes and d
+    /// d nodes.
+    ///
+    /// With [`Self::type_class_gate`] and a node in `unknown_list`:
+    ///
+    /// 1. `set_status(1)` on the active types tables.
+    /// 2. The classes of `unknown_list` ([`Self::create_new_type_classes_of_list`]), then
+    ///    `merge_implicit_equivalents` ([`Self::merge_implicit_equivalents`]).
+    /// 3. Slot 210 on the d nodes of `dimension_list`, of the empty list +2912 (`auto_dimension_list`), of
+    ///    `system_dimension_list`, of `a1`, and of `a2` ([`Self::update_type_classes_of_d_list`]).
+    ///    `update_alignment_classes_for_x2d(a1)` (0x27e330) between the second and the third list does no work,
+    ///    because the partition object +3280 is null in the port.
+    /// 4. `DCM2_internal_freedom_list::merge` (0x660050) and `merge_dependent_classes` (0x280d00)
+    ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0) and, after the sets
+    ///    (`complete_local_tables`), `tidy_perpendiculars` (0xb35b00) on the table of the index 0. The port has no
+    ///    internal freedom and no direction class: an internal freedom or a class of the table 0 is a mark.
+    pub fn update_type_classes_from_constraints(
+        &mut self,
+        p: Id<Partition>,
+        a1: Id<NodeList<DNode>>,
+        a2: Id<NodeList<DNode>>,
+    ) {
+        let unknown = self.partitions[p].unknown;
+        if !self.type_class_gate() || self.g_lists[unknown].is_empty() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        self.set_types_status(p, TtStatus::MODIFY);
+        self.create_new_type_classes_of_list(p, unknown, tt);
+        self.merge_implicit_equivalents(p);
+        let lists = [
+            self.partitions[p].dimensions,
+            self.partitions[p].system_dimensions,
+            a1,
+            a2,
+        ];
+        for list in lists {
+            self.update_type_classes_of_d_list(p, list);
+        }
+        self.merge_dependent_classes(p, tt);
+        if !self.type_classes.classes_of(p, tt, 0).is_empty() {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "detect_contradicted_directions (0x27f0f0) and tidy_perpendiculars (0xb35b00) of the direction \
+                 classes (task B.5, part t)",
+            );
+        }
+    }
+
+    /// `DCM2_g_node_list::create_new_type_classes(tt)` (0x27e640): for each node of the list from the head, slot 114
+    /// (`radius_only`, 0x35c810) is `false`, thus [`Self::create_new_type_classes_of_node`]. A set (slot 26) marks the
+    /// tables: its member list is not ported. O(n) for n nodes, plus the classes.
+    pub fn create_new_type_classes_of_list(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>, tt: u8) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.create_new_type_classes_of_node(p, g, tt);
+            if self.geometry(g).type_bit & SET_BITS != 0 {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "create_new_type_classes (0x27e640) of the members of a set (task B.5, part t)",
+                );
+            }
+        }
+    }
+
+    /// `DCM2_g_node::create_new_type_classes(tt)` (0xb395d0) with `DCM2_g_type_class_data::create_new_type_classes`
+    /// (0xb392e0). O(k) for k components.
+    ///
+    /// With the status 1 or 2 of the active tables, each sub class of the geometry type ([`sub_class`]) gets a new
+    /// class with the node as its only member ([`Self::make_new_type_class`]). A directed node (lines, ellipses,
+    /// splines, conics, and parametrics, `DCM2_g_node::directed` 0x591320) then gets a direction alignment class
+    /// (0x3b8de0), and each constrainable internal freedom (a circle has one, `CSWTCH.638`) gets
+    /// `verify_equal_intf_node`. The port has neither, thus they mark the tables.
+    pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
+        if !self.type_classes.status(p, tt).classes_exist() {
+            return;
+        }
+        let kind = self.geometry(g).kind;
+        let count = usize::try_from(kind.0)
+            .ok()
+            .and_then(|k| SUB_CLASS_COUNTS.get(k))
+            .copied()
+            .unwrap_or(0);
+        for i in 0..count {
+            match sub_class(kind, i) {
+                Some(comp) => self.make_new_type_class(p, g, comp, tt),
+                None => {
+                    self.mark_type_classes_unported(
+                        p,
+                        tt,
+                        format!(
+                            "the type classes of the geometry type {} (DCM2_g_type_class_data::create_new_type_classes, \
+                             0xb392e0, task B.5, part t)",
+                            kind.0
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
+        let directed = u32::try_from(kind.0).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0);
+        if directed {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part t)",
+            );
+        }
+        if matches!(kind.0, 2 | 3 | 16 | 17 | 25) {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "verify_equal_intf_node (0xb395d0) of a constrainable internal freedom (task B.5, part t)",
+            );
+        }
+    }
+
+    /// `DCM2_geometry_type_class_data::make_new_type_class(c)` (0x614a70, slot 4), with the class constructor
+    /// (0xb32570) and the type node constructor (0xb32440). O(1).
+    ///
+    /// The class goes to the tail of the table of `c` and takes the next number of the table. The type node puts
+    /// itself into the record of `g`. Then `effective_fixed_state(g)` selects slot 44 (`set_fixed_excitation`) for 0,
+    /// slot 45 (`set_frozen_excitation`) for 1, and the tail of the type node list for 2: the class has one member,
+    /// thus the tail does not change the list.
+    pub fn make_new_type_class(&mut self, p: Id<Partition>, g: Id<GNode>, comp: GComp, tt: u8) {
+        let index = comp.index().expect("each sub class has a types table");
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        tables.last_numbers[index] += 1;
+        let number = tables.last_numbers[index];
+        let class = self.type_classes.classes.insert(TypeClass {
+            flavour: if comp == GComp::DIRECTION {
+                ClassFlavour::Dir
+            } else {
+                ClassFlavour::Pos
+            },
+            partition: p,
+            tt,
+            index,
+            number,
+            members: vec![g],
+            items: Vec::new(),
+            active_items: 0,
+            state: FcState::Free,
+            constrained_geometry: None,
+            perpendicular: None,
+        });
+        self.type_classes.tables.entry((p, tt)).or_default().classes[index].push(class);
+        self.type_classes.type_nodes.insert((g, tt, index), class);
+        match self.effective_fixed_state(g) {
+            0 => self.set_excitation(class, g, FcState::Fixed),
+            1 => self.set_excitation(class, g, FcState::Frozen),
+            _ => {}
+        }
+    }
+
+    /// `DCM2_g_node::effective_fixed_state()` (0x5e63a0) of a node of a partition list. O(1).
+    ///
+    /// The slots 7 (`owning_set`) and 10 of a partition list give null, thus the set steps do not occur. With bit 3
+    /// of +492 the result is 0 if the node is fixed, else 2. Without the bit, a frozen node (+140 = 1) gives 1, and an
+    /// unmovable node (slot 94, refer to [`Self::unmovable`]) gives 0. Else the result is +140.
+    #[must_use]
+    pub fn effective_fixed_state(&self, g: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[g];
+        if node.flags_492 & UNMOVABLE_IF_FIXED != 0 {
+            return if node.fixed == FixedState::FIXED { 0 } else { 2 };
+        }
+        if node.fixed.0 == 1 {
+            return 1;
+        }
+        if self.unmovable(g) { 0 } else { node.fixed.0 }
+    }
+
+    /// `DCM2_type_class::set_fixed_excitation(g)` (0xb3d360) for `state` 3, and `set_frozen_excitation(g)` (0xb3d440)
+    /// for `state` 4. O(1).
+    ///
+    /// The `DCM2_constrained_geometry` constructor (0x302ca0) copies the geometry of `g` with the component of the
+    /// class: it reads the geometry. For a part child with no cache, these reads send callbacks
+    /// ([`Self::fixed_excitation_reads`]). Then `DCM2_constrained_freedom::merge` (0x305220) merges the states: the
+    /// class has the state 0 here, thus the result is `state`, and the class keeps the copy of the geometry of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For a class with a state that is not 0: the merge of two fixed geometries compares them
+    /// (`DCM2_constrained_geometry::merge`, 0x303020), which the port does not have. This occurs only after a merge of
+    /// two classes, which marks the tables first.
+    pub fn set_excitation(&mut self, class: Id<TypeClass>, g: Id<GNode>, state: FcState) {
+        let kind = self.type_classes.classes[class].kind();
+        self.fixed_excitation_reads(g, kind);
+        let c = &mut self.type_classes.classes[class];
+        assert!(
+            c.state == FcState::Free,
+            "DCM2_constrained_geometry::merge (0x303020) of a class with the state {:?} comes with task B.5, part t",
+            c.state
+        );
+        c.state = c.state.merge(state);
+        c.constrained_geometry = Some(g);
+    }
+
+    /// The reads of the `DCM2_constrained_geometry` constructor (0x302ca0) of a class of the kind `comp` for a part
+    /// child with no cache. O(1).
+    ///
+    /// `DCM2_geo_2d::make_from` (0x56b4c0) reads the copy three times: `direction(true, true)` (0x56bcbd) for the
+    /// kind 1, and `line_base_point` (0x56baa1) then `line_direction` (0x56bac0) for the kind 1025. The probe of
+    /// `no_cache.rs` measures these 9 reads for a fixed line. The other nodes have a cache: no callback.
+    ///
+    /// # Panics
+    ///
+    /// For a part child that is not a fixed line: the reads of that shape are not measured (task K.3).
+    pub fn fixed_excitation_reads(&self, g: Id<GNode>, comp: GComp) {
+        if !self.geometry(g).frustum_reads {
+            return;
+        }
+        let line = self.geometry(g).kind == GeometryKind::LINE && self.g_nodes[g].fixed == FixedState::FIXED;
+        assert!(
+            line && matches!(comp, GComp::DIRECTION | GComp::LINE),
+            "the reads of set_fixed_excitation (0xb3d360) for a part child that is not a fixed line: task K.3"
+        );
+        for _ in 0..3 {
+            let reads: &[LineRead] = if comp == GComp::DIRECTION {
+                &[LineRead::Direction]
+            } else {
+                &[LineRead::Point, LineRead::Direction]
+            };
+            self.record_line_reads(g, reads);
+        }
+    }
+
+    /// `DCM2_g_node_list::merge_implicit_equivalents()` (0x27e6b0) on `unknown_list`, as far as the port has it. O(n).
+    ///
+    /// The function does no work if no node of the list has an offset base (the offset geometries, the types 18
+    /// thru 21) and if the list has less than two fixed relative transform nodes (the type 26 with +140 = 0, whose
+    /// classes `can_be_merged`). The other case marks the tables.
+    pub fn merge_implicit_equivalents(&mut self, p: Id<Partition>) {
+        let tt = self.active_tt(p);
+        let mut fixed_transforms = 0;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let kind = self.geometry(g).kind;
+            if (18..=21).contains(&kind.0) {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "merge_implicit_equivalents (0x27e6b0) of an offset geometry (task B.5, part t)",
+                );
+            }
+            if kind == GeometryKind::RELATIVE_TRANSFORM && self.g_nodes[g].fixed == FixedState::FIXED {
+                fixed_transforms += 1;
+            }
+        }
+        if fixed_transforms > 1 {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "merge_implicit_equivalents (0x27e6b0) of two fixed relative transform nodes (task B.5, part t)",
+            );
+        }
+    }
+
+    /// `merge_dependent_classes` (0x280d00) and `DCM2_internal_freedom_list::merge` (0x660050), as far as the port
+    /// has them. O(k) for k classes.
+    ///
+    /// The two functions do no work if the internal freedom list is empty (the port marks each internal freedom in
+    /// [`Self::create_new_type_classes_of_node`]) and if no class of the table 1 has a circle (the types 2 and 12) or
+    /// an ellipse member (`merge_point_dependent_classes`, 0x27ff60). The other case marks the tables.
+    pub fn merge_dependent_classes(&mut self, p: Id<Partition>, tt: u8) {
+        let dependent = self.type_classes.classes_of(p, tt, 1).into_iter().any(|c| {
+            self.type_classes.classes[c]
+                .members
+                .iter()
+                .any(|&g| matches!(self.geometry(g).kind.0, 2 | 3 | 12))
+        });
+        if dependent {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "merge_point_dependent_classes (0x27ff60) of a circle or an ellipse (task B.5, part t)",
+            );
+        }
+    }
+
+    /// `DCM2_d_node_list::update_type_classes(false, true)` (0x27e4f0). O(d) for d d nodes, plus slot 210.
+    ///
+    /// For each d node from the head: slot 263 (`within_set`) is `false` in a partition with no set (a set marks the
+    /// tables in [`Self::create_new_type_classes_of_list`]). A d node with `a_trans_only_line_bond` (a geometry that
+    /// the drag moves, `being_dragged_directly`) marks the tables. A passive d node (the two bonds +52 = 1) and a
+    /// resolved d node (`DCM2_s_node::resolved`, 0x9d6ff0) go to the next node. The others get slot 210
+    /// ([`Self::update_type_classes_of_d`]).
+    pub fn update_type_classes_of_d_list(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) {
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            if self.being_dragged_directly(self.bonds[h1].g_node, false) {
+                let tt = self.active_tt(p);
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "a_trans_only_line_bond (0x412c30) of a dragged geometry in DCM2_d_node_list::update_type_classes \
+                     (0x27e4f0, task B.5, part t)",
+                );
+                continue;
+            }
+            if (self.bonds[h1].passive && self.bonds[h2].passive) || self.d_resolved(d) {
+                continue;
+            }
+            self.update_type_classes_of_d(p, d);
+        }
+    }
+
+    /// Slot 210 (`update_type_classes(false, true)`) of a d node: [`Self::update_type_classes_of_rigid_star_d`] for a
+    /// star d node of a rigid star (0x27d350), [`Self::update_type_classes_of_plain_d`] for the other d nodes
+    /// (0x2802a0). A star d node of a midpoint (`DCM2_star_d_node::update_type_classes`, 0x27d0c0) marks the tables.
+    /// O(b) for b bond items of a class.
+    pub fn update_type_classes_of_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let Some(star) = self.star_of_d(d) else {
+            self.update_type_classes_of_plain_d(p, d);
+            return;
+        };
+        let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
+        if kind == Some(StarKind::Midpoint) {
+            let tt = self.active_tt(p);
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "DCM2_star_d_node::update_type_classes (0x27d0c0) of a midpoint (task B.5, part t)",
+            );
+            return;
+        }
+        self.update_type_classes_of_rigid_star_d(p, d, star);
+    }
+
+    /// `DCM2_rigid_star_d_node::update_type_classes(a1, a2)` (0x27d350). O(s) for s sub classes.
+    ///
+    /// Only for the first star d node (star +528) and with [`Self::modify_type_classes`]: for each sub class s of
+    /// gact with `(s & g_comp(star)) == s` ([`Self::rigid_star_g_comp`]), if gact and goth have a class for s, two
+    /// `DCM2_tc_rigid_star_h_node` items (0xb39ed0) go to the heads of the bond lists of the two classes, for the
+    /// first bonds of the first and of the second star d node. They point to each other (+80), and they keep the g
+    /// node of the first bond of the third star d node.
+    pub fn update_type_classes_of_rigid_star_d(&mut self, p: Id<Partition>, d: Id<DNode>, star: Id<GNode>) {
+        let star_d = self.g_nodes[star].star.as_ref().map(|data| data.d_nodes);
+        let Some([Some(d1), Some(d2), Some(d3)]) = star_d else {
+            return;
+        };
+        if d1 != d || !self.modify_type_classes(p) {
+            return;
+        }
+        let tt = self.active_tt(p);
+        for star_d in [d1, d2, d3] {
+            self.verify_h_type_class_data(self.d_nodes[star_d].bonds[0]);
+        }
+        let hub = self.star_third_node(star);
+        let c = self.rigid_star_g_comp(star);
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let (h1, h2) = (self.d_nodes[d1].bonds[0], self.d_nodes[d2].bonds[0]);
+        let kind = self.geometry(gact).kind;
+        let count = usize::try_from(kind.0)
+            .ok()
+            .and_then(|k| SUB_CLASS_COUNTS.get(k))
+            .copied()
+            .unwrap_or(0);
+        for i in 0..count {
+            let Some(s) = sub_class(kind, i) else {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    format!(
+                        "DCM2_g_node::sub_class (0xb35fa0) of the geometry type {} in \
+                         DCM2_rigid_star_d_node::update_type_classes (0x27d350, task B.5, part t)",
+                        kind.0
+                    ),
+                );
+                return;
+            };
+            if !c.has_sub_component(s) {
+                continue;
+            }
+            let (Some(t1), Some(t2)) = (
+                self.type_classes.type_class(gact, s, tt),
+                self.type_classes.type_class(goth, s, tt),
+            ) else {
+                continue;
+            };
+            let a = self.insert_tc_item(t1, h1, Some(hub));
+            let b = self.insert_tc_item(t2, h2, Some(hub));
+            self.type_classes.items[a].partner = Some(b);
+            self.type_classes.items[b].partner = Some(a);
+        }
+    }
+
+    /// `DCM2_d_node::update_type_classes(false, true)` (0x2802a0) of a d node with two geometries, as far as the port
+    /// has it. O(b) for b bond items.
+    ///
+    /// 1. The function returns for a drag construction (bit 16 of +296), for a d node with a third geometry (slot
+    ///    174, `third_gnode`), and if [`Self::modify_type_classes`] is `false`.
+    /// 2. With the tt 0 or 1, and no set: `verify_h_type_class_data` of the two bonds, and their components
+    ///    ([`Self::applies_to`]). The types 12, 44, and 45 (`DCM2_internal_freedom::include`) mark the tables.
+    /// 3. The classes of the two ends for their components. If one is null, the function returns.
+    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the tables. With
+    ///    no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
+    ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
+    ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
+    /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
+    ///    (`add_perpendicular`), and an equivalence of two different classes ([`Self::merge_type_classes`]). The
+    ///    port has no merge: each one marks the tables.
+    pub fn update_type_classes_of_plain_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let kind = self.d_nodes[d].kind.0;
+        self.verify_h_type_class_data(h1);
+        self.verify_h_type_class_data(h2);
+        let (c1, c2) = (self.applies_to(h1), self.applies_to(h2));
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if tt != 2 && matches!(kind, 12 | 44 | 45) {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                "DCM2_internal_freedom::include (0x2802a0) of an equal radius (task B.5, part t)",
+            );
+            return;
+        }
+        let (Some(t1), Some(t2)) = (
+            self.type_classes.type_class(g1, c1, tt),
+            self.type_classes.type_class(g2, c2, tt),
+        ) else {
+            return;
+        };
+        let equivalence = self.equivalence_constraining(d, false);
+        if tt != 2 {
+            if self.directed(g1) || self.directed(g2) {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part t)",
+                );
+            }
+            if equivalence.is_none() && !self.type_classes.bond_items.contains_key(&(h1, tt)) {
+                let a = self.insert_tc_item(t1, h1, None);
+                let b = self.insert_tc_item(t2, h2, None);
+                self.type_classes.items[a].partner = Some(b);
+                self.type_classes.items[b].partner = Some(a);
+                self.type_classes.bond_items.insert((h1, tt), a);
+                self.type_classes.bond_items.insert((h2, tt), b);
+                for (item, h) in [(a, h1), (b, h2)] {
+                    if self.bonds[h].passive {
+                        self.passify_tc_item(item);
+                    }
+                }
+            }
+        }
+        let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        if self.d_nodes[d].flags & D_IDENTITY != 0 {
+            let centre1 = centre(GComp::of_kind(k1));
+            if matches!(k1.0, 2 | 3) && centre(GComp::of_kind(k2)) == centre1 {
+                self.merge_type_classes(p, g1, centre1, g2, tt);
+            }
+            if k1.0 & !2 == 1 {
+                self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt);
+            }
+        } else if kind == 0 && k1 == GeometryKind::LINE && k2 == GeometryKind::LINE {
+            self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt);
+        }
+        let classes = &self.type_classes.classes;
+        if equivalence.is_none() || classes[t1].kind() != classes[t2].kind() {
+            if kind == 5 {
+                self.mark_type_classes_unported(
+                    p,
+                    tt,
+                    "DCM2_dir_type_class::add_perpendicular (0x2802a0) of a PERPENDICULAR (task B.5, part t)",
+                );
+            }
+            return;
+        }
+        if t1 == t2 {
+            return;
+        }
+        self.merge_type_classes(p, g1, c1, g2, tt);
+        match c1.0 {
+            1 | 512 | 1024 => {}
+            1025 => self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt),
+            other => self.mark_type_classes_unported(
+                p,
+                tt,
+                format!(
+                    "the dependent classes and the t values of the equivalence of the component {other} in \
+                     DCM2_d_node::update_type_classes (0x2802a0, task B.5, part t)"
+                ),
+            ),
+        }
+    }
+
+    /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, 0x27aa10): with [`Self::modify_type_classes`] and two
+    /// different classes for `c`, slot 35 (`include`, 0xb3abe0) of the class with more members. The port has no
+    /// include: two different classes mark the tables. O(1).
+    pub fn merge_type_classes(&mut self, p: Id<Partition>, g1: Id<GNode>, c: GComp, g2: Id<GNode>, tt: u8) {
+        if !self.modify_type_classes(p) {
+            return;
+        }
+        let t1 = self.type_classes.type_class(g1, c, tt);
+        let t2 = self.type_classes.type_class(g2, c, tt);
+        if t1.is_some() && t2.is_some() && t1 != t2 {
+            self.mark_type_classes_unported(
+                p,
+                tt,
+                format!(
+                    "DCM2_type_class::include (0xb3abe0) of two classes of the kind {} (task B.5, part t)",
+                    c.0
+                ),
+            );
+        }
+    }
+
+    /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
+    fn directed(&self, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind.0;
+        u32::try_from(kind).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0)
+    }
+
+    /// Slot 174 (`third_gnode`) of a d node is not null: a d node with a third geometry ([`DNode::extra`]), an
+    /// EQUAL_RELATIVE_TRANSFORM, a PATTERNED, or a PATTERNED_2D d node. O(1).
+    fn has_third_gnode(&self, d: Id<DNode>) -> bool {
+        self.d_nodes[d].extra[0].is_some()
+            || self.equal_relative_transforms.contains_key(&d)
+            || self.patterned.contains_key(&d)
+            || self.patterned_2d.contains_key(&d)
+    }
+
+    /// `DCM2_h_node::verify_h_type_class_data()` (0x61eef0): the first call keeps the component of
+    /// `applies_to_dynamic` (0x61ec40) in the data (+8). O(1).
+    pub fn verify_h_type_class_data(&mut self, h: Id<Bond>) {
+        if !self.type_classes.bond_comps.contains_key(&h) {
+            let comp = self.applies_to_dynamic(h);
+            self.type_classes.bond_comps.insert(h, comp);
+        }
+    }
+
+    /// `DCM2_h_node::applies_to()` (0x61eab0): the component of the type class data of the bond (+72 → +8), or
+    /// [`Self::applies_to_dynamic`] if the bond has no data. O(1).
+    #[must_use]
+    pub fn applies_to(&self, h: Id<Bond>) -> GComp {
+        self.type_classes
+            .bond_comps
+            .get(&h)
+            .copied()
+            .unwrap_or_else(|| self.applies_to_dynamic(h))
+    }
+
+    /// `DCM2_h_node::applies_to_dynamic()` (0x61ec40): the component of the g node of the bond that the d node
+    /// constrains. O(1).
+    ///
+    /// The switch on the type of the d node: 1, 4, 5, 67 give 1, 12 and 44 give 2, 45 gives 4, 17 and 72 give
+    /// 0x40000, 2 and 43 give `g_comp_centre`, 40 and 64 give `g_comp_rigid`, and 42 gives `g_comp_rigid` for a g node
+    /// that is not a pattern. DISTANCE and COINCIDENT of two lines give 1024. The type 18 gives 512 for a circle with
+    /// a line, and 1024 for a line with a circle. The other types give the full mask: slot 82 of the d node
+    /// (`prune_angle_component`, 0x3fe240) is the base function, which gives 0, for each d node class of the port.
+    #[must_use]
+    pub fn applies_to_dynamic(&self, h: Id<Bond>) -> GComp {
+        let g = self.bonds[h].g_node;
+        let d = self.bonds[h].d_node;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let partner = self.bonds[if h1 == h { h2 } else { h1 }].g_node;
+        let kind = self.geometry(g).kind;
+        let other_kind = self.geometry(partner).kind.0;
+        let comp = GComp::of_kind(kind);
+        match self.d_nodes[d].kind.0 {
+            0 | 6 if kind.0 == 1 && other_kind == 1 => GComp::LINE_OFFSET,
+            1 | 4 | 5 | 67 => GComp::DIRECTION,
+            2 | 43 => centre(comp),
+            12 | 44 => GComp(2),
+            17 | 72 => GComp(0x4_0000),
+            18 if matches!(kind.0, 2 | 12) && other_kind == 1 => GComp::POSITION,
+            18 if kind.0 == 1 && matches!(other_kind, 2 | 12) => GComp::LINE_OFFSET,
+            40 | 64 => comp.rigid(),
+            42 if !(16..=17).contains(&kind.0) => comp.rigid(),
+            45 => GComp(4),
+            _ => comp,
+        }
+    }
+
+    /// `DCM2_d_node::equivalence_constraining(a1)` (0x27b420): the component that the d node makes equal in its two
+    /// geometries, or `None` (0). O(1).
+    ///
+    /// CONCENTRIC (2) and COINCIDENT (6) give the component of the first bond if the two bonds have the same
+    /// component ([`Self::applies_to`]). The path of an offset node (`DCM2_g_node_data::offset_node`) is not in the
+    /// port: the offset geometries mark the tables in [`Self::merge_implicit_equivalents`]. PARALLEL (4) gives 1,
+    /// PERPENDICULAR (5) gives 1 if `a1`, 12 and 44 give 2, 45 gives 4, and 17 and 72 give 0x40000.
+    #[must_use]
+    pub fn equivalence_constraining(&self, d: Id<DNode>, a1: bool) -> Option<GComp> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let comp = match self.d_nodes[d].kind.0 {
+            2 | 6 => {
+                let c = self.applies_to(h1);
+                if self.applies_to(h2) == c { c } else { GComp::NONE }
+            }
+            4 => GComp::DIRECTION,
+            5 => GComp(u32::from(a1)),
+            12 | 44 => GComp(2),
+            45 => GComp(4),
+            17 | 72 => GComp(0x4_0000),
+            _ => GComp::NONE,
+        };
+        (comp != GComp::NONE).then_some(comp)
+    }
+
+    /// `DCM2_rigid_star_node::g_comp()` (0x931a70): the component of the star (+552) selects the result. 0 gives 0, 2
+    /// gives 1, and 1 gives 1024 for a line gact, 512 for a gact type below 4 or 19, and `g_comp_rigid` of gact for
+    /// the other types. The component 3 gives `g_comp_rigid` of gact. O(1).
+    #[must_use]
+    pub fn rigid_star_g_comp(&self, star: Id<GNode>) -> GComp {
+        let gact = self.gact_node(star);
+        let kind = self.geometry(gact).kind;
+        let rigid = GComp::of_kind(kind).rigid();
+        let component = self.g_nodes[star].rigid_star.map_or(3, |data| data.component);
+        match component {
+            0 => GComp::NONE,
+            2 => GComp::DIRECTION,
+            1 if kind.0 == 1 => GComp::LINE_OFFSET,
+            1 if (0..4).contains(&kind.0) || kind.0 == 19 => GComp::POSITION,
+            _ => rigid,
+        }
+    }
+
+    /// Make a bond item of `class` for the bond `h` at the head of the bond list of the class (the `DCM2_ap_node`
+    /// constructor 0x61da20 with the `DCM2_node` constructor 0x730330). O(b) for b items of the class.
+    fn insert_tc_item(&mut self, class: Id<TypeClass>, h: Id<Bond>, hub: Option<Id<GNode>>) -> Id<TcItem> {
+        let item = self.type_classes.items.insert(TcItem {
+            bond: h,
+            class,
+            partner: None,
+            passive: false,
+            rigid_star_hub: hub,
+        });
+        let c = &mut self.type_classes.classes[class];
+        c.items.insert(0, item);
+        c.active_items += 1;
+        item
+    }
+
+    /// `DCM2_ap_node::passify()` (0x61da80): an active item goes to the tail of its list, becomes passive (+52 = 1),
+    /// and the count of the active items (+16) decreases. O(b) for b items of the class.
+    fn passify_tc_item(&mut self, item: Id<TcItem>) {
+        if self.type_classes.items[item].passive {
+            return;
+        }
+        self.type_classes.items[item].passive = true;
+        let c = &mut self.type_classes.classes[self.type_classes.items[item].class];
+        c.items.retain(|&x| x != item);
+        c.items.push(item);
+        c.active_items -= 1;
+    }
+
+    /// `DCM2_type_class::erase()` (0xb3b230): slot 21 of each bond item (`DCM2_tc_h_node::erase`, 0xb3d520: the
+    /// bond loses its item, and the partner link of the item becomes null), slot 21 of each type node (the g node
+    /// loses its type node), then the class leaves its table. O(m + b) for m members and b items.
+    pub fn erase_type_class(&mut self, class: Id<TypeClass>) {
+        let Some(c) = self.type_classes.classes.remove(class) else {
+            return;
+        };
+        for item in c.items {
+            if let Some(x) = self.type_classes.items.remove(item) {
+                let key = (x.bond, c.tt);
+                if self.type_classes.bond_items.get(&key) == Some(&item) {
+                    self.type_classes.bond_items.remove(&key);
+                }
+            }
+        }
+        for g in c.members {
+            self.type_classes.type_nodes.remove(&(g, c.tt, c.index));
+        }
+        if let Some(tables) = self.type_classes.tables.get_mut(&(c.partition, c.tt)) {
+            tables.classes[c.index].retain(|&x| x != class);
+        }
+    }
+
+    /// `DCM2_types_tables::erase_empty_classes()` (0xb35ed0) on the active types tables of `p`, at the decompiled
+    /// line 1570 of `prune_overconstrained` with [`Self::modify_type_classes`]: each class with no type node gets
+    /// [`Self::erase_type_class`]. The erase of the empty direction alignment classes (line 1571) has no state in the
+    /// port. O(k) for k classes.
+    pub fn erase_empty_type_classes(&mut self, p: Id<Partition>) {
+        if !self.modify_type_classes(p) {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let tables = self.type_classes.tables_of(p, tt);
+        for class in tables.classes.into_iter().flatten() {
+            if self.type_classes.classes[class].members.is_empty() {
+                self.erase_type_class(class);
+            }
+        }
+    }
+
+    /// `DCM2_types_tables::clean_up()` (0xb35cf0) of the three tt of `p`, in `clean_up_nodes` (0x640850): each class
+    /// gets [`Self::erase_type_class`], the last numbers become 0, the byte +12 becomes 0, and the status becomes 3.
+    /// The mark of the unported cases goes with the classes. O(k) for k classes.
+    pub fn clean_up_type_classes(&mut self, p: Id<Partition>) {
+        for tt in 0..3 {
+            let Some(tables) = self.type_classes.tables.get(&(p, tt)).cloned() else {
+                continue;
+            };
+            for class in tables.classes.into_iter().flatten() {
+                self.erase_type_class(class);
+            }
+            let tables = self.type_classes.tables.entry((p, tt)).or_default();
+            *tables = super::TypesTables::default();
+            tables.status = TtStatus::CLEANED;
+        }
+        let tt = self.active_tt(p);
+        self.partitions[p].plan.types_table_status = self.type_classes.status(p, tt).0;
+    }
+}
+
+/// `DCM2_g_node::g_comp_centre()` (0x27b2d0): 512 for a mask with the position bit, else the mask. O(1).
+const fn centre(comp: GComp) -> GComp {
+    if comp.0 & 0x200 != 0 { GComp::POSITION } else { comp }
+}
+
+/// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
+/// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
+/// a fixed-radius circle, and a relative transform). `None` for the other types (task B.5, part t). O(1).
+#[must_use]
+pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
+    match (kind.0, i) {
+        (0, 0) | (2 | 12, 0) => Some(GComp::POSITION),
+        (1, 0) => Some(GComp::DIRECTION),
+        (1, 1) => Some(GComp::LINE),
+        (2 | 12, 1) => Some(GComp::CIRCLE),
+        (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::super::{FcState, GComp, TtStatus};
+    use super::sub_class;
+    use crate::model::kinds::GeometryKind;
+    use crate::system::pre_resolve_general::prg::tests::{Model, scenario};
+
+    /// The model of `p4_relative_transform` at the first prune: after the pre-resolve, with the classes of
+    /// `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` with two empty lists.
+    pub(crate) fn with_classes() -> Model {
+        let mut model = scenario();
+        let s = &mut model.0;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.pre_resolve(main);
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        model
+    }
+
+    #[test]
+    fn the_classes_of_the_relative_transform_model_agree_with_the_measure_at_step_23() {
+        let (s, g, node, _) = with_classes();
+        let main = s.main;
+        let tc = &s.type_classes;
+        assert_eq!(tc.status(main, 0), TtStatus::MODIFY);
+        assert_eq!(s.partitions[main].plan.types_table_status, 1);
+        tc.assert_complete(main, 0, "the test");
+        // Measured with `gdb` (notes 124.7): one class for each point of `unknown_list`, with the numbers 1 thru 6 in
+        // the order of the list. The points 1 thru 5 are fixed, and the point 7 is free.
+        let points: Vec<_> = crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown)
+            .into_iter()
+            .filter(|&x| g.contains(&x))
+            .collect();
+        let rows: Vec<_> = tc
+            .classes_of(main, 0, 1)
+            .into_iter()
+            .map(|c| {
+                let c = &tc.classes[c];
+                (c.number, c.members.clone(), c.state, c.items.len())
+            })
+            .collect();
+        let expected: Vec<_> = (1..)
+            .zip(&points)
+            .map(|(number, &x)| {
+                let i = g.iter().position(|&y| y == x).expect("a point");
+                let state = if i < 5 { FcState::Fixed } else { FcState::Free };
+                (number, vec![x], state, [2, 1, 1, 1, 0, 0, 1][i])
+            })
+            .collect();
+        assert_eq!(points.len(), 6);
+        assert_eq!(rows, expected);
+        let transform = tc.classes_of(main, 0, 14);
+        assert_eq!(transform.len(), 1);
+        let c = &tc.classes[transform[0]];
+        assert_eq!(
+            (c.number, c.members.clone(), c.state, c.items.len()),
+            (1, vec![node], FcState::Free, 0)
+        );
+        assert_eq!(c.kind(), GComp::RELATIVE_TRANSFORM);
+        for index in (0..20).filter(|i| ![1, 14].contains(i)) {
+            assert!(tc.classes_of(main, 0, index).is_empty(), "the table {index}");
+        }
+        assert_eq!(
+            tc.type_class(g[5], GComp::POSITION, 0),
+            None,
+            "the point 6 is in resolved_list"
+        );
+        assert_eq!(tc.type_class(node, GComp::RELATIVE_TRANSFORM, 0), Some(transform[0]));
+    }
+
+    #[test]
+    fn the_bond_items_of_the_point_1_are_the_star_then_the_distance() {
+        let (s, g, _, d) = with_classes();
+        let tc = &s.type_classes;
+        let class = tc
+            .type_class(g[0], GComp::POSITION, 0)
+            .expect("the class of the point 1");
+        let items = &tc.classes[class].items;
+        assert_eq!(tc.classes[class].active_items, 2);
+        let first = &tc.items[items[0]];
+        let second = &tc.items[items[1]];
+        assert!(
+            first.rigid_star_hub.is_some(),
+            "the item of the star (1, 2) comes last, at the head"
+        );
+        assert_eq!(second.rigid_star_hub, None, "the item of the DISTANCE (1, 7)");
+        let partner = &tc.items[first.partner.expect("a pair")];
+        assert_eq!(
+            partner.class,
+            tc.type_class(g[1], GComp::POSITION, 0).expect("the point 2")
+        );
+        let other = &tc.items[second.partner.expect("a pair")];
+        assert_eq!(
+            other.class,
+            tc.type_class(g[6], GComp::POSITION, 0).expect("the point 7")
+        );
+        assert_eq!(s.applies_to(second.bond), GComp::POSITION);
+        assert_eq!(s.equivalence_constraining(s.bonds[second.bond].d_node, false), None);
+        let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
+        assert_eq!(
+            s.rigid_star_g_comp(star),
+            GComp::POSITION,
+            "the component 3 gives g_comp_rigid of a point"
+        );
+    }
+
+    #[test]
+    fn the_component_of_a_rigid_star_follows_its_active_components() {
+        let (mut s, _, _, d) = with_classes();
+        let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
+        let expected = [
+            (0, GComp::NONE),
+            (1, GComp::POSITION),
+            (2, GComp::DIRECTION),
+            (3, GComp::POSITION),
+        ];
+        for (component, comp) in expected {
+            s.g_nodes[star].rigid_star.as_mut().expect("a rigid star").component = component;
+            assert_eq!(s.rigid_star_g_comp(star), comp, "the component {component}");
+        }
+    }
+
+    #[test]
+    fn a_passive_bond_gives_a_passive_item_at_the_tail() {
+        let mut model = scenario();
+        let s = &mut model.0;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.pre_resolve(main);
+        let g7 = model.1[6];
+        let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g7].bonds)[0];
+        assert_eq!(
+            s.d_nodes[s.bonds[h].d_node].bonds[1], h,
+            "the second bond of the DISTANCE (1, 7)"
+        );
+        s.bonds[h].passive = true;
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        let class = s
+            .type_classes
+            .type_class(g7, GComp::POSITION, 0)
+            .expect("the class of the point 7");
+        let c = &s.type_classes.classes[class];
+        assert_eq!((c.items.len(), c.active_items), (1, 0));
+        assert!(s.type_classes.items[c.items[0]].passive);
+    }
+
+    #[test]
+    fn the_clean_up_and_the_erase_of_the_empty_classes() {
+        let (mut s, g, _, _) = with_classes();
+        let main = s.main;
+        s.erase_empty_type_classes(main);
+        assert_eq!(s.type_classes.classes_of(main, 0, 1).len(), 6, "no class is empty");
+        let class = s
+            .type_classes
+            .type_class(g[6], GComp::POSITION, 0)
+            .expect("the point 7");
+        // The move of the members of an include: the class loses its type node.
+        s.type_classes.classes[class].members.clear();
+        s.type_classes.type_nodes.remove(&(g[6], 0, 1));
+        s.erase_empty_type_classes(main);
+        assert_eq!(s.type_classes.classes_of(main, 0, 1).len(), 5);
+        assert!(!s.type_classes.classes.contains(class));
+        s.clean_up_type_classes(main);
+        assert_eq!(s.type_classes.status(main, 0), TtStatus::CLEANED);
+        assert_eq!(s.partitions[main].plan.types_table_status, 3);
+        assert!(s.type_classes.type_nodes.is_empty() && s.type_classes.bond_items.is_empty());
+        assert_eq!(s.type_classes.classes.iter().count(), 0);
+        assert_eq!(s.type_classes.items.iter().count(), 0);
+        s.erase_empty_type_classes(main);
+        assert_eq!(s.type_classes.tables_of(main, 0).last_numbers, [0; 20]);
+    }
+
+    #[test]
+    fn the_gate_needs_the_options_and_a_node_in_the_unknown_list() {
+        let mut model = scenario();
+        let s = &mut model.0;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.pre_resolve(main);
+        let _ = s.globals.options.set_key(10_510, 0, || false);
+        assert!(!s.type_class_gate());
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        assert_eq!(s.type_classes.status(main, 0), TtStatus::NONE);
+        assert!(s.type_classes.classes.iter().next().is_none());
+    }
+
+    #[test]
+    fn a_line_marks_the_tables_and_a_reader_stops_with_the_name() {
+        let mut model = scenario();
+        let s = &mut model.0;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        s.pre_resolve(main);
+        let g7 = model.1[6];
+        s.geometry_mut(g7).kind = GeometryKind::LINE;
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        let tables = s.type_classes.tables_of(main, 0);
+        assert!(tables.unported.as_deref().is_some_and(|r| r.contains("0x3b8de0")));
+        assert_eq!(tables.classes[0].len(), 1, "the direction class of the line");
+        assert_eq!(tables.classes[2].len(), 1, "the line class");
+        assert_eq!(
+            s.type_classes.classes[tables.classes[0][0]].flavour,
+            super::super::ClassFlavour::Dir
+        );
+        let result = std::panic::catch_unwind(|| s.type_classes.assert_complete(main, 0, "a reader"));
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn the_free_and_the_fixed_states_and_the_sub_classes() {
+        let (s, g, node, _) = with_classes();
+        assert_eq!(s.effective_fixed_state(g[0]), 0);
+        assert_eq!(s.effective_fixed_state(g[6]), 2);
+        assert_eq!(s.effective_fixed_state(node), 2);
+        assert_eq!(sub_class(GeometryKind::POINT, 0), Some(GComp::POSITION));
+        assert_eq!(sub_class(GeometryKind::LINE, 1), Some(GComp::LINE));
+        assert_eq!(sub_class(GeometryKind(12), 1), Some(GComp::CIRCLE));
+        assert_eq!(sub_class(GeometryKind::ELLIPSE, 0), None);
+    }
+}
