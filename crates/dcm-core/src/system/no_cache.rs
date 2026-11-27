@@ -17,6 +17,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{FixedState, GNode};
+use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
 use crate::model::arena::Id;
@@ -105,31 +106,24 @@ impl<F: Application> System<F> {
     }
 
     /// The reads of `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (0x280fc0, decompiled line 415 of
-    /// `prune_overconstrained`) for the part children of `p`. O(n).
+    /// `prune_overconstrained`) for the part children of `p`, with no class. O(n).
     ///
-    /// `update_type_classes_from_constraints` (0x280d90) acts if the manager globals byte +16 is set (0 in the slice),
-    /// if option 1038100 is on, or if option 10510 (`FEQUIVALENCE_PROCESSING`, default 1) is more than 0, and if the
-    /// unknown list is not empty. Then `DCM2_g_node_list::create_new_type_classes` (0x27e640) walks the list from the
-    /// head: each node makes its type classes, and `DCM2_type_class::set_fixed_excitation` (0xb3d360) makes a
-    /// `DCM2_constrained_geometry` around the geometry of the node. `DCM2_geo_2d::make_from` (0x56b4c0) reads it
-    /// through copies: three times `direction(true, true)` (0x56bcbd), then three times `line_base_point` (0x56baa1) and
-    /// `line_direction` (0x56bac0). The probe measures these 9 reads for a part child. The other nodes have a cache,
-    /// thus their reads send no callback.
+    /// The prune does not call this function: the make of the classes ([`Self::initialise_type_classes`]) sends the
+    /// reads, from `set_fixed_excitation` (0xb3d360) of each class of a part child ([`Self::fixed_excitation_reads`]).
+    /// This function sends the same reads with the same gate: [`Self::type_class_gate`], then for each part child of
+    /// the unknown list from the head, the reads of its direction class (1) and of its line class (1025). The probe
+    /// measures these 9 reads for a part child. The other nodes have a cache, thus their reads send no callback.
     ///
     /// # Panics
     ///
     /// For a part child that is not a fixed line: the type classes of that shape are not measured (task K.3).
     pub fn type_class_reads(&self, p: Id<Partition>) {
-        let options = &self.globals.options;
-        if !(options.flag(1_038_100) || options.get(10_510) > 0) {
+        if !self.type_class_gate() {
             return;
         }
         for g in self.no_cache_nodes(p) {
-            self.assert_fixed_line(g, "set_fixed_excitation (0xb3d360)");
-            self.record_line_reads(g, &[LineRead::Direction; 3]);
-            for _ in 0..3 {
-                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
-            }
+            self.fixed_excitation_reads(g, GComp::DIRECTION);
+            self.fixed_excitation_reads(g, GComp::LINE);
         }
     }
 

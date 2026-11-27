@@ -1,0 +1,52 @@
+{
+  "name": "x1_freeze_erase_all",
+  "description": "X.1 s: DCM_freeze and DCM_erase_all on the model of x1_lists. The steps freeze a free point, release it, freeze a fixed line and a constrained point, and evaluate. Then DCM_erase_all erases each node, the steps add three nodes again and evaluate, and a second DCM_erase_all comes before the delete.",
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [2.0, 3.0] },
+    { "id": 3, "point": [8.0, -4.0] },
+    { "id": 4, "circle": { "center": [3.0, 5.0], "radius": 1.5 } },
+    { "id": 5, "point": [6.0, 6.0] },
+    { "id": 6, "line": { "point": [0.0, 7.0], "direction": [1.0, 0.1] } },
+    { "id": 7, "point": [-5.0, -5.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 3] },
+    { "id": 12, "type": "DCM_RADIUS", "value": 2.0, "geometry": [4] },
+    { "id": 13, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [4, 5] },
+    { "id": 14, "type": "DCM_TANGENT", "geometry": [4, 6] },
+    { "id": 15, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [2, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "freeze", "id": 7 },
+    { "op": "status", "id": 7 },
+    { "op": "underdefined_status", "id": 7 },
+    { "op": "freeze", "id": 7 },
+    { "op": "status", "id": 7 },
+    { "op": "fix", "id": 1 },
+    { "op": "evaluate" },
+    { "op": "freeze", "id": 1 },
+    { "op": "status", "id": 1 },
+    { "op": "freeze", "id": 3 },
+    { "op": "underdefined_status", "id": 3 },
+    { "op": "evaluate" },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 2 },
+    { "op": "is_evaluated" },
+    { "op": "erase_all" },
+    { "op": "is_evaluated" },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "list_nodes", "kind": "d" },
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 10 },
+    { "op": "fix", "id": 1 },
+    { "op": "evaluate" },
+    { "op": "status", "id": 2 },
+    { "op": "list_nodes", "kind": "g" },
+    { "op": "erase_all" },
+    { "op": "list_nodes", "kind": "g" }
+  ]
+}

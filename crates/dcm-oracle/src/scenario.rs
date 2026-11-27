@@ -639,7 +639,68 @@ pub enum Step {
         /// The id of the node
         id: u32,
     },
+    /// `DCM_list_singular_X_nodes(&count, n, ds, nodes, app_ptrs)`. The count starts at [`OUT_SENTINEL`], and the two
+    /// buffers have [`WALK_BUFFER`] null entries. The log gives the status, the count, and all entries of the buffers.
+    ListSingular {
+        /// The letter X of the kind: `d`, `e`, or `r`
+        kind: char,
+        /// The count n: [`WALK_BUFFER`] or less. The default is [`WALK_BUFFER`]
+        #[serde(default = "walk_buffer")]
+        n: i32,
+        /// `false` gives a null array of nodes
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        nodes: bool,
+        /// `false` gives a null array of application pointers
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        apps: bool,
+    },
+    /// `DCM_is_evaluated(ds)`. The log gives the `DCM_evaluated_outcome`.
+    IsEvaluated,
+    /// `DCM_measured_value(ds, d, &value)`, or `DCM_enquire_winding_angle(ds, d, &value)` if `winding` is true. The
+    /// value starts at [`OUT_SENTINEL`]. The log gives the result and the value.
+    MeasuredValue {
+        /// The id of the dimension, or `None` for a null node
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// `true` for `DCM_enquire_winding_angle`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        winding: bool,
+    },
+    /// `DCM_underdefined_status(ds, g)`. The log gives the bits of the status.
+    UnderdefinedStatus {
+        /// The id of the geometry or the variable, or `None` for a null node
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+    },
+    /// `DCM_d_satisfied`, `DCM_r_satisfied`, or `DCM_e_satisfied(ds, node, linear, size)` by the kind of the node, or
+    /// `DCM_model_satisfied(ds, all, linear, size)` with no node. The log gives the `DCM_satisfied_status`.
+    Satisfied {
+        /// The id of the dimension or the equation, or `None` for the model
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<u32>,
+        /// The linear resolution of the test
+        linear: f64,
+        /// The size of the model of the test
+        size: f64,
+        /// The argument `all` of `DCM_model_satisfied`
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+    },
+    /// `DCM_degree_of_singularity(ds, &degree)`. The degree starts at [`OUT_SENTINEL`]. The log gives the
+    /// `DCM_dos_status` and the degree.
+    DegreeOfSingularity,
+    /// `DCM_freeze(ds, g)`: freeze the geometry, or release a frozen geometry.
+    Freeze {
+        /// The id of the geometry
+        id: u32,
+    },
+    /// `DCM_erase_all(ds)`: erase each node. The runner forgets each node, and a step `add` can add a node again.
+    EraseAll,
 }
+
+/// The start value of each output of [`Step::ListSingular`] and [`Step::MeasuredValue`]: a value that the library
+/// does not write shows in the log as this value.
+pub const OUT_SENTINEL: i32 = -7;
 
 /// The number of entries in each buffer of [`Step::GetNodes`].
 pub const WALK_BUFFER: usize = 8;

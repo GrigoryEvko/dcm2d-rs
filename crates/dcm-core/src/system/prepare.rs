@@ -758,8 +758,9 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::clean_up_nodes()` (0x640850, notes section 110.7) for the slice: the lists of a
     /// solved partition go back into the unknown list. O(n).
     ///
-    /// 1. The index of the active types table (global data +216) becomes 0. The depth manager, the types tables, the
-    ///    constraint loops, and the internal freedom table have no state in the port.
+    /// 1. The index of the active types table (global data +216) becomes 0. The types tables get `clean_up`
+    ///    ([`Self::clean_up_type_classes`]). The depth manager, the constraint loops, and the internal freedom table
+    ///    have no state in the port.
     /// 2. The erase of the list at +2648, of the system dimension list (+144), of the system radius list (+152), of
     ///    the system equation list (+200), and of the soft references (+216). The port has only the system
     ///    dimension list: slot 21 on its head until it is empty ([`Self::erase_system_dimensions`]). It holds the
@@ -796,6 +797,7 @@ impl<F: Application> System<F> {
     /// sends `erasing` to the partition (task G.7).
     pub(super) fn clean_up_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].global_data.types_table = 0;
+        self.clean_up_type_classes(p);
         self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);

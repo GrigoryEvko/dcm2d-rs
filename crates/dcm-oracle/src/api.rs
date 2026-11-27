@@ -337,6 +337,41 @@ api_table! {
     reset_e = c"DCM_reset_e": fn(*mut ffi::dimension_system, *mut c_void);
     /// `DCM_reset_p(ds, pn)`
     reset_p = c"DCM_reset_p": fn(*mut ffi::dimension_system, *mut c_void);
+    /// `DCM_list_singular_d_nodes(counts, n, ds, dns, app_ptrs)`: the count and n come before the system
+    list_singular_d_nodes = c"DCM_list_singular_d_nodes":
+        fn(*mut c_int, c_int, *mut ffi::dimension_system, Nodes, Nodes) -> ffi::DCM_dos_status;
+    /// `DCM_list_singular_r_nodes(counts, n, ds, rns, app_ptrs)`
+    list_singular_r_nodes = c"DCM_list_singular_r_nodes":
+        fn(*mut c_int, c_int, *mut ffi::dimension_system, Nodes, Nodes) -> ffi::DCM_dos_status;
+    /// `DCM_list_singular_e_nodes(counts, n, ds, ens, app_ptrs)`
+    list_singular_e_nodes = c"DCM_list_singular_e_nodes":
+        fn(*mut c_int, c_int, *mut ffi::dimension_system, Nodes, Nodes) -> ffi::DCM_dos_status;
+    /// `DCM_is_evaluated(ds)`
+    is_evaluated = c"DCM_is_evaluated": fn(*mut ffi::dimension_system) -> ffi::DCM_evaluated_outcome;
+    /// `DCM_measured_value(ds, dn, value)`
+    measured_value = c"DCM_measured_value":
+        fn(*mut ffi::dimension_system, *mut ffi::d_node, *mut f64) -> ffi::DCM_measured_status;
+    /// `DCM_enquire_winding_angle(ds, dn, angle)`
+    enquire_winding_angle = c"DCM_enquire_winding_angle": fn(*mut ffi::dimension_system, *mut ffi::d_node, *mut f64) -> c_int;
+    /// `DCM_underdefined_status(ds, gn)`
+    underdefined_status = c"DCM_underdefined_status": fn(*mut ffi::dimension_system, *mut ffi::g_node) -> c_int;
+    /// `DCM_d_satisfied(ds, dn, linear, size)`
+    d_satisfied = c"DCM_d_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::d_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_r_satisfied(ds, rn, linear, size)`
+    r_satisfied = c"DCM_r_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::r_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_e_satisfied(ds, en, linear, size)`
+    e_satisfied = c"DCM_e_satisfied":
+        fn(*mut ffi::dimension_system, *mut ffi::e_node, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_model_satisfied(ds, all, linear, size)`
+    model_satisfied = c"DCM_model_satisfied": fn(*mut ffi::dimension_system, c_int, f64, f64) -> ffi::DCM_satisfied_status;
+    /// `DCM_degree_of_singularity(ds, degree)`
+    degree_of_singularity = c"DCM_degree_of_singularity": fn(*mut ffi::dimension_system, *mut c_int) -> ffi::DCM_dos_status;
+    /// `DCM_freeze(ds, gn)`
+    freeze = c"DCM_freeze": fn(*mut ffi::dimension_system, *mut ffi::g_node);
+    /// `DCM_erase_all(ds)`
+    erase_all = c"DCM_erase_all": fn(*mut ffi::dimension_system);
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of
