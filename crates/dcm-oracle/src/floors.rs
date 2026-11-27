@@ -374,8 +374,8 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x2_comsol_fillet_with_queries", 6169),
     ("x2_comsol_mirror", 818),
     ("x2_comsol_mirror_with_queries", 818),
-    ("x2_comsol_model1", 5041),
-    ("x2_comsol_model1_with_queries", 5041),
+    ("x2_comsol_model1", 5091),
+    ("x2_comsol_model1_with_queries", 5091),
     ("x2_comsol_model2", 4841),
     ("x2_comsol_model2_with_queries", 4841),
     ("x2_comsol_model3", 1149),
@@ -390,8 +390,10 @@ pub const FLOORS: &[(&str, usize)] = &[
     ("x2_comsol_polygon_with_queries", 2457),
     ("x2_comsol_spline", 72),
     ("x2_comsol_spline_with_queries", 72),
-    ("x2_fixed_direction", 27),
-    ("x2_fixed_direction_with_queries", 27),
+    ("x2_fixed_direction", 38),
+    ("x2_fixed_direction_with_queries", 38),
+    ("x2_xy_distances", 213),
+    ("x2_xy_distances_with_queries", 213),
 ];
 
 /// The start of the line that starts the declaration of [`FLOORS`].

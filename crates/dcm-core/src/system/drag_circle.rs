@@ -156,6 +156,11 @@ impl<F: Application> System<F> {
     /// incremental, in the state 0. Only `reset_for_compute_for_drag` calls it in the port: the concentric point lives
     /// from `unfix_circle_position` to the next reset.
     pub fn update_concentric_point(&mut self, g: Id<GNode>) {
+        assert!(
+            self.g_nodes[g].dir_dist_line.is_none(),
+            "DCM2_ig_dir_dist_line::update_geometry (0x661b40) of a line of a directed distance comes with task B.4 \
+             (part p)"
+        );
         let Some(circle) = self.g_nodes[g].concentric_circle else {
             return;
         };

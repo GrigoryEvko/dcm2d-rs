@@ -21,6 +21,7 @@ pub mod delete;
 pub mod depth;
 pub mod derived;
 pub mod dimension_edit;
+pub mod directed;
 pub mod drag;
 pub mod drag_circle;
 pub mod drag_compute;

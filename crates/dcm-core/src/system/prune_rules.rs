@@ -109,9 +109,9 @@
 //! | Rule | Scenario | `true` results | Breakpoint hits | First hit |
 //! |---|---|---|---|---|
 //! | `zero_triangle` (0xa261c0) of `DCM2_strip_zero_triangles` (line 969) | m1, m2, pg, ci, pt, mi, fi, pa | 6, 5, 9, 13, 8, 9, 10, 1 | 18, 15, 27, 159, 27, 51, 30, 3 | before `split_angular`, in the `re_evaluate` where the port stops |
-//! | 0x9e3690 (line 983) | m1 | 2 | 4 | the tenth `re_evaluate`, after the stop of the port |
+//! | 0x9e3690 (line 983) | m1 | 2 (one in the tenth and one in the eleventh `re_evaluate`) | 4 | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate`, after the stop |
-//! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 | the tenth `re_evaluate`, after the stop |
+//! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 (one prune in each of the tenth and the eleventh `re_evaluate`) | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | not measured, 2, 2 | 8, 4, 2 | after the stop. The first two have a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
 //!
 //! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
@@ -121,10 +121,11 @@
 //! `strip_zero_triangles` give no hit. The module `zero_triangles` has the rule. The start of the rules again is the
 //! function `RuleFlags::start_again` of the module `prune`, after the stop `PassStop::Again` of a pass.
 //!
-//! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). These rules have no
-//! port and no guard. A guard of each rule needs most of its tests, because the body runs also in scenarios that the
-//! port does fully (for example `lk_vertical`). In `x2_comsol_model1`, `x2_comsol_circles`, and `x2_comsol_mirror`,
-//! the port stops before the act (refer to the table of the `true` results).
+//! The measured act paths of the other rules of the table above (task B.5, part y, with `gdb`). Except 0x9e3690 and
+//! 0x9f1920, which have a port in the module `graph_rules` (task K.5, part m), these rules have no port and no guard.
+//! A guard of each rule needs most of its tests, because the body runs also in scenarios that the port does fully
+//! (for example `lk_vertical`). In `x2_comsol_circles` and `x2_comsol_mirror`, the port stops before the act (refer
+//! to the table of the `true` results).
 //!
 //! - 0xa3ed10 in `x2_comsol_circles`: each `true` result comes from one `make_constraint` of an IDENTICAL (0x5f12d0,
 //!   `esi` 8) between two free points with different identity classes (for example 20 and 21), with the system
@@ -137,11 +138,14 @@
 //! - 0x9e3690 at the line 983 in `x2_comsol_model1`: the first loop (the TANGENT d nodes of `dimension_list`) calls
 //!   `add_implied_perpendicular` (0x9d9440), which makes a PERPENDICULAR (0x5f12d0, `esi` 5) between two lines with
 //!   the identity classes 9 and 7. The functions `add_implied_perpendicular4` to `8` give 0. The call at the line 1683
-//!   has a null third argument, thus only these functions run there.
+//!   has a null third argument, thus only these functions run there. The port of the module `graph_rules` measures
+//!   one `true` result in the second pass of the tenth `re_evaluate` (after the start again of `strip_zero_triangles`).
 //! - 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80, line 1676) in
 //!   `x2_comsol_model1`: the second argument is null. The static `prune_implied_circle_on_curve` (0x9f1720) puts a
 //!   COINCIDENT on a stack in `implied_circle_on_line_1`. Then the loop at 0x9f1e47 gives it `prune(14)` (slot 58) and
-//!   calls `DCM2_prune_repeated_constraint` and `DCM2_prune_repeated_equal_distance`. The result stays `false`.
+//!   calls `DCM2_prune_repeated_constraint` and `DCM2_prune_repeated_equal_distance`. The result stays `false`. The
+//!   pruned d node is the COINCIDENT of the tangent point and the perpendicular line. The call of the line 1232 (with
+//!   the system dimension list) pushes the same d node, but it does not prune it.
 //! - 0xa810c0 at the line 1863 (after the loop, and the caller does not read the result) in `x2_comsol_mirror`: 14
 //!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
 //!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the

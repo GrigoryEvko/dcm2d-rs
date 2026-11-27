@@ -556,6 +556,10 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
+        if self.d_is_directed(d) {
+            self.directed_set_output_status(d);
+            return;
+        }
         let kind = self.d_nodes[d].kind;
         if kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             self.set_equal_distance_output_status(d, s);

@@ -247,6 +247,9 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
         let node = &self.d_nodes[d];
+        if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
+            return self.directed_distance_satisfied(d, t);
+        }
         let distance = node.kind == ConstraintKind::DISTANCE;
         assert!(
             node.flags & 4 == 0 && node.data.directed.is_none() && node.data.flags & DATA_HELP_POINTS == 0,

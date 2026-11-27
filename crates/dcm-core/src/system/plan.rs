@@ -73,6 +73,16 @@ pub struct PlanState {
     /// loop list of the partition (+256): the two COINCIDENT d nodes of the point and the new COINCIDENT of the two
     /// lines (the implied d node). `clean_up_nodes` (0x640850) empties the loop list.
     pub zero_triangle_loops: Vec<[Id<super::nodes::DNode>; 3]>,
+    /// The `DCM2_constraint_loop` objects that `DCM2_directed_distance_constructor::construct` (0x3bd930) puts into
+    /// the loop list of the partition (+256): the original DISTANCE and the d nodes of the d stack of the
+    /// constructor. Refer to [`super::directed::DirectedLoop`].
+    pub directed_loops: Vec<super::directed::DirectedLoop>,
+    /// The `DCM2_constraint_loop` objects ("implied_circle_on_line_1") that `implied_circle_on_line_1` (0x9e6900)
+    /// puts into the loop list of the partition (+256): the d nodes of the TANGENT of the circle C and the line L,
+    /// of the COINCIDENT of C and the point P, of the COINCIDENT of P and the identity class of L, of the COINCIDENT
+    /// of P and the line M, and of the COINCIDENT of M and the centre of C. `clean_up_nodes` (0x640850) empties the
+    /// loop list.
+    pub circle_on_line_loops: Vec<[Id<super::nodes::DNode>; 5]>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
