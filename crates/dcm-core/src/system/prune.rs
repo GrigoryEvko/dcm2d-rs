@@ -202,7 +202,11 @@ impl<F: Application> System<F> {
         }
         self.guard_occ_circle_radius_distances(p);
         self.guard_prune_identical_pins(p);
-        if self.abort_tests(2) {
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_implied_parallels_of_the_prune(p);
+        if self.abort_tests(1) {
             return false;
         }
         self.effectively_fixed_reads(p);
@@ -267,7 +271,12 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_imply_equal_radius_pattern_diamonds(p);
-        if self.abort_tests(9) {
+        // The tests of the lines 1434 to 1566, the rules of the lines 1577 to 1579, and the test of the line 1583.
+        if self.abort_tests(8) {
+            return false;
+        }
+        self.guard_occ_circle_radius_distances(p);
+        if self.abort_tests(1) {
             return false;
         }
         if counts.classes == 0 {
