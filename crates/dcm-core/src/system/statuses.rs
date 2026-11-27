@@ -302,6 +302,12 @@ impl<F: Application> System<F> {
             node.t_status[at.slot()]
         };
         let (d, a) = dist_ang_thresholds(self.globals.linear_accuracy, &self.globals.resolutions, t0, t_at, a3, f);
+        // Slot 126 (`regenerated_anywhere`, 0x5df430 of the node data) is `true` for a regenerated parametric.
+        assert!(
+            !self.a_regenerated_parametric(g, false),
+            "the supports path of calculate_underdefined_statuses (0xb4c490) of a regenerated parametric \
+             (get_supports_basic_underdef_status and calculate_regenerated) comes with task B.3"
+        );
         self.underdefined_calculate(g, d, a, at, a5)
     }
 
@@ -389,23 +395,29 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::set_solved_statuses()` (0xb4ca80) for the slice (notes section 117.2). The result is
     /// `true`. O(n).
     ///
-    /// Each node of the resolved list with the internal status 11, 12, or 13 gets [`Self::set_solved_status`] with
-    /// the flag of [`Self::solved_box_flag`] and the state of [`jiggled_state`]. The byte +2785 becomes 1.
+    /// Each node of the resolved list, from the head, first gets [`Self::set_p_node_solved_status`] with the flag of
+    /// [`Self::solved_box_flag`]. Then a node with the internal status 11, 12, or 13 gets [`Self::set_solved_status`]
+    /// with the flag and the state of [`jiggled_state`], but a regenerated parametric
+    /// ([`Self::a_regenerated_parametric`] with `false`) goes onto a stack with
+    /// [`Self::add_dependent_parametrics_to_stack`]. After the walk, slot 102 runs on the stack from its bottom. The
+    /// byte +2785 becomes 1.
     ///
-    /// The port stops for a partition with p nodes: `set_p_node_solved_status` (0xb476e0) has no port.
+    /// Then [`Self::set_dependent_statuses`] on the resolved list. Slot 104 of each node of the resolved list is
+    /// [`Self::check_solved_status`]. The well-defined object at +304 and `group_status_correction_1` act only through
+    /// a numeric computing object ([`Self::numeric_status_corrections`]). Then the p nodes of the bonds of each node
+    /// ([`Self::check_p_node_solved_statuses`]). `DCM2_uds_check_under_defined_status` has no effect (option 10250 is
+    /// 0).
     ///
-    /// The steps that have no effect in the slice: `a_regenerated_parametric`
-    /// (no parametric), `set_dependent_statuses` (no non-rigid set), `check_solved_status` of the p nodes, and
-    /// `DCM2_uds_check_under_defined_status` (option 10250 is 0). Slot 104 of each node of the resolved list is
-    /// [`Self::check_solved_status`]. The well-defined object at
-    /// +304 and `group_status_correction_1` act only through a numeric computing object
-    /// ([`Self::numeric_status_corrections`]).
+    /// A node with a set type bit (0x4000380) gives `set_p_node_solved_status` to each member of slot 26, not to
+    /// itself. The port has no member list. Thus the port stops for such a node in a partition with a p node: with no
+    /// p node, the walk of the members has no effect.
     ///
     /// # Panics
     ///
-    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2), and for the panics of [`Self::numeric_status_corrections`].
+    /// For option 10250 (`FIDENTIFY_UDS`) on (task K.2), for a set node in a partition with p nodes (task B.5), and for
+    /// the panics of the called functions.
     pub fn set_solved_statuses(&mut self, p: Id<Partition>) -> bool {
-        self.stop_at_p_nodes_in(p, "set_p_node_solved_status in set_solved_statuses", 0xb4_76e0);
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
         if !nodes.is_empty() {
@@ -413,15 +425,35 @@ impl<F: Application> System<F> {
             let post = self.globals.options.get(keys::STATUSES_MODE) == 1;
             let at = jiggled_state(self.globals.apply_state, post);
             let k = super::edit::status_slot(self.globals.apply_state.0);
+            let mut stack = Vec::new();
             for &g in &nodes {
-                if matches!(self.g_nodes[g].s_status[k], 11..=13) {
+                if self.geometry(g).type_bit & SET_TYPE_BITS == 0 {
+                    self.set_p_node_solved_status(g, f);
+                } else {
+                    self.stop_at_p_nodes_in(
+                        p,
+                        "set_p_node_solved_status of the members of a set in set_solved_statuses",
+                        0xb4_cf08,
+                    );
+                }
+                if !matches!(self.g_nodes[g].s_status[k], 11..=13) {
+                    continue;
+                }
+                if self.a_regenerated_parametric(g, false) {
+                    self.add_dependent_parametrics_to_stack(g, &mut stack);
+                } else {
                     self.set_solved_status(g, f, at);
                 }
             }
+            for &g in &stack {
+                self.set_solved_status(g, f, at);
+            }
+            self.set_dependent_statuses(resolved);
             self.numeric_status_corrections(&nodes);
             for &g in &nodes {
                 self.check_solved_status(g);
             }
+            self.check_p_node_solved_statuses(&nodes);
             assert!(
                 !self.globals.options.flag(10250),
                 "the check of the under-defined statuses (option 10250) comes with task K.2"
@@ -671,15 +703,16 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
     /// for the application nodes, then the same two lists for the system nodes. O(n).
     ///
-    /// The slot 256 of the sets has no effect in the slice: no node is a set. `set_p_node_statuses` (0x62e1e0) has no
-    /// port, thus the function stops for a partition with p nodes.
+    /// The slot 256 of the sets has no effect in the slice: no node is a set. Then [`Self::set_p_node_statuses`] on
+    /// the unresolved list and on the resolved list.
     pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
-        self.stop_at_p_nodes_in(p, "set_p_node_statuses in process_g_node_statuses", 0x62_e1e0);
         let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
         for system in [false, true] {
             self.set_list_output_statuses_g(unresolved, system);
             self.set_list_output_statuses_g(resolved, system);
         }
+        self.set_p_node_statuses(p, unresolved);
+        self.set_p_node_statuses(p, resolved);
     }
 
     /// `DCM2_v_node::dcm_status()` (0xb86180): the public d status of the internal status of the state.

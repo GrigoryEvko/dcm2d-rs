@@ -98,7 +98,9 @@ impl<F: Application> System<F> {
     ///    `DCM2_variable` as the geometry, because the argument a3 is true. The node gets no `initialise`.
     /// 2. The freedoms (+136) become 1. `make_internal` (0x3848f0) of the dimension data of `d`. The cf node.
     /// 3. `an_angle` (slot 105) of a d node of the type 0 is false, and the node has no ic node (+536). Thus +556
-    ///    becomes 2·(type == 46), which is 0. The port does not keep +556.
+    ///    becomes 2·(type == 46), which is 0. The port does not keep +556. The port makes no `DCM2_interp_d_node`
+    ///    (0x625af0) and no `DCM2_interp_var_g_node` (0x65e170). `gdb` measured no call of the two constructors in
+    ///    `x2_comsol_spline`, also for its `InterpolationCurve`.
     /// 4. [`Self::variable_initialise_value`], `set_creation_number` ([`Self::set_variable_creation_number`]), and slot 41
     ///    of `d`
     ///    (`set_dimension_properties`, 0x406850).
