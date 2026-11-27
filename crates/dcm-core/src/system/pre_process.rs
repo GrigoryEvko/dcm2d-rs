@@ -13,7 +13,9 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{DNode, FixedState, GNode};
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::model::arena::Id;
+use crate::model::help_parameter::map_to_period;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::model::status::NodeStatus;
@@ -34,10 +36,57 @@ const EQUAL_RADIUS: i32 = 12;
 const TYPE_46: i32 = 46;
 /// The types of `DCM2_between_fixed_type` (0x540dc0): the bits of 0x3000000010F4 for the types 0 to 45.
 const BETWEEN_FIXED_TYPES: u64 = 0x3000_0000_10F4;
+/// The types 6, 16, and 26 of `imply_aligned_parallel` (0x417340): the mask 0x4010040 for the types 0 to 26.
+const ALIGNED_PARALLEL_TYPES: u64 = 0x401_0040;
+/// 2π: the double at 0xb88090.
+const TWO_PI: f64 = f64::from_bits(0x4019_21fb_5444_2d18);
+/// π/2: the double at 0xb879b0.
+const HALF_PI: f64 = f64::from_bits(0x3ff9_21fb_5444_2d18);
+/// π: the double at 0xb879c0.
+const PI: f64 = f64::from_bits(0x4009_21fb_5444_2d18);
+/// 3π/2: the double at 0xb8fa18.
+const THREE_HALVES_PI: f64 = f64::from_bits(0x4012_d97c_7f33_21d2);
+/// `DCM_ALIGNMENT_ALIGN`.
+const ALIGN: i32 = 2;
+/// `DCM_ALIGNMENT_ANTI_ALIGN`.
+const ANTI_ALIGN: i32 = 3;
+/// `DCM_ALIGNMENT_CLOCKWISE`.
+const CLOCKWISE: i32 = 4;
+/// `DCM_ALIGNMENT_ANTICLOCKWISE`.
+const ANTICLOCKWISE: i32 = 5;
 
 /// Panic for a path of the original that the slice does not reach.
 fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+/// The branches of `preprocess_pp_aligned` (0x85ba04 to 0x85bc0d) for the mapped value `m` of a rigid ANGLE and the
+/// angular resolution `tol`. The result is the `DCM_alignment` and the type of the new d node, or `None` if `m` is not
+/// near a multiple of π/2. O(1).
+///
+/// Each test is `comisd tol, |m − c|`, with the absolute value from `andpd` with the mask at 0xb872c0. The tests, in
+/// sequence:
+///
+/// 1. |m| and |m − 2π| with `ja`: `ALIGN` and PARALLEL.
+/// 2. |m − π/2| with `jbe` to the next test: `ANTICLOCKWISE` and PERPENDICULAR.
+/// 3. |m − π| with `jbe` to the next test: `ANTI_ALIGN` and PARALLEL.
+/// 4. |m − 3π/2| with `ja`: `CLOCKWISE` and PERPENDICULAR.
+///
+/// A NaN takes no `ja` and each `jbe`, thus it gives `None`.
+fn rigid_angle_replacement(m: f64, tol: f64) -> Option<(i32, ConstraintKind)> {
+    if tol > m.abs() || tol > (m - TWO_PI).abs() {
+        return Some((ALIGN, ConstraintKind::PARALLEL));
+    }
+    if !jbe(tol, (m - HALF_PI).abs()) {
+        return Some((ANTICLOCKWISE, ConstraintKind::PERPENDICULAR));
+    }
+    if !jbe(tol, (m - PI).abs()) {
+        return Some((ANTI_ALIGN, ConstraintKind::PARALLEL));
+    }
+    if tol > (m - THREE_HALVES_PI).abs() {
+        return Some((CLOCKWISE, ConstraintKind::PERPENDICULAR));
+    }
+    None
 }
 
 impl<F: Application> System<F> {
@@ -493,35 +542,182 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::preprocess_pp_aligned()` (0x85b970). O(d).
+    /// `DCM2_idimension_system::preprocess_pp_aligned()` (0x85b970). O(d) for d d nodes.
     ///
-    /// For each d node of `dimension_list`, then each d node of `system_dimension_list`:
+    /// For each d node of `dimension_list`, from the head:
     ///
-    /// - `imply_from_half_space` (0x85b5d0): a DISTANCE between two lines with the two half spaces (dimension data +92
-    ///   and +96) not 0 adds a PARALLEL.
-    /// - `imply_pp_from_other_aligned_types` (0x85b7a0): only a COINCIDENT between two ellipses.
-    /// - A rigid ANGLE (+232 bit 0) with a value near a multiple of π/2 becomes a PARALLEL or a PERPENDICULAR.
+    /// 1. `imply_from_half_space` (0x85b5d0): refer to `check_imply_from_half_space`.
+    /// 2. `imply_pp_from_other_aligned_types` (0x85b7a0): refer to `check_imply_pp_from_other_aligned_types`.
+    /// 3. A rigid ANGLE (bit 0 of +232 and the type 1) becomes a PARALLEL or a PERPENDICULAR: refer to
+    ///    `replace_rigid_angle`. The test has no passive test.
+    ///
+    /// Then `imply_from_half_space` for each d node of `system_dimension_list`. The original reads the head of that
+    /// list after the first loop, thus the walk includes the new d nodes of step 3.
+    ///
+    /// The four COMSOL scenarios `x2_comsol_mirror`, `x2_comsol_circles`, `x2_comsol_points`, and `x2_comsol_pattern`
+    /// each have two rigid ANGLEs (measured with `gdb`): a PARALLEL with `ALIGN` for the value 0, and a PERPENDICULAR
+    /// with `ANTICLOCKWISE` for the value π/2.
     ///
     /// # Panics
     ///
-    /// For a line-line distance with two half spaces and for a rigid ANGLE: `make_constraint` and the constraint
-    /// loops come with task L.3.
-    pub fn preprocess_pp_aligned(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        for list in [partition.dimensions, partition.system_dimensions] {
-            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                let node = &self.d_nodes[d];
-                let lines = node
-                    .bonds
-                    .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE);
-                let [a, b] = node.data.half_spaces;
-                if node.kind.0 == 0 && lines == [true, true] && a != 0 && b != 0 {
-                    not_in_slice("imply_from_half_space", 0x85_b5d0, "L.3");
-                }
-                if list == partition.dimensions && node.rigid && node.kind.0 == 1 {
-                    not_in_slice("preprocess_pp_aligned of a rigid ANGLE", 0x85_b970, "L.3");
-                }
+    /// For a line-line distance with two half spaces, for the two cases of `imply_pp_from_other_aligned_types` that
+    /// make a PARALLEL, and for the branches of a rigid ANGLE that the four scenarios do not reach (task L.3).
+    pub fn preprocess_pp_aligned(&mut self, p: Id<Partition>) {
+        let dimensions = self.partitions[p].dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            self.check_imply_from_half_space(d);
+            self.check_imply_pp_from_other_aligned_types(d);
+            let node = &self.d_nodes[d];
+            if node.rigid && node.kind == ConstraintKind::ANGLE {
+                self.replace_rigid_angle(p, d);
             }
+        }
+        let system = self.partitions[p].system_dimensions;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
+            self.check_imply_from_half_space(d);
+        }
+    }
+
+    /// The test of `imply_from_half_space(d)` (0x85b5d0). O(1).
+    ///
+    /// A DISTANCE between two lines with the two half spaces (dimension data +92 and +96) not 0 gets the alignment of
+    /// `pp_alignment_from_half_space` (0x417570). If `parallel_as_well` (0x4083e0) gives no PARALLEL with that
+    /// alignment, the original makes one in `system_dimension_list`. Each other d node does not change.
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE between two lines with two half spaces: `parallel_as_well`, `make_constraint`,
+    /// `initialise_pp_alignment`, and the constraint loop come with task L.3.
+    fn check_imply_from_half_space(&self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        let lines = node
+            .bonds
+            .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE);
+        let [a, b] = node.data.half_spaces;
+        if node.kind == ConstraintKind::DISTANCE && lines == [true, true] && a != 0 && b != 0 {
+            not_in_slice("imply_from_half_space", 0x85_b5d0, "L.3");
+        }
+    }
+
+    /// The test of `imply_pp_from_other_aligned_types(d)` (0x85b7a0). O(1).
+    ///
+    /// 1. A COINCIDENT between two ellipses always gets a new PARALLEL with the cached pp alignment (dimension data
+    ///    +72) in `system_dimension_list`.
+    /// 2. Else, if [`Self::imply_aligned_parallel`] is true and the cached pp alignment is not 0, the original also
+    ///    makes a PARALLEL and a constraint loop.
+    ///
+    /// Each other d node does not change.
+    ///
+    /// # Panics
+    ///
+    /// For the two cases that make a PARALLEL: `make_constraint`, `initialise_pp_alignment` (0x85b8b0), and the
+    /// constraint loop come with task L.3.
+    fn check_imply_pp_from_other_aligned_types(&self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        let ellipses = node
+            .bonds
+            .map(|h| self.geometry(self.bonds[h].g_node).kind == GeometryKind::ELLIPSE);
+        if node.kind == ConstraintKind::COINCIDENT && ellipses == [true, true] {
+            not_in_slice(
+                "imply_pp_from_other_aligned_types of a COINCIDENT between two ellipses",
+                0x85_b7a0,
+                "L.3",
+            );
+        }
+        if self.imply_aligned_parallel(d) && node.data.pp_alignment() != 0 {
+            not_in_slice(
+                "imply_pp_from_other_aligned_types of a d node with an aligned parallel",
+                0x85_b7a0,
+                "L.3",
+            );
+        }
+    }
+
+    /// `DCM2_d_node_util::imply_aligned_parallel(d)` (0x417340). O(1).
+    ///
+    /// - A DISTANCE or the type 38: `true` if the two geometries are lines.
+    /// - Else, slot 5 of the dimension data (`is_circular_pattern`) gives `false`.
+    /// - Else the types 6, 16, and 26 (the mask 0x4010040): `true` for two lines or two ellipses.
+    /// - Each other type gives `false`.
+    #[must_use]
+    pub fn imply_aligned_parallel(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let [k1, k2] = node.bonds.map(|h| self.geometry(self.bonds[h].g_node).kind);
+        let t = node.kind.0;
+        if t == 0 || t == 38 {
+            return k1 == GeometryKind::LINE && k2 == GeometryKind::LINE;
+        }
+        if self.patterned_d(d).is_some_and(|data| data.circular) {
+            return false;
+        }
+        let aligned_type = u32::try_from(t).is_ok_and(|t| t <= 26 && (ALIGNED_PARALLEL_TYPES >> t) & 1 != 0);
+        aligned_type && k1 == k2 && matches!(k1, GeometryKind::LINE | GeometryKind::ELLIPSE)
+    }
+
+    /// The rigid ANGLE `d` in `preprocess_pp_aligned` (0x85b970, from 0x85b9c2 to 0x85bba2). O(1), plus the update
+    /// of the type classes.
+    ///
+    /// 1. The value m is `map_to_period(v, relative, 2π, 0)` with v = slot 95 ([`Self::solved_value`]) and `relative`
+    ///    the manager globals +104. Then [`rigid_angle_replacement`] with the angular resolution (+96).
+    /// 2. `make_constraint(g1, g2, kind, system_dimension_list, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0),
+    ///    with g1 the node of the bond +120 and g2 the node of its pair (+64). The initialise of the new d node calls
+    ///    slot 258 (`set_alignment`) and then slot 210 (`update_type_classes(true, true)`). The partition +2544 holds no
+    ///    pp alignment handler (measured), thus `process_new_constraint` does not occur.
+    /// 3. Dimension data +72 gets the alignment, and `set_logicals_from_pp_alignment` (0x85b730) writes the logicals.
+    /// 4. The pp counter (global data +172) increases by 1, with no condition.
+    /// 5. Slot 58 (`DCM2_d_node::prune(PRUNED)`, 0x4145f0) of the ANGLE. The pointer +288 is null and the port has no t
+    ///    node, thus the prune is `prune_without_t_nodes`.
+    /// 6. `collect_constraint_loops(2)` (0x316130) is false in the four scenarios (measured).
+    ///
+    /// Measured in `x2_comsol_mirror` with `gdb`: the ANGLE with the creation number 19 (value 0) gives a PARALLEL
+    /// between the g nodes 15 and 9 with the creation number 21. Then the ANGLE 8 (value π/2) gives a PERPENDICULAR
+    /// between the g nodes 9 and 10 with the creation number 22. Each new d node goes to the head of the list. The
+    /// pp counter becomes 1, then 2. The port gives the same numbers in the four scenarios.
+    ///
+    /// The dimension data flags of the original change from 0x22000000 to 0x220000d0. The port has no bit 0x20000000
+    /// (`NOT_NEGATIVE`), because `DimensionData::new` does not write it. No reader of a PARALLEL or a PERPENDICULAR
+    /// reads that bit, because these types have no value (refer also to `split_angular`).
+    ///
+    /// # Panics
+    ///
+    /// For the alignments `ANTI_ALIGN` (3) and `CLOCKWISE` (4), for a value that is not near a multiple of π/2, and
+    /// for a constraint loop of the kind 2: the four scenarios do not get to these branches (task L.3).
+    fn replace_rigid_angle(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let resolutions = self.globals.resolutions;
+        let m = map_to_period(self.solved_value(d), resolutions.relative, TWO_PI, 0.0);
+        let Some((alignment, kind)) = rigid_angle_replacement(m, resolutions.angular) else {
+            not_in_slice(
+                "preprocess_pp_aligned of a rigid ANGLE with a value that is not near a multiple of pi/2",
+                0x85_b970,
+                "L.3",
+            );
+        };
+        if matches!(alignment, ANTI_ALIGN | CLOCKWISE) {
+            not_in_slice(
+                &format!("preprocess_pp_aligned of a rigid ANGLE with the alignment {alignment}"),
+                0x85_b970,
+                "L.3",
+            );
+        }
+        let [h1, _] = self.d_nodes[d].bonds;
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let list = self.partitions[p].system_dimensions;
+        let constraint = self.make_constraint(g1, g2, kind, list);
+        self.set_alignment(constraint);
+        self.update_type_classes_of_new_d(p, constraint);
+        let data = &mut self.d_nodes[constraint].data;
+        data.alignments[0] = alignment;
+        data.set_pp_alignment_logicals(alignment);
+        let q = self.partition_of_d(constraint);
+        self.partitions[q].global_data.alignments.pp += 1;
+        self.prune_without_t_nodes(d, NodeStatus::Pruned);
+        if self.collect_constraint_loops(p, 2) {
+            not_in_slice(
+                "the constraint loop pp_align::replace_rigid_angle of preprocess_pp_aligned",
+                0x85_b970,
+                "L.3",
+            );
         }
     }
 
@@ -722,12 +918,146 @@ mod tests {
         s.mark_unresolvable_identities(main);
     }
 
+    /// A system with the free lines 1, 2, and 3, a rigid ANGLE 10 of the value `a` between 1 and 2, and a rigid ANGLE
+    /// 11 of the value π/2 between 2 and 3. Return the system, the g nodes, and the two d nodes.
+    fn rigid_angles(a: f64) -> (System<TestApp>, Vec<Id<GNode>>, [Id<DNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        app.shapes.insert(3, Shape::Line([0.0, 2.0], [0.0, 1.0]));
+        app.dimensions.insert(10, (DType::Angle, a));
+        app.dimensions.insert(11, (DType::Angle, HALF_PI));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"))
+            .collect();
+        let first = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("an angle");
+        let second = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("an angle");
+        for d in [first, second] {
+            s.d_nodes[d].rigid = true;
+        }
+        (s, g, [first, second])
+    }
+
     #[test]
-    #[should_panic(expected = "a rigid ANGLE")]
-    fn a_rigid_angle_stops() {
-        let (mut s, [_, distance]) = fixed_coincident();
-        s.d_nodes[distance].rigid = true;
-        s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(1);
+    fn rigid_angle_replacement_follows_the_branches_of_the_original() {
+        let tol = f64::from_bits(0x3da5_fd7f_e179_6496);
+        assert_eq!(
+            rigid_angle_replacement(0.0, tol),
+            Some((ALIGN, ConstraintKind::PARALLEL))
+        );
+        let below_two_pi = TWO_PI - tol / 2.0;
+        assert_eq!(
+            rigid_angle_replacement(below_two_pi, tol),
+            Some((ALIGN, ConstraintKind::PARALLEL))
+        );
+        let perpendicular = Some((ANTICLOCKWISE, ConstraintKind::PERPENDICULAR));
+        assert_eq!(rigid_angle_replacement(HALF_PI, tol), perpendicular);
+        assert_eq!(
+            rigid_angle_replacement(PI, tol),
+            Some((ANTI_ALIGN, ConstraintKind::PARALLEL))
+        );
+        let clockwise = Some((CLOCKWISE, ConstraintKind::PERPENDICULAR));
+        assert_eq!(rigid_angle_replacement(THREE_HALVES_PI, tol), clockwise);
+        assert_eq!(rigid_angle_replacement(1.0, tol), None);
+        // A distance equal to the tolerance is not near (the strict `ja`).
+        assert_eq!(rigid_angle_replacement(tol, tol), None);
+        assert_eq!(rigid_angle_replacement(f64::NAN, tol), None);
+    }
+
+    #[test]
+    fn a_rigid_angle_becomes_a_parallel_or_a_perpendicular_and_is_pruned() {
+        let (mut s, g, angles) = rigid_angles(0.0);
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        for d in angles {
+            assert!(s.d_passive(d));
+            assert_eq!(s.d_nodes[d].s_status[k], NodeStatus::Pruned as i32);
+        }
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        assert_eq!(system.len(), 2);
+        let ends = |d: Id<DNode>| s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        for d in system {
+            let node = &s.d_nodes[d];
+            assert!(!s.d_passive(d));
+            // Measured: 0x220000d0. The port does not write the bit 0x20000000 (refer to `replace_rigid_angle`).
+            let flags = node.data.flags & !crate::model::dimension::flags::NOT_NEGATIVE;
+            assert_eq!(flags, 0x0200_00d0);
+            let (kind, alignment, between) = if node.kind == ConstraintKind::PARALLEL {
+                (ConstraintKind::PARALLEL, ALIGN, [g[0], g[1]])
+            } else {
+                (ConstraintKind::PERPENDICULAR, ANTICLOCKWISE, [g[1], g[2]])
+            };
+            assert_eq!(
+                (node.kind, node.data.pp_alignment(), ends(d)),
+                (kind, alignment, between)
+            );
+        }
+        assert_eq!(s.partitions[main].global_data.alignments.pp, 2);
+    }
+
+    #[test]
+    fn imply_aligned_parallel_takes_the_lines_and_the_aligned_types() {
+        let (mut s, _, [angle, _]) = rigid_angles(0.0);
+        assert!(!s.imply_aligned_parallel(angle));
+        for (t, expected) in [
+            (0, true),
+            (38, true),
+            (6, true),
+            (16, true),
+            (26, true),
+            (7, false),
+            (40, false),
+        ] {
+            s.d_nodes[angle].kind = ConstraintKind(t);
+            assert_eq!(s.imply_aligned_parallel(angle), expected, "the type {t}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "with an aligned parallel (0x85b7a0) comes with task L.3")]
+    fn an_aligned_coincident_of_two_lines_stops() {
+        let (mut s, _, [angle, _]) = rigid_angles(0.0);
+        s.d_nodes[angle].kind = ConstraintKind::COINCIDENT;
+        s.d_nodes[angle].data.alignments[0] = ALIGN;
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "a rigid ANGLE with the alignment 3 (0x85b970) comes with task L.3")]
+    fn a_rigid_angle_of_the_value_pi_stops() {
+        let (mut s, _, _) = rigid_angles(PI);
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "not near a multiple of pi/2 (0x85b970) comes with task L.3")]
+    fn a_rigid_angle_of_a_different_value_stops() {
+        let (mut s, _, _) = rigid_angles(1.0);
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "the constraint loop pp_align::replace_rigid_angle")]
+    fn the_constraint_loop_of_a_rigid_angle_stops() {
+        let (mut s, _, _) = rigid_angles(0.0);
+        s.globals.options.set_key(1_038_700, 1, || false);
+        let main = s.main;
+        s.preprocess_pp_aligned(main);
+    }
+
+    #[test]
+    #[should_panic(expected = "imply_from_half_space (0x85b5d0) comes with task L.3")]
+    fn a_distance_of_two_lines_with_two_half_spaces_stops() {
+        let (mut s, _, [angle, _]) = rigid_angles(0.0);
+        let node = &mut s.d_nodes[angle];
+        node.rigid = false;
+        node.kind = ConstraintKind::DISTANCE;
+        node.data.half_spaces = [1, 2];
         let main = s.main;
         s.preprocess_pp_aligned(main);
     }

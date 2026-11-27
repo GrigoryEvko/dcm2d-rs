@@ -642,9 +642,10 @@ impl<F: Application> System<F> {
         }
         false
     }
+
     /// The guard of `DCM2_tan_tan_par_alignments(unknown_list)` (0x267a60, decompiled line 608 of
     /// `prune_overconstrained`). The rule runs only in a pass after a start of the rules again (the low byte of
-    /// `v346`, refer to [`super::prune::PruneRestart`]). O(n·b²) for n nodes and b bonds of a node.
+    /// `[rbp−0x1AC0]`, refer to [`super::prune::RuleFlags::alignments`]). O(n·b²) for n nodes and b bonds of a node.
     ///
     /// The rule walks each line of the list from the head, and the active bonds of the line. For a TANGENT to a circle
     /// (the types 2 and 12), `store_all_active(7)` of the circle gives its TANGENT bonds. For each one to a different
@@ -692,7 +693,6 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::system::System;
-    use crate::system::prune::{PruneRestart, RestartSite};
     use crate::system::test_app::{Shape, TestApp};
 
     /// A circle (application pointer 1) with a TANGENT (10 and 11) to each of two lines (2 and 3). Return the system
@@ -763,21 +763,6 @@ mod tests {
             !s.strip_zero_triangles_of(fixed_ne, system),
             "the pruned COINCIDENT gives no second result true"
         );
-    }
-
-    #[test]
-    fn a_start_again_at_label_335_prevents_the_steps_of_the_first_pass() {
-        let mut flags = PruneRestart::default();
-        System::<TestApp>::restart_prune_rules(&mut flags, RestartSite::Label335);
-        let expected = PruneRestart {
-            simple_constraints_done: true,
-            tangent_alignments: true,
-            equivalents_done: true,
-            implied_parallels_done: true,
-        };
-        assert_eq!(flags, expected);
-        System::<TestApp>::restart_prune_rules(&mut flags, RestartSite::Label335);
-        assert_eq!(flags, expected, "a second start again keeps the flags");
     }
 
     #[test]

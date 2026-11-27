@@ -23,6 +23,7 @@ use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
+mod centre_test;
 mod circle_s_index;
 mod circles;
 mod concentric;
@@ -885,6 +886,13 @@ impl<F: Application> System<F> {
     ///
     /// For the paths of the star types 40 to 42, 48, 64, and 65 (task B.4), the tangent and circle-centre tests of
     /// a circle (task G.7), and k ≥ 3 for a point or a circle (task K.5).
+    ///
+    /// The path k = 3 of a circle starts at 0x9152d0. Measured with `gdb` in `x2_comsol_model1` (step 762, the circle
+    /// of the arc with a COINCIDENT to a line, the TANGENT to a line, and a COINCIDENT to a point): the three
+    /// `would_be_to_circle_centre` give 1, 0, and 0, the three `constrained_to` give null, null, and a d node, the
+    /// first `equivalent` gives `false`, and `DCM2_unresolvable_circle` (0xb65ac0) gives `false` (`test al, al` at
+    /// 0x915494). The first return after the entry gives 2. From reading only: the next step is the TANGENT stack of
+    /// the circle (`store_all_active(7)`), and the circle of the scenario has one TANGENT.
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
         // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
@@ -907,11 +915,15 @@ impl<F: Application> System<F> {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
                 if any { 2 } else { 1 }
             }
-            [_, _, _] if t == GeometryKind::POINT || is_circle(t) || t.0 == 3 => not_in_slice(
-                "resolve_level with k = 3 for a point, a circle, or an ellipse",
-                0x91_489b,
+            [_, _, _] if t == GeometryKind::POINT => {
+                not_in_slice("resolve_level with k = 3 for a point", 0x91_489b, "K.5")
+            }
+            [_, _, _] if is_circle(t) => not_in_slice(
+                "resolve_level with k = 3 for a circle (DCM2_unresolvable_circle 0xb65ac0 and the TANGENT stack)",
+                0x91_52d0,
                 "K.5",
             ),
+            [_, _, _] if t.0 == 3 => not_in_slice("resolve_level with k = 3 for an ellipse", 0x91_5d00, "K.5"),
             [_, _, _] => 0,
             [_, _, _, _] => {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
@@ -1052,8 +1064,12 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
             not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
         }
-        if is_circle(t) && self.centre_test_reached(g, e1, e2) {
-            not_in_slice("the centre test of resolve_level with a help point", 0x91_618b, "G.7");
+        if is_circle(t) && self.centre_test(g, e1, e2) {
+            not_in_slice(
+                "the level 2 (0x914cd0) of the centre test of resolve_level",
+                0x91_62cb,
+                "G.7",
+            );
         }
         let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
         if et1 | et2 != 0 {
