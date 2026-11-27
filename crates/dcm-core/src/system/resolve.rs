@@ -404,6 +404,9 @@ impl<F: Application> System<F> {
         // pre-solve in `b4_equal_distance` and `b4e_comsol_equal_lengths`, and at the equal size member of
         // `locate_subdiagram` in the step 538 of `x2_comsol_polygon`. The NOT_MEASURED state row of
         // `b4_equal_distance` (4 less one unit in the last place in the original) can come from that local solve.
+        // In the step 538 of `x2_comsol_polygon` (measured with `gdb`), each call with V > 0 up to the split-off (the
+        // abort count 2650, the stop of the port) gives 0, and `coupled_constraints` gives 0 in each call. After the
+        // split-off, the node with the creation number 46 (V = 1, the abort count 2710) gives 23.
         let variable_bonds = u
             .bonds
             .iter()
@@ -553,9 +556,14 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. No bond has an internal equal
-    /// dimension (d +288). The first bond with a variable (d +128) only pushes the e nodes of the cf list of its
-    /// variable, thus one such bond (V ≤ 1) gives `false`.
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. The first bond with a variable
+    /// (d +128) only pushes the e nodes of the cf list of its variable, thus one such bond (V ≤ 1) gives `false`.
+    ///
+    /// From reading: a bond with an internal equal dimension (d +288) counts its equal size. The result is `true` if
+    /// two or more bonds have an internal equal dimension, all of the same equal size (the identity class +144 of the
+    /// equal size), and their number is the number of the hes nodes of `DCM2_equal_size_util`. The port does not read
+    /// that branch, because V does not count these bonds (refer to [`Self::resolving_util`]). In the step 538 of
+    /// `x2_comsol_polygon`, the original gives `false` in each call (measured with `gdb`).
     ///
     /// # Panics
     ///
@@ -1100,8 +1108,8 @@ impl<F: Application> System<F> {
                 if self.d_angle(e1.d) == self.d_angle(e2.d) {
                     return 0;
                 }
-            } else if let Some(level) = self.line_partners_in_one_class_level(g1, g2) {
-                return level;
+            } else {
+                self.assert_line_partners_not_in_one_class(g1, g2);
             }
             let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
             if matches!(et1, 40 | 41) || matches!(et2, 40 | 41) || (et1 == 42 && et2 == 0) || (et2 == 42 && et1 == 0) {
@@ -1199,27 +1207,33 @@ impl<F: Application> System<F> {
     }
 
     /// The identity class test of LINE2 of `resolve_level` for a line with two partners that are not equivalent
-    /// (0x915ae8 thru 0x915b46, notes section 114.3). `None` lets the path go on to the star tests (0x915919). O(1).
+    /// (0x915ae8 thru 0x915b46, notes section 114.3). If the test does not apply, the path goes on to the star tests
+    /// (0x915919). O(1).
     ///
     /// If the identity class (+144) of g1 is more than 0 (a signed compare, `jle` at 0x915af5) and g2 has the same
-    /// class, the two partners are at the same position. Then the level is 0, unless g1 and g2 are each an alias
-    /// parametric (`an_alias_parametric`, 0x591380, at 0x915b2f and 0x915b3f). A point and a line are not alias
-    /// parametrics, thus two such partners in one class give 0.
+    /// class, the two partners are at the same position. Then the level is 0 (the exit 0x91460a), unless g1 and g2 are
+    /// each an alias parametric (`an_alias_parametric`, 0x591380, at 0x915b2f and 0x915b3f). A point and a line are not
+    /// alias parametrics.
     ///
-    /// From the disassembly. The probe of `x2_comsol_polygon` with `gdb` sees no hit of 0x915b0f in the eleven
-    /// `re_evaluate` calls.
+    /// From the disassembly. No scenario gets to 0x915b0f: the probe of `x2_comsol_polygon` with `gdb` sees no hit in
+    /// the eleven `re_evaluate` calls, and the port tests pass with the two stops below.
     ///
     /// # Panics
     ///
-    /// For two alias parametric partners: the effective types and the `DCM2_dm_relax_parameter` test of the two bonds
-    /// (0x915b4c thru 0x915c75) come with task B.4.
-    fn line_partners_in_one_class_level(&self, g1: Id<GNode>, g2: Id<GNode>) -> Option<i32> {
+    /// If the two partners have one identity class: the level 0 (0x915b36 and 0x915b46) and, for two alias parametric
+    /// partners, the effective types and the `DCM2_dm_relax_parameter` test of the two bonds (0x915b4c thru 0x915c75)
+    /// come with task B.4.
+    fn assert_line_partners_not_in_one_class(&self, g1: Id<GNode>, g2: Id<GNode>) {
         let class = self.g_nodes[g1].identity_class;
         if class <= 0 || class != self.g_nodes[g2].identity_class {
-            return None;
+            return;
         }
         if !self.an_alias_parametric(g1) || !self.an_alias_parametric(g2) {
-            return Some(0);
+            not_in_slice(
+                "the level 0 of two partners of a line in one identity class in resolve_level",
+                0x91_5b36,
+                "B.4",
+            );
         }
         not_in_slice(
             "the relax parameter test of two alias parametric partners of a line in one identity class in \

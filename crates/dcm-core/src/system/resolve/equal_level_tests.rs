@@ -55,34 +55,28 @@ fn the_class_of_the_partners_does_not_change_the_level_of_the_line() {
     assert_eq!(s.level_l443(line, e1, e2, false), 2);
 }
 
-/// From the disassembly (0x915ae8 thru 0x915b46): two partners of a line that are not equivalent but have one
-/// identity class (more than 0) give the level 0, because a point is not an alias parametric. Two different classes,
-/// or the class 0, let the path go on.
+/// From the disassembly (0x915ae8 thru 0x915b46): two partners of a line that are not equivalent and have two
+/// different identity classes, or the class 0, let the path go on.
 #[test]
-fn two_partners_of_a_line_in_one_identity_class_give_the_level_0() {
-    let (mut s, line, [e1, e2]) = line_on_two_points();
-    let main = s.main;
+fn two_partners_of_a_line_in_two_identity_classes_go_on() {
+    let (mut s, _, [e1, e2]) = line_on_two_points();
     assert!(!s.equivalent(e1.other, e2.other));
-    assert_eq!(
-        s.line_partners_in_one_class_level(e1.other, e2.other),
-        None,
-        "the class 0"
-    );
+    s.assert_line_partners_not_in_one_class(e1.other, e2.other);
     s.g_nodes[e1.other].identity_class = 4;
     s.g_nodes[e2.other].identity_class = 5;
-    assert_eq!(
-        s.line_partners_in_one_class_level(e1.other, e2.other),
-        None,
-        "two classes"
-    );
+    s.assert_line_partners_not_in_one_class(e1.other, e2.other);
+}
+
+/// Two points in one identity class (more than 0) as the partners of a line give the level 0 in the original, a
+/// branch that no scenario reaches. The port stops before GEN, also with no `want`.
+#[test]
+#[should_panic(expected = "the level 0 of two partners of a line in one identity class")]
+fn two_partners_of_a_line_in_one_identity_class_stop() {
+    let (mut s, line, [e1, e2]) = line_on_two_points();
+    let main = s.main;
+    s.g_nodes[e1.other].identity_class = 4;
     s.g_nodes[e2.other].identity_class = 4;
-    assert_eq!(s.line_partners_in_one_class_level(e1.other, e2.other), Some(0));
-    assert_eq!(s.level_two_bonds(main, line, e1, e2, true), 0);
-    assert_eq!(
-        s.level_two_bonds(main, line, e1, e2, false),
-        0,
-        "the test comes before GEN"
-    );
+    let _ = s.level_two_bonds(main, line, e1, e2, false);
 }
 
 /// Two ellipses (alias parametrics) in one identity class as the partners of a line go to the relax parameter test,
@@ -97,7 +91,7 @@ fn two_alias_parametric_partners_of_a_line_in_one_class_stop() {
     let [_, a, b] = [1, 2, 3].map(|x| s.add_g(AppPtr::from_addr(x)).expect("a geometry"));
     s.g_nodes[a].identity_class = 2;
     s.g_nodes[b].identity_class = 2;
-    let _ = s.line_partners_in_one_class_level(a, b);
+    s.assert_line_partners_not_in_one_class(a, b);
 }
 
 /// From the disassembly (0x914db7 thru 0x914de2): in GEN, an internal equal dimension (d +288) gives the level 2
