@@ -311,6 +311,129 @@ fn the_measure_of_a_point_on_a_circle_is_ok() {
     ));
 }
 
+/// The view of the state 11 (the view model mode 0 of `initialise_value`).
+fn view_11() -> ViewContext {
+    ViewContext {
+        state: ApplyState(11),
+        ..view()
+    }
+}
+
+/// The tolerances L and Lg of `x2_comsol_params` (Lg measured with gdb: 0x3d5f3fffffffffff).
+fn tolerances() -> PointTolerances {
+    PointTolerances {
+        linear: 1.0e-8,
+        accuracy: f64::from_bits(0x3d5f_3fff_ffff_ffff),
+    }
+}
+
+/// The DISTANCE 47 of `x2_comsol_params` between the point 9 (end 0) and the circle 12 (end 1), with the help vector
+/// (0, 0) at end 1 and the flag word `flags`.
+fn distance_47(flags: u32) -> (BondGeometry<'static>, BondGeometry<'static>, DimensionData) {
+    let mut data = DimensionData::new(
+        ConstraintKind::DISTANCE,
+        true,
+        0.0,
+        0,
+        None,
+        Some((GeometryKind::POINT, GeometryKind::CIRCLE)),
+    );
+    data.flags = flags;
+    data.help_points[1] = true;
+    data.vectors[1] = crate::model::help_vector::VectorEnd::new(GeometryKind::CIRCLE);
+    (point(2.3, 1.1), circle(0.9, 0.6, 0.3), data)
+}
+
+#[test]
+fn the_help_point_of_an_end_is_the_projection_of_its_vector() {
+    // Measured with gdb at 0x38e292 in `x2_comsol_params` (step 129).
+    let (p, c, data) = distance_47(0x3000_0005);
+    let (mut v1, mut v2) = (HelpVector::default(), HelpVector::default());
+    assert!(!dm_help_point(
+        &p,
+        &data,
+        true,
+        &mut v1,
+        &view_11(),
+        tolerances().accuracy
+    ));
+    assert!(dm_help_point(
+        &c,
+        &data,
+        false,
+        &mut v2,
+        &view_11(),
+        tolerances().accuracy
+    ));
+    assert_eq!(bits(v1.base), (0x4002_6666_6666_6666, 0x3ff1_9999_9999_999a));
+    assert_eq!(bits(v2.base), (0x3fe4_cff4_04b1_d757, 0x3fdb_bff0_0642_7473));
+    // The flag 0x40000 mirrors the vector of end 1 through the centre: (1.8, 1.2) projects onto the far side.
+    let (_, _, mirrored) = distance_47(0x4_0000);
+    assert!(dm_help_point(
+        &c,
+        &mirrored,
+        false,
+        &mut v2,
+        &view_11(),
+        tolerances().accuracy
+    ));
+    let (u, _) = gm_projected_point(Vec2::new(1.8, 1.2), &c, &view_11());
+    assert_eq!(v2.base, u);
+    // The flag 0x100000 stops the mirror, and the flag of end 0 has no effect on end 1.
+    let (_, _, kept) = distance_47(0x14_0000 | 0x2_0000);
+    assert!(dm_help_point(
+        &c,
+        &kept,
+        false,
+        &mut v2,
+        &view_11(),
+        tolerances().accuracy
+    ));
+    assert_eq!(bits(v2.base), (0x3fe4_cff4_04b1_d757, 0x3fdb_bff0_0642_7473));
+}
+
+#[test]
+fn the_dimension_points_of_a_help_point_on_the_far_side_of_a_circle() {
+    // Measured with gdb at 0x38e30e and 0x38e859 in `x2_comsol_params` (step 129): the turning point gives the antipode
+    // of the near point, and `find_help_points` with the case 0 gives 3.
+    let (p, c, data) = distance_47(0x3000_0005);
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let r = get_dimension_points_with_tolerances(&p, &c, &data, 77, &mut h1, &mut h2, &view_11(), tolerances());
+    assert_eq!(r, 3);
+    assert_eq!(bits(h1.base), (0x4002_6666_6666_6666, 0x3ff1_9999_9999_999a));
+    assert_eq!(bits(h2.base), (0x3fe3_c260_051d_b498, 0x3fdf_f13d_457b_9e40));
+    // `DCM2_dm_distance` (0x395570) with no correction: m = |h2 − h1|, measured at 0xb7d94d.
+    let (ok, m) = crate::measure::correct_points::dm_distance(&p, &c, &data, 77, false, 0.0, &view_11(), tolerances());
+    assert!(ok);
+    assert_eq!(m.to_bits(), 0x3ffc_95f1_171c_8358);
+    // With no help point, the function gives the result of `get_dimension_points`.
+    let plain = coincident();
+    let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
+    let r = get_dimension_points_with_tolerances(&p, &c, &plain, 1, &mut w1, &mut w2, &view_11(), tolerances());
+    assert_eq!(r, points_result(&p, &c, 1));
+}
+
+#[test]
+#[should_panic(
+    expected = "the help point at one end and a circle at the other end in DCM2_get_dimension_points \
+                           (0x38e583) comes with task G.7"
+)]
+fn a_help_point_at_end_1_with_a_circle_at_end_0_stops() {
+    let (_, c, data) = distance_47(0);
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let _ = get_dimension_points_with_tolerances(&c, &c, &data, 77, &mut h1, &mut h2, &view_11(), tolerances());
+}
+
+#[test]
+#[should_panic(
+    expected = "the transform of the states 4, 5, 8, and 13 in DCM2_dm_help_point (0x38c958) comes with task \
+                           G.7"
+)]
+fn the_help_point_in_the_state_4_stops() {
+    let (_, c, data) = distance_47(0);
+    let _ = dm_help_point(&c, &data, false, &mut HelpVector::default(), &view(), 0.0);
+}
+
 #[test]
 #[should_panic(expected = "DCM2_correct_dimension_points of DCM2_dm_measures_ok (0x38f3c0) comes with task G.7")]
 fn a_measure_with_a_half_space_needs_the_corrected_dimension_points() {

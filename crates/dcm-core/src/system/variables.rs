@@ -216,7 +216,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If an end of `d` is not a point: the other measures come with task K.6c.
+    /// For the panics of [`Self::d_measured_value`].
     pub fn add_dimension_variable(&mut self, av: AppPtr, d: Id<DNode>) -> Id<GNode> {
         if let Some(&v) = self.dimension_variables.get(&d) {
             self.re_evaluate_checker = None;
@@ -268,7 +268,8 @@ impl<F: Application> System<F> {
     /// `DCM2_variable_g_node::initialise_value()` (0xb7d8d0) for a public variable of the d node `d`. O(1).
     ///
     /// 1. Slot 60 of `d` (`set_root_number(0)`).
-    /// 2. The measured value m of `d` in the view model mode 0 (slot 92).
+    /// 2. The measured value m of `d` in the view model mode 0 (slot 92, [`Self::d_measured_value`]). A failure gives
+    ///    m = 0.0 with no start sign (0xb7d95b).
     /// 3. A distance (`distance_variable`) with no half space and no dd alignment calls `initialise_start_sign`
     ///    (0xb7b960): the answer of `variable_dist_start_sign`, or for 2 (`KEEP`), 1 if the value (+56) is less than
     ///    0.0. With the start sign 1, the start value is −m.
@@ -277,9 +278,11 @@ impl<F: Application> System<F> {
     /// 5. The dimension data gets m (`set_value`).
     pub(crate) fn public_variable_initialise_value(&mut self, v: Id<GNode>, d: Id<DNode>) {
         self.set_root_number(d);
-        let measured = self.variable_measured_value(d);
+        let (ok, m) = self.d_measured_value(d);
+        // A failure writes 0.0 into m, and the start sign does not change (0xb7d95b).
+        let measured = if ok { m } else { 0.0 };
         let mut start = measured;
-        if self.d_nodes[d].kind.0 == 0 && !self.d_nodes[d].data.allowed_to_be_negative() {
+        if ok && self.d_nodes[d].kind.0 == 0 && !self.d_nodes[d].data.allowed_to_be_negative() {
             let answer = self.app.variable_dist_start_sign(self.geometry(v).app).0;
             let variable = self.public_variable_mut(v);
             variable.start_sign = if answer == 2 {
@@ -387,6 +390,25 @@ mod tests {
             s.d_nodes[d].data.flags & crate::model::dimension::flags::READ_RIGIDITY,
             0
         );
+    }
+
+    #[test]
+    fn a_dimension_variable_of_a_point_and_a_circle_measures_to_its_help_point() {
+        // The DISTANCE 47 of `x2_comsol_params` (step 129): the point 9, the circle 12, and the help point (0, 0) on
+        // the circle. Measured with gdb at 0xb7d94d: the flag 1 and m = 0x3ffc95f1171c8358, the far side of the circle.
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Point([2.3, 1.1]));
+        app.shapes.insert(2, Shape::Circle([0.9, 0.6], 0.3));
+        app.dimensions.insert(3, (DType::Distance, 0.0));
+        app.dimension_points.borrow_mut().insert((3, 2), [0.0, 0.0]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("point 1");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("circle 2");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("distance");
+        assert_eq!(s.d_nodes[d].circle_roots[1], 77);
+        let v = s.add_dimension_variable(AppPtr::from_addr(5), d);
+        assert_eq!(s.public_variable(v).start.to_bits(), 0x3ffc_95f1_171c_8358);
+        assert!(s.d_measured_value(d).0);
     }
 
     #[test]

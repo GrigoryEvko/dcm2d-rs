@@ -17,8 +17,10 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
+use crate::measure::correct_points::{PointTolerances, dm_distance};
+use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
 use crate::model::status::NodeStatus;
 use crate::model::view::{ViewModelMode, view_state};
@@ -27,6 +29,12 @@ use crate::system::{Partition, System};
 
 /// The status 11 (`RESOLVED`) of a node.
 const RESOLVED: i32 = 11;
+/// The bit of the d node flag word +296 of an offset tree: slot 92 then calls `measure_offset_dimension`.
+const OFFSET_TREE: u32 = 4;
+/// The constraint type 38, which measures a directed distance as a DISTANCE does.
+const TYPE_38: i32 = 38;
+/// The constraint type 46, whose measured value is the relaxed value of its p node.
+const TYPE_46: i32 = 46;
 /// The bit of the flag word of the dimension data (+120) that `DCM2_d_node::make_readout` (0x413620) sets.
 const READOUT: u32 = 0x0040_0000;
 /// The result of `default_variable_dist_start_sign` (0x5412f0). The application interface of the port has no
@@ -92,7 +100,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. Slot 60 of the d node (`DCM2_d_node::set_root_number(0)`, 0x4013c0).
     /// 2. The measured value m of the d node (slot 92, 0x409f90) in the view model mode 0
-    ///    ([`Self::variable_measured_value`]).
+    ///    ([`Self::d_measured_value`]). A failure gives m = 0.0, and steps 3 and 4 then write 0.0 with no start sign.
     /// 3. `distance_variable` (0xb7c3e0) is true for a d node of the type 0. With no half space and no dd alignment
     ///    (`half_space_set`, 0x40e730, and `dd_alignment`, 0x40e8d0), `initialise_start_sign` (0xb7b960) runs.
     ///    The default of the frustum gives 2, thus the start sign is 1 if the value of the variable is less than 0.0.
@@ -102,10 +110,12 @@ impl<F: Application> System<F> {
     pub fn variable_initialise_value(&mut self, v: Id<GNode>) {
         let d = self.variable_data(v).d_node;
         self.set_root_number(d);
-        let measured = self.variable_measured_value(d);
+        let (ok, m) = self.d_measured_value(d);
+        // A failure writes 0.0 into m, and the start sign does not change (0xb7d95b).
+        let measured = if ok { m } else { 0.0 };
         let data = &self.d_nodes[d].data;
         let mut start = measured;
-        if !data.allowed_to_be_negative() {
+        if ok && !data.allowed_to_be_negative() {
             let variable = self.g_nodes[v]
                 .variable
                 .as_mut()
@@ -123,27 +133,75 @@ impl<F: Application> System<F> {
         self.d_nodes[d].data.set_value(measured);
     }
 
-    /// The measured value of the internal d node of a chain: `DCM2_d_node::measured_value(&m, null, null)` (slot 92,
-    /// 0x409f90) in a `DCM2_temp_view_model_mode` with the mode 0, which sets the state 11. The two ends are points,
-    /// thus m is the length of the difference of the two positions. O(1).
+    /// The measured value of the d node of a variable, as [`Self::d_measured_value`] gives it, with m = 0.0 for a
+    /// failure. `initialise_value` (0xb7d8d0) writes 0.0 into m before the call and again after a failure. O(1).
     ///
     /// # Panics
     ///
-    /// If an end of `d` is not a point: the other measures come with task K.6c.
+    /// For the panics of [`Self::d_measured_value`].
     pub fn variable_measured_value(&mut self, d: Id<DNode>) -> f64 {
-        let [h1, h2] = self.d_nodes[d].bonds;
+        let (measured, m) = self.d_measured_value(d);
+        if measured { m } else { 0.0 }
+    }
+
+    /// `DCM2_d_node::measured_value(&m, null, null)` (slot 92, 0x409f90) in a `DCM2_temp_view_model_mode` with the
+    /// mode 0, which sets the state 11. The result is the flag of the original and m. O(1).
+    ///
+    /// g1 and g2 are the geometries of the first and the second bond (+120, then its +64), and the root is the circle
+    /// root +244. The function does these steps for a d node with no offset tree (+296 bit 2), not of the type 46,
+    /// with an effective type that is not an angle, and with no ic node (the port has none):
+    ///
+    /// 1. A DISTANCE (0) or the type 38 with no directed record: `DCM2_d_node::directed_distance` gives 0.
+    /// 2. `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0, null, null, null, false)` (0x395570). The root 0 with
+    ///    no help point between two points goes to `DCM2_m_1d`, which gives the length of the difference of the two
+    ///    positions. Each other case is [`dm_distance`].
+    ///
+    /// Measured in `x2_comsol_params` (step 129): the DISTANCE 47 between the point 9 and the circle 12 with a help
+    /// point at the circle gives 1 and m = 0x3ffc95f1171c8358 (the far side of the circle).
+    ///
+    /// # Panics
+    ///
+    /// For an offset tree (`measure_offset_dimension`, 0x409f90), the type 46 (`relaxed_parameter_value`), an
+    /// effective type ANGLE (`DCM2_dm_measured_angle`), and a directed record (`DCM2_dm_measured_directed_distance`):
+    /// these come with task K.6. Also for the panics of [`dm_distance`].
+    pub fn d_measured_value(&mut self, d: Id<DNode>) -> (bool, f64) {
+        let node = &self.d_nodes[d];
+        let kind = node.kind;
+        let directed = matches!(kind.0, 0 | TYPE_38) && node.data.directed.is_some();
+        if node.flags & OFFSET_TREE != 0
+            || kind.0 == TYPE_46
+            || effective_type(node.data.kind) == ConstraintKind::ANGLE
+            || directed
+        {
+            panic!(
+                "measured_value (0x409f90) of a d node of the type {} with an offset, an angle, or a directed record \
+                 comes with task K.6",
+                kind.0
+            );
+        }
+        let [h1, h2] = node.bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        assert!(
-            self.geometry(g1).kind == GeometryKind::POINT && self.geometry(g2).kind == GeometryKind::POINT,
-            "measured_value (0x409f90) of a variable d node that is not between two points comes with task K.6c"
-        );
+        let root = node.circle_roots[1];
         let old = self.globals.apply_state;
         self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
-        let view = self.bond_globals().view;
-        let a = self.bond_geometry(g1).value(&view);
-        let b = self.bond_geometry(g2).value(&view);
+        let result = {
+            let globals = self.bond_globals();
+            let view = globals.view;
+            let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
+            let data = &self.d_nodes[d].data;
+            let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
+            if points && root == 0 && !data.help_points[0] && !data.help_points[1] {
+                (true, (a.value(&view) - b.value(&view)).length())
+            } else {
+                let tol = PointTolerances {
+                    linear: globals.linear,
+                    accuracy: globals.accuracy,
+                };
+                dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
+            }
+        };
         self.globals.apply_state = old;
-        (a - b).length()
+        result
     }
 
     /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(b) in the bonds of the

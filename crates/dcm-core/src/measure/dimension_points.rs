@@ -12,7 +12,10 @@
 use d3u::geom::Vec2;
 
 use crate::branch::jbe;
+use crate::construct::ellipse::help_point_available_at;
 use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::measure::correct_points::{PointTolerances, find_help_points};
+use crate::measure::help_root::help_turning_point;
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::GeometryKind;
@@ -329,6 +332,23 @@ pub fn get_dimension_points(
     if help_point_available(data, g1.kind) || help_point_available(data, g2.kind) {
         not_ported("the help points of DCM2_get_dimension_points", 0x38_dea0, "G.7");
     }
+    plain_dimension_points(g1, g2, root, h1, h2, view, linear)
+}
+
+/// The path of [`get_dimension_points`] with no help point at an end and the side 2 of each end. O(1).
+///
+/// # Panics
+///
+/// For the panics of [`gm_near_point`].
+fn plain_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    root: i32,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    view: &ViewContext,
+    linear: f64,
+) -> i32 {
     let (p, q, failed) = gm_near_point(g2, g1, view, linear);
     if root == 0 {
         h1.new_vector(p);
@@ -360,6 +380,158 @@ pub fn get_dimension_points(
         (true, true) => s1 + m1 != 0 || s2 + m2 != 0,
     };
     if differ { 3 } else { 2 }
+}
+
+/// `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) with the two tolerances, for the help point of
+/// an end. g1 is the geometry of end 0 (+32) and g2 the geometry of end 1 (+40), as in the call of `DCM2_dm_distance`
+/// from slot 92 of a d node. The result is 0 for a failure, else 2 or 3. O(1).
+///
+/// With no help point at the two ends, the result is the result of [`get_dimension_points`]. Else this is the path of
+/// the label 42 of the decompiled text (measured in `x2_comsol_params`, step 129: the point 9, and the circle 12 with
+/// a help vector at end 1):
+///
+/// 1. v1 and v2 are new help vectors of g1 and g2 (`DCM2_new_help_point`). `am_i_a_vector` (slot 9) of a help vector
+///    is true, thus the data gives no help parameter. The sides of the discontinuities (slot 11 of the data) are 2.
+/// 2. The path of the label 42 is for help points at the two ends, for a help point only at end 0 with g2 not a
+///    circle, and for a help point only at end 1 with g1 not a circle (the type bits 0x404). [`dm_help_point`] writes
+///    v1 for end 0 and v2 for end 1.
+/// 3. If only v2 has a help point, v1 gets `DCM2_gm_projected_point(v2.vector(true), g1)`. If only v1 has a help point,
+///    v2 gets the projection of v1 onto g2. The flag of the projection is null.
+/// 4. `DCM2_gm_turning_point(g1, v1, g2, v2, h1, h2, null)` reads v1 and v2 and writes h1 and h2
+///    (`help_turning_point` of `measure::help_root`). Its result is 1 for each pair that the port has.
+/// 5. The result is [`find_help_points`] of h1 and h2 with the case 0.
+///
+/// # Panics
+///
+/// - For a help point at one end and a circle at the other end: the projection paths at 0x38e583 and 0x38ea88
+///   (task G.7).
+/// - For a geometry with no help vector (a null help point in the original, task G.7).
+/// - For the panics of [`dm_help_point`], the turning point, and [`find_help_points`].
+#[allow(clippy::too_many_arguments)]
+pub fn get_dimension_points_with_tolerances(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    let first = help_point_available_at(data, true, g1.kind);
+    let second = help_point_available_at(data, false, g2.kind);
+    if !(first || second) {
+        return plain_dimension_points(g1, g2, root, h1, h2, view, tol.linear);
+    }
+    let (circle1, circle2) = (has_radius(g1), has_radius(g2));
+    let label_42 = if first { second || !circle2 } else { !circle1 };
+    if !label_42 {
+        not_ported(
+            "the help point at one end and a circle at the other end in DCM2_get_dimension_points",
+            0x38_e583,
+            "G.7",
+        );
+    }
+    let new = |g: &BondGeometry| {
+        HelpVector::new(g.kind)
+            .unwrap_or_else(|| not_ported("a null help point of DCM2_get_dimension_points", 0x38_df12, "G.7"))
+    };
+    let (mut v1, mut v2) = (new(g1), new(g2));
+    let help1 = dm_help_point(g1, data, true, &mut v1, view, tol.accuracy);
+    let help2 = dm_help_point(g2, data, false, &mut v2, view, tol.accuracy);
+    if help2 && !help1 {
+        v1.new_vector(gm_projected_point(v2.vector(view.state, true), g1, view).0);
+    } else if help1 && !help2 {
+        v2.new_vector(gm_projected_point(v1.vector(view.state, true), g2, view).0);
+    }
+    help_turning_point(g1, &v1, g2, &v2, h1, h2, view, tol.linear);
+    find_help_points(g1, g2, root, h1, h2, 0, view, tol)
+}
+
+/// The bit of the flag word of the dimension data (+120) with which [`dm_help_point`] mirrors the help point of a
+/// circle at end 0, unless [`KEEP_END_0`] is also set.
+const MIRROR_END_0: u32 = 0x2_0000;
+/// The bit of the flag word (+120) that stops the mirror of [`MIRROR_END_0`].
+const KEEP_END_0: u32 = 0x8_0000;
+/// The bit of the flag word (+120) with which [`dm_help_point`] mirrors the help point of a circle at end 1, unless
+/// [`KEEP_END_1`] is also set.
+const MIRROR_END_1: u32 = 0x4_0000;
+/// The bit of the flag word (+120) that stops the mirror of [`MIRROR_END_1`].
+const KEEP_END_1: u32 = 0x10_0000;
+
+/// `DCM2_dm_help_point(g, data, first, hp)` (0x38c5c0): the help point of the end `first` (end 0 at +32, else end 1
+/// at +40) on the geometry `g`, into `hp`. The result is `true` if the end has a help object. `accuracy` is Lg (the
+/// g2 globals +88 of `g`). O(1).
+///
+/// - An end with no help object (`help_point_available(first)` is `false`): `hp` gets `value(true)` (slot 169).
+/// - An end with a help vector:
+///   1. v is `vector(transformed)` (slot 3) of the help object, with `transformed` the g2 globals byte +105. The port
+///      takes the byte as 0 (measured 0 in `x2_comsol_params`, step 129), thus v is the base vector. The manager
+///      globals byte +34 is 0, thus the second read of `vector(true)` does not occur.
+///   2. In a state that is not 0, T is `transform_from_start` (0x5b4a80): the slot of the state with no composition
+///      (the manager globals byte +33 is 0). If T is not the identity to E and Lg (`am_i_identity`), the original
+///      applies T to v.
+///   3. For a circle (the type 2 or 12), the flag 0x20000 with no flag 0x80000 at end 0, or the flag 0x40000 with no
+///      flag 0x100000 at end 1, mirrors v through the centre: v becomes 2·c − v.
+///   4. The projection of v onto `g` (`DCM2_gm_projected_point`) replaces v, unless it fails. `hp` gets v.
+///
+/// # Panics
+///
+/// - For an end with a help object on an ellipse class (slot 3 gives 3, the help parameter of `dimension_parameter`,
+///   task B.3), and for an end with a help parameter on a geometry that is not an ellipse (task G.7).
+/// - In the states 4, 5, 8, and 13: `DCM2_geometry::transform` or `transform_from_start` with the g2 globals byte
+///   +136 (task G.7).
+/// - For a transform that is not the identity: `DCM2_transform_2d::apply` (0x38c995, task G.7).
+/// - For the panics of [`gm_projected_point`].
+pub fn dm_help_point(
+    g: &BondGeometry,
+    data: &DimensionData,
+    first: bool,
+    hp: &mut HelpVector,
+    view: &ViewContext,
+    accuracy: f64,
+) -> bool {
+    let end = usize::from(!first);
+    if g.alias().0 == 3 && data.help_points[end] {
+        not_ported("the help parameter of DCM2_dm_help_point", 0x38_c720, "B.3");
+    }
+    if !data.help_points[end] {
+        hp.new_vector(g.value(view));
+        return false;
+    }
+    let Some(vector_end) = data.vectors[end] else {
+        not_ported("a help parameter end in DCM2_dm_help_point", 0x38_c5c0, "G.7");
+    };
+    let mut v = vector_end.vector(view.state, false);
+    let state = view.state;
+    if state.0 != 0 {
+        if state.composes_with_slot_1() {
+            not_ported(
+                "the transform of the states 4, 5, 8, and 13 in DCM2_dm_help_point",
+                0x38_c958,
+                "G.7",
+            );
+        }
+        let t = g.slots.slots[state.slot()];
+        if !t.am_i_identity(view.epsilon, accuracy) {
+            not_ported("DCM2_transform_2d::apply of DCM2_dm_help_point", 0x38_c995, "G.7");
+        }
+    }
+    let (mirror, keep) = if first {
+        (MIRROR_END_0, KEEP_END_0)
+    } else {
+        (MIRROR_END_1, KEEP_END_1)
+    };
+    let circle = matches!(g.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE);
+    if data.flags & mirror != 0 && data.flags & keep == 0 && circle {
+        v = g.value(view) * 2.0 - v;
+    }
+    let (p, failed) = gm_projected_point(v, g, view);
+    if !failed {
+        v = p;
+    }
+    hp.new_vector(v);
+    true
 }
 
 /// The measured distance of a constraint: `DCM2_dm_measured_distance(root, g1, g2, order, data)` (0x38fa30). O(1).
