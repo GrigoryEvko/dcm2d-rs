@@ -30,7 +30,7 @@ pub fn distance_to_line(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> f64 
 
 /// `DCM2_equal_radii(g1, g2, L)` (0x5c0600) for the two circle types: L > |r1 − r2|, with r the radius of each
 /// geometry in the view (slot 54 with `true`, g1 first). `comisd` with `setnbe`: a NaN gives `false`. O(1).
-fn equal_radii(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
+pub(crate) fn equal_radii(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
     let (r1, r2) = (g1.radius(ctx), g2.radius(ctx));
     !branch::jbe(linear, (r1 - r2).abs())
 }

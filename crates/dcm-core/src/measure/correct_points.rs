@@ -403,17 +403,14 @@ pub fn dm_distance(
 /// +122, bit 0x40), which `DCM2_d_node::make_readout` (0x413620) sets for the d node of a public variable. The result
 /// is the flag of the original and m. O(1).
 ///
-/// 1. h1 and h2 are the new help points of g1 and g2 (`DCM2_help_point(g, false)`, 0x61c740) of the start of the
-///    function. The temporary help points t1 and t2 get the flag of slot 11 (`unmapped`) of h1 and h2. That flag
-///    changes only a help parameter, thus t1 and t2 are new help vectors.
-/// 2. n = `DCM2_get_dimension_points(g1, g2, data, root, t1, t2)` (0x38dea0) for each constraint type, with no
-///    correction ([`get_dimension_points_with_tolerances`]). The result 0 gives the flag `false` and m = 0.0.
-/// 3. `new_value` (0x619ad0) writes `t1.vector(true)` into the base of h1 and `t2.vector(true)` into the base of h2.
-/// 4. m = (2·(n ≠ 2) − 1) · |h2.vector(true) − h1.vector(true)|, with `cvtsi2sd` and `mulsd`. Thus only the result 2
+/// 1. n and the vectors of h1 and h2 come from [`readout_dimension_points`], for each constraint type. The result 0
+///    gives the flag `false` and m = 0.0.
+/// 2. m = (2·(n ≠ 2) − 1) · |h2.vector(true) − h1.vector(true)|, with `cvtsi2sd` and `mulsd`. Thus only the result 2
 ///    gives a negative m, and the results 1 and 3 give a positive m.
 ///
 /// A caller with help points (a8 and a9 are not null, for example `measure_undirected_distance` at 0x40a3b3) gets h1
-/// and h2 at the label 14. This function does not give them, as the other paths of [`dm_distance`].
+/// and h2 at the label 14. This function does not give them, as the other paths of [`dm_distance`]. The only such
+/// caller of the port is `DCM2_d_node::satisfied` (0x40f150), and only its `specified_half_spaces_satisfied` reads them.
 ///
 /// Measured with `gdb` in `x2_comsol_params` (step 130): the DISTANCE 47 of the point 9 and the circle 12, with the root
 /// 77, gives n = 3 and m = 0x3ffafbcfc0ffb4de at the abort count 404 (the call from slot 92 at 0x40a199, with null
@@ -426,17 +423,41 @@ fn dm_distance_readout(
     view: &ViewContext,
     tol: PointTolerances,
 ) -> (bool, f64) {
+    let Some((n, [p1, p2])) = readout_dimension_points(g1, g2, data, root, view, tol) else {
+        return (false, 0.0);
+    };
+    let sign = 2 * i32::from(n != 2) - 1;
+    (true, f64::from(sign) * (p2 - p1).length())
+}
+
+/// The dimension points of a d node with the readout bit 0x400000 of the data (byte +122, bit 0x40): the common part
+/// of the readout branches of `DCM2_dm_distance` (0x395700 thru 0x395824) and of `DCM2_dm_update_help_points`
+/// (0x395280, the decompiled lines 33 to 57). The result is n and the vectors `h1.vector(true)` and `h2.vector(true)`,
+/// or `None` for n = 0. O(1).
+///
+/// 1. h1 and h2 are new help points of g1 and g2 (`DCM2_help_point(g, unmapped)`, 0x61c740). The temporary help
+///    points t1 and t2 get the flag of slot 11 (`unmapped`) of the help objects of h1 and h2. That flag changes only a
+///    help parameter, thus t1 and t2 are new help vectors.
+/// 2. n = `DCM2_get_dimension_points(g1, g2, data, root, t1, t2)` (0x38dea0), with no correction
+///    ([`get_dimension_points_with_tolerances`]).
+/// 3. `new_value` (0x619ad0) writes `t1.vector(true)` into the base of h1 and `t2.vector(true)` into the base of h2.
+pub fn readout_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> Option<(i32, [Vec2; 2])> {
     let (mut t1, mut t2) = (HelpVector::default(), HelpVector::default());
     let n = get_dimension_points_with_tolerances(g1, g2, data, root, &mut t1, &mut t2, view, tol);
     if n == 0 {
-        return (false, 0.0);
+        return None;
     }
-    let sign = 2 * i32::from(n != 2) - 1;
     let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
     h1.new_vector(t1.vector(view.state, true));
     h2.new_vector(t2.vector(view.state, true));
-    let d = h2.vector(view.state, true) - h1.vector(view.state, true);
-    (true, f64::from(sign) * d.length())
+    Some((n, [h1.vector(view.state, true), h2.vector(view.state, true)]))
 }
 
 #[cfg(test)]

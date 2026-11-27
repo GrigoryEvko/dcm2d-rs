@@ -194,19 +194,20 @@ impl<F: Application> System<F> {
     /// (`help_point_available`):
     ///
     /// 1. No such end: no change.
-    /// 2. Two geometries with a help vector (a point, a line, or a circle): [`Self::update_vector_help_points`].
-    /// 3. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
-    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 4.
-    /// 4. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
+    /// 2. The readout bit of the data (the flag 0x40 of +122): [`Self::update_readout_help_points`].
+    /// 3. Two geometries with a help vector (a point, a line, or a circle): [`Self::update_vector_help_points`].
+    /// 4. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
+    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 5.
+    /// 5. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
     ///    slot 28 of the help parameter (`set_value(DCM2_help_point *)`, 0x61aac0) writes `set_value(t)` with t =
     ///    `parameter(true)` of h, with no map into the limits.
     ///
     /// # Panics
     ///
-    /// For the help points of the data (the flag 0x40 of +122, `DCM2_get_dimension_points`, task G.7), for `a1` =
-    /// `false` (`failed_dimension_points`, task B.3), for an end that is not a help vector and not the help parameter
-    /// of an ellipse at end 1 of a point and an ellipse (task B.3), and for the panics of
-    /// [`Self::update_vector_help_points`] and [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
+    /// For `a1` = `false` (`failed_dimension_points`, task B.3), for an end that is not a help vector and not the help
+    /// parameter of an ellipse at end 1 of a point and an ellipse (task B.3), and for the panics of
+    /// [`Self::update_readout_help_points`], [`Self::update_vector_help_points`], and
+    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
     pub(crate) fn update_help_data(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -218,10 +219,10 @@ impl<F: Application> System<F> {
         if !available.contains(&true) {
             return;
         }
-        assert!(
-            data.flags & DATA_HELP_POINTS == 0,
-            "DCM2_get_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task G.7"
-        );
+        if data.flags & DATA_HELP_POINTS != 0 {
+            self.update_readout_help_points(d, available);
+            return;
+        }
         assert!(
             a1,
             "failed_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
@@ -863,12 +864,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_dim_end::reset_locked_help (0x389b40)")]
-    fn the_reset_of_a_locked_help_parameter_stops() {
+    fn the_reset_of_a_locked_help_parameter_reads_the_parameter_again_and_sets_bit_0() {
         let (mut s, d) = system_with_distance();
         let p = s.main;
         s.d_nodes[d].data.parameters[1].as_mut().expect("an end").help.dword_28 = 1;
+        s.app.take_log();
         s.reset_dimension_help_points(p, d, false);
+        // `reset_end_help_points` returns for +28 = 1. `reset_locked_help` calls `update_hp_cache(end, false)` (the
+        // PGM flag of the manager globals +371 is 0), which reads the parameter with `new_parameter`.
+        assert_eq!(s.app.take_log(), ["ellipse_dimension_parameter(10, 1)"]);
+        let end = s.d_nodes[d].data.parameters[1].expect("an end");
+        assert_eq!(end.mask & 1, 1);
+        assert_eq!(end.help.base.to_bits(), 1.2_f64.to_bits());
     }
 
     #[test]

@@ -238,6 +238,19 @@ fn the_readout_bit_uses_the_plain_points_with_no_correction() {
     assert_eq!(dm_distance(&p, &c, &d, 1, false, 0.0, &view(), TOL), (true, m));
 }
 
+/// The readout points (0x395280 and 0x395700) are the plain dimension points of `DCM2_get_dimension_points`, with no
+/// correction: the point itself and the near side of the circle for the root 1.
+#[test]
+fn the_readout_points_are_the_plain_dimension_points() {
+    let (p, c) = (point(2.0, 0.0), circle(0.0, 0.0, 1.0));
+    let mut d = data(ConstraintKind::DISTANCE, 3.0, GeometryKind::POINT, GeometryKind::CIRCLE);
+    d.flags |= DATA_HELP_POINTS;
+    let (mut t1, mut t2) = (HelpVector::default(), HelpVector::default());
+    let n = get_dimension_points_with_tolerances(&p, &c, &d, 1, &mut t1, &mut t2, &view(), TOL);
+    let points = readout_dimension_points(&p, &c, &d, 1, &view(), TOL);
+    assert_eq!(points, Some((n, [Vec2::new(2.0, 0.0), Vec2::new(1.0, 0.0)])));
+}
+
 #[test]
 #[should_panic(expected = "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines")]
 fn the_root_0_needs_the_m_1d_measure() {

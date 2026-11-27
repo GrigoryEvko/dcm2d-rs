@@ -277,12 +277,11 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::restore_graph` (slot 186, 0x8fc810): a node with the status `RESOLVED` gets `UNDER_DEF`.
     ///
-    /// Then `set_p_node_compute_statuses(UNDER_DEF, false)` (0x8563d0) writes the status of the parameter nodes of
-    /// the bonds. The port stops for a node with p nodes (`stop_at_p_nodes_of_g`).
+    /// Then [`Self::set_p_node_compute_statuses`] (0x8563d0) with `UNDER_DEF` and `false` writes the status of the
+    /// parameter nodes of the bonds. `DCM2_g_node::compute` has an inline copy of these two steps.
     ///
     /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040).
     pub fn restore_graph(&mut self, g: Id<GNode>) {
-        self.stop_at_p_nodes_of_g(g, "set_p_node_compute_statuses in restore_graph", 0x85_63d0);
         if self.g_nodes[g].set.is_some() {
             self.set_restore_graph(g);
             return;
@@ -293,6 +292,7 @@ impl<F: Application> System<F> {
         }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
+            self.set_p_node_compute_statuses(g, UNDER_DEF, false);
         }
     }
 

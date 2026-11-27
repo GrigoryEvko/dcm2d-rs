@@ -118,6 +118,14 @@ impl<F: Application> System<F> {
     ///    to a node Q of the type of P. P and Q must not be identical, and must not be identical to A or to O (the
     ///    identity class +144). Then `DCM2_g_node::symmetric(P, Q, X)` and the other tests decide.
     ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (step 735, the first call of the guard): A and O are lines,
+    /// and the COINCIDENT of A to a point and each of the two COINCIDENT d nodes of O to a point make two pairs. For
+    /// each pair, the original calls `DCM2_g_node::symmetric` (0xa79bb3, result 0), slot 261 of P and of Q,
+    /// `sym_diamond_fixed_test` (result 1), `DCM2_gm_degrees_of_freedom`, `equal_radius`,
+    /// `an_internal_equal_dimension`, `an_angular_geometry`, and `another_symmetry_pair` (0xa79f8d, result 0). Then
+    /// the pair stops, and no constraint occurs. Thus the guard stops where the original does not act. A port of
+    /// these tests removes this stop.
+    ///
     /// # Panics
     ///
     /// For such a pair of bonds: task B.4.

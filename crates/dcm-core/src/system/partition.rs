@@ -18,7 +18,6 @@ use super::e_node::ENode;
 use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::model::arena::{Arena, Id};
-use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_all, move_to_list, move_to_tail, nodes_of};
 
@@ -28,9 +27,6 @@ const FEW_PARTITIONS: i32 = 11;
 const SET_TYPES: u32 = 0x0400_0380;
 /// The type bits of a node that is not a geometry (0xA703800).
 const NOT_GEOMETRY_TYPES: u32 = 0x0A70_3800;
-/// The tolerance factor of the identity stop of [`System::add_identicals`]. The stop must occur for each pair that
-/// the original can find identical, thus the tolerances are 1000 times the resolutions.
-const IDENTITY_MARGIN: f64 = 1000.0;
 
 /// `DCM2_all_associated::add(g)` (0x6a3cf0): a g node with no walk flag gets it and goes on the stack. O(1).
 fn found(nodes: &mut Arena<GNode>, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
@@ -69,23 +65,6 @@ pub const fn next_number(k: i32, n: i32, m: i32, c: i32, limit: i32) -> (i32, i3
     if n + m > t { (k + 1, m) } else { (k, n + m) }
 }
 
-/// Return `true` if two fixed geometries can be identical for `DCM2_identity_finder::stack_identical`: the same
-/// type, and the values agree to 1000 times the resolutions.
-fn may_be_identical(a: GeometryValue, b: GeometryValue, linear: f64, angular: f64) -> bool {
-    let (tol, angle) = (IDENTITY_MARGIN * linear, IDENTITY_MARGIN * angular);
-    match (a, b) {
-        (GeometryValue::Point { position: p }, GeometryValue::Point { position: q }) => (p - q).length() <= tol,
-        (GeometryValue::Line { point: p, direction: u }, GeometryValue::Line { point: q, direction: v }) => {
-            let w = q - p;
-            (u.x * v.y - u.y * v.x).abs() <= angle && (u.x * w.y - u.y * w.x).abs() <= tol
-        }
-        (GeometryValue::Circle { centre: p, radius: r }, GeometryValue::Circle { centre: q, radius: s }) => {
-            (p - q).length() <= tol && (r - s).abs() <= tol
-        }
-        _ => false,
-    }
-}
-
 impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::partition()` (0x6ac5a0): divide the main partition into its connected groups, and
     /// make one partition for each number (notes section 120.2). The result is `false` if the function only
@@ -119,9 +98,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the cases that the port does not have, with the task that ports them: a set (task B.5), a midpoint
-    /// between two fixed points with a fixed line (task B.4), and the open items of task K.3: two fixed geometries
-    /// that can be identical, a cycle of identity d nodes, a bounded fixed line, and `add_between_all_fixed` of the
-    /// localised modes.
+    /// between two fixed points with a fixed line (task B.4), and the open items of task K.3: two identical fixed
+    /// geometries (not measured in `partition()`), a cycle of identity d nodes, a bounded fixed line, and
+    /// `add_between_all_fixed` of the localised modes.
     pub fn partition(&mut self) -> bool {
         self.partitioned = true;
         let main = self.main;
@@ -250,14 +229,14 @@ impl<F: Application> System<F> {
     /// the unknown list of the system, and each group keeps its order (notes section 120.1). O(n) nodes, plus O(f²)
     /// pairs of fixed geometries.
     ///
-    /// `add_identicals(g_fixed)` (0x259230) keeps the order when no pair is identical: its pop (0x5009b0) is LIFO,
-    /// and each pop goes to the head of the list. With the byte +32 equal to 0, the loop of the sets (decompiled
-    /// line 334) finds no set.
+    /// `add_identicals(g_fixed)` (0x259230, [`Self::add_identicals_of_list`]) keeps the order when no pair is
+    /// identical. Else each identical comes just after the first node of its class, and an IDENTICAL goes into D.
+    /// With the byte +32 equal to 0, the loop of the sets (decompiled line 334) finds no set.
     ///
     /// # Panics
     ///
-    /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the fixed
-    /// geometries of [`Self::assert_no_identical_pair`].
+    /// For a set (task B.5), for a fixed node that is not a geometry (slot 267 is not read), and for the panics of
+    /// [`Self::add_identicals_of_list`].
     pub(super) fn add_identicals(&mut self, b: BetweenFixed) {
         self.erase_d_list(b.list);
         let unknown = self.partitions[b.system].unknown;
@@ -295,7 +274,7 @@ impl<F: Application> System<F> {
                 move_to_list(n, l, x, t, None);
             },
         );
-        self.assert_no_identical_pair(&nodes_of(&self.g_nodes, &self.g_lists, fixed));
+        self.add_identicals_of_list(b, fixed);
         move_all(
             &mut self.g_nodes,
             &mut self.g_lists,
@@ -311,30 +290,6 @@ impl<F: Application> System<F> {
         }
         self.g_lists.remove(temp);
         self.g_lists.remove(fixed);
-    }
-
-    /// The stop for `add_identicals(g_fixed)` (0x259230): two identical fixed geometries get an identity d node
-    /// (`make_identical`, 0x258d00) and a different order. O(f²) pairs.
-    ///
-    /// The test uses 1000 times the resolutions, thus it stops for each pair that `DCM2_identity_finder` can find.
-    /// The later between-fixed steps then never see an identical pair.
-    ///
-    /// # Panics
-    ///
-    /// For two fixed geometries that can be identical, and for a fixed geometry with no cached value.
-    fn assert_no_identical_pair(&self, fixed: &[Id<GNode>]) {
-        let r = &self.globals.resolutions;
-        for (i, &a) in fixed.iter().enumerate() {
-            for &b in &fixed[i + 1..] {
-                let (Some(x), Some(y)) = (self.cached_value(a), self.cached_value(b)) else {
-                    panic!("a fixed geometry with no cached value in partition() is not ported: task K.3");
-                };
-                assert!(
-                    !may_be_identical(x, y, r.linear, r.angular),
-                    "two identical fixed geometries (add_identicals of a g node list, 0x259230) are not ported: task K.3"
-                );
-            }
-        }
     }
 
     /// The stop for step 9 of `partition()` (the midpoint block, decompiled lines 488 to 649). O(n + d).
@@ -791,6 +746,7 @@ struct Numbers {
 
 mod between_fixed;
 mod e_list;
+mod identicals;
 mod identity;
 pub mod measures;
 mod p_nodes;
