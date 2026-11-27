@@ -113,22 +113,24 @@
 //! breakpoints do not see a direct call of the `DCM2_d_node` constructor, and 0x9f2340 has two (decompiled lines 671 and
 //! 747, at 0x9f527b and 0x9f50c8).
 //!
-//! The measured path of 0x9f2340 (task X.6, part b, `gdb` in `l6_oracle_position`, `l6_two_adds`, `x2_comsol_model2`,
-//! `model3`, and `polygon`). For a node v that is not in a fixed set, the walk of its active bonds finds a partner q
-//! with a fixed node f (`DCM2_fixed_finder::find_from`, the slot 204 of the d node). If f is not q, the two geometries
-//! have the same type, the dword +144 of q (interpretation: the identity class) is more than 0 and the same as the dword
-//! +144 of f, and slot 84 of the
-//! geometry of f is false, line 671 makes a d node of the type of the bond (6 in each hit) between v and f in the d
-//! list argument. Line 747 makes no node in these scenarios. Then:
+//! The path of 0x9f2340 (task X.6, part b). Measured with `gdb` in `l6_oracle_position` and `l6_two_adds` (all hits),
+//! `x2_comsol_model3` (all hits), and the first hits of `x2_comsol_model2` (4 nodes) and `polygon` (24 nodes). The
+//! conditions come from reading the decompiled lines 640 to 700. For a node v that is not in a fixed set, the walk of
+//! its active bonds finds a partner q with a fixed node f (`DCM2_fixed_finder::find_from`, after the slot 204 of the
+//! d node). If f is not q, the two geometries have the same type, the dword +144 of q (interpretation: the identity
+//! class) is more than 0 and the same as the dword +144 of f, and slot 84 of the geometry of f is false, line 671
+//! makes a d node of the type of the bond (6 in each hit) between v and f in the d list argument. Line 747 makes no
+//! node in the measured hits. Then:
 //!
-//! - With no second bond, the cleanup at line 813 (0x9f4388) erases the d node. Only this path runs in the `l6`
+//! - With no second bond, the cleanup at line 813 (0x9f4388) erases the d node. Only this path runs in the two `l6`
 //!   scenarios.
-//! - With the two bonds, `solve_geometry` (0x9eabd0, called at 0x9f4296) runs. In each measured hit its result is
-//!   `false`, and 0x9f42c7 erases the d node. `x2_comsol_model3` takes this path at its only node (the number 14),
+//! - With the two bonds, `solve_geometry` (0x9eabd0, called at 0x9f4296) runs. In each measured hit, 0x9f42c7 (the
+//!   erase after a `false` result) follows. `x2_comsol_model3` takes this path at its only node (the number 14),
 //!   `model2` at its second node, and `polygon` at its fourth node.
 //!
-//! Thus a port of the rule needs the path of the two bonds (the decompiled lines 830 to 1184) and `solve_geometry`,
-//! because a named panic there stops the port of the `x2` scenarios before their present end.
+//! Thus a port of the rule needs the path of the two bonds and `solve_geometry`, because a named panic there stops the
+//! port of the `x2` scenarios before their present end. That path (from the decompiled line 830) is not read. Not
+//! measured: `l6_comsol_position`, `x2_comsol_model1`, `fillet`, and the `true` branch of `solve_geometry` (0x9f48bd).
 //!
 //! | Rule | Scenario | `true` results | Breakpoint hits | First hit |
 //! |---|---|---|---|---|
