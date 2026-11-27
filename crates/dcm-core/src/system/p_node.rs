@@ -55,8 +55,9 @@
 //!
 //! The solve of a partition with p nodes calls about 40 functions of the p nodes (`gdb` hit counts in the two
 //! scenarios): `set_p_node_statuses`, `set_p_node_compute_statuses`, `mark_effectively_fixed_p_nodes`,
-//! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. They are not in the port. Thus
-//! the walk of `partition()` and `initialise_nodes` stop with `stop_at_p_nodes_in` for a partition with a p node.
+//! `initialise_before_preprocess`, `find_equal_p_nodes`, `fix_p_nodes`, and others. The walk of `partition()` is in
+//! the module `partition::p_nodes`. The other functions are not all in the port. Thus `initialise_nodes` stops with
+//! `stop_at_p_nodes_in` for a partition with a p node.
 
 use std::collections::HashMap;
 
@@ -160,6 +161,8 @@ pub struct PNode {
     pub terms: Vec<PTerm>,
     /// The application EQUAL_PARAMETER d nodes (the array +168), the newest first
     pub equal_parameters: Vec<Id<DNode>>,
+    /// The walk flag of `partition()` (the flag word +32 with the flag of `DCM2_all_associated`)
+    pub walk: bool,
 }
 
 impl Linked for PNode {
@@ -445,6 +448,7 @@ impl<F: Application> System<F> {
             previous_status: [0, 0],
             terms: Vec::new(),
             equal_parameters: Vec::new(),
+            walk: false,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);
@@ -1266,8 +1270,8 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the walk of partition() of a partition with p nodes (0x6ac5a0)")]
-    fn a_solve_with_a_p_node_stops_in_the_walk_of_partition() {
+    #[should_panic(expected = "DCM2_p_node::initialise in initialise_nodes of a partition with p nodes (0x856fd0)")]
+    fn a_solve_with_a_p_node_stops_in_initialise_nodes() {
         let (mut s, g, [d10, _]) = ellipse_system();
         let p = s.partition_of(g[0]);
         // No p node: no stop.
