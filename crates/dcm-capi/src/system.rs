@@ -31,6 +31,7 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use std::any::Any;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
+use dcm_core::frustum_adapter::AppFrustum;
 use dcm_core::manager::Resolutions;
 use dcm_core::system::System;
 use dcm_types::AppPtr;
@@ -162,9 +163,9 @@ pub unsafe fn app_address(ds: *mut ffi::dimension_system) -> *const CApp {
     if c_system.is_null() {
         return core::ptr::null();
     }
-    // SAFETY: the inner pointer is the live `CSystem` of `construct_in`. `UnsafeCell::raw_get` and the place
-    // projection make no reference to the system.
-    unsafe { &raw const (*UnsafeCell::raw_get(&raw const (*c_system).system)).app }
+    // SAFETY: the inner pointer is the live `CSystem` of `construct_in`. `UnsafeCell::raw_get`, the place
+    // projection, and `app_of` make no reference to the system.
+    unsafe { AppFrustum::app_of(&raw const (*UnsafeCell::raw_get(&raw const (*c_system).system)).app) }
 }
 
 /// Make a system in the object `ds` with the application pointer `app` and the two resolution values: the C++

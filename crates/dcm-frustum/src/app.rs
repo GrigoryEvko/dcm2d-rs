@@ -533,6 +533,32 @@ pub trait Control {
     fn debug_message(&self, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
         let _ = (kind, text1, text2);
     }
+
+    /// Return the address of the function that the application registered for the frustum field `field` (the name
+    /// without `DCM_`), or 0 if the field has no function. The library calls its default function for a field with
+    /// no function. The journal writes the address in the frustum table of `DCM_register_frustum_functions0`, and it
+    /// writes `# No function registered - using default.` for a call of a default function (`frus_app.cpp`).
+    ///
+    /// The default gives 0: the journal of an application with no answer shows no registered function.
+    fn registered_function(&self, field: &str) -> usize {
+        let _ = field;
+        0
+    }
+
+    /// Return the pointer of a node that the journal writes, for example in `DCM_erased_node`. The C interface gives
+    /// the C pointer of the node. The default gives a value that no other live node has: the bits 44 thru 46 hold the
+    /// node type, and the bits 4 thru 35 hold the index of the node.
+    fn journal_node_pointer(&self, node: AnyNode) -> usize {
+        let (kind, index) = match node {
+            AnyNode::G(n) => (0, n.index()),
+            AnyNode::D(n) => (1, n.index()),
+            AnyNode::R(n) => (2, n.index()),
+            AnyNode::E(n) => (3, n.index()),
+            AnyNode::V(n) => (4, n.index()),
+            AnyNode::P(n) => (5, n.index()),
+        };
+        0x7e00_0000_0000 | (kind << 44) | ((index as usize) << 4)
+    }
 }
 
 /// The library reads a variable or an equation: group [`crate::groups::Group::VariableEquation`] (notes section

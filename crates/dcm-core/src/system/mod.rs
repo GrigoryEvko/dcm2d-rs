@@ -434,8 +434,9 @@ pub struct System<F> {
     pub cache_optimiser: Option<std::collections::HashSet<i32>>,
     /// The partition of each g node list: the list +16 of the original (`idim_sys`, slot 28)
     pub owner: std::collections::HashMap<Id<NodeList<GNode>>, Id<Partition>>,
-    /// The application
-    pub app: F,
+    /// The application, in the adapter that writes the journal of its calls (`DCM2_application_frustum`). The adapter
+    /// dereferences to the application
+    pub app: crate::frustum_adapter::AppFrustum<F>,
     /// The PGM solve iteration (manager +2224, `set_pgm_solve_iteration` 0x6937b0). The constructor writes 0, and
     /// `evaluate_partitions` and `re_evaluate_partitions` write 1 before each solve.
     pub solve_iteration: i32,
@@ -540,7 +541,7 @@ impl<F: Application> System<F> {
             changes_marked: false,
             repartition: Vec::new(),
             cache_optimiser: None,
-            app,
+            app: crate::frustum_adapter::AppFrustum::new(app),
             solve_iteration: 0,
             r_nodes: Arena::new(),
             r_lists: Arena::new(),

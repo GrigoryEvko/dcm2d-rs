@@ -10,7 +10,7 @@
 
 use std::fmt::Write as _;
 use std::io::{self, Write};
-use std::sync::{Mutex, MutexGuard, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::Instant;
 
 /// The width of the line wrapper (wrapper +8, `D3U_journal_file`, 0xb6c160).
@@ -201,12 +201,15 @@ struct State {
     opened: Vec<String>,
     /// The clock of the times
     clock: Box<dyn Clock>,
+    /// The frustum calls write lines (globals +144: not `DCM_JOU_OPT_FRU_OFF`)
+    frustum: bool,
 }
 
-/// The journaller of one system: `D3U_journaller` (globals +0 of the manager).
+/// The journaller of one system: `D3U_journaller` (globals +0 of the manager). A clone refers to the same journaller.
+#[derive(Clone)]
 pub struct Journaller {
     /// The state. Each line holds the lock while it writes, as `begin_entry` and `jendl` hold the mutex jfile +32
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
 }
 
 impl core::fmt::Debug for Journaller {
@@ -231,13 +234,37 @@ impl Journaller {
     #[must_use]
     pub fn new(clock: Box<dyn Clock>) -> Self {
         Self {
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 line: -1,
                 file: None,
                 opened: Vec::new(),
                 clock,
-            }),
+                frustum: true,
+            })),
         }
+    }
+
+    /// Return an address that identifies this journaller. It stays the same for the life of the journaller.
+    #[must_use]
+    pub fn address(&self) -> usize {
+        Arc::as_ptr(&self.state).addr()
+    }
+
+    /// Tell if the frustum calls write lines: the byte globals +144 of the open (`open_journal_file`, 0x698840).
+    pub fn set_frustum(&self, on: bool) {
+        self.lock().frustum = on;
+    }
+
+    /// Start a frustum call: as [`Self::call`] with no system, but the call writes lines only if the frustum calls
+    /// write lines.
+    pub fn frustum_call(&self, name: &'static str) -> Call {
+        let mut call = self.call(name, 0);
+        let frustum = self.lock().frustum;
+        if call.active && !frustum {
+            self.with_file(|file| file.depth -= 1);
+            call.active = false;
+        }
+        call
     }
 
     /// Lock the state. A panic during a line leaves the state usable.
@@ -298,13 +325,13 @@ impl Journaller {
 
     /// Start a call: take a line number, and increment the depth if a file is open. `system` is the address of the
     /// system object, or 0 for a frustum call (no `->` in the line).
-    pub fn call(&self, name: &'static str, system: usize) -> Call<'_> {
+    pub fn call(&self, name: &'static str, system: usize) -> Call {
         let mut state = self.lock();
         state.line += 1;
         let line = state.line;
         let active = state.file.as_mut().map(|file| file.depth += 1).is_some();
         Call {
-            journaller: self,
+            journaller: self.clone(),
             name,
             system,
             line,
@@ -315,9 +342,9 @@ impl Journaller {
 }
 
 /// One call in the journal: `D3U_journal` (the object of one wrapper call). The drop decrements the depth.
-pub struct Call<'a> {
+pub struct Call {
     /// The journaller
-    journaller: &'a Journaller,
+    journaller: Journaller,
     /// The entry name (+8)
     name: &'static str,
     /// The address of the system, or 0 (+16)
@@ -330,7 +357,7 @@ pub struct Call<'a> {
     start: Option<f64>,
 }
 
-impl core::fmt::Debug for Call<'_> {
+impl core::fmt::Debug for Call {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Call")
             .field("name", &self.name)
@@ -339,7 +366,7 @@ impl core::fmt::Debug for Call<'_> {
     }
 }
 
-impl Call<'_> {
+impl Call {
     /// Return the line number of the call.
     #[must_use]
     pub const fn number(&self) -> i32 {
@@ -394,7 +421,7 @@ impl Call<'_> {
     }
 }
 
-impl Drop for Call<'_> {
+impl Drop for Call {
     fn drop(&mut self) {
         if self.active {
             self.journaller.with_file(|file| file.depth -= 1);
@@ -532,12 +559,77 @@ impl Line<'_> {
         self.returned = true;
         self
     }
+
+    /// Write an output vector: `&(`, the values, and `)` (`vector2`, 0xb6d990, and `vector3`, `vector6`).
+    pub fn vector(&mut self, values: &[f64]) -> &mut Self {
+        self.token("&(");
+        for &value in values {
+            self.double(value);
+        }
+        self.token(")")
+    }
+
+    /// Write a 3×3 transform: `[ [ a b c ] [ d e f ] [ g h i ] ]` (`transform2`, 0xb6df50).
+    pub fn transform(&mut self, matrix: &[[f64; 3]; 3]) -> &mut Self {
+        self.token("[");
+        for row in matrix {
+            self.token("[");
+            for &value in row {
+                self.double(value);
+            }
+            self.token("]");
+        }
+        self.token("]")
+    }
+
+    /// Write the contents of an output pointer: `&` and the text of the value, as one token (`contents`).
+    pub fn contents(&mut self, text: &str) -> &mut Self {
+        self.token(&format!("&{text}"))
+    }
+
+    /// Write the contents of an output `double`: `&` and `%.17g`.
+    pub fn contents_double(&mut self, value: f64) -> &mut Self {
+        self.contents(&double_text(value))
+    }
+
+    /// Write the contents of an output enum: `&` and its text. A value with no text has no port (task B.7).
+    ///
+    /// # Panics
+    ///
+    /// For a value with no text: the form of `contents` for `enum_error` is not known.
+    pub fn contents_enum(&mut self, text: Option<&str>, value: i32) -> &mut Self {
+        let Some(text) = text else {
+            panic!("contents: the output enum value {value} has no text, and its form has no port (task B.7)")
+        };
+        self.contents(text)
+    }
+
+    /// Write a set of bits: `[`, the names of the set bits with `|` between them, and `]`. `names` gives the name of
+    /// one bit (the `D3U_jarray` writers and `journal_options`, 0x669820). O(32).
+    ///
+    /// # Panics
+    ///
+    /// For a set bit with no name (task B.7).
+    pub fn bits(&mut self, value: u32, names: fn(i32) -> Option<&'static str>) -> &mut Self {
+        self.token("[");
+        let mut first = true;
+        for bit in (0..32).map(|shift| 1_u32 << shift).filter(|bit| value & bit != 0) {
+            let name = i32::try_from(bit)
+                .ok()
+                .and_then(names)
+                .unwrap_or_else(|| panic!("the bit {bit:#x} of a journal bit set has no name (task B.7)"));
+            if !first {
+                self.token("|");
+            }
+            first = false;
+            self.token(name);
+        }
+        self.token("]")
+    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
-
     use super::*;
 
     /// A file in memory that a test can read.
@@ -665,6 +757,44 @@ mod tests {
             memory.text(),
             "0 DCM_x ( NULL TRUE FALSE 7 ERROR-> 99 \"a\\\"b\\?c\" NULL 3000000000 )\n"
         );
+    }
+
+    #[test]
+    fn the_output_values_agree_with_the_measured_lines() {
+        let (journaller, memory) = open();
+        let mut call = journaller.call("DCM_y", 0);
+        let names = |bit| match bit {
+            16 => Some("DCM_POSITION_UNDERDEFINED"),
+            1 => Some("DCM_RADIUS_UNDERDEFINED"),
+            _ => None,
+        };
+        call.line(|l| {
+            l.vector(&[3.5, -2.0])
+                .transform(&[[1.0, 0.0, 0.2], [-0.0, 1.0, 1.5], [0.0, 0.0, 1.0]])
+                .contents("14")
+                .contents_double(0.0)
+                .bits(0, names)
+                .bits(17, names);
+        });
+        assert_eq!(
+            memory.text(),
+            "0 DCM_y ( &( 3.5 -2 ) [ [ 1 0 0.20000000000000001 ] [ -0 1 1.5 ] [ 0 0 1 ] ] &14 &0 [ ] \
+             [ DCM_RADIUS_UNDERDEFINED | \\\nDCM_POSITION_UNDERDEFINED ] )\n"
+        );
+    }
+
+    #[test]
+    fn a_frustum_call_with_the_frustum_off_writes_nothing_but_takes_a_number() {
+        let (journaller, memory) = open();
+        journaller.set_frustum(false);
+        let mut call = journaller.frustum_call("DCM_g_identify");
+        call.line(|_| panic!("the frustum lines are off"));
+        drop(call);
+        assert_eq!(journaller.last_line(), 0);
+        let mut api = journaller.call("DCM_fix", 0x10);
+        api.line(|_| {});
+        assert_eq!(memory.text(), "1 %0x10 -> DCM_fix ( )\n");
+        assert_ne!(journaller.address(), 0);
     }
 
     #[test]
