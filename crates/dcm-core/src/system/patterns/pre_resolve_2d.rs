@@ -107,8 +107,9 @@ impl<F: Application> System<F> {
     /// 4. The loop of `unknown_list` (lines 1164 thru 1767): [`Self::pre_resolve_2d_hangoffs`].
     /// 5. The passify of the bonds, `DCM2_do_pre_resolve(d)`, and `DCM2_do_pre_resolve(g, false)` of the three stacks.
     /// 6. `DCM2_do_pre_resolve(d)` of each d node of the dimension list with two pre-resolved ends,
-    ///    `patt2d_preres_exts` on the dimension list and on the system dimension list, and
-    ///    [`Self::do_pre_res_patt2d_g`] of each 2D pattern node (the newest first).
+    ///    `patt2d_preres_exts` on the dimension list and on the system dimension list,
+    ///    [`Self::do_pre_res_patt2d_g`] of each 2D pattern node (the newest first), and the unprune of the stack of
+    ///    the prune of step 3 (lines 1883 thru 1911, [`Self::unprune_implied_d_nodes`]).
     /// 7. The loop of `pre_res_dim_list` (+120, lines 1913 thru 1976), then `reset_equivalence_classes` on
     ///    `unknown_list` and on `resolved_list`.
     ///

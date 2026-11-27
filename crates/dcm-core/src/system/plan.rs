@@ -317,17 +317,27 @@ impl<F: Application> System<F> {
     /// The guard of `DCM2_artificially_fixed::fix_g_nodes()` (0xb42a30) in `do_fix` (0xb43ef0) of the partition `p`.
     /// O(n) for n nodes of `resolved_list`.
     ///
-    /// `fix_g_nodes` walks `resolved_list` (+72) from the head, and acts only on a 2D pattern node (slot 136): the
-    /// references (+528, +536) that are not fixed can get `set_fixed_state(0, 2)` (an artificial fix). Then
-    /// `DCM2_artificially_fixed::unfix_and_resolve` (0xb41720) releases each one with `set_fixed_state(2, 0)` and calls
-    /// `resolve_more` after each release.
+    /// `fix_g_nodes` walks `resolved_list` (+72) from the head, and acts only on a 2D pattern node (slot 136, then
+    /// its references +528 and +536, and the nodes +544 and +552). From reading: a reference that is not fixed gets
+    /// `set_fixed_state(0, 2)` (an artificial fix), or, if the first walk gave it the flag (`angle_to_fixed`), a new
+    /// internal point (`DCM2_new_internal_point(g, depth, unknown_list)`, 0x662d10) with a COINCIDENT to the
+    /// reference, and the fix of that point. Then `DCM2_artificially_fixed::unfix_and_resolve` (0xb41720) releases
+    /// each fixed node with `set_fixed_state(2, 0)` and calls `resolve_more` after each release.
     ///
-    /// Measured with `gdb` in `x2_comsol_pattern`: in step 801, `do_fix` at the abort test 2601 fixes the points c48
-    /// and c49 (the creation numbers of the geometries: free, the identity classes 36 and 37, one active bond each).
-    /// `resolve_more(false)` follows. `unfix_and_resolve(true)` at 2655 releases c48 with `resolve_more(false)`, and at
-    /// 2672 releases c49 with `resolve_more(true)`. Between them, at 2662, `passify_all_active` of the fixed line c45
-    /// calls `DCM2_g_node::rearrange_between_fixed` (0x904700) for its three active bonds: the PERPENDICULAR c138 to
-    /// the line c46, the PARALLEL c135, and the IDENTICAL c134 (a COINCIDENT with the flags 0x103) to the line c47.
+    /// Measured with `gdb` in `x2_comsol_pattern`, in step 801:
+    ///
+    /// - `do_fix` at the abort test 2601. `resolved_list` has one 2D pattern node (the geometry c31, the creation
+    ///   number) with the free references c28 and c29 (lines) and null nodes +544 and +552. `fix_g_nodes` calls
+    ///   `DCM2_new_internal_point` (0x662d10) two times and fixes the two new points c48 and c49 (free before,
+    ///   the identity classes 36 and 37, one active bond each) with `set_fixed_state(0, 2)`.
+    /// - `resolve_more(false)` at 2601. `unfix_and_resolve(true)` at 2655 releases c48, then `resolve_more(false)`.
+    /// - At 2662, `passify_all_active` of the fixed line c45 calls `DCM2_g_node::rearrange_between_fixed` (0x904700)
+    ///   for its three active bonds, from the head: the PERPENDICULAR c138 (+296 = 2, the roots 1 and 1, the
+    ///   alignment 5) to the line c46, the PARALLEL c135 (the alignment 2) to the line c47, and the IDENTICAL c134 (a
+    ///   COINCIDENT with +296 = 0x103 and the root 1) to the line c47. Then `passify_all_active` of c47.
+    /// - At 2672 the release of c49 and `resolve_more(true)`. At 2678 `passify_all_active` of the line c46.
+    /// - The later solves give `rearrange_between_fixed` again at the aborts 3605, 5237, 7301, 10549, and 12639, each
+    ///   with the same three types of bonds.
     ///
     /// # Panics
     ///

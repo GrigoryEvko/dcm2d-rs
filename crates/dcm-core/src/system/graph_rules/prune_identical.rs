@@ -77,29 +77,6 @@ fn counted_kind(kind: ConstraintKind, rigid: bool) -> bool {
     matches!(kind.0, 6 | 7 | 40 | 64) || (kind == ConstraintKind::DISTANCE && rigid)
 }
 
-/// The geometry types that need `DCM2_st_same_coincident` (0xa4bb90) in the COINCIDENT path of
-/// `gn_prune_identical`: the types 3 to 6 and 18 to 21. O(1).
-const fn needs_same_coincident(t: i32) -> bool {
-    matches!(t, 3..=6 | 18..=21)
-}
-
-/// The COINCIDENT path of `gn_prune_identical` (0xa3f4e0, decompiled lines 553 to 735) with no fixed parameter and
-/// no parallel dependence: `Some(true)` for the prune (`LABEL_117`), `Some(false)` for no prune (`LABEL_70`), and
-/// `None` for `DCM2_st_same_coincident`. `outer` is the geometry type of the owner of the outer bond, and `inner` the
-/// type of the owner of the inner bond. O(1).
-const fn coincident_decision(outer: i32, inner: i32) -> Option<bool> {
-    match outer {
-        1 | 2 | 12 => Some(true),
-        0 => match inner {
-            1 | 2 | 12 => Some(true),
-            t if needs_same_coincident(t) => None,
-            _ => Some(false),
-        },
-        t if needs_same_coincident(t) => None,
-        _ => Some(false),
-    }
-}
-
 impl<F: Application> System<F> {
     /// `DCM2_prune_identical(unknown_list, a2)` (0xa405e0) of the partition `p`, with `offsets` for `a2`. O(n · b²)
     /// for n nodes and b bonds in the identicals of a root and of a partner.
@@ -166,8 +143,13 @@ impl<F: Application> System<F> {
     ///    14 with a partner with the flag, and 8 inner bonds, each with the star of D).
     /// 5. The parameter nodes of the two bonds must agree ([`Self::assert_parameters_not_fixed`]), and the type of D
     ///    must permit the prune ([`Self::identity_coincident_test`]).
-    /// 6. `DCM2_id_pruner(h, k')` (0xa2e560) and `do_prune` ([`Self::do_prune_identical`]). k' is the pair of k,
-    ///    unless the owners of h and k have one identity class.
+    /// 6. `DCM2_id_pruner(h, k')` (0xa2e560) and `do_prune` ([`Self::do_prune_identical`]). k' is the pair of k. If
+    ///    the owners of h and k have one identity class, k' is k in the original (not measured: a named panic).
+    ///
+    /// Each test of a branch that the measured paths do not take stops with a named panic. With temporary counters in
+    /// the port, the oracle test of all scenarios reached only these branches: the pair (outer point, inner line) with
+    /// `requires_move` of a free line and a free point in `x2_comsol_pattern`, and in `x2_comsol_mirror` the SYMMETRY
+    /// bonds with a partner with the flag (4 times) and the inner bonds of the same star (3 times).
     ///
     /// # Panics
     ///
@@ -212,9 +194,11 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let third = self.star_third_node(star);
-                if class > 0 && class == self.g_nodes[third].identity_class {
-                    continue;
-                }
+                assert!(
+                    class <= 0 || class != self.g_nodes[third].identity_class,
+                    "a SYMMETRY star with a third node of the class of the root in gn_prune_identical (0xa3f4e0) comes \
+                     with task B.5"
+                );
                 (partner, Some(star))
             } else if matches!(kind.0, 6 | 7) || (kind == ConstraintKind::DISTANCE && rigid) {
                 let partner = self.bonds[pair].g_node;
@@ -239,10 +223,9 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 if let Some(star) = star {
-                    let other = self.star_of_d(e);
                     assert!(
-                        other.is_none() || other == Some(star),
-                        "two SYMMETRY stars in gn_prune_identical (0xa3f4e0) come with task B.5"
+                        self.star_of_d(e) == Some(star),
+                        "an inner SYMMETRY of a different star in gn_prune_identical (0xa3f4e0) comes with task B.5"
                     );
                     continue;
                 }
@@ -274,11 +257,12 @@ impl<F: Application> System<F> {
                 );
                 let (gh, gk) = (self.bonds[h].g_node, self.bonds[k].g_node);
                 let other_class = self.g_nodes[gk].identity_class;
-                let second = if other_class <= 0 || other_class != self.g_nodes[gh].identity_class {
-                    self.bonds[k].pair.expect("a bond of a d node has a pair")
-                } else {
-                    k
-                };
+                assert!(
+                    other_class <= 0 || other_class != self.g_nodes[gh].identity_class,
+                    "DCM2_id_pruner (0xa2e560) of two bonds of one identity class in gn_prune_identical (0xa3f4e0) \
+                     comes with task B.5"
+                );
+                let second = self.bonds[k].pair.expect("a bond of a d node has a pair");
                 self.do_prune_identical(p, h, second);
             }
         }
@@ -301,6 +285,10 @@ impl<F: Application> System<F> {
     /// the list. The function continues on the other node of each identity bond (bit 0 of d +296) and of each
     /// COINCIDENT with the bit 2 of +296, without the d node of that bond. A bond to a node of the same identity class
     /// (+144, more than 0) is not pushed. O(n + b) in the identicals.
+    ///
+    /// # Panics
+    ///
+    /// For a COINCIDENT with the bit 2 and no identity bit: no scenario has one (task B.5).
     fn store_active_bonds_inc_offsets(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
         let class = self.g_nodes[g].identity_class;
         for h in self.active_bonds(g) {
@@ -310,7 +298,13 @@ impl<F: Application> System<F> {
             }
             let node = &self.d_nodes[d];
             let other = self.other_node(h);
-            if node.flags & D_IDENTITY != 0 || (node.kind == ConstraintKind::COINCIDENT && node.flags & D_OFFSET != 0) {
+            let offset =
+                node.flags & D_IDENTITY == 0 && node.kind == ConstraintKind::COINCIDENT && node.flags & D_OFFSET != 0;
+            assert!(
+                !offset,
+                "the COINCIDENT of an offset in store_all_active_inc_offsets (0x5e88b0) comes with task B.5"
+            );
+            if node.flags & D_IDENTITY != 0 {
                 self.store_active_bonds_inc_offsets(other, Some(d), out);
             } else if class <= 0 || self.g_nodes[other].identity_class != class {
                 out.push(h);
@@ -343,12 +337,17 @@ impl<F: Application> System<F> {
     }
 
     /// The COINCIDENT path of `gn_prune_identical` (0xa3f4e0, from 0xa3ffb3) with no t node for the outer bond `h` and
-    /// the inner bond `k`: `true` for the prune. Refer to [`coincident_decision`]. O(b) for the dependence tests.
+    /// the inner bond `k`: `true` for the prune (`LABEL_117`). O(1).
+    ///
+    /// The two switches of the path read the geometry type of the owner of `h` (outer) and of the owner of `k`
+    /// (inner). Only the pair of an outer point (0) and an inner line (1) is measured: the case 0 of the switch goes to
+    /// `LABEL_188` and then to the prune.
     ///
     /// # Panics
     ///
-    /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence: the paths of `lock_help_points`
-    /// (0x856500) are not measured. For `DCM2_st_same_coincident` (0xa4bb90). Both come with task B.5.
+    /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence (the paths of
+    /// `lock_help_points`, 0x856500), and for each pair of types other than (0, 1): the other cases of the two
+    /// switches and `DCM2_st_same_coincident` (0xa4bb90) are not measured (task B.5).
     fn identity_coincident_test(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let (d, e) = (self.bonds[h].d_node, self.bonds[k].d_node);
         assert!(
@@ -362,12 +361,11 @@ impl<F: Application> System<F> {
         );
         let outer = self.geometry(self.bonds[h].g_node).kind.0;
         let inner = self.geometry(self.bonds[k].g_node).kind.0;
-        coincident_decision(outer, inner).unwrap_or_else(|| {
-            panic!(
-                "DCM2_st_same_coincident (0xa4bb90) of the types {outer} and {inner} in gn_prune_identical (0xa3f4e0) \
-                 comes with task B.5"
-            )
-        })
+        assert!(
+            (outer, inner) == (0, 1),
+            "the COINCIDENT pair of the types {outer} and {inner} in gn_prune_identical (0xa3f4e0) comes with task B.5"
+        );
+        true
     }
 
     /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `false` if no end of `d` has the type 4,
@@ -387,74 +385,59 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `requires_move(d)` (0xa269b0, the part of the COINCIDENT) of `d`: 0 unless the ends are a free point and a fixed
-    /// line. O(1).
+    /// `requires_move(d)` (0xa269b0, the part of the COINCIDENT) of `d`. O(1).
+    ///
+    /// The function puts the point end first (a swap if the first end is not a point), and gives 0 unless the
+    /// other end is a fixed line and the point is not fixed. The measured path (2 calls in `x2_comsol_pattern`): the
+    /// first end is a free line and the second end a free point, thus the swap, and the result 0 because the line is
+    /// not fixed.
     ///
     /// # Panics
     ///
-    /// For a free point and a fixed line: `DCM2_gm_distance_to_point` and the results 1 and 2 are not measured (task
-    /// B.5).
+    /// For each other path: a first end that is a point, two ends that are not points, an end that is not a line, a
+    /// fixed point, and a fixed line (`DCM2_gm_distance_to_point`). These paths are not measured (task B.5).
     fn requires_move(&self, d: Id<DNode>) -> i32 {
         let h = self.d_nodes[d].bonds[0];
         let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
-        let (point, other, other_type) = if t1 == 0 {
-            (g1, g2, t2)
-        } else if t2 == 0 {
-            (g2, g1, t1)
-        } else {
-            return 0;
-        };
-        if other_type != 1 || self.g_nodes[point].fixed.0 == 0 || self.g_nodes[other].fixed.0 != 0 {
-            return 0;
-        }
-        panic!("requires_move (0xa269b0) of a free point and a fixed line comes with task B.5")
+        let measured = t1 == 1 && t2 == 0 && self.g_nodes[g2].fixed.0 != 0 && self.g_nodes[g1].fixed.0 != 0;
+        assert!(
+            measured,
+            "requires_move (0xa269b0) of the types {t1} and {t2} with the fixed states {} and {} comes with task B.5",
+            self.g_nodes[g1].fixed.0, self.g_nodes[g2].fixed.0
+        );
+        0
     }
 
-    /// `DCM2_id_pruner::ranking(d)` (0xa2e5e0) of the partition `p`. O(1).
+    /// `DCM2_id_pruner::ranking(d)` (0xa2e5e0) of the partition `p` for the measured rank 0. O(1).
     ///
-    /// 7 for a d node between fixed geometries (bit 1 of +296), 5 or 6 for a parallel dependence, 4 for a fixed
-    /// parameter (bit 5), 3 for bit 7, 2 for the equal parameter bonds (bit 6), 1 for an ellipse end with help points,
-    /// and else 8 for a half space (`half_space_set`, 0x40e730) or 0.
+    /// The function gives 7 for a d node between fixed geometries (bit 1 of +296), 5 or 6 for a parallel dependence,
+    /// 9 with `use_t_nodes` and a defined t node, 4 for a fixed parameter (bit 5), 3 for bit 7, 2 for the equal
+    /// parameter bonds (bit 6), 1 for an ellipse end with help points, and else 8 for a half space (`half_space_set`,
+    /// 0x40e730) or 0. Only the rank 0 is measured: the four `do_prune` calls of step 801 of `x2_comsol_pattern`
+    /// read the ranks 0 and 0.
     ///
     /// # Panics
     ///
-    /// With t nodes (the rank 9), for an ellipse end (`n_help_points`), and for an EQUAL_DISTANCE with no half space
-    /// (slots 319 and 320): task B.5.
+    /// For each condition of a rank that is not 0, for t nodes, for an ellipse end (`n_help_points`), and for an
+    /// EQUAL_DISTANCE (slots 319 and 320): task B.5.
     fn identity_rank(&self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
-        if node.flags & D_BETWEEN_FIXED != 0 {
-            return 7;
-        }
-        if self.in_parallel_with_dependence(d) {
-            return 5 + i32::from(node.flags & D_FIXED_PARAMETER != 0);
-        }
-        assert!(
-            !self.use_t_nodes(p),
-            "the t nodes of DCM2_id_pruner::ranking (0xa2e5e0) come with task B.5"
-        );
-        if node.flags & D_FIXED_PARAMETER != 0 {
-            return 4;
-        }
-        if node.flags & D_RANK_THREE != 0 {
-            return 3;
-        }
-        if node.flags & D_EQUAL_PARAMETER != 0 {
-            return 2;
-        }
         let h = node.bonds[0];
+        let ellipse = [self.bonds[h].g_node, self.other_node(h)]
+            .iter()
+            .any(|&g| self.geometry(g).kind == GeometryKind::ELLIPSE);
+        let flags = node.flags & (D_BETWEEN_FIXED | D_FIXED_PARAMETER | D_EQUAL_PARAMETER | D_RANK_THREE);
+        let zero = flags == 0
+            && !self.in_parallel_with_dependence(d)
+            && !self.use_t_nodes(p)
+            && !ellipse
+            && node.data.half_spaces == [0, 0]
+            && node.kind != ConstraintKind::EQUAL_DISTANCE;
         assert!(
-            [self.bonds[h].g_node, self.other_node(h)]
-                .iter()
-                .all(|&g| self.geometry(g).kind != GeometryKind::ELLIPSE),
-            "n_help_points of an ellipse end in DCM2_id_pruner::ranking (0xa2e5e0) comes with task B.5"
-        );
-        if node.data.half_spaces != [0, 0] {
-            return 8;
-        }
-        assert!(
-            node.kind != ConstraintKind::EQUAL_DISTANCE,
-            "half_space_set (0x40e730) of an EQUAL_DISTANCE (slots 319 and 320) comes with task B.5"
+            zero,
+            "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0) comes with task B.5: the flags {flags:#x} of \
+             +296"
         );
         0
     }
@@ -531,8 +514,9 @@ mod tests {
 
     /// The measured shape of `x2_comsol_pattern` with one identity bond: the identical points A (1) and B (2) in the
     /// class 3, the lines L1 (3, the class 8) and L2 (4, the class 10), and the COINCIDENT d nodes 10 (L1, A), 11 (B,
-    /// L1), 12 (L2, B), and 13 (A, L2). The d node 14 (A, B) is the identity bond. `unknown_list` holds [A, B, L1,
-    /// L2] from the head. Return the system, the four g nodes, and the d nodes 10 to 14.
+    /// L1), 12 (L2, B), and 13 (L2, A). The d node 14 (A, B) is the identity bond. `unknown_list` holds [A, B, L1,
+    /// L2] from the head. The outer d nodes 10 and 13 have the line first, as the measured c1 and c6. Return the
+    /// system, the four g nodes, and the d nodes 10 to 14.
     fn shape() -> (System<TestApp>, [Id<GNode>; 4], [Id<DNode>; 5]) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Point([0.0, 0.0]));
@@ -545,7 +529,7 @@ mod tests {
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let g = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
         let [a, b, l1, l2] = g;
-        let ends = [(l1, a), (b, l1), (l2, b), (a, l2), (a, b)];
+        let ends = [(l1, a), (b, l1), (l2, b), (l2, a), (a, b)];
         let mut d = Vec::new();
         for (i, (x, y)) in ends.into_iter().enumerate() {
             d.push(s.add_d(AppPtr::from_addr(10 + i), x, y).expect("a coincident"));
@@ -597,10 +581,11 @@ mod tests {
     }
 
     #[test]
-    fn the_sequence_of_the_roots_selects_the_pruned_d_nodes() {
-        let (mut s, g, d) = shape();
-        // [L2, L1, B, A] from the head: the root L2 reaches the identical A through the partner B and prunes the inner
-        // COINCIDENT 13. Then the root L1 prunes the inner COINCIDENT 11.
+    #[should_panic(expected = "the COINCIDENT pair of the types 1 and 0 in gn_prune_identical (0xa3f4e0)")]
+    fn a_line_root_stops_at_its_pair_that_is_not_measured() {
+        let (mut s, g, _) = shape();
+        // [L2, L1, B, A] from the head: the root L2 reaches the identical A through the partner B. Its outer bond is
+        // at the line, which no scenario measured.
         let (unknown, temp) = (s.partitions[s.main].unknown, s.g_lists.insert(NodeList::new()));
         for list in [temp, unknown] {
             for &x in &g {
@@ -608,8 +593,6 @@ mod tests {
             }
         }
         s.prune_identical(s.main, false);
-        let pruned: Vec<bool> = d.iter().map(|&x| passive(&s, x)).collect();
-        assert_eq!(pruned, [false, true, false, true, false]);
     }
 
     #[test]
@@ -634,63 +617,50 @@ mod tests {
     }
 
     #[test]
-    fn the_walk_with_offsets_goes_through_an_offset_coincident() {
+    #[should_panic(expected = "the COINCIDENT of an offset in store_all_active_inc_offsets (0x5e88b0)")]
+    fn the_walk_with_offsets_stops_at_an_offset_coincident() {
         let (mut s, g, d) = shape();
-        let [a, b, ..] = g;
         s.d_nodes[d[4]].flags = D_OFFSET;
-        let without: Vec<_> = s.identity_rule_bonds(a, false);
-        let with: Vec<_> = s.identity_rule_bonds(a, true);
-        // Without offsets, the bond to B has the class of A and is not pushed. With offsets, the walk goes on to B.
-        assert_eq!(without.len(), 2);
-        assert_eq!(with.len(), 4);
-        assert!(with.iter().any(|&h| s.bonds[h].g_node == b));
+        // Without offsets, the bond to B has the class of A and is not pushed.
+        assert_eq!(s.identity_rule_bonds(g[0], false).len(), 2);
+        let _ = s.identity_rule_bonds(g[0], true);
     }
 
     #[test]
-    fn the_coincident_decision_follows_the_two_switches() {
-        assert_eq!(coincident_decision(0, 1), Some(true));
-        assert_eq!(coincident_decision(0, 12), Some(true));
-        assert_eq!(coincident_decision(0, 0), Some(false));
-        assert_eq!(coincident_decision(0, 9), Some(false));
-        assert_eq!(coincident_decision(0, 5), None);
-        assert_eq!(coincident_decision(1, 0), Some(true));
-        assert_eq!(coincident_decision(2, 3), Some(true));
-        assert_eq!(coincident_decision(3, 0), None);
-        assert_eq!(coincident_decision(13, 0), Some(false));
+    fn the_counted_kinds_are_the_types_of_the_original() {
+        assert!(counted_kind(ConstraintKind::COINCIDENT, false));
+        assert!(counted_kind(ConstraintKind::TANGENT, false));
         assert!(counted_kind(ConstraintKind::DISTANCE, true));
         assert!(!counted_kind(ConstraintKind::DISTANCE, false));
+        assert!(counted_kind(ConstraintKind::SYMMETRY, false));
         assert!(counted_kind(ConstraintKind(64), false));
+        assert!(!counted_kind(ConstraintKind::PARALLEL, false));
     }
 
     #[test]
-    fn the_ranks_follow_the_flags() {
+    fn the_measured_rank_is_0() {
+        let (s, _, d) = shape();
+        assert_eq!(s.identity_rank(s.main, d[0]), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0)")]
+    fn a_half_space_stops_the_rank() {
         let (mut s, _, d) = shape();
-        let p = s.main;
-        assert_eq!(s.identity_rank(p, d[0]), 0);
-        for (flag, rank) in [
-            (D_BETWEEN_FIXED, 7),
-            (D_FIXED_PARAMETER, 4),
-            (D_RANK_THREE, 3),
-            (D_EQUAL_PARAMETER, 2),
-        ] {
-            s.d_nodes[d[0]].flags = flag;
-            assert_eq!(s.identity_rank(p, d[0]), rank);
-        }
-        s.d_nodes[d[0]].flags = 0;
         s.d_nodes[d[0]].data.half_spaces = [0, 1];
-        assert_eq!(s.identity_rank(p, d[0]), 8);
+        let _ = s.identity_rank(s.main, d[0]);
     }
 
     #[test]
-    #[should_panic(expected = "the ranks 2 and 0 of DCM2_id_pruner::do_prune (0xa3e740)")]
-    fn a_rank_that_is_not_measured_stops_the_prune() {
+    #[should_panic(expected = "a rank that is not 0 in DCM2_id_pruner::ranking (0xa2e5e0)")]
+    fn an_equal_parameter_bond_stops_the_prune() {
         let (mut s, _, d) = shape();
         s.d_nodes[d[0]].flags = D_EQUAL_PARAMETER;
         s.prune_identical(s.main, false);
     }
 
     #[test]
-    #[should_panic(expected = "requires_move (0xa269b0) of a free point and a fixed line")]
+    #[should_panic(expected = "requires_move (0xa269b0) of the types 1 and 0 with the fixed states 0 and 2")]
     fn a_fixed_line_stops_at_requires_move() {
         let (mut s, g, _) = shape();
         s.fix(g[2]);
@@ -698,9 +668,17 @@ mod tests {
     }
 
     #[test]
-    fn requires_move_gives_0_for_free_ends() {
+    fn requires_move_gives_0_for_a_free_line_and_a_free_point() {
         let (s, _, d) = shape();
-        assert!(d[..4].iter().all(|&x| s.requires_move(x) == 0));
+        assert_eq!(s.requires_move(d[0]), 0);
+        assert_eq!(s.requires_move(d[3]), 0);
         assert!(!s.make_equal_parameter_test(s.d_nodes[d[0]].bonds[0], s.d_nodes[d[1]].bonds[0]));
+    }
+
+    #[test]
+    #[should_panic(expected = "requires_move (0xa269b0) of the types 0 and 1")]
+    fn a_point_first_stops_at_requires_move() {
+        let (s, _, d) = shape();
+        let _ = s.requires_move(d[1]);
     }
 }
