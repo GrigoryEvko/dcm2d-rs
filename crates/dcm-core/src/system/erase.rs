@@ -246,7 +246,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with three or four geometries (the hx nodes, 0x61f070): task B.4.
-    fn erase_d_node(&mut self, d: Id<DNode>) {
+    pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
         assert!(
             self.d_nodes[d].extra[1].is_none()
                 && (self.d_nodes[d].extra[0].is_none()
