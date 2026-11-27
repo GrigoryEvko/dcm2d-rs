@@ -71,11 +71,33 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.types_table_status = status.0;
     }
 
-    /// Write the first case that the port does not have into the types tables of `p` and `tt`. O(1).
+    /// Write a case that the port does not have into the types tables of `p` and `tt`: the first case goes into
+    /// [`super::TypesTables::unported`], and each different case goes into [`super::TypesTables::marks`]. O(m) for m
+    /// cases.
     pub(crate) fn mark_type_classes_unported(&mut self, p: Id<Partition>, tt: u8, reason: impl Into<String>) {
+        let reason = reason.into();
         let tables = self.type_classes.tables.entry((p, tt)).or_default();
         if tables.unported.is_none() {
-            tables.unported = Some(reason.into());
+            tables.unported = Some(reason.clone());
+        }
+        if !tables.marks.contains(&reason) {
+            tables.marks.push(reason.clone());
+        }
+        if !self.type_classes.census.contains(&reason) {
+            self.type_classes.census.push(reason);
+        }
+    }
+
+    /// Write a case of the direction alignment table of `p` and `tt` that the port does not have into
+    /// [`super::TypesTables::alignment_marks`]. This mark does not stop a reader of the type classes. O(m) for m
+    /// cases.
+    pub(crate) fn mark_alignment_unported(&mut self, p: Id<Partition>, tt: u8, reason: &str) {
+        let tables = self.type_classes.tables.entry((p, tt)).or_default();
+        if !tables.alignment_marks.iter().any(|m| m == reason) {
+            tables.alignment_marks.push(reason.to_owned());
+        }
+        if !self.type_classes.census.iter().any(|m| m == reason) {
+            self.type_classes.census.push(reason.to_owned());
         }
     }
 
@@ -133,7 +155,7 @@ impl<F: Application> System<F> {
             self.update_type_classes_of_d_list(p, list);
         }
         self.merge_dependent_classes(p, tt);
-        if !self.type_classes.classes_of(p, tt, 0).is_empty() {
+        if !self.type_classes.classes_of_unchecked(p, tt, 0).is_empty() {
             self.mark_type_classes_unported(
                 p,
                 tt,
@@ -166,7 +188,9 @@ impl<F: Application> System<F> {
     /// class with the node as its only member ([`Self::make_new_type_class`]). A directed node (lines, ellipses,
     /// splines, conics, and parametrics, `DCM2_g_node::directed` 0x591320) then gets a direction alignment class
     /// (0x3b8de0), and each constrainable internal freedom (a circle has one, `CSWTCH.638`) gets
-    /// `verify_equal_intf_node`. The port has neither, thus they mark the tables.
+    /// `verify_equal_intf_node`. The port has neither. The direction alignment class goes into the direction
+    /// alignment table (global data +288 + 8·tt), thus it marks only that table
+    /// ([`super::TypesTables::alignment_marks`]). The internal freedom marks the types tables.
     pub fn create_new_type_classes_of_node(&mut self, p: Id<Partition>, g: Id<GNode>, tt: u8) {
         if !self.type_classes.status(p, tt).classes_exist() {
             return;
@@ -196,10 +220,10 @@ impl<F: Application> System<F> {
         }
         let directed = u32::try_from(kind.0).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0);
         if directed {
-            self.mark_type_classes_unported(
+            self.mark_alignment_unported(
                 p,
                 tt,
-                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part t)",
+                "make_new_direction_alignment_class (0x3b8de0) of a directed geometry (task B.5, part u)",
             );
         }
         if matches!(kind.0, 2 | 3 | 16 | 17 | 25) {
@@ -358,7 +382,7 @@ impl<F: Application> System<F> {
     /// [`Self::create_new_type_classes_of_node`]) and if no class of the table 1 has a circle (the types 2 and 12) or
     /// an ellipse member (`merge_point_dependent_classes`, 0x27ff60). The other case marks the tables.
     pub fn merge_dependent_classes(&mut self, p: Id<Partition>, tt: u8) {
-        let dependent = self.type_classes.classes_of(p, tt, 1).into_iter().any(|c| {
+        let dependent = self.type_classes.classes_of_unchecked(p, tt, 1).into_iter().any(|c| {
             self.type_classes.classes[c]
                 .members
                 .iter()
@@ -468,8 +492,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             let (Some(t1), Some(t2)) = (
-                self.type_classes.type_class(gact, s, tt),
-                self.type_classes.type_class(goth, s, tt),
+                self.type_classes.type_class_unchecked(gact, s, tt),
+                self.type_classes.type_class_unchecked(goth, s, tt),
             ) else {
                 continue;
             };
@@ -488,7 +512,8 @@ impl<F: Application> System<F> {
     /// 2. With the tt 0 or 1, and no set: `verify_h_type_class_data` of the two bonds, and their components
     ///    ([`Self::applies_to`]). The types 12, 44, and 45 (`DCM2_internal_freedom::include`) mark the tables.
     /// 3. The classes of the two ends for their components. If one is null, the function returns.
-    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the tables. With
+    /// 4. `update_direction_alignments` (0x27ceb0) does no work if no end is directed, else it marks the direction
+    ///    alignment table ([`super::TypesTables::alignment_marks`]). With
     ///    no equivalence ([`Self::equivalence_constraining`]) and no item on the first bond, a pair of
     ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
     ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
@@ -515,18 +540,18 @@ impl<F: Application> System<F> {
             return;
         }
         let (Some(t1), Some(t2)) = (
-            self.type_classes.type_class(g1, c1, tt),
-            self.type_classes.type_class(g2, c2, tt),
+            self.type_classes.type_class_unchecked(g1, c1, tt),
+            self.type_classes.type_class_unchecked(g2, c2, tt),
         ) else {
             return;
         };
         let equivalence = self.equivalence_constraining(d, false);
         if tt != 2 {
             if self.directed(g1) || self.directed(g2) {
-                self.mark_type_classes_unported(
+                self.mark_alignment_unported(
                     p,
                     tt,
-                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part t)",
+                    "update_direction_alignments (0x27ceb0) of a directed geometry (task B.5, part u)",
                 );
             }
             if equivalence.is_none() && !self.type_classes.bond_items.contains_key(&(h1, tt)) {
@@ -629,8 +654,8 @@ impl<F: Application> System<F> {
         if !self.modify_type_classes(p) {
             return;
         }
-        let t1 = self.type_classes.type_class(g1, c, tt);
-        let t2 = self.type_classes.type_class(g2, c, tt);
+        let t1 = self.type_classes.type_class_unchecked(g1, c, tt);
+        let t2 = self.type_classes.type_class_unchecked(g2, c, tt);
         if t1.is_some() && t2.is_some() && t1 != t2 {
             self.mark_type_classes_unported(
                 p,
@@ -814,7 +839,7 @@ impl<F: Application> System<F> {
             return;
         }
         let tt = self.active_tt(p);
-        let tables = self.type_classes.tables_of(p, tt);
+        let tables = self.type_classes.tables_unchecked(p, tt);
         for class in tables.classes.into_iter().flatten() {
             if self.type_classes.classes[class].members.is_empty() {
                 self.erase_type_class(class);
@@ -1052,7 +1077,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_line_marks_the_tables_and_a_reader_stops_with_the_name() {
+    fn a_line_marks_the_direction_alignment_table_apart_from_the_types_tables() {
         let mut model = scenario();
         let s = &mut model.0;
         let main = s.main;
@@ -1062,16 +1087,64 @@ pub(crate) mod tests {
         s.geometry_mut(g7).kind = GeometryKind::LINE;
         let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
         s.initialise_type_classes(main, 0, a1, a2);
-        let tables = s.type_classes.tables_of(main, 0);
-        assert!(tables.unported.as_deref().is_some_and(|r| r.contains("0x3b8de0")));
+        let tables = s.type_classes.tables_unchecked(main, 0);
+        assert_eq!(tables.alignment_marks.len(), 2, "{:?}", tables.alignment_marks);
+        assert!(tables.alignment_marks[0].contains("0x3b8de0"));
+        assert!(tables.alignment_marks[1].contains("0x27ceb0"));
+        let marks = s.type_classes.marks(main, 0);
+        assert_eq!(marks.len(), 1, "only the direction class of the line: {marks:?}");
+        assert!(marks[0].contains("0x27f0f0"));
+        assert_eq!(s.type_classes.census().len(), 3);
         assert_eq!(tables.classes[0].len(), 1, "the direction class of the line");
         assert_eq!(tables.classes[2].len(), 1, "the line class");
-        assert_eq!(
-            s.type_classes.classes[tables.classes[0][0]].flavour,
-            super::super::ClassFlavour::Dir
+        let dir = s.type_classes.class_unchecked(tables.classes[0][0]);
+        assert_eq!(dir.flavour, super::super::ClassFlavour::Dir);
+    }
+
+    #[test]
+    fn each_reader_stops_with_the_name_of_the_first_unported_case() {
+        let (mut s, g, ..) = with_classes();
+        let main = s.main;
+        let class = s
+            .type_classes
+            .type_class(g[0], GComp::POSITION, 0)
+            .expect("the point 1");
+        let item = s.type_classes.class(class).items[0];
+        s.mark_type_classes_unported(main, 0, "the first case");
+        s.mark_type_classes_unported(main, 0, "the second case");
+        s.mark_type_classes_unported(main, 0, "the first case");
+        assert_eq!(s.type_classes.marks(main, 0), ["the first case", "the second case"]);
+        let tc = &s.type_classes;
+        let texts: Vec<String> = [
+            std::panic::catch_unwind(|| tc.tables_of(main, 0).classes.len()),
+            std::panic::catch_unwind(|| tc.classes_of(main, 0, 1).len()),
+            std::panic::catch_unwind(|| tc.class(class).members.len()),
+            std::panic::catch_unwind(|| tc.item(item).map_or(0, |_| 1)),
+            std::panic::catch_unwind(|| tc.type_class(g[0], GComp::POSITION, 0).map_or(0, |_| 1)),
+            std::panic::catch_unwind(|| tc.type_class(g[5], GComp::POSITION, 0).map_or(0, |_| 1)),
+        ]
+        .into_iter()
+        .map(|r| {
+            let error = r.expect_err("a reader of incomplete tables panics");
+            error.downcast_ref::<String>().cloned().unwrap_or_default()
+        })
+        .collect();
+        for (text, reader) in texts
+            .iter()
+            .zip(["tables_of", "classes_of", "class", "item", "type_class", "type_class"])
+        {
+            assert!(
+                text.starts_with(&format!("TypeClasses::{reader} reads"))
+                    && text.ends_with("stopped at the first case"),
+                "{text}"
+            );
+        }
+        assert_eq!(tc.classes_of_unchecked(main, 0, 1).len(), 6);
+        assert_eq!(tc.status(main, 0), TtStatus::MODIFY, "the status has no check");
+        assert!(
+            std::panic::catch_unwind(|| tc.type_class(g[0], GComp::POSITION, 1)).is_ok(),
+            "the tt 1 has no mark"
         );
-        let result = std::panic::catch_unwind(|| s.type_classes.assert_complete(main, 0, "a reader"));
-        assert!(result.is_err());
     }
 
     #[test]
@@ -1079,10 +1152,10 @@ pub(crate) mod tests {
         let (mut s, ..) = with_classes();
         let main = s.main;
         s.mark_scalar_type_classes(main);
-        let reason = s.type_classes.tables_of(main, 0).unported;
+        let reason = s.type_classes.tables_unchecked(main, 0).unported;
         assert!(reason.is_some_and(|r| r.contains("0x614b40")));
         assert_eq!(
-            s.type_classes.tables_of(main, 1).unported,
+            s.type_classes.tables_unchecked(main, 1).unported,
             None,
             "the tt 1 has the status 0"
         );

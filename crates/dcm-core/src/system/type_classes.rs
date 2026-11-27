@@ -262,6 +262,15 @@ pub struct TypesTables {
     /// makes the remaining classes, and each reader of the classes panics with this text (refer to
     /// [`TypeClasses::assert_complete`]).
     pub unported: Option<String>,
+    /// All the different cases of the make that the port does not have, in the sequence of the walk. The first one
+    /// is [`Self::unported`]. O(m) for m cases at each new mark.
+    pub marks: Vec<String>,
+    /// The cases of the direction alignment table of the same tt (global data +288 + 8·tt) that the port does not
+    /// have: `make_new_direction_alignment_class` (0x3b8de0) and `update_direction_alignments` (0x27ceb0). From
+    /// reading: these functions write only the direction alignment classes and nodes, and the byte +100
+    /// (`set_not_resolvable`), not the 20 tables and not the bond items. Thus these cases do not stop a reader of the
+    /// type classes. A reader of the direction alignment classes must stop at them.
+    pub alignment_marks: Vec<String>,
 }
 
 impl Default for TypesTables {
@@ -272,58 +281,175 @@ impl Default for TypesTables {
             last_numbers: [0; TABLE_COUNT],
             classes: std::array::from_fn(|_| Vec::new()),
             unported: None,
+            marks: Vec::new(),
+            alignment_marks: Vec::new(),
         }
     }
 }
 
 /// The type classes of all partitions: the arenas of the classes and of the bond items, the types tables of each
 /// global data and tt, and the type nodes of each g node.
+///
+/// # The check of the readers
+///
+/// The make of the classes continues after a case that the port does not have, and writes the name of that case into
+/// the tables ([`TypesTables::unported`]). Thus the fields are crate-private, and each public reader of the classes
+/// panics with that name ([`Self::assert_complete`]): no public reader can read incomplete tables. The make itself,
+/// and the unit tests that read incomplete tables on purpose, use the readers with `unchecked` in their names.
 #[derive(Debug, Default)]
 pub struct TypeClasses {
     /// The classes
-    pub classes: Arena<TypeClass>,
+    pub(crate) classes: Arena<TypeClass>,
     /// The bond items
-    pub items: Arena<TcItem>,
+    pub(crate) items: Arena<TcItem>,
     /// The types tables of each partition (global data +272 + 8·tt)
-    pub tables: HashMap<(Id<Partition>, u8), TypesTables>,
+    pub(crate) tables: HashMap<(Id<Partition>, u8), TypesTables>,
     /// The type node of each g node, tt, and table index: the `DCM2_type_nodes` record of the `DCM2_g_type_class_data`
     /// (g +440). Slot 332 (`type_node`, 0x614cc0) is a look up here.
-    pub type_nodes: HashMap<(Id<GNode>, u8, usize), Id<TypeClass>>,
+    pub(crate) type_nodes: HashMap<(Id<GNode>, u8, usize), Id<TypeClass>>,
     /// The bond item of each bond and tt: `DCM2_h_node::set_tc_h_node` and `tc_h_node` (0x61e920) of the
     /// `DCM2_h_type_class_data` (h +72)
-    pub bond_items: HashMap<(Id<Bond>, u8), Id<TcItem>>,
+    pub(crate) bond_items: HashMap<(Id<Bond>, u8), Id<TcItem>>,
     /// The component of the `DCM2_h_type_class_data` of each bond (+72 → +8): `verify_h_type_class_data` (0x61eef0)
     /// keeps the first value of `applies_to_dynamic`. The data lives as long as the bond.
-    pub bond_comps: HashMap<Id<Bond>, GComp>,
+    pub(crate) bond_comps: HashMap<Id<Bond>, GComp>,
+    /// Each different case of the make that the port does not have (also the cases of the direction alignment
+    /// table), in all partitions and all tt, from the start of the system: the clean-up does not clear this list
+    pub(crate) census: Vec<String>,
 }
 
 impl TypeClasses {
     /// The types tables of `p` and `tt`, or the default tables (the status 0 and no class) if the partition has none.
-    /// O(1).
+    /// O(k) for k classes (the copy).
+    ///
+    /// # Panics
+    ///
+    /// If the tables are not complete ([`Self::assert_complete`]).
     #[must_use]
     pub fn tables_of(&self, p: Id<Partition>, tt: u8) -> TypesTables {
+        self.assert_complete(p, tt, "TypeClasses::tables_of");
+        self.tables_unchecked(p, tt)
+    }
+
+    /// [`Self::tables_of`] without the check: for the make of the classes and for the unit tests. O(k) for k classes.
+    #[must_use]
+    pub(crate) fn tables_unchecked(&self, p: Id<Partition>, tt: u8) -> TypesTables {
         self.tables.get(&(p, tt)).cloned().unwrap_or_default()
     }
 
-    /// The status of the types tables of `p` and `tt`. O(1).
+    /// The status of the types tables of `p` and `tt`. The status is not a part of the classes, thus this reader has no
+    /// check. O(1).
     #[must_use]
     pub fn status(&self, p: Id<Partition>, tt: u8) -> TtStatus {
         self.tables.get(&(p, tt)).map_or(TtStatus::NONE, |t| t.status)
     }
 
+    /// The cases of the make that the port does not have, in the types tables of `p` and `tt`, in the sequence of the
+    /// walk. Empty if the tables are complete. O(1).
+    #[must_use]
+    pub fn marks(&self, p: Id<Partition>, tt: u8) -> &[String] {
+        self.tables.get(&(p, tt)).map_or(&[], |t| t.marks.as_slice())
+    }
+
+    /// Each different case of the make that the port does not have, in all partitions and all tt, from the start of
+    /// the system, with the cases of the direction alignment tables. O(1).
+    #[must_use]
+    pub fn census(&self) -> &[String] {
+        &self.census
+    }
+
     /// The classes of the table `index` of `p` and `tt`, from the head. O(k) for k classes.
+    ///
+    /// # Panics
+    ///
+    /// If the tables are not complete ([`Self::assert_complete`]).
     #[must_use]
     pub fn classes_of(&self, p: Id<Partition>, tt: u8, index: usize) -> Vec<Id<TypeClass>> {
+        self.assert_complete(p, tt, "TypeClasses::classes_of");
+        self.classes_of_unchecked(p, tt, index)
+    }
+
+    /// [`Self::classes_of`] without the check. The oracle test of the classes uses it, to compare the parts of the
+    /// classes that the port has. Do not use it in a rule of the solver. O(k) for k classes.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn classes_of_unchecked(&self, p: Id<Partition>, tt: u8, index: usize) -> Vec<Id<TypeClass>> {
         self.tables
             .get(&(p, tt))
             .map_or_else(Vec::new, |t| t.classes[index].clone())
     }
 
+    /// The class `c`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the tables of the class are not complete ([`Self::assert_complete`]), or if `c` is erased.
+    #[must_use]
+    pub fn class(&self, c: Id<TypeClass>) -> &TypeClass {
+        let class = self.class_unchecked(c);
+        self.assert_complete(class.partition, class.tt, "TypeClasses::class");
+        class
+    }
+
+    /// [`Self::class`] without the check, for the oracle test of the classes. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `c` is erased.
+    #[doc(hidden)]
+    #[must_use]
+    pub fn class_unchecked(&self, c: Id<TypeClass>) -> &TypeClass {
+        self.classes
+            .get(c)
+            .unwrap_or_else(|| panic!("the type class {c:?} is erased"))
+    }
+
+    /// The bond item `t`, or `None` if it is erased. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the tables of the class of the item are not complete ([`Self::assert_complete`]).
+    #[must_use]
+    pub fn item(&self, t: Id<TcItem>) -> Option<&TcItem> {
+        let item = self.item_unchecked(t)?;
+        let class = self.class_unchecked(item.class);
+        self.assert_complete(class.partition, class.tt, "TypeClasses::item");
+        Some(item)
+    }
+
+    /// [`Self::item`] without the check, for the oracle test of the classes. O(1).
+    #[doc(hidden)]
+    #[must_use]
+    pub fn item_unchecked(&self, t: Id<TcItem>) -> Option<&TcItem> {
+        self.items.get(t)
+    }
+
     /// Slot 332 then the class: the type class of the type node of `g` for the mask `comp` and `tt`, or `None`.
     /// `DCM2_geometry_type_class_data::type_node` (0x614cc0) selects the record entry by the mask. The masks of one
-    /// table give the same entry, thus the look up uses [`GComp::index`]. O(1).
+    /// table give the same entry, thus the look up uses [`GComp::index`]. O(1) for a class, O(t) for t types tables
+    /// with no class.
+    ///
+    /// # Panics
+    ///
+    /// If the tables of the class are not complete. With no class, the reader cannot know the partition of `g`, and a
+    /// class that the make did not make is also an incorrect result: thus all the tables of `tt` must be complete.
     #[must_use]
     pub fn type_class(&self, g: Id<GNode>, comp: GComp, tt: u8) -> Option<Id<TypeClass>> {
+        let found = self.type_class_unchecked(g, comp, tt);
+        match found {
+            Some(c) => {
+                let class = self.class_unchecked(c);
+                self.assert_complete(class.partition, tt, "TypeClasses::type_class");
+            }
+            None => self.assert_tt_complete(tt, "TypeClasses::type_class"),
+        }
+        found
+    }
+
+    /// [`Self::type_class`] without the check: for the make of the classes, and for a reader that checked the tables
+    /// of its partition first. O(1).
+    #[must_use]
+    pub(crate) fn type_class_unchecked(&self, g: Id<GNode>, comp: GComp, tt: u8) -> Option<Id<TypeClass>> {
         let index = comp.index()?;
         self.type_nodes.get(&(g, tt, index)).copied()
     }
@@ -336,6 +462,24 @@ impl TypeClasses {
     /// If the make of the classes met a case that the port does not have: the classes are not complete.
     pub fn assert_complete(&self, p: Id<Partition>, tt: u8, reader: &str) {
         if let Some(reason) = self.tables.get(&(p, tt)).and_then(|t| t.unported.as_ref()) {
+            panic!("{reader} reads the type classes, but the make of the classes stopped at {reason}");
+        }
+    }
+
+    /// [`Self::assert_complete`] for the tables of `tt` of all partitions. The panic gives the first case in the
+    /// sequence of the text, thus it does not change with the order of the map. O(t) for t types tables.
+    ///
+    /// # Panics
+    ///
+    /// If the tables of `tt` of a partition are not complete.
+    pub fn assert_tt_complete(&self, tt: u8, reader: &str) {
+        let first = self
+            .tables
+            .iter()
+            .filter(|&(&(_, t), _)| t == tt)
+            .filter_map(|(_, tables)| tables.unported.as_ref())
+            .min();
+        if let Some(reason) = first {
             panic!("{reader} reads the type classes, but the make of the classes stopped at {reason}");
         }
     }
