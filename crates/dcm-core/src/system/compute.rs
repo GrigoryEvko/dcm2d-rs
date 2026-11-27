@@ -377,7 +377,15 @@ impl<F: Application> System<F> {
         b.minimum = self.is_a_minimum(d);
         b.kind = dn.kind;
         if gg.kind == GeometryKind::ELLIPSE {
-            not_ported("the ellipse case of DCM2_d_node::load_into_bond", 0x68_2450, "B.3");
+            // 0x682450, decompiled lines 234 to 247: +129 is 1 for a CONCENTRIC, else slot 82 (0x3fe240, `false`).
+            // With a value: +88 gets the result of `effective_value`, +72 gets +64, and +80 gets `solved_value`.
+            self.stop_at_override(d, 82);
+            b.to_centre = dn.kind == ConstraintKind::CONCENTRIC;
+            if with_value {
+                b.value_valid = ok;
+                b.effective_value = b.value;
+                b.solved_value = self.solved_value(d);
+            }
         }
         b.circle_root = dn.circle_roots[0];
         if with_value && dn.rows > 1 {
