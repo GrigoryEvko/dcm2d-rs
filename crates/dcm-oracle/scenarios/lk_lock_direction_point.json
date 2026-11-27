@@ -1,0 +1,45 @@
+{
+  "name": "lk_lock_direction_point",
+  "description": "X.5 c: a line with a DCM_LOCK_DIRECTION and a COINCIDENT to a fixed point. The point 5 is on the line at the distance 1.5 from the fixed point. The direction of the line is not a unit vector, as in COMSOL. Two solves with a reset between them, the statuses, and a constraint balance.",
+  "profile": "comsol_batch",
+  "geometry": [
+    {"id": 1, "point": [0.5, 0.2]},
+    {"id": 2, "line": {"point": [0.0, 0.0], "direction": [2.0, 0.6]}},
+    {"id": 5, "point": [1.8, 0.7]}
+  ],
+  "dimensions": [
+    {"id": 3, "type": "DCM_COINCIDENT", "value": 0.0, "geometry": [1, 2]},
+    {"id": 4, "type": "DCM_LOCK_DIRECTION", "value": 0.0, "geometry": [2]},
+    {"id": 6, "type": "DCM_COINCIDENT", "value": 0.0, "geometry": [5, 2]},
+    {"id": 7, "type": "DCM_DISTANCE", "value": 1.5, "geometry": [1, 5], "answers": {"dimension_rigid": "DCM_DIMENSION_NON_RIGID"}}
+  ],
+  "steps": [
+    {"op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"},
+    {"op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON"},
+    {"op": "set_option", "option": "DCM_OP_ABORT_ON"},
+    {"op": "set_option2", "key": 17703, "value": 0},
+    {"op": "set_option2", "key": 10440, "value": 0},
+    {"op": "add", "id": 1},
+    {"op": "fix", "id": 1},
+    {"op": "add", "id": 2},
+    {"op": "add", "id": 3},
+    {"op": "add", "id": 4},
+    {"op": "add", "id": 5},
+    {"op": "add", "id": 6},
+    {"op": "add", "id": 7},
+    {"op": "re_evaluate", "flag": 1},
+    {"op": "status", "id": 1},
+    {"op": "status", "id": 2},
+    {"op": "status", "id": 3},
+    {"op": "status", "id": 4},
+    {"op": "status", "id": 5},
+    {"op": "status", "id": 6},
+    {"op": "status", "id": 7},
+    {"op": "constraint_balance"},
+    {"op": "reset"},
+    {"op": "re_evaluate", "flag": 1},
+    {"op": "status", "id": 2},
+    {"op": "status", "id": 4},
+    {"op": "constraint_balance"}
+  ]
+}

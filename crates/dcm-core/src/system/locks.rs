@@ -389,11 +389,15 @@ mod tests {
         let fixed = s.bonds[h2].g_node;
         assert_eq!(s.g_nodes[fixed].fixed, FixedState::FIXED);
         assert!(s.geometry(fixed).internal && s.geometry(fixed).app.is_null());
-        let k = 0.234_246_546_5;
+        // Measured with `gdb` at 0x662a70 in `x2_comsol_model3` (the line 13 has the same point): the bits of the
+        // two arguments of `DCM2_new_internal_line`.
         assert_eq!(
             s.geometry(fixed).cached,
             Some(GeometryValue::Line {
-                point: Vec2::new(0.1 * k, -0.05 * k),
+                point: Vec2::new(
+                    f64::from_bits(0x3f97_fca1_f691_3fa4),
+                    f64::from_bits(0xbf87_fca1_f691_3fa4)
+                ),
                 direction: Vec2::new(1.0, 0.0),
             })
         );
@@ -478,6 +482,29 @@ mod tests {
             point: Vec2::new(0.1, -0.05),
             direction: Vec2::new(-1.0, 0.0),
         });
+        assert!(!s.pp_alignment_satisfied(d));
+    }
+
+    #[test]
+    fn a_perpendicular_tests_the_side_of_its_cross_product() {
+        let (mut s, _, r) = system();
+        s.initialise_lock_r_node(r);
+        let d = s.r_nodes[r].lock.and_then(|l| l.constraint).expect("a constraint");
+        s.d_nodes[d].kind = ConstraintKind::PERPENDICULAR;
+        let fixed = s.bonds[s.d_nodes[d].bonds[1]].g_node;
+        let to = |s: &mut System<TestApp>, x: f64, y: f64| {
+            s.geometry_mut(fixed).cached = Some(GeometryValue::Line {
+                point: Vec2::new(0.0, 0.0),
+                direction: Vec2::new(x, y),
+            });
+        };
+        // The line 1 has the direction (1, 0). The circle root 1 gives b = 0: the cross product must be more than A.
+        to(&mut s, 0.0, 1.0);
+        assert!(s.pp_alignment_satisfied(d));
+        to(&mut s, 0.0, -1.0);
+        assert!(!s.pp_alignment_satisfied(d));
+        // The circle root 3 sets bit 1 of r − 1: A must be more than the cross product, then MEASURED_SIDE wants m >= A.
+        s.d_nodes[d].circle_roots[1] = 3;
         assert!(!s.pp_alignment_satisfied(d));
     }
 

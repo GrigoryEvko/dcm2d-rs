@@ -101,6 +101,8 @@ macro_rules! for_each_scenario {
             k6_two_points,
             k7_lines_and_circle_abort,
             lines_and_circle,
+            lk_lock_direction_point,
+            lk_vertical,
             n3_angle_lines_numerical,
             n3_angle_lines_numerical_free,
             o4_angle_lines,
