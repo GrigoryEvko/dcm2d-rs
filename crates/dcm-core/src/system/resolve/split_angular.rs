@@ -1,0 +1,482 @@
+//! The split of a line in the node resolve (task G.7, part c): `split_angular` (0x902220), the split child
+//! `DCM2_angular_g_node` (0x228 bytes, constructor 0x35f0d0, vtable 0xdae2c0), and the slots of the child that the
+//! COMSOL scenarios read.
+//!
+//! The resolve of a line with the resolvable code 1 (0x90f66c) splits the line. The child takes the angle bonds of the
+//! line (the PARALLEL bonds of the measured path), and a new PARALLEL joins the line and the child. Thus the line
+//! resolves its position first, and the child resolves the direction later.
+//!
+//! The overrides of the class (the relocations of `.data.rel.ro`, address point 0xdae2c0):
+//!
+//! | Slot | Function | Port |
+//! |---|---|---|
+//! | 55 | `system` (0x35c7b0, also of `DCM2_radius_g_node`): 1 | [`System::system_node`] |
+//! | 59 | `position_only_partner` (0x35c7e0): the parent | [`System::position_only_partner`] |
+//! | 61 | `resolve_partner(c)` (0x35c7f0): the parent for the component 1 | no caller in the port |
+//! | 62, 63 | `original` (0x35c7d0): slot 62 of the parent | [`System::split_original`] |
+//! | 68 | `set_output_status` (0x35d7d0) | [`System::angular_set_output_status`] |
+//! | 104 | `check_solved_status` (0xb4f120) | [`System::check_solved_status`] |
+//! | 203 | `process_unresolved` (0x35ce40) | a panic: [`System::stop_at_angular_unresolved`] |
+//!
+//! The removal of the child is the removal of a radius child: refer to `erase_split_child` in `resolve/split.rs`.
+//!
+//! Measured with `gdb` in `x2_comsol_model3` (one split), `x2_comsol_model2` (five splits), and `x2_comsol_model1` (six
+//! splits): each split comes from 0x90f671 on the line with the lock direction. The line has three active bonds: the
+//! PARALLEL of the lock to the internal line, the PARALLEL to the second line, and a COINCIDENT to the second line.
+//! The two PARALLEL bonds go to the child, the COINCIDENT stays. No star bond occurs, thus no constraint loop. The three
+//! scenarios do not call `split_position` (0x9029b0), slot 61, or slot 203.
+
+use dcm_frustum::app::Application;
+
+use super::{S_INDEX_SET, not_in_slice};
+use crate::compute::ComputeArgs;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::options::keys;
+use crate::system::failure::rig::geometries_parallel;
+use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::type_classes::GComp;
+use crate::system::{Partition, System};
+
+/// The constraint type 73 that `split_angular` moves to the child with the angles.
+const TYPE_73: i32 = 73;
+/// The constraint type 42 that the parallel line test of `DCM2_g_node::compute` (0x8fdd60) accepts.
+const TYPE_42: i32 = 42;
+/// The internal status 3 that the parallel line test of `DCM2_g_node::compute` writes.
+const STATUS_3: i32 = 3;
+/// Bit 3 of the under-defined bit set (+508) that `check_solved_status` (0xb4f120) reads.
+const UNDER_DEFINED_BIT_3: i32 = 8;
+
+/// The data of a `DCM2_angular_g_node` at +536 and +544. The parent (+528) is [`GNode::original`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct AngularData {
+    /// The bond at the head of the bond list of the parent after the moves of `split_angular` (+536). The
+    /// constructor writes null.
+    pub bond: Option<Id<Bond>>,
+    /// The PARALLEL between the parent and the child (+544). The constructor writes null.
+    pub parallel: Option<Id<DNode>>,
+}
+
+impl<F: Application> System<F> {
+    /// The constructor of `DCM2_angular_g_node(parent, U)` (0x35f0d0, 0x228 bytes): a split child of the line
+    /// `parent` at the head of the list `unknown`. Return the child. O(m) in the members of the direction classes.
+    ///
+    /// 1. The g node constructor (0x5e4ee0) with a7 = 1, as for a radius child: a `DCM2_copy_geometry` around the
+    ///    geometry of the parent, with the next creation number of the manager +36. The last argument is 1 only for
+    ///    a spline or a conic.
+    /// 2. +528 = `parent`, +536 and +544 = null, then `DCM2_g_node::initialise` (0x5fa9b0).
+    /// 3. The parallel class (+148) of the parent. The identity class (+144) gets the counter +2508 of the partition
+    ///    after its increment.
+    /// 4. If the parent has a direction class in the active tt: the type nodes ([`Self::add_angular_type_nodes`]).
+    /// 5. The depth (+272) of the parent. With the manager globals byte +19 the heap key (+264), else
+    ///    `set_s_index(parent +256)` (0x901f30): a copy of the s index data, and the mask 0x20000000 of +488.
+    ///
+    /// Measured in `x2_comsol_model3`: the freedoms (+136) 2, the fixed state (+140) 2, the identity class 8 (the
+    /// parent has 5), the parallel class 1, +488 = 0x20000000, and the creation number 10.
+    ///
+    /// No state in the port: `set_graph_depth` (the port does not keep +448), `store_in_cache` (no positions cache), and
+    /// `verify_g_type_class_data` (the type nodes of the port are a map).
+    ///
+    /// # Panics
+    ///
+    /// For a spline or a conic: the node data of the child (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`) comes
+    /// with task B.3.
+    fn new_angular_g_node(&mut self, p: Id<Partition>, parent: Id<GNode>, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
+        if matches!(self.geometry(parent).kind.0, 5 | 6) {
+            not_in_slice("the spline or conic node data of DCM2_angular_g_node", 0x35_f0d0, "B.3");
+        }
+        let id = self.g_nodes[parent].geometry;
+        let copy = Geometry::copy_of(&self.geometries[id], id);
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let child = self.insert_g_node(copy, bonds);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, child, Some(unknown), None);
+        self.set_creation_number(child);
+        self.g_nodes[child].original = Some(parent);
+        self.g_nodes[child].angular = Some(Box::default());
+        self.initialise_g_node(p, child);
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        let identity = plan.identity_count;
+        let parallel_class = self.g_nodes[parent].classes[0];
+        self.g_nodes[child].classes[0] = parallel_class;
+        self.g_nodes[child].identity_class = identity;
+        self.add_angular_type_nodes(p, parent, child);
+        let best_code = self.globals.use_best_code;
+        let (depth, heap_key, s_index, case) = {
+            let node = &self.g_nodes[parent];
+            (node.depth, node.heap_key, node.s_index, node.s_index_case)
+        };
+        let node = &mut self.g_nodes[child];
+        node.depth = depth;
+        if best_code {
+            node.heap_key = heap_key;
+        } else {
+            node.s_index = s_index;
+            node.s_index_case = case;
+            node.flags |= S_INDEX_SET;
+        }
+        child
+    }
+
+    /// The type nodes of the constructor 0x35f0d0 (decompiled lines 76 thru 102). O(m) in the members of the
+    /// classes.
+    ///
+    /// If `direction_class()` (0xb37320) of the parent in the active tt is not null, for the tt 0 and 1: a
+    /// `DCM2_type_node` (0xb32440) of the child in `direction_class(tt)` of the parent, if it is not null. The type node
+    /// goes to the head of the member list of the class. Then `effective_fixed_state` of the child selects: 2 moves the
+    /// type node to the tail.
+    ///
+    /// Measured in the three COMSOL scenarios: the direction class of the parent is not null.
+    ///
+    /// No state in the port: the `DCM2_direction_alignment_node` (0x72 bytes) of the child in the direction alignment
+    /// class of the parent. The port has no direction alignment class: the make of the classes of a line marks the
+    /// types tables (`make_new_direction_alignment_class`), thus each reader of the classes panics.
+    ///
+    /// # Panics
+    ///
+    /// For the effective fixed states 0 and 1 of the child: slot 44 or slot 45 of the class (the excitation) comes with
+    /// task G.7.
+    fn add_angular_type_nodes(&mut self, p: Id<Partition>, parent: Id<GNode>, child: Id<GNode>) {
+        let tt = self.active_tt(p);
+        if self.type_classes.type_class(parent, GComp::DIRECTION, tt).is_none() {
+            return;
+        }
+        for tt in [0, 1] {
+            let Some(class) = self.type_classes.type_class(parent, GComp::DIRECTION, tt) else {
+                continue;
+            };
+            let index = self.type_classes.classes[class].index;
+            self.type_classes.classes[class].members.insert(0, child);
+            self.type_classes.type_nodes.insert((child, tt, index), class);
+            match self.effective_fixed_state(child) {
+                2 => {
+                    let members = &mut self.type_classes.classes[class].members;
+                    members.retain(|&g| g != child);
+                    members.push(child);
+                }
+                state => not_in_slice(
+                    &format!("the excitation of the type node of an angular child with the fixed state {state}"),
+                    0xb3_2440,
+                    "G.7",
+                ),
+            }
+        }
+    }
+
+    /// `DCM2_g_node::split_angular(U, D)` (0x902220): make a split child of the line `g` in `unknown`, move the angle
+    /// bonds to it, and join the two with a PARALLEL in the system dimension list (+144) of `p`. Return the child.
+    /// O(b) in the bonds of `g`.
+    ///
+    /// 1. The child (the constructor 0x35f0d0, `new_angular_g_node`).
+    /// 2. The loop reads the active count n of the bond list one time, at its start. It walks the first n bonds from
+    ///    the head, and reads the next bond before the move. A bond whose d node is an angle (slot 204,
+    ///    `angle(false)`) or of the type 73 goes to the child ([`Self::move_bond_to_g_node`]).
+    /// 3. +536 = the head of the bond list of `g` after the moves.
+    /// 4. `make_constraint(g, child, PARALLEL, D, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) goes to +544, as
+    ///    in `lock_direction`: `make_constraint`, then slot 258 of its initialise (`set_alignment`).
+    ///    The bit 0x200 of the v node flag word +228 has no state in the port, because only the constraint loops read
+    ///    it.
+    ///
+    /// Measured in `x2_comsol_model3`: the lock PARALLEL and the PARALLEL to the second line go to the child, +536 is
+    /// the COINCIDENT, and the new PARALLEL has the creation number 15, dd +72 = 0, and the dimension data flags
+    /// 0x22000000.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the star types 40, 41, 42, and 64: the star branches with their `make_constraint` calls of the
+    /// types 9 and 30, `make_pattern_constraint`, and the constraint loops of the type 3 come with task B.4.
+    pub fn split_angular(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
+        let child = self.new_angular_g_node(p, g, unknown);
+        let n = self.g_nodes[g].bond_counts.0[0];
+        let mut next = self.bond_lists[self.g_nodes[g].bonds].head();
+        for _ in 0..n.max(0) {
+            let Some(h) = next else { break };
+            next = self.bonds[h].links.next();
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind.0;
+            if self.d_angle(d) || kind == TYPE_73 {
+                self.move_bond_to_g_node(h, child);
+            } else if matches!(kind, 40 | 41 | 42 | 64) {
+                not_in_slice(
+                    &format!("split_angular of a bond of the star type {kind}"),
+                    0x90_2220,
+                    "B.4",
+                );
+            }
+        }
+        let head = self.bond_lists[self.g_nodes[g].bonds].head();
+        let list = self.partitions[p].system_dimensions;
+        let d = self.make_constraint(g, child, ConstraintKind::PARALLEL, list);
+        self.set_alignment(d);
+        let data = self.g_nodes[child]
+            .angular
+            .as_deref_mut()
+            .expect("the child of split_angular is an angular node");
+        data.bond = head;
+        data.parallel = Some(d);
+        child
+    }
+
+    /// `DCM2_g_node::position_only_partner()` (slot 59): the parent for an angular child (0x35c7e0). The base function
+    /// (0x5e53b0) gives slot 59 of the parent for a child of the split (`DCM2_split_child_data::position_only_partner`,
+    /// 0x9aee50), else null. O(d) in the depth of the children.
+    #[must_use]
+    pub fn position_only_partner(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        if self.g_nodes[g].angular.is_some() {
+            return self.g_nodes[g].original;
+        }
+        let &parent = self.split_nodes.parent.get(&g)?;
+        self.position_only_partner(parent)
+    }
+
+    /// `DCM2_angular_g_node::set_output_status(s)` (slot 68, 0x35d7d0). O(b) in the bonds of the child.
+    ///
+    /// 1. Slot 68 of the parent with `s` ([`Self::set_output_status`]).
+    /// 2. With option 10200 (`FUSE_WORST_PARTIAL_STATUS`, `use_worst_partial_status` 0x68b9c0): v8 is the g node at the
+    ///    other end of the bond +536. The loop reads the bonds of the child from the head, also the passive bonds. The
+    ///    first bond whose d node is a system d node (slot 129, `system(false)`) and whose other end has the original
+    ///    (slot 62) v8 stops the loop. Then slot 43 of the d node of the bond +536 gets the public status (+216) of the
+    ///    d node of that bond ([`Self::set_d_output_status`]).
+    ///
+    /// Measured in the three COMSOL scenarios: option 10200 is on, and no bond stops the loop. The bonds of the child
+    /// are the new PARALLEL to the parent, the PARALLEL to the second line (not a system d node), and the lock
+    /// PARALLEL to the internal line.
+    ///
+    /// # Panics
+    ///
+    /// If the node is not an angular child, or if the bond +536 is null (the original reads it with no test).
+    pub fn angular_set_output_status(&mut self, g: Id<GNode>, s: i32) {
+        let parent = self.g_nodes[g].original.expect("an angular child has a parent");
+        self.set_output_status(parent, s);
+        if !self.globals.options.flag(keys::USE_WORST_PARTIAL_STATUS) {
+            return;
+        }
+        let data = self.g_nodes[g]
+            .angular
+            .as_deref()
+            .copied()
+            .expect("angular_set_output_status (0x35d7d0) of a node that is not an angular child");
+        let h = data
+            .bond
+            .expect("the bond +536 of an angular child in set_output_status (0x35d7d0)");
+        let (target, v8) = (self.bonds[h].d_node, self.other_node(h));
+        for b in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[b].d_node;
+            if self.d_system(d) && self.split_original(self.other_node(b)) == v8 {
+                let status = self.d_nodes[d].status;
+                self.set_d_output_status(target, status);
+                return;
+            }
+        }
+    }
+
+    /// `check_solved_status()` (slot 104) of a node of the resolved list in `set_solved_statuses` (0xb4ca80, at
+    /// 0xb4cdb7). The base slot is a debug label with no state. O(1).
+    ///
+    /// `DCM2_angular_g_node::check_solved_status` (0xb4f120) reads bit 3 of the under-defined bit set (+508). Only with
+    /// that bit does the result of `DCM2_ud_wd::local_total_constraints` have an effect: for the result 1,
+    /// `make_under_defined(this, 16)`, `check_support_statuses`, and `check_solved_status` of the p nodes of each bond.
+    ///
+    /// Measured in `x2_comsol_model3`: +508 is 0x10, and `local_total_constraints` gives 1.
+    ///
+    /// # Panics
+    ///
+    /// For an angular child with bit 3 of +508: `local_total_constraints` (0xb4a190) and `make_under_defined` come
+    /// with task G.7.
+    pub fn check_solved_status(&self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        if node.angular.is_none() {
+            return;
+        }
+        assert!(
+            node.underdefined & UNDER_DEFINED_BIT_3 == 0,
+            "DCM2_angular_g_node::check_solved_status (0xb4f120) with bit 3 of +508 comes with task G.7"
+        );
+    }
+
+    /// The panic of `process_unresolved` (slot 203) of an angular child in `unresolved_list`
+    /// (`DCM2_angular_g_node::process_unresolved`, 0x35ce40). The base slot writes the status again with no change.
+    /// O(n) in the nodes of the list.
+    ///
+    /// # Panics
+    ///
+    /// For an angular child in the list (task G.7).
+    pub fn stop_at_angular_unresolved(&self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].angular.is_some() {
+                not_in_slice("DCM2_angular_g_node::process_unresolved", 0x35_ce40, "G.7");
+            }
+        }
+    }
+
+    /// `DCM2_d_node::line_line_distance()` (0x405f50): the effective type (slot 155) is 0 (DISTANCE), and the two ends
+    /// are lines. O(1).
+    #[must_use]
+    pub fn line_line_distance(&self, d: Id<DNode>) -> bool {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let line = |h: Id<Bond>| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE;
+        self.d_effective_type(d) == ConstraintKind::DISTANCE && line(h1) && line(h2)
+    }
+
+    /// The test of two parallel lines in `DCM2_g_node::compute` (0x8fdd60, decompiled lines 187 thru 270) of a free
+    /// node. The result is `Some(true)` if the compute stops with a success, else `None`: the compute continues. O(1).
+    ///
+    /// 1. The node is a line with two active bonds. One bond is a PARALLEL (the first if the two are). The other d node
+    ///    v46 is a line distance ([`Self::line_line_distance`]) or of the type 42.
+    /// 2. The other end of the distance is a line, the other end v48 of the PARALLEL is a line, and slot 59 of v48
+    ///    ([`Self::position_only_partner`]) is the node: v48 is the angular child of the node.
+    /// 3. If the geometry of the other end of the distance and the geometry of v48 are not parallel
+    ///    (`DCM2_geometries_parallel`, with the angular resolution of the manager globals +96): the status 3 (slot 30)
+    ///    for the node, v46, the other end of the distance, and the PARALLEL, in this sequence. The compute stops.
+    ///
+    /// Measured with `gdb` in `x2_comsol_model3`: the line of the split gets to step 3 (0x8fe7bf) in each compute.
+    ///
+    /// # Panics
+    ///
+    /// For the type 42 (slot 277 of the d node and `already_computed`, task B.4), and for the status 3 in an
+    /// incremental compute (`invalidate_incremental`, task K.5).
+    pub fn parallel_line_pair_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> Option<bool> {
+        if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].bond_counts.0[0] != 2 {
+            return None;
+        }
+        let h1 = self.bond_lists[self.g_nodes[g].bonds].head()?;
+        let h2 = self.bonds[h1].links.next()?;
+        let parallel = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::PARALLEL;
+        let (h_distance, h_parallel) = if parallel(h1) {
+            (h2, h1)
+        } else if parallel(h2) {
+            (h1, h2)
+        } else {
+            return None;
+        };
+        let (v46, v67) = (self.bonds[h_distance].d_node, self.bonds[h_parallel].d_node);
+        let distance = self.line_line_distance(v46);
+        if !distance {
+            if self.d_nodes[v46].kind.0 == TYPE_42 {
+                not_in_slice(
+                    "the type 42 in the parallel line test of DCM2_g_node::compute",
+                    0x8f_dd60,
+                    "B.4",
+                );
+            }
+            return None;
+        }
+        let partner = self.other_node(h_distance);
+        let v48 = self.other_node(h_parallel);
+        if self.geometry(partner).kind != GeometryKind::LINE
+            || self.geometry(v48).kind != GeometryKind::LINE
+            || self.position_only_partner(v48) != Some(g)
+        {
+            return None;
+        }
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        if geometries_parallel(&self.bond_geometry(partner), &self.bond_geometry(v48), angular, &view) {
+            return None;
+        }
+        self.set_node_status(g, STATUS_3);
+        self.set_d_status(v46, STATUS_3);
+        self.set_node_status(partner, STATUS_3);
+        self.set_d_status(v67, STATUS_3);
+        if args.incremental {
+            not_in_slice("invalidate_incremental in DCM2_g_node::compute", 0x8f_dd60, "K.5");
+        }
+        Some(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
+    use crate::system::System;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The model of `x2_comsol_model3` in part: the lines 2 and 13, a PARALLEL (16) and a COINCIDENT (15) between
+    /// them.
+    fn system() -> System<TestApp> {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (2, Shape::Line([0.1, -0.05], [1.6, 0.35])),
+            (13, Shape::Line([0.1, -0.05], [1.0, 0.0])),
+        ]);
+        app.dimensions.insert(15, (DType::Coincident, 0.0));
+        app.dimensions.insert(16, (DType::Parallel, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("the line 2");
+        let g13 = s.add_g(AppPtr::from_addr(13)).expect("the line 13");
+        s.add_d(AppPtr::from_addr(15), g13, g2).expect("a coincident");
+        s.add_d(AppPtr::from_addr(16), g2, g13).expect("a parallel");
+        s
+    }
+
+    /// The application pointers of the d nodes on the bond list of `g`, from the head.
+    fn apps(s: &System<TestApp>, g: crate::model::arena::Id<crate::system::nodes::GNode>) -> Vec<usize> {
+        nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+            .into_iter()
+            .map(|h| s.d_nodes[s.bonds[h].d_node].app.addr())
+            .collect()
+    }
+
+    #[test]
+    fn split_angular_moves_the_parallel_and_joins_the_child() {
+        let mut s = system();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let line = s
+            .g_nodes
+            .iter()
+            .map(|(g, _)| g)
+            .find(|&g| s.geometry(g).app == AppPtr::from_addr(13))
+            .expect("the line 13");
+        let counter = s.globals.geometry_counter;
+        let identity = s.partitions[main].plan.identity_count;
+        let child = s.split_angular(main, line, unknown);
+        // The child is at the head of U, with a copy geometry, the next creation number, and the parent at +528.
+        assert_eq!(s.g_lists[unknown].head(), Some(child));
+        assert_eq!(s.g_nodes[child].original, Some(line));
+        assert_eq!(s.geometry(child).original, Some(s.g_nodes[line].geometry));
+        assert_eq!(s.geometry(child).creation_number, counter + 1);
+        assert_eq!(s.g_nodes[child].identity_class, identity + 1);
+        assert_ne!(s.g_nodes[child].flags & super::S_INDEX_SET, 0);
+        // The child holds the new PARALLEL and the PARALLEL 16. The line keeps the COINCIDENT 15.
+        assert_eq!(apps(&s, child), [0, 16]);
+        assert_eq!(apps(&s, line), [0, 15]);
+        let data = *s.g_nodes[child].angular.as_deref().expect("the angular data");
+        let d = data.parallel.expect("the PARALLEL +544");
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::PARALLEL);
+        assert_eq!(s.d_lists[s.partitions[main].system_dimensions].head(), Some(d));
+        let coincident = data.bond.expect("the bond +536");
+        assert_eq!(s.d_nodes[s.bonds[coincident].d_node].app.addr(), 15);
+        // The slots of the child.
+        assert_eq!(s.position_only_partner(child), Some(line));
+        assert_eq!(s.position_only_partner(line), None);
+        assert_eq!(s.split_original(child), line);
+        assert!(s.system_node(child));
+        assert!(s.line_line_distance(s.bonds[coincident].d_node));
+        assert!(!s.line_line_distance(d));
+    }
+
+    #[test]
+    fn the_reset_removes_the_angular_child_and_puts_the_parallel_back() {
+        let mut s = system();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let line = nodes_of(&s.g_nodes, &s.g_lists, unknown)[0];
+        assert_eq!(s.geometry(line).app, AppPtr::from_addr(13));
+        let child = s.split_angular(main, line, unknown);
+        let geometries = s.geometries.len();
+        s.partitions[main].e_status = 1;
+        s.reset(main, false);
+        assert!(!s.g_nodes.contains(child));
+        assert_eq!(s.geometries.len(), geometries - 1);
+        assert!(s.d_lists[s.partitions[main].system_dimensions].is_empty());
+        // The bond 16 goes back to the head of the line.
+        assert_eq!(apps(&s, line), [16, 15]);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, unknown).len(), 2);
+    }
+}

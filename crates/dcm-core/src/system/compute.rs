@@ -1196,8 +1196,8 @@ impl<F: Application> System<F> {
     ///    [`Self::restore_subgraphs`]). Only an internal equal distance can change a bond there.
     /// 2. A node that is not `RESOLVED`, or with the root −1, gives `true`.
     /// 3. A fixed or frozen node (+140 ≤ 1) does not move. With "use best code", `restore_graph` runs first.
-    /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node.
-    ///    A node with no split child data (+112) gives null, thus the test does nothing in the slice.
+    /// 4. The test of two parallel lines needs `position_only_partner` (slot 59) of the partner to be this node:
+    ///    refer to [`Self::parallel_line_pair_compute`].
     /// 5. `apply_internal` (slot 188) gives 2 for a point or a line. A circle takes the value of its radius node
     ///    (`apply_circle_internal`), and an ellipse the values of its radius nodes (`apply_ellipse_internals`). Then
     ///    the `DCM2_computer` loop.
@@ -1258,6 +1258,9 @@ impl<F: Application> System<F> {
                 self.restore_graph(g);
             }
             return true;
+        }
+        if let Some(done) = self.parallel_line_pair_compute(g, args) {
+            return done;
         }
         let s0 = match self.geometry(g).kind {
             GeometryKind::CIRCLE => self.apply_circle_internal(g),
@@ -1558,6 +1561,7 @@ impl<F: Application> System<F> {
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
+    ///    An angular child has its own slot 203 ([`Self::stop_at_angular_unresolved`]).
     /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
     /// The conics, the splines, the parametric curves, the snapping, and the r and e lists have no node in the slice.
@@ -1593,6 +1597,7 @@ impl<F: Application> System<F> {
         if !matches!(self.globals.apply_state.0, 12 | 13) {
             self.dynamic_root_update_lists(p);
         }
+        self.stop_at_angular_unresolved(unresolved);
         self.passify_transient_bonds_of_list(resolved);
         true
     }

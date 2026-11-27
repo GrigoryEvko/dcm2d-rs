@@ -27,6 +27,7 @@ mod circle_s_index;
 mod circles;
 mod concentric;
 mod split;
+pub mod split_angular;
 #[cfg(test)]
 mod tests;
 
@@ -1265,10 +1266,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes of the special resolves that the slice does not reach: the split of a circle centre and of a line
-    /// (`split_position`, `split_angular`, task G.7), the split of an ellipse (task B.3), and the rearrangements (task
-    /// B.4). The code 2 calls [`Self::split_radius`] with the system dimension list (+144) of `p` as D, then the
-    /// plain path.
+    /// For the codes of the special resolves that the slice does not reach: the split of a circle centre
+    /// (`split_position`, task G.7), the split of an ellipse (task B.3), and the rearrangements (task B.4). The code 1
+    /// calls [`Self::split_angular`] for a line and the types 4 to 6, and the code 2 calls [`Self::split_radius`], with
+    /// the system dimension list (+144) of `p` as D. Then the plain path follows.
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
@@ -1310,7 +1311,13 @@ impl<F: Application> System<F> {
             not_in_slice("DCM2_g_node::dangling_resolve", 0x90_f230, "K.5");
         }
         match self.g_nodes[g].resolvable_type {
-            1 => not_in_slice("split_angular (0x902220) and split_position", 0x90_29b0, "G.7"),
+            1 => match self.geometry(g).kind.0 {
+                1 | 4..=6 => {
+                    self.split_angular(p, g, unknown);
+                }
+                2 | 12 => not_in_slice("DCM2_g_node::split_position", 0x90_29b0, "G.7"),
+                _ => {}
+            },
             2 => {
                 self.split_radius(p, g, unknown);
             }

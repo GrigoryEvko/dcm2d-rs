@@ -343,8 +343,10 @@ pub struct GNode {
     pub stored_status: [i32; 2],
     /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) deletes it
     pub drag: Option<super::drag_plan::DragData>,
-    /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870), or `None` for a node
-    /// that is not a split child. Only the child holds the link: the parent has no list of its children.
+    /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870, and
+    /// `DCM2_angular_g_node` +528, `position_only_partner` 0x35c7e0), or `None` for a node that is not a split child.
+    /// Only the child holds the link: the parent has no list of its children. [`Self::angular`] tells the two classes
+    /// apart.
     pub original: Option<Id<GNode>>,
     /// The data of a `DCM2_chain_g_node` (type 22, +528 thru +575). `None` for each other node.
     pub chain: Option<Box<super::chain::ChainData>>,
@@ -408,6 +410,10 @@ pub struct GNode {
     /// node: `relative_transform_node` (slot 152, 0x94d3c0) gives the node only for this class. Refer to
     /// [`super::relative_transform`].
     pub relative_transform: Option<Box<super::relative_transform::RelativeTransformData>>,
+    /// The data of a `DCM2_angular_g_node` (+536 and +544), the split child of `split_angular` (0x902220), or `None`
+    /// for each other node. The parent of the child (+528) is [`Self::original`]. Refer to
+    /// [`super::resolve::split_angular`].
+    pub angular: Option<Box<super::resolve::split_angular::AngularData>>,
 }
 
 impl GNode {
@@ -474,6 +480,7 @@ impl GNode {
             concentric_circle: None,
             pattern_2d: None,
             relative_transform: None,
+            angular: None,
         }
     }
 }

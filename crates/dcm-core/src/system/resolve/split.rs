@@ -157,6 +157,15 @@ impl<F: Application> System<F> {
     /// B.5).
     fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
         let g = self.bonds[h].g_node;
+        // The PARALLEL of `split_angular` (+544) has its bond on the angular child from its construction.
+        let d = self.bonds[h].d_node;
+        if self.g_nodes[g]
+            .angular
+            .as_deref()
+            .is_some_and(|data| data.parallel == Some(d))
+        {
+            return g;
+        }
         if let Some(parent) = self.g_nodes[g].original {
             return parent;
         }
@@ -225,7 +234,8 @@ impl<F: Application> System<F> {
     /// Slot 55 of the child gives 1, thus no `erasing` notice goes to the partition and no `erased_node` callback
     /// occurs. Each d node that is still on the bond list of the child is erased first. Then the child leaves its list,
     /// and the erase frees the bond list, the copy geometry (slot 2 of the copy, which does not touch the original),
-    /// and the node. The child has no origins, no radius bonds, and no p list.
+    /// and the node. The child has no origins, no radius bonds, and no p list. The type nodes of an angular child
+    /// leave the member lists of their classes (the delete of the g type class data +440). O(k) in the type nodes.
     ///
     /// # Panics
     ///
@@ -245,6 +255,15 @@ impl<F: Application> System<F> {
             );
             self.erase_between_fixed(d);
         }
+        let classes = &mut self.type_classes;
+        classes.type_nodes.retain(|&(node, _, _), &mut class| {
+            if node == g
+                && let Some(c) = classes.classes.get_mut(class)
+            {
+                c.members.retain(|&m| m != g);
+            }
+            node != g
+        });
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the split child is in the arena");
         self.bond_lists.remove(list);
