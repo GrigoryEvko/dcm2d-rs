@@ -565,6 +565,37 @@ pub enum Step {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         default: bool,
     },
+    /// `DCM_get_X_of_Y(ds, node, n, nodes, app_ptrs)`, or `DCM_get_X_of_Y(ds, node, nodes, app_ptrs)` for a function
+    /// with no count. X is `to`, and the kind of the node `id` gives Y. The two buffers have [`WALK_BUFFER`] entries,
+    /// each null at the start. The log gives the result and all entries of the two buffers.
+    GetNodes {
+        /// The id of the node
+        id: u32,
+        /// The letter of the kind of the result: `d`, `e`, `g`, `p`, `r`, `s`, or `v`
+        to: char,
+        /// The count n of a function with a count: [`WALK_BUFFER`] or less. The default is [`WALK_BUFFER`]
+        #[serde(default = "walk_buffer")]
+        n: i32,
+        /// `false` gives a null array of nodes
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        nodes: bool,
+        /// `false` gives a null array of application pointers
+        #[serde(default = "yes", skip_serializing_if = "Clone::clone")]
+        apps: bool,
+    },
+}
+
+/// The number of entries in each buffer of [`Step::GetNodes`].
+pub const WALK_BUFFER: usize = 8;
+
+/// The default count of [`Step::GetNodes`]: [`WALK_BUFFER`].
+const fn walk_buffer() -> i32 {
+    WALK_BUFFER as i32
+}
+
+/// The default `true` of a flag.
+const fn yes() -> bool {
+    true
 }
 
 /// The number of versions in the buffer of [`Step::AllBehaviourVersions`].

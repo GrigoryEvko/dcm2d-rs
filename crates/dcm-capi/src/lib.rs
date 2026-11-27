@@ -31,6 +31,7 @@
 //!   `DCM_change_*_pointer`, and `DCM_last_evaluation_type*`.
 //! - [`versions`]: the version queries and the option queries, `DCM_get_version`, `DCM_get_behaviour_version`,
 //!   `DCM_set_behaviour_version`, `DCM_get_all_behaviour_versions`, `DCM_option_default`, and `DCM_option_state`.
+//! - [`walks`]: the walks from one node to the nodes that it uses, `DCM_get_X_of_Y`.
 //!
 //! [`frustum`] calls the callbacks of the application, and [`handles`] gives the C pointers of the nodes.
 //!
@@ -65,6 +66,7 @@ pub mod solve_values;
 pub mod stubs;
 pub mod system;
 pub mod versions;
+pub mod walks;
 
 /// Write the name of a function with no implementation, and stop the process.
 #[cold]

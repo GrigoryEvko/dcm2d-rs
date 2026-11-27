@@ -150,6 +150,7 @@ macro_rules! for_each_scenario {
             x1_accessors_equations,
             x1_accessors_incremental,
             x1_versions,
+            x1_walks,
         );
     };
 }

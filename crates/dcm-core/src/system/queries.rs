@@ -1,0 +1,645 @@
+//! The walks of the public nodes: `DCM_get_X_of_Y` (the manager functions 0x6975a0 thru 0x697fa0).
+//!
+//! A walk gives the nodes of the kind X that a node of the kind Y uses, and the application pointer of each node.
+//! The C function writes the first n entries into the two arrays of the application and returns the count of all
+//! the entries. A walk of this module gives the count and the entries that the original writes, each with its index
+//! in the arrays. A walk sends no callback.
+//!
+//! The port makes no p node (task B.2): a walk to p nodes gives 0, and a walk from a p node stops with a named
+//! panic.
+
+use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
+
+use super::System;
+use super::e_node::ENode;
+use super::nodes::{DNode, GNode, RNode, VNode};
+use super::p_node::PNode;
+use crate::model::arena::Id;
+
+/// The task of the p nodes: the port makes no p node.
+const P_NODES: &str = "B.2 (the p nodes on curves, after the ellipses of the core, task B.3)";
+
+/// The task of the walks that this module does not port.
+const WALKS: &str = "X.1 (part r)";
+
+/// The type bits that the walks to g nodes skip (`DCM2_d_node::get_g` 0x289540, `DCM2_e_node::get_g` 0x28a760, and
+/// `DCM2_r_node::get_g` 0x28a640): the geometry bit +28 & 0xA703800.
+const INTERNAL_TYPE_BITS: u32 = 0x0A70_3800;
+
+/// A node in the result of a walk: a node of the application.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+pub enum Walked {
+    /// A g node
+    G(Id<GNode>),
+    /// A public variable (a `DCM2_variable_g_node` with an application pointer)
+    V(Id<GNode>),
+    /// A d node
+    D(Id<DNode>),
+    /// An r node
+    R(Id<RNode>),
+    /// An e node
+    E(Id<ENode>),
+}
+
+/// The result of a walk: the count that the C function returns, and the entries that it writes.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct Walk {
+    /// The count of all the entries: the result of the C function
+    pub count: i32,
+    /// Each entry that the original writes: the index in the two arrays, the node, and its application pointer. The
+    /// node array gets the node, and the array of the application pointers gets the pointer.
+    pub written: Vec<(usize, Walked, AppPtr)>,
+}
+
+impl Walk {
+    /// Return the walk of a sequence of entries, of which the original writes the first `n` at the indices 0, 1, ...
+    /// O(k) in the entries.
+    fn first(entries: Vec<(Walked, AppPtr)>, n: i32) -> Self {
+        let limit = usize::try_from(n).unwrap_or(0);
+        Self {
+            count: count_of(entries.len()),
+            written: entries
+                .into_iter()
+                .take(limit)
+                .enumerate()
+                .map(|(index, (node, app))| (index, node, app))
+                .collect(),
+        }
+    }
+
+    /// Return the walk of a function with no count argument: the original writes the first entry with no test of a
+    /// count. O(1).
+    fn single(entry: Option<(Walked, AppPtr)>) -> Self {
+        Self::first(entry.into_iter().collect(), 1)
+    }
+}
+
+/// Return a count of entries as the `int` of the C interface.
+fn count_of(len: usize) -> i32 {
+    i32::try_from(len).expect("a walk has less than 2^31 entries")
+}
+
+/// Stop with the name, the address, and the task of a part that the port does not have.
+fn not_ported(function: &str, address: u32, task: &str) -> ! {
+    panic!("{function} ({address:#x}) comes with task {task}")
+}
+
+impl<F: Application> System<F> {
+    /// Return the walk node of a g node: [`Walked::V`] for a public variable, else [`Walked::G`]. O(1).
+    fn walked_g(&self, g: Id<GNode>) -> Walked {
+        if self.g_nodes[g].public_variable.is_some() {
+            Walked::V(g)
+        } else {
+            Walked::G(g)
+        }
+    }
+
+    /// Return the entry of a g node: the node and the application pointer of its geometry (`DCM2_g_node::my_app_ptr`).
+    fn g_entry(&self, g: Id<GNode>) -> (Walked, AppPtr) {
+        (self.walked_g(g), self.geometry(g).app)
+    }
+
+    /// `DCM2_g_node_origins::get_d` (0x279600): the d nodes of the application list of `g` (slot 3 `a_d_node` is
+    /// false for an r node, measured with the oracle). Each d node of the application has no PGM, thus the filter of
+    /// the PGM loop d nodes keeps each one. O(k) in the list.
+    fn origins_d(&self, g: Id<GNode>) -> impl Iterator<Item = (Walked, AppPtr)> + '_ {
+        (self.g_nodes[g].app_d_nodes.iter()).map(|&d| (Walked::D(d), self.d_nodes[d].app))
+    }
+
+    /// Slot 157 of a g node (`get_d`): `DCM2_variable_g_node::get_d` (0x28b1c0) for a public variable, else
+    /// `DCM2_g_node::get_d` (0x289020). A variable first gives the d node of its dimension (the v node of the cf
+    /// node +528, if slot 3 `a_d_node` is true and slot 129 `system(false)` is false), then the d node +544, which
+    /// the port does not make (`DCM_add_dv` is not ported), then its origins. O(k) in the list.
+    fn slot_157(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
+        let dimension = (self.g_nodes[g].public_variable.as_ref()).and_then(|variable| match variable.dimension {
+            Some(VNode::D(d)) => Some((Walked::D(d), self.d_nodes[d].app)),
+            _ => None,
+        });
+        dimension.into_iter().chain(self.origins_d(g)).collect()
+    }
+
+    /// `DCM2_idim_sys_manager::get_d_of_g(g, n, ...)` (0x6977f0): slot 157 of `g`, then slot 157 of each part child
+    /// of `g` in sequence. Each call writes after the entries of the calls before it. O(k) in the d nodes of `g` and
+    /// of its part children.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale. The original reads the node with no check.
+    #[must_use]
+    pub fn get_d_of_g(&self, g: Id<GNode>, n: i32) -> Walk {
+        let mut entries = self.slot_157(g);
+        for &child in &self.g_nodes[g].part_children {
+            entries.extend(self.slot_157(child));
+        }
+        Walk::first(entries, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_d_of_v(v, n, ...)` (0x697e80): slot 157 of the node, with no part child. O(k) in
+    /// the d nodes of `v`.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is stale.
+    #[must_use]
+    pub fn get_d_of_v(&self, v: Id<GNode>, n: i32) -> Walk {
+        Walk::first(self.slot_157(v), n)
+    }
+
+    /// Slot 158 of a g node (`get_r`) with the count `n`: `DCM2_variable_g_node::get_r` (0x28b380) for a public
+    /// variable, else `DCM2_g_node::get_r` (0x289040), which walks the origins (`DCM2_g_node_origins::get_r`,
+    /// 0x279750). A variable gives only the r node of its dimension (slot 7 `a_r_node` true and slot 129 false), and
+    /// it writes that entry with no test of `n`. O(k) in the r nodes of `g`.
+    fn slot_158(&self, g: Id<GNode>, n: i32) -> Walk {
+        if let Some(variable) = &self.g_nodes[g].public_variable {
+            let r = match variable.dimension {
+                Some(VNode::R(r)) => Some((Walked::R(r), self.r_nodes[r].app)),
+                _ => None,
+            };
+            return Walk::single(r);
+        }
+        let entries = (self.g_nodes[g].app_r_nodes.iter()).map(|&r| (Walked::R(r), self.r_nodes[r].app));
+        Walk::first(entries.collect(), n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_r_of_g(g, n, ...)` (0x697990): slot 158 of `g`. The manager walks no part child.
+    /// O(k) in the r nodes of `g`.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale.
+    #[must_use]
+    pub fn get_r_of_g(&self, g: Id<GNode>, n: i32) -> Walk {
+        self.slot_158(g, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_r_of_v(v, ...)` (0x697ec0): slot 158 of the node with the count 0
+    /// (`DCM2_idimension_system::get_r_of_v`, 0x2790b0). Thus a variable writes its r node, and a g node writes no
+    /// entry. O(k) in the r nodes of `v`.
+    ///
+    /// # Panics
+    ///
+    /// If `v` is stale.
+    #[must_use]
+    pub fn get_r_of_v(&self, v: Id<GNode>) -> Walk {
+        self.slot_158(v, 0)
+    }
+
+    /// The e nodes of the g node terms of `g`: the cf list +344 of `DCM2_g_node::get_e` (0x289060), with one entry
+    /// for each e node that slot 129 (`system(false)`) does not skip. The cf list holds the newest cf node first, thus
+    /// the port gives the e nodes in the opposite order of their creation numbers. O(e·t) in the e nodes and their
+    /// terms.
+    fn g_term_equations(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
+        let mut equations: Vec<_> = (self.e_nodes.iter())
+            .filter(|(_, node)| node.terms.iter().any(|t| t.variable == g && t.component.is_some()))
+            .map(|(e, node)| (node.creation_number, e))
+            .collect();
+        equations.sort_by_key(|&(number, _)| core::cmp::Reverse(number));
+        (equations.into_iter())
+            .map(|(_, e)| (Walked::E(e), self.e_nodes[e].app()))
+            .collect()
+    }
+
+    /// Slot 159 of a g node (`get_e`): `DCM2_variable_g_node::get_e` (0x28b420) for a public variable, else
+    /// `DCM2_g_node::get_e` (0x289060). A variable gives the e node of each cf node of its cf list (+344), the newest
+    /// first, with no test of a flag. A g node gives the e nodes of its g node terms. If it has none, the original
+    /// walks the split parent data (+112), which the port does not keep. O(e·t) in the e nodes and their terms.
+    fn slot_159(&self, g: Id<GNode>) -> Vec<(Walked, AppPtr)> {
+        if let Some(variable) = &self.g_nodes[g].public_variable {
+            return (variable.equations.iter())
+                .map(|&e| (Walked::E(e), self.e_nodes[e].app()))
+                .collect();
+        }
+        self.g_term_equations(g)
+    }
+
+    /// `DCM2_idim_sys_manager::get_e_of_g(g, n, ...)` (0x6979d0): slot 159 of `g`, then slot 159 of each part child.
+    /// O(e·t) in the e nodes and their terms, for each node.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale.
+    #[must_use]
+    pub fn get_e_of_g(&self, g: Id<GNode>, n: i32) -> Walk {
+        let mut entries = self.slot_159(g);
+        for &child in &self.g_nodes[g].part_children {
+            entries.extend(self.slot_159(child));
+        }
+        Walk::first(entries, n)
+    }
+
+    /// `DCM2_idim_sys_manager::get_e_of_v(v, n, ...)` (0x697ef0): slot 159 of the node, with no part child. O(e·t).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is stale.
+    #[must_use]
+    pub fn get_e_of_v(&self, v: Id<GNode>, n: i32) -> Walk {
+        Walk::first(self.slot_159(v), n)
+    }
+
+    /// Return `true` if a walk to g nodes keeps `g`: slot 55 (`system(false)`) is false, and the type bit of the
+    /// geometry has no bit of 0xA703800. O(k) in the copies of the geometry.
+    fn application_g(&self, g: Id<GNode>) -> bool {
+        !self.system_node(g) && self.geometry(g).type_bit & INTERNAL_TYPE_BITS == 0
+    }
+
+    /// Slot 307 of a d node (`get_g`) with no part parent: the g nodes of the d node, in the sequence that the
+    /// original writes them. O(1).
+    ///
+    /// - `DCM2_d_node::get_g` (0x289540): g1, g2, and the line of a directed distance of the types 2 and 3. Each one
+    ///   that [`Self::application_g`] keeps. g2 is not in the result if it is g1.
+    /// - `DCM2_symmetric_d_node::get_g` (0x289e40) and `DCM2_midpoint_d_node::get_g` (0x289b40): g1, g2, and g3 (+312
+    ///   or +320) with no filter. g3 is not in the result if it is g1 or g2, or if slot 55 of g3 is true.
+    ///
+    /// # Panics
+    ///
+    /// For a directed distance with a line, and for a class with a different override of slot 307: the port does not
+    /// have these walks (task X.1, part r).
+    fn d_node_g(&self, d: Id<DNode>) -> Vec<Id<GNode>> {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        match node.kind.0 {
+            9 | 14 => {
+                let g3 = node.extra[0].filter(|&g3| g3 != g1 && g3 != g2 && !self.system_node(g3));
+                [g1, g2].into_iter().chain(g3).collect()
+            }
+            13 | 16 | 17 | 26 | 30 | 31 => not_ported(
+                &format!(
+                    "the override of DCM2_d_node::get_g (slot 307) for the d node type {}",
+                    node.kind.0
+                ),
+                0x28_9540,
+                WALKS,
+            ),
+            kind => {
+                if (kind == 0 || kind == 38) && node.data.directed.is_some_and(|record| matches!(record.kind, 2 | 3)) {
+                    not_ported(
+                        "the line of a directed distance in DCM2_d_node::get_g",
+                        0x28_9540,
+                        WALKS,
+                    );
+                }
+                let mut out = Vec::new();
+                for (index, g) in [g1, g2].into_iter().enumerate() {
+                    if self.application_g(g) && !(index == 1 && g2 == g1) {
+                        out.push(g);
+                    }
+                }
+                out
+            }
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::get_g_of_d(d, n, ...)` (0x697be0): slot 307 of the d node, then slot 316
+    /// (`part_parent`) replaces each written node. The application pointers stay those of the nodes before the
+    /// replacement. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is stale, or for a walk of slot 307 (`d_node_g`) that the port does not have.
+    #[must_use]
+    pub fn get_g_of_d(&self, d: Id<DNode>, n: i32) -> Walk {
+        let entries = (self.d_node_g(d).into_iter()).map(|g| self.g_entry(g)).collect();
+        self.with_part_parents(Walk::first(entries, n))
+    }
+
+    /// Replace each written g node of a walk with its part parent (slot 316, 0x7974e0), as the managers of
+    /// `get_g_of_d`, `get_g_of_e`, and `get_g_of_g` do. O(k) in the entries.
+    fn with_part_parents(&self, mut walk: Walk) -> Walk {
+        for (_, node, _) in &mut walk.written {
+            if let Walked::G(g) = *node {
+                *node = self.walked_g(self.part_parent(g));
+            }
+        }
+        walk
+    }
+
+    /// `DCM2_idim_sys_manager::get_g_of_r(r, ...)` (0x697d20): `DCM2_r_node::get_g` (0x28a640) gives the g node of
+    /// the r node (+240, through its slot 62), if slot 55 of it is false and its type bit has no bit of 0xA703800.
+    /// The manager replaces no node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `r` is stale.
+    #[must_use]
+    pub fn get_g_of_r(&self, r: Id<RNode>) -> Walk {
+        let g = self.r_nodes[r].g_node;
+        Walk::single(self.application_g(g).then(|| self.g_entry(g)))
+    }
+
+    /// `DCM2_e_node::get_g` (0x28a760): the g node of each term that is not a variable (slot 309 false), through
+    /// slot 62 of the node, if [`Self::application_g`] keeps it and no entry before it has the same node. The terms
+    /// go from the index 0 of the term stack (+240). O(t²) in the terms.
+    fn e_node_g(&self, e: Id<ENode>) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for term in &self.e_nodes[e].terms {
+            let g = term.variable;
+            if self.g_nodes[g].public_variable.is_none() && self.application_g(g) && !out.contains(&g) {
+                out.push(g);
+            }
+        }
+        out
+    }
+
+    /// `DCM2_idim_sys_manager::get_g_of_e(e, n, ...)` (0x697d80): `DCM2_e_node::get_g` (`e_node_g`), then slot 316 replaces each
+    /// written node. O(t²) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// If `e` is stale.
+    #[must_use]
+    pub fn get_g_of_e(&self, e: Id<ENode>, n: i32) -> Walk {
+        let entries = (self.e_node_g(e).into_iter()).map(|g| self.g_entry(g)).collect();
+        self.with_part_parents(Walk::first(entries, n))
+    }
+
+    /// `DCM2_e_node::get_v` (0x28aae0) for `DCM2_idim_sys_manager::get_v_of_e(e, n, ...)` (0x697e00): the variable of
+    /// each term that is a variable (slot 309 true), if slot 55 of it is false and no entry before it has the same
+    /// variable. O(t²) in the terms.
+    ///
+    /// # Panics
+    ///
+    /// If `e` is stale.
+    #[must_use]
+    pub fn get_v_of_e(&self, e: Id<ENode>, n: i32) -> Walk {
+        let mut variables = Vec::new();
+        for term in &self.e_nodes[e].terms {
+            let v = term.variable;
+            if self.g_nodes[v].public_variable.is_some() && !self.system_node(v) && !variables.contains(&v) {
+                variables.push(v);
+            }
+        }
+        let entries = (variables.into_iter()).map(|v| self.g_entry(v)).collect();
+        Walk::first(entries, n)
+    }
+
+    /// Return the public variable whose dimension is `node`: the v node of the first cf node of the cf list +128 of
+    /// the dimension. O(n) in the g nodes.
+    ///
+    /// # Panics
+    ///
+    /// If two variables have the same dimension: the port does not keep the sequence of the cf list of a dimension
+    /// (task X.1, part r).
+    fn dimension_variable(&self, node: VNode, address: u32) -> Option<Id<GNode>> {
+        let mut found = (self.g_nodes.iter())
+            .filter(|(_, g)| (g.public_variable.as_ref()).is_some_and(|variable| variable.dimension == Some(node)))
+            .map(|(v, _)| v);
+        let first = found.next();
+        if found.next().is_some() {
+            not_ported("the cf list of a dimension with two variables", address, WALKS);
+        }
+        first
+    }
+
+    /// `DCM2_idim_sys_manager::get_v_of_d(d, ...)` (0x697c60): `DCM2_d_node::get_v` (0x28a2e0) gives the variable of
+    /// the first cf node of the d node (+128), with no filter. O(n) in the g nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is stale, or if two variables have the same dimension.
+    #[must_use]
+    pub fn get_v_of_d(&self, d: Id<DNode>) -> Walk {
+        let _ = &self.d_nodes[d];
+        let v = self.dimension_variable(VNode::D(d), 0x28_a2e0);
+        Walk::single(v.map(|v| self.g_entry(v)))
+    }
+
+    /// `DCM2_idim_sys_manager::get_v_of_r(r, ...)` (0x697d50): `DCM2_r_node::get_v` (0x28a6f0), the same steps as
+    /// [`Self::get_v_of_d`]. O(n) in the g nodes.
+    ///
+    /// # Panics
+    ///
+    /// If `r` is stale, or if two variables have the same dimension.
+    #[must_use]
+    pub fn get_v_of_r(&self, r: Id<RNode>) -> Walk {
+        let _ = &self.r_nodes[r];
+        let v = self.dimension_variable(VNode::R(r), 0x28_a6f0);
+        Walk::single(v.map(|v| self.g_entry(v)))
+    }
+
+    /// The g nodes of the d nodes of the origins of `g` for `DCM2_g_node_origins::get_g` (0x2798d0): slot 307 of each
+    /// d node (slot 3 is false for an r node), with no node that has the flag and not `g`. Each new node gets the
+    /// flag. O(k) in the d nodes of `g`.
+    fn origins_g(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
+        let mut out = Vec::new();
+        for &d in &self.g_nodes[g].app_d_nodes {
+            for other in self.d_node_g(d) {
+                if other != g && !flagged.contains(&other) {
+                    flagged.push(other);
+                    out.push(other);
+                }
+            }
+        }
+        out
+    }
+
+    /// Slot 156 of a g node (`get_g` with a flag and a stack) for `DCM2_g_node_data::get_g` (0x287f50): the g nodes
+    /// of the lists +192 of the node and of its split children, then the origins (0x2798d0): the pattern nodes of the
+    /// application g list (+40), then [`Self::origins_g`]. O(k) in the d nodes of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a split child, a pattern node in its application g list, or a class with a different
+    /// override of slot 156 (a set, a copy, a pattern node, or an offset curve): the port does not have these walks
+    /// (task X.1, part r).
+    fn slot_156(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> Vec<Id<GNode>> {
+        let node = &self.g_nodes[g];
+        if self
+            .split_nodes
+            .children
+            .get(&g)
+            .is_some_and(|children| !children.is_empty())
+        {
+            not_ported("the split children in DCM2_g_node_data::get_g", 0x28_7f50, WALKS);
+        }
+        if !node.app_g_nodes.is_empty() {
+            not_ported("the application g list in DCM2_g_node_origins::get_g", 0x27_98d0, WALKS);
+        }
+        if node.set.is_some() || node.pattern.is_some() || node.pattern_2d.is_some() {
+            not_ported("an override of DCM2_g_node::get_g (slot 156)", 0x28_3470, WALKS);
+        }
+        self.origins_g(g, flagged)
+    }
+
+    /// `DCM2_idim_sys_manager::get_g_of_g(g, n, ...)` (0x697580): slot 156 of `g`, then slot 156 of each part child
+    /// with the same flag, then slot 316 replaces each written node. O(k) in the d nodes of `g` and of its part
+    /// children, times the entries.
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale, or for a walk of slot 156 (`slot_156`) that the port does not have.
+    #[must_use]
+    pub fn get_g_of_g(&self, g: Id<GNode>, n: i32) -> Walk {
+        let mut flagged = Vec::new();
+        let mut nodes = self.slot_156(g, &mut flagged);
+        for &child in &self.g_nodes[g].part_children {
+            nodes.extend(self.slot_156(child, &mut flagged));
+        }
+        let entries = (nodes.into_iter()).map(|g| self.g_entry(g)).collect();
+        self.with_part_parents(Walk::first(entries, n))
+    }
+
+    /// `DCM2_idim_sys_manager::get_s_of_g(g, ...)` (0x697bb0): slot 162 of `g` (`DCM2_g_node::get_s`, 0x289520)
+    /// gives the set of the origins (+8). Only `DCM2_g_node_origins::add_set` (0x2795b0) writes it, for a set of the
+    /// application, and the port makes no such set (`DCM_move_to_set` is not ported). Thus the result is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale.
+    #[must_use]
+    pub fn get_s_of_g(&self, g: Id<GNode>) -> Walk {
+        let _ = &self.g_nodes[g];
+        Walk::default()
+    }
+
+    /// `DCM2_idim_sys_manager::get_p_of_g(g, n, ...)` (0x697b70): `DCM2_g_node::get_p` (0x289420) gives the p nodes of
+    /// the list +184 with bit 0 of +184. The port makes no p node (task B.2), thus the list is null and the result is
+    /// 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `g` is stale.
+    #[must_use]
+    pub fn get_p_of_g(&self, g: Id<GNode>) -> Walk {
+        let _ = &self.g_nodes[g];
+        Walk::default()
+    }
+
+    /// `DCM2_idim_sys_manager::get_p_of_d(d, n, ...)` (0x697c90): `DCM2_d_node::get_p` (0x28a350) gives the p node of
+    /// each of the two bonds (+88), if it has one. The port makes no p node, thus the result is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is stale.
+    #[must_use]
+    pub fn get_p_of_d(&self, d: Id<DNode>) -> Walk {
+        let _ = &self.d_nodes[d];
+        Walk::default()
+    }
+
+    /// `DCM2_idim_sys_manager::get_p_of_e(e, n, ...)` (0x697e40): `DCM2_e_node::get_p` (0x28ae50) gives the p nodes of
+    /// the terms. The port makes no p node, thus the result is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `e` is stale.
+    #[must_use]
+    pub fn get_p_of_e(&self, e: Id<ENode>) -> Walk {
+        let _ = &self.e_nodes[e];
+        Walk::default()
+    }
+
+    /// `DCM2_idim_sys_manager::get_d_of_p` (0x697f30), `get_e_of_p` (0x697fa0), and `get_g_of_p` (0x697f70): the
+    /// walks from a p node. `function` is the name of the C function, and `address` its address.
+    ///
+    /// # Panics
+    ///
+    /// Always: the port makes no p node (task B.2).
+    pub fn walk_of_p(&self, p: Id<PNode>, function: &str, address: u32) -> Walk {
+        let _ = p;
+        not_ported(function, address, P_NODES)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The test model: the system, the four g nodes, the three d nodes, and the r node.
+    type Model = (System<TestApp>, [Id<GNode>; 4], [Id<DNode>; 3], Id<RNode>);
+
+    /// Make a system with a line, two points, and a circle: a distance from each point to the line, a radius, and a
+    /// tangent between the circle and the line.
+    fn system() -> Model {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Point([2.0, 3.0])),
+            (3, Shape::Point([8.0, -4.0])),
+            (4, Shape::Circle([3.0, 5.0], 1.5)),
+        ]);
+        app.dimensions.extend([
+            (10, (DType::Distance, 1.0)),
+            (11, (DType::Distance, 2.0)),
+            (12, (DType::Radius, 2.0)),
+            (14, (DType::Tangent, 0.0)),
+        ]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3, 4].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        let d10 = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let d11 = s.add_d(AppPtr::from_addr(11), g[0], g[2]).expect("a distance");
+        let r = s.add_r(AppPtr::from_addr(12), g[3]).expect("a radius");
+        let d14 = s.add_d(AppPtr::from_addr(14), g[3], g[0]).expect("a tangent");
+        s.app.take_log();
+        (s, g, [d10, d11, d14], r)
+    }
+
+    /// Return the nodes of the written entries of a walk.
+    fn nodes(walk: &Walk) -> Vec<Walked> {
+        walk.written.iter().map(|&(_, node, _)| node).collect()
+    }
+
+    #[test]
+    fn the_walks_of_a_line_give_its_d_nodes_and_their_other_g_nodes() {
+        let (s, g, d, r) = system();
+        let walk = s.get_d_of_g(g[0], 8);
+        assert_eq!(walk.count, 3);
+        assert_eq!(nodes(&walk), d.map(Walked::D));
+        assert_eq!(walk.written[2].2, AppPtr::from_addr(14));
+        let short = s.get_d_of_g(g[0], 2);
+        assert_eq!((short.count, short.written.len()), (3, 2));
+        assert_eq!(s.get_d_of_g(g[0], 0).written, []);
+        assert_eq!(nodes(&s.get_g_of_g(g[0], 8)), [g[1], g[2], g[3]].map(Walked::G));
+        assert_eq!(nodes(&s.get_g_of_d(d[2], 8)), [g[3], g[0]].map(Walked::G));
+        assert_eq!(nodes(&s.get_r_of_g(g[3], 8)), [Walked::R(r)]);
+        assert_eq!(s.get_d_of_g(g[3], 8).count, 1);
+        assert_eq!(nodes(&s.get_g_of_r(r)), [Walked::G(g[3])]);
+        for walk in [
+            s.get_e_of_g(g[0], 8),
+            s.get_s_of_g(g[0]),
+            s.get_p_of_g(g[0]),
+            s.get_v_of_d(d[0]),
+        ] {
+            assert_eq!(walk, Walk::default());
+        }
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    fn a_variable_gives_its_dimension_and_its_equations() {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend([(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([3.0, 4.0]))]);
+        app.dimensions.insert(3, (DType::Distance, 5.0));
+        app.equations.insert(5, (0, 1.0));
+        app.coefficients.insert(6, 1.0);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("a distance");
+        let v = s.add_vd(AppPtr::from_addr(4), d);
+        let e = s.add_e(AppPtr::from_addr(5)).expect("an equation");
+        s.add_v_to_e(AppPtr::from_addr(6), e, v);
+        assert_eq!(nodes(&s.get_d_of_v(v, 8)), [Walked::D(d)]);
+        assert_eq!(nodes(&s.get_v_of_d(d)), [Walked::V(v)]);
+        assert_eq!(nodes(&s.get_e_of_v(v, 8)), [Walked::E(e)]);
+        assert_eq!(nodes(&s.get_v_of_e(e, 8)), [Walked::V(v)]);
+        assert_eq!(s.get_g_of_e(e, 8), Walk::default());
+        assert_eq!(s.get_r_of_v(v), Walk::default());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM_get_d_of_p (0x39b1c0)")]
+    fn a_walk_from_a_p_node_stops() {
+        let mut arena = crate::model::arena::Arena::new();
+        let p = arena.insert(PNode {
+            app: AppPtr::from_addr(20),
+        });
+        let s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let _ = s.walk_of_p(p, "DCM_get_d_of_p", 0x39_b1c0);
+    }
+}

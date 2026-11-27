@@ -255,4 +255,49 @@ api_table! {
     /// `DCM_option_default(ds, key, value)`
     option_default = c"DCM_option_default":
         fn(*mut ffi::dimension_system, c_int, *mut c_int) -> ffi::DCM_set_option_return;
+    /// `DCM_get_d_of_g(ds, gn, n, dns, app_ptrs)`
+    get_d_of_g = c"DCM_get_d_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_d_of_p(ds, pn, n, dns, app_ptrs)`
+    get_d_of_p = c"DCM_get_d_of_p": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_d_of_v(ds, vn, n, dns, app_ptrs)`
+    get_d_of_v = c"DCM_get_d_of_v": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_e_of_g(ds, gn, n, ens, app_ptrs)`
+    get_e_of_g = c"DCM_get_e_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_e_of_p(ds, pn, n, ens, app_ptrs)`
+    get_e_of_p = c"DCM_get_e_of_p": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_e_of_v(ds, vn, n, ens, app_ptrs)`
+    get_e_of_v = c"DCM_get_e_of_v": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_g_of_d(ds, dn, n, gns, app_ptrs)`
+    get_g_of_d = c"DCM_get_g_of_d": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_g_of_e(ds, en, n, gns, app_ptrs)`
+    get_g_of_e = c"DCM_get_g_of_e": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_g_of_g(ds, gn, n, gns, app_ptrs)`
+    get_g_of_g = c"DCM_get_g_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_g_of_p(ds, pn, gns, app_ptrs)`
+    get_g_of_p = c"DCM_get_g_of_p": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_get_g_of_r(ds, rn, gns, app_ptrs)`
+    get_g_of_r = c"DCM_get_g_of_r": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_get_p_of_d(ds, dn, n, pns, app_ptrs)`
+    get_p_of_d = c"DCM_get_p_of_d": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_p_of_e(ds, en, n, pns, app_ptrs)`
+    get_p_of_e = c"DCM_get_p_of_e": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_p_of_g(ds, gn, n, pns, app_ptrs)`
+    get_p_of_g = c"DCM_get_p_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_r_of_g(ds, gn, n, rns, app_ptrs)`
+    get_r_of_g = c"DCM_get_r_of_g": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_r_of_v(ds, vn, rns, app_ptrs)`
+    get_r_of_v = c"DCM_get_r_of_v": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_get_s_of_g(ds, gn, gns, app_ptrs)`
+    get_s_of_g = c"DCM_get_s_of_g": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_get_v_of_d(ds, dn, vns, app_ptrs)`
+    get_v_of_d = c"DCM_get_v_of_d": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
+    /// `DCM_get_v_of_e(ds, en, n, vns, app_ptrs)`
+    get_v_of_e = c"DCM_get_v_of_e": fn(*mut ffi::dimension_system, *mut c_void, c_int, Nodes, Nodes) -> c_int;
+    /// `DCM_get_v_of_r(ds, rn, vns, app_ptrs)`
+    get_v_of_r = c"DCM_get_v_of_r": fn(*mut ffi::dimension_system, *mut c_void, Nodes, Nodes) -> c_int;
 }
+
+/// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of
+/// application pointers. Each node pointer type of the C interface has the size and the calling convention of
+/// `void *`, thus one type serves for all the walks.
+pub type Nodes = *mut *mut c_void;
