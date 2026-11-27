@@ -288,7 +288,7 @@ impl<F: Application> System<F> {
         self.d_nodes.remove(d).expect("a live d node");
     }
 
-    /// The cf node +128 in the erase of the d node `d` (0x414f52 thru 0x414f6c):
+    /// The cf node +128 in the erase of the d node `d` (0x414f5e thru 0x414f7a):
     /// `DCM2_variable_g_node::erase_from_v_node_erase(variable_g(d), cf)` (0xb7fa60). Nothing occurs for a d node with no
     /// public variable. `in_dimension_list` tells if `d` is in the dimension list of its partition. O(t) in the terms of
     /// the variable.
@@ -337,7 +337,8 @@ impl<F: Application> System<F> {
     ///    no r node to a variable.
     /// 2. Slot 43 (`DCM2_variable_g_node::erased_node`, 0xb7c600) sends `erased_node(4, v, av)` through
     ///    `DCM2_high_frustum_wrapper::erased_node` (0x61d610). That wrapper has no test of the internal bit. The test
-    ///    of slot 55 and of the part parent (0x5fb7f5) is true for a public variable.
+    ///    of slot 55 and of the part parent (0x5fb96f thru 0x5fb989) is true for a public variable, and the call of
+    ///    slot 43 is at 0x5fbc57.
     /// 3. The geometry (+208) goes. The cf list (+344) goes: for each cf node, slot 57 of its v node, then the erase
     ///    of the cf node. For the cf node of an e node, slot 57 is `DCM2_e_node::remove_reference` (0x458e00), which
     ///    removes the cf node from the stack of the e node and keeps the order of the other cf nodes.
