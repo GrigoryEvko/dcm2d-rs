@@ -328,8 +328,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// These parts come with task B.3: the spline solver of the interpolation form
-    /// (`write_interp_spline_data` of [`super::spline_interp`]), control g nodes with no `CP_N`, a v node of a
+    /// These parts come with task B.3: the stops of the interpolation form (`write_interp_spline_data` of
+    /// [`super::spline_interp`], for example a solve that is not `SOLVED`), control g nodes with no `CP_N`, a v node of a
     /// condition that is not null, a periodic spline, `CP_FREEDOMS`, a null control g node, control g nodes with control
     /// vectors, an internal control point, and a scalable spline (the scaling centre). The interpolation g nodes merge
     /// their partitions (`merge_interp_partitions`).
@@ -1496,11 +1496,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the first loop of underdefined_system_nodes (0x636420) of a spline")]
+    #[should_panic(
+        expected = "splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0) of a spline"
+    )]
     fn the_stop_at_the_splines_names_its_step() {
         let mut s = system();
         let _ = s.add_spline_g(AppPtr::from_addr(9), &vectors());
-        s.stop_at_splines("the first loop of underdefined_system_nodes (0x636420)");
+        s.stop_at_splines("splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0)");
     }
 
     #[test]

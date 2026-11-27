@@ -1236,6 +1236,45 @@ mod tests {
         assert!(c.last_command_9, "the original does not clear the byte +216");
     }
 
+    /// The add of the spline 10 of `x2_comsol_spline`. Return the system, the spline, and its partition.
+    fn added() -> (System<TestApp>, Id<GNode>, Id<Partition>) {
+        let (mut s, nodes) = system();
+        let params = [0.0, 0.351_723_096_608_112_85, 0.644_706_018_983_531_7, 1.0];
+        let g = s
+            .add_spline_g(AppPtr::from_addr(10), &interpolating(&nodes, &params, &[G_COI; 4]))
+            .node
+            .expect("a spline");
+        let p = s.partition_of(g);
+        (s, g, p)
+    }
+
+    #[test]
+    fn conditions_with_no_dependence_add_no_underdefined_line() {
+        let (s, _, p) = added();
+        assert_eq!(s.underdefined_condition_lines(p), 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes")]
+    fn a_condition_with_a_dependence_stops_the_underdefined_lines() {
+        let (mut s, g, p) = added();
+        let h = s.bonds.next_id();
+        s.spline_mut(g).conditions[0].dependence = Some(h);
+        let _ = s.underdefined_condition_lines(p);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "DCM2_ic_node::vector (0x620000) and compute_vector (0x620080) of a condition with a DEPENDENCE"
+    )]
+    fn the_vector_of_a_condition_with_a_dependence_stops() {
+        let (mut s, g, _) = added();
+        let h = s.bonds.next_id();
+        s.spline_mut(g).conditions[2].dependence = Some(h);
+        let c = s.spline(g).conditions[2];
+        let _ = s.interp_vector(&c);
+    }
+
     #[test]
     fn a_condition_that_is_not_g_coi_asks_for_an_update() {
         let mut c = conditions(&points([0.0, 0.0]), &[0.0, 0.35, 0.65, 1.0]);
