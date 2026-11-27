@@ -1090,8 +1090,12 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].resolvable_type == 1 {
                 return 1;
             }
-            if self.equivalent(g1, g2) && self.d_angle(e1.d) == self.d_angle(e2.d) {
-                return 0;
+            if self.equivalent(g1, g2) {
+                if self.d_angle(e1.d) == self.d_angle(e2.d) {
+                    return 0;
+                }
+            } else if let Some(level) = self.line_partners_in_one_class_level(g1, g2) {
+                return level;
             }
             let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
             if matches!(et1, 40 | 41) || matches!(et2, 40 | 41) || (et1 == 42 && et2 == 0) || (et2 == 42 && et1 == 0) {
@@ -1186,6 +1190,37 @@ impl<F: Application> System<F> {
             return 1;
         }
         self.level_l443(g, e1, e2, !b.is_empty())
+    }
+
+    /// The identity class test of LINE2 of `resolve_level` for a line with two partners that are not equivalent
+    /// (0x915ae8 thru 0x915b46, notes section 114.3). `None` lets the path go on to the star tests (0x915919). O(1).
+    ///
+    /// If the identity class (+144) of g1 is more than 0 (a signed compare, `jle` at 0x915af5) and g2 has the same
+    /// class, the two partners are at the same position. Then the level is 0, unless g1 and g2 are each an alias
+    /// parametric (`an_alias_parametric`, 0x591380, at 0x915b2f and 0x915b3f). A point and a line are not alias
+    /// parametrics, thus two such partners in one class give 0.
+    ///
+    /// From the disassembly. The probe of `x2_comsol_polygon` with `gdb` sees no hit of 0x915b0f in the eleven
+    /// `re_evaluate` calls.
+    ///
+    /// # Panics
+    ///
+    /// For two alias parametric partners: the effective types and the `DCM2_dm_relax_parameter` test of the two bonds
+    /// (0x915b4c thru 0x915c75) come with task B.4.
+    fn line_partners_in_one_class_level(&self, g1: Id<GNode>, g2: Id<GNode>) -> Option<i32> {
+        let class = self.g_nodes[g1].identity_class;
+        if class <= 0 || class != self.g_nodes[g2].identity_class {
+            return None;
+        }
+        if !self.an_alias_parametric(g1) || !self.an_alias_parametric(g2) {
+            return Some(0);
+        }
+        not_in_slice(
+            "the relax parameter test of two alias parametric partners of a line in one identity class in \
+             resolve_level",
+            0x91_5b4c,
+            "B.4",
+        )
     }
 
     /// DIV of `resolve_level` (0x9164ab, notes section 114.3): the supports with an effective type that is not 0.
