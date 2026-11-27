@@ -422,14 +422,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a row that is not a pattern row, for a circular pattern (`dm_cpattern_residual`, task B.4), and for ends
-    /// that are not two points (the equations 2 and 4, task B.4, part u).
+    /// For a row that is not a pattern row, for a circular pattern (`dm_cpattern_residual`, 0x3dab10, of
+    /// `write_residual`, and `dm_cpattern_derivatives`, 0x3d8280, of `write_derivative`: task B.4), and for ends that
+    /// are not two points (the equations 2 and 4, task B.4, part u).
     fn pattern_row_values(&self, row: &MatrixRow) -> PatternRowValues {
         let star = row.pattern.expect("a pattern row has its pattern star");
         let g = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
         assert!(
             self.geometry(g[2]).kind == GeometryKind::LINEAR_PATTERN,
-            "dm_cpattern_residual (0x3d8b70) of a circular pattern row comes with task B.4"
+            "dm_cpattern_residual (0x3dab10) and dm_cpattern_derivatives (0x3d8280) of a circular pattern row come \
+             with task B.4"
         );
         assert!(
             g[..2].iter().all(|&x| self.geometry(x).kind == GeometryKind::POINT),
@@ -1116,6 +1118,21 @@ pub(crate) mod tests {
         assert!(s.star_bond_component_constrained(p2, on(p2), 0));
         assert!(s.star_bond_component_constrained(pattern, on(pattern), 0));
         assert!(s.pattern_line_ends(on(p3)).is_none());
+    }
+
+    /// A circular pattern row stops with the names and the addresses of the two functions of the original that the
+    /// row calls: `dm_cpattern_residual` (0x3dab10) and `dm_cpattern_derivatives` (0x3d8280).
+    #[test]
+    #[should_panic(expected = "dm_cpattern_residual (0x3dab10) and dm_cpattern_derivatives (0x3d8280) of a circular")]
+    fn a_circular_pattern_row_is_a_named_stop() {
+        let (mut s, [_, _, _, pattern, _], ds, _) = prepared();
+        let mut sub = super::Subdiagram::new(pattern, false);
+        sub.v = [ds[2], ds[0], ds[1]]
+            .map(|d| super::super::subdiagram::NumericV::new(VNode::D(d)))
+            .to_vec();
+        let row = s.make_pattern_row(&mut sub, ds[2]);
+        s.geometry_mut(pattern).kind = crate::model::kinds::GeometryKind::CIRCULAR_PATTERN;
+        s.write_pattern_residual(&sub, &row, &mut [0.0; 2]);
     }
 
     #[test]
