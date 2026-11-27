@@ -29,6 +29,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{move_to_head, move_to_list, nodes_of};
 use crate::model::status::NodeStatus;
 use crate::system::edit::status_slot;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::{Partition, System};
 
@@ -69,6 +70,18 @@ struct PreResolveStacks {
     g_nodes: Vec<Id<GNode>>,
     /// The 2D pattern nodes, the oldest first (`src`)
     patterns: Vec<Id<GNode>>,
+}
+
+/// The local stacks of one goth node in the loop of `unknown_list` of 0x86a6e0 (`v374`, `v377`, and `v380`), each in
+/// its push sequence. `can_pre_resolve_hangoffs` (0x8680c0) fills them first (its arguments `a4`, `a5`, and `a6`).
+#[derive(Default, Debug)]
+struct PreResolveBlock {
+    /// The bonds to passify (`v380`)
+    bonds: Vec<Id<Bond>>,
+    /// The d nodes for `DCM2_do_pre_resolve(d)` (`v377`)
+    d_nodes: Vec<Id<DNode>>,
+    /// The g nodes for `DCM2_do_pre_resolve(g, false)` (`v374`)
+    g_nodes: Vec<Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -756,9 +769,16 @@ impl<F: Application> System<F> {
     ///
     /// Each node loses the bit 0x8000 of +488. A 2D pattern node goes on its stack. A pre-resolvable node
     /// ([`Self::pre_resolvable_type`]) with one active bond of a 2D star d node (d) is the goth node of its star if
-    /// it is not the gact node. Its other active bonds go on a stack of hangoffs. With no hangoff,
-    /// `can_pre_resolve_hangoffs` gives `true`, and the stacks get, in the sequence of the calls: the bond 1 of +528,
-    /// the bond 2 of d, the bond 1 of +544, then d, +528, +544, then the node and its star.
+    /// it is not the gact node. Its other active bonds go on a stack of hangoffs, in the sequence of the list. Then
+    /// the node gets the flag `v392`, and [`Self::can_pre_resolve_hangoffs`] walks the hangoffs. With the result
+    /// `true`, the local stacks of the node (a block) get after the walk: the bond 1 of +528, the bond 2 of d, the bond
+    /// 1 of +544, then d, +528, +544, then the node and its star. The star also gets the flag `v388`, which the
+    /// function does not read.
+    ///
+    /// The original moves each block from the top of its local stacks to the top of the stacks of the function, and
+    /// reads these from the top at the end. Thus the blocks come in the opposite sequence of the nodes (the last node
+    /// first), and each block keeps its push sequence. Measured with `gdb` at the step 801 of `x2_comsol_pattern`:
+    /// 12 blocks, and the 24 calls of `DCM2_do_pre_resolve(g)` start with the last goth node of the list.
     ///
     /// `resolve_singular_subsystems` (0x637b50) is `true`: the manager globals byte +251 is 0, the model box is null,
     /// and the mode is not 4 or 5. Thus the test of the parallel references does not run.
@@ -766,13 +786,14 @@ impl<F: Application> System<F> {
     /// A node with a second active bond of a 2D star d node goes to the next node (decompiled line 1224).
     ///
     /// `flagged` is the result of [`Self::pre_resolve_2d_prune_implied`] (the flag `v384`, the argument 3 of
-    /// `can_pre_resolve_hangoffs`). The function reads the flag only for a hangoff.
+    /// `can_pre_resolve_hangoffs`).
     ///
     /// # Panics
     ///
-    /// For a localised mode (4 or 5) and for a goth node with a hangoff: task B.4.
+    /// For a localised mode (4 or 5), and for the localising tests of [`Self::can_pre_resolve_hangoffs`]: task B.4.
     fn pre_resolve_2d_hangoffs(&mut self, p: Id<Partition>, flagged: &[Id<DNode>]) -> PreResolveStacks {
         let mut stacks = PreResolveStacks::default();
+        let mut blocks: Vec<PreResolveBlock> = Vec::new();
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             self.g_nodes[g].flags &= !PRE_RESOLVED_FLAG;
             if self.g_nodes[g].pattern_2d.is_some() {
@@ -801,23 +822,96 @@ impl<F: Application> System<F> {
             if g == self.star_gact(star) {
                 continue;
             }
-            assert!(
-                hangoffs.is_empty(),
-                "can_pre_resolve_hangoffs (0x8680c0) with a hangoff (and {} d nodes with the flag of the loop of the \
-                 dimension list) comes with task B.4",
-                flagged.len()
-            );
+            let mut block = PreResolveBlock::default();
+            let mut visited = vec![g];
+            if !self.can_pre_resolve_hangoffs(hangoffs, &mut visited, flagged, &mut block) {
+                continue;
+            }
             let [first, _, third] = self.star_d_nodes(star);
             let pair = self.bonds[self.d_nodes[d].bonds[0]]
                 .pair
                 .expect("a star d node has two bonds");
-            stacks
+            block
                 .bonds
                 .extend([self.d_nodes[first].bonds[0], pair, self.d_nodes[third].bonds[0]]);
-            stacks.d_nodes.extend([d, first, third]);
-            stacks.g_nodes.extend([g, star]);
+            block.d_nodes.extend([d, first, third]);
+            block.g_nodes.extend([g, star]);
+            blocks.push(block);
+        }
+        for block in blocks.into_iter().rev() {
+            stacks.bonds.extend(block.bonds);
+            stacks.d_nodes.extend(block.d_nodes);
+            stacks.g_nodes.extend(block.g_nodes);
         }
         stacks
+    }
+
+    /// `can_pre_resolve_hangoffs(stack, visited, flagged, gs, ds, hs)` (0x8680c0): `true` if the walk from the
+    /// bonds of `stack` (in their push sequence, thus the last bond first) can pre-resolve each hangoff. O(b) in the
+    /// bonds of the walk, plus O(v) for each test of `visited`.
+    ///
+    /// The function takes each bond H from the top of the stack, with the g node O at the other end and its d node D.
+    /// The result is `false` if one of these conditions occurs:
+    ///
+    /// 1. O is not pre-resolvable ([`Self::pre_resolvable_type`]).
+    /// 2. D has the flag of the loop of the dimension list (`flagged`) and O is a point.
+    /// 3. D has a helper object (+288, `an_internal_equal_dimension`, 0x40b6e0).
+    /// 4. The type of D is not 0, 1, 2, 4, 5, 6, or 7 (an unsigned compare).
+    /// 5. O has the flag `visited` (`a2`, the walk came to O before).
+    /// 6. The walk from the other active bonds of O (the first active count of +168 without the pair of H, in the
+    ///    sequence of the list) gives `false`. O gets the flag `visited` before this walk.
+    ///
+    /// Else D, O, and H go on the stacks of `block` (`a5`, `a4`, and `a6`). After a `false` result, `block` can
+    /// hold a part of the walk: the caller discards it.
+    ///
+    /// Measured with `gdb` at the step 801 of `x2_comsol_pattern` (mode 1): two goth nodes each have one hangoff, an
+    /// identity COINCIDENT (bit 0 of +296) to a point with no other active bond. The two walks give `true`.
+    ///
+    /// # Panics
+    ///
+    /// In a localising mode (`solving_mode_localising`, 0x635ca0: the modes 0, 4, and 5), for a d node that is not an
+    /// identity: the tests of decompiled lines 96 thru 117 come with task B.4.
+    fn can_pre_resolve_hangoffs(
+        &self,
+        mut stack: Vec<Id<Bond>>,
+        visited: &mut Vec<Id<GNode>>,
+        flagged: &[Id<DNode>],
+        block: &mut PreResolveBlock,
+    ) -> bool {
+        while let Some(h) = stack.pop() {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            if !self.pre_resolvable_type(other) {
+                return false;
+            }
+            let d = self.bonds[h].d_node;
+            if flagged.contains(&d) && self.geometry(other).kind == GeometryKind::POINT {
+                return false;
+            }
+            if matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. })) {
+                return false;
+            }
+            if !u32::try_from(self.d_nodes[d].kind.0).is_ok_and(|kind| matches!(kind, 0..=2 | 4..=7)) {
+                return false;
+            }
+            assert!(
+                !self.solving_mode_localising(self.partition_of_d(d)) || self.d_nodes[d].flags & D_IDENTITY != 0,
+                "the localising tests of can_pre_resolve_hangoffs (0x8680c0, decompiled lines 96 thru 117) come with \
+                 task B.4"
+            );
+            if visited.contains(&other) {
+                return false;
+            }
+            let next: Vec<Id<Bond>> = self.active_bonds(other).into_iter().filter(|&b| b != pair).collect();
+            visited.push(other);
+            if !self.can_pre_resolve_hangoffs(next, visited, flagged, block) {
+                return false;
+            }
+            block.d_nodes.push(d);
+            block.g_nodes.push(other);
+            block.bonds.push(h);
+        }
+        true
     }
 
     /// `DCM2_do_pre_resolve(d)` (0x861690). O(1).
@@ -1303,6 +1397,138 @@ mod tests {
         );
         assert_eq!(s.d_status(d[0]), PRUNED);
         assert!(!s.d_both_passive(d[2]), "the CONCENTRIC of the point 3 stays");
+    }
+
+    /// The fixture of [`with_hangoff`].
+    struct Hangoff {
+        /// The system
+        s: System<TestApp>,
+        /// The g nodes of `patterned`
+        g: Vec<Id<GNode>>,
+        /// The point 80
+        point: Id<GNode>,
+        /// The identity COINCIDENT 81 of the point 4 and the point 80
+        coincident: Id<DNode>,
+        /// The PATTERNED_2D d node of `patterned`
+        d: Id<DNode>,
+    }
+
+    /// The system of `patterned` with the three references fixed, the point 80, and the identity COINCIDENT 81 of the
+    /// point 4 and the point 80, after `initialise_nodes`.
+    fn with_hangoff() -> Hangoff {
+        let (mut s, g, d) = patterned();
+        for &x in &g[..3] {
+            s.fix(x);
+        }
+        s.app.shapes.insert(80, Shape::Point([2.25, 1.75]));
+        let point = s.add_g(AppPtr::from_addr(80)).expect("a point");
+        s.app.dimensions.insert(81, (DType::Coincident, 0.0));
+        let coincident = s.add_d(AppPtr::from_addr(81), g[3], point).expect("a COINCIDENT");
+        s.d_nodes[coincident].flags |= super::D_IDENTITY;
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        Hangoff {
+            s,
+            g,
+            point,
+            coincident,
+            d,
+        }
+    }
+
+    #[test]
+    fn the_pre_resolve_also_solves_a_hangoff_of_the_moving_point() {
+        let Hangoff {
+            mut s,
+            g,
+            point,
+            coincident,
+            d,
+        } = with_hangoff();
+        let main = s.main;
+        s.pre_resolve(main);
+        let star = s.patterned_2d_d(d).and_then(|data| data.star).expect("the star");
+        let partition = &s.partitions[main];
+        let resolved = nodes_of(&s.g_nodes, &s.g_lists, partition.resolved);
+        assert_eq!(resolved, [g[4], star, g[3], point], "the hangoff point is first");
+        let sequence: Vec<_> = resolved.iter().map(|&x| s.g_nodes[x].sequence).collect();
+        assert_eq!(sequence, [4, 3, 2, 1]);
+        let pre_res = nodes_of(&s.d_nodes, &s.d_lists, partition.pre_res_dimensions);
+        assert!(pre_res.contains(&coincident));
+        let k = status_slot(s.globals.apply_state.0);
+        assert_eq!(s.d_nodes[coincident].s_status[k], 11);
+        let passive = s.d_nodes[coincident].bonds.map(|h| s.bonds[h].passive);
+        assert_eq!(passive, [true, false], "only the bond on the point 4 passes");
+    }
+
+    #[test]
+    fn the_block_of_the_last_goth_node_of_the_list_comes_first() {
+        let (mut s, g, d) = patterned();
+        for &x in &g[..3] {
+            s.fix(x);
+        }
+        s.app.shapes.insert(40, Shape::Point([5.0, 0.0]));
+        s.app.shapes.insert(41, Shape::Point([7.25, 1.75]));
+        let [original, copy] = [40, 41].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+        s.fix(original);
+        s.app.dimensions.insert(140, (DType::Patterned2d, 0.0));
+        s.app.multipliers_2d.insert(140, (1, 2));
+        let second = s
+            .add_d3(AppPtr::from_addr(140), original, copy, g[4])
+            .expect("a PATTERNED_2D d node");
+        let main = s.main;
+        s.initialise_nodes(main, false);
+        let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+        let position = |x: Id<GNode>| unknown.iter().position(|&y| y == x).expect("in the unknown list");
+        let (early, late) = if position(g[3]) < position(copy) {
+            (g[3], copy)
+        } else {
+            (copy, g[3])
+        };
+        s.pre_resolve(main);
+        let stars = [d, second].map(|x| s.patterned_2d_d(x).and_then(|data| data.star).expect("the star"));
+        assert!(
+            stars
+                .iter()
+                .chain([&g[3], &copy])
+                .all(|&x| s.g_nodes[x].flags & 0x8000 != 0)
+        );
+        assert!(
+            s.g_nodes[late].sequence < s.g_nodes[early].sequence,
+            "DCM2_do_pre_resolve(g) of the last goth node of the list comes first"
+        );
+    }
+
+    #[test]
+    fn a_hangoff_walk_gives_false_for_a_cycle_and_for_a_flagged_d_node_to_a_point() {
+        let Hangoff {
+            mut s,
+            g,
+            point,
+            coincident,
+            ..
+        } = with_hangoff();
+        let h = s.d_nodes[coincident].bonds[0];
+        assert_eq!(s.bonds[h].g_node, g[3]);
+        let mut block = super::PreResolveBlock::default();
+        assert!(s.can_pre_resolve_hangoffs(vec![h], &mut vec![g[3]], &[], &mut block));
+        assert_eq!(
+            (block.bonds, block.d_nodes, block.g_nodes),
+            (vec![h], vec![coincident], vec![point])
+        );
+        let mut block = super::PreResolveBlock::default();
+        assert!(
+            !s.can_pre_resolve_hangoffs(vec![h], &mut vec![g[3]], &[coincident], &mut block),
+            "the flag of the loop of the dimension list and a point"
+        );
+        s.app.dimensions.insert(82, (DType::Distance, 1.0));
+        let back = s.add_d(AppPtr::from_addr(82), point, g[3]).expect("a DISTANCE");
+        s.activate(back);
+        let mut block = super::PreResolveBlock::default();
+        assert!(
+            !s.can_pre_resolve_hangoffs(vec![h], &mut vec![g[3]], &[], &mut block),
+            "the DISTANCE goes back to the point 4"
+        );
     }
 
     #[test]
