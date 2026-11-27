@@ -35,7 +35,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::merge_type_classes(c, g2, tt)` (0x27d660, then 0x27aa10). O(m + b) for m members and b items.
     ///
     /// With [`Self::modify_type_classes`], and two different classes of `g1` and `g2` for `c`: the class with more
-    /// type nodes includes the other with slot 35 ([`Self::include_type_class`]). For the same count, the class of
+    /// type nodes includes the other with slot 35 (`include_type_class`). For the same count, the class of
     /// `g2` includes the class of `g1`. The original reads a null type node if one class is missing: the port does
     /// nothing in that case. A case of the include that the port does not have marks the tables. Before a change of
     /// the classes (for example two pos classes: `can_be_merged` of 0xb3c230), the classes stay as they are.
@@ -70,7 +70,7 @@ impl<F: Application> System<F> {
     ///
     /// The name of the first case that the port does not have. The classes can then be in the middle of the change:
     /// the caller writes the name into the tables, and the readers stop at it.
-    pub fn include_type_class(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn include_type_class(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         if this == a1 {
             return Ok(());
         }
@@ -100,7 +100,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// As [`Self::include_type_class`].
-    pub fn include_base(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn include_base(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         if this == a1 {
             return Ok(());
         }
@@ -141,7 +141,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_constrained_freedom::overdefine()` (0x3021f0) of the class: the state becomes 5, and a change sets the
     /// byte +12 of the types tables. O(1).
-    pub fn overdefine_class(&mut self, class: Id<TypeClass>) {
+    pub(crate) fn overdefine_class(&mut self, class: Id<TypeClass>) {
         let before = self.type_classes.classes[class].state;
         self.type_classes.classes[class].state = FcState::Contradicted;
         self.note_contradiction(class, before);
@@ -165,7 +165,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For the states (2, 2) and (3, 3) ([`Self::merge_states`]).
-    pub fn merge_constrained_geometry(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn merge_constrained_geometry(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         self.merge_states(this, a1)?;
         let (a, b) = (
             self.type_classes.classes[this].state,
@@ -189,7 +189,7 @@ impl<F: Application> System<F> {
     ///
     /// For the states (2, 2) and (3, 3): `DCM2_geo_2d::identical` compares the two geometries, which the port does
     /// not have.
-    pub fn merge_states(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn merge_states(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         let (a, b) = (
             self.type_classes.classes[this].state,
             self.type_classes.classes[a1].state,
@@ -224,7 +224,7 @@ impl<F: Application> System<F> {
     ///
     /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For an active ANGLE of the
     /// other class of a fixed class (slot 145 of the d node). For the errors of the steps.
-    pub fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+    pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
         }
@@ -267,7 +267,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// If only one class is fixed: the walk of the bond items with `DCM2_apply_transforms` is not ported.
-    pub fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+    pub(crate) fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         let fixed = |c: Id<TypeClass>| classes[c].state == FcState::Fixed;
         if fixed(this) != fixed(a1) {
@@ -285,7 +285,7 @@ impl<F: Application> System<F> {
     ///
     /// For a COINCIDENT item to `a1` in a class that is not a point class: `offset_constrained` (0xb34830) is not
     /// ported.
-    pub fn constrained_by(
+    pub(crate) fn constrained_by(
         &self,
         this: Id<TypeClass>,
         a1: Id<TypeClass>,
@@ -314,7 +314,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For such an item: slot 77 (`equal_size`) and slot 145 of the d node are not ported.
-    pub fn non_rigidly_constrained(
+    pub(crate) fn non_rigidly_constrained(
         &self,
         this: Id<TypeClass>,
         a1: Id<TypeClass>,
@@ -344,7 +344,7 @@ impl<F: Application> System<F> {
     ///
     /// For a pos class (slot 43 of 0xb31960 is not ported), and for an unmovable member: the original reads its
     /// direction (slot 172) and compares the directions (`DCM2_vec_2d::parallel`).
-    pub fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
+    pub(crate) fn satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
         if c.flavour != ClassFlavour::Dir {
             return Err("DCM2_pos_type_class::satisfied (0xb31960) (task B.5, part u)".to_owned());
@@ -370,7 +370,7 @@ impl<F: Application> System<F> {
     ///
     /// For more than 35 unmovable members (the original uses a quick sort with random pivots), and where
     /// [`Self::creation_number`] gives an error.
-    pub fn order_list(&mut self, class: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn order_list(&mut self, class: Id<TypeClass>) -> Result<(), String> {
         let fixed: Vec<Id<GNode>> = self.type_classes.classes[class]
             .members
             .iter()
@@ -407,7 +407,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a geometry with a type bit of 0xA703800: slot 310 of the g node is not ported.
-    pub fn creation_number(&self, g: Id<GNode>) -> Result<i32, String> {
+    pub(crate) fn creation_number(&self, g: Id<GNode>) -> Result<i32, String> {
         let geometry = self.geometry(g);
         if geometry.type_bit & NOT_PLAIN_CREATION != 0 {
             return Err("slot 310 of DCM2_g_node::creation_number (0x5e5290) (task B.5, part u)".to_owned());
@@ -427,7 +427,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// As [`Self::include_type_class`].
-    pub fn add_perpendicular(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn add_perpendicular(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         if self.type_classes.classes[this].flavour != ClassFlavour::Dir {
             return Ok(());
         }
@@ -476,7 +476,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// As [`Self::include_type_class`].
-    pub fn tidy_perpendiculars_of_class(&mut self, this: Id<TypeClass>) -> Result<(), String> {
+    pub(crate) fn tidy_perpendiculars_of_class(&mut self, this: Id<TypeClass>) -> Result<(), String> {
         if self.type_classes.classes[this].flavour != ClassFlavour::Dir
             || self.type_classes.classes[this].state == FcState::Contradicted
         {
@@ -539,7 +539,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// As [`Self::include_type_class`]. The walk stops at the error.
-    pub fn tidy_perpendiculars_of_table(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
+    pub(crate) fn tidy_perpendiculars_of_table(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         for class in self.type_classes.classes_of_unchecked(p, tt, 0) {
             if self.type_classes.classes[class].members.is_empty() {
                 self.erase_type_class(class);
@@ -565,7 +565,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// Where [`Self::propagate_angles`] gives an error. The walk stops at the error.
-    pub fn detect_contradicted_directions(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
+    pub(crate) fn detect_contradicted_directions(&mut self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         for class in self.type_classes.classes_of_unchecked(p, tt, 0) {
             let c = &self.type_classes.classes[class];
             if c.state != FcState::Fixed || c.members.is_empty() || c.includes_contradiction() {
@@ -588,7 +588,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// Where [`Self::signed_value_of`] gives an error.
-    pub fn propagate_angles(
+    pub(crate) fn propagate_angles(
         &mut self,
         this: Id<TypeClass>,
         flagged: &mut Vec<Id<TypeClass>>,
@@ -630,7 +630,7 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For an ANGLE: the port does not know the slot 145 of the ANGLE d nodes.
-    pub fn signed_value_of(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
+    pub(crate) fn signed_value_of(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
         let kind = self.d_nodes[d].kind.0;
         if kind != PERPENDICULAR {
             return Err(format!(
@@ -667,7 +667,7 @@ impl<F: Application> System<F> {
     /// class (`tc_h_node()`, 0x61e920: the g node +56 → +216) becomes passive and goes to the tail, if it is active
     /// (`DCM2_ap_node::passify`, 0x61da80). The original does this before the passify of the bond, also for a
     /// passive bond. O(b) for b items of the class.
-    pub fn passify_tc_item_of_bond(&mut self, h: Id<Bond>) {
+    pub(crate) fn passify_tc_item_of_bond(&mut self, h: Id<Bond>) {
         if let Some(t) = self.active_tc_item(h) {
             self.passify_tc_item(t);
         }
@@ -675,7 +675,7 @@ impl<F: Application> System<F> {
 
     /// The part of `DCM2_h_node::activate()` (0x61dbf0) for the type classes: a passive bond item of the active tt
     /// goes to the head of its list and becomes active (`DCM2_ap_node::activate`, 0x61dab0). O(b) for b items.
-    pub fn activate_tc_item_of_bond(&mut self, h: Id<Bond>) {
+    pub(crate) fn activate_tc_item_of_bond(&mut self, h: Id<Bond>) {
         let Some(t) = self.active_tc_item(h) else {
             return;
         };

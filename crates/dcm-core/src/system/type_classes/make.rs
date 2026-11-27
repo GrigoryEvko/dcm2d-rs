@@ -129,9 +129,10 @@ impl<F: Application> System<F> {
     ///    because the partition object +3280 is null in the port.
     /// 4. `DCM2_internal_freedom_list::merge` (0x660050) and `merge_dependent_classes` (0x280d00)
     ///    ([`Self::merge_dependent_classes`]), then `detect_contradicted_directions` (0x27f0f0,
-    ///    [`Self::detect_contradicted_directions`]: the object at the system +3280 is null) and, after the sets
+    ///    `detect_contradicted_directions` of the port: the object at the system +3280 is null) and, after the sets
     ///    (`complete_local_tables`, a set marks the tables), `tidy_perpendiculars` (0xb35b00,
-    ///    [`Self::tidy_perpendiculars_of_table`]) on the table of the index 0.
+    ///    `tidy_perpendiculars_of_table` of the port) on the table of the index 0. An error of the two marks the
+    ///    tables.
     pub fn update_type_classes_from_constraints(
         &mut self,
         p: Id<Partition>,
@@ -517,7 +518,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_tc_h_node` items (0xb39b90) goes to the heads of the bond lists of the two classes. An item of a
     ///    passive bond becomes passive (`DCM2_ap_node::passify`, 0x61da80: the tail of the list).
     /// 5. The merges: an identity of two lines or ellipses, a DISTANCE of two lines, a PERPENDICULAR
-    ///    ([`Self::add_perpendicular`]), and an equivalence of two different classes ([`Self::merge_type_classes`]).
+    ///    (`add_perpendicular`, slot 29), and an equivalence of two different classes ([`Self::merge_type_classes`]).
     pub fn update_type_classes_of_plain_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
         self.update_type_classes_of_plain_d_with(p, d, false);
     }
