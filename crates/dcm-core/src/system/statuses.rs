@@ -703,15 +703,16 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::process_g_node_statuses()` (0x633df0): the unresolved list, then the resolved list,
     /// for the application nodes, then the same two lists for the system nodes. O(n).
     ///
-    /// The slot 256 of the sets has no effect in the slice: no node is a set. `set_p_node_statuses` (0x62e1e0) has no
-    /// port, thus the function stops for a partition with p nodes.
+    /// The slot 256 of the sets has no effect in the slice: no node is a set. Then [`Self::set_p_node_statuses`] on
+    /// the unresolved list and on the resolved list.
     pub fn process_g_node_statuses(&mut self, p: Id<Partition>) {
-        self.stop_at_p_nodes_in(p, "set_p_node_statuses in process_g_node_statuses", 0x62_e1e0);
         let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
         for system in [false, true] {
             self.set_list_output_statuses_g(unresolved, system);
             self.set_list_output_statuses_g(resolved, system);
         }
+        self.set_p_node_statuses(p, unresolved);
+        self.set_p_node_statuses(p, resolved);
     }
 
     /// `DCM2_v_node::dcm_status()` (0xb86180): the public d status of the internal status of the state.

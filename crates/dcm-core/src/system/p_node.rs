@@ -575,7 +575,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pn_change_status(old, new, ap, version, globals)` (0x5c2240): the callback `p_status` on a change of the
     /// public status. `DCM2_frustum_wrapper::p_status` (0x560600) converts the two values for the status version, and
     /// it has no test of a null application pointer. O(1).
-    fn p_change_status(&self, old: i32, new: i32, ap: AppPtr) {
+    pub(crate) fn p_change_status(&self, old: i32, new: i32, ap: AppPtr) {
         if old == new {
             return;
         }

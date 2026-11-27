@@ -714,6 +714,41 @@ mod tests {
     }
 
     #[test]
+    fn the_output_status_of_a_free_p_node_comes_from_its_d_node() {
+        use crate::system::nodes::FixedState;
+        let (mut s, g, node, pn) = spline_p_node();
+        s.p_nodes.nodes[pn].status = 5;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 5, "a fixed p node does not change");
+        s.p_nodes.nodes[pn].fixed = FixedState::FREE;
+        s.p_nodes.nodes[pn].s_status[0] = 12;
+        for (d_status, expected) in [(11, 10), (0, 4), (2, 3), (8, 8), (10, 9), (15, 0)] {
+            s.d_nodes[node].s_status[0] = d_status;
+            s.g_set_p_node_statuses(g);
+            assert_eq!(s.p_nodes.nodes[pn].status, expected, "the d node status {d_status}");
+        }
+        s.p_nodes.nodes[pn].fixed = FixedState::FROZEN;
+        s.d_nodes[node].s_status[0] = 13;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
+        // An unknown d node status (17) does not change the p node.
+        s.d_nodes[node].s_status[0] = 17;
+        s.g_set_p_node_statuses(g);
+        assert_eq!(s.p_nodes.nodes[pn].status, 2);
+        // The output: no callback without the application bit, then +260 for `sel` and +252 else.
+        let _ = s.app.take_log();
+        s.p_nodes.nodes[pn].previous_status = [1, 2];
+        s.p_node_list_output_status(g, false);
+        assert!(s.app.take_log().is_empty(), "no application bit");
+        s.p_nodes.nodes[pn].flags |= crate::system::p_node::APPLICATION;
+        s.p_nodes.nodes[pn].app = AppPtr::from_addr(20);
+        s.p_node_list_output_status(g, true);
+        assert!(s.app.take_log().is_empty(), "+260 is the status");
+        s.p_node_list_output_status(g, false);
+        assert_eq!(s.app.take_log(), vec!["p_status(1, 2, 20)".to_owned()]);
+    }
+
+    #[test]
     #[should_panic(expected = "the scale L / (10 Lg) of the tolerance of DCM2_p_node::values_differ")]
     fn the_box_flag_of_values_differ_stops() {
         let (s, _, _, pn) = spline_p_node();

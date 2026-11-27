@@ -143,6 +143,8 @@ impl<F: Application> System<F> {
     /// `output_all_g_statuses()` (0x634f20) and `DCM2_g_node_data::output_status(sel)` (0x5de910): the status
     /// callbacks of each application node of the three g lists, from the head. A node sends its statuses only if slot
     /// 55 (`system(false)`) is false and slot 316 (`part_parent`) gives the node itself: thus a part child sends none.
+    /// The p node list of the node sends its callbacks between the two callbacks of the node
+    /// ([`Self::p_node_list_output_status`]).
     fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
@@ -160,6 +162,7 @@ impl<F: Application> System<F> {
                 } else if old != status {
                     self.change_status(old, status, ag);
                 }
+                self.p_node_list_output_status(node, sel);
                 if old_under != under {
                     self.change_underdefined_status(old_under, under, ag);
                 }

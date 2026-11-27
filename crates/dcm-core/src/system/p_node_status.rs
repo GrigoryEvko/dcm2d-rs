@@ -7,12 +7,11 @@
 //! with `DCM2_p_node::values_differ` (0x8534c0), and `DCM2_d_node::find_pnodes` (0x8564b0) with
 //! `DCM2_p_node::check_solved_status` (0xb4b560).
 //!
-//! `gdb` measured the callers of the next p node steps in the solve of `e2_p_node_term` (step 23) and of
-//! `b3_comsol_spline` (step 19). These steps have no port:
-//!
-//! - `set_p_node_statuses` (0x62e1e0) in `process_g_node_statuses` and in `process_statuses` (from `tidy_up`), with
-//!   `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node.
-//! - `DCM2_p_node_list::output_status` (0x8546e0) in `DCM2_g_node_data::output_status` of `output_all_g_statuses`.
+//! The output steps are `set_p_node_statuses` (0x62e1e0) at the end of `process_g_node_statuses`, with
+//! `DCM2_g_node::set_p_node_statuses` (0x8561d0) for each node, and `DCM2_p_node_list::output_status` (0x8546e0) in
+//! `DCM2_g_node_data::output_status` of `output_all_g_statuses`. No scenario gets to them at this time: the solve of
+//! the two COMSOL spline scenarios stops before them in `set_solved_statuses`. Their measured branches are those of
+//! `x2_comsol_spline` (a fixed p node gives no write, and no p node has the application bit).
 //!
 //! `e2_p_node_term` has two calls of `fix_p_nodes` in each solve, both from `do_fix`.
 //!
@@ -30,15 +29,15 @@ use dcm_frustum::app::Application;
 
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, FixedState, GNode};
-use super::p_node::{D_HAS_P_NODE, PNode, not_ported};
+use super::p_node::{APPLICATION, D_HAS_P_NODE, PNode, not_ported};
 use super::prepare::maxsd;
 use super::statuses::jiggled_state;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::help_parameter::ParameterEnd;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
-use crate::model::status::TStatus;
+use crate::model::list::{NodeList, nodes_of};
+use crate::model::status::{TStatus, g_node_status_of};
 use crate::model::view::ApplyState;
 
 /// The option key 10290: `DCM_OP_NORMAL_ROTATION` gives it the value 1, and `DCM_OP_NORMAL_TRANSLATION` the value 0.
@@ -340,6 +339,100 @@ impl<F: Application> System<F> {
         let k = status_slot(self.globals.apply_state.0);
         if self.p_nodes.nodes[p].s_status[k] == UNDER_DEF {
             not_ported("DCM2_p_node::check_solved_status of an under-defined p node", 0xb4_b560);
+        }
+    }
+
+    /// `DCM2_g_node::set_p_node_statuses()` (0x8561d0) of `g`: the public status +256 of each p node of the p node list
+    /// of `g` (+184), from the head, from the internal status of the d node of its bond. A fixed p node (+248 is 0)
+    /// does not change. O(n) in the p nodes of `g`.
+    ///
+    /// | d node status | +256 |
+    /// |---|---|
+    /// | 0 | 4 |
+    /// | 1 thru 3 | 3 |
+    /// | 6, 7 | 6, 7 |
+    /// | 8, 9 | 8 |
+    /// | 10 | 9 |
+    /// | 11 thru 13 | 2 for a frozen p node, else the map `CSWTCH.576` of the internal status of the p node |
+    /// | 14 thru 16 | 0 |
+    /// | other | no change |
+    ///
+    /// `gdb` measured the free p node of `x2_comsol_spline` (`re_evaluate` 6 thru 8): the d node status 11 and the
+    /// p node status 12 give 10.
+    ///
+    /// # Panics
+    ///
+    /// For the d node statuses 4 and 5: the test of the partition +3280 (slot 28, `idim_sys`) has no port.
+    pub fn g_set_p_node_statuses(&mut self, g: Id<GNode>) {
+        let Some(&list) = self.p_nodes.by_g.get(&g) else {
+            return;
+        };
+        let k = status_slot(self.globals.apply_state.0);
+        for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            let node = &self.p_nodes.nodes[p];
+            if node.fixed == FixedState::FIXED {
+                continue;
+            }
+            let d = self.bonds[node.bond].d_node;
+            let status = match self.d_nodes[d].s_status[k] {
+                0 => 4,
+                1..=3 => 3,
+                4 | 5 => not_ported(
+                    "DCM2_g_node::set_p_node_statuses with the d node status 4 or 5 (the partition +3280)",
+                    0x85_62b0,
+                ),
+                6 => 6,
+                7 => 7,
+                8 | 9 => 8,
+                10 => 9,
+                11..=13 if node.fixed == FixedState::FROZEN => 2,
+                11..=13 if node.fixed == FixedState::FREE => g_node_status_of(node.s_status[k]),
+                11..=13 => 0,
+                14..=16 => 0,
+                _ => continue,
+            };
+            self.p_nodes.nodes[p].status = status;
+        }
+    }
+
+    /// `set_p_node_statuses(list)` (0x62e1e0) at the end of `process_g_node_statuses` (0x633df0):
+    /// [`Self::g_set_p_node_statuses`] on each node of `list`, from the head. O(n) in the nodes and their p nodes.
+    ///
+    /// A node with a set type bit (0x4000380) also gives the call to each member of slot 26. The port has no member
+    /// list, thus it stops for such a node in a partition with a p node.
+    ///
+    /// # Panics
+    ///
+    /// For a set node in a partition with p nodes (task B.5), and for the panics of [`Self::g_set_p_node_statuses`].
+    pub fn set_p_node_statuses(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>) {
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.g_set_p_node_statuses(g);
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                self.stop_at_p_nodes_in(p, "set_p_node_statuses of the members of a set", 0x62_e1e0);
+            }
+        }
+    }
+
+    /// `DCM2_p_node_list::output_status(sel)` (0x8546e0) of the p node list of `g`, in
+    /// `DCM2_g_node_data::output_status` (0x5de910) between the status callback and the under-defined callback of the
+    /// node: each p node with the application bit (bit 0 of +184), from the head, sends `p_status(old, +256)` if old is
+    /// not +256. Old is +260 for `sel` and +252 else (0x854704): the opposite index of the g node. O(n) in the p nodes.
+    ///
+    /// The p nodes of the COMSOL scenarios have no application bit, thus they send no callback.
+    pub fn p_node_list_output_status(&self, g: Id<GNode>, sel: bool) {
+        let Some(&list) = self.p_nodes.by_g.get(&g) else {
+            return;
+        };
+        for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
+            let node = &self.p_nodes.nodes[p];
+            if node.flags & APPLICATION == 0 {
+                continue;
+            }
+            let old = node.previous_status[usize::from(sel)];
+            if old != node.status {
+                self.p_change_status(old, node.status, node.app);
+            }
         }
     }
 
