@@ -358,17 +358,24 @@ impl<F: Application> System<F> {
     /// For each d node of `system_dimension_list` (+144) with [`Self::prg_pre_res_support`], a star with no flag A, and
     /// a bond that is not passive: G is the g node of the first bond and P its star partner. The types of G must be 2 or
     /// less (3 or less at the level 3). Two nodes with the same identity class (+144, more than 0) go to the next d
-    /// node. Of G and P, the node with the smaller number of bonds (P if they are equal) is N. A circle or an ellipse N
-    /// needs an equal radius to the other node M (`constrained_directly_to`). Then `store_all_active(N, 40, 42, 64)`
+    /// node. Of G and P, the node with the smaller number of active bonds (+16 of the bond list, P if they are equal)
+    /// is N. A circle N (the types 2 and 12) needs an active EQUAL_RADIUS to the other node M
+    /// (`constrained_directly_to` with `true`, 0x5e75f0), else the loop goes to the next d node. An ellipse N needs an
+    /// EQUAL_MAJOR_RADIUS or an EQUAL_MINOR_RADIUS to M. Then `store_all_active(N, 40, 42, 64)`
     /// gives the star bonds of N. A bond of a different d node, with a star that has no flag A, and with a star partner
     /// Q that is not M and has the identity class of M (more than 0), is a candidate. If its star has the same third
     /// node, and if `prg_multiplier` gives the same value for the two d nodes, its star gets the flag A.
     ///
     /// The port stops at each candidate: thus no star gets the flag A, and the loop makes no change.
     ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (the symmetry of two circles in each solve): the two circles have 7
+    /// active bonds and 8 bonds, thus N is the star partner. `constrained_directly_to(N, 12, M, true)` (the call at
+    /// 0x86111a) finds the internal EQUAL_RADIUS of the SYMMETRIC d node, and the stack of `store_all_active` holds
+    /// only the bond of the d node itself. No `prg_multiplier` occurs.
+    ///
     /// # Panics
     ///
-    /// For a circle or an ellipse N, and for a candidate (the third node and `prg_multiplier`, task B.4).
+    /// For an ellipse N, and for a candidate (the third node and `prg_multiplier`, task B.4).
     pub fn prune_pre_resolve_case_2(&self, p: Id<Partition>, level: i32) {
         let list = self.partitions[p].system_dimensions;
         let max_kind = if level == 3 { 3 } else { 2 };
@@ -394,17 +401,28 @@ impl<F: Application> System<F> {
             if class > 0 && self.g_nodes[g].identity_class == class {
                 continue;
             }
-            let count = |x| nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds).len();
+            // The active counts of the two bond lists (+168, then +16).
+            let count = |x: Id<GNode>| self.g_nodes[x].bond_counts.0[0];
             let (n, m) = if count(partner) <= count(g) {
                 (partner, g)
             } else {
                 (g, partner)
             };
-            assert!(
-                !matches!(self.geometry(n).kind.0, 2 | 3 | 12),
-                "constrained_directly_to of a circle or an ellipse in prune_pre_resolve_case_2 (0x860d70) comes with \
-                 task B.4"
-            );
+            match self.geometry(n).kind.0 {
+                2 | 12 => {
+                    if self
+                        .constrained_directly_to(n, ConstraintKind::EQUAL_RADIUS, m, true)
+                        .is_none()
+                    {
+                        continue;
+                    }
+                }
+                3 => panic!(
+                    "constrained_directly_to of the types 44 and 45 of an ellipse in prune_pre_resolve_case_2 \
+                     (0x860d70) comes with task B.4"
+                ),
+                _ => {}
+            }
             let class = self.g_nodes[m].identity_class;
             let other = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[n].bonds)
                 .into_iter()
@@ -526,6 +544,62 @@ mod tests {
         }
         s.g_nodes[g1].identity_class = 5;
         s.g_nodes[g3].identity_class = 5;
+        s.prune_pre_resolve_case_2(s.main, 3);
+    }
+
+    /// The circles 1, 2, 4, and 5 with the axis 3, and the SYMMETRIC d nodes (1, 2), (1, 4), and (2, 5). The circles
+    /// 2 and 4 have the identity class 5. The result is the system, the four circles, and the EQUAL_RADIUS of the
+    /// first SYMMETRIC d node.
+    fn mirror_circles() -> (
+        System<TestApp>,
+        [crate::model::arena::Id<crate::system::nodes::GNode>; 4],
+        crate::model::arena::Id<crate::system::nodes::DNode>,
+    ) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, y) in [(1, 1.0), (2, -1.0), (4, -2.0), (5, 2.0)] {
+            s.app.shapes.insert(a, Shape::Circle([0.5, y], 0.25));
+        }
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let g = [1, 2, 4, 5].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a circle"));
+        let axis = s.add_g(AppPtr::from_addr(3)).expect("a line");
+        let mut radii = Vec::new();
+        for (a, (x, y)) in [(10, (g[0], g[1])), (11, (g[0], g[2])), (12, (g[1], g[3]))] {
+            s.app.dimensions.insert(a, (DType::Symmetric, 0.0));
+            let d = s
+                .add_d3(AppPtr::from_addr(a), x, y, axis)
+                .expect("two circles and an axis");
+            s.activate(d);
+            radii.push(s.symmetric_equal_radii[&d][0].expect("the internal EQUAL_RADIUS"));
+        }
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 5;
+        (s, g, radii[0])
+    }
+
+    /// For the star d node of the circle 2 in the first star, N is the circle 1 (4 active bonds, as the circle 2). The
+    /// EQUAL_RADIUS from 1 to 2 lets the walk go on, and the second star of the circle 1 goes to the circle 4, which is
+    /// equivalent to the circle 2.
+    #[test]
+    #[should_panic(expected = "the duplicate stars of prune_pre_resolve_case_2 (0x860d70)")]
+    fn the_case_2_of_two_circles_with_their_equal_radius_walks_the_star_bonds() {
+        let (s, g, radius) = mirror_circles();
+        assert_eq!(
+            s.constrained_directly_to(g[0], crate::model::kinds::ConstraintKind::EQUAL_RADIUS, g[1], true),
+            Some(radius)
+        );
+        assert_eq!(s.g_nodes[g[0]].bond_counts.0[0], s.g_nodes[g[1]].bond_counts.0[0]);
+        s.prune_pre_resolve_case_2(s.main, 3);
+    }
+
+    /// With a passive EQUAL_RADIUS from 1 to 2, the circles of the first star go to the next d node before the walk.
+    #[test]
+    fn the_case_2_of_two_circles_without_an_active_equal_radius_goes_to_the_next_d_node() {
+        let (mut s, g, radius) = mirror_circles();
+        s.make_passive(radius);
+        assert_eq!(
+            s.constrained_directly_to(g[0], crate::model::kinds::ConstraintKind::EQUAL_RADIUS, g[1], true),
+            None
+        );
         s.prune_pre_resolve_case_2(s.main, 3);
     }
 

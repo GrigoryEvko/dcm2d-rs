@@ -86,13 +86,17 @@ impl<F: Application> System<F> {
     /// 1. The base `DCM2_v_node::compute_output_status` (0xb85600): `DCM2_worse_d_node_status(+216, s)`.
     /// 2. With a star (+320, slot 288): the worse of the result and `DCM2_star_node::d_status` of the star
     ///    ([`star_d_status`] of its internal status).
-    /// 3. The v nodes at +328 and +336 (the internal equal radius d nodes of two circles) add their `dcm_status`. The
-    ///    port has no such d nodes: two points or two lines have none.
+    /// 3. The v nodes at +328 and then +336 (the internal equal radius d nodes of two circles,
+    ///    [`System::symmetric_equal_radii`]) add their `dcm_status` ([`Self::d_dcm_status`]).
     #[must_use]
     pub fn symmetric_compute_output_status(&self, d: Id<DNode>, s: i32) -> i32 {
         let mut status = worse_d_node_status(self.d_nodes[d].status, s);
         if let Some(star) = self.d_nodes[d].star {
             status = worse_d_node_status(star_d_status(self.s_status(star)), status);
+        }
+        let radii = self.symmetric_equal_radii.get(&d).copied().unwrap_or_default();
+        for radius in radii.into_iter().flatten() {
+            status = worse_d_node_status(self.d_dcm_status(radius), status);
         }
         status
     }

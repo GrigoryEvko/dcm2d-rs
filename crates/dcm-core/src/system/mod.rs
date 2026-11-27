@@ -524,6 +524,11 @@ pub struct System<F> {
     /// writes 4 (`DCM_DOS_UNKNOWN`), and only `degree_of_singularity` (0x697310) changes it. Refer to
     /// [`enquiries`].
     pub dos_status: i32,
+    /// The internal equal radius d nodes (+328 and +336) of each SYMMETRIC (9) d node of two circles: slot 89
+    /// (`prepare_for_resolve`, 0x413700) makes them in `system_dimension_list`, and slot 37 (`clean_up`, 0x414e50)
+    /// writes null into them. A SYMMETRIC d node with no internal d node has no entry. The port keeps them here, thus
+    /// the d node has no field for them. Refer to [`rigid_star`].
+    pub symmetric_equal_radii: std::collections::HashMap<Id<DNode>, [Option<Id<DNode>>; 2]>,
 }
 
 impl<F: Application> System<F> {
@@ -590,6 +595,7 @@ impl<F: Application> System<F> {
             p_nodes: p_node::PNodes::default(),
             type_classes: type_classes::TypeClasses::default(),
             dos_status: enquiries::DOS_UNKNOWN,
+            symmetric_equal_radii: std::collections::HashMap::new(),
         }
     }
 }
