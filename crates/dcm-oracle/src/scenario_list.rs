@@ -54,6 +54,7 @@ macro_rules! for_each_scenario {
             g7_triangle_no_abort,
             g7g_circle_level_1_tangents,
             j1_b4_journal,
+            j2_c8_options_journal,
             k2_not_consistent,
             k2_not_consistent_pre_jiggle,
             k2_not_consistent_single,

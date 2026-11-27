@@ -28,6 +28,7 @@ pub const OUTPUTS: &[(&str, &[usize])] = &[
     ("DCM_line_point", &[0]),
     ("DCM_line_direction", &[0]),
     ("DCM_circle_center", &[0]),
+    ("DCM_dimension_point", &[0]),
     ("DCM_directed_distance", &[1, 2]),
     ("DCM_scaling_centre", &[1]),
     ("DCM_g_transform_bias", &[1]),

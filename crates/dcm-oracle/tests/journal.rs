@@ -5,13 +5,131 @@
 //! `libm.so.6`, and `records/libimf/journals` holds them with `libimf.so`. The file of the journal step k of a
 //! scenario is `<scenario>.<k>.jou`. To write the records of the selected maths library again, set
 //! `DCM_ORACLE_BLESS=1`. `DCM_ORACLE_ONLY` selects the scenarios by the start of their names.
+//!
+//! The port plays each scenario on three paths: the core (`PortRunner`), the C functions of `libdcm_capi.so`, and the
+//! C++ methods of the drop-in `libdcu2d.so`. The two libraries play in a child process, as in `tests/capi.rs` and
+//! `tests/cpp.rs`: this test program with the ignored test `child_process` and the variable `DCM_JOURNAL_CHILD`.
 
 use std::path::{Path, PathBuf};
+use std::process::Command;
 
 use dcm_oracle::journal::normal_form;
 use dcm_oracle::port::PortRunner;
 use dcm_oracle::scenario::Step;
-use dcm_oracle::{MathsBinding, Runner, Scenario, acquire};
+use dcm_oracle::{DcmApi, Library, MathsBinding, Runner, Scenario, acquire};
+
+/// The variable that tells the test `child_process` what to play: `path:file`, with the path `capi` or `cpp`.
+const CHILD_VARIABLE: &str = "DCM_JOURNAL_CHILD";
+
+/// The text before each journal on the standard output of the child process.
+const BEGIN: &str = "<<dcm-journal>>";
+
+/// The text after each journal on the standard output of the child process.
+const END: &str = "<</dcm-journal>>";
+
+/// Play the scenario file `file` through the library of `path` (`capi` or `cpp`) in this process, and give the normal
+/// form of each journal.
+fn play_library(path: &str, file: &str) -> Vec<String> {
+    let scenario = Scenario::read(
+        &Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("scenarios")
+            .join(format!("{file}.json")),
+    )
+    .expect("read the scenario");
+    let name = if path == "capi" {
+        "libdcm_capi.so"
+    } else {
+        "libdcu2d.so"
+    };
+    let program = std::env::current_exe().expect("find the path of the test program");
+    let library_path = program.parent().expect("the test program is in a directory").join(name);
+    let library =
+        Library::open(&library_path).unwrap_or_else(|error| panic!("cannot open {}: {error}", library_path.display()));
+    let api = if path == "capi" {
+        DcmApi::load(&library)
+    } else {
+        DcmApi::load_cpp(&library)
+    }
+    .unwrap_or_else(|error| panic!("cannot load the functions of {name}: {error}"));
+    let (log, journals) = Runner::with_library(&api, name, &library)
+        .run_journals(&scenario)
+        .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name));
+    assert_eq!(log.errors().count(), 0, "the log of {} has errors", scenario.name);
+    // The process ends with the library open. A close of the library is not necessary, and it runs no Rust code.
+    std::mem::forget(library);
+    journals.iter().map(|journal| normal_form(journal)).collect()
+}
+
+/// The work of the child process: play one scenario through one library, and write the normal form of each journal
+/// between [`BEGIN`] and [`END`]. Without the variable [`CHILD_VARIABLE`], the test does nothing.
+#[test]
+#[ignore = "the test of the two libraries starts this test in a child process"]
+fn child_process() {
+    let Ok(request) = std::env::var(CHILD_VARIABLE) else {
+        return;
+    };
+    let (path, file) = request.split_once(':').expect("the request is path:file");
+    for journal in play_library(path, file) {
+        println!("{BEGIN}{journal}{END}");
+    }
+}
+
+/// Play a scenario file through the library of `path` in a child process, and give the normal form of each journal.
+fn run_child(path: &str, file: &str) -> Vec<String> {
+    let program = std::env::current_exe().expect("find the test program");
+    let output = Command::new(program)
+        .args([
+            "child_process",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+            "--quiet",
+        ])
+        .env(CHILD_VARIABLE, format!("{path}:{file}"))
+        .output()
+        .expect("start the child process");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    assert!(
+        output.status.success(),
+        "the child process of {path} and {file} ended with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+            .lines()
+            .rev()
+            .take(8)
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    stdout
+        .split(BEGIN)
+        .skip(1)
+        .filter_map(|part| part.split_once(END).map(|(journal, _)| journal.to_owned()))
+        .collect()
+}
+
+/// The normal form of each journal of the C functions and of the C++ methods of the port agrees with the record of
+/// the original.
+#[test]
+fn the_journals_of_the_two_libraries_agree_with_the_records() {
+    for scenario in journal_scenarios() {
+        let file = scenario.name.as_str();
+        for path in ["capi", "cpp"] {
+            let journals = run_child(path, file);
+            let expected = scenario
+                .steps
+                .iter()
+                .filter(|step| matches!(step, Step::Journal { .. }))
+                .count();
+            assert_eq!(journals.len(), expected, "the journals of {file} on {path}");
+            for (k, journal) in journals.iter().enumerate() {
+                if let Some(difference) = difference(&read_record(file, k), journal) {
+                    panic!("the journal {k} of {file} on {path} differs at {difference}");
+                }
+            }
+        }
+    }
+}
 
 /// The environment variable that tells the test to write the records.
 const BLESS_VARIABLE: &str = "DCM_ORACLE_BLESS";

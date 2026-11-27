@@ -27,7 +27,8 @@ use dcm_types::{AppPtr, ffi, texts};
 pub const DEFAULT_COMMENT: &str = "No function registered - using default.";
 
 /// The callbacks whose journal lines have a port, by the field name.
-pub const PORTED: [&str; 23] = [
+pub const PORTED: [&str; 24] = [
+    "dimension_point",
     "abort_dcm",
     "circle_allow_inversion",
     "circle_allow_zero_radius",
@@ -279,9 +280,25 @@ impl<F: Application> AppFrustum<F> {
         )
     }
 
+    /// The method 0x5434b0: the second line has the point as `vector2` and `TRUE`, or the output pointer and `FALSE`.
     pub(crate) fn dimension_point(&self, d: AppPtr, g: AppPtr) -> Option<[f64; 2]> {
-        self.unported("DCM_dimension_point");
-        self.app.dimension_point(d, g)
+        let mut call = self.frustum("DCM_dimension_point");
+        let out = [0.0_f64; 2];
+        call.line(|l| {
+            l.pointer(out.as_ptr().addr()).pointer(d.addr()).pointer(g.addr());
+        });
+        let answer = self.app.dimension_point(d, g);
+        call.line(|l| {
+            match answer {
+                Some(point) => l.vector(&point),
+                None => l.pointer(out.as_ptr().addr()),
+            };
+            l.pointer(d.addr())
+                .pointer(g.addr())
+                .returning()
+                .boolean(i32::from(answer.is_some()));
+        });
+        answer
     }
 
     pub(crate) fn directed_distance(&self, d: AppPtr) -> DirectedDistance {

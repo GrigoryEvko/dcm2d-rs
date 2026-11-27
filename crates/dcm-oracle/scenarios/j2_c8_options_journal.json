@@ -1,0 +1,53 @@
+{
+  "name": "j2_c8_options_journal",
+  "description": "B.7: the arc of c8_arc with the COMSOL profile. The five options of COMSOL come before the journal, thus the journal writes them as simulated DCM_set_option2 entries. The journal then has the adds, the statuses, a solve, and the balance.",
+  "profile": "comsol",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "circle": { "center": [0.1, 0.05], "radius": 1.8 } },
+    { "id": 3, "point": [1.9, 0.3] },
+    { "id": 4, "point": [0.4, 1.9] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_CONCENTRIC", "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_RADIUS", "value": 2.0, "geometry": [2] },
+    { "id": 12, "type": "DCM_COINCIDENT", "geometry": [3, 2] },
+    { "id": 13, "type": "DCM_COINCIDENT", "geometry": [4, 2] },
+    { "id": 14, "type": "DCM_DISTANCE", "value": 3.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "journal", "options": 1 },
+    { "op": "add", "id": 1 },
+    { "op": "status", "id": 1 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "status", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 12 },
+    { "op": "add", "id": 13 },
+    { "op": "add", "id": 14 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 1 },
+    { "op": "status", "id": 2 },
+    { "op": "status", "id": 3 },
+    { "op": "status", "id": 10 },
+    { "op": "status", "id": 11 },
+    { "op": "status", "id": 14 },
+    { "op": "constraint_balance" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 11, "value": 2.5 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "constraint_balance" },
+    { "op": "snapshot" }
+  ]
+}
