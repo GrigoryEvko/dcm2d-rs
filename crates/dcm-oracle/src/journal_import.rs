@@ -61,9 +61,9 @@
 //!
 //! The journal must start with an empty model (the shim opens it after the constructor), and it must have the
 //! default resolutions. The importer makes a step for each API entry of these names: `DCM_set_option`,
-//! `DCM_set_option2`, `DCM_add_g`, `DCM_add_spline_g`, `DCM_add_d`, `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`,
-//! `DCM_reset`, `DCM_re_evaluate`, `DCM_constraint_balance`, `DCM_undo_evaluation`, the `DCM_erase_*` entries of one
-//! node, and the `DCM_status_*` entries. The registered table gives the profile: [`Profile::ComsolBatch`] or
+//! `DCM_set_option2`, `DCM_add_g`, `DCM_add_spline_g`, `DCM_add_pattern`, `DCM_add_pattern_2d`, `DCM_add_d`,
+//! `DCM_add_d3`, `DCM_add_d4`, `DCM_add_r`, `DCM_fix`, `DCM_reset`, `DCM_re_evaluate`, `DCM_constraint_balance`,
+//! `DCM_undo_evaluation`, the `DCM_erase_*` entries of one node, and the `DCM_status_*` entries. The registered table gives the profile: [`Profile::ComsolBatch`] or
 //! [`Profile::Comsol`]. A different entry, a different callback, or a change that the scenario format cannot express,
 //! gives an error with the line number of the journal.
 //!
@@ -88,8 +88,14 @@
 //! `equation_constant_value`. The importer then adds a `set_help_point`, a `set_help_parameter`, or a `set_constant`
 //! step before the call.
 //!
-//! The importer has no rule for `DCM_add_pattern` and `DCM_add_pattern_2d` (a COMSOL `Array`, `Copy`, or `Rotate`),
-//! and for a `directed_distance` of `DCM_FIXED_DIRECTION` (a COMSOL `XDistance` or `YDistance`).
+//! A COMSOL `Array` gives `DCM_add_pattern_2d` on two direction lines, and `DCM_PATTERNED_2D` dimensions. A `Copy`
+//! gives `DCM_add_pattern` on a direction line, `DCM_PATTERNED` dimensions, and distances whose `directed_distance`
+//! gives `DCM_FIXED_DIRECTION` ([`DimensionSpec::direction`]). A `Rotate` gives `DCM_add_pattern` on a center point.
+//! The first answer of `pattern_multiplier` or `pattern_2d_multipliers` gives the multipliers of the dimension, with
+//! the sign rule of the application of the oracle. A different answer after it is an error. COMSOL in batch mode
+//! registers no start value callback of a pattern, thus [`crate::scenario::PatternSpec::start`] stays empty.
+//!
+//! The importer has no rule for a `directed_distance` of a different directed type.
 //!
 //! The model of the importer applies each `transform` and `set_radius` of the journal with the arithmetic of the oracle
 //! ([`transform_shape`]). If a geometry or a dimension value of the journal is different from the model at the
@@ -103,8 +109,8 @@ use crate::frustum::{COMSOL_BATCH_CALLBACKS, COMSOL_CALLBACKS, in_base_set};
 use crate::loader::Error;
 use crate::model::transform_shape;
 use crate::scenario::{
-    DimensionSpec, EnumValue, EquationSpec, GeometrySpec, InterpolationSpec, Profile, Scenario, Shape, SplineSpec,
-    Step, TermSpec, VariableSpec,
+    DimensionSpec, EnumValue, EquationSpec, GeometrySpec, InterpolationSpec, PatternKind, PatternSpec, Profile,
+    Scenario, Shape, SplineSpec, Step, TermSpec, VariableSpec,
 };
 use crate::spec;
 
@@ -567,6 +573,17 @@ struct Call {
     parameters_updated: HashSet<(u32, u32)>,
 }
 
+/// The place of a node in the lists of the importer.
+#[derive(Clone, Copy, Debug)]
+enum Slot {
+    /// An index in `geometry`
+    Geometry(usize),
+    /// An index in `dimensions`
+    Dimension(usize),
+    /// An index in `patterns`
+    Pattern(usize),
+}
+
 /// The state of the import.
 #[derive(Default)]
 struct Importer {
@@ -580,8 +597,10 @@ struct Importer {
     geometry: Vec<GeometrySpec>,
     /// The dimensions, in the sequence of their adds
     dimensions: Vec<DimensionSpec>,
-    /// The index of each id in `geometry` (`true`) or in `dimensions` (`false`)
-    index: HashMap<u32, (bool, usize)>,
+    /// The pattern nodes, in the sequence of their adds
+    patterns: Vec<PatternSpec>,
+    /// The place of each id in `geometry`, `dimensions`, or `patterns`
+    index: HashMap<u32, Slot>,
     /// The shape of each geometry in the model of the oracle
     shapes: HashMap<u32, Shape>,
     /// The value of each dimension in the model of the oracle, `None` before the first `dimension_value`
@@ -706,21 +725,51 @@ impl Importer {
             .ok_or_else(|| format!("the node pointer {pointer} is not the result of an add"))
     }
 
-    /// Return the answer map of the geometry or the dimension `id`.
+    /// Return the answer map of the geometry, the dimension, or the pattern node `id`.
     fn answers(&mut self, id: u32) -> Result<&mut BTreeMap<String, EnumValue>, String> {
         match self.index.get(&id) {
-            Some(&(true, index)) => Ok(&mut self.geometry[index].answers),
-            Some(&(false, index)) => Ok(&mut self.dimensions[index].answers),
-            None => Err(format!("the id {id} is not a geometry or a dimension")),
+            Some(&Slot::Geometry(index)) => Ok(&mut self.geometry[index].answers),
+            Some(&Slot::Dimension(index)) => Ok(&mut self.dimensions[index].answers),
+            Some(&Slot::Pattern(index)) => Ok(&mut self.patterns[index].answers),
+            None => Err(format!("the id {id} is not a geometry, a dimension, or a pattern node")),
         }
     }
 
     /// Return the dimension `id`.
     fn dimension(&mut self, id: u32) -> Result<&mut DimensionSpec, String> {
         match self.index.get(&id) {
-            Some(&(false, index)) => Ok(&mut self.dimensions[index]),
+            Some(&Slot::Dimension(index)) => Ok(&mut self.dimensions[index]),
             _ => Err(format!("the id {id} is not a dimension")),
         }
+    }
+
+    /// Compare the multipliers of a `pattern_multiplier` or a `pattern_2d_multipliers` for the dimension `d` and its
+    /// geometries `g1` and `g2` with the model of the oracle. The application of the oracle gives the multipliers of
+    /// the scenario for the sequence of the first two geometries of the dimension, and their negative values for the
+    /// opposite sequence (`multipliers` of [`crate::frustum`]). The first answer gives the multipliers of the
+    /// scenario. A different answer after it is an error.
+    fn multipliers(&mut self, d: u32, g1: u32, g2: u32, values: &[i32]) -> Result<(), String> {
+        let dimension = self.dimension(d)?;
+        let sign = match dimension.geometry.as_slice() {
+            [first, second, ..] if (*first, *second) == (g1, g2) => 1,
+            [first, second, ..] if (*first, *second) == (g2, g1) => -1,
+            _ => {
+                return Err(format!(
+                    "the multipliers of the dimension {d} are for {g1} and {g2}, not its geometries"
+                ));
+            }
+        };
+        let values: Vec<i32> = values.iter().map(|m| sign * m).collect();
+        if dimension.multipliers.is_empty() {
+            dimension.multipliers = values;
+        } else if dimension.multipliers != values {
+            return Err(format!(
+                "the multipliers of the dimension {d} are {values:?}, and the model has {:?}: the scenario format \
+                 cannot express it",
+                dimension.multipliers
+            ));
+        }
+        Ok(())
     }
 
     /// Read one API entry and its callbacks, and add the steps of the entry.
@@ -776,13 +825,40 @@ impl Importer {
                 self.register_node(entry, id)?;
                 Some(Step::Add { id })
             }
+            "DCM_add_pattern" | "DCM_add_pattern_2d" => {
+                let id = self.new_id(token(args.first(), "application pointer")?)?;
+                let kind = if name == "DCM_add_pattern" {
+                    PatternKind::Pattern
+                } else {
+                    PatternKind::Pattern2d
+                };
+                let geometry = args[1..]
+                    .iter()
+                    .map(|item| self.node(Some(item)))
+                    .collect::<Result<Vec<_>, _>>()?;
+                if geometry.len() != kind.geometry_count() {
+                    return Err(format!("{name} has {} geometries", geometry.len()));
+                }
+                self.index.insert(id, Slot::Pattern(self.patterns.len()));
+                self.patterns.push(PatternSpec {
+                    id,
+                    kind,
+                    geometry,
+                    start: Vec::new(),
+                    matrix: None,
+                    answers: BTreeMap::new(),
+                });
+                self.callbacks(entries, children, None)?;
+                self.register_node(entry, id)?;
+                Some(Step::Add { id })
+            }
             "DCM_add_d" | "DCM_add_d3" | "DCM_add_d4" | "DCM_add_r" => {
                 let id = self.new_id(token(args.first(), "application pointer")?)?;
                 let geometry = args[1..]
                     .iter()
                     .map(|item| self.node(Some(item)))
                     .collect::<Result<Vec<_>, _>>()?;
-                self.index.insert(id, (false, self.dimensions.len()));
+                self.index.insert(id, Slot::Dimension(self.dimensions.len()));
                 self.dimensions.push(DimensionSpec {
                     id,
                     d_type: EnumValue::Int(-1),
@@ -793,6 +869,7 @@ impl Importer {
                     help_parameters: BTreeMap::new(),
                     parameters: None,
                     help_points: BTreeMap::new(),
+                    direction: None,
                 });
                 self.values.insert(id, None);
                 self.callbacks(entries, children, None)?;
@@ -845,6 +922,8 @@ impl Importer {
             name,
             "DCM_add_g"
                 | "DCM_add_spline_g"
+                | "DCM_add_pattern"
+                | "DCM_add_pattern_2d"
                 | "DCM_add_d"
                 | "DCM_add_d3"
                 | "DCM_add_d4"
@@ -878,7 +957,7 @@ impl Importer {
 
     /// Add the geometry `id` with its shape and the answers of the queries of its add to the scenario and to the model.
     fn add_geometry(&mut self, id: u32, shape: Shape, answers: Vec<(String, EnumValue)>) -> Result<(), String> {
-        self.index.insert(id, (true, self.geometry.len()));
+        self.index.insert(id, Slot::Geometry(self.geometry.len()));
         self.geometry.push(GeometrySpec {
             id,
             shape: shape.clone(),
@@ -1394,7 +1473,43 @@ impl Importer {
             }
             // The application of the oracle keeps no data of a spline of nodes. The library moves its nodes.
             "spline_changed" => {}
-            "directed_distance" if result == Some("DCM_NOT_DIRECTED") => {}
+            "pattern_multiplier" => {
+                let (d, g1, g2) = (self.app(args.first())?, self.app(args.get(1))?, self.app(args.get(2))?);
+                self.multipliers(d, g1, g2, &[int(entry.result.first())?])?;
+            }
+            "pattern_2d_multipliers" => {
+                let (d, g1, g2) = (self.app(args.first())?, self.app(args.get(1))?, self.app(args.get(2))?);
+                let out = |item: Option<&Item>| {
+                    let text = token(item, "multiplier")?;
+                    let value = Item::Token(text.trim_start_matches('&').to_owned());
+                    int(Some(&value))
+                };
+                self.multipliers(d, g1, g2, &[out(args.get(3))?, out(args.get(4))?])?;
+            }
+            // The application of the oracle records the solved values of a pattern, and keeps no value.
+            "pattern_value_update" | "pattern_2d_value_update" => {}
+            "directed_distance" => {
+                let id = self.app(args.first())?;
+                let direction = match result {
+                    Some("DCM_NOT_DIRECTED") => None,
+                    Some("DCM_FIXED_DIRECTION") => Some(
+                        pairs(&numbers(args.get(1))?)?
+                            .first()
+                            .copied()
+                            .ok_or("directed_distance gives DCM_FIXED_DIRECTION with no direction")?,
+                    ),
+                    _ => {
+                        return Err(format!(
+                            "the importer has no rule for directed_distance with {result:?}"
+                        ));
+                    }
+                };
+                let first = self.answered.insert((id, "directed_distance"));
+                let field = &mut self.dimension(id)?.direction;
+                Self::equation_answer(first, (id, "directed_distance"), field, direction, |a, b| {
+                    a.map(|v| v.map(f64::to_bits)) == b.map(|v| v.map(f64::to_bits))
+                })?;
+            }
             "abort_dcm" if result == Some("FALSE") => {}
             // The library gives a null output for a geometry with no half space, for example a point.
             "dimension_half_space"
@@ -1689,7 +1804,7 @@ pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error
             profile,
             callbacks: Vec::new(),
             geometry: importer.geometry,
-            patterns: Vec::new(),
+            patterns: importer.patterns,
             dimensions: importer.dimensions,
             variables: importer.variables,
             parameters: Vec::new(),
@@ -2276,6 +2391,108 @@ mod tests {
         assert_eq!(pairs(&[1.0, 2.0, 3.0, 4.0]), Ok(vec![[1.0, 2.0], [3.0, 4.0]]));
         assert!(pairs(&[1.0]).is_err() && count(Some(&Item::Token("-1".to_owned()))).is_err());
         assert_eq!(flag(Some(&Item::Token("Y".to_owned())), "Y", "N"), Ok(true));
+    }
+
+    /// The journal of [`journal`], then a point, a pattern and a 2D pattern on the line, a patterned dimension and a
+    /// 2D patterned dimension of the two points, and a distance of a fixed direction, as COMSOL gives them for an
+    /// `Array` and a `Copy`.
+    fn journal_with_patterns() -> String {
+        journal()
+            + "80 %0x7f01 -> DCM_add_g ( %0xc1 )\n\
+               \x20   81 DCM_g_identify ( %0xc1 )\n\
+               \x20   81 DCM_g_identify ( %0xc1 ) : DCM_POINT (0.000001)\n\
+               \x20   82 DCM_point_point ( %0x7ffe %0xc1 )\n\
+               \x20   82 DCM_point_point ( &( 5 0 ) %0xc1 ) (0.000002)\n\
+               80 %0x7f01 -> DCM_add_g ( %0xc1 ) : %0xd1 (0.000051)\n\
+               83 %0x7f01 -> DCM_add_pattern ( %0xc2 %0xb2 )\n\
+               \x20   84 DCM_pattern_start_value ( %0x7ffa %0xc2 )\n\
+               \x20   # No function registered - using default.\n\
+               \x20   84 DCM_pattern_start_value ( %0x7ffa %0xc2 ) : DCM_PATTERN_START_VALUE_DEFAULT (0.000002)\n\
+               83 %0x7f01 -> DCM_add_pattern ( %0xc2 %0xb2 ) : %0xd2 (0.000005)\n\
+               85 %0x7f01 -> DCM_add_d3 ( %0xc3 %0xb1 %0xd1 %0xd2 )\n\
+               \x20   86 DCM_dimension_type ( %0xc3 )\n\
+               \x20   86 DCM_dimension_type ( %0xc3 ) : DCM_PATTERNED (0.000001)\n\
+               \x20   87 DCM_pattern_multiplier ( %0xc3 %0xc1 %0xa1 )\n\
+               \x20   87 DCM_pattern_multiplier ( %0xc3 %0xc1 %0xa1 ) : -2 (0.000001)\n\
+               85 %0x7f01 -> DCM_add_d3 ( %0xc3 %0xb1 %0xd1 %0xd2 ) : %0xd3 (0.000007)\n\
+               88 %0x7f01 -> DCM_add_pattern_2d ( %0xc4 %0xb2 %0xb2 )\n\
+               88 %0x7f01 -> DCM_add_pattern_2d ( %0xc4 %0xb2 %0xb2 ) : %0xd4 (0.000006)\n\
+               89 %0x7f01 -> DCM_add_d3 ( %0xc5 %0xb1 %0xd1 %0xd4 )\n\
+               \x20   90 DCM_dimension_type ( %0xc5 )\n\
+               \x20   90 DCM_dimension_type ( %0xc5 ) : DCM_PATTERNED_2D (0.000001)\n\
+               \x20   91 DCM_pattern_2d_multipliers ( %0xc5 %0xa1 %0xc1 %0x7ff4 %0x7ff8 )\n\
+               \x20   91 DCM_pattern_2d_multipliers ( %0xc5 %0xa1 %0xc1 &1 &3 ) (0.000001)\n\
+               89 %0x7f01 -> DCM_add_d3 ( %0xc5 %0xb1 %0xd1 %0xd4 ) : %0xd5 (0.000009)\n\
+               92 %0x7f01 -> DCM_add_d ( %0xc6 %0xb1 %0xd1 )\n\
+               \x20   93 DCM_dimension_type ( %0xc6 )\n\
+               \x20   93 DCM_dimension_type ( %0xc6 ) : DCM_DISTANCE (0.000001)\n\
+               \x20   94 DCM_directed_distance ( %0xc6 %0x7ff0 %0x7ff8 )\n\
+               \x20   94 DCM_directed_distance ( %0xc6 &( 0 1 ) %0x7ff8 ) : DCM_FIXED_DIRECTION (0.000001)\n\
+               \x20   95 DCM_dimension_value ( %0xc6 )\n\
+               \x20   95 DCM_dimension_value ( %0xc6 ) : 0.7 (0.000001)\n\
+               92 %0x7f01 -> DCM_add_d ( %0xc6 %0xb1 %0xd1 ) : %0xd6 (0.000012)\n\
+               96 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE )\n\
+               \x20   97 DCM_pattern_multiplier ( %0xc3 %0xa1 %0xc1 )\n\
+               \x20   97 DCM_pattern_multiplier ( %0xc3 %0xa1 %0xc1 ) : 2 (0.000001)\n\
+               \x20   98 DCM_pattern_value_update ( %0xc2 1.5 )\n\
+               \x20   98 DCM_pattern_value_update ( %0xc2 1.5 ) (0.000001)\n\
+               96 %0x7f01 -> DCM_re_evaluate ( 0 NULL TRUE DCM_STANDARD_SOLVE ) : DCM_FULL_EVAL (0.001)\n"
+    }
+
+    #[test]
+    fn import_reads_the_patterns_their_multipliers_and_a_fixed_direction() {
+        let scenario = import(&journal_with_patterns(), "t", "d").unwrap().scenario;
+        let patterns: Vec<(u32, PatternKind, Vec<u32>)> = scenario
+            .patterns
+            .iter()
+            .map(|p| (p.id, p.kind, p.geometry.clone()))
+            .collect();
+        assert_eq!(
+            patterns,
+            [
+                (5, PatternKind::Pattern, vec![2]),
+                (7, PatternKind::Pattern2d, vec![2, 2])
+            ]
+        );
+        let dimension = |id: u32| scenario.dimensions.iter().find(|d| d.id == id).unwrap();
+        assert_eq!(
+            (dimension(6).geometry.clone(), dimension(6).multipliers.clone()),
+            (vec![1, 4, 5], vec![2])
+        );
+        assert_eq!(dimension(8).multipliers, [1, 3]);
+        assert_eq!(
+            (dimension(9).direction, dimension(3).direction),
+            (Some([0.0, 1.0]), None)
+        );
+        assert!(
+            scenario
+                .steps
+                .ends_with(&[Step::Add { id: 9 }, Step::ReEvaluate { flag: 1 }])
+        );
+        assert!(Model::from_scenario(&scenario).is_ok());
+        let changed = journal_with_patterns().replace("( %0xc3 %0xa1 %0xc1 ) : 2", "( %0xc3 %0xa1 %0xc1 ) : 3");
+        let error = import(&changed, "t", "d").unwrap_err().to_string();
+        assert!(
+            error.contains("multipliers") && error.contains("cannot express"),
+            "{error}"
+        );
+        let wrong = journal_with_patterns().replace("( %0xc3 %0xc1 %0xa1 )", "( %0xc3 %0xc1 %0xa2 )");
+        assert!(
+            import(&wrong, "t", "d")
+                .unwrap_err()
+                .to_string()
+                .contains("not its geometries")
+        );
+        let undirected = journal_with_patterns().replace(
+            "&( 0 1 ) %0x7ff8 ) : DCM_FIXED_DIRECTION",
+            "%0x7ff0 %0x7ff8 ) : DCM_PERPENDICULAR_TO_LINE",
+        );
+        assert!(
+            import(&undirected, "t", "d")
+                .unwrap_err()
+                .to_string()
+                .contains("no rule for directed_distance")
+        );
     }
 
     #[test]

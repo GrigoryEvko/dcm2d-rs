@@ -59,6 +59,8 @@ pub struct Dimension {
     /// The help points, by the id of the geometry: the answers of `dimension_point`, and the values of
     /// `dimension_point_update`
     pub help_points: BTreeMap<u32, [f64; 2]>,
+    /// The direction that `directed_distance` gives with `DCM_FIXED_DIRECTION`, or `None` for `DCM_NOT_DIRECTED`
+    pub direction: Option<[f64; 2]>,
 }
 
 /// One pattern node, relative transform node, or copy node of the model.
@@ -212,6 +214,7 @@ impl Model {
                 help_parameters: spec.help_parameters.clone(),
                 parameters: spec.parameters,
                 help_points: spec.help_points.clone(),
+                direction: spec.direction,
             };
             if let Some(g) = spec.help_parameters.keys().find(|g| !spec.geometry.contains(g)) {
                 return Err(Error::new(format!(

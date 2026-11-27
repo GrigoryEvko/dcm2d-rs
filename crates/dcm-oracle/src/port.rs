@@ -591,17 +591,26 @@ impl DimensionRead for PortApp {
     }
 
     fn directed_distance(&self, d: AppPtr) -> DirectedDistance {
+        // As the C callback: a direction of the model gives `DCM_FIXED_DIRECTION` (1) and the direction.
         let not_directed = DirectedDistance::NOT_DIRECTED;
         self.callback(
             "directed_distance",
             || not_directed,
             not_directed,
             |state| {
+                let direction = app_id(d.as_raw()).and_then(|id| state.model.dimension(id).ok()?.direction);
                 let node = state.pointer(d);
-                Ok((
-                    (vec![node], Vec::new(), Some(Value::Int(not_directed.kind.0.into()))),
-                    not_directed,
-                ))
+                let Some(direction) = direction else {
+                    let result = Some(Value::Int(not_directed.kind.0.into()));
+                    return Ok(((vec![node], Vec::new(), result), not_directed));
+                };
+                let answer = DirectedDistance {
+                    kind: ffi::DCM_directed_type(1),
+                    direction,
+                    line: AppPtr::NULL,
+                };
+                let out = vec![Value::doubles(&direction)];
+                Ok(((vec![node], out, Some(Value::Int(1))), answer))
             },
         )
     }

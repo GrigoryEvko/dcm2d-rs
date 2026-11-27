@@ -304,6 +304,11 @@ pub struct DimensionSpec {
     /// `CGDimension::dimension_point_update` (BCH 0x6b8c0) does
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub help_points: BTreeMap<u32, [f64; 2]>,
+    /// The direction of a distance with a fixed direction. With it, `directed_distance` writes the direction and gives
+    /// `DCM_FIXED_DIRECTION`, as COMSOL does for the displacement of a `Copy`. Without it, the callback gives
+    /// `DCM_NOT_DIRECTED`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 2]>,
 }
 
 /// The kind of a node of [`PatternSpec`], and the function that adds it.

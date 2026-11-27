@@ -1170,20 +1170,29 @@ pub const QUERY_CALLBACKS: [&str; 7] = [
     "normal_alignment",
 ];
 
-/// `DCM_directed_distance`: tell if a distance has a direction. The answer is always `DCM_NOT_DIRECTED`.
+/// `DCM_directed_distance`: tell if a distance has a direction. A dimension with a direction in the model
+/// ([`crate::model::Dimension::direction`]) writes the direction and gives `DCM_FIXED_DIRECTION` (1), as COMSOL does
+/// for the displacement of a `Copy`. A different node gives `DCM_NOT_DIRECTED`, the default of the library. The
+/// callback does not write the line output, which only the other directed types use.
 unsafe extern "C" fn directed_distance(
     pointer: *mut c_void,
-    _values: *mut f64,
+    values: *mut f64,
     _pointers: *mut *mut c_void,
 ) -> ffi::DCM_directed_type {
-    // The application gives no direction, thus only `DCM_NOT_DIRECTED`, the default of the library, is possible.
     callback(
         "directed_distance",
         ffi::DCM_directed_type::DCM_NOT_DIRECTED,
         |session| {
+            let direction = app_id(pointer).and_then(|id| session.model.dimension(id).ok()?.direction);
             let node = session.pointer(pointer);
-            let answer = ffi::DCM_directed_type::DCM_NOT_DIRECTED;
-            Ok((Record::args(vec![node]).result(Value::Int(answer.0.into())), answer))
+            let Some(direction) = direction else {
+                let answer = ffi::DCM_directed_type::DCM_NOT_DIRECTED;
+                return Ok((Record::args(vec![node]).result(Value::Int(answer.0.into())), answer));
+            };
+            // SAFETY: the library gives room for two values (the direction of `DCM2_dimension_data`, 0x385520).
+            unsafe { write_out(values, direction)? };
+            let record = Record::args(vec![node]).out(vec![Value::doubles(&direction)]);
+            Ok((record.result(Value::Int(1)), ffi::DCM_directed_type(1)))
         },
     )
 }
