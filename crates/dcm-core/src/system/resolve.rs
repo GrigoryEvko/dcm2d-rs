@@ -31,6 +31,7 @@ mod split;
 pub mod split_angular;
 #[cfg(test)]
 mod tests;
+mod unresolvable_circle;
 
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;

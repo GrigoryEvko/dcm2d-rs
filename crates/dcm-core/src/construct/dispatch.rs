@@ -65,6 +65,26 @@ pub struct GeometrySolver<'a> {
     /// (0x58a880) write 0. Only the ellipse functions and `single_axis_possible` (0x58f670) read it, and the port does
     /// not have them. Thus [`Self::new`] writes 3 also where it is the constructor `(int, bool *)`.
     pub internal_freedoms: i32,
+    /// The support relationships of the bonds, in the order of their adds: the lists +304 and +312 of each
+    /// `DCM2_bond_data` (`add_support_relationship`, 0x2bed50 and 0x2bee90). The constructors write an empty list.
+    /// `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) adds the entries. The root functions of the port do not read
+    /// them ([`BondData::support_relationship`]). An error gives the reason that the port cannot know the list, for
+    /// example the type classes of a make that stopped. A reader of the list must panic with that reason.
+    pub support_relationships: Result<Vec<SupportRelationship>, String>,
+}
+
+/// One entry of the list of the support relationships of a bond: `DCM2_bond_data::add_support_relationship(other,
+/// kind)` (0x2bed50), or `(other, kind, value)` (0x2bee90) for an ANGLE.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SupportRelationship {
+    /// The index of the bond in the solver that gets the entry
+    pub bond: usize,
+    /// The index of the other bond of the entry
+    pub other: usize,
+    /// The constraint type of the relationship: COINCIDENT, TANGENT, PARALLEL, or ANGLE
+    pub kind: ConstraintKind,
+    /// The value of an ANGLE (the d node slot 95, `solved_value`), or `None` for the other types
+    pub value: Option<f64>,
 }
 
 /// Panic for a construction or a root function that this port does not have yet.
@@ -118,6 +138,7 @@ impl<'a> GeometrySolver<'a> {
             preferred_centre: None,
             same_identity_class: false,
             internal_freedoms: 3,
+            support_relationships: Ok(Vec::new()),
         }
     }
 

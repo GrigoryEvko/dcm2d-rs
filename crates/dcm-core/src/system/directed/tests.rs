@@ -316,24 +316,187 @@ fn find_fixed_line_tests_only_the_fixed_lines() {
 }
 
 #[test]
-#[should_panic(expected = "constrain_to_existing_line of a fixed line (0x3bb700)")]
-fn a_fixed_line_of_the_unknown_list_stops_at_constrain_to_existing_line() {
-    let (mut s, _, _) = system();
+fn a_fixed_line_of_the_unknown_list_replaces_the_new_fixed_line() {
+    let (mut s, [p1, p2], _) = system();
     s.app.shapes.insert(5, Shape::Line([0.0, 0.5], [1.0, 0.0]));
     let line = s.add_g(AppPtr::from_addr(5)).expect("a line");
     s.fix(line);
     let main = s.main;
+    let fixed = s.partitions[main].global_data.fixed;
     let list = s.partitions[main].dimensions;
-    s.process_directed_distances_of(list);
+    assert!(s.process_directed_distances_of(list));
+    // `constrain_to_existing_line` finds no line through p1 or p2, thus the construction is the construction of a
+    // new fixed line, with the existing line as F and with no new fixed line.
+    assert_eq!(s.partitions[main].global_data.fixed, fixed);
+    let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+    let [l2, l1, ..] = unknown[..] else {
+        panic!("two new g nodes, not {unknown:?}")
+    };
+    assert_eq!(unknown.len(), 5);
+    let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+    let [fl1, s2, s1, l1l2, _] = system[..] else {
+        panic!("five d nodes, not {system:?}")
+    };
+    assert_eq!(ends(&s, fl1), [line, l1]);
+    assert_eq!(s.d_nodes[fl1].kind, ConstraintKind::PARALLEL);
+    assert_eq!(ends(&s, s2), [l2, p2]);
+    assert_eq!(ends(&s, s1), [l1, p1]);
+    assert_eq!(ends(&s, l1l2), [l1, l2]);
+}
+
+/// The point 1 at (0, 0), the line 2 with the base point `base` and the direction `direction`, the COINCIDENT 3 of
+/// the point and the line, and the fixed line 4 through (0, 2) with the direction (1, 0). The result is the system,
+/// the point, and the fixed line.
+fn line_through(base: [f64; 2], direction: [f64; 2]) -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+    let mut app = TestApp::default();
+    app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    app.shapes.insert(2, Shape::Line(base, direction));
+    app.shapes.insert(4, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+    app.dimensions.insert(3, (DType::Coincident, 0.0));
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let point = s.add_g(AppPtr::from_addr(1)).expect("a point");
+    let line = s.add_g(AppPtr::from_addr(2)).expect("a line");
+    let fixed = s.add_g(AppPtr::from_addr(4)).expect("a line");
+    s.fix(fixed);
+    s.add_d(AppPtr::from_addr(3), point, line).expect("a COINCIDENT");
+    (s, point, fixed)
 }
 
 #[test]
-#[should_panic(expected = "a solve that keeps a directed construction")]
-fn a_second_walk_over_a_kept_construction_stops() {
-    let (mut s, ..) = constructed();
+fn directed_line_through_ignores_a_bond_that_is_not_a_coincident_to_a_line() {
+    let (mut s, [p1, _], _) = system();
+    s.app.shapes.insert(5, Shape::Line([0.0, 0.5], [1.0, 0.0]));
+    let line = s.add_g(AppPtr::from_addr(5)).expect("a line");
+    // The only bond of p1 is the DISTANCE to the point p2.
+    let found = s.directed_line_through(p1, line, Vec2::ZERO, ConstraintKind::PARALLEL);
+    assert_eq!(found, None);
+}
+
+#[test]
+fn directed_line_through_ignores_a_line_with_a_far_base_point() {
+    // The line through the point is parallel to F, but its base point (1, 0) is far from h = (0, 0).
+    let (s, point, fixed) = line_through([1.0, 0.0], [1.0, 0.0]);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+    assert_eq!(found, None);
+}
+
+#[test]
+fn directed_line_through_ignores_a_near_line_that_is_not_parallel() {
+    let (s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+    assert_eq!(found, None);
+    // A line that is parallel to F fails the perpendicular test.
+    let (s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
+    let found = s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PERPENDICULAR);
+    assert_eq!(found, None);
+}
+
+#[test]
+#[should_panic(expected = "the walk of DCM2_collect_bonds_on_set in directed_line_through (0x5fd880)")]
+fn directed_line_through_stops_at_a_near_parallel_line() {
+    let (s, point, fixed) = line_through([0.0, 0.0], [1.0, 0.0]);
+    s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PARALLEL);
+}
+
+#[test]
+#[should_panic(expected = "the walk of DCM2_collect_bonds_on_set in directed_line_through (0x5fd880)")]
+fn directed_line_through_stops_at_a_near_perpendicular_line() {
+    let (s, point, fixed) = line_through([0.0, 0.0], [0.0, 1.0]);
+    s.directed_line_through(point, fixed, Vec2::ZERO, ConstraintKind::PERPENDICULAR);
+}
+
+#[test]
+fn the_loop_of_the_construction_has_the_measured_member_sequence() {
+    let (s, d, directed, ..) = constructed();
+    let main = s.main;
+    let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+    let [fl1, s2, s1, l1l2, last] = system[..] else {
+        panic!("five d nodes, not {system:?}")
+    };
+    assert_eq!(last, directed);
+    assert_eq!(
+        s.partitions[main].plan.directed_loops,
+        [DirectedLoop {
+            origin: d,
+            members: vec![directed, fl1, s2, s1, l1l2],
+        }]
+    );
+}
+
+#[test]
+fn a_second_walk_keeps_the_construction() {
+    let (mut s, d, directed, ..) = constructed();
     let main = s.main;
     let list = s.partitions[main].dimensions;
-    s.process_directed_distances_of(list);
+    let system = s.partitions[main].system_dimensions;
+    let before = nodes_of(&s.d_nodes, &s.d_lists, system);
+    assert!(!s.process_directed_distances_of(list));
+    assert_eq!(nodes_of(&s.d_nodes, &s.d_lists, system), before);
+    assert_eq!(s.directed_d_node_of(d), Some(directed));
+}
+
+#[test]
+fn the_refresh_of_the_original_gives_the_new_value_to_the_directed_d_node() {
+    let (mut s, d, directed, ..) = constructed();
+    s.app.dimensions.insert(3, (DType::Distance, 2.5));
+    s.d_nodes[d].data.dd_alignment_state = 3;
+    s.update_d_cache(d, false);
+    // The measured path of the second solve of `x2_xy_distances`: the refresh that is not full.
+    assert_eq!(s.d_nodes[d].data.value().to_bits(), 2.5_f64.to_bits());
+    let data = &s.d_nodes[directed].data;
+    assert_eq!(data.value().to_bits(), 2.5_f64.to_bits());
+    assert_eq!(data.internal_source, Some(2.5));
+    assert_eq!(data.dd_alignment_state, 3);
+    assert_eq!(
+        data.flags & flags::NOT_NEGATIVE,
+        s.d_nodes[d].data.flags & flags::NOT_NEGATIVE
+    );
+}
+
+#[test]
+fn the_refresh_of_the_dimension_list_reaches_the_kept_construction() {
+    let (mut s, d, directed, ..) = constructed();
+    let main = s.main;
+    s.app.dimensions.insert(3, (DType::Distance, 1.5));
+    // The bonds of the original are passive, but the walk of the dimension list (`Cache_updater::update_cache`,
+    // the bit 2 of the mask) refreshes it, as in the second solve of `x2_xy_distances`.
+    assert!(s.bonds[s.d_nodes[d].bonds[0]].passive);
+    s.refresh_partition_with(main, false, 0, 2);
+    assert_eq!(s.d_nodes[directed].data.value().to_bits(), 1.5_f64.to_bits());
+}
+
+#[test]
+fn the_refresh_copies_the_sign_bit_of_the_original() {
+    let (mut s, d, directed, ..) = constructed();
+    s.d_nodes[d].data.flags &= !flags::NOT_NEGATIVE;
+    s.d_nodes[directed].data.flags |= flags::NOT_NEGATIVE;
+    s.update_cache_on_replaced_directed_distances(d);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+    // A directed type 0 in the record does not change the directed d node.
+    s.d_nodes[d].data.flags |= flags::NOT_NEGATIVE;
+    if let Some(record) = &mut s.d_nodes[d].data.directed {
+        record.kind = 0;
+    }
+    s.update_cache_on_replaced_directed_distances(d);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+    // The directed d node itself is not an original.
+    s.update_cache_on_replaced_directed_distances(directed);
+    assert_eq!(s.d_nodes[directed].data.flags & flags::NOT_NEGATIVE, 0);
+}
+
+#[test]
+fn a_record_with_no_reference_line_gives_no_change_to_assess() {
+    let (s, d, directed, ..) = constructed();
+    assert_eq!(s.directed_reference_line(d), None);
+    assert_eq!(s.directed_reference_line(directed), None);
+    s.assess_cache_changes_for_directed_distances(d, None);
+}
+
+#[test]
+#[should_panic(expected = "assess_cache_changes_for_directed_distances with a changed reference line (0x407fe0)")]
+fn a_changed_reference_line_stops_assess() {
+    let (s, d, ..) = constructed();
+    s.assess_cache_changes_for_directed_distances(d, Some(AppPtr::from_addr(9)));
 }
 
 #[test]

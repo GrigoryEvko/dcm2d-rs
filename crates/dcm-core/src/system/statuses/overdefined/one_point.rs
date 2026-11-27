@@ -98,8 +98,8 @@ impl<F: Application> System<F> {
     /// 1. A new list for the level at the tail of the list of lists, with `g` at +72.
     /// 2. [`Self::store_bonds_on_family`] with a new flag. Each node of the family, from the top of the g stack, loses
     ///    the flag and gets `level` in its int +48. It also goes on the stack of the walk.
-    /// 3. For each bond from the top of the h stack: the d node of the tree edge (`tree`) and a directed d node (slot
-    ///    82, [`Self::d_directed`]) go to the next bond. A partner g node with the level 0 gets a new component (the
+    /// 3. For each bond from the top of the h stack: the d node of the tree edge (`tree`) and a renormalised d node
+    ///    (slot 82, [`Self::d_directed`]) go to the next bond. A partner g node with the level 0 gets a new component (the
     ///    depth and the low level `level`, and the d node) at the head of the list. Then the recursion with the
     ///    partner, `level + 1`, the component, and the d node.
     /// 4. Each component of the list with a low level that is not its depth goes into `parent`

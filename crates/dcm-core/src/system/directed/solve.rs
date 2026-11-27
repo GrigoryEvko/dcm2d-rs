@@ -254,7 +254,12 @@ impl<F: Application> System<F> {
     /// two ends of the original gets it. The directed d node itself does not get a public status.
     ///
     /// Measured with `gdb` in `x2_fixed_direction`: the call with 11, then
-    /// `DCM2_v_node::set_output_status(original, 11)` (0xb854d0).
+    /// `DCM2_v_node::set_output_status(original, 11)` (0xb854d0). The original DISTANCE gets four such calls, each
+    /// with 11: `set_list_output_statuses` (0x648030) of the dimension list, this slot 43 in the walk of the system
+    /// dimension list, `set_list_output_statuses` of the dimension list again, and
+    /// `DCM2_d_node::correct_pruned_output_status` (0x4154f0, return address 0x41554d) at the end of
+    /// `process_statuses`, because its two bonds are passive. The port has no `correct_pruned_output_status`, thus it
+    /// gives three calls. The fourth call does not change the status, thus the state agrees.
     pub fn directed_set_output_status(&mut self, d: Id<DNode>) {
         let (original, supports) = self.directed_parts(d);
         let k = super::super::edit::status_slot(self.globals.apply_state.0);
@@ -332,14 +337,16 @@ impl<F: Application> System<F> {
     ///    ends.
     /// 3. m = (q2 − q1) · û (`operator%`), with û = `D3U_normalise(u)` (0xb5f8e0, [`Vec2::normalised`]).
     /// 4. The dd alignment state of the original data (+56): 2 gives −m, 0 and 3 give |m|, and the other values m.
-    /// 5. The result is the opposite of the flag f of the second near point.
+    /// 5. The result is the opposite of the flag f of the second near point. The two calls of `DCM2_gm_near_point`
+    ///    write one flag (the address rsp+7, read in the disassembly), and that function (0x5ccef0) writes 0 into the
+    ///    flag before the near point. Thus the flag of the first near point has no effect.
     ///
     /// Measured with `gdb` in `x2_fixed_direction`: û = (0, 1) and m = 1.0 (0x3ff0000000000000).
     ///
     /// # Panics
     ///
-    /// For a TANGENT support and for a support with a help point: task B.4 (part p). For the flag of the first near
-    /// point, which the port does not measure.
+    /// For a TANGENT support and for a support with a help point: task B.4 (part p). With a help point of the second
+    /// support, the original does not do the second call, thus the flag of the first call is the result.
     pub fn measure_support_hp_dist(&self, d: Id<DNode>, u: Vec2) -> (bool, f64) {
         let (original, supports) = self.directed_parts(d);
         let view = self.bond_globals().view;
@@ -347,7 +354,9 @@ impl<F: Application> System<F> {
         let ends = self.ends_of(original);
         let lines = self.ends_of(d);
         let mut near = [Vec2::ZERO; 2];
-        let mut failed = [false; 2];
+        // The two calls write one flag (rsp+7 at 0x3ffc16 and 0x3ffc6e), and `DCM2_gm_near_point` writes 0 into it
+        // first. Thus the flag of the second call is the result.
+        let mut failed = false;
         for k in 0..2 {
             let s = supports[k];
             if self.d_nodes[s].kind == ConstraintKind::TANGENT {
@@ -367,20 +376,15 @@ impl<F: Application> System<F> {
                 linear,
             );
             near[k] = q;
-            failed[k] = f;
+            failed = f;
         }
-        assert!(
-            !failed[0],
-            "the flag of the first DCM2_gm_near_point in measure_support_hp_dist (0x3ffa40) is not measured (task B.4, \
-             part p)"
-        );
         let m = (near[1] - near[0]).dot(u.normalised());
         let m = match self.d_nodes[original].data.dd_alignment_state {
             2 => -m,
             0 | 3 => m.abs(),
             _ => m,
         };
-        (!failed[1], m)
+        (!failed, m)
     }
 
     /// The satisfied test (`DCM2_d_node::satisfied`, 0x40f150) of a DISTANCE with a directed record and the target

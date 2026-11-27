@@ -8,7 +8,7 @@ use super::is_circle;
 use crate::construct::bond::BondData;
 use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 
 /// The bit of d node +296 with which the sign of the value follows the root of chirality 1.
 const ROOT_SIGN: u32 = 4;
@@ -62,12 +62,34 @@ impl<F: Application> System<F> {
     /// As [`Self::load_into_bond`], and as [`Self::to_circle_centre`] for a star type of a circle (task B.4).
     #[must_use]
     pub fn load_into_bond_of_node(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
+        self.load_into_bond_with_node(h, self.bonds[h].g_node, with_value)
+    }
+
+    /// Load a bond into the bond data with the node `c`: `DCM2_d_node::load_into_bond(b, h, c, with_value)` (d node
+    /// slot 326, 0x682450). The geometry that moves is the geometry of the node of `h`, also if that node is not
+    /// `c`. O(1).
+    ///
+    /// For a node `c` that is not a circle, the bond is the bond of [`Self::load_into_bond`]. For a circle `c`, +129
+    /// is 1, but if the identity class of `c` (+144) is more than 0 and is the class of the node of `h`, +129 is
+    /// `DCM2_h_node::to_circle_centre(h)` (0x61dce0). With `with_value`, the values of
+    /// [`Self::load_into_bond_of_node`] follow.
+    ///
+    /// `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) gives the circle as `c`. Measured with `gdb` in
+    /// `x2_comsol_model1` (step 762): the bond of the centre point with a COINCIDENT to a line gets +129 = 1, and the
+    /// two bonds of the circle get 0.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::load_into_bond_of_node`].
+    #[must_use]
+    pub fn load_into_bond_with_node(&self, h: Id<Bond>, c: Id<GNode>, with_value: bool) -> (BondData<'_>, bool) {
         let (mut b, ok) = self.load_into_bond(h, with_value);
-        let c = self.bonds[h].g_node;
         if !is_circle(self.geometry(c).kind) {
             return (b, ok);
         }
-        b.to_centre = self.g_nodes[c].identity_class <= 0 || self.to_circle_centre(h);
+        let class = self.g_nodes[c].identity_class;
+        let own = self.bonds[h].g_node;
+        b.to_centre = !(class > 0 && self.g_nodes[own].identity_class == class) || self.to_circle_centre(h);
         if with_value {
             b.value_valid = ok;
             b.effective_value = b.value;

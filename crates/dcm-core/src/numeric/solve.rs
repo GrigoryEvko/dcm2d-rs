@@ -175,9 +175,9 @@ impl<F: Application> System<F> {
     /// the cost of the jiggles.
     ///
     /// The collection jiggles ([`Self::jiggle`]) the drag partner of each member ([`Self::jiggle_drag_partner`]), then
-    /// each frozen fixed neighbour (+140 = 1) that is a geometry, and the ends of each directed d node (slot 656) in a
-    /// rigid set. Its destructor (0x760b50, [`Self::reset_jiggled_collection`]) resets these nodes. The slice has no
-    /// directed d node. Slot 26 of a member that is not a set gives no list of set members. The jiggle of a frozen
+    /// each frozen fixed neighbour (+140 = 1) that is a geometry, and the ends of each renormalised d node (slot 656, slot 82)
+    /// in a rigid set. Its destructor (0x760b50, [`Self::reset_jiggled_collection`]) resets these nodes. The port has
+    /// no renormalised d node (slot 82 of a `DCM2_directed_d_node` is also `false`). Slot 26 of a member that is not a set gives no list of set members. The jiggle of a frozen
     /// neighbour is from reading only: no scenario of the oracle has one.
     ///
     /// # Panics
