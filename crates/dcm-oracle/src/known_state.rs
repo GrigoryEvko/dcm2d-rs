@@ -26,7 +26,7 @@
 //! | `PP_ALIGNMENT_FREE_STAGE` | 6 (removed) |
 //! | `CHAIN_VARIABLE_SOLVED_STATUS` | 4 (removed) |
 //! | `IDENTITY_COUNT` | 16 (removed) |
-//! | [`VARIABLE_ORDER`] | 2 |
+//! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | [`EQUAL_DISTANCE_START_VALUE`] | 8 |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6 |
@@ -116,7 +116,13 @@
 //! `polygon`: the original 11, the port 12 in `x2_comsol_mirror`. The constructor of the child (0x35f1ad thru 0x35f1b6)
 //! gives the counter +2508 of the partition after its increment. `prune_overconstrained` (0x644410, the decompiled line
 //! 535, the store at 0x64488f) writes the result of its `prune_identity` into +2508, and the port did not. The port
-//! writes it, and the 16 rows went away. The 2 rows of [`VARIABLE_ORDER`] stay.
+//! writes it, and the 16 rows went away. The 2 rows of `VARIABLE_ORDER` stayed.
+//!
+//! The variable step of the order criterion (task X.6, part f) removed the 2 rows of `VARIABLE_ORDER`: the identity
+//! class of the free variable 5 of `e2_comsol` (the original 4, the port 3). Step 6 of
+//! `DCM2_g_node::dcm_order_criterion_calc` (0x5f49b0) puts the variable with the larger value first. Measured with
+//! `gdb` in the first `order_dcm` (0x635cc0): the criterion reads the values 2.0 and 5.0 of the two variables (0x5f4bef
+//! and 0x5f4c0a). The port gave no value, thus the creation numbers put the variable 5 first. No new row showed.
 //!
 //! The roots (+100, +104), the value (+48), the offset (+112), and the help objects (the dim ends +32 and +40) of the
 //! dimension data of each v node gave 20 rows:
@@ -142,15 +148,6 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
-/// The identity class (+144) of the free variable 5 of `e2_comsol`. Measured with `gdb` at the return of each
-/// `prune_identity` (0x632cd0) of the first `DCM_re_evaluate`: after `partition()` the two libraries have the unknown
-/// list [variable 4, point 2, point 1, variable 5]. At `pre_process_constraints` (0x644050) the original has [point 1,
-/// point 2, variable 4, variable 5], and the port has the two variables in the opposite order. Thus the variable 5 gets
-/// the class 4 in the original and 3 in the port. The function that changes the order between `partition()` and
-/// `pre_process_constraints` is not measured.
-pub const VARIABLE_ORDER: &str = "the two variables have the opposite order in the unknown list at \
-    pre_process_constraints (task X.6, part e)";
-
 /// The value (+48) of the defining internal distance of an EQUAL_DISTANCE: the original has a value, and the port has
 /// 0. Measured with `gdb` in `b4_comsol` at the return of the two calls of `make_eqd_and_merge` (0x465f10): the
 /// creation number 10 has 0x40094c583ada5b53 and the creation number 11 has 0x400465655f122ff7. Thus the original gives
@@ -166,7 +163,6 @@ pub const EQUAL_DISTANCE_START_VALUE: &str = "the original gives a value to an i
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("e2_comsol", "identity_class after step 17, partition 0, list resolved, position 0, node 5: original Some(4), port Some(3)", VARIABLE_ORDER),
     ("b4_comsol", "data_value after step 9, partition 0, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
     ("b4e_comsol_shared_end", "data_value after step 8, partition 1, list system_dimensions, position 4, node 0: original 0x40094c583ada5b53, port 0x0", EQUAL_DISTANCE_START_VALUE),
     ("b4e_comsol_equal_lengths", "data_value after step 9, partition 0, list system_dimensions, position 1, node 0: original 0x400752e50db3a3a1, port 0x0", EQUAL_DISTANCE_START_VALUE),
