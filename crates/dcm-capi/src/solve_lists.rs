@@ -14,6 +14,7 @@ use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::drag::Drag;
+use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::GNode;
 use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
@@ -384,12 +385,36 @@ pub unsafe extern "C" fn DCM_move_and_evaluate(
     solving_mode: ffi::DCM_solving_mode,
 ) -> ffi::DCM_m_and_e_outcome {
     const NAME: &str = "DCM_move_and_evaluate";
-    let _ = (mats, values1, values2);
     let work = |system: &mut System<CApp>| {
         // SAFETY: the caller guarantees `n` live g nodes at `gns`.
         let nodes = unsafe { listed(system, NAME, n, gns) };
+        let count = nodes.len();
+        // The original tests each array and each matrix pointer for null (`update_moved_internal_parametrics`,
+        // 0x6931b0, and the accessors of `DCM2_partition_moved`), thus a null array or entry is `None`.
+        let at = |array: *mut f64, i: usize| {
+            // SAFETY: a non-null array has `n` readable values, as the caller guarantees.
+            (!array.is_null()).then(|| unsafe { array.add(i).read_unaligned() })
+        };
+        let moves: Vec<Move> = (0..count)
+            .map(|i| {
+                let matrix = if mats.is_null() {
+                    None
+                } else {
+                    // SAFETY: a non-null `mats` has `n` pointers, and each non-null pointer has three rows of three
+                    // values.
+                    let row = unsafe { mats.add(i).read_unaligned() };
+                    (!row.is_null()).then(|| unsafe { row.cast::<[[f64; 3]; 3]>().read_unaligned() })
+                };
+                Move {
+                    node: nodes[i],
+                    matrix,
+                    value1: at(values1, i),
+                    value2: at(values2, i),
+                }
+            })
+            .collect();
         system
-            .move_and_evaluate(&nodes, self::solving_mode(NAME, solving_mode))
+            .move_and_evaluate(&moves, self::solving_mode(NAME, solving_mode))
             .into()
     };
     // The failure value 0 is the first value of `DCM_m_and_e_outcome`.
