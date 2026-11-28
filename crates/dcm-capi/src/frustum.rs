@@ -56,6 +56,8 @@ pub struct CApp {
     ds_app: AppPtr,
     /// The C pointers of the live nodes
     handles: RefCell<Handles>,
+    /// The maths frustum table of the manager globals (+152). The constructor writes null fields.
+    maths: ffi::DCM_maths_frustum_functions,
 }
 
 impl Default for CApp {
@@ -65,11 +67,41 @@ impl Default for CApp {
             table: DCM_frustum_functions::default(),
             ds_app: AppPtr::NULL,
             handles: RefCell::default(),
+            maths: ffi::DCM_maths_frustum_functions::default(),
         }
     }
 }
 
 impl CApp {
+    /// Return the maths frustum table: the null fields of the constructor, or the table of the last registration.
+    #[must_use]
+    pub const fn maths(&self) -> &ffi::DCM_maths_frustum_functions {
+        &self.maths
+    }
+
+    /// `dimension_system::register_maths_frustum_functions(table)` (0x3b18f0): keep the table if its three LAPACK
+    /// fields (`dgels`, `dgesdd`, and `dgesv`) all have a function or all are null. The result is `true` if the table
+    /// is kept. A table with one or two of the three functions gives `false` and changes nothing.
+    ///
+    /// After the copy, `DCM2_internal_maths_frustum::get_version` reads the version of the table.
+    ///
+    /// # Panics
+    ///
+    /// For a table with the LAPACK functions or with `maths_get_version`: the solvers of the port use their own
+    /// LAPACK code, and the calls of the application functions have no port (task T.4).
+    pub fn register_maths(&mut self, table: ffi::DCM_maths_frustum_functions) -> bool {
+        let set = [table.dgels.is_some(), table.dgesdd.is_some(), table.dgesv.is_some()];
+        if set != [false; 3] && set != [true; 3] {
+            return false;
+        }
+        assert!(
+            set == [false; 3] && table.maths_get_version.is_none(),
+            "the LAPACK functions of the application in the maths frustum (DCM2_internal_maths_frustum, \
+             dimension_system::register_maths_frustum_functions at 0x3b18f0) come with task T.4"
+        );
+        self.maths = table;
+        true
+    }
     /// Set the application pointer of the system, which the messages of this adapter give to the application.
     pub fn set_ds_app(&mut self, ds_app: AppPtr) {
         self.ds_app = ds_app;

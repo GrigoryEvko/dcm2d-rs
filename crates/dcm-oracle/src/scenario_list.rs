@@ -207,6 +207,7 @@ macro_rules! for_each_scenario {
             t4_move_chirality,
             t4_p_nodes,
             t4_patterns,
+            t4_solve_forms,
             t4_solve_modes,
             two_points,
             vt_rectangle_sides,

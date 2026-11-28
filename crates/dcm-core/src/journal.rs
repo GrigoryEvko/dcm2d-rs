@@ -21,8 +21,10 @@ use crate::system::System;
 
 /// The API entries with a port of their lines. A C++ method that has its own path in `dcm-cpp` has its symbol text. The
 /// three transmit functions write the entry `DCM_debug_xmit`.
-pub const PORTED_API: [&str; 30] = [
+pub const PORTED_API: [&str; 32] = [
     "DCM_dynamic_evaluateg",
+    "DCM_re_evaluate_mode",
+    "DCM_re_evaluate_sr",
     "DCM_undo_evaluation",
     "DCM_add_d",
     "DCM_add_d3",
@@ -513,6 +515,20 @@ pub fn journal_by_name<F: Application>(s: &mut System<F>, name: Option<&CStr>, o
         journaller.close();
     }
     on
+}
+
+/// `dimension_system::journal_by_ptr(DCM2_file *, unsigned int, int)` (0x3b22d0): open or close the journal on a file
+/// object of the application, as [`journal_by_name`] does for a file name. `DCM_journal_by_ptr` (0x39b260) calls it.
+///
+/// # Panics
+///
+/// Always: the journal on a `DCM2_file` object (`file` is its address) has no port (task B.7, part b).
+pub fn journal_by_ptr<F>(s: &System<F>, file: usize, options: u32, n: i32) -> bool {
+    let _ = s;
+    panic!(
+        "the journal on the DCM2_file {file:#x} with the options {options:#x} and {n} (dimension_system::journal_by_ptr, \
+         0x3b22d0) comes with task B.7, part b"
+    )
 }
 
 /// `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20): write the debug transmit file `name` with the API lines

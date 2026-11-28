@@ -3,7 +3,7 @@
 //! The manager makes a stack of the partitions, refreshes the caches of each partition, solves each partition, and
 //! then sends the output of each partition. The three walks use the same stack, thus the same order.
 
-use dcm_types::enums::{EvaluationType, FOutcome, SolvingMode, TaskOutcome};
+use dcm_types::enums::{EvaluationType, FOutcome, SolvingMode, TaskOutcome, UndoMode};
 
 use dcm_frustum::app::{Application, TaskSet};
 
@@ -34,6 +34,11 @@ impl TaskSet for PartitionTasks {
             "DCM_run_single_task (0x3abc20) for the task {index}: the parallel solve of the partitions comes with task B.8"
         )
     }
+}
+
+impl ManagerCall {
+    /// `old_re_evaluate`: the call of `update_cache_if_required(1)` (0x69a9f0)
+    pub const OLD_RE_EVALUATE: Self = Self(1);
 }
 
 /// `DCM2_re_evaluate_checker` (32 bytes, constructor 0x6a2270): the arguments of the last `re_evaluate`.
@@ -141,24 +146,131 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `get_active_partitions(n, list, stack, globals, all, mode)` (0x6892f0): the stack of the solve functions with a
+    /// partition list, in the walk order. O(n) in the listed nodes and their part children, times the stack.
+    ///
+    /// For each listed node from the start (a null entry of the C array does nothing): its partition (slot 224) gets a
+    /// flag, and with `all`, or if [`Self::needs_undo`] with `mode`, a push. A partition with the flag gets no second
+    /// push. Then each part child of the node: its partition gets the flag and a push, with no undo test. The walk reads
+    /// the stack from the last push, thus the order is the opposite of the push order. The flags of the pushed
+    /// partitions go at the end.
+    #[must_use]
+    pub fn active_partitions(&self, nodes: &[Id<GNode>], all: bool, mode: UndoMode) -> Vec<Id<Partition>> {
+        let mut flagged: Vec<Id<Partition>> = Vec::new();
+        let mut pushed = Vec::new();
+        for &g in nodes {
+            let p = self.partition_of(g);
+            if !flagged.contains(&p) {
+                flagged.push(p);
+                if all || self.needs_undo(p, mode) {
+                    pushed.push(p);
+                }
+            }
+            for &child in &self.g_nodes[g].part_children {
+                let q = self.partition_of(child);
+                if !flagged.contains(&q) {
+                    flagged.push(q);
+                    pushed.push(q);
+                }
+            }
+        }
+        pushed.reverse();
+        pushed
+    }
+
+    /// `DCM2_partition(n, list, partitions, flags, true)` (0x6a9e20, `partition(false)` at 0x6a9920): the listed nodes
+    /// of each partition of `stack`. O(n) in the listed nodes and their part children, times the stack.
+    ///
+    /// Each listed node and then each of its part children go to the array of their own partition, thus each array
+    /// keeps the list order. A partition with no listed node gets an empty array (`n_gnode` 0x6a9f20 gives 0, and
+    /// `gnode` 0x6a9f60 null).
+    #[must_use]
+    pub fn listed_by_partition(&self, stack: &[Id<Partition>], nodes: &[Id<GNode>]) -> Vec<Vec<Id<GNode>>> {
+        let mut expanded = Vec::with_capacity(nodes.len());
+        for &g in nodes {
+            expanded.push(g);
+            expanded.extend(self.g_nodes[g].part_children.iter().copied());
+        }
+        stack
+            .iter()
+            .map(|&p| {
+                expanded
+                    .iter()
+                    .copied()
+                    .filter(|&g| self.partition_of(g) == p)
+                    .collect()
+            })
+            .collect()
+    }
+
     /// `DCM_evaluate` without a node list: `evaluate_partitions` (0x69ed00), then `evaluate_internal` (0x69e5a0).
     ///
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
         self.stop_at_equations("DCM_evaluate", 0x39_ab90);
+        self.evaluate_with(None, &[], mode)
+    }
+
+    /// `dimension_system::evaluate(n, list, mode)` (0x3a9350): `DCM2_idim_sys_manager::evaluate` (0x69eb90) calls
+    /// `evaluate_internal(0, null, n, list, mode, false)` (0x69e5a0). The C functions `DCM_evaluate_mode` (0x39abb0)
+    /// and `DCM_evaluate_sr` (0x39aba0) call it. The listed nodes go to the solve of their partitions. With no listed
+    /// node, the steps are the steps of [`Self::evaluate`].
+    ///
+    /// # Panics
+    ///
+    /// For variables or equations (task B.2), and where [`Self::evaluate_partition_listed`] panics.
+    pub fn evaluate_nodes(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
+        self.stop_at_equations("dimension_system::evaluate", 0x3a_9350);
+        self.evaluate_with(None, nodes, mode)
+    }
+
+    /// `dimension_system::evaluate_partitions(n1, partitions, n2, list, mode)` (0x3a9690):
+    /// `DCM2_idim_sys_manager::evaluate_partitions` (0x69ed00) calls `evaluate_internal(n1, partitions, n2, list, mode,
+    /// true)`. The partitions of the g nodes `partitions` ([`Self::active_partitions`] with all of them) are the stack.
+    /// An empty partition list gives the stack of [`Self::evaluate`].
+    ///
+    /// # Panics
+    ///
+    /// For variables or equations (task B.2), and where [`Self::evaluate_partition_listed`] panics.
+    pub fn evaluate_partitions(
+        &mut self,
+        partitions: &[Id<GNode>],
+        nodes: &[Id<GNode>],
+        mode: SolvingMode,
+    ) -> EvaluationType {
+        self.stop_at_equations("dimension_system::evaluate_partitions", 0x3a_9690);
+        self.evaluate_with(Some(partitions), nodes, mode)
+    }
+
+    /// The manager steps of the three evaluate forms around [`Self::evaluate_internal`]: the solve iteration (+2224) 1,
+    /// and the frustum reads of the geometries with no cache. The solve signatures and the timer give no callbacks.
+    fn evaluate_with(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        mode: SolvingMode,
+    ) -> EvaluationType {
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
-        let result = self.evaluate_internal(mode);
+        let result = self.evaluate_internal(partitions, nodes, mode);
         self.send_frustum_reads();
         result
     }
 
-    /// `evaluate_internal(0, null, 0, null, mode, true)` (0x69e5a0).
+    /// `evaluate_internal(n1, partitions, n2, list, mode, a6)` (0x69e5a0), with `partitions` `Some` for `a6`. O(n)
+    /// partitions and listed nodes, plus the solves.
     ///
     /// The two checkers go first. The steps that give no callback and that the slice does not read are not here: the
-    /// check of the flags, and the unlock and the reset of the solve statuses (task K.2).
-    fn evaluate_internal(&mut self, mode: SolvingMode) -> EvaluationType {
+    /// check of the flags, and the unlock and the reset of the solve statuses (task K.2). A partition list with at
+    /// least one node gives the stack of [`Self::active_partitions`]. After the refresh, [`Self::listed_by_partition`]
+    /// divides the listed nodes, and with at least one listed node the manager byte +56 is 0 during the solves.
+    fn evaluate_internal(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        mode: SolvingMode,
+    ) -> EvaluationType {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
@@ -169,19 +281,29 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return self.last_result;
         }
-        let stack = self.stack_partitions();
+        let stack = match partitions {
+            Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
+            _ => self.stack_partitions(),
+        };
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(&stack, ManagerCall::EVALUATE, FULL_MASK);
+        let lists = self.listed_by_partition(&stack, nodes);
+        let byte_56 = self.depths_from_driving;
+        if !nodes.is_empty() {
+            self.depths_from_driving = false;
+        }
         // `Task_distributor<Evaluator>::execute_all` (0x6a10d0): one task for each partition, then the abort test
         // without a reset. An abort after the last task also stops the output.
         self.distribute_tasks(stack.len());
-        for &p in &stack {
-            self.evaluate_partition(p, mode);
+        for (&p, list) in stack.iter().zip(&lists) {
+            self.evaluate_partition_listed(p, mode, list);
             if self.user_abort(false) {
+                self.depths_from_driving = byte_56;
                 return EvaluationType::EvalAborted;
             }
         }
         self.output_data(&stack);
+        self.depths_from_driving = byte_56;
         self.last_result = EvaluationType::FullEval;
         self.last_result
     }
@@ -194,19 +316,72 @@ impl<F: Application> System<F> {
     /// did, and [`EvaluationType::EvalAborted`] if the application aborts. While the partitions are active (manager
     /// byte +32), the main partition does not count.
     pub fn re_evaluate(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+        self.re_evaluate_with(None, &[], flag, mode)
+    }
+
+    /// `dimension_system::re_evaluate(n1, list, n2, mode)` (0x3a9dc0): `DCM2_idim_sys_manager::re_evaluate` (0x69ff60)
+    /// calls `re_evaluate_internal(0, null, n1, list, n2 != 0, mode, false)`. The C functions `DCM_re_evaluate_mode`
+    /// (0x39ac40) and `DCM_re_evaluate_sr` (0x39ac30) call it. With no listed node, the steps are the steps of
+    /// [`Self::re_evaluate`].
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::re_evaluate_partition_listed`] panics.
+    pub fn re_evaluate_nodes(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> EvaluationType {
+        self.re_evaluate_with(None, nodes, flag, mode)
+    }
+
+    /// `dimension_system::re_evaluate_partitions(n1, partitions, n2, list, n3, mode)` (0x3aa130):
+    /// `DCM2_idim_sys_manager::re_evaluate_partitions` (0x6a00e0) calls `re_evaluate_internal(n1, partitions, n2, list,
+    /// n3 != 0, mode, true)`. A partition list with at least one node gives the stack of [`Self::active_partitions`]
+    /// with all of them, and no partition is skipped.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::re_evaluate_partition_listed`] panics.
+    pub fn re_evaluate_partitions(
+        &mut self,
+        partitions: &[Id<GNode>],
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> EvaluationType {
+        self.re_evaluate_with(Some(partitions), nodes, flag, mode)
+    }
+
+    /// The manager steps of the three re-evaluate forms around [`Self::re_evaluate_internal`], as
+    /// [`Self::evaluate_with`].
+    fn re_evaluate_with(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> EvaluationType {
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
-        let result = self.re_evaluate_internal(flag, mode);
+        let result = self.re_evaluate_internal(partitions, nodes, flag, mode);
         self.send_frustum_reads();
         result
     }
 
-    /// `re_evaluate_internal(0, null, 0, null, flag, mode, true)` (0x69f3e0). O(n) partitions plus the solves.
+    /// `re_evaluate_internal(n1, partitions, n2, list, flag, mode, a7)` (0x69f3e0), with `partitions` `Some` for
+    /// `a7`. O(n) partitions and listed nodes, plus the solves.
     ///
     /// The steps that give no callback and that the slice does not read are not here: the check of the flags,
     /// the solve statuses (task K.2), the journal (task B.7), and the flags of the partitions. The dynamic evaluate
-    /// checker goes first (`reset_checkers_excluding(0)`).
-    fn re_evaluate_internal(&mut self, flag: bool, mode: SolvingMode) -> EvaluationType {
+    /// checker goes first (`reset_checkers_excluding(0)`). The checker compares the listed nodes too.
+    ///
+    /// After the refresh, the listed nodes of a partition on the stack, and the listed nodes with part children, go
+    /// to [`Self::listed_by_partition`] (0x69f97b thru 0x69f9c9). With at least one such node, the manager byte +56 is
+    /// 0 during the solves.
+    fn re_evaluate_internal(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        nodes: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> EvaluationType {
         // `reset_checkers_excluding(0)`: the dynamic evaluate checker goes.
         self.dynamic_checker = None;
         self.last_result = EvaluationType::EvalAborted;
@@ -219,8 +394,8 @@ impl<F: Application> System<F> {
         }
         // The checker. `mode_changed` goes only to the journal marker of task B.7.
         let checker = match self.re_evaluate_checker.take() {
-            Some(c) if c.verify_state(&[], flag, mode) => c,
-            _ => ReEvaluateChecker::new(&[], flag, mode),
+            Some(c) if c.verify_state(nodes, flag, mode) => c,
+            _ => ReEvaluateChecker::new(nodes, flag, mode),
         };
         let count = checker.count + 1;
         self.re_evaluate_checker = Some(ReEvaluateChecker { count, ..checker });
@@ -229,17 +404,24 @@ impl<F: Application> System<F> {
             .iter()
             .any(|&p| matches!(self.partitions[p].changed_status, 1..=3));
         // The stack: from the tail of the list to the head, thus the walk is in list order. A partition that did
-        // not change since a solve with the same arguments stays out of the stack, and counts as incremental.
+        // not change since a solve with the same arguments stays out of the stack, and counts as incremental. A
+        // partition list gives its own stack with no skip.
         let mut skipped = 0;
-        let mut stack = Vec::with_capacity(self.partition_list.len());
-        for &p in self.partition_list.iter().rev() {
-            if count > 2 && self.changes_marked && self.unchanged_since_solve(p) {
-                skipped += 1;
-            } else {
-                stack.push(p);
+        let stack = match partitions {
+            Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
+            _ => {
+                let mut stack = Vec::with_capacity(self.partition_list.len());
+                for &p in self.partition_list.iter().rev() {
+                    if count > 2 && self.changes_marked && self.unchanged_since_solve(p) {
+                        skipped += 1;
+                    } else {
+                        stack.push(p);
+                    }
+                }
+                stack.reverse();
+                stack
             }
-        }
-        stack.reverse();
+        };
         for &p in &stack {
             if !self.next_re_evaluate_type(p, mode) {
                 self.partitions[p].last_command = 0;
@@ -247,17 +429,29 @@ impl<F: Application> System<F> {
         }
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(&stack, ManagerCall::RE_EVALUATE, FULL_MASK);
+        let kept: Vec<Id<GNode>> = nodes
+            .iter()
+            .copied()
+            .filter(|&g| stack.contains(&self.partition_of(g)) || !self.g_nodes[g].part_children.is_empty())
+            .collect();
+        let lists = self.listed_by_partition(&stack, &kept);
+        let byte_56 = self.depths_from_driving;
+        if !kept.is_empty() {
+            self.depths_from_driving = false;
+        }
         // The solve of the non-linear equations starts here (task B.2).
         self.stop_at_equation_solve();
         // `Task_distributor<Re_evaluator>::execute_all`: the same loop as `evaluate`.
         self.distribute_tasks(stack.len());
         let mut incremental = Vec::with_capacity(stack.len());
-        for &p in &stack {
-            incremental.push(self.re_evaluate_partition(p, flag, mode));
+        for (&p, list) in stack.iter().zip(&lists) {
+            incremental.push(self.re_evaluate_partition_listed(p, list, flag, mode));
             if self.user_abort(false) {
+                self.depths_from_driving = byte_56;
                 return EvaluationType::EvalAborted;
             }
         }
+        self.depths_from_driving = byte_56;
         // With the manager byte +32 (`partitioned`), the main partition of the stack does not count (0x69fbf9 thru
         // 0x69fc36: the compare of +32, then of each entry with main at +16). A skipped partition always counts.
         let counted: Vec<bool> = stack
@@ -305,12 +499,210 @@ impl<F: Application> System<F> {
     ///
     /// At `resolve_geometries` (the plan comes with the tasks L.3 to L.6).
     pub fn re_evaluate_partition(&mut self, p: Id<Partition>, flag: bool, mode: SolvingMode) -> bool {
-        self.use_g2(p);
+        self.re_evaluate_partition_listed(p, &[], flag, mode)
+    }
+
+    /// [`Self::re_evaluate_partition`] with the listed nodes of the partition: `Re_evaluator::execute` (0x6501f0)
+    /// gives them to `re_evaluate_compute`. O(n log n) in the nodes, as `re_evaluate_compute`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::re_evaluate_compute`] panics: for listed nodes, `process_soft_reference` and the reset of the
+    /// transforms of a changed node list have no port.
+    pub fn re_evaluate_partition_listed(
+        &mut self,
+        p: Id<Partition>,
+        list: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+    ) -> bool {
         let undo_mode = self.partitions[p].e_status != 2;
+        self.re_evaluate_partition_with(p, list, flag, mode, undo_mode)
+    }
+
+    /// The partition call of `Re_evaluator::execute` (0x6501f0) and of `DCM2_idimension_system::old_re_evaluate`
+    /// (0x650180): the g2 globals of the partition become active ([`Self::use_g2`]), and their byte +136 is 0 before
+    /// and after [`Self::re_evaluate_compute`] with the undo mode `undo_mode`.
+    fn re_evaluate_partition_with(
+        &mut self,
+        p: Id<Partition>,
+        list: &[Id<GNode>],
+        flag: bool,
+        mode: SolvingMode,
+        undo_mode: bool,
+    ) -> bool {
+        self.use_g2(p);
         self.globals.prepare_undone = false;
-        let reused = self.re_evaluate_compute(p, &[], flag, mode as i32, undo_mode);
+        let reused = self.re_evaluate_compute(p, list, flag, mode as i32, undo_mode);
         self.globals.prepare_undone = false;
         reused
+    }
+
+    /// `dimension_system::old_re_evaluate(n1, list, n2, mode)` (0x3a9a40): `DCM2_idim_sys_manager::old_re_evaluate(n1,
+    /// list, n2 != 0, mode)` (0x69ede0), the incremental solve of the previous interface. The C functions
+    /// `DCM_old_re_evaluate` (0x39abd0), `DCM_old_re_evaluate_sr` (0x39abf0), and `DCM_old_re_evaluate_mode`
+    /// (0x39ac00) call it. O(n) partitions and listed nodes, plus the solves.
+    ///
+    /// The steps that are different from [`Self::re_evaluate_nodes`]:
+    ///
+    /// 1. The two checkers go, as in `evaluate`. The last result becomes 3. An abort before or after `partition()`
+    ///    gives `false`. The solve iteration (+2224) becomes 1 after the first abort test.
+    /// 2. Each partition of the list (from the head) gets the last command 0 if [`Self::next_re_evaluate_type`] is
+    ///    `false`. No partition is skipped, and no task goes to the application.
+    /// 3. `update_cache_if_required(1)` (0x69a9f0): the refresh with the call 1 and the mask 15 on the stack of
+    ///    [`Self::stack_partitions`].
+    /// 4. [`Self::listed_by_partition`] with all listed nodes. With at least one, the manager byte +56 is 0.
+    /// 5. Each partition, from the head of the list: `DCM2_idimension_system::old_re_evaluate` (0x650180), which is
+    ///    `re_evaluate_compute` with `DCM_UNDO_TO_INITIAL`, then an abort test. An abort gives `false` with no
+    ///    output. With the manager byte +32, the main partition does not count.
+    /// 6. The output of the stack of [`Self::stack_partitions`]: the opposite order of the solves.
+    /// 7. The last result is 0 if no partition used its plan, 2 if all did, and 1 if some did. The result is `true`
+    ///    only if all did.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::re_evaluate_compute`] panics.
+    pub fn old_re_evaluate(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
+        self.assert_no_frustum_reads();
+        let result = self.old_re_evaluate_internal(nodes, flag, mode);
+        self.send_frustum_reads();
+        result
+    }
+
+    /// The body of [`Self::old_re_evaluate`] (0x69ede0) after the clear of the solve signatures.
+    fn old_re_evaluate_internal(&mut self, nodes: &[Id<GNode>], flag: bool, mode: SolvingMode) -> bool {
+        self.re_evaluate_checker = None;
+        self.dynamic_checker = None;
+        self.last_result = EvaluationType::EvalAborted;
+        if self.user_abort(true) {
+            return false;
+        }
+        self.solve_iteration = 1;
+        self.partition();
+        if self.user_abort(false) {
+            return false;
+        }
+        let order = self.partition_list.clone();
+        for &p in &order {
+            if !self.next_re_evaluate_type(p, mode) {
+                self.partitions[p].last_command = 0;
+            }
+        }
+        let output = self.stack_partitions();
+        self.update_cache(&output, ManagerCall::OLD_RE_EVALUATE, FULL_MASK);
+        let lists = self.listed_by_partition(&order, nodes);
+        let byte_56 = self.depths_from_driving;
+        if !nodes.is_empty() {
+            self.depths_from_driving = false;
+        }
+        // The solve of the non-linear equations starts here (task B.2).
+        self.stop_at_equation_solve();
+        let (mut reused, mut counted) = (0, 0);
+        for (&p, list) in order.iter().zip(&lists) {
+            let incremental = self.re_evaluate_partition_with(p, list, flag, mode, false);
+            if self.user_abort(false) {
+                self.depths_from_driving = byte_56;
+                return false;
+            }
+            if !self.partitioned || p != self.main {
+                counted += 1;
+                reused += usize::from(incremental);
+            }
+        }
+        self.depths_from_driving = byte_56;
+        self.output_data(&output);
+        let all = reused != 0 && counted <= reused;
+        self.last_result = match reused {
+            0 => EvaluationType::FullEval,
+            _ if all => EvaluationType::FullyIncrementalEval,
+            _ => EvaluationType::PartiallyIncrementalEval,
+        };
+        all
+    }
+
+    /// `DCM2_idim_sys_manager::next_re_evaluate_type(mode)` (0x6a0450): the type of the next `re_evaluate` with the
+    /// mode, for `dimension_system::next_re_evaluate_type(n, list, mode)` (0x3b6350, `DCM_next_re_evaluate_type_mode`
+    /// at 0x39adf0). The listed nodes go only to the journal. O(n) in the partitions and their lists.
+    ///
+    /// If the system needs a new partitioning (`requires_partitioning`, 0x6a6ea0: the manager byte +32, and the
+    /// repartition stack is not empty or the main partition is not empty), the main partition and each partition of
+    /// the repartition stack get a flag. Then each partition that is not empty (`DCM2_idimension_system::empty`,
+    /// 0x63c270), from the tail of the list, counts. A counted partition with no flag uses its plan again if
+    /// [`Self::next_re_evaluate_type`] is `true`. The result is [`EvaluationType::FullEval`] if no partition uses its
+    /// plan again, [`EvaluationType::FullyIncrementalEval`] if all counted partitions do, and
+    /// [`EvaluationType::PartiallyIncrementalEval`] if some do. No callback.
+    #[must_use]
+    pub fn next_re_evaluate_result(&self, mode: SolvingMode) -> EvaluationType {
+        let requires = self.partitioned && (!self.repartition.is_empty() || !self.partition_is_empty(self.main));
+        let flagged = |p: Id<Partition>| requires && (p == self.main || self.repartition.contains(&p));
+        let (mut counted, mut reused) = (0, 0);
+        for &p in self.partition_list.iter().rev() {
+            if self.partition_is_empty(p) {
+                continue;
+            }
+            counted += 1;
+            if !flagged(p) && self.next_re_evaluate_type(p, mode) {
+                reused += 1;
+            }
+        }
+        match reused {
+            0 => EvaluationType::FullEval,
+            r if counted <= r => EvaluationType::FullyIncrementalEval,
+            _ => EvaluationType::PartiallyIncrementalEval,
+        }
+    }
+
+    /// `dimension_system::move_and_evaluate(n, gns, mats, values1, values2, mode)` (0x3a8320): the move of the listed
+    /// geometries with their transforms, then a solve. `DCM_move_and_evaluate` (0x39adb0) calls it.
+    ///
+    /// # Panics
+    ///
+    /// Always: `DCM2_idim_sys_manager::move_and_evaluate` (0x69df50) has no port. Its partition path
+    /// (`DCM2_mande_setup::execute`, `check_move_transforms` at 0x827fc0, `apply_move_transforms` at 0x81a000,
+    /// `internal_move_and_evaluate` at 0x819890, and `DCM2_idimension_system::move_and_evaluate` at 0x701cb0) and the
+    /// last command 4 come with task T.4.
+    pub fn move_and_evaluate(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
+        panic!(
+            "DCM2_idim_sys_manager::move_and_evaluate (0x69df50) for {} nodes in the mode {mode:?} comes with task T.4",
+            nodes.len()
+        )
+    }
+
+    /// `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, 0x3a6e80): the drag of the previous
+    /// interface, with one transform for all listed geometries or one for each. The five C functions
+    /// `DCM_old_transform_and_evaluate`, `…2`, `…3`, `…_mode`, and `DCM_old_transform_and_eval2_mode` call it.
+    ///
+    /// # Panics
+    ///
+    /// Always: `DCM2_idim_sys_manager::old_transform_and_evaluate` (0x69c090, 0x69c5d0, 0x69cb20) has no port. Its
+    /// partition path (`DCM2_idimension_system::old_transform_and_evaluate`, 0x439160 and 0x439370, which gives the
+    /// dragging transformations to the drag) comes with task T.4.
+    pub fn old_transform_and_evaluate(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
+        panic!(
+            "DCM2_idim_sys_manager::old_transform_and_evaluate (0x69c5d0) for {} nodes in the mode {mode:?} comes with \
+             task T.4",
+            nodes.len()
+        )
+    }
+
+    /// `DCM2_idimension_system::empty()` (0x63c270): `true` if each node list of the partition is empty. The port
+    /// keeps the unknown, the resolved, the unresolved, the dimension, the system dimension, the radius, the system
+    /// radius, and the e node list. The other lists (+64, +96, +200, +208) are empty in the port. O(1).
+    #[must_use]
+    pub fn partition_is_empty(&self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        let g_empty = [q.unknown, q.resolved, q.unresolved]
+            .into_iter()
+            .all(|l| self.g_lists[l].is_empty());
+        let d_empty = [q.dimensions, q.system_dimensions]
+            .into_iter()
+            .all(|l| self.d_lists[l].is_empty());
+        let r_empty = [q.radii, q.system_radii]
+            .into_iter()
+            .flatten()
+            .all(|l| self.r_lists[l].is_empty());
+        let e_empty = q.equations.is_none_or(|l| self.e_lists[l].is_empty());
+        g_empty && d_empty && r_empty && e_empty
     }
 
     /// The solve of one partition: the `Evaluator` task and `DCM2_idimension_system::evaluate` (0x64f570, notes
@@ -338,10 +730,22 @@ impl<F: Application> System<F> {
     ///
     /// At `resolve_geometries`: the plan comes with the tasks L.3 to L.6, and the compute with task S.2.
     pub fn evaluate_partition(&mut self, p: Id<Partition>, mode: SolvingMode) {
+        self.evaluate_partition_listed(p, mode, &[]);
+    }
+
+    /// [`Self::evaluate_partition`] with the listed nodes of the partition: `Evaluator::execute` (0x64f910) gives them
+    /// to `save_state`, `resolve_geometries(n, list, 0, false, false)` ([`Self::resolve_geometries_listed`]), and
+    /// `process_soft_references`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::evaluate_partition`] panics, and for listed nodes outside the modes 4 and 5:
+    /// `process_soft_reference` (0x9800c0) has no port.
+    pub fn evaluate_partition_listed(&mut self, p: Id<Partition>, mode: SolvingMode, list: &[Id<GNode>]) {
         self.use_g2(p);
-        if !self.evaluate_prepare(p, mode as i32, &[])
-            || !self.resolve_geometries(p)
-            || !self.evaluate_initialise(p, &[])
+        if !self.evaluate_prepare(p, mode as i32, list)
+            || !self.resolve_geometries_listed(p, list)
+            || !self.evaluate_initialise(p, list)
         {
             self.clean_up_abort(p);
             return;
