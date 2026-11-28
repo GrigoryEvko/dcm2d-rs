@@ -448,7 +448,7 @@ impl<F: Application> System<F> {
     /// 4. With no d node, `position_only_partner` (slot 59) of `a`, then of `b`, gives 3 if it is not null. Else the
     ///    result is 0.
     ///
-    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, 22 calls): `direct_type` of `other` finds the DISTANCE
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, 24 calls): `direct_type` of `other` finds the DISTANCE
     /// cn 99 between the points cn 2 and cn 3, thus the result is 0. In `gen_1961_30` and `gen_16455_30`, the
     /// COINCIDENT between a point and a line gives 6, also from `direct_type` of `c`. In `cad_3128_30` and
     /// `cad_3976_30`, `direct_type` of `c` finds no d node, slot 59 of the two ends is null, and the result is 0. In
