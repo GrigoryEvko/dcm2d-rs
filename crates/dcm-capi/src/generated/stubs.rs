@@ -192,41 +192,6 @@ pub unsafe extern "C" fn DCM_autodimension2(
 ) -> ffi::DCM_autodim_status {
     crate::not_implemented("DCM_autodimension2")
 }
-/// `DCM_change_chirality` calls `dimension_system::change_chirality(d_node *, g_node *, g_node *)`.
-///
-/// Fixed values: argument 3 is null.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_change_chirality(
-    ds: *mut ffi::dimension_system,
-    dn: *mut ffi::d_node,
-    gn: *mut ffi::g_node,
-) -> ffi::DCM_chirality_status {
-    crate::not_implemented("DCM_change_chirality")
-}
-/// `DCM_change_chirality_ex` calls `dimension_system::change_chirality(d_node *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_change_chirality_ex(
-    ds: *mut ffi::dimension_system,
-    dn: *mut ffi::d_node,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-) -> ffi::DCM_chirality_status {
-    crate::not_implemented("DCM_change_chirality_ex")
-}
 /// `DCM_check_dimension` calls `dimension_system::check(void *, g_node *, g_node *, g_node *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

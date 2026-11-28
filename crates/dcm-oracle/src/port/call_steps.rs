@@ -23,7 +23,9 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 26] = [
+pub const BOUND: [&str; 28] = [
+    "DCM_change_chirality",
+    "DCM_change_chirality_ex",
     "DCM_help_point",
     "DCM_pattern_value",
     "DCM_pattern_2d_value",
@@ -90,6 +92,26 @@ struct Args<'a> {
 }
 
 impl Args<'_> {
+    /// Return the g node of the node argument `index`, or `None` for the null node.
+    fn optional_node(&self, index: usize) -> Result<Option<Id<GNode>>, String> {
+        match self.args.get(index) {
+            Some(Arg::Null) => Ok(None),
+            _ => self.node(index).map(Some),
+        }
+    }
+
+    /// Return the d node of the node argument `index`, or `None` for the null node. An r node stops the run with a
+    /// cause that names the function: the bindings of the port have no path for it.
+    fn optional_d_node(&self, index: usize) -> Result<Option<Id<DNode>>, String> {
+        match self.args.get(index) {
+            Some(Arg::Null) => Ok(None),
+            _ => match self.dimension(index)? {
+                Dimension::D(d) => Ok(Some(d)),
+                Dimension::R => Err(format!("{} of an r node has no port", self.function)),
+            },
+        }
+    }
+
     /// Return the dimension of the node argument `index`.
     fn dimension(&self, index: usize) -> Result<Dimension, String> {
         self.dimensions
@@ -435,6 +457,19 @@ impl PortPlay {
                 Box::new(move |s| {
                     let [v1, v2] = s.enquire_pattern_2d_value(g);
                     Ok((vec![Value::doubles(&[v1]), Value::doubles(&[v2])], None))
+                })
+            }
+            "DCM_change_chirality" | "DCM_change_chirality_ex" => {
+                let d = typed.optional_d_node(0)?;
+                let g1 = typed.optional_node(1)?;
+                let g2 = if name == "DCM_change_chirality" {
+                    None
+                } else {
+                    typed.optional_node(2)?
+                };
+                Box::new(move |s| {
+                    let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
+                    Ok((Vec::new(), Some(Value::Int(status.into()))))
                 })
             }
             "DCM_help_point" => {

@@ -12,6 +12,7 @@ pub mod accessors;
 pub mod balance;
 pub mod chain;
 pub mod changes;
+pub mod chirality;
 pub mod circle_root;
 pub mod compute;
 pub mod constrained_to_fixed;
@@ -216,7 +217,9 @@ impl Globals {
             options: Options::new(),
             geometry_counter: 0,
             node_counter: 0,
-            apply_state: ApplyState(0),
+            // The partition constructor (0x63ed40) calls `set_apply_transforms(1)` (measured with a watchpoint). The
+            // output of the first solve writes the state 0.
+            apply_state: ApplyState(1),
             cache_status: 0,
             linear_accuracy,
             last_apply_state: ApplyState(0),

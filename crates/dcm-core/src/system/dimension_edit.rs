@@ -663,7 +663,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the type 13 with an answer that is not 0 (refer to [`equal_distance_half_spaces`]).
-    fn read_half_spaces(&mut self, d: Id<DNode>, ad: AppPtr) {
+    pub(super) fn read_half_spaces(&mut self, d: Id<DNode>, ad: AppPtr) {
         self.d_nodes[d].data.half_spaces = [0, 0];
         let t = self.d_nodes[d].kind.0;
         if !matches!(t, 0 | 13 | 38 | 43) {

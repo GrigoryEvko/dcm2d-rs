@@ -45,12 +45,13 @@ pub struct G2Globals {
 impl G2Globals {
     /// The values of a new partition: the constructor of the g2 globals (0x5a5f80 calls it) and the partition
     /// constructor (0x63ed40), which writes the linear accuracy `((E·L)·0.2)/A` into +88 and +96, and the dword
-    /// 0x10000 at +136.
+    /// 0x10000 at +136. The partition constructor also calls `set_apply_transforms(1)` (measured with a watchpoint),
+    /// thus the state is 1 until the output of the first solve of the partition.
     #[must_use]
     pub fn new(resolutions: &Resolutions) -> Self {
         let linear_accuracy = ((resolutions.relative * resolutions.linear) * 0.2) / resolutions.angular;
         Self {
-            apply_state: ApplyState(0),
+            apply_state: ApplyState(1),
             last_apply_state: ApplyState(0),
             correct_s_indices_required: false,
             model_box: Box2::UNSET,
