@@ -25,7 +25,10 @@ use d3u::maths;
 use super::{t_l_l_a, t_l_p, t_p_l, t_p_p};
 use crate::branch;
 use crate::construct::bond::BondData;
+use crate::construct::ellipse::{dm_get_parameter, dm_relax_parameter, pn_discon_side_f};
 use crate::construct::geometry::BondGeometry;
+use crate::construct::spline_root::parametric_point;
+use crate::measure::dimension_points::help_point_available;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -71,26 +74,53 @@ fn clear(flag: Option<&mut bool>) {
 /// - 0, 4, and 16 as above. 20: `r_pp_ll(A, B)`.
 /// - 1 (a line and two points): `1 + [−L > (fA − fB) · d]`, with d the direction of the line.
 ///
-/// The curve sub-cases (3, 12, 13, 28, 48, 49, 52, 60, 61) clear the flag first. Other indexes give −1.
+/// The curve sub-cases clear the flag first. The partner alias 3 is a parametric curve (P / C / P is 12):
+///
+/// | Index | Geometry that moves / partner of A / partner of B | Without `translate` | With `translate` |
+/// |---|---|---|---|
+/// | 3 | C / P / P | −1 | `DCM2_r_papa_pp_translate` (not ported) |
+/// | 12 | P / C / P | `DCM2_r_pp_ppa(B, A)` (0x78b9a0), or `DCM2_r_pp_pel(B, A)` | the same |
+/// | 13 | L / C / P | `DCM2_r_ll_ppa(B, A)` (0x78bd40) | −1 |
+/// | 28, 52 | P / C / L, P / L / C | `DCM2_r_pp_lpa`, which gives 0 | the same |
+/// | 48 | P / P / C | `DCM2_r_pp_ppa(A, B)`, or `DCM2_r_pp_pel(A, B)` | the same |
+/// | 49 | L / P / C | `DCM2_r_ll_ppa(A, B)` | −1 |
+/// | 60 | P / C / C | `DCM2_r_pp_papa` (0x78bbc0) if the two partners are the same curve, else 0 | the same |
+/// | 61 | L / C / C | `DCM2_r_ll_papa`, which gives 0 | −1 |
+///
+/// `DCM2_r_pp_pel` is the form of an ellipse partner (the type 3, `gm_type_f`) with no lower and no upper extension
+/// (slots 108 and 109, 0x449fe0 and 0x449ff0, the fields +472 and +480). An ellipse of the port has no extension.
+/// The translation forms (`DCM2_r_pp_ppa_translate` and the others) call the same functions, with no test of the
+/// extensions. Other indexes give −1.
 ///
 /// # Panics
 ///
-/// For the curve sub-cases (tasks G.7 and B.3).
+/// For the index 3 with `translate` (`DCM2_r_papa_pp_translate`, 0x78bc00, task G.7), for an ellipse partner of the
+/// indexes 12 and 48 (`DCM2_r_pp_pel`, 0x44c500, with `calc_max_min`, task B.3), and for the panics of the curve
+/// forms.
 pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&mut bool>) -> i32 {
     let index = two_distance_index(a, b);
+    let ellipse = |x: &BondData| x.gm_type_f() == GeometryKind::ELLIPSE;
     if translate {
         return match index {
             0 => r_pp_pp_translate(a, b),
             1 | 0x11 | 0x15 => 0,
             3 => not_ported("DCM2_r_papa_pp_translate", 0x78_bc00, "G.7"),
             4 => r_pp_pl_translate(b, a),
-            0x0C | 0x1C | 0x30 | 0x34 | 0x3C => {
+            0x0C | 0x30 => {
                 clear(flag);
-                not_ported(
-                    "the curve forms of DCM2_r_2d (r_pp_ppa_translate and others)",
-                    0xb2_4020,
-                    "G.7",
-                )
+                let (first, curve) = if index == 0x0C { (&*b, &*a) } else { (&*a, &*b) };
+                if ellipse(curve) {
+                    r_pp_pel_not_ported();
+                }
+                r_pp_ppa(first, curve)
+            }
+            0x1C | 0x34 => {
+                clear(flag);
+                0
+            }
+            0x3C => {
+                clear(flag);
+                r_pp_papa(a, b)
             }
             0x10 => r_pp_pl_translate(a, b),
             0x14 => r_pp_ll_translate(a, b),
@@ -107,17 +137,170 @@ pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&m
             if -a.globals.linear > dot { 2 } else { 1 }
         }
         4 => r_pp_pl_translate(b, a),
-        0x0C | 0x0D | 0x1C | 0x30 | 0x31 | 0x34 | 0x3C | 0x3D => {
+        0x0C | 0x30 => {
             clear(flag);
-            not_ported(
-                "the curve forms of DCM2_r_2d (DCM2_r_pp_ppa and others)",
-                0xb2_4020,
-                "G.7",
-            )
+            let (first, curve) = if index == 0x0C { (&*b, &*a) } else { (&*a, &*b) };
+            // An ellipse of the port has no lower and no upper extension (slots 108 and 109).
+            if ellipse(curve) {
+                r_pp_pel_not_ported();
+            }
+            r_pp_ppa(first, curve)
+        }
+        0x0D => {
+            clear(flag);
+            r_ll_ppa(b, a)
+        }
+        0x31 => {
+            clear(flag);
+            r_ll_ppa(a, b)
+        }
+        0x1C | 0x34 | 0x3D => {
+            clear(flag);
+            0
+        }
+        0x3C => {
+            clear(flag);
+            r_pp_papa(a, b)
         }
         0x10 => r_pp_pl_translate(a, b),
         0x14 => r_pp_ll(a, b),
         _ => -1,
+    }
+}
+
+/// Panic for `DCM2_r_pp_pel` (0x44c500): the root of a point with a point partner and an ellipse partner.
+fn r_pp_pel_not_ported() -> ! {
+    not_ported(
+        "DCM2_r_pp_pel (calc_max_min and the turning points of an ellipse) in DCM2_r_2d",
+        0x44_c500,
+        "B.3",
+    )
+}
+
+/// The root of a point with a point partner and a parametric partner: `DCM2_r_pp_ppa(A, B)` (0x78b9a0). The result is
+/// [`pp_ppa_root`] of p, q, and P′. O(k) in the iterations of `dm_get_parameter`.
+///
+/// 1. C is the bond of the parametric partner: B if `gm_alias_f(B)` is 3, else A. Q is the other bond.
+/// 2. t of `dm_get_parameter` on the end of the partner of C (`other_dim_end` of +24), with no `nr_info`. The
+///    original does not read the result.
+/// 3. P′ of the partner of C at t (slot 61 with `transformed` and the side of `pn_discon_side_f(C)`).
+/// 4. q = `gm_value_f(Q)`, or the dimension point of Q if `help_point_available(Q)`: the type of the geometry that
+///    moves (+140) is not 0, and the data of Q has a help point.
+/// 5. p = `gm_value(A)`, then `pp_ppa_root(p, q, P′, A, L)` with A and L the angular and the linear resolutions
+///    (manager globals +96 and +88).
+///
+/// # Panics
+///
+/// For a bond C with no dimension data (the original reads a null dimension end), and for the panics of
+/// `dm_get_parameter` and of the evaluator.
+fn r_pp_ppa(a: &BondData, b: &BondData) -> i32 {
+    let (c, q) = if b.gm_alias_f() == GeometryKind::ELLIPSE {
+        (b, a)
+    } else {
+        (a, b)
+    };
+    let globals = c.globals;
+    let data = c
+        .dimension
+        .expect("DCM2_r_pp_ppa (0x78b9a0) of a bond with no dimension data reads a null dimension end");
+    let curve = c.fixed();
+    let (_, t) = dm_get_parameter(&data, !c.order, curve, c.moving(), &globals);
+    let (_, first) = parametric_point(curve, &globals.view, t, pn_discon_side_f(c));
+    let help_point =
+        q.moving_kind != GeometryKind::POINT && q.dimension.is_some_and(|d| help_point_available(&d, q.moving().kind));
+    let q_point = if help_point {
+        q.dimension_point()
+    } else {
+        q.gm_value_f()
+    };
+    pp_ppa_root(a.gm_value(), q_point, first, globals.angular, globals.linear)
+}
+
+/// `pp_ppa_root(p, q, P′, A, L)` (0x785440, static). The result is 1 to 4, or 3. O(1).
+///
+/// If L > |p − q| (`comisd` with `ja`, thus a NaN continues), the result is 3. Else with u = `D3U_normalise(p − q)`
+/// and n = `D3U_normalise(P′)`, the bit b is u·n > −A (`setnbe`, thus a NaN gives 0). The result is b + 3 if A > |u·n|
+/// (`cmova`), else b + 1.
+fn pp_ppa_root(p: Vec2, q: Vec2, first: Vec2, angular: f64, linear: f64) -> i32 {
+    let w = p - q;
+    if linear > w.length() {
+        return 3;
+    }
+    let dot = w.normalised().dot(first.normalised());
+    let bit = i32::from(dot > -angular);
+    if angular > dot.abs() { bit + 3 } else { bit + 1 }
+}
+
+/// The root of a line with a point partner and a parametric partner: `DCM2_r_ll_ppa(A, B)` (0x78bd40), with the
+/// parametric partner in B. The result is 2 if 0 > P′·d (`comisd` with `setnbe`, thus a NaN gives 1), else 1. O(k) in
+/// the iterations of `DCM2_dm_relax_parameter`.
+///
+/// d is `gm_direction(A)`. t is `DCM2_dm_relax_parameter` on the end of the partner of B (the order byte +40 is not
+/// 1), with a new `nr_info`. The original does not read the result. P′ is slot 61 of the partner of B at t with the
+/// side of `pn_discon_side_f(B)`. The side 2 first reads the discontinuity of the `nr_info`, which is null in the port
+/// (the discontinuity maps hold no discontinuity).
+///
+/// # Panics
+///
+/// For a bond B with no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
+fn r_ll_ppa(a: &BondData, b: &BondData) -> i32 {
+    let d = a.gm_direction();
+    let globals = b.globals;
+    let data = b
+        .dimension
+        .expect("DCM2_r_ll_ppa (0x78bd40) of a bond with no dimension data reads a null dimension data");
+    let curve = b.fixed();
+    let (_, t) = dm_relax_parameter(&data, !b.order, curve, b.moving(), &globals);
+    let (_, first) = parametric_point(curve, &globals.view, t, pn_discon_side_f(b));
+    i32::from(0.0 > first.dot(d)) + 1
+}
+
+/// The root of a point with two parametric partners: `DCM2_r_pp_papa(A, B)` (0x78bbc0 and 0x78bbe0). The result is 0
+/// if the two partners are different geometries. Else the static part (0x7885c0): t1 and t2 of
+/// `DCM2_dm_relax_parameter` on the ends of the two partners (with no `nr_info`), and P1 and P2 of the curve at t1 and
+/// t2 (slot 61 with the sides of `pn_discon_side_f`). The result is −1 if a relax fails or if L > |P1 − P2| (`comisd`
+/// with `ja`, thus a NaN gives 0), else 0. O(k) in the iterations of the two relax functions.
+///
+/// The original compares the pointers of the two partners (+8). The port compares the kinds, then the addresses of
+/// the curves of two splines ([`crate::construct::spline_root::SplineRef`]).
+///
+/// # Panics
+///
+/// For two partners of the same type that are not splines (the port keeps no identity of a bond geometry), for a
+/// bond with no partner or no dimension data, and for the panics of `dm_relax_parameter` and of the evaluator.
+fn r_pp_papa(a: &BondData, b: &BondData) -> i32 {
+    let (x, y) = (a.fixed(), b.fixed());
+    let same = x.kind == y.kind
+        && match (x.spline, y.spline) {
+            (Some(p), Some(q)) => p == q,
+            _ => not_ported(
+                "the identity of two partners that are not splines (the pointers +8) in DCM2_r_pp_papa",
+                0x78_bbc0,
+                "G.7",
+            ),
+        };
+    if !same {
+        return 0;
+    }
+    let point = |x: &BondData, t: f64| parametric_point(x.fixed(), &x.globals.view, t, pn_discon_side_f(x)).0;
+    let relax = |x: &BondData| {
+        let data = x
+            .dimension
+            .expect("DCM2_r_pp_papa (0x7885c0) of a bond with no dimension data reads a null dimension data");
+        dm_relax_parameter(&data, !x.order, x.fixed(), x.moving(), &x.globals)
+    };
+    let (ok_a, t1) = relax(a);
+    if !ok_a {
+        return -1;
+    }
+    let (ok_b, t2) = relax(b);
+    if !ok_b {
+        return -1;
+    }
+    if a.globals.linear > (point(a, t1) - point(b, t2)).length() {
+        -1
+    } else {
+        0
     }
 }
 
@@ -950,6 +1133,42 @@ mod tests {
         v: f64,
     ) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
+    }
+
+    #[test]
+    fn pp_ppa_root_gives_3_for_coincident_points_and_the_side_of_the_tangent() {
+        let (a, l) = (1.0e-10, 1.0e-8);
+        let t = Vec2::new(1.0, 0.0);
+        assert_eq!(pp_ppa_root(Vec2::new(1.0, 1.0), Vec2::new(1.0, 1.0), t, a, l), 3);
+        // p − q along the tangent: u·n = 1 > −A, and A > |u·n| is false.
+        assert_eq!(pp_ppa_root(Vec2::new(2.0, 0.0), Vec2::ZERO, t, a, l), 2);
+        assert_eq!(pp_ppa_root(Vec2::new(-2.0, 0.0), Vec2::ZERO, t, a, l), 1);
+        // p − q normal to the tangent: u·n = 0, thus the bit is 1 and A > |u·n|.
+        assert_eq!(pp_ppa_root(Vec2::new(0.0, 2.0), Vec2::ZERO, t, a, l), 4);
+        // A NaN distance continues (`ja`). `D3U_normalise` gives (1, 0) for a NaN length, thus u·n = 1.
+        assert_eq!(pp_ppa_root(Vec2::new(f64::NAN, 0.0), Vec2::ZERO, t, a, l), 2);
+        // A NaN tangent also becomes (1, 0).
+        assert_eq!(
+            pp_ppa_root(Vec2::new(-2.0, 0.0), Vec2::ZERO, Vec2::new(f64::NAN, 0.0), a, l),
+            1
+        );
+    }
+
+    #[test]
+    fn the_point_line_forms_with_a_curve_give_0_and_clear_the_flag() {
+        let p = point(0.0, 1.0);
+        let mut a = bond(p, point(-3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
+        let mut b = bond(p, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
+        // P / C / L (28) and P / L / C (52): `DCM2_r_pp_lpa` gives 0.
+        a.fixed_alias = GeometryKind::ELLIPSE;
+        a.fixed = None;
+        let mut flag = true;
+        assert_eq!(two_distance_index(&a, &b), 0x1C);
+        assert_eq!(r_2d(&mut a, &mut b, false, Some(&mut flag)), 0);
+        assert!(!flag);
+        let mut flag = true;
+        assert_eq!(r_2d(&mut b, &mut a, true, Some(&mut flag)), 0);
+        assert!(!flag);
     }
 
     #[test]
