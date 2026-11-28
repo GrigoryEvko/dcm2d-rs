@@ -194,6 +194,7 @@ impl<F: Application> System<F> {
             correct_s_indices: self.globals.correct_s_indices_required,
             minimize_help_parameter_change: self.globals.options.flag(10120),
             circle_help_points: self.globals.options.flag(CIRCLE_HELP_POINTS),
+            prepare_undone: self.globals.prepare_undone,
         }
     }
 

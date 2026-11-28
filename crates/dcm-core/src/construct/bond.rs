@@ -56,6 +56,9 @@ pub struct BondGlobals {
     /// The option 17401 (`FCIRCLE_HELPPTS_55078`, default 1): the turning point of two circles (0x5cea43) can write
     /// the help point of the second circle again
     pub circle_help_points: bool,
+    /// The byte +136 of the g2 globals ([`crate::system::Globals::prepare_undone`]): `DCM2_dm_help_point` (0x38c5c0)
+    /// reads it in `DCM2_get_dimension_points` (0x38dea0)
+    pub prepare_undone: bool,
 }
 
 /// The data of one bond: `DCM2_bond_data`. Each field gives its offset.
@@ -833,6 +836,7 @@ pub(crate) mod tests {
             correct_s_indices: false,
             minimize_help_parameter_change: false,
             circle_help_points: true,
+            prepare_undone: false,
         }
     }
 

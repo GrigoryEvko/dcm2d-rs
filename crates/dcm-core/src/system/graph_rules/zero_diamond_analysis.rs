@@ -1,0 +1,1059 @@
+//! The zero diamonds with a start that is not a circle in `DCM2_zero_diamonds::impose_coincidents_from_stacks`
+//! (0x37bbf0, decompiled lines 283 thru 607, the label `LABEL_29`): `find_directly_constrained_line` (0x366f90),
+//! `DCM2_zero_diamonds::analyse_diamond` (0x378ce0), and the IDENTICAL of the two lines or of the two points (task
+//! G.7).
+//!
+//! Measured with `gdb` (a census of the return sites of all calls of the three functions) in the 24 smallest
+//! generated COMSOL models (`fuzz --profile comsol --size 30`) that stopped at the entry of this path:
+//!
+//! - Each diamond has two COINCIDENT bonds at its first two bonds, thus `find_directly_constrained_line` runs two
+//!   times before `analyse_diamond`.
+//! - `analyse_diamond` gives `true` for each of the 28 diamonds, with the diamond type 1 (10 times), 2 (12 times), and
+//!   0 (6 times). Its output `a10` is 0, and its output `a12` is 1 one time.
+//! - The type classes of the four bonds exist and have no contradiction. `trust_drag_excitations` gives 1.
+//! - No geometry has a PGM frustum pointer (geometry +48), thus the call of slot 496 of the PGM frustum (0x378fc8)
+//!   does not occur.
+//! - Each diamond calls `DCM2_g_node::make_constraint` (0x5f12d0) with the type 8 at 0x37c72d, after
+//!   `allowed_implication` and `collect_constraint_loops(0)` (1 in each model).
+//!
+//! The port stops at the entries of three large callee subtrees: `get_angle_path` (0x362c20, the walk of
+//! `DCM2_find_implied_angle`, 16 of the 24 models), `DCM2_g_node_util::solve_to_fixed` (0x60afb0, each model), and
+//! `DCM2_pp_distanced_checker::implied_pp_min_dist_core` (0x377720, each model). Thus no model gets to the tail of
+//! `analyse_diamond` and of the impose: the tail comes from reading.
+
+use dcm_frustum::app::Application;
+
+use super::CircleLoopStep;
+use super::zero_diamonds::ZeroDiamonds;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::status::NodeStatus;
+use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::type_classes::{FcState, GComp, TypeClass};
+use crate::system::{Partition, System};
+
+/// Bit 0 of the d node flag word +296: an identity d node
+const D_IDENTITY: u32 = 1;
+/// Bit 1 of the d node flag word +296: a d node between two fixed geometries, with its own slot 58
+const D_BETWEEN_FIXED: u32 = 2;
+/// `DCM_ZD_DEFAULT`: the library decides
+const ZD_DEFAULT: i32 = 0;
+/// `DCM_ZD_LINES`: the two lines become one line
+const ZD_LINES: i32 = 1;
+/// `DCM_ZD_POINTS`: the two points become one point
+const ZD_POINTS: i32 = 2;
+/// Bit 5 of the g node flag word +488, which the points path of the impose (`LABEL_47`) reads
+const G_FLAG_488_BIT5: u32 = 0x20;
+/// The d node type 9, which the bond loop of `analyse_diamond` (decompiled line 577) takes with the ANGLE
+const D_TYPE_9: i32 = 9;
+
+/// Panic with the name and the address of a function of this module that is not ported.
+fn not_ported(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) comes with task G.7")
+}
+
+/// A `DCM2_constraint_loop` (constructor 0x316480) with the name "zero_diamond" of
+/// `impose_coincidents_from_stacks` (0x37bbf0, decompiled lines 459 thru 563). The constructor puts the loop into
+/// the loop list of the partition (+256), and `clean_up_nodes` (0x640850) empties the list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZeroDiamondLoop {
+    /// The calls on the loop, in their sequence: the PARALLEL path of two lines before the make, then the four d
+    /// nodes of the diamond, the four paths, and the PARALLEL of slot 253 after the make
+    pub steps: Vec<CircleLoopStep>,
+    /// The new IDENTICAL (or PARALLEL) of `add_implied` (0x317e60)
+    pub implied: Id<DNode>,
+}
+
+/// The outputs of `DCM2_zero_diamonds::analyse_diamond` (0x378ce0).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct DiamondAnalysis {
+    /// The result: `false` if the diamond gives no constraint
+    pub result: bool,
+    /// The diamond type `*a9` (`DCM_diamond_type`): 0, `DCM_ZD_LINES` (1), or `DCM_ZD_POINTS` (2)
+    pub kind: i32,
+    /// The output `*a10`: the diamond is over-defined, and the bonds of `path` go to the constraint loop of kind 2
+    pub over_defined: bool,
+    /// The output `*a12`, which the impose gives to `make_constraint` as `a7`
+    pub excited: bool,
+    /// The stack `a11`, in its push sequence
+    pub path: Vec<Id<Bond>>,
+}
+
+/// The state of the head of `analyse_diamond` (decompiled lines 256 thru 510): the decompiled variables that the
+/// later steps read.
+#[derive(Clone, Copy, Debug)]
+struct Head {
+    /// `v19`: one of the first two bonds is a DISTANCE (the type 0), or the classes path set it
+    distance: bool,
+    /// `v206`
+    v206: bool,
+    /// `v207`
+    v207: bool,
+    /// `v208`
+    v208: bool,
+    /// `*a12`
+    excited: bool,
+}
+
+impl<F: Application> System<F> {
+    /// The path `LABEL_29` of `impose_coincidents_from_stacks(system_dimension_list, a2)` (0x37bbf0, decompiled lines
+    /// 283 thru 607) for the diamond k with the bonds `bonds` = [A, B, C, D] (the item k from the top of each stack).
+    /// The middles are M1 (the node of A) and M2 (the other node of B), the start S is the other node of A, and the end
+    /// E is the node of D. `same_points` is `have_same_singular_tangent_points` of the caller. The result is 1 if the
+    /// diamond gives a new constraint, else 0. O(b) in the bonds of the four nodes, plus the callees.
+    ///
+    /// 1. If the d nodes of A and B are not DISTANCE bonds (the type 0), M1 and M2 become
+    ///    [`Self::find_directly_constrained_line`] of (M1, M2, S, E) and of (M2, the new M1, S, E), and the flag
+    ///    `not_direct` (`v82`) becomes `false`.
+    /// 2. [`Self::analyse_diamond`]. With the result `false`, the diamond gives no constraint.
+    /// 3. The diamond type: refer to [`Self::diamond_type_of_impose`]. The type 1 (`DCM_ZD_LINES`) makes M1 and M2 one
+    ///    line, and the type 2 makes S and E one point.
+    /// 4. `allowed_implication` of the two nodes. Then `collect_constraint_loops(0)` and the make: refer to
+    ///    [`Self::make_diamond_constraint`].
+    ///
+    /// # Panics
+    ///
+    /// For the output `a10` of `analyse_diamond` (the constraint loop of kind 2 and slot 232), and for the panics of
+    /// the steps.
+    pub(super) fn impose_point_diamond(
+        &mut self,
+        p: Id<Partition>,
+        zd: &mut ZeroDiamonds,
+        bonds: [Id<Bond>; 4],
+        same_points: bool,
+        a2: bool,
+    ) -> i32 {
+        let [a, b, _, d] = bonds;
+        let mut m1 = self.bonds[a].g_node;
+        let s = self.other_node(a);
+        let mut m2 = self.other_node(b);
+        let e = self.bonds[d].g_node;
+        let mut not_direct = true;
+        let kind_of = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind.0;
+        if kind_of(a) != 0 && kind_of(b) != 0 {
+            m1 = self.find_directly_constrained_line(m1, m2, s, e);
+            m2 = self.find_directly_constrained_line(m2, m1, s, e);
+            not_direct = false;
+        }
+        let analysis = self.analyse_diamond(bonds, [m1, s, m2, e]);
+        if !analysis.result {
+            if analysis.over_defined {
+                not_ported(
+                    "the constraint loop of kind 2 and slot 232 of an over-defined zero diamond (a10 of \
+                     analyse_diamond) in impose_coincidents_from_stacks",
+                    0x37_bbf0,
+                );
+            }
+            return 0;
+        }
+        let Some((kind, parallel)) =
+            self.diamond_type_of_impose(zd, &analysis, [m1, s, m2, e], not_direct, same_points, a2)
+        else {
+            return 0;
+        };
+        let (first, second, g1, g2) = if kind == ZD_LINES {
+            let first = if self.on_fixed(a) { bonds[1] } else { a };
+            let second = if self.on_fixed(d) { bonds[2] } else { d };
+            (first, second, m1, m2)
+        } else {
+            let (first, second) = self.point_bonds_of_impose(bonds, s, e);
+            (first, second, s, e)
+        };
+        if !self.allowed_implication(g1, g2) {
+            return 0;
+        }
+        self.make_diamond_constraint(p, bonds, [g1, g2], [first, second], kind, not_direct && parallel);
+        1
+    }
+
+    /// The diamond type of the impose (decompiled lines 399 thru 446) after `analyse_diamond` with the result `true`:
+    /// the type and the flag `v81` (the type is 1), or `None` if the diamond gives no constraint. O(b) in the bonds of
+    /// the two lines, plus the callees.
+    ///
+    /// The type 2 of `analyse_diamond` is the result. Else, if [`Self::distanced_lines`] of M1 and M2 is `true`: with
+    /// `not_direct` false the type becomes 2, and with the type 0 the diamond gives no constraint. Else the type 0 gives
+    /// no constraint with `not_direct` or `same_points`, and else the type is the answer of
+    /// [`Self::analyse_ambiguous`]. Its answer 0 gives no constraint with `a2`, and else the type is the analysis of
+    /// the library (`analyse_ambiguous_by_dcm`).
+    fn diamond_type_of_impose(
+        &self,
+        zd: &mut ZeroDiamonds,
+        analysis: &DiamondAnalysis,
+        [m1, s, m2, e]: [Id<GNode>; 4],
+        not_direct: bool,
+        same_points: bool,
+        a2: bool,
+    ) -> Option<(i32, bool)> {
+        let mut kind = analysis.kind;
+        if kind == ZD_POINTS {
+            return Some((kind, false));
+        }
+        if self.distanced_lines(zd, m1, m2) {
+            if !not_direct {
+                return Some((ZD_POINTS, false));
+            }
+            if kind == ZD_DEFAULT {
+                return None;
+            }
+            return Some((kind, kind == ZD_LINES));
+        }
+        if kind == ZD_DEFAULT {
+            if not_direct || same_points {
+                return None;
+            }
+            let (answer, by_dcm) = self.analyse_ambiguous(m1, s, m2, e);
+            kind = answer;
+            if kind == ZD_DEFAULT {
+                if a2 {
+                    return None;
+                }
+                kind = by_dcm;
+            }
+        }
+        Some((kind, kind == ZD_LINES))
+    }
+
+    /// The two bonds of the points path `LABEL_47` of the impose (decompiled lines 572 thru 605), from reading: the
+    /// bonds whose d nodes get slot 58 (`prune(14)`) after the make. O(1).
+    ///
+    /// The flag `v87` is `true` if S has bit 5 of +488 and is fixed (+140 is 0), and E has no such bit or is not fixed.
+    /// The first bond is D if the two ends of A are fixed, if `v87`, or if the d node of A is internal to a set (slot
+    /// 262). Else it is A. In the same way the second bond is C or B. Then, if `requires_move(C, D)` gives 1 and
+    /// `requires_move(A, B)` gives 2, the first bond is D and the second bond is C.
+    fn point_bonds_of_impose(&self, [a, b, c, d]: [Id<Bond>; 4], s: Id<GNode>, e: Id<GNode>) -> (Id<Bond>, Id<Bond>) {
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        let flagged = |g: Id<GNode>| self.g_nodes[g].flags & G_FLAG_488_BIT5 != 0;
+        let v87 = if !flagged(s) || !fixed(s) {
+            false
+        } else if flagged(e) {
+            !fixed(e)
+        } else {
+            true
+        };
+        let select = |h: Id<Bond>, other: Id<Bond>| {
+            let both_fixed = fixed(self.bonds[h].g_node) && fixed(self.other_node(h));
+            if both_fixed || v87 || self.internal_to_set(self.bonds[h].d_node) {
+                other
+            } else {
+                h
+            }
+        };
+        let (mut first, mut second) = (select(a, d), select(b, c));
+        if self.diamond_requires_move(c, d) == 1 && self.diamond_requires_move(a, b) == 2 {
+            second = c;
+            first = d;
+        }
+        (first, second)
+    }
+
+    /// The make of the impose (decompiled lines 457 thru 569, `LABEL_68` thru `LABEL_74`), from reading. O(b) in the
+    /// bonds of the two nodes, plus the make.
+    ///
+    /// 1. `collect_constraint_loops(0)`: with `true`, a `DCM2_constraint_loop` ("zero_diamond"). For the type 1 and two
+    ///    parallel lines (the class +148, [`Self::g_parallel`]), `add_path(g1, g2, 1)`.
+    /// 2. With `parallel` (`not_direct` and the type 1), `make_constraint(g1, PARALLEL, g2, list)`: a stop. Else
+    ///    `make_constraint(g1, IDENTICAL, g2, list, null, &out, NOT_SPECIFIED, a12, true)` ([`Self::make_identical`]),
+    ///    and with `out` null slot 253 (`add_implied_parallel(list, true, &out, true, NOT_SPECIFIED, false)`) of the
+    ///    new d node. `a12` (the output `excited` of [`Self::analyse_diamond`]) goes to the third argument of slot 51
+    ///    (`initialise`) of the new d node, which reads it only with the system byte +2722. The port has no such byte,
+    ///    thus the make does not take `a12`.
+    /// 3. Slot 58 (`prune(14)`) of the d nodes of the two bonds.
+    /// 4. The loop: `add` of the four d nodes, `add_path` of the four pairs of the diamond (each with
+    ///    `applies_to` of its bond), `add` of `out`, and `add_implied` of the new d node.
+    ///
+    /// # Panics
+    ///
+    /// For the PARALLEL of step 2, for a d node of step 3 with a helper object (+288) or between two fixed
+    /// geometries, and for the panics of [`Self::make_identical`].
+    fn make_diamond_constraint(
+        &mut self,
+        p: Id<Partition>,
+        [a, b, c, d]: [Id<Bond>; 4],
+        [g1, g2]: [Id<GNode>; 2],
+        pruned: [Id<Bond>; 2],
+        kind: i32,
+        parallel: bool,
+    ) {
+        let looped = self.collect_constraint_loops(p, 0);
+        let mut steps = Vec::new();
+        if looped && kind == ZD_LINES && self.g_parallel(g1, g2) {
+            steps.push(CircleLoopStep::Path(g1, g2, GComp::DIRECTION));
+        }
+        if parallel {
+            not_ported(
+                "make_constraint (0x5f12d0) of the PARALLEL of the two lines of a zero diamond with an internal equal \
+                 distance in impose_coincidents_from_stacks",
+                0x37_bbf0,
+            );
+        }
+        let list = self.partitions[p].system_dimensions;
+        let new = self.make_identical(p, g1, g2, list);
+        let out = self.add_implied_parallel_with(new, list, true, true);
+        for h in pruned {
+            let dh = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[dh].equal.is_none() && self.d_nodes[dh].flags & D_BETWEEN_FIXED == 0,
+                "DCM2_d_node::prune (0x4145f0) of a d node with a helper object (+288) or between two fixed \
+                 geometries in impose_coincidents_from_stacks (0x37bbf0) comes with task G.7"
+            );
+            let _ = self.prune_without_t_nodes(dh, NodeStatus::Pruned);
+        }
+        if !looped {
+            return;
+        }
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        for h in [a, b, c, d] {
+            steps.push(CircleLoopStep::Add(self.bonds[h].d_node));
+        }
+        for (from, to) in [(a, pair(d)), (pair(a), b), (pair(b), c), (d, pair(c))] {
+            let step = CircleLoopStep::Path(self.bonds[from].g_node, self.bonds[to].g_node, self.applies_to(from));
+            steps.push(step);
+        }
+        if let Some(out) = out {
+            steps.push(CircleLoopStep::Add(out));
+        }
+        self.partitions[p]
+            .plan
+            .zero_diamond_loops
+            .push(ZeroDiamondLoop { steps, implied: new });
+    }
+
+    /// `find_directly_constrained_line(a1, a2, a3, a4)` (0x366f90, static): of the lines identical to the line `a1`,
+    /// the line that the application constrains to the points or circles `a3` and `a4`. O(b²) in the bonds of the two
+    /// ends.
+    ///
+    /// 1. The COINCIDENT bonds of `a3` and of `a4` (`store_all_bonds(6)`, [`Self::store_all_bonds_of_kind`]), each read
+    ///    from the top.
+    /// 2. Each bond of `a3` to a line L other than `a2` of the identity class (+144, more than 0) of `a1`: L gets the
+    ///    flag. If L is `a1`, the flag `own3` stays `true` only if the d node is a system d node (slot 129,
+    ///    [`Self::d_system`]).
+    /// 3. Each bond of `a4` to a flagged line L: if L is `a1` and the d node is not a system d node, the flag `own4`
+    ///    becomes `false`. L goes onto a list with its d node and with the first d node of step 2 (from the last push)
+    ///    that touches L.
+    /// 4. With `own3` and `own4` both `false`, or with no line in the list, the result is `a1`. Else the score starts at
+    ///    `1 − own3` (with `own4`) or 1. Each line L of the list, from the last push: if its two d nodes are not
+    ///    system d nodes, L is the result. Else its value is `1 − s3` if its d node to `a4` is a system d node (with
+    ///    s3 = 1 if its d node to `a3` is a system d node), and 1 if not. A value more than the score makes L the
+    ///    candidate (and the score becomes 1). The candidate, or `a1` with no candidate, is the result.
+    pub(crate) fn find_directly_constrained_line(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        a3: Id<GNode>,
+        a4: Id<GNode>,
+    ) -> Id<GNode> {
+        let coincident = ConstraintKind::COINCIDENT;
+        let (mut on_a3, mut on_a4) = (Vec::new(), Vec::new());
+        self.store_all_bonds_of_kind(a3, coincident, None, &mut on_a3);
+        self.store_all_bonds_of_kind(a4, coincident, None, &mut on_a4);
+        let class = self.g_nodes[a1].identity_class;
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        let mut own3 = true;
+        let mut flagged: Vec<Id<GNode>> = Vec::new();
+        let mut d3: Vec<Id<DNode>> = Vec::new();
+        for &h in on_a3.iter().rev() {
+            let l = self.other_node(h);
+            let c = self.g_nodes[l].identity_class;
+            if !line(l) || c <= 0 || c != class || l == a2 {
+                continue;
+            }
+            if l == a1 && !self.d_system(self.bonds[h].d_node) {
+                own3 = false;
+            }
+            flagged.push(l);
+            d3.push(self.bonds[h].d_node);
+        }
+        let mut own4 = true;
+        // Each line of step 3 with its d node to `a4` and the first d node of step 2 that touches it.
+        let mut lines = Vec::new();
+        for &h in on_a4.iter().rev() {
+            let l = self.other_node(h);
+            if !line(l) || !flagged.contains(&l) {
+                continue;
+            }
+            let dh = self.bonds[h].d_node;
+            if l == a1 && !self.d_system(dh) {
+                own4 = false;
+            }
+            let touching = d3.iter().rev().copied().find(|&x| {
+                let [h1, h2] = self.d_nodes[x].bonds;
+                self.bonds[h1].g_node == l || self.bonds[h2].g_node == l
+            });
+            lines.push((l, dh, touching));
+        }
+        if (!own4 && !own3) || lines.is_empty() {
+            return a1;
+        }
+        let mut score = if own4 { 1 - i32::from(own3) } else { 1 };
+        let mut candidate = None;
+        for &(l, dh, touching) in lines.iter().rev() {
+            let s3 = self.d_system(touching.expect("a flagged line has a COINCIDENT to a3"));
+            let value = if self.d_system(dh) {
+                1 - i32::from(s3)
+            } else if !s3 {
+                return l;
+            } else {
+                1
+            };
+            if score < value {
+                score = 1;
+                candidate = Some(l);
+            }
+        }
+        candidate.unwrap_or(a1)
+    }
+
+    /// The type class of a bond: `DCM2_h_node::type_class()` (0x61ef70). The class of the bond item of the active tt
+    /// (the type class data +72, its +16 + 8·tt), else slot 334 (`type_class(comp)`) of the g node of the bond with
+    /// [`Self::applies_to`]. O(1).
+    fn bond_type_class(&self, h: Id<Bond>, tt: u8) -> Option<Id<TypeClass>> {
+        if let Some(&t) = self.type_classes.bond_items.get(&(h, tt)) {
+            return Some(self.type_classes.items[t].class);
+        }
+        let comp = self.applies_to(h);
+        self.type_classes.type_class(self.bonds[h].g_node, comp, tt)
+    }
+
+    /// `DCM2_type_class::type_class(1)` (0xb340a0) of `c`: the direction class of the first member of `c` for a kind
+    /// with the direction bit, else `None`. O(1).
+    fn direction_class_of(&self, c: Id<TypeClass>) -> Option<Id<TypeClass>> {
+        let class = self.type_classes.class_unchecked(c);
+        if !class.kind().has_sub_component(GComp::DIRECTION) {
+            return None;
+        }
+        let &first = class.members.first()?;
+        self.type_classes
+            .type_class_unchecked(first, GComp::DIRECTION, class.tt)
+    }
+
+    /// `DCM2_type_class::excited_by_dimension()` (0x37ead0): the state is 2 or 1. O(1).
+    fn excited_by_dimension(&self, c: Id<TypeClass>) -> bool {
+        matches!(
+            self.type_classes.class(c).state,
+            FcState::Defined | FcState::PartiallyDefined
+        )
+    }
+
+    /// Slot 36 (`can_be_merged`) of the class `a` with `b`, or a panic with the error of the port. O(b).
+    fn classes_can_be_merged(&self, a: Id<TypeClass>, b: Id<TypeClass>) -> bool {
+        self.can_be_merged(a, b)
+            .unwrap_or_else(|e| panic!("can_be_merged in analyse_diamond (0x378ce0) stops at {e}"))
+    }
+
+    /// The head of `analyse_diamond` (decompiled lines 256 thru 510): the type classes of A, of the pair of A, of the
+    /// pair of B, and of D ([`Self::bond_type_class`]). O(b) in the items of the classes.
+    ///
+    /// 1. One of the first two bonds is a DISTANCE: `distance` is `true`. The opposite (`v209`) is read only after the
+    ///    stops of [`Self::analyse_diamond`], thus the head does not keep it.
+    /// 2. With no class of A, `v208` is `true` and the other flags are `false`.
+    /// 3. A contradiction of the class of A, no class or a contradiction of the classes of the two pairs, no class of D,
+    ///    or a contradiction of the class of D: `v208` is `true`, `v206` and `v207` are `false`.
+    /// 4. Else, with `distance`, the classes of A and of the pair of B become their direction classes.
+    ///    `trust_drag_excitations` (0x27f220) is `true` in the port (the object at the system +3280 is null). Thus
+    ///    slot 36 (`can_be_merged`) of the classes of A and of the pair of B gives `v208`. With `false`, `a12` becomes
+    ///    `true` if one of the two classes or the direction class of the class of A is excited by a dimension
+    ///    (`excited_by_dimension`, the state 1 or 2), else `excited_by_dimension` of the direction class of the class
+    ///    of the pair of B, and `v206` becomes `true`.
+    /// 5. If slot 36 of the classes of the pair of A and of D gives `false`: `v208` is `false`, `v207` is `true`, and
+    ///    `a12` is `excited_by_dimension` of one of the two classes.
+    ///
+    /// The path with `trust_drag_excitations` false (decompiled lines 303 thru 343) is not in the port.
+    ///
+    /// # Panics
+    ///
+    /// For types tables that are not complete (a mark of the make), for a class with no direction class where the
+    /// original reads one, and for the errors of slot 36.
+    fn analyse_diamond_head(&self, [a, b, _, d]: [Id<Bond>; 4]) -> Head {
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let kind_of = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind.0;
+        let distance = kind_of(a) == 0 || kind_of(b) == 0;
+        let mut head = Head {
+            distance,
+            v206: false,
+            v207: false,
+            v208: true,
+            excited: false,
+        };
+        let g = self.bonds[a].g_node;
+        let p = self.partition_of(g);
+        let tt = self.active_tt(p);
+        let marks = self.type_classes.marks(p, tt);
+        if !marks.is_empty() {
+            not_ported(
+                &format!(
+                    "analyse_diamond with types tables that are not complete ({})",
+                    marks.join(", ")
+                ),
+                0x37_8ce0,
+            );
+        }
+        let tc = |h: Id<Bond>| self.bond_type_class(h, tt);
+        let (Some(mut c16), c17, mut c18, c203) = (tc(a), tc(pair(a)), tc(pair(b)), tc(d)) else {
+            return head;
+        };
+        let contra = |c: Id<TypeClass>| self.type_classes.class(c).includes_contradiction();
+        let rejected = contra(c16)
+            || c17.is_none_or(contra)
+            || c18.is_none()
+            || c203.is_none()
+            || c18.is_some_and(contra)
+            || c203.is_some_and(contra);
+        let (Some(c17), Some(c203)) = (c17, c203) else {
+            return head;
+        };
+        if rejected {
+            return head;
+        }
+        let direction = |c: Id<TypeClass>| {
+            self.direction_class_of(c).unwrap_or_else(|| {
+                not_ported(
+                    "DCM2_type_class::type_class(1) (0xb340a0) of a class with no direction class in analyse_diamond",
+                    0x37_8ce0,
+                )
+            })
+        };
+        if distance {
+            c16 = direction(c16);
+            c18 = Some(direction(c18.expect("the class of the pair of B")));
+        }
+        let c18 = c18.expect("the class of the pair of B");
+        head.v208 = self.classes_can_be_merged(c16, c18);
+        if !head.v208 {
+            let excited = self.excited_by_dimension(c16)
+                || self.excited_by_dimension(c18)
+                || self.excited_by_dimension(direction(c16))
+                || self.excited_by_dimension(direction(c18));
+            head.excited = excited;
+            head.v206 = true;
+        }
+        if !self.classes_can_be_merged(c17, c203) {
+            head.excited = self.excited_by_dimension(c17) || self.excited_by_dimension(c203);
+            head.v208 = false;
+            head.v207 = true;
+        }
+        head
+    }
+
+    /// `DCM2_zero_diamonds::analyse_diamond(A, B, C, D, a5, a6, a7, a8, &type, &a10, stack, &a12)` (0x378ce0) with
+    /// `a5` and `a7` the two lines and `a6` and `a8` the start and the end. O(b²) in the bonds of the four nodes, plus
+    /// the callees.
+    ///
+    /// 1. The head: refer to [`Self::analyse_diamond_head`]. The PGM frustum part (`LABEL_9`, decompiled lines 382
+    ///    thru 510) needs four geometries with a PGM frustum pointer (geometry +48). The port has no PGM geometry, thus
+    ///    the part has no effect.
+    /// 2. `v203`: [`Self::marked_not_resolvable`] of one of the four nodes.
+    /// 3. The bonds of `a7` (`store_all_active`, from the top) to a node of the identity class of `a5`: refer to
+    ///    [`Self::analyse_diamond_bond`]. A rejected bond gives the result `false`.
+    /// 4. If `a5` and `a7` are not parallel, not perpendicular, and `v206` is `false`: `get_angle_path` (0x362c20),
+    ///    a stop. Else the type is `DCM_ZD_DEFAULT`, and the steps of `LABEL_46` follow: refer to
+    ///    [`Self::analyse_diamond_fixed_sets`].
+    ///
+    /// # Panics
+    ///
+    /// At `get_angle_path`, and for the panics of the steps.
+    pub(crate) fn analyse_diamond(&self, bonds: [Id<Bond>; 4], [a5, a6, a7, a8]: [Id<GNode>; 4]) -> DiamondAnalysis {
+        let mut head = self.analyse_diamond_head(bonds);
+        let mut analysis = DiamondAnalysis {
+            excited: head.excited,
+            ..DiamondAnalysis::default()
+        };
+        let marked = [a5, a6, a7, a8].into_iter().any(|g| self.marked_not_resolvable(g));
+        let mut stack = Vec::new();
+        self.store_active_bonds(a7, None, &mut stack);
+        let class = self.g_nodes[a5].identity_class;
+        let mut found: Option<Id<DNode>> = None;
+        for &h in stack.iter().rev() {
+            let other = self.g_nodes[self.other_node(h)].identity_class;
+            if other <= 0 || class != other {
+                continue;
+            }
+            if !self.analyse_diamond_bond(self.bonds[h].d_node, head.distance, &mut found) {
+                return analysis;
+            }
+        }
+        if !(self.g_parallel(a5, a7) || self.perpendicular(a5, a7) || head.v206) {
+            not_ported(
+                "get_angle_path (DCM2_find_implied_angle and the total rigid angle calculator) of analyse_diamond",
+                0x36_2c20,
+            );
+        }
+        self.analyse_diamond_fixed_sets(&mut head, [a5, a6, a7, a8], found, marked, &mut analysis);
+        analysis
+    }
+
+    /// One bond of step 3 of [`Self::analyse_diamond`] (decompiled lines 535 thru 584) with its d node `d`. The result
+    /// is `false` if the bond rejects the diamond. `found` is the d node `v45`. O(1).
+    ///
+    /// - A PARALLEL or a PERPENDICULAR: a different type of `found` rejects. Else it becomes `found`.
+    /// - An ANGLE with no variable (+128) or the type 9: a `found` rejects. Else it becomes `found`.
+    /// - A DISTANCE rejects if `distance` is `false`.
+    /// - The other types do nothing.
+    ///
+    /// # Panics
+    ///
+    /// For an ANGLE with a variable: the count of slot 309 of the g node of the variable (decompiled line 560).
+    fn analyse_diamond_bond(&self, d: Id<DNode>, distance: bool, found: &mut Option<Id<DNode>>) -> bool {
+        let kind = self.d_nodes[d].kind.0;
+        let angle = ConstraintKind::ANGLE.0;
+        let single = match kind {
+            k if k > 5 => k == D_TYPE_9,
+            4 | 5 => {
+                if found.is_some_and(|x| self.d_nodes[x].kind.0 != kind) {
+                    return false;
+                }
+                *found = Some(d);
+                return true;
+            }
+            0 => return distance,
+            k if k == angle => {
+                if self.dimension_has_variable(d) {
+                    not_ported(
+                        "slot 309 of the variable of an ANGLE in the bond loop of analyse_diamond",
+                        0x37_8ce0,
+                    );
+                }
+                true
+            }
+            _ => false,
+        };
+        if !single {
+            return true;
+        }
+        if found.is_some() {
+            return false;
+        }
+        *found = Some(d);
+        true
+    }
+
+    /// The steps of `analyse_diamond` from `LABEL_46` (decompiled lines 1296 thru 1615) on the path where `a5` and `a7`
+    /// are parallel or perpendicular, or `v206` is `true` (the type `DCM_ZD_DEFAULT` and `inserted` 0). O(b²) in the
+    /// bonds of the two lines.
+    ///
+    /// 1. F5 and F7 are the fixed sets of `a5` and `a7` ([`Self::fixed_set_node`]). With the two, refer to
+    ///    [`Self::two_fixed_lines_of_analysis`].
+    /// 2. Without `distance`: two concentric circles with a radius bond, each tangent to one of the two lines (refer to
+    ///    [`Self::concentric_tangent_circles`]), give `distance` true and `inserted` 2 (`LABEL_118`). Then with one
+    ///    fixed set F of a line: the first COINCIDENT of the other line to a point with a fixed set, from the top. The
+    ///    port stops at `DCM2_g_node_util::zero_distance_to_point` of F and that set.
+    /// 3. `LABEL_50`: two parallel lines give `inserted` 1 and the steps of `LABEL_52`. Else
+    ///    `DCM2_g_node_util::solve_to_fixed` (0x60afb0), a stop.
+    ///
+    /// # Panics
+    ///
+    /// At `solve_to_fixed`, at `zero_distance_to_point`, and for the panics of the steps.
+    fn analyse_diamond_fixed_sets(
+        &self,
+        head: &mut Head,
+        [a5, a6, a7, a8]: [Id<GNode>; 4],
+        found: Option<Id<DNode>>,
+        marked: bool,
+        analysis: &mut DiamondAnalysis,
+    ) {
+        let _ = found;
+        let f5 = self.fixed_set_node(a5, None);
+        let f7 = self.fixed_set_node(a7, None);
+        if let (Some(f5), Some(f7)) = (f5, f7) {
+            match self.two_fixed_lines_of_analysis(head, [a5, a6, a7, a8], [f5, f7]) {
+                Some(inserted) => {
+                    self.analyse_diamond_tail(head, [a5, a6, a7, a8], inserted, None, marked, analysis);
+                }
+                None => analysis.result = false,
+            }
+            return;
+        }
+        if !head.distance {
+            if self.concentric_tangent_circles(a5, a7) {
+                head.distance = true;
+                head.v206 = true;
+                self.analyse_diamond_tail(head, [a5, a6, a7, a8], 2, None, marked, analysis);
+                return;
+            }
+            if f5.is_some() || f7.is_some() {
+                let (line, _) = if f5.is_some() { (a7, f5) } else { (a5, f7) };
+                let mut stack = Vec::new();
+                self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut stack);
+                let point =
+                    stack.iter().rev().map(|&h| self.other_node(h)).find(|&g| {
+                        self.geometry(g).kind == GeometryKind::POINT && self.fixed_set_node(g, None).is_some()
+                    });
+                if point.is_some() {
+                    not_ported(
+                        "DCM2_g_node_util::zero_distance_to_point of a fixed line and a fixed point in analyse_diamond",
+                        0x37_9ac9,
+                    );
+                }
+            }
+        }
+        head.distance = self.g_parallel(a5, a7);
+        if head.distance {
+            head.v206 = true;
+            self.analyse_diamond_tail(head, [a5, a6, a7, a8], 1, None, marked, analysis);
+            return;
+        }
+        not_ported(
+            "DCM2_g_node_util::solve_to_fixed of the two lines of analyse_diamond",
+            0x60_afb0,
+        );
+    }
+
+    /// The two fixed sets F5 and F7 of the two lines in step 1 of [`Self::analyse_diamond_fixed_sets`] (decompiled
+    /// lines 1316 thru 1362), from reading. The result is `inserted`, or `None` for the result `false` of the
+    /// analysis (`LABEL_121`). O(1).
+    ///
+    /// The fixed sets of `a6` and `a8` both, or two parallel lines, give `None`. With `distance`, the result is 2
+    /// (`LABEL_118`). Else the port stops at `DCM2_lines_intersect` of F5 and F7.
+    ///
+    /// # Panics
+    ///
+    /// At `DCM2_lines_intersect`.
+    fn two_fixed_lines_of_analysis(
+        &self,
+        head: &mut Head,
+        [a5, a6, a7, a8]: [Id<GNode>; 4],
+        [_, _]: [Id<GNode>; 2],
+    ) -> Option<i32> {
+        let f6 = self.fixed_set_node(a6, None);
+        let f8 = self.fixed_set_node(a8, None);
+        if (f6.is_some() && f8.is_some()) || self.g_parallel(a5, a7) {
+            return None;
+        }
+        if head.distance {
+            head.v206 = true;
+            return Some(2);
+        }
+        not_ported(
+            "DCM2_lines_intersect of the fixed sets of the two lines of analyse_diamond",
+            0x37_9c4a,
+        )
+    }
+
+    /// The TANGENT test of step 2 of [`Self::analyse_diamond_fixed_sets`] (decompiled lines 1365 thru 1432): a circle
+    /// (the type 2 or 12) with a radius bond (the list +176 with a count, its +16) at a TANGENT of `a5`, and a circle
+    /// with a radius bond and another identity class at a TANGENT of `a7`, that are concentric (+152). Each stack is
+    /// read from the top. O(b²) in the TANGENT bonds of the two lines.
+    fn concentric_tangent_circles(&self, a5: Id<GNode>, a7: Id<GNode>) -> bool {
+        let tangent = ConstraintKind::TANGENT;
+        let (mut s5, mut s7) = (Vec::new(), Vec::new());
+        self.store_active_bonds_of_kind(a5, tangent, None, &mut s5);
+        if s5.is_empty() {
+            return false;
+        }
+        self.store_active_bonds_of_kind(a7, tangent, None, &mut s7);
+        if s7.is_empty() {
+            return false;
+        }
+        let radial = |g: Id<GNode>| {
+            let node = &self.g_nodes[g];
+            matches!(self.geometry(g).kind.0, 2 | 12)
+                && node.radius_bonds.is_some()
+                && node.radius_bond_counts.0[0] != 0
+        };
+        s5.iter()
+            .rev()
+            .map(|&h| self.other_node(h))
+            .filter(|&g| radial(g))
+            .any(|c5| {
+                s7.iter().rev().map(|&h| self.other_node(h)).any(|c7| {
+                    let class = self.g_nodes[c7].identity_class;
+                    (class <= 0 || class != self.g_nodes[c5].identity_class) && radial(c7) && self.concentric(c5, c7)
+                })
+            })
+    }
+
+    /// `LABEL_52` and the end of `analyse_diamond` (decompiled lines 1616 thru 1752), from reading. `inserted` is the
+    /// type of the earlier steps (1 for two parallel lines, 2 for two fixed or concentric ones) and `function` the
+    /// function of `v212`. O(b²) in the bonds of the start and the end.
+    ///
+    /// 1. A start that is a circle (the type 2 or 12): `circles_and_lines_have_same_singular_tangent_points`, a stop.
+    /// 2. The fixed sets of the start and of the end both: concentric (+152) ends give the result `false`. Else the
+    ///    port stops at the value reads of the two sets (decompiled lines 1635 thru 1670).
+    /// 3. `points_tan_and_coi_to_circle` of the start and the end, two times ([`Self::points_tan_and_coi_to_circle`]).
+    ///    With `true`, the type is `DCM_ZD_POINTS`.
+    /// 4. Else `implied_pp_min_dist_static` (0x378b90), a stop at `implied_pp_min_dist_core` (0x377720).
+    /// 5. With `distance` (`v19`): the type `inserted` equal to the type rejects the diamond. With `v206` (and no
+    ///    same singular tangent points, which these paths do not set), the rejection first calls the function of
+    ///    `v212` and the implied function, and writes the stack `a11` and the output `a10`: a stop. Else, with `v203`,
+    ///    the result is `false`, and the type is `(inserted != 1) + 1`.
+    /// 6. Without `distance`: `v203` rejects the diamond. Else the type is `(inserted != 1) + 1` for an `inserted`
+    ///    that is not 0, and `(type != 2) + 1` for a type that is not 0.
+    /// 7. `inconsistent_effectively_fixed` of the four nodes gives `false` in the port (refer to
+    ///    `zero_triangle_fixed_infos`), thus the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// At the stops of the steps, and for the path of step 5 with the type equal to `inserted` and `v206` (the stack
+    /// of `a11` and the output `a10`).
+    fn analyse_diamond_tail(
+        &self,
+        head: &Head,
+        [_, a6, _, a8]: [Id<GNode>; 4],
+        inserted: i32,
+        function: Option<u32>,
+        marked: bool,
+        analysis: &mut DiamondAnalysis,
+    ) {
+        let _ = function;
+        if matches!(self.geometry(a6).kind.0, 2 | 12) {
+            not_ported(
+                "circles_and_lines_have_same_singular_tangent_points in analyse_diamond",
+                0x36_6050,
+            );
+        }
+        let f6 = self.fixed_set_node(a6, None);
+        let f8 = self.fixed_set_node(a8, None);
+        if f6.is_some() && f8.is_some() {
+            if self.concentric(a6, a8) {
+                analysis.result = false;
+                return;
+            }
+            not_ported(
+                "the value reads of the fixed sets of the start and the end in analyse_diamond",
+                0x37_92d3,
+            );
+        }
+        if !(self.points_tan_and_coi_to_circle(a6, a8) || self.points_tan_and_coi_to_circle(a8, a6)) {
+            not_ported(
+                "DCM2_pp_distanced_checker::implied_pp_min_dist_core of analyse_diamond",
+                0x37_7720,
+            );
+        }
+        let mut kind = ZD_POINTS;
+        if head.distance {
+            if inserted == kind {
+                if head.v206 {
+                    not_ported(
+                        "the stack a11 and the output a10 of analyse_diamond with the type of the earlier steps",
+                        0x37_8ce0,
+                    );
+                }
+                analysis.result = false;
+                return;
+            }
+            if marked {
+                analysis.result = false;
+                return;
+            }
+            kind = i32::from(inserted != 1) + 1;
+        } else {
+            if marked {
+                analysis.result = false;
+                return;
+            }
+            if inserted != 0 {
+                kind = i32::from(inserted != 1) + 1;
+            } else if kind != 0 {
+                kind = i32::from(kind != ZD_POINTS) + 1;
+            }
+        }
+        analysis.kind = kind;
+        analysis.result = true;
+    }
+
+    /// `points_tan_and_coi_to_circle(a1, a2)` (0x368670, static): `false` if `a1` or `a2` is not a point. Else each
+    /// COINCIDENT of `a1` to a line, and each TANGENT of that line to a circle (the type 2 or 12), both from the top
+    /// of the stack. O(b²) in the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For such a circle: `implied_non_zero_radius` (0x368190) asks slot 472 of the circle, thus the frustum function
+    /// `circle_allow_zero_radius`.
+    fn points_tan_and_coi_to_circle(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+        if !point(a1) || !point(a2) {
+            return false;
+        }
+        let mut coincident = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut coincident);
+        for &h in coincident.iter().rev() {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            let mut tangent = Vec::new();
+            self.store_active_bonds_of_kind(line, ConstraintKind::TANGENT, None, &mut tangent);
+            if tangent
+                .iter()
+                .any(|&t| matches!(self.geometry(self.other_node(t)).kind.0, 2 | 12))
+            {
+                not_ported(
+                    "implied_non_zero_radius of a circle in points_tan_and_coi_to_circle",
+                    0x36_8190,
+                );
+            }
+        }
+        false
+    }
+
+    /// `marked_not_resolvable(g)` (0x3635d0, static): `g` or one of its identicals (`stack_identicals`, through the
+    /// active identity bonds) has the internal status 2 (`DCM2_s_node::status`). O(n + b) in the identicals.
+    fn marked_not_resolvable(&self, g: Id<GNode>) -> bool {
+        let mut identicals = std::collections::HashSet::new();
+        self.flag_active_identicals(g, &mut identicals);
+        identicals.into_iter().any(|x| self.s_status(x) == 2)
+    }
+
+    /// `on_fixed(h)` (0x362bd0, static): `true` if the two ends of `h` are fixed (+140 is 0), else slot 262
+    /// (`internal_to_set`) of the d node of `h`. O(1).
+    fn on_fixed(&self, h: Id<Bond>) -> bool {
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        if fixed(self.bonds[h].g_node) && fixed(self.other_node(h)) {
+            return true;
+        }
+        self.internal_to_set(self.bonds[h].d_node)
+    }
+
+    /// `requires_move(a1, a2)` (0x3665f0, static), not the function of the same name at 0xa269b0. The result is 0 if
+    /// the other node of `a1` is not a point, if the node of `a1` is not a fixed line, or if the other node of `a2` is
+    /// not fixed. Else the port stops at the distance reads of the two points (slot 50 and
+    /// `DCM2_gm_distance_to_point`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// At the distance reads.
+    fn diamond_requires_move(&self, a1: Id<Bond>, a2: Id<Bond>) -> i32 {
+        let point = self.other_node(a1);
+        let line = self.bonds[a1].g_node;
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        if self.geometry(point).kind != GeometryKind::POINT
+            || self.geometry(line).kind != GeometryKind::LINE
+            || !fixed(line)
+            || !fixed(self.other_node(a2))
+        {
+            return 0;
+        }
+        not_ported(
+            "the distance reads of requires_move of two bonds in impose_coincidents_from_stacks",
+            0x36_65f0,
+        )
+    }
+
+    /// `DCM2_zero_diamonds::distanced_lines(a1, a2)` (0x368f00): `true` if `a2` is possibly fixed or distanced
+    /// ([`Self::possibly_fixed_or_distanced`], the flags +48 and +1128) and [`Self::distanced_via_coi_point`] of `a1`
+    /// and `a2` is `true`, or if the same holds with `a1` and `a2` in the other order. O(b²).
+    fn distanced_lines(&self, zd: &mut ZeroDiamonds, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        (self.possibly_fixed_or_distanced(zd, a2) && self.distanced_via_coi_point(a1, a2))
+            || (self.possibly_fixed_or_distanced(zd, a1) && self.distanced_via_coi_point(a2, a1))
+    }
+
+    /// `distanced_via_coi_point(a1, a2)` (0x362cd0, static): `false` if the parallel class (+148) of `a2` is 0. Else
+    /// for each COINCIDENT of `a1` to a point P, and each COINCIDENT of P to a line L of the parallel class of `a2`
+    /// that is not identical to `a1` or `a2`, `DCM2_g_node::distanced_from(L, a2, stack)`. O(b²).
+    ///
+    /// # Panics
+    ///
+    /// At `distanced_from`, which is not in the port.
+    fn distanced_via_coi_point(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let class = self.g_nodes[a2].classes[0];
+        if class == 0 {
+            return false;
+        }
+        let coincident = ConstraintKind::COINCIDENT;
+        let mut points = Vec::new();
+        self.store_active_bonds_of_kind(a1, coincident, None, &mut points);
+        for &h in points.iter().rev() {
+            let point = self.other_node(h);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let mut lines = Vec::new();
+            self.store_active_bonds_of_kind(point, coincident, None, &mut lines);
+            for &k in lines.iter().rev() {
+                let line = self.other_node(k);
+                let c = self.g_nodes[line].identity_class;
+                let identical = c > 0 && (c == self.g_nodes[a1].identity_class || c == self.g_nodes[a2].identity_class);
+                if self.geometry(line).kind != GeometryKind::LINE || identical || self.g_nodes[line].classes[0] != class
+                {
+                    continue;
+                }
+                not_ported("DCM2_g_node::distanced_from of distanced_via_coi_point", 0x36_2cd0);
+            }
+        }
+        false
+    }
+
+    /// `DCM2_zero_diamonds::analyse_ambiguous(a1, a2, a3, a4, &type)` (0x369560) with the lines `a1` and `a3` and the
+    /// points `a2` and `a4`: the answer of the application and the type of `analyse_ambiguous_by_dcm` (the output
+    /// `type`). O(n + b) in the identicals.
+    ///
+    /// # Panics
+    ///
+    /// The port stops at the entry: `get_application_gnode` (0x606de0), `analyse_ambiguous_by_dcm` (0x3691b0), and
+    /// the frustum function `resolve_zero_diamond`.
+    fn analyse_ambiguous(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> (i32, i32) {
+        let _ = (a1, a2, a3, a4, D_IDENTITY);
+        not_ported(
+            "DCM2_zero_diamonds::analyse_ambiguous with analyse_ambiguous_by_dcm and resolve_zero_diamond",
+            0x36_9560,
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use crate::model::arena::Id;
+    use crate::system::System;
+    use crate::system::nodes::GNode;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The zero diamond of the generated model of the seed 3638: the points 1 and 2 are each on the two lines 3 and 4,
+    /// which are not parallel. Each node has its own identity class.
+    fn points() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let shapes = [
+            Shape::Point([0.3, 0.7]),
+            Shape::Point([0.24, 1.21]),
+            Shape::Line([0.3, 0.7], [-0.06, 0.49]),
+            Shape::Line([0.42, 0.67], [-0.04, 2.75]),
+        ];
+        for (a, shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        for (a, x, y) in [(10, g[0], g[2]), (11, g[1], g[2]), (12, g[0], g[3]), (13, g[1], g[3])] {
+            s.app.dimensions.insert(a, (DType::Coincident, 0.0));
+            let d = s.add_d(AppPtr::from_addr(a), x, y).expect("a constraint");
+            s.activate(d);
+        }
+        for (&x, class) in g.iter().zip([1, 2, 3, 4]) {
+            s.g_nodes[x].identity_class = class;
+        }
+        (s, g)
+    }
+
+    #[test]
+    fn a_line_with_no_identical_line_is_the_directly_constrained_line() {
+        let (s, g) = points();
+        assert_eq!(s.find_directly_constrained_line(g[2], g[3], g[0], g[1]), g[2]);
+        assert_eq!(s.find_directly_constrained_line(g[3], g[2], g[0], g[1]), g[3]);
+    }
+
+    #[test]
+    fn the_search_finds_one_diamond_of_two_points() {
+        let (s, g) = points();
+        let zd = s.find_zero_diamonds(&g);
+        assert_eq!(zd.stacks.iter().map(Vec::len).collect::<Vec<_>>(), [1, 1, 1, 1]);
+    }
+
+    #[test]
+    #[should_panic(expected = "get_angle_path (DCM2_find_implied_angle and the total rigid angle calculator)")]
+    fn two_lines_that_are_not_parallel_stop_at_the_angle_path() {
+        let (mut s, g) = points();
+        let main = s.main;
+        s.find_all_diamonds(main, &g, false);
+    }
+
+    #[test]
+    #[should_panic(expected = "implied_pp_min_dist_core of analyse_diamond (0x377720)")]
+    fn two_parallel_lines_stop_at_the_distance_checker() {
+        let (mut s, g) = points();
+        for &line in &g[2..] {
+            s.g_nodes[line].classes[0] = 5;
+        }
+        let main = s.main;
+        s.find_all_diamonds(main, &g, false);
+    }
+}

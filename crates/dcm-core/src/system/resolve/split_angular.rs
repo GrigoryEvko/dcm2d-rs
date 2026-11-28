@@ -42,7 +42,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::options::keys;
 use crate::system::failure::rig::geometries_parallel;
-use crate::system::nodes::{Bond, DNode, GNode, Geometry};
+use crate::system::nodes::{Bond, DNode, GNode, Geometry, VNode};
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
 
@@ -305,19 +305,218 @@ impl<F: Application> System<F> {
     /// 0x10 and the result 1 of `local_total_constraints`. The bit 3 in the port at step 538 (abort 2920) came from
     /// the jiggle of the lines that are parallel to a split child of a fixed line (refer to `par_or_perp.rs`).
     ///
+    /// The original calls `local_total_constraints` (0xb4a190) also without bit 3. That function only reads, thus the
+    /// port calls it only with bit 3. Measured with `gdb` (a census of the return sites) in the 16 smallest generated
+    /// COMSOL models that stopped at bit 3: 24 calls give 0 (22 times) or 1 (2 times), and `make_under_defined` does not
+    /// occur.
+    ///
     /// # Panics
     ///
-    /// For an angular child with bit 3 of +508: `local_total_constraints` (0xb4a190) and `make_under_defined` come
-    /// with task G.7.
+    /// For an angular child with bit 3 of +508 and the result 1: `make_under_defined(this, 16)` (0x60b8a0),
+    /// `check_support_statuses` (0xb4f090, with `DCM2_ud_wd::verify_support_statuses`), and the p nodes come with task
+    /// G.7. For the panics of `local_total_constraints`: a cf node, a directed distance, an internal equal dimension
+    /// or distance, a star or p node d node, the types 15 and 24, and `c_l_topology_ok`.
     pub fn check_solved_status(&self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
-        if node.angular.is_none() {
+        if node.angular.is_none() || node.underdefined & UNDER_DEFINED_BIT_3 == 0 {
             return;
         }
         assert!(
-            node.underdefined & UNDER_DEFINED_BIT_3 == 0,
-            "DCM2_angular_g_node::check_solved_status (0xb4f120) with bit 3 of +508 comes with task G.7"
+            self.local_total_constraints(g) != 1,
+            "make_under_defined (0x60b8a0) and check_support_statuses (0xb4f090) of \
+             DCM2_angular_g_node::check_solved_status (0xb4f120) come with task G.7"
         );
+    }
+
+    /// `DCM2_ud_wd::local_total_constraints(stack)` (0xb4a190) of the ud wd object of `g`: the sum of
+    /// [`Self::freedoms_removed`] of the bonds of `g` and its identicals. O(n·b) in the identicals and their bonds.
+    ///
+    /// 1. `DCM2_g_node_util::stack_identicals(g, stack, null, true, false, false, true)` (0x60b6c0): `g` and the nodes
+    ///    of its active identity bonds, depth first. The sum does not depend on the sequence.
+    /// 2. For each identical I: its bonds from the head, up to the first passive bond. A d node with the internal
+    ///    status 14 or 15, slot 82 (`prune_angle_component`, the base gives 0), slot 109 (`a_scaling_bond`, the base
+    ///    gives 0), or [`Self::ud_wd_ignore_bond`] gives nothing. Each other d node adds `freedoms_removed(I, d)`.
+    /// 3. The radius bonds of I (+176), up to the first passive bond: an r node with the status 14 or 15 gives
+    ///    nothing. Each other r node adds 1, or with a variable (`variable_g`) 1 only if the variable has the status 12.
+    /// 4. The cf list of I (+344): a stop for a geometry with a cf node.
+    ///
+    /// The original also pushes each node with a result more than 0 onto `stack`, which no caller reads.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a cf node (the terms of an equation or the equations of a variable), and for the panics of
+    /// the steps.
+    fn local_total_constraints(&self, g: Id<GNode>) -> i32 {
+        let mut identicals = std::collections::HashSet::new();
+        self.flag_active_identicals(g, &mut identicals);
+        let mut total = 0;
+        for x in identicals {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+                if self.bonds[h].passive {
+                    break;
+                }
+                let d = self.bonds[h].d_node;
+                if matches!(self.d_status(d), 14 | 15) || self.ud_wd_ignore_bond(d) {
+                    continue;
+                }
+                total += self.freedoms_removed(x, d);
+            }
+            if let Some(list) = self.g_nodes[x].radius_bonds {
+                for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                    if self.radius_bonds[h].passive {
+                        break;
+                    }
+                    let r = self.radius_bonds[h].r_node;
+                    let state = self.globals.apply_state.0;
+                    if matches!(
+                        self.r_nodes[r].s_status[crate::system::edit::status_slot(state)],
+                        14 | 15
+                    ) {
+                        continue;
+                    }
+                    let variable = self.v_variable_g(VNode::R(r));
+                    total += i32::from(variable.is_none_or(|v| self.s_status(v) == 12));
+                }
+            }
+            let terms = self
+                .e_nodes
+                .iter()
+                .any(|(_, e)| e.terms.iter().any(|t| t.variable == x));
+            let equations = self.g_nodes[x]
+                .public_variable
+                .as_ref()
+                .is_some_and(|v| !v.equations.is_empty());
+            assert!(
+                !terms && !equations,
+                "the cf list (+344) of DCM2_ud_wd::local_total_constraints (0xb4a190) comes with task G.7"
+            );
+        }
+        total
+    }
+
+    /// `DCM2_ud_wd::ignore_bond(d, prev)` (0xb4a7f0 and its part 0xb475b0) of a d node with no status 14 or 15:
+    /// `true` for an identity d node (bit 0 of +296), for two passive bonds (the base slot 106, `passive`), for two
+    /// ends of one identity class (+144, more than 0), and for a DISTANCE with `replaced_by` (the d node +272) that is
+    /// not the d node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node of a directed distance (the chain +272 of `replaced_by`), and for an internal equal dimension
+    /// (`DCM2_equal_size::defining` and `DCM2_hes_node::dimension_node`).
+    fn ud_wd_ignore_bond(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let [h1, h2] = node.bonds;
+        if node.flags & 1 != 0 || (self.bonds[h1].passive && self.bonds[h2].passive) {
+            return true;
+        }
+        let class = self.g_nodes[self.bonds[h1].g_node].identity_class;
+        if class > 0 && class == self.g_nodes[self.bonds[h2].g_node].identity_class {
+            return true;
+        }
+        if node.kind.0 == 0 {
+            assert!(
+                node.directed_class.is_none(),
+                "DCM2_d_node::replaced_by (0x4082c0) of a directed distance in DCM2_ud_wd::ignore_bond (0xb475b0) \
+                 comes with task G.7"
+            );
+        }
+        assert!(
+            !self.an_internal_equal_dimension(d),
+            "the equal size of an internal equal dimension in DCM2_ud_wd::ignore_bond (0xb475b0) comes with task G.7"
+        );
+        false
+    }
+
+    /// `DCM2_ud_wd::freedoms_removed(g, d)` (0xb49020) of a d node of a bond of `g`: the rows (+248, slot 64
+    /// `n_constraints`) if the d node removes freedoms of `g`, else 0. O(1).
+    ///
+    /// The other end E is the node of the second bond, or of the first bond if E has the identity class (+144, more
+    /// than 0) of `g`.
+    ///
+    /// - A dimension (`a_dimension`, the types 0, 1, 3, 8, 10, 11, and others): an internal equal distance is a stop.
+    ///   `an_internal_equal_derivative` (0x40b710) gives `false` in the port (the handler +288 of a d node gives no
+    ///   slot 6). A variable with a status other than 12 gives 0. Then E with the status 12 gives the rows, else 0.
+    /// - A PARALLEL or a PERPENDICULAR: with bit 13 of the under-defined bits of E (+508), bits 15 or 18, or no bit
+    ///   of 0x230000, give 0. Without bit 13, bit 3 gives 0. Then E with the status 11, 12, or 13 gives the rows.
+    /// - The type 12: bit 0 of +508 of E gives 0. Then as for a PARALLEL.
+    /// - The star types 40, 41, 47, 48, and the type 46: a stop.
+    /// - The other types: the types 15 and 24 are a stop (`dependee`). E with the status 12 gives the rows. Else a
+    ///   type that is not CONCENTRIC gives 0. A CONCENTRIC of a circle `g` and a point E: the COINCIDENT bonds of E to
+    ///   lines (from the top), and a line with the status 12 needs `c_l_topology_ok` (0xb48de0), a stop.
+    ///
+    /// # Panics
+    ///
+    /// At the stops.
+    fn freedoms_removed(&self, g: Id<GNode>, d: Id<DNode>) -> i32 {
+        let node = &self.d_nodes[d];
+        let rows = node.rows;
+        let kind = node.kind.0;
+        let [h1, h2] = node.bonds;
+        let class = self.g_nodes[g].identity_class;
+        let mut e = self.bonds[h2].g_node;
+        if self.g_nodes[e].identity_class > 0 && self.g_nodes[e].identity_class == class {
+            e = self.bonds[h1].g_node;
+        }
+        let status = self.s_status(e);
+        if crate::numeric::cache::a_dimension(node.kind) {
+            assert!(
+                !self.an_internal_equal_distance(d),
+                "the hes nodes of an internal equal distance in DCM2_ud_wd::freedoms_removed (0xb49020) come with task \
+                 G.7"
+            );
+            if self.v_variable_g(VNode::D(d)).is_some_and(|v| self.s_status(v) != 12) {
+                return 0;
+            }
+            return if status == 12 { rows } else { 0 };
+        }
+        let solved = |rows: i32| if (11..=13).contains(&status) { rows } else { 0 };
+        let bits = self.g_nodes[e].underdefined;
+        match kind {
+            4 | 5 => {
+                let rejected = if bits & 0x2000 != 0 {
+                    bits & 0x4_8000 != 0 || bits & 0x23_0000 == 0
+                } else {
+                    bits & 8 != 0
+                };
+                if rejected { 0 } else { solved(rows) }
+            }
+            12 => {
+                if bits & 1 != 0 {
+                    0
+                } else {
+                    solved(rows)
+                }
+            }
+            40 | 41 | 46 | 47 | 48 => panic!(
+                "the star or p node d node of the type {kind} in DCM2_ud_wd::freedoms_removed (0xb49020) comes with \
+                 task G.7"
+            ),
+            15 | 24 => panic!(
+                "DCM2_d_node::dependee of the type {kind} in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task \
+                 G.7"
+            ),
+            _ if status == 12 => rows,
+            _ if kind != ConstraintKind::CONCENTRIC.0 => 0,
+            _ => {
+                let circle = matches!(self.geometry(g).kind.0, 2 | 12);
+                if !circle || self.geometry(e).kind != GeometryKind::POINT {
+                    return 0;
+                }
+                let mut stack = Vec::new();
+                self.store_active_bonds_of_kind(e, ConstraintKind::COINCIDENT, None, &mut stack);
+                let solved_line = stack
+                    .iter()
+                    .rev()
+                    .map(|&h| self.other_node(h))
+                    .any(|l| self.geometry(l).kind == GeometryKind::LINE && self.s_status(l) == 12);
+                assert!(
+                    !solved_line,
+                    "DCM2_ud_wd::c_l_topology_ok (0xb48de0) of DCM2_ud_wd::freedoms_removed (0xb49020) comes with task \
+                     G.7"
+                );
+                0
+            }
+        }
     }
 
     /// The panic of `process_unresolved` (slot 203) of an angular child in `unresolved_list`
@@ -596,11 +795,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_angular_g_node::check_solved_status (0xb4f120) with bit 3 of +508")]
-    fn check_solved_status_with_bit_3_stops() {
+    fn check_solved_status_with_bit_3_counts_the_constraints_of_the_child() {
         let (mut s, _, child) = split();
         s.g_nodes[child].underdefined = 8;
-        s.check_solved_status(child);
+        assert_eq!(s.local_total_constraints(child), 0, "no end of a bond is solved");
+        let ids: Vec<Id<GNode>> = s.g_nodes.iter().map(|(g, _)| g).collect();
+        for g in ids {
+            s.g_nodes[g].s_status = [12; 3];
+            s.g_nodes[g].underdefined = 0;
+        }
+        s.g_nodes[child].underdefined = 8;
+        let total = s.local_total_constraints(child);
+        assert_eq!(
+            total, 2,
+            "a row for each of the two PARALLEL bonds of the child to a solved end"
+        );
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.check_solved_status(child)));
+        assert_eq!(
+            result.is_err(),
+            total == 1,
+            "only the result 1 stops at make_under_defined"
+        );
     }
 
     #[test]

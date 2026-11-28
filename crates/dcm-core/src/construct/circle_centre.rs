@@ -10,7 +10,10 @@ use dcm_types::enums::HalfSpace;
 use super::bond::BondData;
 use super::geometry::BondGeometry;
 use crate::branch::jbe;
-use crate::measure::dimension_points::{HelpVector, dm_circle_radius, dm_measures_ok, get_dimension_points};
+use crate::measure::correct_points::PointTolerances;
+use crate::measure::dimension_points::{
+    HelpVector, dm_circle_radius, dm_measures_ok_with_points, get_dimension_points_with_tolerances,
+};
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
@@ -61,23 +64,24 @@ pub fn then_offset_1(t: &mut Transform2d, delta: f64) {
 
 /// The dimension points of a bond: `DCM2_bond_data::get_help_points(h1, h2)` (0x2be220). O(1).
 ///
-/// With the order byte (+40), [`get_dimension_points`] takes the geometry that moves with h1 first, and the partner
-/// with h2. Without it, the partner with h2 goes first. The root is the root argument (+44). The result is `true` for
-/// a result other than 0.
+/// With the order byte (+40), `DCM2_get_dimension_points` ([`get_dimension_points_with_tolerances`]) takes the
+/// geometry that moves with h1 first, and the partner with h2. Without it, the partner with h2 goes first. The root is
+/// the root argument (+44). The tolerances come from the globals of the bond. The result is `true` for a result other
+/// than 0.
 ///
 /// # Panics
 ///
 /// If the bond has no geometry that moves, no partner, or no dimension data (the original reads a null pointer), and
-/// for the panics of [`get_dimension_points`].
+/// for the panics of [`get_dimension_points_with_tolerances`].
 pub fn get_help_points(b: &BondData, h1: &mut HelpVector, h2: &mut HelpVector) -> bool {
     let data = b
         .dimension
         .expect("get_help_points (0x2be220) reads the dimension data of the bond (+16)");
-    let (view, linear, root) = (b.view(), b.globals.linear, b.root_argument);
+    let (view, root, tol) = (b.view(), b.root_argument, point_tolerances(b));
     let r = if b.order {
-        get_dimension_points(b.moving(), b.fixed(), &data, root, h1, h2, view, linear)
+        get_dimension_points_with_tolerances(b.moving(), b.fixed(), &data, root, h1, h2, view, tol)
     } else {
-        get_dimension_points(b.fixed(), b.moving(), &data, root, h2, h1, view, linear)
+        get_dimension_points_with_tolerances(b.fixed(), b.moving(), &data, root, h2, h1, view, tol)
     };
     r != 0
 }
@@ -85,13 +89,13 @@ pub fn get_help_points(b: &BondData, h1: &mut HelpVector, h2: &mut HelpVector) -
 /// Return `true` if the measure of the bond agrees with its value: `DCM2_bond_data::measures_ok(magnitude)`
 /// (0x2bea80). O(1).
 ///
-/// A bond with no geometry that moves, no partner, or no dimension data gives `true`. Else [`dm_measures_ok`] with
-/// the root argument (+44) and the order byte (+40). Its argument `help` is `true` if a half space (+112 or +116) is
-/// specified.
+/// A bond with no geometry that moves, no partner, or no dimension data gives `true`. Else `DCM2_dm_measures_ok`
+/// ([`dm_measures_ok_with_points`]) with the root argument (+44), the order byte (+40), and the tolerances of the
+/// globals of the bond. Its argument `help` is `true` if a half space (+112 or +116) is specified.
 ///
 /// # Panics
 ///
-/// For the panics of [`dm_measures_ok`].
+/// For the panics of [`dm_measures_ok_with_points`].
 #[must_use]
 pub fn measures_ok(b: &BondData, magnitude: bool) -> bool {
     let (Some(g), Some(f), Some(data)) = (b.moving, b.fixed, b.dimension) else {
@@ -99,7 +103,7 @@ pub fn measures_ok(b: &BondData, magnitude: bool) -> bool {
     };
     let help = b.half_spaces != [HalfSpace::NotSpecified; 2];
     let resolutions = (b.globals.linear, b.globals.angular);
-    dm_measures_ok(
+    dm_measures_ok_with_points(
         &g,
         &f,
         &data,
@@ -109,7 +113,19 @@ pub fn measures_ok(b: &BondData, magnitude: bool) -> bool {
         help,
         b.view(),
         resolutions,
+        Some(point_tolerances(b)),
     )
+}
+
+/// The tolerances of the help points of a bond: the linear resolution, the linear accuracy, the byte +136 of the g2
+/// globals, and option 17401, from the globals of the bond. O(1).
+fn point_tolerances(b: &BondData) -> PointTolerances {
+    PointTolerances {
+        linear: b.globals.linear,
+        accuracy: b.globals.accuracy,
+        prepare_undone: b.globals.prepare_undone,
+        circle_help_points: b.globals.circle_help_points,
+    }
 }
 
 /// Move a circle to a centre and to the radius of one bond: `DCM2_t_c_cp_1d(centre, b, T)` (0x2e3de0). The function
