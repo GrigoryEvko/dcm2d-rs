@@ -110,7 +110,56 @@ fn the_pair_bonds_of_the_point_2_are_its_distance_bond() {
     );
     let d40 = d40.expect("the type 40 d node");
     assert_eq!(s.bonds[s.d_nodes[d40].bonds[0]].g_node, g[1]);
-    assert!(!s.pair_coupled_angles(&stack));
+    assert!(!s.pair_coupled_angles(&stack, d40));
+    assert!(s.symmetry_axis(d40).is_some(), "the axis of the star");
+}
+
+/// The points 1 and 2 on the parallel fixed lines 3 and 4 (two COINCIDENT d nodes), the fixed axis 5 with the
+/// direction `axis`, and a SYMMETRIC d node of the points about the axis. The three lines have the parallel class 7.
+/// The result is the system, the stack of the two bonds of the points (the top is the last item), and the SYMMETRIC.
+fn coupled_system(axis: [f64; 2]) -> (System<TestApp>, Vec<Id<Bond>>, Id<DNode>) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Point([0.0, 0.0]));
+    s.app.shapes.insert(2, Shape::Point([0.0, 1.0]));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.shapes.insert(4, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+    s.app.shapes.insert(5, Shape::Line([0.0, 0.0], axis));
+    s.app.dimensions.insert(10, (DType::Coincident, 0.0));
+    s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+    s.app.dimensions.insert(12, (DType::Symmetric, 0.0));
+    let g: Vec<_> = (1..=5).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    let c1 = s.add_d(AppPtr::from_addr(10), g[0], g[2]).expect("a coincident");
+    let c2 = s.add_d(AppPtr::from_addr(11), g[1], g[3]).expect("a coincident");
+    let symmetric = s
+        .add_d3(AppPtr::from_addr(12), g[0], g[1], g[4])
+        .expect("two points and an axis");
+    for &line in &g[2..] {
+        s.g_nodes[line].classes[0] = 7;
+        s.g_nodes[line].fixed = crate::system::nodes::FixedState::FIXED;
+    }
+    let stack = vec![bond_on(&s, c1, g[0]), bond_on(&s, c2, g[1])];
+    (s, stack, symmetric)
+}
+
+#[test]
+fn two_points_on_parallel_lines_are_coupled_if_the_axis_is_perpendicular_to_the_lines() {
+    let (s, stack, symmetric) = coupled_system([0.0, 1.0]);
+    assert!(s.symmetry_axis(symmetric).is_some());
+    assert!(s.pair_coupled_angles(&stack, symmetric), "the dot product 0");
+    let (s, stack, symmetric) = coupled_system([1.0, 0.0]);
+    assert!(!s.pair_coupled_angles(&stack, symmetric), "the dot product 1");
+    assert!(!s.pair_coupled_angles(&stack[..1], symmetric), "one point on a line");
+}
+
+#[test]
+fn the_fixed_direction_is_the_direction_of_a_fixed_line_with_a_parallel_class() {
+    let (mut s, stack, _) = coupled_system([0.0, 1.0]);
+    let point = s.bonds[stack[0]].g_node;
+    let line = s.other_node(stack[0]);
+    assert_eq!(s.fixed_direction(point), None, "a point");
+    assert_eq!(s.fixed_direction(line), Some(Vec2::new(1.0, 0.0)));
+    s.g_nodes[line].classes[0] = 0;
+    assert_eq!(s.fixed_direction(line), None, "no parallel class");
 }
 
 #[test]
