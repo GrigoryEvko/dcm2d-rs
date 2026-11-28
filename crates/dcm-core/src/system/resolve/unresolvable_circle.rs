@@ -1,6 +1,7 @@
-//! The test of a circle with three supports in `resolve_level` (task K.5, part n): `DCM2_unresolvable_circle`
-//! (0xb65ac0), with `cp_pl_l_unresolvable` (0xb64860), `DCM2_variable_circle_set_g_g_g_root` (0x9474c0), and
-//! `DCM2_g_node::add_support_relationships` (0x904cf0).
+//! The test of a circle with three supports in `resolve_level` (task K.5, parts n and y): `DCM2_unresolvable_circle`
+//! (0xb65ac0), with `cp_pl_l_unresolvable` (0xb64860), `cp_pp_l_unresolvable` (0xb64b60), `cp_ll_l_unresolvable`
+//! (0xb64340), `DCM2_variable_circle_set_g_g_g_root` (0x9474c0), and `DCM2_g_node::add_support_relationships`
+//! (0x904cf0).
 //!
 //! Measured with `gdb` in `x2_comsol_model1` (step 762): the full scenario calls 0xb65ac0 and 0x9474c0 one time
 //! each. The circle of the arc has a COINCIDENT of its centre point to the line 18, the TANGENT to the line 7, and a
@@ -18,10 +19,12 @@ use dcm_frustum::app::Application;
 use super::{is_circle, not_in_slice};
 use crate::construct::bond::BondData;
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry, SupportRelationship};
+use crate::construct::midstar::lines_intersect;
+use crate::measure::roots::LineRoot;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::nodes::{Bond, FixedState, GNode};
 use crate::system::type_classes::{GComp, TypeClass};
 
 /// The d node type `MIDSTAR_END` (47).
@@ -106,14 +109,14 @@ impl<F: Application> System<F> {
     ///   C(o1, o3), and C(o2, o3).
     /// - A code with two bonds that are not to the centre and a bond to the centre: R if the two types agree with the
     ///   table of the code (for example 614656: t2 = t3 = 6), else `true`.
-    /// - A code with a point, a line, and a line: `cp_pl_l_unresolvable`, `cp_pp_l_unresolvable`, or
-    ///   `cp_ll_l_unresolvable` of the bonds in the sequence of the code. `true` if it is `true`, else R.
+    /// - A code with a point, a line, and a line: [`Self::cp_pl_l_unresolvable`], [`Self::cp_pp_l_unresolvable`], or
+    ///   [`Self::cp_ll_l_unresolvable`] of the bonds in the sequence of the code. `true` if it is `true`, else R.
     /// - Each other code: R.
     ///
     /// # Panics
     ///
-    /// For the codes of `cp_pp_l_unresolvable` (0xb64b60) and `cp_ll_l_unresolvable` (0xb64340), which are not
-    /// ported (task K.5). As [`Self::cp_pl_l_unresolvable`] and [`Self::variable_circle_set_g_g_g_root`].
+    /// As [`Self::cp_pp_l_unresolvable`], [`Self::cp_ll_l_unresolvable`], and
+    /// [`Self::variable_circle_set_g_g_g_root`].
     fn unresolvable_circle_code(
         &mut self,
         g: Id<GNode>,
@@ -124,12 +127,6 @@ impl<F: Application> System<F> {
     ) -> bool {
         let [h1, h2, h3] = h;
         let [t1, t2, t3] = t;
-        let pp_l = |_: [Id<Bond>; 3]| -> bool {
-            not_in_slice("cp_pp_l_unresolvable of DCM2_unresolvable_circle", 0xb6_4b60, "K.5")
-        };
-        let ll_l = |_: [Id<Bond>; 3]| -> bool {
-            not_in_slice("cp_ll_l_unresolvable of DCM2_unresolvable_circle", 0xb6_4340, "K.5")
-        };
         // `true` without the root, or `false` for the root.
         let early = match code {
             0 => self.concentric(o[0], o[1]) || self.concentric(o[0], o[2]) || self.concentric(o[1], o[2]),
@@ -139,40 +136,44 @@ impl<F: Application> System<F> {
             614_656 => !(t3 == 6 && t2 == 6),
             614_657 => !(t2 == 6 && t3 == 7),
             614_684 => !(t3 == 6 && t2 == 7),
-            615_440 => pp_l([h2, h3, h1]),
+            615_440 => self.cp_pp_l_unresolvable([h2, h3, h1]),
             615_441 => self.cp_pl_l_unresolvable([h2, h3, h1]),
             615_468 => self.cp_pl_l_unresolvable([h3, h2, h1]),
-            615_469 => ll_l([h2, h3, h1]),
+            615_469 => self.cp_ll_l_unresolvable(g, [h2, h3, h1]),
             1_229_312 => !(t1 == 6 && t3 == 6),
             1_229_313 => !(t1 == 6 && t3 == 7),
-            1_229_340 => pp_l([h1, h3, h2]),
+            1_229_340 => self.cp_pp_l_unresolvable([h1, h3, h2]),
             1_229_341 => self.cp_pl_l_unresolvable([h1, h3, h2]),
             1_230_096 => !(t1 == 7 && t3 == 6),
             1_230_124 => self.cp_pl_l_unresolvable([h3, h1, h2]),
-            1_230_125 => ll_l([h1, h3, h2]),
+            1_230_125 => self.cp_ll_l_unresolvable(g, [h1, h3, h2]),
             2_458_624 => !(t2 == 6 && t1 == 6),
-            2_458_625 => pp_l([h1, h2, h3]),
+            2_458_625 => self.cp_pp_l_unresolvable([h1, h2, h3]),
             2_458_652 => !(t1 == 6 && t2 == 7),
             2_458_653 => self.cp_pl_l_unresolvable([h1, h2, h3]),
             2_459_408 => !(t2 == 6 && t1 == 7),
             2_459_409 => self.cp_pl_l_unresolvable([h2, h1, h3]),
-            2_459_437 => ll_l([h1, h2, h3]),
+            2_459_437 => self.cp_ll_l_unresolvable(g, [h1, h2, h3]),
             _ => false,
         };
         early || self.variable_circle_set_g_g_g_root(g, h, true) == -1
     }
 
     /// `cp_pl_l_unresolvable(a1, a2, a3)` (0xb64860, a `constprop` clone with no g node) of the bonds of a point
-    /// `a1`, a tangent line `a2`, and a line through the centre `a3`. O(1) for the paths of the port.
+    /// `a1`, a tangent line `a2`, and a line through the centre `a3`. O(b) in the bonds of the partner of `a1` and
+    /// of its identical nodes.
     ///
     /// 1. `false` unless `a1` has the type 6 or 7, `a2` the type 7, and `a3` the type 6.
     /// 2. `false` unless the two lines are `perpendicular`.
-    /// 3. A partner of `a1` that is not a point or a circle gives `false`.
+    /// 3. A point partner p of `a1` (0xb64952): `true` if p has a COINCIDENT to a node in the identity class (+144,
+    ///    more than 0) of the tangent line, and a COINCIDENT to a node in the class of the line through the centre.
+    ///    A bond whose partner has the class of the two lines counts for the tangent line only.
+    /// 4. A circle partner (0xb648c0): `true` if it has a TANGENT to a node in the class of the tangent line.
+    /// 5. Each other partner gives `false`.
     ///
-    /// # Panics
-    ///
-    /// For a point or a circle partner of `a1` with two perpendicular lines: the walks of its COINCIDENT and TANGENT
-    /// bonds (`store_all_bonds`) come with task K.5.
+    /// The stacks come from `store_all_bonds` (0x5ecc80, [`Self::store_all_bonds_of_kind`]). The original reads them
+    /// from the top and stops at the first bond that completes the test. The walks write nothing, thus the result
+    /// does not depend on the sequence.
     pub(super) fn cp_pl_l_unresolvable(&self, a: [Id<Bond>; 3]) -> bool {
         let kind = |x: Id<Bond>| self.d_nodes[self.bonds[x].d_node].kind.0;
         if !matches!(kind(a[0]), 6 | 7) || kind(a[1]) != 7 || kind(a[2]) != 6 {
@@ -182,14 +183,237 @@ impl<F: Application> System<F> {
         if !self.perpendicular(tangent, centre) {
             return false;
         }
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let (tangent_class, centre_class) = (class(tangent), class(centre));
         let k = self.geometry(p).kind;
+        let mut stack = Vec::new();
         if k == GeometryKind::POINT {
-            not_in_slice("the COINCIDENT walk of cp_pl_l_unresolvable", 0xb6_4952, "K.5");
+            self.store_all_bonds_of_kind(p, ConstraintKind::COINCIDENT, None, &mut stack);
+            let (mut on_tangent, mut on_centre) = (false, false);
+            for &x in stack.iter().rev() {
+                let c = class(self.other_node(x));
+                if c > 0 && c == tangent_class {
+                    on_tangent = true;
+                } else if c > 0 && c == centre_class {
+                    on_centre = true;
+                }
+                if on_tangent && on_centre {
+                    return true;
+                }
+            }
+            return false;
         }
-        if is_circle(k) {
-            not_in_slice("the TANGENT walk of cp_pl_l_unresolvable", 0xb6_48c0, "K.5");
+        if !is_circle(k) {
+            return false;
         }
-        false
+        self.store_all_bonds_of_kind(p, ConstraintKind::TANGENT, None, &mut stack);
+        stack.iter().any(|&x| {
+            let c = class(self.other_node(x));
+            c > 0 && c == tangent_class
+        })
+    }
+
+    /// `cp_pp_l_unresolvable(a1, a2, a3)` (0xb64b60, a `constprop` clone with no g node) of the bonds `a` of a
+    /// circle: two bonds `a1` and `a2` of the type 6 or 7, and the bond `a3` of the type 6 to a line through the
+    /// centre. O(b²) in the TANGENT bonds of two circle partners, else O(b) in the bonds of the partners.
+    ///
+    /// 1. `false` unless `a3` has the type 6.
+    /// 2. Two COINCIDENT bonds of the points p and q (0xb64ef8): `true` if `DCM2_g_node::symmetric(p, q, l, null)`
+    ///    ([`Self::g_symmetric`]) about the line l of `a3`. Else `true` if `line_through_points(p, q, null, null,
+    ///    true)` ([`Self::line_through_points`]) gives a line that is `perpendicular` to l.
+    /// 3. One COINCIDENT and one TANGENT bond: refer to [`Self::cp_pp_l_point_and_tangent`].
+    /// 4. Two TANGENT bonds: refer to [`Self::cp_pp_l_two_tangents`].
+    /// 5. Each other pair of types gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::g_symmetric`].
+    pub(super) fn cp_pp_l_unresolvable(&self, a: [Id<Bond>; 3]) -> bool {
+        let kind = |x: Id<Bond>| self.d_nodes[self.bonds[x].d_node].kind.0;
+        if kind(a[2]) != 6 {
+            return false;
+        }
+        let [o1, o2, line] = a.map(|x| self.other_node(x));
+        match (kind(a[0]), kind(a[1])) {
+            (6, 6) => {
+                if self.g_symmetric(o1, o2, line) {
+                    return true;
+                }
+                self.line_through_points(o1, o2)
+                    .is_some_and(|through| self.perpendicular(line, through))
+            }
+            (6, 7) => self.cp_pp_l_point_and_tangent(o1, o2, line),
+            (7, 6) => self.cp_pp_l_point_and_tangent(o2, o1, line),
+            (7, 7) => self.cp_pp_l_two_tangents(o1, o2, line),
+            _ => false,
+        }
+    }
+
+    /// The path of `cp_pp_l_unresolvable` (`LABEL_12`, 0xb64c46) with the partner `point` of the COINCIDENT bond,
+    /// the partner `tangent` of the TANGENT bond, and the partner `line` of the third bond. O(b) in the bonds of
+    /// `point` and of its identical nodes, plus the chain of `concentric_point`.
+    ///
+    /// The stack S has the COINCIDENT bonds of `point` (`store_all_bonds(6)`, [`Self::store_all_bonds_of_kind`]).
+    ///
+    /// 1. `true` if a bond of S goes to a node in the identity class (+144, more than 0) of `tangent`.
+    /// 2. With c the `concentric_point(tangent, false)` ([`Self::concentric_point`]): `false` if c is null, or if c
+    ///    is not in the class (more than 0) of `point`.
+    /// 3. `true` if a bond of S goes to a node in the class of `line`. Else `false`.
+    fn cp_pp_l_point_and_tangent(&self, point: Id<GNode>, tangent: Id<GNode>, line: Id<GNode>) -> bool {
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut stack);
+        let to_class = |target: i32| {
+            stack.iter().any(|&x| {
+                let c = class(self.other_node(x));
+                c > 0 && c == target
+            })
+        };
+        if to_class(class(tangent)) {
+            return true;
+        }
+        let Some(centre) = self.concentric_point(tangent, false) else {
+            return false;
+        };
+        let c = class(centre);
+        if c <= 0 || c != class(point) {
+            return false;
+        }
+        to_class(class(line))
+    }
+
+    /// The path of `cp_pp_l_unresolvable` with two TANGENT bonds (0xb64d78) to the partners `c1` and `c2`, with the
+    /// partner `line` of the third bond. O(b²) in the TANGENT bonds of `c1` and `c2`.
+    ///
+    /// 1. `true` if `c1` or `c2` is not a circle (the types 2 and 12). The second test returns the byte of the first.
+    /// 2. S1 and S2 are the TANGENT bonds of `c1` and `c2` (`store_all_bonds(7)`, [`Self::store_all_bonds_of_kind`]).
+    ///    `false` unless each stack has more than two bonds (`cmp` of the dword with `jle`).
+    /// 3. `false` unless a bond of S1 goes to a node in the identity class (+144, more than 0) of `c2`.
+    /// 4. For each bond h1 of S1 to a node l1 and each bond h2 of S2 to a node l2, with l1 and l2 in the class of
+    ///    `line`: `true` if `(DCM2_dm_line_line_root(l1, l2) − 1) & 1` (the lines are anti-aligned) is the result of
+    ///    `root(1) of h1 == root(1) of h2` (`DCM2_dimension_data::root(1)`, 0x3842f0, of slot 40 of each d node).
+    /// 5. Else `false`.
+    ///
+    /// The loops write nothing, thus the sequence of the stacks does not change the result.
+    fn cp_pp_l_two_tangents(&self, c1: Id<GNode>, c2: Id<GNode>, line: Id<GNode>) -> bool {
+        if !is_circle(self.geometry(c1).kind) || !is_circle(self.geometry(c2).kind) {
+            return true;
+        }
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let (mut s1, mut s2) = (Vec::new(), Vec::new());
+        self.store_all_bonds_of_kind(c1, ConstraintKind::TANGENT, None, &mut s1);
+        self.store_all_bonds_of_kind(c2, ConstraintKind::TANGENT, None, &mut s2);
+        if s1.len() <= 2 || s2.len() <= 2 {
+            return false;
+        }
+        let in_class = |x: Id<Bond>, target: i32| {
+            let c = class(self.other_node(x));
+            c > 0 && c == target
+        };
+        if !s1.iter().any(|&x| in_class(x, class(c2))) {
+            return false;
+        }
+        let line_class = class(line);
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let root = |x: Id<Bond>| self.d_nodes[self.bonds[x].d_node].data.root(1);
+        s1.iter().filter(|&&x| in_class(x, line_class)).any(|&h1| {
+            let l1 = self.bond_geometry(self.other_node(h1));
+            s2.iter().filter(|&&x| in_class(x, line_class)).any(|&h2| {
+                let l2 = self.bond_geometry(self.other_node(h2));
+                let lines = LineRoot::measure(l1.direction(&view), l2.direction(&view), angular);
+                (lines.bits()[0] == 1) == (root(h1) == root(h2))
+            })
+        })
+    }
+
+    /// `cp_ll_l_unresolvable(g, a1, a2, a3)` (0xb64340) of the circle `g` with two TANGENT bonds `a1` and `a2` to the
+    /// lines l1 and l2, and a COINCIDENT bond `a3` to the line l3 through the centre. O(b³) in the COINCIDENT and
+    /// TANGENT bonds of the three lines.
+    ///
+    /// 1. `false` unless the types are 7, 7, and 6.
+    /// 2. If the three lines are fixed (+140 is 0): with p the intersection of l3 and l1, and q the intersection of
+    ///    l1 and l2 (`DCM2_lines_intersect`, 0x5caa30, [`crate::construct::midstar::lines_intersect`]), `false` if
+    ///    one of the two pairs is parallel. `true` if L > |p − q| (the manager globals +88 of `g`).
+    /// 3. The stacks S1 and S2 have the COINCIDENT and TANGENT bonds of l1 and of l2 (`store_all_bonds(6, 7)`,
+    ///    0x5ecf80), and S3 the COINCIDENT bonds of l3 (`store_all_bonds(6)`).
+    /// 4. For each bond h1 of S1 to a node n with an identity class (+144) more than 0 that is not the class of `g`,
+    ///    each bond h2 of S2 to a node in the class of n, and each bond h3 of S3 to a node m that is `concentric` to
+    ///    n:
+    ///    - A circle n: `true` if h1 and h2 have the type 7, h3 the type 6, and `would_be_to_circle_centre(pair of
+    ///      h3, n)`.
+    ///    - A point n: `true` if m is in the class of n and the three bonds have the type 6.
+    /// 5. Else `false`.
+    ///
+    /// The loops write nothing, thus the sequence of the stacks does not change the result.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::would_be_to_circle_centre`].
+    pub(super) fn cp_ll_l_unresolvable(&self, g: Id<GNode>, a: [Id<Bond>; 3]) -> bool {
+        let kind = |x: Id<Bond>| self.d_nodes[self.bonds[x].d_node].kind.0;
+        if kind(a[0]) != 7 || kind(a[1]) != 7 || kind(a[2]) != 6 {
+            return false;
+        }
+        let [l1, l2, l3] = a.map(|x| self.other_node(x));
+        let fixed = |x: Id<GNode>| self.g_nodes[x].fixed == FixedState::FIXED;
+        if fixed(l3) && fixed(l1) && fixed(l2) {
+            let view = self.bond_globals().view;
+            let [g1, g2, g3] = [l1, l2, l3].map(|x| self.bond_geometry(x));
+            let Some(p) = lines_intersect(&g3, &g1, &view) else {
+                return false;
+            };
+            let Some(q) = lines_intersect(&g1, &g2, &view) else {
+                return false;
+            };
+            if self.globals.resolutions.linear > (p - q).length() {
+                return true;
+            }
+        }
+        let (s1, s2) = (
+            self.coincident_and_tangent_bonds(l1),
+            self.coincident_and_tangent_bonds(l2),
+        );
+        let mut s3 = Vec::new();
+        self.store_all_bonds_of_kind(l3, ConstraintKind::COINCIDENT, None, &mut s3);
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let own = class(g);
+        s1.iter().any(|&h1| {
+            let n = self.other_node(h1);
+            let c = class(n);
+            if c <= 0 || c == own {
+                return false;
+            }
+            s2.iter().filter(|&&h2| class(self.other_node(h2)) == c).any(|&h2| {
+                s3.iter().any(|&h3| {
+                    let m = self.other_node(h3);
+                    if !self.concentric(n, m) {
+                        return false;
+                    }
+                    let k = self.geometry(n).kind;
+                    if is_circle(k) {
+                        let pair = self.bonds[h3].pair.expect("a bond of a d node has a pair (+64)");
+                        kind(h1) == 7 && kind(h2) == 7 && kind(h3) == 6 && self.would_be_to_circle_centre(pair, n)
+                    } else {
+                        let cm = class(m);
+                        k == GeometryKind::POINT && cm > 0 && cm == c && kind(h1) == 6 && kind(h2) == 6 && kind(h3) == 6
+                    }
+                })
+            })
+        })
+    }
+
+    /// `DCM2_g_node::store_all_bonds(COINCIDENT, TANGENT, stack, null)` (0x5ecf80) of `g`: the COINCIDENT bonds, then
+    /// the TANGENT bonds of [`Self::store_all_bonds_of_kind`]. O(b) in the bonds of `g` and of its identical nodes.
+    ///
+    /// The original pushes the two types in one walk, thus its sequence is different. The callers make only tests
+    /// that write nothing, and the set of the bonds is the same. The constrained-to-fixed module has its own copy of
+    /// the walk in the sequence of the original (`ctf_store_all_bonds`).
+    fn coincident_and_tangent_bonds(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut stack);
+        self.store_all_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut stack);
+        stack
     }
 
     /// The root of a variable circle `g` with the three bonds `h`: `DCM2_variable_circle_set_g_g_g_root(g, h1, h2,
@@ -365,7 +589,7 @@ mod tests {
     use crate::model::arena::Id;
     use crate::model::kinds::ConstraintKind;
     use crate::system::System;
-    use crate::system::nodes::{Bond, GNode};
+    use crate::system::nodes::{Bond, FixedState, GNode};
     use crate::system::test_app::{Shape, TestApp};
     use crate::system::type_classes::TypesTables;
 
@@ -520,12 +744,307 @@ mod tests {
         assert!(!s.cp_pl_l_unresolvable([h[1], h[2], h[0]]));
         s.g_nodes[n[3]].classes[0] = 3;
         s.g_nodes[n[2]].classes[0] = -3;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.cp_pl_l_unresolvable([h[2], h[1], h[0]])
-        }));
-        let text = *stop.expect_err("a panic").downcast::<String>().expect("a text");
-        assert!(text.contains("the COINCIDENT walk of cp_pl_l_unresolvable"), "{text}");
+        // The point 5 has COINCIDENT bonds to the circle and to the line 3, with no identity class.
+        assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
+        // The line 3 in a class gives one of the two partners. A COINCIDENT of the point 5 to the tangent line 4 in
+        // its class gives the other.
+        s.g_nodes[n[2]].identity_class = 4;
+        assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
+        s.g_nodes[n[3]].identity_class = 5;
+        s.app.dimensions.insert(20, (DType::Coincident, 0.0));
+        let d = s.add_d(AppPtr::from_addr(20), n[4], n[3]).expect("add_d gives a node");
+        s.d_nodes[d].rows = 1;
+        assert!(s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
+        // The two lines in one class count only for the tangent line.
+        s.g_nodes[n[2]].identity_class = 5;
+        assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[0]]));
     }
+
+    /// A system with the shapes `shapes` (the application pointers 1 to n) and the constraints `dims`: the type and
+    /// the indices of the two nodes. The result is the nodes and the first bond of each d node (the bond of the
+    /// first node). The apply-transforms state is 1, the state of a new partition of the original.
+    fn build(shapes: &[Shape], dims: &[(DType, usize, usize)]) -> (System<TestApp>, Vec<Id<GNode>>, Vec<Id<Bond>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        for (a, &shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
+        let n: Vec<Id<GNode>> = (1..=shapes.len())
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("add_g gives a node"))
+            .collect();
+        let mut h = Vec::new();
+        for (a, &(kind, x, y)) in (100..).zip(dims) {
+            s.app.dimensions.insert(a, (kind, 0.0));
+            let d = s.add_d(AppPtr::from_addr(a), n[x], n[y]).expect("add_d gives a node");
+            s.d_nodes[d].rows = 1;
+            h.push(s.d_nodes[d].bonds[0]);
+        }
+        (s, n, h)
+    }
+
+    #[test]
+    fn a_circle_partner_of_cp_pl_l_needs_a_tangent_to_the_class_of_the_tangent_line() {
+        // The circle 0 with a TANGENT to the circle 1 and a TANGENT to the line 2. Its centre point 4 is on the line 3.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Circle([2.0, 0.0], 1.0),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [0.0, 1.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let dims = [
+            (DType::Tangent, 0, 1),
+            (DType::Tangent, 0, 2),
+            (DType::Coincident, 4, 3),
+            (DType::Concentric, 0, 4),
+        ];
+        let (mut s, n, h) = build(&shapes, &dims);
+        s.g_nodes[n[2]].classes[0] = 3;
+        s.g_nodes[n[3]].classes[0] = -3;
+        s.g_nodes[n[2]].identity_class = 5;
+        let a = [h[0], h[1], h[2]];
+        assert!(!s.cp_pl_l_unresolvable(a));
+        s.app.dimensions.insert(20, (DType::Tangent, 0.0));
+        let d = s.add_d(AppPtr::from_addr(20), n[1], n[2]).expect("add_d gives a node");
+        s.d_nodes[d].rows = 1;
+        assert!(s.cp_pl_l_unresolvable(a));
+        // A line partner of the first bond gives `false`.
+        assert!(!s.cp_pl_l_unresolvable([h[2], h[1], h[2]]));
+    }
+
+    #[test]
+    fn two_points_of_cp_pp_l_on_a_line_perpendicular_to_the_line_of_the_centre() {
+        // The circle 0 through the points 1 and 2, with its centre point 5 on the line 3. The points 1 and 2 are on
+        // the line 4.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([-1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [0.0, 1.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let dims = [
+            (DType::Coincident, 0, 1),
+            (DType::Coincident, 0, 2),
+            (DType::Coincident, 5, 3),
+            (DType::Coincident, 1, 4),
+            (DType::Coincident, 2, 4),
+            (DType::Concentric, 0, 5),
+        ];
+        let (mut s, n, h) = build(&shapes, &dims);
+        let a = [h[0], h[1], h[2]];
+        assert!(!s.cp_pp_l_unresolvable(a), "no identity class of the line 4");
+        s.g_nodes[n[4]].identity_class = 9;
+        assert_eq!(s.line_through_points(n[1], n[2]), Some(n[4]));
+        assert!(!s.cp_pp_l_unresolvable(a), "the lines are not perpendicular");
+        s.g_nodes[n[3]].classes[0] = 2;
+        s.g_nodes[n[4]].classes[0] = -2;
+        assert!(s.cp_pp_l_unresolvable(a));
+        // The third bond must have the type 6, and a pair of types that is not in the table gives `false`.
+        s.d_nodes[s.bonds[h[2]].d_node].kind = ConstraintKind::TANGENT;
+        assert!(!s.cp_pp_l_unresolvable(a));
+        s.d_nodes[s.bonds[h[2]].d_node].kind = ConstraintKind::COINCIDENT;
+        s.d_nodes[s.bonds[h[1]].d_node].kind = ConstraintKind::DISTANCE;
+        assert!(!s.cp_pp_l_unresolvable(a));
+    }
+
+    #[test]
+    fn a_point_and_a_tangent_of_cp_pp_l_read_the_coincident_bonds_of_the_point() {
+        // The circle 0 through the point 1 and tangent to the circle 2, with its centre point 5 on the line 3. The
+        // point 4 is the centre of the circle 2.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Point([1.0, 0.0]),
+            Shape::Circle([3.0, 0.0], 2.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([3.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let dims = [
+            (DType::Coincident, 0, 1),
+            (DType::Tangent, 0, 2),
+            (DType::Coincident, 5, 3),
+            (DType::Concentric, 2, 4),
+            (DType::Concentric, 0, 5),
+        ];
+        let (mut s, n, h) = build(&shapes, &dims);
+        let d = s.bonds[h[3]].d_node;
+        s.d_nodes[d].properties |= 2;
+        assert_eq!(s.concentric_point(n[2], false), Some(n[4]));
+        assert!(!s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+        // The centre 4 in the class of the point 1, and a COINCIDENT of the point 1 to the line 3 in its class.
+        s.g_nodes[n[1]].identity_class = 6;
+        s.g_nodes[n[4]].identity_class = 6;
+        s.g_nodes[n[3]].identity_class = 7;
+        assert!(!s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+        s.app.dimensions.insert(20, (DType::Coincident, 0.0));
+        let line = s.add_d(AppPtr::from_addr(20), n[1], n[3]).expect("add_d gives a node");
+        s.d_nodes[line].rows = 1;
+        assert!(s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+        // The sequence (7, 6) gives the same result.
+        assert!(s.cp_pp_l_unresolvable([h[1], h[0], h[2]]));
+        // A COINCIDENT of the point 1 to a node in the class of the tangent partner gives `true` first.
+        s.g_nodes[n[4]].identity_class = 8;
+        assert!(!s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+        s.g_nodes[n[2]].identity_class = 7;
+        assert!(s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+    }
+
+    #[test]
+    fn two_tangents_of_cp_pp_l_compare_the_line_root_with_the_two_roots() {
+        // The circle 0 tangent to the circles 1 and 2, with its centre point 6 on the line 3. The circles 1 and 2 are
+        // tangent to each other, and to the lines 4 and 5 in the class of the line 3.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Circle([2.0, 0.0], 1.0),
+            Shape::Circle([-2.0, 0.0], 1.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Line([0.0, 1.0], [-1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let dims = [
+            (DType::Tangent, 0, 1),
+            (DType::Tangent, 0, 2),
+            (DType::Coincident, 6, 3),
+            (DType::Tangent, 1, 2),
+            (DType::Tangent, 1, 4),
+            (DType::Tangent, 2, 5),
+            (DType::Concentric, 0, 6),
+        ];
+        let (mut s, n, h) = build(&shapes, &dims);
+        let a = [h[0], h[1], h[2]];
+        for x in [3, 4, 5] {
+            s.g_nodes[n[x]].identity_class = 12;
+        }
+        assert!(
+            !s.cp_pp_l_unresolvable(a),
+            "the circle 1 is not tangent to the class of the circle 2"
+        );
+        s.g_nodes[n[2]].identity_class = 11;
+        // The lines 4 and 5 are anti-aligned. `add_d` measures the roots 1 and 2 of the two TANGENT d nodes (the
+        // centres are on different sides of the directions), thus the result is `false`.
+        let (d4, d5) = (s.bonds[h[4]].d_node, s.bonds[h[5]].d_node);
+        assert_eq!((s.d_nodes[d4].data.root(1), s.d_nodes[d5].data.root(1)), (1, 2));
+        assert!(!s.cp_pp_l_unresolvable(a));
+        // The same roots give `true`.
+        s.d_nodes[d5].data.roots[1] = 1;
+        assert!(s.cp_pp_l_unresolvable(a));
+    }
+
+    #[test]
+    fn a_tangent_partner_that_is_not_a_circle_gives_true_for_cp_pp_l() {
+        // The circle 0 tangent to the line 1 and to the circle 2, with its centre point 4 on the line 3.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Circle([2.0, 0.0], 1.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let (s, _, h) = build(&shapes, &CENTRE_ON_LINE_3);
+        assert!(s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+        assert!(s.cp_pp_l_unresolvable([h[1], h[0], h[2]]));
+    }
+
+    #[test]
+    fn two_circles_with_two_tangents_each_give_false() {
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Circle([2.0, 0.0], 1.0),
+            Shape::Circle([-2.0, 0.0], 1.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let mut dims = CENTRE_ON_LINE_3.to_vec();
+        dims.push((DType::Tangent, 1, 2));
+        let (mut s, n, h) = build(&shapes, &dims);
+        s.g_nodes[n[2]].identity_class = 11;
+        assert!(!s.cp_pp_l_unresolvable([h[0], h[1], h[2]]));
+    }
+
+    #[test]
+    fn three_fixed_lines_through_one_point_give_true_for_cp_ll_l() {
+        // The circle 0 tangent to the lines 1 and 2, with its centre point 4 on the line 3. The three lines go through
+        // the origin.
+        let shapes = [
+            Shape::Circle([2.0, 1.0], 1.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [0.6, 0.8]),
+            Shape::Line([0.0, 0.0], [0.894_427_190_999_915_9, 0.447_213_595_499_957_9]),
+            Shape::Point([2.0, 1.0]),
+        ];
+        let dims = CENTRE_ON_LINE_3;
+        let (mut s, n, h) = build(&shapes, &dims);
+        let a = [h[0], h[1], h[2]];
+        for x in [1, 2, 3] {
+            s.g_nodes[n[x]].fixed = FixedState::FIXED;
+        }
+        assert!(s.cp_ll_l_unresolvable(n[0], a));
+        // The types must be 7, 7, and 6.
+        assert!(!s.cp_ll_l_unresolvable(n[0], [h[0], h[2], h[1]]));
+        // A free line goes to the walks, which find no node.
+        s.g_nodes[n[3]].fixed = FixedState::FREE;
+        assert!(!s.cp_ll_l_unresolvable(n[0], a));
+        // Two parallel fixed lines give `false`.
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Line([0.0, -1.0], [1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+        ];
+        let (mut s, n, h) = build(&shapes, &dims);
+        for x in [1, 2, 3] {
+            s.g_nodes[n[x]].fixed = FixedState::FIXED;
+        }
+        assert!(!s.cp_ll_l_unresolvable(n[0], [h[0], h[1], h[2]]));
+    }
+
+    #[test]
+    fn a_second_circle_with_the_same_supports_gives_true_for_cp_ll_l() {
+        // The circle 0 tangent to the lines 1 and 2, with its centre point 4 on the line 3. The circle 5 is tangent to
+        // the two lines, and its centre point 6 is on the line 3.
+        let shapes = [
+            Shape::Circle([2.0, 1.0], 1.0),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 0.0], [0.6, 0.8]),
+            Shape::Line([0.0, 0.0], [0.894_427_190_999_915_9, 0.447_213_595_499_957_9]),
+            Shape::Point([2.0, 1.0]),
+            Shape::Circle([4.0, 2.0], 2.0),
+            Shape::Point([4.0, 2.0]),
+        ];
+        let mut dims = CENTRE_ON_LINE_3.to_vec();
+        dims.extend([
+            (DType::Tangent, 1, 5),
+            (DType::Tangent, 2, 5),
+            (DType::Coincident, 3, 6),
+        ]);
+        let (mut s, n, h) = build(&shapes, &dims);
+        let a = [h[0], h[1], h[2]];
+        assert!(!s.cp_ll_l_unresolvable(n[0], a), "no identity class of the circle 5");
+        s.g_nodes[n[5]].identity_class = 13;
+        assert!(
+            !s.cp_ll_l_unresolvable(n[0], a),
+            "the circle 5 and the point 6 are not concentric"
+        );
+        s.g_nodes[n[5]].classes[1] = 21;
+        s.g_nodes[n[6]].classes[1] = 21;
+        assert!(s.cp_ll_l_unresolvable(n[0], a));
+        // The circle 5 in the class of the circle 0 is not a second circle.
+        s.g_nodes[n[0]].identity_class = 13;
+        assert!(!s.cp_ll_l_unresolvable(n[0], a));
+    }
+
+    /// The first three d nodes of the tests of `cp_pp_l_unresolvable` and `cp_ll_l_unresolvable`: the circle 0 with
+    /// two bonds to the nodes 1 and 2, and its centre point 4 (a CONCENTRIC) on the line 3.
+    const CENTRE_ON_LINE_3: [(DType, usize, usize); 4] = [
+        (DType::Tangent, 0, 1),
+        (DType::Tangent, 0, 2),
+        (DType::Coincident, 4, 3),
+        (DType::Concentric, 0, 4),
+    ];
 
     #[test]
     fn a_coincident_partner_gives_a_coincident_relationship() {
