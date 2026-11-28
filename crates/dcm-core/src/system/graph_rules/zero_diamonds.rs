@@ -487,7 +487,7 @@ impl<F: Application> System<F> {
     /// - For a diamond on the good stacks (step 3): task G.7.
     /// - For `implied_pp_min_dist_core` with two diamonds or more: task G.7. Its result decides only the order of the
     ///   diamonds on the stacks, thus with one diamond the port does not calculate it and takes `LABEL_17`, as measured.
-    ///   But its radius tests can ask a callback: refer to [`Self::radius_tests_of_the_core`].
+    ///   But its radius tests can ask a callback: refer to [`Self::order_stacks_core`].
     fn order_stacks(&mut self, zd: &mut ZeroDiamonds) {
         let total = zd.stacks[0].len();
         let mut later: [Vec<Id<Bond>>; 4] = Default::default();
@@ -538,42 +538,10 @@ impl<F: Application> System<F> {
                 "implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) of two zero diamonds or more comes with \
                  task G.7"
             );
-            self.radius_tests_of_the_core(s, e);
-        }
-    }
-
-    /// The two radius tests of `implied_pp_distance(S, E, M1, M2, null)` (0x3768e0), which
-    /// `implied_pp_min_dist_core(S, E, M1, M2, null)` (0x377720, from order_stacks at 0x377c39) calls if the two fixed
-    /// sets do not decide the result. The first test is `radius_implies_pp_distance(S, E)`, and the sixth test is
-    /// `radius_implies_pp_distance(E, S)` (0x371fa0). O(b⁴) in the bonds of the identity walk.
-    ///
-    /// A test with no node ([`Self::radius_implied_node`]) gives 0 with no callback. With the node c, the result is
-    /// `2 − implied_non_zero_radius(c)` (0x368190), which is not 0, thus `implied_pp_distance` stops. For c of the type 3,
-    /// `implied_non_zero_radius` gives 1 with no callback. For a circle (the type 2 or 12), it asks geometry slot 472
-    /// (`allow_zero_radius`, 0x5b16d0), and thus the frustum function `circle_allow_zero_radius`.
-    ///
-    /// Measured with `gdb` in the generated model of the seed 79505 (the scenario `g1_radius_implied_distance`): after
-    /// 250 aborts, `order_stacks` calls `implied_pp_distance` (0x377c39 and 0x37690a), and `implied_non_zero_radius`
-    /// of the circle 1 asks `circle_allow_zero_radius` (0x55d2a0). In the model, the point 2 is on the circle 1, and
-    /// the point 6 is its centre (a CONCENTRIC). The port stops at the same entry of the log.
-    ///
-    /// # Panics
-    ///
-    /// For a circle c: `implied_non_zero_radius` and the other tests of the core (`fixed_set`,
-    /// `implied_pp_min_dist_test1` at 0x371800, `fixed_path_implies_pp_distance` at 0x370cd0,
-    /// `zero_diamond_misc_case_11` at 0x372720, and `effectively_distanced_via_coi_lines` at 0x374980) come with task
-    /// G.7. The port does not know if the original gets to the radius test, thus each such c is a stop.
-    fn radius_tests_of_the_core(&self, s: Id<GNode>, e: Id<GNode>) {
-        for (a1, a2) in [(s, e), (e, s)] {
-            let Some(c) = self.radius_implied_node(a1, a2) else {
-                continue;
-            };
-            assert!(
-                !matches!(self.geometry(c).kind.0, 2 | 12),
-                "implied_non_zero_radius (0x368190) of a circle in radius_implies_pp_distance (0x371fa0) of \
-                 implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) comes with task G.7"
-            );
-            return;
+            // Measured with `gdb` in the generated model of the seed 79505 (the scenario `g1_radius_implied_distance`):
+            // after 250 aborts, `order_stacks` calls `implied_pp_distance` (0x377c39 and 0x37690a), and
+            // `implied_non_zero_radius` of the circle 1 asks `circle_allow_zero_radius` (0x55d2a0).
+            self.order_stacks_core([s, e, m1, m2]);
         }
     }
 
@@ -1128,10 +1096,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "implied_non_zero_radius (0x368190) of a circle in radius_implies_pp_distance")]
-    fn the_radius_test_of_a_circle_asks_the_callback() {
-        let (s, g) = radial();
-        s.radius_tests_of_the_core(g[2], g[1]);
+    fn the_radius_test_of_a_circle_runs_the_core_and_a_fixed_circle_has_a_radius() {
+        let (mut s, g) = radial();
+        // The second radius test of the core finds the circle 1.
+        s.order_stacks_core([g[2], g[1], g[0], g[0]]);
+        // With no rigid radius, no active radius, and no fixed point, only the callback decides.
+        assert_eq!(s.implied_non_zero_radius(g[0]), !s.allow_zero_radius(g[0]));
+        s.fix(g[0]);
+        assert_eq!(s.rigid_radius(g[0]), Some(1.0));
+        assert!(s.implied_non_zero_radius(g[0]));
     }
 
     #[test]

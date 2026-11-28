@@ -469,22 +469,40 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `diamond_test_definitely_non_zero_distance(d)` (0x364050, static). O(n) in the g nodes.
+    /// `diamond_test_definitely_non_zero_distance(d)` (0x364050, static). O(n) in the g nodes, and O(h) more for
+    /// each level of an internal equal distance with h hes nodes.
     ///
-    /// A renormalised d node (slot 82) gives `false`, and a rigid d node (bit 0 of +232) with a value (slot 95,
+    /// An internal equal distance: the equal size E (slot 274) and `DCM2_equal_size_util(E)` (0x486770). Each hes node
+    /// of E (`get_next_hes_all`, 0x488e20: all the hes nodes of the list +528 from the head, active or passive) with a
+    /// DISTANCE in parallel to its d node (`DCM2_g_node_util::distance_in_parallel`,
+    /// [`Self::distance_in_parallel`]) for which this test is `true` gives `true`. Else the result is `false`.
+    ///
+    /// Else a renormalised d node (slot 82) gives `false`, and a rigid d node (bit 0 of +232) with a value (slot 95,
     /// `solved_value`) less than the linear resolution in magnitude (`comisd` with `ja`) gives `false`. Else the
     /// result is `true` if the value can not be zero ([`Self::distance_value_can_be_zero`]).
     ///
     /// # Panics
     ///
-    /// For an internal equal distance: the walk of the hes nodes of its equal size (`get_next_hes_all` and
-    /// `distance_in_parallel`).
+    /// For an equal size with an identity bond: the util also walks the equal sizes of the identicals
+    /// (`stack_all_identicals`).
     fn diamond_test_definitely_non_zero_distance(&self, d: Id<DNode>) -> bool {
         if self.an_internal_equal_distance(d) {
-            not_ported(
-                "the hes nodes of an internal equal distance in diamond_test_definitely_non_zero_distance",
-                0x36_4050,
-            );
+            let size = self
+                .equal_size_of_d(d)
+                .expect("an internal equal distance has an equal size (slot 274)");
+            let identity = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[size].bonds)
+                .into_iter()
+                .any(|h| self.d_nodes[self.bonds[h].d_node].flags & 1 != 0);
+            if identity {
+                not_ported(
+                    "DCM2_equal_size_util of an equal size with identicals in diamond_test_definitely_non_zero_distance",
+                    0x48_6770,
+                );
+            }
+            return self.equal_size(size).hes.iter().any(|&x| {
+                self.distance_in_parallel(x)
+                    .is_some_and(|y| self.diamond_test_definitely_non_zero_distance(y))
+            });
         }
         if self.d_directed(d) {
             return false;
@@ -782,29 +800,125 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `implied_non_zero_radius(a1)` (0x368190, static): an ellipse (the type 3) gives `true`. A circle (the type 2 or
-    /// 12) that can not have the radius zero (geometry slot 472, `allow_zero_radius`, which asks the frustum) gives
-    /// `true`. The other types give `false`. O(1).
+    /// `implied_non_zero_radius(a1)` (0x368190, static): `true` if the radius of `a1` can not be zero. O(n + b) in the
+    /// identicals and the COINCIDENT bonds of `a1`.
     ///
-    /// # Panics
-    ///
-    /// For a circle that can have the radius zero: `rigid_radius`, `has_active_radius`, and the fixed and coincident
-    /// points of the circle.
+    /// 1. An ellipse (the type 3) gives `true`. A type other than 2 and 12 gives `false`.
+    /// 2. A circle that can not have the radius zero (geometry slot 472, `allow_zero_radius`, which asks the frustum)
+    ///    gives `true`.
+    /// 3. A rigid radius r ([`Self::rigid_radius`]) gives `L <= |r|` (`comisd` with `setbe` at 0x368225), with L the
+    ///    linear resolution.
+    /// 4. An active radius of the circle or of an identical ([`Self::has_active_radius`]) gives `true`.
+    /// 5. A fixed set F that is a circle gives `|R| > L` (`setnbe` at 0x3683cc), with R slot 54 of F
+    ///    (`circle_radius(true)`).
+    /// 6. C is `concentric_point(false)`. Each point P of the active COINCIDENT bonds of `a1` (from the top) with a
+    ///    fixed set: with a fixed C, a P that is not identical to C gives `true`. The first such P is X. Each later P
+    ///    with an identity class (+144) that is not more than 0 (only with no fixed C) or that is not the class of X
+    ///    gives `true`.
+    /// 7. Else `false`.
     pub(super) fn implied_non_zero_radius(&self, a1: Id<GNode>) -> bool {
         match self.geometry(a1).kind.0 {
-            3 => true,
-            2 | 12 => {
-                if !self.allow_zero_radius(a1) {
-                    return true;
-                }
-                not_ported(
-                    "rigid_radius and has_active_radius of a circle that can have the radius zero in \
-                     implied_non_zero_radius",
-                    0x36_8190,
-                )
-            }
-            _ => false,
+            3 => return true,
+            2 | 12 => {}
+            _ => return false,
         }
+        if !self.allow_zero_radius(a1) {
+            return true;
+        }
+        let linear = self.globals.resolutions.linear;
+        if let Some(r) = self.rigid_radius(a1) {
+            return jbe(linear, r.abs());
+        }
+        if self.has_active_radius(a1, None) {
+            return true;
+        }
+        if let Some(f) = self.fixed_set_node(a1, None)
+            && matches!(self.geometry(f).kind.0, 2 | 12)
+        {
+            let view = self.bond_globals().view;
+            return self.bond_geometry(f).radius(&view).abs() > linear;
+        }
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let centre = self
+            .concentric_point(a1, false)
+            .filter(|&c| self.fixed_set_node(c, None).is_some());
+        let mut first: Option<Id<GNode>> = None;
+        for h in self.top_first(a1, COINCIDENT) {
+            let p = self.other_node(h);
+            if self.geometry(p).kind != GeometryKind::POINT || self.fixed_set_node(p, None).is_none() {
+                continue;
+            }
+            let c = class(p);
+            if let Some(centre) = centre
+                && (c <= 0 || c != class(centre))
+            {
+                return true;
+            }
+            let Some(x) = first else {
+                first = Some(p);
+                continue;
+            };
+            if (centre.is_none() && c <= 0) || c != class(x) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_g_node_util::rigid_radius(g, &r, -1, null)` (0x605ac0) with `rigid_radius_dfs` (0x602a50): the radius of
+    /// the first circle of the walk that is fixed or that has a rigid radius, or `None`. O(n + b) in the walk.
+    ///
+    /// The walk has a flag (`DCM2_flagged_g_nodes`). A node that is not a circle (the type 2 or 12) or that has the
+    /// flag gives `None`. A fixed node (+140 is 0, or a set `my_set(true)`) gives its radius (slot 54,
+    /// `circle_radius(true)`). Else the radius bonds of the list +176 from the head, up to the first passive bond:
+    /// the first rigid r node (bit 0 of +232) gives its value (slot 95, `solved_value`). Else the walk goes through
+    /// each active bond of an identity d node (bit 0 of +296) or of an EQUAL_RADIUS (the type 12) to the other node.
+    /// The limit −1 gives no limit of the depth.
+    pub(super) fn rigid_radius(&self, g: Id<GNode>) -> Option<f64> {
+        fn dfs<F: Application>(
+            s: &System<F>,
+            g: Id<GNode>,
+            flagged: &mut std::collections::HashSet<Id<GNode>>,
+        ) -> Option<f64> {
+            if !matches!(s.geometry(g).kind.0, 2 | 12) || !flagged.insert(g) {
+                return None;
+            }
+            if s.g_nodes[g].fixed.0 == 0 || s.my_set(g).is_some() {
+                let view = s.bond_globals().view;
+                return Some(s.bond_geometry(g).radius(&view));
+            }
+            if let Some(list) = s.g_nodes[g].radius_bonds {
+                let rigid = nodes_of(&s.radius_bonds, &s.radius_bond_lists, list)
+                    .into_iter()
+                    .take_while(|&hr| !s.radius_bonds[hr].passive)
+                    .map(|hr| s.radius_bonds[hr].r_node)
+                    .find(|&r| s.r_nodes[r].rigid);
+                if let Some(r) = rigid {
+                    return Some(s.r_solved_value(r));
+                }
+            }
+            s.active_bonds(g).into_iter().find_map(|h| {
+                let d = &s.d_nodes[s.bonds[h].d_node];
+                (d.flags & 1 != 0 || d.kind == ConstraintKind::EQUAL_RADIUS)
+                    .then(|| dfs(s, s.other_node(h), flagged))
+                    .flatten()
+            })
+        }
+        dfs(self, g, &mut std::collections::HashSet::new())
+    }
+
+    /// `has_active_radius(g +168, g +176, from)` (0x367b50, static): `true` if `g` has an active radius bond (the
+    /// count +16 of the list +176 is more than 0), or if an active bond of an identity d node other than `from` goes
+    /// to a node for which this test is `true` (with that d node as `from`). O(n + b) in the identicals.
+    fn has_active_radius(&self, g: Id<GNode>, from: Option<Id<DNode>>) -> bool {
+        let node = &self.g_nodes[g];
+        if node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0 {
+            return true;
+        }
+        self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            Some(d) != from && self.d_nodes[d].flags & 1 != 0 && self.has_active_radius(self.other_node(h), Some(d))
+        })
     }
 
     /// `zero_diamond_misc_case_9(a1, a2)` (0x374d40, static). O(n·b⁴) in the nodes of the walk.

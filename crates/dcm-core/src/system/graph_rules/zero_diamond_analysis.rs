@@ -1115,18 +1115,16 @@ impl<F: Application> System<F> {
     }
 
     /// `points_tan_and_coi_to_circle(a1, a2)` (0x368670, static): `false` if `a1` or `a2` is not a point. Else each
-    /// COINCIDENT of `a1` to a line, and each TANGENT of that line to a circle (the type 2 or 12), both from the top
-    /// of the stack. O(b²) in the bonds.
-    ///
-    /// # Panics
-    ///
-    /// For such a circle: `implied_non_zero_radius` (0x368190) asks slot 472 of the circle, thus the frustum function
-    /// `circle_allow_zero_radius`.
+    /// COINCIDENT of `a1` to a line, and each TANGENT of that line to a circle C (the type 2 or 12), both from the top
+    /// of the stack: a C with a radius that can not be zero ([`Self::implied_non_zero_radius`]) and a concentric point
+    /// (`concentric_point(false)`) in the identity class of `a2` (more than 0) gives `true`. O(b²) in the bonds, plus
+    /// the radius tests.
     fn points_tan_and_coi_to_circle(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
         if !point(a1) || !point(a2) {
             return false;
         }
+        let class = self.g_nodes[a2].identity_class;
         let mut coincident = Vec::new();
         self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut coincident);
         for &h in coincident.iter().rev() {
@@ -1136,14 +1134,18 @@ impl<F: Application> System<F> {
             }
             let mut tangent = Vec::new();
             self.store_active_bonds_of_kind(line, ConstraintKind::TANGENT, None, &mut tangent);
-            if tangent
-                .iter()
-                .any(|&t| matches!(self.geometry(self.other_node(t)).kind.0, 2 | 12))
-            {
-                not_ported(
-                    "implied_non_zero_radius of a circle in points_tan_and_coi_to_circle",
-                    0x36_8190,
-                );
+            for &t in tangent.iter().rev() {
+                let circle = self.other_node(t);
+                if !matches!(self.geometry(circle).kind.0, 2 | 12) || !self.implied_non_zero_radius(circle) {
+                    continue;
+                }
+                let centre = self.concentric_point(circle, false);
+                if centre.is_some_and(|c| {
+                    let k = self.g_nodes[c].identity_class;
+                    k > 0 && k == class
+                }) {
+                    return true;
+                }
             }
         }
         false
@@ -1654,13 +1656,22 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "effectively_distanced of two coincident lines of one parallel class (0x373700)")]
-    fn two_parallel_lines_stop_at_the_distance_checker() {
+    fn two_lines_of_one_parallel_class_are_distanced_only_with_a_distance_class() {
         let (mut s, g) = points();
         for &line in &g[2..] {
             s.g_nodes[line].classes[0] = 5;
         }
-        let main = s.main;
-        s.find_all_diamonds(main, &g, false);
+        assert_eq!(s.implied_pp_min_dist_static(g[0], g[1], g[2], g[3], None), 0);
+        for &line in &g[2..] {
+            s.g_nodes[line].classes[3] = 7;
+        }
+        let mut stack = Vec::new();
+        assert_eq!(
+            s.implied_pp_min_dist_static(g[0], g[1], g[2], g[3], Some(&mut stack)),
+            1
+        );
+        // The bond of the end to the line, then the bond of the start to the other line.
+        let ends: Vec<_> = stack.iter().map(|&h| s.bonds[h].g_node).collect();
+        assert_eq!(ends, [g[1], g[0]]);
     }
 }
