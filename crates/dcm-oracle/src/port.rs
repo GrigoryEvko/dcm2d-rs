@@ -17,6 +17,9 @@
 //! a circular pattern with `DCM_add_pattern`, and a 2D pattern with `DCM_add_pattern_2d`. The port has no relative
 //! transforms or copies (task B.4), and the add of each of them stops in the same way as the add of a p node.
 //!
+//! The step `call` of a stub of `dcm-capi` stops the run before the call, with the name of the function (refer to
+//! [`crate::calls`]).
+//!
 //! [`PortApp`] changes its model with each `transform` and `set_radius` callback, as the C callbacks do. Thus a
 //! `snapshot` gives the geometry of the application after the solves of the port.
 //!
@@ -1467,6 +1470,7 @@ pub const fn op_name(step: &Step) -> &'static str {
         Step::SetHelpPoint { .. } => "set_help_point",
         Step::SetConstant { .. } => "set_constant",
         Step::SetHelpParameter { .. } => "set_help_parameter",
+        Step::Call { .. } => "call",
     }
 }
 
@@ -1915,7 +1919,22 @@ impl PortPlay {
                 let written = self.guarded(|system| journal::debug_xmit(system, &name, *n, *flush));
                 written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
+            Step::Call { function, .. } => Self::call_function(function),
         })
+    }
+
+    /// The step `call` of the C runner on the port. A stub of `dcm-capi` has no port, thus the run stops before the call,
+    /// with the name of the function in the cause and no entry of the call. The C runner of a library of this project
+    /// stops at the same place (refer to `Runner::stop_at_stubs`). The port has no binding of a function of
+    /// [`crate::calls::CALLS`] that is not a stub, thus such a step also stops before the call.
+    fn call_function(function: &str) -> StepOutcome {
+        if crate::calls::is_capi_stub(function) {
+            Err(crate::calls::stub_cause(function))
+        } else {
+            Err(format!(
+                "the port runner has no binding of {function}. Add one to PortPlay::call_function"
+            ))
+        }
     }
 
     /// Change the model as the step `set_value` or `set_shape` of the C runner does, and record the edit entry that
@@ -3485,6 +3504,39 @@ mod tests {
             "{names:?}"
         );
         assert!(run.log.errors().next().is_none(), "{names:?}");
+    }
+
+    #[test]
+    fn a_call_of_a_stub_stops_the_port_before_the_call() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t",
+                 "geometry": [ { "id": 1, "point": [0.0, 0.0] } ],
+                 "steps": [ { "op": "add_all" },
+                            { "op": "call", "function": "DCM_enquire_transform", "args": [ { "node": 1 } ] },
+                            { "op": "fix", "id": 1 } ] }"#,
+        )
+        .expect("read the scenario");
+        let run = PortRunner.run(&scenario).expect("run the scenario");
+        let stop = run.stop.expect("the port stops at the stub");
+        assert_eq!((stop.index, stop.op), (1, "call"));
+        assert!(
+            stop.cause.starts_with("DCM_enquire_transform has no port"),
+            "{}",
+            stop.cause
+        );
+        assert!(
+            !run.log
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, Entry::Call { name, .. }
+                if name == "DCM_enquire_transform" || name == "DCM_fix")),
+            "the log has no entry of the stub or of a step after it"
+        );
+        assert!(
+            PortPlay::call_function("DCM_no_binding")
+                .unwrap_err()
+                .contains("no binding of DCM_no_binding")
+        );
     }
 
     #[test]

@@ -1,0 +1,41 @@
+{
+  "name": "t4_enquiries",
+  "description": "T.4: the enquiries of a CAD sketcher after a solve, through the step call. A fixed point 1, a point 2 at a distance of 10 from it, a free point 4 at a distance of 1 from a fixed circle 6 (with a help point on the circle), and a fixed line 7. After the solve, the transform enquiries of the moved point 2, the freedoms of the under-defined point 4 and of the well-defined point 2, the help point of the distance 5, and the checks of the dimension types on two points.",
+  "callbacks": ["dimension_point_update"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 4, "point": [12.5, 1.0] },
+    { "id": 6, "circle": { "center": [10.0, 0.0], "radius": 2.0 } },
+    { "id": 7, "line": { "point": [0.0, -3.0], "direction": [1.0, 0.0] } }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [4, 6], "help_points": { "6": [12.0, 0.0] } }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 6 },
+    { "op": "fix", "id": 7 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "call", "function": "DCM_enquire_transform", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_enquire_transform2", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_enquire_transform_from_initial", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_enquire_transform_from_initial2", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_enquire_transform", "args": [ { "node": 4 } ] },
+    { "op": "call", "function": "DCM_underdefined_dof", "args": [ { "node": 4 } ] },
+    { "op": "call", "function": "DCM_underdefined_dof", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_help_point", "args": [ { "node": 6 }, { "node": 5 } ] },
+    { "op": "call", "function": "DCM_check_type", "args": [ { "enum": "DCM_DISTANCE" }, { "node": 1 }, { "node": 2 }, "null", "null" ] },
+    { "op": "call", "function": "DCM_check_type", "args": [ { "enum": "DCM_PARALLEL" }, { "node": 1 }, { "node": 2 }, "null", "null" ] },
+    { "op": "call", "function": "DCM_check_type", "args": [ { "enum": "DCM_DISTANCE" }, { "node": 2 }, { "node": 7 }, "null", "null" ] },
+    { "op": "call", "function": "DCM_check_dimension", "args": [ { "app": 3 }, { "node": 1 }, { "node": 2 }, "null", "null" ] },
+    { "op": "set_value", "id": 3, "value": 8.0 },
+    { "op": "re_evaluate" },
+    { "op": "call", "function": "DCM_enquire_transform", "args": [ { "node": 2 } ] },
+    { "op": "call", "function": "DCM_enquire_transform_from_initial", "args": [ { "node": 2 } ] },
+    { "op": "snapshot" }
+  ]
+}

@@ -1,0 +1,45 @@
+{
+  "name": "t4_solve_modes",
+  "description": "T.4: the evaluate functions with a list of geometries and a solving mode, the functions of the previous interface, and the partitions, through the step call. A fixed point 1, a point 2 at a distance 3 from it, and a point 4 at a distance 5 from it. After each change of a value, a different evaluate function solves the model.",
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 4, "point": [-2.0, 1.0] }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] },
+    { "id": 5, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [1, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 3, "value": 9.0 },
+    { "op": "call", "function": "DCM_next_re_evaluate_type_mode", "args": [ { "nodes": [] }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "call", "function": "DCM_evaluate_mode", "args": [ { "nodes": [2] }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 3, "value": 8.0 },
+    { "op": "call", "function": "DCM_re_evaluate_mode", "args": [ { "nodes": [] }, { "int": 1 }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 5, "value": 3.0 },
+    { "op": "call", "function": "DCM_evaluate_sr", "args": [ { "nodes": [4] } ] },
+    { "op": "set_value", "id": 5, "value": 2.5 },
+    { "op": "call", "function": "DCM_re_evaluate_sr", "args": [ { "nodes": [] }, { "int": 1 } ] },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 3, "value": 7.5 },
+    { "op": "call", "function": "DCM_old_re_evaluate", "args": [ { "int": 1 } ] },
+    { "op": "set_value", "id": 3, "value": 7.0 },
+    { "op": "call", "function": "DCM_old_re_evaluate_mode", "args": [ { "nodes": [] }, { "int": 1 }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "set_value", "id": 3, "value": 6.5 },
+    { "op": "call", "function": "DCM_old_re_evaluate_sr", "args": [ { "nodes": [] }, { "int": 1 } ] },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 3, "value": 6.0 },
+    { "op": "call", "function": "DCM_evaluate_partitions", "args": [ { "apps": [] }, { "nodes": [] }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "set_value", "id": 3, "value": 5.5 },
+    { "op": "call", "function": "DCM_re_evaluate_partitions", "args": [ { "apps": [] }, { "nodes": [] }, { "int": 1 }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "call", "function": "DCM_undo_evaluation_partitions", "args": [ { "apps": [] }, { "enum": "DCM_UNDO_TO_PREVIOUS" } ] },
+    { "op": "snapshot" },
+    { "op": "last_evaluation_type" }
+  ]
+}
