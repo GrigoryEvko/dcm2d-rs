@@ -129,7 +129,8 @@ impl<F: Application> System<F> {
     /// | MIDPOINT | [`geometries_midpoint`] of g1, g2, and g3 (+320) | the result |
     ///
     /// t is the value of slot 95 ([`Self::solved_value`]). Each compare is `comisd` with `seta`: a NaN gives
-    /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`.
+    /// `false`. A class that [`Self::d_satisfied_measure`] does not measure gives `true`. A COINCIDENT with the bit 0
+    /// of +296 (an identity) uses the identity test of `measure_dimension` (`identity_coincident_satisfied`).
     ///
     /// A PATT2D_EQ_LINK (63) is a plain d node (the vtable 0xdb7590, measured with `gdb` in `p4_pattern_2d`). After
     /// the test of the handler (+288), the reads of the transforms, and the reads of the discontinuity sides of the
@@ -168,13 +169,13 @@ impl<F: Application> System<F> {
         );
         if node.flags & 1 != 0 {
             // Case 6 (0x40f150, decompiled line 1302): the bit 0 with a first end of the type 4, 5, or 6, or a second
-            // end of the type 4, goes to `parametric_coincident_satisfied`. Else the default case (line 1288) makes no
-            // help points, and a COINCIDENT does not use them: the measure of `distance_satisfied` applies.
+            // end of the type 4, goes to `parametric_coincident_satisfied`.
             let [k1, k2] = self.satisfied_ends(d).map(|g| self.geometry(g).kind.0);
             assert!(
                 !(matches!(k1, 4..=6) || k2 == 4),
                 "DCM2_d_node::parametric_coincident_satisfied (0x40aa70) comes with task S.3"
             );
+            return self.identity_coincident_satisfied(d);
         }
         if node.kind == ConstraintKind::PATTERNED_2D {
             return self.patterned_2d_satisfied(d);
@@ -221,6 +222,54 @@ impl<F: Application> System<F> {
             12 => linear > (g1.radius(&view) - g2.radius(&view)).abs(),
             _ => self.distance_satisfied(d, t),
         }
+    }
+
+    /// The case 6 of `DCM2_d_node::satisfied` (0x40f150) for a COINCIDENT `d` with the bit 0 of +296 (an identity:
+    /// `initialise_d_node` gives it to a COINCIDENT of two points, and the IDENTICAL of `make_constraint` to its
+    /// COINCIDENT), whose ends are not of the parametric case. O(1).
+    ///
+    /// Slot 268 of the two ends (`DCM2_g_node::equal_scalar`, measured) is null, thus the case goes to the default
+    /// case (decompiled line 1287): the bit 0 gives no help points. Slot 93 (`measure_dimension`, 0x415ac0) tests the
+    /// offset bit (+296 bit 2) first. Then the case 6 with the bit 0 does not call `DCM2_dm_distance`: m is 0 if
+    /// `DCM2_geometry::identical(g1, g2, L, A, false)` (0x5c35e0) is `true`, else L + L. The result is L > ||m| − |t||,
+    /// with t the value of slot 95, and the directed distance (`DCM2_d_node::directed_distance`) must be 0.
+    ///
+    /// Measured with `gdb` in `cad_14671_30` (the 11 calls `satisfied(1, 0, false)` of `passify_unusable_dimensions`,
+    /// 0x6305b0, from `post_process_bf_bonds`): the COINCIDENT d nodes of IDENTICAL circles (the type 2, +296 is
+    /// 0x101) call slot 93 (0x40f602) and `identical` (0x4161a0), with no call of `DCM2_dm_distance`. The result of
+    /// `satisfied` is the result of `identical` (0 one time, 1 ten times). The path of the points and of the lines is
+    /// from reading.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point, a line, or a circle (an equal scalar has a slot 268 that is not null), for the
+    /// offset bit (`measure_offset_dimension`, 0x409e80), and for a directed distance: task S.3.
+    fn identity_coincident_satisfied(&self, d: Id<DNode>) -> bool {
+        let ends = self.satisfied_ends(d);
+        assert!(
+            ends.iter().all(|&g| matches!(self.geometry(g).kind.0, 0 | 1 | 2 | 12)),
+            "satisfied (0x40f150) of an identity COINCIDENT with an end that is not a point, a line, or a circle \
+             comes with task S.3"
+        );
+        assert!(
+            self.d_nodes[d].flags & 4 == 0,
+            "measure_dimension (0x415ac0) of an identity COINCIDENT with the offset bit (+296 bit 2) comes with task \
+             S.3"
+        );
+        assert!(
+            self.d_directed_distance(d).0 == 0,
+            "satisfied (0x40f150) of an identity COINCIDENT with a directed distance comes with task S.3"
+        );
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let t = self.solved_value(d);
+        let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+        let m = if crate::construct::identical::identical(&g1, &g2, linear, angular, false, &view) {
+            0.0
+        } else {
+            linear + linear
+        };
+        linear > (m.abs() - t.abs()).abs()
     }
 
     /// The test of the angle step handler that `make_angle_handler` (0x9d50a0) makes: `true` if the constructor of
