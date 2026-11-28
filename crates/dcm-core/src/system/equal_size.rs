@@ -975,9 +975,9 @@ pub(crate) mod tests {
         s.resolve_coupled_equal_distances(&stack);
     }
 
+    /// The measured family of the guard of the prune takes a pair with no fixed end.
     #[test]
-    #[should_panic(expected = "a configuration that is not measured")]
-    fn the_prune_stops_at_a_pair_with_no_fixed_end() {
+    fn the_prune_takes_a_pair_with_no_fixed_end() {
         let (mut s, _, _, _) = model(B4, &[0]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
