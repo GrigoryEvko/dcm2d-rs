@@ -68,6 +68,9 @@ impl GComp {
     pub const LINE: Self = Self(1025);
     /// A circle: the centre and the radius
     pub const CIRCLE: Self = Self(514);
+    /// A linear pattern (the type 16): the direction and the pattern value (0x8, `d_type` 27). The table of the index
+    /// 12.
+    pub const LINEAR_PATTERN: Self = Self(9);
     /// A relative transform node
     pub const RELATIVE_TRANSFORM: Self = Self(0x8000);
     /// A scalar: the value of a variable g node (the sub class of the type 13, the table of the index 17)
