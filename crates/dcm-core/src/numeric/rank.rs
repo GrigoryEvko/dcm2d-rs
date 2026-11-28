@@ -281,6 +281,14 @@ impl<F: Application> System<F> {
                 centre: bond.value(&view),
                 radius: bond.radius(&view),
             },
+            // The slots 55 thru 58 of `DCM2_ellipse` with `true`: the centre, the unit direction, and the radii in the
+            // present view.
+            GeometryKind::ELLIPSE => GeometryValue::Ellipse {
+                centre: bond.ellipse_centre(&view, true),
+                direction: bond.ellipse_direction(&view, true, true),
+                major_radius: bond.ellipse_major_radius(&view, true),
+                minor_radius: bond.ellipse_minor_radius(&view, true),
+            },
             kind => panic!("the numeric geometry of the type {kind} is not in the slice"),
         };
         NumericGeometry {

@@ -29,6 +29,12 @@ const NUMERICALLY_SINGULAR_FLAG: u32 = 0x10;
 /// The geometry type 3 (an ellipse): `numerically_singular` compares its radii.
 const ELLIPSE: GeometryKind = GeometryKind(3);
 
+/// The factor of the near-equal radii of `numerically_singular` (`dbl_B90E08`)
+const ELLIPSE_EQUAL_RADII: f64 = 0.9;
+
+/// The factor of the size of a small radius of `numerically_singular` (`qword_B9A0B8`)
+const ELLIPSE_SMALL_RADIUS: f64 = 0.004;
+
 /// The key of option 1000530: `check_derivatives` (0x2d9f80) compares the derivatives with finite differences.
 const CHECK_DERIVATIVES: i32 = 1_000_530;
 
@@ -435,20 +441,33 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::numerically_singular(subdiagram)` (0x5e69d0): the bit 4 of the flag word +488 is set, or the
     /// node is an ellipse (type 3) with near-equal radii or a radius below 0.004 S. O(1).
     ///
+    /// The radii are slots 57 and 58 with `true` (the present view): a and b. The radii are near-equal if
+    /// a > 0.9·b and b/0.9 > a. S is the size (+240) of `estimate_size`. Each `comisd` gives `false` for a NaN.
+    ///
     /// # Panics
     ///
-    /// For an ellipse, which the slice does not have.
+    /// For an ellipse in a subdiagram with no size, and for a scale of the kind other than 0 (task B.3).
     #[must_use]
     pub fn numerically_singular(&self, g: Id<GNode>, s: &Subdiagram) -> bool {
-        let _ = s;
         if self.g_nodes[g].flags & NUMERICALLY_SINGULAR_FLAG != 0 {
             return true;
         }
-        assert!(
-            self.geometry(g).kind != ELLIPSE,
-            "numerically_singular (0x5e69d0) of an ellipse is not in the slice"
-        );
-        false
+        if self.geometry(g).kind != ELLIPSE {
+            return false;
+        }
+        let bond = self.bond_geometry(g);
+        let view = self.bond_globals().view;
+        let a = bond.ellipse_major_radius(&view, true);
+        let b = bond.ellipse_minor_radius(&view, true);
+        if a > b * ELLIPSE_EQUAL_RADII && b / ELLIPSE_EQUAL_RADII > a {
+            return true;
+        }
+        let size = s
+            .size
+            .expect("numerically_singular (0x5e69d0) reads the size of estimate_size")
+            .size;
+        let small = ELLIPSE_SMALL_RADIUS * size;
+        small > a || small > b
     }
 
     /// `DCM2_subdiagram::move_help_points(flag)` (0x75bca0): each member and each fixed neighbour of the type 4 goes
@@ -535,7 +554,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each path of the original that the slice does not have: the types 15, 24, 51, and 66, a coincident with
-    /// an end of the type 12, an alias parametric member, and a regenerated parametric member.
+    /// an end of the type 12, an alias parametric member that is not an ellipse, and a regenerated parametric member.
     pub fn not_resolvable(&self, s: &mut Subdiagram) -> bool {
         if s.g.is_empty() {
             return true;
@@ -579,9 +598,13 @@ impl<F: Application> System<F> {
             if self.s_status(r.node) == STATUS_2 {
                 return true;
             }
+            // An alias parametric member (an ellipse, the types 4 to 6, and 18 to 21) with slot 12 of its node data
+            // false (the base `offset_node`) gathers its offset tree (0x76aa90). A node of the tree after the member
+            // with the fixed state (+140) 1 or less makes the result `true`. The port has no offset curve, thus the
+            // tree is the member only.
             assert!(
-                !self.an_alias_parametric(r.node),
-                "an alias parametric member (not_resolvable, 0xab9bb0) is not in the slice"
+                !self.an_alias_parametric(r.node) || self.geometry(r.node).kind.0 == 3,
+                "an alias parametric member (not_resolvable, 0xab9bb0) that is not an ellipse is not in the slice"
             );
         }
         assert!(
@@ -781,6 +804,33 @@ mod tests {
         s.calculate_if_internally_well_defined(&mut sub);
         assert!(sub.well_defined);
         s.check_derivatives(&sub);
+    }
+
+    /// An ellipse is numerically singular with near-equal radii (a > 0.9·b and b/0.9 > a), or with a radius less
+    /// than 0.004·S.
+    #[test]
+    fn an_ellipse_with_near_equal_or_small_radii_is_numerically_singular() {
+        use crate::system::test_app::{Shape, TestApp};
+        let cases = [
+            (3.0, 2.0, 1.0, false),
+            (3.0, 2.8, 1.0, true),
+            (3.0, 2.0, 1000.0, true),
+            (3.0, 0.003, 1.0, true),
+        ];
+        for (a, b, size, singular) in cases {
+            let mut app = TestApp::default();
+            app.shapes.insert(1, Shape::Ellipse([0.0, 0.0], [1.0, 0.0], a, b));
+            let mut s = System::new(app, 1.0e-8, 1000.0);
+            let e = s.add_g(dcm_types::AppPtr::from_addr(1)).expect("an ellipse");
+            let mut sub = Subdiagram::new(e, true);
+            sub.size = Some(crate::numeric::scales::SubdiagramSize {
+                size,
+                size_origin: size,
+                box_side: size,
+                centre: d3u::geom::Vec2::ZERO,
+            });
+            assert_eq!(s.numerically_singular(e, &sub), singular, "{a} {b} {size}");
+        }
     }
 
     #[test]

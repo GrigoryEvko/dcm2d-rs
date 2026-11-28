@@ -58,6 +58,20 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 
+/// The period of an ellipse: `DCM2_ellipse::parametric_period` (0x43c310)
+const ELLIPSE_PERIOD: f64 = std::f64::consts::TAU;
+
+/// The scales of `init_numerics` (0xacc330) that `init_numeric_g` reads.
+#[derive(Clone, Copy, Debug)]
+struct RecordScales {
+    /// The centre of the box (+288)
+    centre: Vec2,
+    /// S/(2π) (+400)
+    angle_scale: f64,
+    /// The size S (+240)
+    size: f64,
+}
+
 /// The effective types that `component_constrained` (0xab5fc0) accepts at once (the mask 0x8005: 0, 2, and 15).
 const CONSTRAINING_TYPES: u32 = 0x8005;
 
@@ -505,11 +519,15 @@ impl<F: Application> System<F> {
             s.minimum = true;
         }
         s.flag_192 = false;
-        let centre = s.size.expect("estimate_size runs before init_numerics").centre;
-        let angle_scale = s.scales.scales[0];
+        let size = s.size.expect("estimate_size runs before init_numerics");
+        let scales = RecordScales {
+            centre: size.centre,
+            angle_scale: s.scales.scales[0],
+            size: size.size,
+        };
         for (i, r) in s.g.iter_mut().enumerate() {
             let k = self.n_freedoms(r.node);
-            self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), centre, angle_scale);
+            self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), scales);
             if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
                 s.flag_192 = true;
             }
@@ -517,25 +535,29 @@ impl<F: Application> System<F> {
         for (j, r) in s.fixed.iter_mut().enumerate() {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
-            self.init_numeric_g(r, k, index, centre, angle_scale);
+            self.init_numeric_g(r, k, index, scales);
         }
     }
 
     /// `DCM2_subdiagram::init_numeric_g(record, index, flag)` (0xab7f00) with `DCM2_numeric_g::initialise(k, index)`
-    /// (0x74cfc0). `centre` is the centre of the box (+288), and `angle_scale` is S/(2π) (+400). O(k).
+    /// (0x74cfc0). O(k).
     ///
     /// A record with the index `i` ≥ 0 gets +64 = `i + 1` and the fixed type 0. A negative index stays, with the
     /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line and a linear pattern (types
     /// 1 and 16) get the centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the
     /// constructor of `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
-    /// [`set_curvature_scale`]. A pattern star (type 15) goes to the default of the switch: it keeps (0, 0) and 1.0
-    /// (measured with `gdb` in `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382
-    /// (`fix_components`) is clear in the slice.
+    /// [`set_curvature_scale`]. An ellipse (type 3) gets [`Self::init_numeric_ellipse`]. A pattern star (type 15)
+    /// goes to the default of the switch: it keeps (0, 0) and 1.0 (measured with `gdb` in
+    /// `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382 (`fix_components`) is clear in
+    /// the slice.
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, a circle, a pattern star, or a linear pattern.
-    fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, centre: Vec2, angle_scale: f64) {
+    /// For a geometry other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
+    fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales) {
+        let RecordScales {
+            centre, angle_scale, ..
+        } = scales;
         let (index, fixed) = if index >= 0 {
             (index + 1, 0)
         } else {
@@ -553,9 +575,13 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0 | 1 | 2 | 12 | 13 | 15 | 16),
+            matches!(kind, 0..=3 | 12 | 13 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
+        if kind == 3 {
+            self.init_numeric_ellipse(r, scales.size);
+            return;
+        }
         // The type 13 (a variable, the case 0xD): `find_associated_p_node` (0xaad550) gives null, because slot 78
         // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83 > 0) gets the angle
         // scale, and a variable of the type 46 has a parameter scale.
@@ -573,6 +599,48 @@ impl<F: Application> System<F> {
         if matches!(kind, 2 | 12) {
             set_curvature_scale(r);
         }
+    }
+
+    /// The case 3 of `init_numeric_g` (0xab7f00, from 0xab7fe8) for an ellipse record `r`, with the size S (+240).
+    /// O(1).
+    ///
+    /// 1. With a and b the radii of slot 57 and slot 58 (`true`) of the offset parent (slot 114) of the geometry,
+    ///    which is the ellipse itself: the angle scale (+40) is (1/π)·`maxsd(L, maxsd(b, a))`, with L the linear
+    ///    accuracy of the g2 globals (+88). `maxsd` takes the second operand for a NaN or for two equal values.
+    /// 2. `set_parameter_scale` (0xaad050): slot 66 (`parametric_limits`, 0x43c250) of an ellipse with no extension
+    ///    gives 0. Thus the range is the period (slot 71, 2π) plus the lower limit 0.0, minus 0.0. The parameter scale
+    ///    (+48) is S·10 if the range is 10ε or less, else S/range.
+    /// 3. `set_curvature_scale` ([`set_curvature_scale`]).
+    ///
+    /// The reference point stays (0, 0).
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 12361 (the first `mark_resolved`, 0x683c90): the
+    /// ellipse with the radii 1.3 and 0.55 gets +40 = +48 = 0x3fda7bbef51feb11 (S = 2.6) and +56 = 1.0, and
+    /// `set_parameter_scale` calls `parametric_limits` and then `parametric_period`. The four later records of the
+    /// first `DCM_evaluate` get +40 = +48 = 0x3fd45f306dc9c883.
+    ///
+    /// # Panics
+    ///
+    /// For a scale of the kind other than 0 (task B.3).
+    fn init_numeric_ellipse(&self, r: &mut NumericG, size: f64) {
+        let bond = self.bond_geometry(r.node);
+        let view = self.bond_globals().view;
+        let a = bond.ellipse_major_radius(&view, true);
+        let b = bond.ellipse_minor_radius(&view, true);
+        let larger = if b > a { b } else { a };
+        let linear = self.globals.linear_accuracy;
+        let largest = if linear > larger { linear } else { larger };
+        r.reference = Vec2 { x: 0.0, y: 0.0 };
+        r.angle_scale = std::f64::consts::FRAC_1_PI * largest;
+        let lower = 0.0;
+        let upper = ELLIPSE_PERIOD + lower;
+        let range = upper - lower;
+        r.parameter_scale = if range <= self.globals.resolutions.relative {
+            size * 10.0
+        } else {
+            size / range
+        };
+        set_curvature_scale(r);
     }
 
     /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(1).
@@ -1136,10 +1204,18 @@ impl<F: Application> System<F> {
             "a d node with one record at its two ends (d_node_overdef_row, 0xac5090) is not in the slice"
         );
         let kind = node.kind;
+        let parametric = effective_type(kind) == ConstraintKind::DISTANCE
+            && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2));
         if kind.0 == 7 {
             if self.tangent_row_tests(s, d, state) {
                 return Some(1);
             }
+            // LABEL_17 and LABEL_18: the effective type of a TANGENT is DISTANCE.
+            assert!(
+                !parametric,
+                "special_parametric_row (0x458080) and DCM2_parametric_row (0x6e02d0) of a TANGENT in \
+                 d_node_overdef_row (0xac5090) come with task N.3"
+            );
             return Some(self.d_node_row(d));
         }
         assert!(
@@ -1171,9 +1247,16 @@ impl<F: Application> System<F> {
                 return Some(1);
             }
         }
+        // LABEL_18: a d node with the effective type DISTANCE (slot 155 is 0), without the bit 4 of +296, and with an
+        // alias parametric end (an ellipse) gets `special_parametric_row` (0x458080) or a `DCM2_parametric_row`. The
+        // other types (a CONCENTRIC of an ellipse) go to LABEL_20, `d_node_row`. Measured with `gdb` in the CAD model
+        // of seed 12361: the COINCIDENT of a point and an ellipse goes from `d_node_diag_row` (0xac4b50) to
+        // `special_parametric_row`, which gives 0 after `possible_cp_parametric_row` (0xabe3c0), and then to the
+        // constructor of `DCM2_parametric_row` (0x6e02d0).
         assert!(
-            !self.an_alias_parametric(g1) && !self.an_alias_parametric(g2),
-            "the parametric rows (d_node_overdef_row, 0xac5090) are not in the slice"
+            !parametric,
+            "special_parametric_row (0x458080) and DCM2_parametric_row (0x6e02d0) of d_node_overdef_row (0xac5090) \
+             come with task N.3"
         );
         Some(self.d_node_row(d))
     }
@@ -1256,6 +1339,28 @@ mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
 
+    /// An ellipse record gets the angle scale (1/π)·max(L, a, b), the parameter scale S/(2π) of the period 2π, the
+    /// curvature scale 1.0, and the reference (0, 0).
+    #[test]
+    fn init_numeric_g_gives_an_ellipse_its_angle_and_parameter_scales() {
+        use crate::system::test_app::{Shape, TestApp};
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([2.0, 1.0], [0.6, 0.8], 3.0, 2.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(dcm_types::AppPtr::from_addr(1)).expect("an ellipse");
+        let mut r = NumericG::new(e);
+        let scales = RecordScales {
+            centre: Vec2::new(1.0, 1.0),
+            angle_scale: 0.5,
+            size: 4.0,
+        };
+        s.init_numeric_g(&mut r, 5, 0, scales);
+        assert_eq!((r.index, r.columns.len(), r.reference), (1, 5, Vec2::ZERO));
+        assert_eq!(r.angle_scale.to_bits(), (std::f64::consts::FRAC_1_PI * 3.0).to_bits());
+        assert_eq!(r.parameter_scale.to_bits(), (4.0 / std::f64::consts::TAU).to_bits());
+        assert_eq!(r.curvature_scale, 1.0);
+    }
+
     /// The records of the linear pattern and of its star get the reference and the angle scale of the measured
     /// `process_for_resolve` of `p4_linear_pattern_numeric`: the centre of the box (1.625, 0.25) and S/(2π) for the
     /// pattern (as a line), and (0, 0) and 1.0 for the star (the default of the switch of 0xab7f00).
@@ -1267,14 +1372,19 @@ mod tests {
         let centre = Vec2::new(1.625, 0.25);
         let scale = f64::from_bits(0x3fe0_8d57_5933_f2ea);
         let mut pattern = NumericG::new(g[3]);
-        s.init_numeric_g(&mut pattern, 2, 0, centre, scale);
+        let scales = RecordScales {
+            centre,
+            angle_scale: scale,
+            size: 1.0,
+        };
+        s.init_numeric_g(&mut pattern, 2, 0, scales);
         assert_eq!(
             (pattern.index, pattern.reference, pattern.angle_scale.to_bits()),
             (1, centre, scale.to_bits())
         );
         assert_eq!(angle_component(s.geometry(g[3]).kind), 1);
         let mut record = NumericG::new(star);
-        s.init_numeric_g(&mut record, 0, 1, centre, scale);
+        s.init_numeric_g(&mut record, 0, 1, scales);
         assert_eq!(
             (record.index, record.reference, record.angle_scale, record.columns.len()),
             (2, Vec2::new(0.0, 0.0), 1.0, 0)

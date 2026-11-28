@@ -390,8 +390,9 @@ impl<F: Application> System<F> {
     /// the rank test.
     pub fn local_subdiagram_level_want(&mut self, g: Id<GNode>, code: i32, want: bool) -> i32 {
         assert!(
-            self.geometry(g).kind.0 != 3,
-            "the ellipse of the local subdiagram of determine_resolve_level (0x908a00) comes with task N.3"
+            self.geometry(g).kind.0 != 3 || self.n_constraints(g, true) <= 5,
+            "the byte +3677 of the local subdiagram of determine_resolve_level (0x908a00) of an ellipse with more than \
+             five constraints comes with task N.3"
         );
         let mut s = new_local_subdiagram(g);
         let mut estimate = 0.0;
