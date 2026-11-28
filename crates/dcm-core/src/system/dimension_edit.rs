@@ -96,7 +96,13 @@ impl<F: Application> System<F> {
     /// Add a dimension or a constraint between two geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, false)`
     /// (0x68e830) and the partition `add_d` (0x6506a0).
     ///
-    /// First, `merge` (0x6a6ed0) puts the partitions of the two nodes together (notes section 111.3). The merge
+    /// First, `DCM2_part_replacement(g1, g2, null, null)` (0x797290, `part_replacements`) gives the two g
+    /// nodes of the d node: a part child takes the place of its parent if the other g node is in the partition of the
+    /// child. Measured with `gdb` in the generated CAD model of the seed 50 (the size 30): the d node of a point and a
+    /// fixed line bonds to the part child of the line in the partition of the point, and
+    /// `DCM2_d_node::activate` (0x414b30) of `add_d` reads the part child (`DCM2_r_p_l` from `DCM2_rigid_set_g_root`).
+    ///
+    /// Then `merge` (0x6a6ed0) puts the partitions of the two nodes together (notes section 111.3). The merge
     /// occurs also for a null `ad` and for a refused pair. Then the callbacks: `dimension_type`, then
     /// `dimension_point` for each curve end of a type that can have a help point, then the full refresh of
     /// `update_d_cache`. A null `ad` or a pair that `DCM2_dm_allowed` refuses gives `None`.
@@ -107,12 +113,15 @@ impl<F: Application> System<F> {
     /// replay commands, the types 18 to 22 and 36, and the directed distances with a line.
     pub fn add_d(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>) -> Option<Id<DNode>> {
         assert!(g1 != g2, "add_d with one geometry (0x631200) comes with task B.3");
+        let [g1, g2] = self.part_replacements([g1, g2]);
         let (p1, p2) = (self.partition_of(g1), self.partition_of(g2));
         let target = self.merge(p1, p2);
         let d = self.add_d_to_partition(target, ad, g1, g2);
         // The manager deletes the two checkers after each add, also after a null result.
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
+        // The reads of a part child in `activate` come before the return.
+        self.send_frustum_reads();
         d
     }
 
