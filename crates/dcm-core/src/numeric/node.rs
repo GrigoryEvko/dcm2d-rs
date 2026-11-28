@@ -9,7 +9,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
-use super::subdiagram::Subdiagram;
+use super::subdiagram::{Subdiagram, VRecord};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_list};
@@ -99,14 +99,15 @@ impl<F: Application> System<F> {
     /// The steps, in sequence:
     ///
     /// 1. [`Self::resolve_numerically`] of each member.
-    /// 2. For each v record: if slot 122 (`is_a_minimum`) of the d node is not the base function and gives `true`,
-    ///    `set_minimize(true)` (0xaa92d0) sets the byte +356. Then [`Self::numerical_resolve`] and
-    ///    [`Self::numerical_passify_all_active`]. A star d node of a pattern and an r node go to
-    ///    [`Self::numerical_resolve_star_or_r`].
+    /// 2. For each v record, in the sequence of the v array ([`Subdiagram::v_array`]): if slot 122 (`is_a_minimum`)
+    ///    of the d node is not the base function and gives `true`, `set_minimize(true)` (0xaa92d0) sets the byte
+    ///    +356. Then [`Self::numerical_resolve`] and [`Self::numerical_passify_all_active`]. A star d node of a pattern
+    ///    and an r node go to [`Self::numerical_resolve_star_or_r`]. An e record gets [`Self::e_numerical_resolve`]
+    ///    and [`Self::e_numerical_passify_all_active`] (slot 122 of an e node is the base function).
     /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
     /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). Then
     ///    [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
-    ///    [`Self::numerical_move_supports_star_or_r`].
+    ///    [`Self::numerical_move_supports_star_or_r`]. An e record gets [`Self::e_numerical_move_supports`].
     /// 5. The renormalised d nodes (+96): the slice has none.
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
     ///    `move_now_resolvable_tree_to_unknown_list`. The slice has no offsets.
@@ -134,11 +135,19 @@ impl<F: Application> System<F> {
             .expect("subdiagram_resolve (0x75ea10) needs the subdiagram of a numeric node");
         let mut s = *s;
         let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
-        let records: Vec<VNode> = s.v.iter().map(|r| r.node).collect();
+        let records = s.v_array();
         for &g in &members {
             self.resolve_numerically(g);
         }
-        for &v in &records {
+        for &record in &records {
+            let v = match record {
+                VRecord::V(v) => v,
+                VRecord::E(e) => {
+                    self.e_numerical_resolve(e);
+                    self.e_numerical_passify_all_active(e);
+                    continue;
+                }
+            };
             if self.numerical_resolve_star_or_r(&s, v) {
                 continue;
             }
@@ -154,7 +163,15 @@ impl<F: Application> System<F> {
         for &g in &members {
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         }
-        for &v in &records {
+        for &record in &records {
+            let v = match record {
+                VRecord::V(v) => v,
+                VRecord::E(e) => {
+                    // Slot 101 of an e node is the empty `DCM2_v_node::numerical_move_dependent` (0xb85420).
+                    self.e_numerical_move_supports(p, e, unknown);
+                    continue;
+                }
+            };
             if self.numerical_move_supports_star_or_r(p, &s, v, unknown) {
                 continue;
             }
@@ -270,6 +287,39 @@ impl<F: Application> System<F> {
             self.v_variable_g(VNode::D(d)).is_none_or(|v| contains_member(s, v)),
             "slot 177 of a variable that is not a member (numerical_move_supports, 0x3ff5d0) comes with task N.3"
         );
+    }
+
+    /// `DCM2_e_node::numerical_resolve(11, subdiagram)` (slot 99, 0x458150): slot 29 (`set_status(11, 0)`). O(1).
+    pub fn e_numerical_resolve(&mut self, e: Id<crate::system::e_node::ENode>) {
+        self.set_e_status(e, RESOLVED);
+    }
+
+    /// `DCM2_e_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x4584f0): each term of the stack (+240)
+    /// whose g node does not have the status 11 (`DCM2_s_node::status`) becomes passive (`DCM2_ap_node::passify`).
+    /// O(t).
+    pub fn e_numerical_passify_all_active(&mut self, e: Id<crate::system::e_node::ENode>) {
+        for index in 0..self.e_nodes[e].terms.len() {
+            let g = self.e_nodes[e].terms[index].variable;
+            if self.s_status(g) != RESOLVED {
+                self.e_nodes[e].terms[index].passive = true;
+            }
+        }
+    }
+
+    /// `DCM2_e_node::numerical_move_supports(subdiagram, unknown)` (slot 102, 0x458440): each g node of a term of
+    /// the stack (+240) that does not have the status 11 gets slot 177 (`move_now_resolvable_to_unknown_list`). O(t).
+    pub fn e_numerical_move_supports(
+        &mut self,
+        p: Id<Partition>,
+        e: Id<crate::system::e_node::ENode>,
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        for index in 0..self.e_nodes[e].terms.len() {
+            let g = self.e_nodes[e].terms[index].variable;
+            if self.s_status(g) != RESOLVED {
+                self.move_now_resolvable_to_unknown_list(p, g, unknown);
+            }
+        }
     }
 
     /// `DCM2_numerical_g_node::compute(args)` (0x35ed80): the compute of a numeric node in the walk of

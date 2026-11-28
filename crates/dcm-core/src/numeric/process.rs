@@ -274,7 +274,6 @@ impl<F: Application> System<F> {
             }
         }
         self.make_rows(s, false);
-        self.make_nl_rows(s);
         for r in &mut s.g {
             let a = angle_component(self.geometry(r.node).kind);
             if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
@@ -333,7 +332,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
-    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
+    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, e records (task B.2), and the panics of the
+    /// steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -408,6 +408,10 @@ impl<F: Application> System<F> {
                 s.g[i].columns[c] = column;
             }
         }
+        assert!(
+            s.equations.is_empty(),
+            "the equation rows of process_for_compute (0xac8e20) come with task B.2 (the numeric solve of the equations)"
+        );
         self.make_rows(s, true);
         s.m_156 = s.m;
         s.m_160 = 0;
@@ -869,7 +873,10 @@ impl<F: Application> System<F> {
         // Only the head of the list +336 (`min_row`, 0x6f2ef0) has a reader, thus the rows of an earlier pass go.
         s.min_rows.clear();
         let mut state = SingularRowState::default();
+        // The e records of a local subdiagram are in the v array with the d and r records.
+        let mut next_equation = 0;
         for j in 0..s.v.len() {
+            self.make_equation_rows(s, &mut next_equation, j);
             if self.pattern_row_flagged(s, j) || !required(&s.v[j]) {
                 continue;
             }
@@ -926,6 +933,8 @@ impl<F: Application> System<F> {
             s.m += row.n_active_rows();
             s.rows.push(row);
         }
+        let end = s.v.len();
+        self.make_equation_rows(s, &mut next_equation, end);
     }
 
     /// `DCM2_subdiagram::d_node_diag_row(d, first, flag, flag)` (0xac4b50) for the slice: the number of rows of the

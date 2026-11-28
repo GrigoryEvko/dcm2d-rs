@@ -145,18 +145,16 @@ impl<F: Application> System<F> {
         };
         s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
         s.fixed = data.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
-        s.v = (data.v.iter().rev())
-            .filter_map(|v| match *v {
-                LocalV::V(node) => Some(NumericV::new(node)),
-                LocalV::E(_) => None,
-            })
-            .collect();
-        s.equations = (data.v.iter().rev())
-            .filter_map(|v| match *v {
-                LocalV::E(e) => Some(e),
-                LocalV::V(_) => None,
-            })
-            .collect();
+        (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
+        for v in data.v.iter().rev() {
+            match *v {
+                LocalV::V(node) => s.v.push(NumericV::new(node)),
+                LocalV::E(e) => {
+                    s.equations.push(e);
+                    s.equation_slots.push(s.v.len());
+                }
+            }
+        }
     }
 
     /// `DCM2_local_subdiagram::locate_subdiagram(&a1, &a2, &a3, &a4)` (0x6873a0). The result is `None` for the result
@@ -517,24 +515,38 @@ impl<F: Application> System<F> {
         s.n < s.m + count
     }
 
-    /// The `DCM2_nl_equation_row` part of `make_rows` in `process_for_resolve` (0xac7e40): each e record gets one row
-    /// with the next row number. O(e).
+    /// The e node part of the row loop of `process_for_resolve` (0xac7e40, the decompiled lines 393 to 432): each e
+    /// record of the v array before the d or r record `slot` (or at the end, for `slot` = the count of [`Subdiagram::v`])
+    /// gets one row with the next row number. `next` is the index of the next e record of [`Subdiagram::equations`].
+    /// O(e).
+    ///
+    /// The record of an e node is `required` (one new row with the status 3), and `DCM2_subdiagram::list` (0xaaa6c0)
+    /// gives the row list +304, because the port has no simple inequality variable. A linear equation (slot 1232) gets
+    /// a `DCM2_equation_row` (0x6da500), a conic rho equation (slot 1256) a `DCM2_nl_equation_row` with the vtable
+    /// 0xdf27a0, and a non-linear equation a `DCM2_nl_equation_row` (0x6da560). Each row has one active row
+    /// (`n_active_rows`).
     ///
     /// # Panics
     ///
-    /// If the subdiagram has a d or r record and an e record: the sequence of the v array is not measured.
-    pub(crate) fn make_nl_rows(&self, s: &mut Subdiagram) {
-        s.nl_rows.clear();
-        if s.equations.is_empty() {
-            return;
+    /// For an inequality or a rigid linear equation (slot 1280 gives no row): task B.2 (inequalities).
+    pub(crate) fn make_equation_rows(&self, s: &mut Subdiagram, next: &mut usize, slot: usize) {
+        if *next == 0 {
+            s.nl_rows.clear();
+            s.equation_row_after.clear();
         }
-        assert!(
-            s.v.is_empty(),
-            "the rows of a subdiagram with d records and e records (process_for_resolve, 0xac7e40) come with task N.3"
-        );
-        for _ in &s.equations {
+        while let Some(&at) = s.equation_slots.get(*next) {
+            if at != slot {
+                break;
+            }
+            let kind = self.e_nodes[s.equations[*next]].equation.kind;
+            assert!(
+                matches!(kind, EType::LINEAR | EType::NON_LINEAR),
+                "the row of an inequality e record in process_for_resolve (0xac7e40) comes with task B.2 (inequalities)"
+            );
             s.nl_rows.push(s.m);
+            s.equation_row_after.push(s.rows.len());
             s.m += 1;
+            *next += 1;
         }
     }
 
@@ -556,7 +568,14 @@ impl<F: Application> System<F> {
         }
         let mut entries = Vec::new();
         for (index, &e) in s.equations.iter().enumerate() {
-            let row = usize::try_from(s.nl_rows[index]).expect("an nl row has a row number");
+            // `derivatives` (0xabd360) skips a row with no active row number. A linear row needs no callback:
+            // `write_nl_derivatives` writes it.
+            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+                continue;
+            };
+            if self.e_nodes[e].equation.kind == EType::LINEAR {
+                continue;
+            }
             for t in 0..self.e_nodes[e].terms.len() {
                 let term = self.e_nodes[e].terms[t];
                 let Some(r) = s.g.iter().chain(&s.fixed).find(|r| r.node == term.variable) else {
@@ -582,21 +601,81 @@ impl<F: Application> System<F> {
         s.nl_derivatives = Some(entries);
     }
 
-    /// Write the derivatives of [`Self::prepare_nl_derivatives`] into J: `J = factor·d + J`. O(t).
+    /// `DCM2_equation_row::write_derivative(J, limits)` (0x70a540) of the linear equation `e` with the row number
+    /// `row`: one entry (row, column, factor, c) for each term with a free component 0. O(t·n) in the terms and the
+    /// records.
+    ///
+    /// For each cf node of the stack (+240) of the e node, from the head (the passive terms too): the variable g node
+    /// (cf +8, then +24) with a record (+296) and the component 0 free (`fixed_type(0)` is 0) gives the column of the
+    /// component 0. The factor is `(1.0 / L) / R` with the angle scale L (+40) and the rho scale R (+72) of the
+    /// numeric geometry (+136), which are 1.0 for a variable that is not an angle or a rho variable (the constructor
+    /// 0x74f4d0 writes the pair (1.0, 1.0) of 0xb89870, and `init_numeric_g`, 0xab7f00, changes them only for these
+    /// two). The factor of an angle equation (slot 153) is also multiplied by the angle scale +400, and of a rho
+    /// equation by +424. The g node is not a t node (slot 279), thus the factor is not divided by +48. c is
+    /// `DCM2_cf_node::coefficient_value` (the cached coefficient +16, because the manager globals byte +146 is 0).
+    /// `J[row][column]` becomes `factor·c + J`. The step limit of an angle freedom (cf slot 41) is not written.
     ///
     /// # Panics
     ///
-    /// If the subdiagram has an nl row and no prepared derivatives: a `matrix_rank` outside the rank test of
-    /// `resolvable` (0xaca400) comes with task N.3.
+    /// For an angle variable term (an angle equation, and the step limit of slot 41): task B.2 (angle variables).
+    fn linear_row_derivatives(
+        &self,
+        s: &Subdiagram,
+        e: Id<super::e_node::ENode>,
+        row: usize,
+        entries: &mut Vec<(usize, usize, f64, f64)>,
+    ) {
+        for term in &self.e_nodes[e].terms {
+            assert!(
+                !(self.is_public_variable(term.variable) && self.public_variable(term.variable).kind == 1),
+                "the angle equation of DCM2_equation_row::write_derivative (0x70a540) comes with task B.2 (angle \
+                 variables)"
+            );
+            let Some(r) = s.g.iter().chain(&s.fixed).find(|r| r.node == term.variable) else {
+                continue;
+            };
+            if crate::numeric::scaling::fixed_type(r, 0) != 0 {
+                continue;
+            }
+            let column = usize::try_from(r.columns[0]).expect("a free component has a column");
+            let factor = (1.0 / r.angle_scale) / 1.0;
+            entries.push((row, column, factor, term.value));
+        }
+    }
+
+    /// Write the derivatives of the equation rows into J: `J = factor·d + J`. A linear row gets
+    /// [`Self::linear_row_derivatives`], and a non-linear row the derivatives of [`Self::prepare_nl_derivatives`].
+    /// O(t·n) in the terms and the records.
+    ///
+    /// # Panics
+    ///
+    /// If the subdiagram has a non-linear row and no prepared derivatives: a `matrix_rank` outside the rank test of
+    /// `resolvable` (0xaca400) comes with task N.3. Also for the panics of [`Self::linear_row_derivatives`].
     pub(crate) fn write_nl_derivatives(&self, s: &Subdiagram, j: &mut Matrix) {
         if s.nl_rows.is_empty() {
             return;
         }
-        let entries = s.nl_derivatives.as_ref().expect(
-            "the derivatives of DCM2_nl_equation_row (0x70a700) outside the rank test of resolvable (0xaca400) come \
-             with task N.3",
-        );
-        for &(row, column, factor, d) in entries {
+        let mut entries = Vec::new();
+        let mut non_linear = false;
+        for (index, &e) in s.equations.iter().enumerate() {
+            // `derivatives` (0xabd360) skips a row with no active row number.
+            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+                continue;
+            };
+            if self.e_nodes[e].equation.kind == EType::LINEAR {
+                self.linear_row_derivatives(s, e, row, &mut entries);
+            } else {
+                non_linear = true;
+            }
+        }
+        if non_linear {
+            let prepared = s.nl_derivatives.as_ref().expect(
+                "the derivatives of DCM2_nl_equation_row (0x70a700) outside the rank test of resolvable (0xaca400) \
+                 come with task N.3",
+            );
+            entries.extend_from_slice(prepared);
+        }
+        for (row, column, factor, d) in entries {
             let x = j.get_mut(row, column).expect("the row and the column are in J");
             // The original adds `factor·d + J`. An addition of two values gives the same bits in the two orders.
             *x += factor * d;

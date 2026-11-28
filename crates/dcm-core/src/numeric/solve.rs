@@ -27,6 +27,7 @@ use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::geometry::GeometryValue;
 use crate::system::System;
+use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
 
 /// The type bits of a circle (+28 of the geometry) that `write_residual` (0x719da0) tests for the radii of the target
@@ -77,17 +78,58 @@ impl MatrixRow {
     }
 }
 
+/// A row of the list +304 for [`Subdiagram::renumber_rows`]: a d or r row of [`Subdiagram::rows`], or the equation
+/// row of the e record with this index of [`Subdiagram::equations`].
+#[derive(Clone, Copy, Debug)]
+pub enum RowRef<'a> {
+    /// A row of [`Subdiagram::rows`]
+    Matrix(&'a MatrixRow),
+    /// The equation row of an e record
+    Equation(usize),
+}
+
 impl Subdiagram {
     /// `DCM2_subdiagram::restore_rows()` (0x75f500): m becomes 0, and each row of the list +304, in the order of
     /// the construction (the walk from the tail with +24), gets the next row numbers (`set_row_numbers_from`).
     /// Then m is the sum of the counts, and s (+164) becomes max(m, n). O(m).
     pub fn restore_rows(&mut self) {
-        self.m = 0;
-        for row in &mut self.rows {
-            row.set_row_numbers_from(self.m);
-            self.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
-        }
+        let _ = self.renumber_rows(|_| true);
         self.side = self.m.max(self.n);
+    }
+
+    /// The walk of the list +304 in the order of the construction (from the tail with +24): each row that `keep`
+    /// keeps gets the next row numbers (`set_row_numbers_from`, 0x6dbff0), and each other row gets −1 (`omit_row`,
+    /// 0x6dbf50). m becomes the count of the numbers. The result is the count of the removed rows. O(m).
+    ///
+    /// The equation rows of a local subdiagram are in the list at their positions ([`Self::equation_row_after`]),
+    /// and each one has one row.
+    pub fn renumber_rows(&mut self, mut keep: impl FnMut(RowRef<'_>) -> bool) -> i32 {
+        let (mut m, mut removed, mut next) = (0, 0, 0);
+        let count = self.rows.len();
+        for i in 0..=count {
+            while self.equation_row_after.get(next) == Some(&i) {
+                if keep(RowRef::Equation(next)) {
+                    self.nl_rows[next] = m;
+                    m += 1;
+                } else {
+                    self.nl_rows[next] = -1;
+                    removed += 1;
+                }
+                next += 1;
+            }
+            if i == count {
+                break;
+            }
+            if keep(RowRef::Matrix(&self.rows[i])) {
+                self.rows[i].set_row_numbers_from(m);
+                m += i32::try_from(self.rows[i].numbers.len()).unwrap_or(i32::MAX);
+            } else {
+                self.rows[i].omit_row(-1);
+                removed += 1;
+            }
+        }
+        self.m = m;
+        removed
     }
 }
 
@@ -236,22 +278,18 @@ impl<F: Application> System<F> {
     /// the order of the construction, that slot 624 keeps gets the next row numbers. Each other row gets −1, and the
     /// count increases. s (+164) becomes max(m, n). O(m).
     ///
-    /// The result is `true` if slot 624 with the level i + 1 keeps a removed row. Slot 624 of the two row classes is
+    /// The result is `true` if slot 624 with the level i + 1 keeps a removed row. Slot 624 of the row classes is
     /// `pre_solve_constraints_row` (0x6cfe80), which calls slot 632 ([`Self::solve_constraints_row`]) with no level.
-    /// Thus the result is `false`.
+    /// Thus the result is `false`. Slot 632 of an equation row (`DCM2_equation_row::solve_constraints_row`,
+    /// 0x6cfe90) gives the rigid flag (+232 bit 0) of its e node, which no e node of the port has (refer to
+    /// [`Self::rigid_equation_variable`]). Thus an equation row goes.
     pub fn remove_dimensions(&self, s: &mut Subdiagram, level: i32) -> (bool, i32) {
         let _ = level;
-        s.m = 0;
-        let mut removed = 0;
-        for row in &mut s.rows {
-            if self.solve_constraints_row(row) {
-                row.set_row_numbers_from(s.m);
-                s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
-            } else {
-                row.omit_row(-1);
-                removed += 1;
-            }
-        }
+        let equations = s.equations.clone();
+        let removed = s.renumber_rows(|row| match row {
+            RowRef::Matrix(row) => self.solve_constraints_row(row),
+            RowRef::Equation(index) => self.e_nodes[equations[index]].equation.kind == EType::RIGID_LINEAR,
+        });
         s.side = s.m.max(s.n);
         (false, removed)
     }
@@ -401,11 +439,49 @@ impl<F: Application> System<F> {
                 None => self.write_residual(s, row, r),
             }
         }
+        self.write_equation_residuals(s, r);
         assert!(
             !s.linear_inequalities,
             "the inequality rows of residuals (0x75e3e0) are not in the slice"
         );
         r.iter().fold(0.0, |sum, x| sum + x * x)
+    }
+
+    /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of each equation row with an active row number.
+    /// O(t) in the terms.
+    ///
+    /// A linear equation that is not an angle equation gets `r[row] = residual · scale`. The residual is
+    /// `DCM2_e_node::residual(subdiagram)` (slot 83, 0x458120), which gives the first value of slot 84
+    /// ([`Self::e_residual`]). The scale is `DCM2_equation_row::residual_scaling` (slot 86, 0x71a790): 1.0 (0xb883e8),
+    /// times the scale +48 of the numeric geometry of the first variable term with a record (1.0 for a variable that
+    /// is not a t node). A linear row needs no callback, thus the order of the rows does not change the result.
+    ///
+    /// # Panics
+    ///
+    /// For the row of a non-linear equation (`DCM2_nl_equation_row`, the callback order of the list +304) and for
+    /// an angle equation (`minimum_residual_in_angle_equation` and the angle scale +400): task B.2.
+    fn write_equation_residuals(&self, s: &Subdiagram, r: &mut [f64]) {
+        for (index, &e) in s.equations.iter().enumerate() {
+            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+                continue;
+            };
+            let node = &self.e_nodes[e];
+            assert!(
+                node.equation.kind == EType::LINEAR,
+                "the residual of DCM2_nl_equation_row in a solve (residuals, 0x75e3e0) comes with task B.2 (the \
+                 numeric solve of the equations)"
+            );
+            assert!(
+                !node
+                    .terms
+                    .iter()
+                    .any(|t| self.is_public_variable(t.variable) && self.public_variable(t.variable).kind == 1),
+                "the angle equation of DCM2_equation_row::write_residual (0x71a6e0) comes with task B.2 (angle \
+                 variables)"
+            );
+            // The scale 1.0 gives the same bits.
+            r[row] = self.e_residual(e).1;
+        }
     }
 
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
@@ -611,6 +687,15 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
+        // The equation rows are in the same list. The test has no side effect, thus the order does not change the
+        // result.
+        for (index, &e) in s.equations.iter().enumerate() {
+            if let Ok(row) = usize::try_from(s.nl_rows[index])
+                && !self.equation_row_solved(e, r[row], tol1, tol2)
+            {
+                return false;
+            }
+        }
         if !strict {
             return true;
         }
@@ -665,6 +750,26 @@ impl<F: Application> System<F> {
                 tol1 > r[number].abs()
             }
         }
+    }
+
+    /// `DCM2_equation_row::solved(r, tol1, tol2)` (slot 384, 0x6d10b0) for the residual `residual` of the row of
+    /// `e`: `f·t > |residual|` with f = [`Self::accuracy_factor`] and t = `tol2` if [`Self::solve_to_machine`], else
+    /// `tol1`. The compare is `comisd` with `seta`, thus a NaN is not solved. O(t) in the terms.
+    #[must_use]
+    pub fn equation_row_solved(
+        &self,
+        e: Id<crate::system::e_node::ENode>,
+        residual: f64,
+        tol1: f64,
+        tol2: f64,
+    ) -> bool {
+        let factor = self.accuracy_factor(e);
+        let tolerance = if self.solve_to_machine(e) {
+            factor * tol2
+        } else {
+            factor * tol1
+        };
+        tolerance > residual.abs()
     }
 
     /// `DCM2_subdiagram::circle_radius_pegged(g)` (0x759a40): a circle (type 2) that does not allow a zero radius
@@ -907,6 +1012,31 @@ mod tests {
         s.estimate_size(&mut sub);
         assert!(s.process_for_resolve(&mut sub, false));
         (s, sub)
+    }
+
+    /// An equation row between the two rows of the list +304 gets its number in the order of the construction, and an
+    /// omitted equation row gets −1. The v array puts the e record at its position.
+    #[test]
+    fn the_row_walk_numbers_an_equation_row_at_its_position() {
+        use crate::model::arena::Arena;
+        use crate::system::e_node::ENode;
+        let (_, mut sub) = processed();
+        let rows = sub.rows.len();
+        assert!(rows >= 2, "the subdiagram has two rows or more");
+        let e = Arena::<ENode>::new().next_id();
+        (sub.equations, sub.equation_slots) = (vec![e], vec![1]);
+        (sub.nl_rows, sub.equation_row_after) = (vec![0], vec![1]);
+        let first = i32::try_from(sub.rows[0].numbers.len()).expect("a small count");
+        assert_eq!(sub.renumber_rows(|_| true), 0);
+        assert_eq!(
+            (sub.rows[0].numbers[0], sub.nl_rows[0], sub.rows[1].numbers[0]),
+            (0, first, first + 1)
+        );
+        assert_eq!(sub.renumber_rows(|row| matches!(row, RowRef::Matrix(_))), 1);
+        assert_eq!((sub.nl_rows[0], sub.rows[1].numbers[0]), (-1, first));
+        let array = sub.v_array();
+        assert_eq!(array[1], crate::numeric::subdiagram::VRecord::E(e));
+        assert_eq!(array.len(), sub.v.len() + 1);
     }
 
     /// The model of the test does not satisfy its dimensions. After the jiggle, the Newton loop solves the rows
