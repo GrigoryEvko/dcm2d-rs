@@ -125,6 +125,49 @@ impl<F: Application> System<F> {
         (true, (node.equation.constant + node.equation.offset) + sum)
     }
 
+    /// `DCM2_e_node::accuracy_factor()` (0x45a450): the factor of the tolerance of an equation row. O(t) in the terms.
+    ///
+    /// An equation that is not linear (slot 154) gives 10.0. A linear equation gives `sqrt(a + b)`:
+    ///
+    /// - a: for each term of the stack (+240), the newest first, p = x·c with the value x of the variable
+    ///   (`DCM2_cf_node::variable_value`, slot 32, in the present state) and the cached coefficient c. A p that is not
+    ///   0.0 adds 1.0 if |p| < 1.0, else |p| (the sum is `|p| + a`).
+    /// - b: k = |constant + offset| (`DCM2_linear_equation::value`, 0x45c860). b is 1.0 if k < 1.0 (thus the sum is
+    ///   `a + 1.0`), else k (the sum is `k + a`).
+    ///
+    /// A NaN p or k is not less than 1.0, thus it adds itself. The square root is `d3u::maths::sqrt`.
+    #[must_use]
+    pub fn accuracy_factor(&self, e: Id<ENode>) -> f64 {
+        let node = &self.e_nodes[e];
+        if node.equation.kind != EType::LINEAR {
+            return 10.0;
+        }
+        let state = self.globals.apply_state;
+        let mut a = 0.0;
+        for term in &node.terms {
+            let p = self.public_variable(term.variable).value_in(state) * term.value;
+            if p != 0.0 {
+                a = if p.abs() < 1.0 { a + 1.0 } else { p.abs() + a };
+            }
+        }
+        let k = (node.equation.constant + node.equation.offset).abs();
+        let sum = if k < 1.0 { a + 1.0 } else { k + a };
+        d3u::maths::sqrt(sum)
+    }
+
+    /// `DCM2_e_node::solve_to_machine()` (0x45a370): `true` if the equation row uses the second tolerance. O(t).
+    ///
+    /// The byte +288 of the e node is 0 (the constructor writes it, and the port has no other write). An e node with
+    /// no term gives `false`, and an equation that is not linear (slot 154) gives `false`. A linear equation gives
+    /// `true` if each term is a variable (slot 310) whose byte +552 is clear. The byte +552 of a public variable is 0.
+    #[must_use]
+    pub fn solve_to_machine(&self, e: Id<ENode>) -> bool {
+        let node = &self.e_nodes[e];
+        !node.terms.is_empty()
+            && node.equation.kind == EType::LINEAR
+            && node.terms.iter().all(|term| self.is_public_variable(term.variable))
+    }
+
     /// `DCM2_non_linear_equation::residual(&r)` (0x45c9c0) with `DCM2_frustum_wrapper::equation_residual` (0x55ff20).
     /// The result is the success and the residual. O(1) and the callback.
     ///

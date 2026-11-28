@@ -281,8 +281,25 @@ impl<F: Application> System<F> {
     /// parameter nodes of the bonds. `DCM2_g_node::compute` has an inline copy of these two steps.
     ///
     /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040), and of a split marker
-    /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0).
+    /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0). Slot 186 of a variable g node is
+    /// `DCM2_variable_g_node::restore_graph` (0xb7bd80): slot 214 (`activate_transient_bonds`, 0xb7d5d0), then the
+    /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status.
+    ///
+    /// # Panics
+    ///
+    /// For the variable of a chain, whose slot 214 comes with task K.6c.
     pub fn restore_graph(&mut self, g: Id<GNode>) {
+        if self.is_variable_g(g) {
+            if self.is_public_variable(g) {
+                self.public_variable_activate_transient_bonds(g);
+            } else {
+                self.chain_variable_activate_transient_bonds(g);
+            }
+            if self.s_status(g) == RESOLVED {
+                self.set_g_status(g, UNDER_DEF);
+            }
+            return;
+        }
         if self.g_nodes[g].set.is_some() {
             self.set_restore_graph(g);
             return;

@@ -116,18 +116,107 @@ impl<F: Application> System<F> {
     ///    node)`, and with `rc` the result of `best_depth_index`.
     /// 3. For each bond of the list +168 from the head (also the passive bonds), after an abort test: an abort ends
     ///    the walk with `true`. A non-rigid bond does nothing. Else d' is `d`, or `d + 1` if the d node is not an
-    ///    equivalence. Slot 175 of the d node gives the midpoint (only the type 14), which gets d'. Else the node at
-    ///    the other end gets d'.
+    ///    equivalence. Slot 175 of the d node gives the midpoint (only the type 14), which gets d'. Else the variable of
+    ///    the d node (+128), if it has one, gets `d` with a null rigid collection ([`Self::variable_set_depth`]), and
+    ///    the node at the other end gets d'.
     /// 4. Each radius bond (+176): the circle of the r node gets `d + 1`.
     /// 5. The set of the node (`my_set`) gets `d`. A dragged node gets `set_profile_depths` (0x42e870), which acts only
     ///    if the global data has an EQUAL_DISTANCE (+60).
     ///
     /// # Panics
     ///
-    /// At the recursion budget (+2672), for a variable g node (0xb7fb60), a set g node (0x95cbd0), a d node with a
-    /// variable (+128), a p node with terms (the list +136) on the pair of a bond, and for a dragged node in a partition
-    /// with an EQUAL_DISTANCE (task K.5).
+    /// At the recursion budget (+2672), for a set g node (0x95cbd0), a p node with terms (the list +136) on the pair of
+    /// a bond, and for a dragged node in a partition with an EQUAL_DISTANCE (task K.5). Also for the panics of
+    /// [`Self::variable_set_depth`].
     pub fn set_depth(
+        &mut self,
+        g: Id<GNode>,
+        d: i32,
+        origin: Option<Id<GNode>>,
+        rc: Option<&RigidCollection>,
+        level: u32,
+    ) -> bool {
+        if self.is_variable_g(g) {
+            return self.variable_set_depth(g, d, origin, rc, level);
+        }
+        self.g_set_depth(g, d, origin, rc, level)
+    }
+
+    /// `DCM2_variable_g_node::set_depth(d, origin, rc)` (slot 109, 0xb7fb60). The result is the result of the base
+    /// function. O(t) in the terms, and the walk below them.
+    ///
+    /// 1. The base `DCM2_g_node::set_depth` ([`Self::g_set_depth`]). A variable has no bond, no radius bond, and no
+    ///    set.
+    /// 2. With the result `true`: the depth (+272) becomes `d` and the key (+264) 0.0. Then for each cf node of the
+    ///    list +344 from the head: an e node (slot 4) gives `d + 1` to the g node of each term of its stack (+240)
+    ///    that is not this cf node, from the head. The port walks the active cf nodes and then the passive ones
+    ///    ([`Self::active_cfs`] and the passive terms): the original moves a passive cf node to the tail of the list.
+    /// 3. Then the d node of the cf node (+528, `variable_v`): its two ends (the g node of its first bond +120, then of
+    ///    the pair +64) get `d + 1`. The variable of a chain has only the cf node of its d node.
+    ///
+    /// # Panics
+    ///
+    /// For the variable of an r node (`DCM_add_vr`, task B.2). Also for the panics of [`Self::g_set_depth`].
+    pub fn variable_set_depth(
+        &mut self,
+        v: Id<GNode>,
+        d: i32,
+        origin: Option<Id<GNode>>,
+        rc: Option<&RigidCollection>,
+        level: u32,
+    ) -> bool {
+        if !self.g_set_depth(v, d, origin, rc, level) {
+            return false;
+        }
+        let node = &mut self.g_nodes[v];
+        (node.depth, node.heap_key) = (d, 0.0);
+        let (equations, dimension) = if self.is_public_variable(v) {
+            let data = self.public_variable(v);
+            let mut equations: Vec<_> = self
+                .active_cfs(v)
+                .into_iter()
+                .filter_map(|cf| match cf {
+                    super::variable_solve::Cf::Equation(e) => Some(e),
+                    super::variable_solve::Cf::Dimension(_) => None,
+                })
+                .collect();
+            let passive = data.equations.iter().copied().filter(|e| !equations.contains(e));
+            equations.extend(passive.collect::<Vec<_>>());
+            let dimension = match data.dimension {
+                None => None,
+                Some(super::nodes::VNode::D(dn)) => Some(dn),
+                Some(super::nodes::VNode::R(_)) => {
+                    panic!("set_depth (0xb7fb60) of the variable of an r node comes with task B.2")
+                }
+            };
+            (equations, dimension)
+        } else {
+            (Vec::new(), self.g_nodes[v].variable.as_ref().map(|chain| chain.d_node))
+        };
+        for e in equations {
+            for index in 0..self.e_nodes[e].terms.len() {
+                let other = self.e_nodes[e].terms[index].variable;
+                if other != v {
+                    self.set_depth(other, d + 1, origin, rc, level + 1);
+                }
+            }
+        }
+        if let Some(dn) = dimension {
+            let [h1, h2] = self.d_nodes[dn].bonds;
+            for h in [h1, h2] {
+                let end = self.bonds[h].g_node;
+                self.set_depth(end, d + 1, origin, rc, level + 1);
+            }
+        }
+        true
+    }
+
+    /// The base `DCM2_g_node::set_depth(d, origin, rc)` (slot 109, 0x431690) of [`Self::set_depth`]. O(n + b).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::set_depth`].
+    pub fn g_set_depth(
         &mut self,
         g: Id<GNode>,
         d: i32,
@@ -147,10 +236,6 @@ impl<F: Application> System<F> {
             "the stop of set_depth (0x431690) at the recursion budget +2672 comes with task K.5"
         );
         let node = &self.g_nodes[g];
-        assert!(
-            node.variable.is_none() && node.public_variable.is_none(),
-            "set_depth of DCM2_variable_g_node (0xb7fb60) comes with task K.5"
-        );
         assert!(
             node.set.is_none(),
             "set_depth of DCM2_set_g_node (0x95cbd0) comes with task K.5"
@@ -182,10 +267,11 @@ impl<F: Application> System<F> {
                 self.set_depth(midpoint, next, Some(origin), rc, level + 1);
                 continue;
             }
-            assert!(
-                !self.dimension_has_variable(dn),
-                "set_depth (0x431690) through a d node with a variable (+128) comes with task K.5"
-            );
+            // A d node with a variable (+128): the variable gets `d` with a null rigid collection, before the partner
+            // (the decompiled lines 112 thru 120).
+            if let Some(v) = self.v_variable_g(super::nodes::VNode::D(dn)) {
+                self.set_depth(v, d, Some(origin), None, level + 1);
+            }
             let other = self.partner(h);
             self.set_depth(other, next, Some(origin), rc, level + 1);
             // `DCM2_g_node::parameter_node(h)` (0x854f50) of the partner and the pair bond: only a p node with terms

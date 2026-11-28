@@ -14,6 +14,7 @@ use dcm_frustum::app::Application;
 
 use super::cache::{RESTORE_DETAIL_1, StateCache, a_dimension};
 use super::process::MatrixRow;
+use super::solve::RowRef;
 use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
 use crate::model::kinds::ConstraintKind;
@@ -223,17 +224,18 @@ impl<F: Application> System<F> {
         if size >= r.linear / r.angular * 10.0 {
             return false;
         }
-        s.m = 0;
         let mut removed = Vec::new();
-        for row in &mut s.rows {
-            if self.v_has_variable(row.d) || self.solve_constraints_row(row) {
-                row.set_row_numbers_from(s.m);
-                s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
-            } else {
-                row.omit_row(-1);
-                removed.push(row.d);
+        // An equation row has no node (slots 83 and 82 give null), thus it stays.
+        let _ = s.renumber_rows(|row| match row {
+            RowRef::Matrix(row) => {
+                let keep = self.v_has_variable(row.d) || self.solve_constraints_row(row);
+                if !keep {
+                    removed.push(row.d);
+                }
+                keep
             }
-        }
+            RowRef::Equation(_) => true,
+        });
         s.side = s.m.max(s.n);
         if removed.is_empty() {
             return false;
@@ -320,7 +322,8 @@ impl<F: Application> System<F> {
     /// Slot 632 of a row, `solve_constraints_row`: `true` if the row stays in a solve without the dimensions. O(1).
     ///
     /// - A dimension row (0x6d3330): true for a d node that is not a dimension (`a_dimension`). Then a d node with a
-    ///   variable (+128) gives `rigid_equation_variable` of the variable. Then an internal equal dimension (+288,
+    ///   variable (+128) gives true if [`Self::rigid_equation_variable`] of the variable is true, else the tests
+    ///   continue. Then an internal equal dimension (+288,
     ///   an equal handler) gives true. `numerical_occ_rigid_renormalised_distance` (0x4060f0) and `_angle`
     ///   (0x406160) need slot 656 of the d node, `defining` (0x3fe240), which gives 0. Last, the rigid bit (+232
     ///   bit 0).
@@ -333,7 +336,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dimension d node with a variable: `rigid_equation_variable` (task K.6c).
+    /// For a renormalised d node of a split (task B.5).
     #[must_use]
     pub fn solve_constraints_row(&self, row: &MatrixRow) -> bool {
         // Slot 632 of a singular tangent row and of a pattern row (0x6cf2e0) gives 1.
@@ -347,11 +350,12 @@ impl<F: Application> System<F> {
                 if !a_dimension(node.kind) {
                     return true;
                 }
-                assert!(
-                    !self.v_has_variable(row.d),
-                    "rigid_equation_variable of DCM2_dimension_row::solve_constraints_row (0x6d3330) comes with task \
-                     K.6c"
-                );
+                if self
+                    .v_variable_g(row.d)
+                    .is_some_and(|v| self.rigid_equation_variable(v))
+                {
+                    return true;
+                }
                 if self.an_internal_equal_dimension(d) {
                     return true;
                 }

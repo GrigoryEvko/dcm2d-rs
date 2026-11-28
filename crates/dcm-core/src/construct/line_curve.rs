@@ -159,8 +159,8 @@ fn partner_parameter(b: &BondData, data: &crate::model::dimension::DimensionData
 ///
 /// # Panics
 ///
-/// For a bond with no dimension data, and for the panics of `dm_get_parameter` (with the mode 1, the 1-D solve stops
-/// in `DCM2_newtraph_1D::run_solver`, task B.2) and of the evaluator.
+/// For a bond with no dimension data, and for the panics of `dm_get_parameter` (with the mode 1, a failed 1-D solve
+/// stops in `DCM2_newtraph_1D::run_solver` at `step_over_turning_pt`, task B.2) and of the evaluator.
 pub fn t_l_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
     let ctx = globals.view;
@@ -218,7 +218,8 @@ pub fn t_l_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
 /// # Panics
 ///
 /// - For a bond with no dimension data.
-/// - The mode 1 of the solve of step 2 stops in `DCM2_newtraph_1D::run_solver` (task B.2).
+/// - A failed solve of the mode 1 in step 2 stops in `DCM2_newtraph_1D::run_solver` at `step_over_turning_pt` (task
+///   B.2).
 /// - For the solve of `DCM2_l_pa_translate_data` in step 4 (the class is not in the port, task G.7).
 pub fn t_l_pa_translate(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let globals = b.globals;
@@ -568,13 +569,16 @@ mod tests {
         }
     }
 
+    /// The solve of the mode 1 succeeds, thus `run_solver` (0x74a730) gives its value as in the mode 0. The tangent
+    /// of the cubic is horizontal at t = 0.5, where P = (2, 1.5): the line y = 1 moves to y = 1.5.
     #[test]
-    #[should_panic(expected = "the solving mode 1 of DCM2_newtraph_1D::run_solver")]
-    fn t_l_pa_translate_stops_at_the_solving_mode_1() {
+    fn t_l_pa_translate_solves_in_the_solving_mode_1() {
         let mut b = tangent((0.0, 1.0), (1.0, 0.0), 0.4);
         at_state_0(&mut b);
         let mut t = Transform2d::IDENTITY;
-        let _ = t_l_pa_translate(&mut b, &mut t);
+        assert_eq!(t_l_pa_translate(&mut b, &mut t), TStatus::Exact);
+        let q = t.apply(Vec2::new(0.0, 1.0));
+        assert!((q - Vec2::new(0.0, 1.5)).length() < 1.0e-9, "{q:?}");
     }
 
     #[test]

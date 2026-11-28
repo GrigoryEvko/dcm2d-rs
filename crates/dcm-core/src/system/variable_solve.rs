@@ -249,14 +249,14 @@ impl<F: Application> System<F> {
     ///    - an e node: an equation that is not linear (slot 154) calls `set_undo_for_dynamic(0, 0, 1)` (0xb7be10), which
     ///      clears the byte +128 of the scalar freedom. Then for each term of the e node, the newest first: the term of
     ///      the variable gives the e node the status 11 (slot 29). Each other term becomes passive
-    ///      (`DCM2_ap_node::passify`), and its g node gets `move_now_resolvable_to_unknown_list` (slot 177). A
-    ///      dimension variable that is not resolved then gets slot 85 of its d node (not ported).
+    ///      (`DCM2_ap_node::passify`), and its g node gets `move_now_resolvable_to_unknown_list` (slot 177). Then the d
+    ///      node of a dimension variable that is not resolved (the status of the state is not 6 thru 15) and not
+    ///      dormant gets slot 85 (`move_supports`) on U.
     /// 3. Slot 176 (`DCM2_g_node::move_supports`): slot 6 of the node data on U.
     ///
     /// # Panics
     ///
-    /// For the path that is not ported: the d node of an other variable that is not resolved (task K.6c). Also for the
-    /// panics of [`Self::public_variable_resolve_dimension`].
+    /// For the panics of [`Self::public_variable_resolve_dimension`].
     pub fn public_variable_resolve(&mut self, p: Id<Partition>, v: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         self.chain_resolve_common(p, v);
         let mut i = 0;
@@ -284,11 +284,12 @@ impl<F: Application> System<F> {
                 if !self.is_public_variable(other) {
                     continue;
                 }
-                if let Some(VNode::D(d)) = self.public_variable(other).dimension {
-                    assert!(
-                        self.d_status(d) == RESOLVED,
-                        "move_supports of the d node of an other variable (0xb7cbf0) comes with task K.6c"
-                    );
+                // `DCM2_s_node::resolved` (0x9d6ff0), then slot 135 (`DCM2_d_node::dormant`, 0x3fe510), which is false
+                // because the port has no dormant dimension list.
+                if let Some(VNode::D(d)) = self.public_variable(other).dimension
+                    && !self.d_resolved(d)
+                {
+                    self.d_move_supports(p, d, unknown);
                 }
             }
             // A passive term of this e node is not in the list now: the next active cf node has the index i + 1.
@@ -599,6 +600,22 @@ impl<F: Application> System<F> {
         (i32::try_from(self.g_nodes[v].freedoms).unwrap_or(i32::MAX), 0)
     }
 
+    /// `DCM2_variable_g_node::rigid_equation_variable()` (0xb7ef60): `true` if one of the active cf nodes (the first
+    /// +16 of the list +344) is an e node (slot 4) with the rigid flag (+232 bit 0). O(t).
+    ///
+    /// `DCM2_e_node::initialise` writes the flag with `set_rigid_flag(i_am_rigid())` (0x45a820). The port has no rigid
+    /// e node: `add_e` stops at the type 3 (`DCM_RIGID_LINEAR_EQUATION`), and the constant of an e node of the
+    /// application has the flag bit 0 of +20 clear, thus `implicitly_rigid_linear_equation` (0x459120) is false. The
+    /// variable of a chain has no term of an e node.
+    #[must_use]
+    pub fn rigid_equation_variable(&self, v: Id<GNode>) -> bool {
+        self.is_public_variable(v)
+            && self
+                .active_cfs(v)
+                .iter()
+                .any(|cf| matches!(cf, Cf::Equation(e) if self.e_nodes[*e].equation.kind == EType::RIGID_LINEAR))
+    }
+
     /// `DCM2_e_node::active()` (0x45a690): `true` if the e node has no term, or if the passive dword (+52) of the cf
     /// node of its newest term is 0. O(1).
     #[must_use]
@@ -728,6 +745,16 @@ mod tests {
                 "erased_node(4, 2)",
             ]
         );
+    }
+
+    /// `DCM_evaluate` runs the same constructive solve as `DCM_re_evaluate`: the partition `evaluate` (0x64f570) has
+    /// no step of its own for the equations.
+    #[test]
+    fn evaluate_gives_the_values_of_the_constructive_solve() {
+        let (mut s, [v2, v3], [e4, e7]) = linear_two_variables();
+        s.evaluate(SolvingMode::StandardSolve);
+        assert_eq!((s.variable_value(v2), s.variable_value(v3)), (6.0, 3.0));
+        assert_eq!((s.status_v(v2), s.status_e(e4), s.status_e(e7)), (10, 11, 11));
     }
 
     #[test]

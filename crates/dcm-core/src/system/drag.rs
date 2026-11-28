@@ -101,7 +101,6 @@ impl<F: Application> System<F> {
         option: i32,
         mode: SolvingMode,
     ) -> (EvaluationType, DraggingResult) {
-        self.stop_at_equations("DCM_dynamic_evaluateg", 0x39_ad90);
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.dynamic_evaluate_internal(drags, option, mode as i32);

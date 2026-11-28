@@ -31,7 +31,7 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 
 /// `DCM2_numeric_g::fixed_type(k)` (0x74d3d0): the fixed type of the component `k`, or 0 if the record has no such
 /// component. O(1).
-pub(super) fn fixed_type(r: &NumericG, k: usize) -> i32 {
+pub(crate) fn fixed_type(r: &NumericG, k: usize) -> i32 {
     r.fixed.get(k).copied().unwrap_or(0)
 }
 

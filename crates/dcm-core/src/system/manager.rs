@@ -208,7 +208,6 @@ impl<F: Application> System<F> {
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
-        self.stop_at_equations("DCM_evaluate", 0x39_ab90);
         self.evaluate_with(None, &[], mode)
     }
 
@@ -219,9 +218,12 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For variables or equations (task B.2), and where [`Self::evaluate_partition_listed`] panics.
+    /// For variables or equations with a listed node (task B.2), and where [`Self::evaluate_partition_listed`]
+    /// panics.
     pub fn evaluate_nodes(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> EvaluationType {
-        self.stop_at_equations("dimension_system::evaluate", 0x3a_9350);
+        if !nodes.is_empty() {
+            self.stop_at_equations("dimension_system::evaluate", 0x3a_9350);
+        }
         self.evaluate_with(None, nodes, mode)
     }
 
@@ -232,14 +234,17 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For variables or equations (task B.2), and where [`Self::evaluate_partition_listed`] panics.
+    /// For variables or equations with a listed partition or node (task B.2), and where
+    /// [`Self::evaluate_partition_listed`] panics.
     pub fn evaluate_partitions(
         &mut self,
         partitions: &[Id<GNode>],
         nodes: &[Id<GNode>],
         mode: SolvingMode,
     ) -> EvaluationType {
-        self.stop_at_equations("dimension_system::evaluate_partitions", 0x3a_9690);
+        if !partitions.is_empty() || !nodes.is_empty() {
+            self.stop_at_equations("dimension_system::evaluate_partitions", 0x3a_9690);
+        }
         self.evaluate_with(Some(partitions), nodes, mode)
     }
 
@@ -287,6 +292,8 @@ impl<F: Application> System<F> {
         };
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(&stack, ManagerCall::EVALUATE, FULL_MASK);
+        // The solve of the inequalities has no port (task B.2).
+        self.stop_at_equation_solve();
         let lists = self.listed_by_partition(&stack, nodes);
         let byte_56 = self.depths_from_driving;
         if !nodes.is_empty() {

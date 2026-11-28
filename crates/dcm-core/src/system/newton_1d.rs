@@ -205,16 +205,26 @@ impl Default for Newton1d {
 }
 
 impl Newton1d {
-    /// `DCM2_newtraph_1D::run_solver(&out, x, a3, mg, g2, mode)` (0x74a730) with the solving mode 0 of
-    /// `nl_required_value`. The result is the success and the value. O(k) in the iterations, a maximum of 40.
+    /// `DCM2_newtraph_1D::run_solver(&out, x, a3, mg, g2, mode)` (0x74a730) with the solving modes 0 and 1. The result
+    /// is the success and the value. O(k) in the iterations, a maximum of 40.
     ///
-    /// The solving mode is 2 if `a3` (option 10120) is set, else `mode`. The start pass and `use_solution` of the
-    /// interface are the base functions, which do nothing. For the mode 0 the result is the result of `nr_solve`.
+    /// The solving mode (+120) is 2 if `a3` (option 10120) is set, else `mode`. The start pass (slot 11) and
+    /// `use_solution` (slot 12) of the interfaces of the port are the base functions, which do nothing. Then
+    /// `nr_solve`. A failed solve with the two sign brackets (+226 and +227) calls `bracketed_solve` (0x74a700).
+    ///
+    /// - The mode 0 goes to `LABEL_24` with the result of the solve: the value is the output of `nr_solve`.
+    /// - The mode 1 with a solve that succeeds goes to `LABEL_24` in the same way (`cmp ebx, 1` at 0x74a7da, then the
+    ///   AND with the result at 0x74a7e4). A failed solve goes to `LABEL_11`: `starting_pass(1)` and
+    ///   `step_over_turning_pt` (0x74a81e).
+    /// - The mode 2 always goes to `LABEL_11`.
+    ///
+    /// No model of the generator and no scenario reaches the mode 1 (not measured).
     ///
     /// # Panics
     ///
-    /// For a solving mode that is not 0 (`step_over_turning_pt`), and for a failed solve with the two sign brackets
-    /// (`bracketed_solve`, 0x74a700), task B.2 (the bracketed 1-D solve).
+    /// For the mode 2 and for a failed solve of the mode 1 (`DCM2_newtraph_1D::step_over_turning_pt`, 0x748ad0, with
+    /// its limit handler and `determine_initial_step_size`), and for a failed solve with the two sign brackets
+    /// (`bracketed_solve`, 0x74a700): task B.2 (the bracketed 1-D solve).
     pub fn run_solver(
         &mut self,
         si: &mut impl Nr1Interface,
@@ -227,14 +237,19 @@ impl Newton1d {
         let mode = if a3 { 2 } else { mode };
         self.mode = mode;
         assert!(
-            mode == 0,
-            "the solving mode {mode} of DCM2_newtraph_1D::run_solver (0x74a730) comes with task B.2 (the bracketed 1-D \
-             solve)"
+            matches!(mode, 0 | 1),
+            "DCM2_newtraph_1D::step_over_turning_pt (0x748ad0) of the solving mode {mode} of run_solver (0x74a730) \
+             comes with task B.2 (the bracketed 1-D solve)"
         );
         let (ok, value) = self.nr_solve(si, x, angular, relative);
         assert!(
             ok || !(self.sign_found[0] && self.sign_found[1]),
             "DCM2_newtraph_1D::bracketed_solve (0x74a700) comes with task B.2 (the bracketed 1-D solve)"
+        );
+        assert!(
+            ok || mode == 0,
+            "DCM2_newtraph_1D::step_over_turning_pt (0x748ad0) after a failed solve of the solving mode 1 of \
+             run_solver (0x74a730) comes with task B.2 (the bracketed 1-D solve)"
         );
         (ok, value)
     }
@@ -770,6 +785,44 @@ mod tests {
         .expect_err("the step past the bound stops");
         let text = text.downcast_ref::<&str>().copied().unwrap_or_default();
         assert!(text.contains("DCM2_step_action::get_step"), "{text}");
+    }
+
+    #[test]
+    fn the_mode_1_with_a_solve_that_succeeds_gives_the_value_of_the_mode_0() {
+        let mut f = Affine {
+            c: -4.0,
+            k: 1.0,
+            xs: Vec::new(),
+            max: None,
+        };
+        let mut solver = Newton1d::default();
+        assert_eq!(
+            solver.run_solver(&mut f, 1.0, false, 1, ANGULAR, RELATIVE),
+            (true, Some(4.0))
+        );
+        assert_eq!(solver.mode, 1);
+    }
+
+    #[test]
+    #[should_panic(expected = "after a failed solve of the solving mode 1")]
+    fn the_mode_1_after_a_failed_solve_stops_at_the_turning_point() {
+        struct Fail;
+        impl Nr1Interface for Fail {
+            fn data(&mut self, r: &mut f64, _: &mut f64, _: f64) -> bool {
+                *r = 1.0;
+                false
+            }
+            fn solved(&self, _: f64) -> bool {
+                false
+            }
+            fn solved_low(&self, _: f64) -> bool {
+                false
+            }
+            fn max_step(&self) -> Option<f64> {
+                None
+            }
+        }
+        let _ = Newton1d::default().run_solver(&mut Fail, 1.0, false, 1, ANGULAR, RELATIVE);
     }
 
     #[test]

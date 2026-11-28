@@ -132,6 +132,15 @@ impl NumericG {
     }
 }
 
+/// A record of the v array (+72) of a subdiagram, in [`Subdiagram::v_array`]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum VRecord {
+    /// A d or r record of [`Subdiagram::v`]
+    V(VNode),
+    /// An e record of [`Subdiagram::equations`]
+    E(Id<crate::system::e_node::ENode>),
+}
+
 /// `DCM2_numeric_v` (88 bytes): a v record of a subdiagram, in the array at +72. `DCM2_numeric_v::set_v_node` writes
 /// the v node, which is a d node or an r node.
 #[derive(Clone, PartialEq, Eq, Debug)]
@@ -300,8 +309,15 @@ pub struct Subdiagram {
     /// keeps them here, and only a local subdiagram (`DCM2_local_subdiagram`, `crate::system::local_subdiagram`)
     /// has them.
     pub equations: Vec<Id<crate::system::e_node::ENode>>,
-    /// The row number of the `DCM2_nl_equation_row` of each e record of [`Self::equations`]
+    /// The position of each e record of [`Self::equations`] in the v array (+72): the number of d and r records of
+    /// [`Self::v`] before it. `process_for_resolve` (0xac7e40) makes the rows in the sequence of the v array.
+    pub equation_slots: Vec<usize>,
+    /// The row number of the equation row (`DCM2_equation_row` or `DCM2_nl_equation_row`) of each e record of
+    /// [`Self::equations`], or −1 for a row that `omit_row` removed
     pub nl_rows: Vec<i32>,
+    /// The position of the equation row of each e record in the row list +304: the number of rows of [`Self::rows`]
+    /// that come before it in the order of the construction
+    pub equation_row_after: Vec<usize>,
     /// The derivative entries of the rows of [`Self::nl_rows`] for the next `matrix_rank`: (row, column, factor, d).
     /// The finite difference changes the geometry, thus the port does it before the `matrix_rank` that reads it.
     pub nl_derivatives: Option<Vec<(usize, usize, f64, f64)>>,
@@ -391,7 +407,9 @@ impl Subdiagram {
             well_defined_state: 2,
             dependence: super::RowDependence::empty(0.0),
             equations: Vec::new(),
+            equation_slots: Vec::new(),
             nl_rows: Vec::new(),
+            equation_row_after: Vec::new(),
             nl_derivatives: None,
             local: false,
             partition: None,
@@ -400,6 +418,24 @@ impl Subdiagram {
             local_kind: None,
             last_chance: false,
         }
+    }
+
+    /// The v array (+72) in its sequence: the d and r records of [`Self::v`], and the e records of
+    /// [`Self::equations`] at their positions ([`Self::equation_slots`]). O(m + e).
+    #[must_use]
+    pub fn v_array(&self) -> Vec<VRecord> {
+        let mut out = Vec::with_capacity(self.v.len() + self.equations.len());
+        let mut next = 0;
+        for j in 0..=self.v.len() {
+            while self.equation_slots.get(next).is_some_and(|&at| at <= j) {
+                out.push(VRecord::E(self.equations[next]));
+                next += 1;
+            }
+            if let Some(r) = self.v.get(j) {
+                out.push(VRecord::V(r.node));
+            }
+        }
+        out
     }
 
     /// `DCM2_subdiagram::restore_num_occ_statuses()` (0x761570): each row status 2 of each v record becomes 0. The

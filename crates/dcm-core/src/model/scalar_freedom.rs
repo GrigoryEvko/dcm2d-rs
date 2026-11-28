@@ -100,9 +100,49 @@ pub fn reset_for_compute(transforms: &mut [f64; 5], state: ApplyState, undo_for_
     }
 }
 
+/// `DCM2_scalar_freedom::invert_transform()` (slot 22, 0x5998d0) in the apply state `state`: the transform of the
+/// slot of the state changes its sign. The states 4, 5, 8, and 13 (the bit set 0x2130, `bt` at the label of the
+/// slots 0, 2, and 3) change nothing. O(1).
+pub fn invert_transform(transforms: &mut [f64; 5], state: ApplyState) {
+    if state.composes_with_slot_1() {
+        return;
+    }
+    let k = state.slot();
+    transforms[k] = -transforms[k];
+}
+
+/// `DCM2_scalar_freedom::invert_transform_last_step()` (slot 23, 0x599d10) in the apply state `state`: only in the
+/// states 4, 5, 8, and 13 (the bit set 0x2130), the transform t of the slot of the state and the transform u of slot
+/// 1 become −u and −t. The byte +129 is 0 in the port, thus the step of +112 and +120 does not apply. O(1).
+pub fn invert_transform_last_step(transforms: &mut [f64; 5], state: ApplyState) {
+    if !state.composes_with_slot_1() {
+        return;
+    }
+    let k = state.slot();
+    let t = transforms[k];
+    transforms[k] = -transforms[1];
+    transforms[1] = -t;
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{initialise_for_resolve, reset_for_compute, set_value, transform, value};
+    use super::{
+        initialise_for_resolve, invert_transform, invert_transform_last_step, reset_for_compute, set_value, transform,
+        value,
+    };
+
+    #[test]
+    fn the_inverts_change_the_signs_of_the_slot_of_the_state() {
+        let mut t = [1.0, 2.0, 3.0, 4.0, 5.0];
+        invert_transform(&mut t, ApplyState(1));
+        assert_eq!(t, [-1.0, 2.0, 3.0, 4.0, 5.0]);
+        invert_transform(&mut t, ApplyState(4));
+        assert_eq!(t, [-1.0, 2.0, 3.0, 4.0, 5.0]);
+        invert_transform_last_step(&mut t, ApplyState(4));
+        assert_eq!(t, [-2.0, 1.0, 3.0, 4.0, 5.0]);
+        invert_transform_last_step(&mut t, ApplyState(1));
+        assert_eq!(t, [-2.0, 1.0, 3.0, 4.0, 5.0]);
+    }
     use crate::model::view::ApplyState;
 
     #[test]

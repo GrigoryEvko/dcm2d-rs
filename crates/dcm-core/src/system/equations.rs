@@ -253,11 +253,13 @@ impl<F: Application> System<F> {
     /// `enquire_value` reads `DCM2_variable::value(var, 1)` (0xb7baa0) in the apply state of `DCM2_switch_to`
     /// (0x5a6b80, measured with `gdb`):
     ///
-    /// - During a solve (the apply state is not 0), the read uses the present state. A residual callback of COMSOL reads
-    ///   the values of the solve in this way.
-    /// - In the state 0 (before a solve and after the output), the manager globals byte +254 is set and +32 is clear
-    ///   (measured), thus the read uses the state 0: the start value (+56). The output wrote the value of the last
-    ///   state into the start value (`DCM2_variable_g_node::apply_transform`, 0xb7e040).
+    /// - In an apply state that is not 0, the read uses the present state. A residual callback of COMSOL reads the
+    ///   values of the solve in this way. Before the first solve, the state is 1 (the partition constructor calls
+    ///   `set_apply_transforms(1)`), and the transforms of the scalar freedom are 0, thus the read gives the start
+    ///   value (+56).
+    /// - In the state 0 (after the output), the manager globals byte +254 is set and +32 is clear (measured), thus the
+    ///   read uses the state 0: the start value. The output wrote the value of the last state into the start value
+    ///   (`DCM2_variable_g_node::apply_transform`, 0xb7e040).
     ///
     /// # Panics
     ///

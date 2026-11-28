@@ -37,7 +37,6 @@ impl<F: Application> System<F> {
     /// class is true, thus the manager calls [`Self::undo_evaluation_internal`] with the output. The timer gives no
     /// callback. O(n) in the partitions and the nodes.
     pub fn undo_evaluation(&mut self, mode: UndoMode) {
-        self.stop_at_equations("DCM_undo_evaluation", 0x39_adc0);
         self.assert_no_frustum_reads();
         self.undo_evaluation_internal(mode, true);
         self.send_frustum_reads();
@@ -304,10 +303,18 @@ impl<F: Application> System<F> {
     /// bit of 0xA703800, `DCM2_geometry::invert_transform` (0x5b1b00) writes the inverse of the slot of the state
     /// (`inverse` with the relative tolerance of the manager globals +104) into that slot. No node of the slice has a
     /// member list. O(n).
+    ///
+    /// Slot 211 of a variable g node is `DCM2_variable_g_node::invert_transform` (0xb7e1f0): slot 22 of its scalar
+    /// freedom ([`crate::model::scalar_freedom::invert_transform`]), with no test of the type bits.
     pub fn invert_transforms(&mut self, list: Id<NodeList<GNode>>) {
         let k = self.globals.apply_state.slot();
         let epsilon = self.globals.resolutions.relative;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_variable_g(g) {
+                let state = self.globals.apply_state;
+                crate::model::scalar_freedom::invert_transform(self.variable_g_transforms_mut(g).0, state);
+                continue;
+            }
             let geometry = self.geometry_mut(g);
             if geometry.type_bit & NOT_INVERTED != 0 {
                 continue;
@@ -323,9 +330,17 @@ impl<F: Application> System<F> {
     /// The two inverses come first: I0 = inverse(slot 0) and I1 = inverse(slot 1), with the relative tolerance. Then
     /// slot 0 = I1 and slot 1 = I0. If the rigid concatenation (+336) exists, it exchanges its value with its copy
     /// (+344). A copy that does not exist starts as a new identity.
+    ///
+    /// Slot 212 of a variable g node is `DCM2_variable_g_node::invert_transform_last_step` (0xb7e200): slot 23 of its
+    /// scalar freedom ([`crate::model::scalar_freedom::invert_transform_last_step`]).
     pub fn invert_transforms_last_step(&mut self, list: Id<NodeList<GNode>>) {
         let epsilon = self.globals.resolutions.relative;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_variable_g(g) {
+                let state = self.globals.apply_state;
+                crate::model::scalar_freedom::invert_transform_last_step(self.variable_g_transforms_mut(g).0, state);
+                continue;
+            }
             let geometry = self.geometry_mut(g);
             if geometry.type_bit & NOT_INVERTED != 0 {
                 continue;
