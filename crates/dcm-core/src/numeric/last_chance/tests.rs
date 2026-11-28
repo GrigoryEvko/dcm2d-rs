@@ -345,12 +345,71 @@ fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
     assert!(s.lc_a_resolved_set(r) && !s.lc_a_resolved_set(c));
 }
 
+/// The collect of a resolved set root does not ask `wont_solve`. Each d node of c points to c from a fixed node,
+/// thus `add_dependants` adds nothing and does not set +21769, and the collect stops at `add_fixed_supports`.
 #[test]
-#[should_panic(expected = "DCM2_last_chance_subdiag::collect after add_supports (0x67b623)")]
+#[should_panic(expected = "DCM2_last_chance_subdiag::add_fixed_supports (0x66f8e0)")]
 fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
     let (s, r, _) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
     let _ = s.lc_collect(s.main, &mut lc);
+}
+
+#[test]
+fn add_dependants_does_not_follow_a_d_node_that_points_to_the_member() {
+    let (s, r, c) = o4_with_a_set_root();
+    let mut lc = LastChance::new(r);
+    assert!(s.enter_lc_subdiag(r, &mut lc, true));
+    let mut stacks = LcStacks::copy_of(&lc);
+    let mut flags = LcFlags::of(&stacks);
+    assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+    assert_eq!(stacks.g, [c]);
+    assert!(stacks.v.is_empty() && stacks.d.is_empty() && stacks.fixed.is_empty());
+    assert!(!lc.flag_21768 && !lc.flag_21769);
+    // `g_hit` gave c the flag B.
+    assert!(flags.b_g.contains(&c));
+}
+
+/// The point e depends on c: the bond of c is passive, thus the d node c–e points to e. An under-defined e (status
+/// 13) is a dependant: `d_hit` pushes the d node, and `g_hit` pushes e. A resolved e is not a dependant.
+#[test]
+fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
+    let (mut s, [.., c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    let d = distance(&mut s, 12, c, e);
+    let run = |s: &System<TestApp>| {
+        let mut lc = LastChance::new(c);
+        lc.members.push(c);
+        let mut stacks = LcStacks::copy_of(&lc);
+        let mut flags = LcFlags::of(&stacks);
+        assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+        stacks
+    };
+    let resolved = run(&s);
+    assert_eq!(resolved.g, [c]);
+    assert!(resolved.v.is_empty());
+    s.g_nodes[e].s_status = [13; 3];
+    let under = run(&s);
+    assert_eq!(under.g, [c, e]);
+    assert_eq!(under.v, [d]);
+    assert!(under.fixed.is_empty() && under.d.is_empty());
+}
+
+#[test]
+fn the_copies_of_the_stacks_have_the_reverse_order_and_the_flag_a() {
+    let (s, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    lc.members.extend([a, c]);
+    lc.fixed.push(b);
+    lc.dimensions.extend([d1, d2]);
+    let stacks = LcStacks::copy_of(&lc);
+    assert_eq!(stacks.g, [c, a]);
+    assert_eq!(stacks.v, [d2, d1]);
+    assert_eq!(stacks.fixed, [b]);
+    let flags = LcFlags::of(&stacks);
+    assert!([a, b, c].iter().all(|g| flags.a_g.contains(g)));
+    assert!(flags.a_d.contains(&d1) && flags.a_d.contains(&d2) && flags.b_g.is_empty());
+    let _ = s;
 }
 
 #[test]
