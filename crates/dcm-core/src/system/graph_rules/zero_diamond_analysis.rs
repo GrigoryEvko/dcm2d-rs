@@ -1238,18 +1238,265 @@ impl<F: Application> System<F> {
 
     /// `DCM2_zero_diamonds::analyse_ambiguous(a1, a2, a3, a4, &type)` (0x369560) with the lines `a1` and `a3` and the
     /// points `a2` and `a4`: the answer of the application and the type of `analyse_ambiguous_by_dcm` (the output
-    /// `type`). O(n + b) in the identicals.
+    /// `type`). O(n + b) in the identicals, plus the callees.
+    ///
+    /// 1. `get_application_gnode` ([`Self::application_g_node`]) of `a1`, `a3`, `a2`, and `a4`, in this sequence. If
+    ///    one of the four finds no node, the type is `analyse_ambiguous_by_dcm` of the four nodes, and the answer is 0
+    ///    (`DCM_ZD_DEFAULT`) with no callback.
+    /// 2. Else the type is `analyse_ambiguous_by_dcm` of the four application nodes A1, A2, A3, and A4. The answer is
+    ///    `DCM2_frustum_wrapper::resolve_zero_diamond` (0x55d8e0) of the geometries of A1, A3, A2, and A4 (the two lines
+    ///    first) with the type. The port has no PGM frustum (geometry +48), thus the wrapper calls the application
+    ///    frustum (`DCM_resolve_zero_diamond`) only if the four geometries have an application pointer (+40), and else
+    ///    gives 0.
     ///
     /// # Panics
     ///
-    /// The port stops at the entry: `get_application_gnode` (0x606de0), `analyse_ambiguous_by_dcm` (0x3691b0), and
-    /// the frustum function `resolve_zero_diamond`.
+    /// For the panics of [`Self::analyse_ambiguous_by_dcm`].
     fn analyse_ambiguous(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> (i32, i32) {
-        let _ = (a1, a2, a3, a4, D_IDENTITY);
-        not_ported(
-            "DCM2_zero_diamonds::analyse_ambiguous with analyse_ambiguous_by_dcm and resolve_zero_diamond",
-            0x36_9560,
-        )
+        let found = (|| {
+            Some([
+                self.application_g_node(a1)?,
+                self.application_g_node(a3)?,
+                self.application_g_node(a2)?,
+                self.application_g_node(a4)?,
+            ])
+        })();
+        let Some([l1, l2, p1, p2]) = found else {
+            return (ZD_DEFAULT, self.analyse_ambiguous_by_dcm(a1, a2, a3, a4));
+        };
+        let by_dcm = self.analyse_ambiguous_by_dcm(l1, p1, l2, p2);
+        let apps = [l1, l2, p1, p2].map(|g| self.geometry(g).app);
+        if apps.iter().any(|a| a.is_null()) {
+            return (ZD_DEFAULT, by_dcm);
+        }
+        let answer = self.app.resolve_zero_diamond(
+            apps[0],
+            apps[1],
+            apps[2],
+            apps[3],
+            dcm_types::ffi::DCM_diamond_type(by_dcm),
+        );
+        (answer.0, by_dcm)
+    }
+
+    /// `DCM2_g_node_util::get_application_gnode(g, &out)` (0x606de0): of the identicals of `g`, the application node
+    /// with the smallest creation number that is not 0, or `None`. O(n + b) in the identicals.
+    ///
+    /// 1. The identicals of `g` without the system identity d nodes ([`Self::identicals_for_application`] with `true`,
+    ///    `DCM2_g_node::stack_identicals(stack, null, true)`), from the top of the stack. A node counts if slot 57
+    ///    (`non_application_node`, [`Self::non_application_node`]) is `false`. A non-application node counts only for a
+    ///    geometry with the PGM frustum bit (+32 bit 1), which the port does not have. Of the nodes that count, the
+    ///    node with the smallest creation number (slot 22) that is not 0 is the result. With equal numbers, the first
+    ///    node from the top stays.
+    /// 2. With no result, the same with all the identity d nodes (`stack_identicals(stack, null, false)`).
+    ///
+    /// # Panics
+    ///
+    /// For a node that counts and whose creation number needs slot 310 (a geometry with a type bit of 0xA703800).
+    fn application_g_node(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+        [true, false].into_iter().find_map(|no_system| {
+            let mut best: Option<(i32, Id<GNode>)> = None;
+            for &x in self.identicals_for_application(g, no_system).iter().rev() {
+                if self.non_application_node(x) {
+                    continue;
+                }
+                let number = self
+                    .creation_number(x)
+                    .unwrap_or_else(|e| panic!("get_application_gnode (0x606de0) stops at {e}"));
+                if number != 0 && best.is_none_or(|(b, _)| number < b) {
+                    best = Some((number, x));
+                }
+            }
+            best.map(|(_, x)| x)
+        })
+    }
+
+    /// `DCM2_g_node::stack_identicals(stack, null, a3)` (0x5fc540, with `DCM2_g_node_util::stack_identicals`,
+    /// 0x606310): `g`, then in depth first sequence each node that an identity d node (bit 0 of +296) of an active
+    /// bond connects. With `no_system` (`a3`), a system d node (slot 129, [`Self::d_system`]) does not connect. The
+    /// result is the stack in its push sequence: `g` is at the bottom. O(n + b) in the identicals.
+    fn identicals_for_application(&self, g: Id<GNode>, no_system: bool) -> Vec<Id<GNode>> {
+        fn walk<F: Application>(
+            s: &System<F>,
+            g: Id<GNode>,
+            no_system: bool,
+            stack: &mut Vec<Id<GNode>>,
+            flagged: &mut std::collections::HashSet<Id<GNode>>,
+        ) {
+            stack.push(g);
+            flagged.insert(g);
+            for h in s.active_bonds(g) {
+                let d = s.bonds[h].d_node;
+                if s.d_nodes[d].flags & D_IDENTITY == 0 || (no_system && s.d_system(d)) {
+                    continue;
+                }
+                let other = s.other_node(h);
+                if !flagged.contains(&other) {
+                    walk(s, other, no_system, stack, flagged);
+                }
+            }
+        }
+        let mut stack = Vec::new();
+        walk(self, g, no_system, &mut stack, &mut std::collections::HashSet::new());
+        stack
+    }
+
+    /// Slot 57 of a g node: `non_application_node()`. O(1).
+    ///
+    /// The base form `DCM2_g_node::non_application_node` (0x5e4680) is `true` for a split child (slot 2 of the split
+    /// data +112 gives the `DCM2_split_child_data`), else `!external` of the geometry (slot 7, 0x2741c0: bit 0 or bit 3
+    /// of +32). The port writes only bit 0 of +32 (`!internal`), thus the base form is `internal`. The angular, set,
+    /// symmetric pair, equal size, and numeric nodes of the port have their own slot 57, which gives `true` (0x35c7c0,
+    /// 0x911330, 0xae24d0, 0x47f770).
+    fn non_application_node(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        self.split_parent(g).is_some()
+            || node.angular.is_some()
+            || node.set.is_some()
+            || node.symmetric_pair.is_some()
+            || node.equal_size.is_some()
+            || node.subdiagram.is_some()
+            || self.geometry(g).internal
+    }
+
+    /// `DCM2_zero_diamonds::analyse_ambiguous_by_dcm(a1, a2, a3, a4)` (0x3691b0) with the lines `a1` and `a3` and the
+    /// points (or circles) `a2` and `a4`: the type that the library proposes, `DCM_ZD_LINES` (1) or `DCM_ZD_POINTS`
+    /// (2). O(b) in the SYMMETRY bonds of `a2` and `a4`.
+    ///
+    /// The reads use the view of the partition (`bond_globals`). L is the linear resolution (manager globals +88).
+    ///
+    /// 1. `DCM2_temp_move_transforms::apply_to(a1, a3, a2, a4)` (0x6ff650) acts only with the last command 4 or 7.
+    /// 2. v = slot 169 of `a2` minus slot 169 of `a4` (the values, `a4` first). If `L > |v|` (`comisd` with `jbe` at
+    ///    0x3692f4) and `DCM2_distance_between_lines(a1, a3, &d)` ([`Self::distance_between_lines`]) is `false` or
+    ///    `|d| > L` (`ja` at 0x36932d), the type is 2.
+    /// 3. With a SYMMETRIC count (global data +52) that is not 0 and one of `a2` and `a4` a point: the SYMMETRY bonds
+    ///    of `a2` (`store_all_active(40)`) with `check_symmetry` ([`Self::check_symmetry`]) of `a1` and `a4`, then of
+    ///    `a3` and `a4`. Else the SYMMETRY bonds of `a4` with `a1` and `a2`, then `a3` and `a2`. A `true` gives the
+    ///    type 1.
+    /// 4. Else d1 and d3 are slot 52 (`line_direction(true, true)`) of `a1` and `a3` (`a3` first). The type is 2 if
+    ///    `|d1 · d3| < 1/√2` (`comisd` with `jbe` at 0x369504), and 1 if not.
+    ///
+    /// # Panics
+    ///
+    /// For the last command 4 or 7, and for the panics of [`Self::check_symmetry`].
+    fn analyse_ambiguous_by_dcm(&self, a1: Id<GNode>, a2: Id<GNode>, a3: Id<GNode>, a4: Id<GNode>) -> i32 {
+        let p = self.partition_of(a1);
+        assert!(
+            !matches!(self.partitions[p].last_command, 4 | 7),
+            "DCM2_temp_move_transforms::apply_to (0x6ff650) of analyse_ambiguous_by_dcm (0x3691b0) with the last \
+             command 4 or 7 comes with task G.7"
+        );
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let q = self.bond_geometry(a4).value(&view);
+        let v = self.bond_geometry(a2).value(&view) - q;
+        if !crate::branch::jbe(linear, v.length()) {
+            let distance = self.distance_between_lines(a1, a3);
+            if distance.is_none_or(|d| !crate::branch::jbe(d, linear)) {
+                return ZD_POINTS;
+            }
+        }
+        let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+        if self.partitions[p].global_data.symmetric != 0 && (point(a2) || point(a4)) {
+            let symmetry = |g: Id<GNode>| {
+                let mut stack = Vec::new();
+                self.store_active_bonds_of_kind(g, ConstraintKind::SYMMETRY, None, &mut stack);
+                stack
+            };
+            let s2 = symmetry(a2);
+            if self.check_symmetry(&s2, a1, a4) || self.check_symmetry(&s2, a3, a4) {
+                return ZD_LINES;
+            }
+            let s4 = symmetry(a4);
+            if self.check_symmetry(&s4, a1, a2) || self.check_symmetry(&s4, a3, a2) {
+                return ZD_LINES;
+            }
+        }
+        let d3 = self.bond_geometry(a3).line_direction(&view, true, true);
+        let d1 = self.bond_geometry(a1).line_direction(&view, true, true);
+        if crate::branch::jbe(std::f64::consts::FRAC_1_SQRT_2, d1.dot(d3).abs()) {
+            ZD_LINES
+        } else {
+            ZD_POINTS
+        }
+    }
+
+    /// `DCM2_distance_between_lines(a1, a2, &d)` (0x5c01e0): the distance of two parallel lines, or `None` for the
+    /// result `false` (`d` 0.0). O(1).
+    ///
+    /// The two geometries are lines, and the angular resolution A (manager globals +96) is more than `|d1 × d2|`
+    /// (slot 172, `a2` first; `comisd` with `jbe` at 0x5c028a). Then b = slot 51 of `a1` minus slot 51 of `a2`, and m
+    /// = 0.5 · (d1 + d2) with slot 52 (`line_direction(true, true)`). If `A > |m|` (`jbe` at 0x5c038b), m becomes
+    /// 0.5 · (d1 − d2). The result is `|b × m|`. Each pair of reads has `a2` first.
+    fn distance_between_lines(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<f64> {
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(a1) || !line(a2) {
+            return None;
+        }
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let (g1, g2) = (self.bond_geometry(a1), self.bond_geometry(a2));
+        let u2 = g2.direction(&view);
+        let u1 = g1.direction(&view);
+        if crate::branch::jbe(angular, u1.cross(u2).abs()) {
+            return None;
+        }
+        let q = g2.line_base_point(&view);
+        let b = g1.line_base_point(&view) - q;
+        let d2 = g2.line_direction(&view, true, true);
+        let d1 = g1.line_direction(&view, true, true);
+        let mut m = (d1 + d2) * 0.5;
+        if !crate::branch::jbe(angular, m.length()) {
+            let d2 = g2.line_direction(&view, true, true);
+            let d1 = g1.line_direction(&view, true, true);
+            m = (d1 - d2) * 0.5;
+        }
+        Some(b.cross(m).abs())
+    }
+
+    /// `check_symmetry(stack, a2, a3)` (0x366b70, static): `true` if a SYMMETRY bond of the stack (from the top) has
+    /// a star partner P that is coincident to `a2` (`coincident_to`), with an axis (`star_third_node`) that is
+    /// perpendicular to `a2`, and with `a3` and P on the same side of the axis. O(s·b) in the bonds.
+    ///
+    /// The side test: with the axis base point b (slot 51) and the axis direction u (slot 52, `(true, true)`), the
+    /// product `((P − b) × u) · ((a3 − b) × u)` is more than 0.0 (`comisd` with `jbe` at 0x366d3d). The values of
+    /// `a3` and P are slot 50 (the point value), `a3` first.
+    ///
+    /// # Panics
+    ///
+    /// For a value of slot 50 of a geometry that is not a point.
+    fn check_symmetry(&self, stack: &[Id<Bond>], a2: Id<GNode>, a3: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let point_value = |g: Id<GNode>| {
+            assert!(
+                self.geometry(g).kind == GeometryKind::POINT,
+                "slot 50 of a geometry that is not a point in check_symmetry (0x366b70) comes with task G.7"
+            );
+            self.bond_geometry(g).value(&view)
+        };
+        stack.iter().rev().any(|&h| {
+            let Some(star) = self.symmetry_star_of_d(self.bonds[h].d_node) else {
+                return false;
+            };
+            let Some(partner) = self.star_partner_of(star, self.bonds[h].g_node) else {
+                return false;
+            };
+            if !self.coincident_to(partner, a2) {
+                return false;
+            }
+            let axis = self.star_third_node(star);
+            if !self.perpendicular(axis, a2) {
+                return false;
+            }
+            let e = point_value(a3);
+            let q = point_value(partner);
+            let axis = self.bond_geometry(axis);
+            let b = axis.line_base_point(&view);
+            let u = axis.line_direction(&view, true, true);
+            let first = (e - b).cross(u);
+            let second = (q - b).cross(u);
+            !crate::branch::jbe(second * first, 0.0)
+        })
     }
 }
 
@@ -1377,6 +1624,33 @@ mod tests {
         let (p, q, m, n) = s.line_fixed_by_points(g[2]).expect("two fixed points");
         assert_eq!((m, n), (g[0], g[1]));
         assert_eq!((p, q), (Vec2::new(0.3, 0.7), Vec2::new(0.24, 1.21)));
+    }
+
+    #[test]
+    fn two_lines_at_a_small_angle_are_ambiguous_lines_with_no_answer_of_the_application() {
+        let (s, g) = points();
+        assert_eq!(s.application_g_node(g[2]), Some(g[2]));
+        assert_eq!(s.analyse_ambiguous(g[2], g[0], g[3], g[1]), (0, 1));
+    }
+
+    #[test]
+    fn two_lines_at_a_large_angle_make_the_points_one_point() {
+        let (mut s, g) = points();
+        s.app.shapes.insert(4, Shape::Line([0.42, 0.67], [2.0, 0.1]));
+        s.read_geometry(g[3], true);
+        assert_eq!(s.analyse_ambiguous_by_dcm(g[2], g[0], g[3], g[1]), 2);
+    }
+
+    #[test]
+    fn the_distance_between_two_parallel_lines_is_the_distance_of_the_base_points_across_the_lines() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.globals.apply_state = ApplyState(1);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Line([3.0, 0.5], [-1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Line([0.0, 1.0], [0.0, 1.0]));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        assert_eq!(s.distance_between_lines(g[0], g[1]), Some(0.5));
+        assert_eq!(s.distance_between_lines(g[0], g[2]), None);
     }
 
     #[test]
