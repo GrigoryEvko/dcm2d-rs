@@ -173,6 +173,9 @@ pub struct PNode {
     /// The bond +120: the first bond of the PARAMETER_VALUE d node of `make_parameter_bond` (0x858440). The clean up
     /// of the g node (`DCM2_p_node::clean_up`, 0x856840) writes null.
     pub parameter_bond: Option<Id<Bond>>,
+    /// The dependence bond +128: `add_implied_equal_para` (0x467500) writes the dependence bond of a passive
+    /// COINCIDENT (the d node type 15 or 24) into the p node of that COINCIDENT. The constructor writes null.
+    pub dependence: Option<Id<Bond>>,
 }
 
 impl Linked for PNode {
@@ -478,6 +481,7 @@ impl<F: Application> System<F> {
             walk: false,
             parametric_end: 0,
             parameter_bond: None,
+            dependence: None,
         });
         move_to_list(&mut self.p_nodes.nodes, &mut self.p_nodes.lists, p, Some(list), None);
         self.p_nodes.by_bond.insert(h, p);

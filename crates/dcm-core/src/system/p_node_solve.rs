@@ -16,7 +16,6 @@
 
 use dcm_frustum::app::Application;
 
-use super::equal_distance::EqualLink;
 use super::nodes::{FixedState, GNode};
 use super::p_node::{PNode, not_ported};
 use super::{Partition, System};
@@ -291,34 +290,20 @@ impl<F: Application> System<F> {
     /// internal equal parameter d node makes equal to `p`. O(b) in the bonds of the first geometry of the d node of
     /// `p`.
     ///
-    /// The function calls `DCM2_g_node::find_equal_para(g1, g2, p, false)` (0x4693c0) with the two geometries of the
-    /// d node of the bond of `p`. It walks the bond list of g1 (+168) from the head. A bond of an internal equal
-    /// dimension (the d node +288 is not null) to g2 gives slot 275 of its d node, if `equal_para_pnode` of the d
-    /// node is `p`. With no such bond, the result is empty.
+    /// The function calls `DCM2_g_node::find_equal_para(g1, g2, p, false)` ([`Self::find_equal_para`], all the bonds)
+    /// with the two geometries of the d node of the bond of `p`. With a class, it walks the hes nodes (+528) of the
+    /// class. With no class, the result is empty.
     ///
     /// # Panics
     ///
-    /// If a bond of g1 has an internal equal dimension to g2: `equal_para_pnode`, slot 275, and the walk of the hes
-    /// nodes (+528) have no port.
+    /// For the panics of [`Self::find_equal_para`]: the port has no equal parameter class.
     #[must_use]
     pub fn find_equal_p_nodes(&self, p: Id<PNode>) -> Vec<Id<PNode>> {
         let d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
-            let other = self.bonds[bond].d_node;
-            let internal = self
-                .d_nodes
-                .get(other)
-                .is_some_and(|node| matches!(node.equal, Some(EqualLink::Handler { .. })));
-            let pair = self.bonds[bond].pair.map(|pair| self.bonds[pair].g_node);
-            if internal && pair == Some(g2) {
-                not_ported(
-                    "find_equal_para (0x4693c0) with an internal equal dimension: equal_para_pnode, slot 275, and the \
-                     hes nodes of find_equal_p_nodes",
-                    0x85_5c60,
-                );
-            }
+        if self.find_equal_para(g1, g2, p, false).is_some() {
+            not_ported("the hes nodes of find_equal_p_nodes", 0x85_5c60);
         }
         Vec::new()
     }

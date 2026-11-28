@@ -449,15 +449,22 @@ impl<F: Application> System<F> {
         best
     }
 
-    /// `DCM2_g_node::tangent_to(g, null, null)` (0x5f2d20): `true` if an active TANGENT bond of `a`
-    /// (`store_all_active(7)`) goes to a node with an identity class (+144) more than 0 that is the class of `g`. O(b)
-    /// in the bonds of `a` and its identicals.
+    /// `DCM2_g_node::tangent_to(g, null, null)` (0x5f2d20): `true` if an active TANGENT bond of `a` goes to a node of
+    /// the identity class of `g`. Refer to [`Self::tangent_bond_to`]. O(b) in the bonds of `a` and its identicals.
     #[must_use]
     pub fn tangent_to(&self, a: Id<GNode>, g: Id<GNode>) -> bool {
+        self.tangent_bond_to(a, g).is_some()
+    }
+
+    /// `DCM2_g_node::tangent_to(g, &h, null)` (0x5f2d20) of `a`: the first active TANGENT bond of `a`
+    /// (`store_all_active(7)`, from the top of the stack) to a node with an identity class (+144) more than 0 that is
+    /// the class of `g`, or `None`. O(b) in the bonds of `a` and its identicals.
+    #[must_use]
+    pub fn tangent_bond_to(&self, a: Id<GNode>, g: Id<GNode>) -> Option<Id<super::nodes::Bond>> {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(a, ConstraintKind::TANGENT, None, &mut bonds);
         let class = self.g_nodes[g].identity_class;
-        bonds.into_iter().any(|h| {
+        bonds.into_iter().rev().find(|&h| {
             let other = self.g_nodes[self.partner(h)].identity_class;
             other > 0 && other == class
         })
