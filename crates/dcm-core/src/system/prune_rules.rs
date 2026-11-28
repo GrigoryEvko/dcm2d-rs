@@ -105,8 +105,8 @@
 //! | 0x267a60 (calls, part y) | 0 | 0 | 8 | 5 | 0 | 9 | 20 | 8 | 19 | 10 | 1 |
 //!
 //! The row of 0x4fc030 gives the calls of `DCM2_prune_constrained_to_fixed`. The constructor and the destructor of
-//! its analysis have a port (the module `constrained_to_fixed`). Its `prune_redundant_constraints` (0x4fa190) stays
-//! skipped (its outer loop has a port behind the switch `STEP_2`, which is false), although it changes the graph:
+//! its analysis have a port (the module `constrained_to_fixed`). Its `prune_redundant_constraints` (0x4fa190) also has
+//! a port, behind the switch `STEP_2`, which is true. It changes the graph:
 //! measured with `callgrind`, `DCM2_constrained_to_fixed::prune` (0x4d8be0) prunes a d node in 12 COMSOL models and
 //! 1 CAD model of the generator (size 30) that differ, in 1 CAD model that stops at `constrained_to_fixed_reads`, in
 //! 2 recorded runs, and in no agreeing generated model (task K.3). The repeating constraint prunes of

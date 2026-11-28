@@ -222,39 +222,22 @@ impl<F: Application> System<F> {
     /// (`DCM2_geometries_perpendicular`) and `solve_equiv_match` (`DCM2_gm_make_parallel`) read the direction of the
     /// part child of the fixed line 2, which has a PARALLEL to a free line. The records give no read here for these
     /// part children: a DISTANCE (`k3b_shared_fixed_line`), and an ANGLE to a line and a COINCIDENT with a point
-    /// (`k2c_shared_fixed_line`). The port skips the body of the rule (refer to its row in the weight table of
-    /// `prune_rules`), thus it has no such read.
+    /// (`k2c_shared_fixed_line`).
+    ///
+    /// The analysis of the rule is in the module [`super::constrained_to_fixed`], with step 2 on. Its geometry reads
+    /// record the reads of the part children, but two parts of the rule are not ported for them: some reads of step
+    /// 2, and the part after the destructor (the `fixed_occ_case_*` functions read the geometries). A preview without
+    /// this guard (the generator, the seeds 0 thru 19999, size 30) shows the reads of step 2 that are open. Of the 843
+    /// CAD models that stop here, 840 stop later (829 at [`Self::satisfied_reads`]) and 3 differ at a read of a part
+    /// child: in `cad_3419_30` (entry 305) the original reads the base point of the line 2 where the port reads its
+    /// direction, and in `cad_17004_30` (entry 246) and `cad_19428_30` (entry 1087) the original reads the direction
+    /// of the line 2 before the help point reads of the destructor, and the port does not (not measured, task K.3).
     ///
     /// # Panics
     ///
     /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active bond of
     /// a shape that is not measured: each bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a
     /// point. The reads of `DCM2_constrained_to_fixed` for such a bond are not ported (task K.3).
-    ///
-    /// The analysis of the rule is in the module [`super::constrained_to_fixed`]: it has the constructor and the
-    /// destructor with its help point reads, and the outer loop of `prune_redundant_constraints` behind a switch that
-    /// is off. In the 602 CAD models that stop here, step 2 also reads the part children through the frustum
-    /// (measured with `callgrind`: `line_point` in 32 of them, `line_direction` in 40). Open (task K.3): the marks of
-    /// `prune_redundant_constraints`, thus their help point reads, have no port and no guard. Measured with `gdb` in
-    /// the 14 COMSOL models of the generator (size 30) that differ at a `dimension_point` callback (the seeds 348,
-    /// 454, 771, 1737, 2111, 3969, 4881, 4922, 8290, 9140, 16236, 17037, 17703, and 18807): each read comes from the
-    /// destructor of `DCM2_constrained_to_fixed` (0x4d3c00, from 0x4fc15e). Its `reset_geometries` (0x4d3950) calls
-    /// slot 17 of the dimension data (`reset_help_points(false, false)`, 0x37fe20, which calls `update_hp_cache`,
-    /// 0x386960, for an end with a help object) for each node of the dimension list of the system (+104) with an
-    /// integer +48 that is not 0, in the sequence of the list. Among other writers of the integer, the analysis writes
-    /// these marks: `mark_single_bond_used` (0x4d4180) for each bond that solves a geometry, and bit 3 in
-    /// `analyse_coincident` (0x4e6da0). Thus each d node with a help point that the analysis uses reads its help
-    /// point. In seed 1737 `analyse_coincident` uses the COINCIDENT of the point 9 and the circle 2 (`DCM2_t_c_cp_1d`:
-    /// the centre of the circle and the point are fixed), and `solve_simultaneous_case` uses the COINCIDENT
-    /// constraints of the points 13 and 15 (each point is on the fixed circle and on a fixed line). The reads are the
-    /// dimensions 14, 16, and 10.
-    /// The CAD models that differ at `dimension_point_update` do not read in this rule. A guard that counts the
-    /// freedoms that the bonds can give (with only the rigid r nodes, as `analyse_node` reads them) stops recorded
-    /// scenarios that agree: `g1_zero_triangle_class_test`, `x2_comsol_mirror`, `b3_ellipse_point_radii`,
-    /// `b3_point_ellipse_distance`, and `e2_p_node_term`. In `g1_zero_triangle_class_test` the count solves the point
-    /// 11 (on the fixed line 6, with a non-rigid DISTANCE to the fixed point 25), but the original keeps +48 = 0 for
-    /// it (measured at the entry of `reset_geometries`). An exact guard needs the solve rules of the analysis
-    /// (`analyse_node`, 0x4f60c0, and `solve_simultaneous_case`, 0x4f2480).
     pub fn constrained_to_fixed_reads(&self, p: Id<Partition>) {
         if self.partitions[p].global_data.fixed == 0 {
             return;

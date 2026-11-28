@@ -554,7 +554,7 @@ impl<F: Application> System<F> {
         );
         let m = self.patterned_d(origin).map_or(0, |data| data.multiplier);
         let rigid = self.g_nodes[star].rigid_star.expect("a pattern star is a rigid star");
-        let angle = |s: &Self| m != 0 && s.angle_patterned(a, b, p, m);
+        let angle = |s: &Self| m != 0 && s.angle_patterned(a, b, p, m, true);
         if !rigid.active_centre() || (m != 0 && self.centre_patterned(a, b, p, m)) {
             if rigid.active_angle() && !angle(self) {
                 return false;
@@ -581,7 +581,7 @@ impl<F: Application> System<F> {
     /// - A circular pattern (0x5c4d60): `L > ||a − c| − |b − c||`, with c = `pattern_centre(true)` (0x5b77e0).
     ///
     /// The values of the points are slot 169 (`value(true)`). Each compare is `>`, thus a NaN gives `false`.
-    fn centre_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
+    pub(crate) fn centre_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
         let view = self.bond_globals().view;
         let l = self.globals.resolutions.linear;
         let pattern = self.bond_geometry(p);
@@ -602,8 +602,9 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 179 of a pattern geometry for two points or two lines `a` and `b` and the multiplier `m`:
-    /// `angle_patterned(a, b, m, L, A, flag)`. The flag gets 1 first. The caller reads it only with the alignment flag
-    /// 0x40, which [`Self::pattern_star_satisfied`] does not port. O(1).
+    /// `angle_patterned(a, b, m, L, A, flag)`. With `flag`, the caller gives a flag, which gets 1 first. The caller
+    /// reads it only with the alignment flag 0x40, which [`Self::pattern_star_satisfied`] does not port. The analysis
+    /// of step 2 gives a null flag. O(1).
     ///
     /// - A linear pattern (0x5bdf60 and `positions_angle_patterned`, 0x5bde40) of two points: `L > |(a − b) % n|`,
     ///   with n = (u.y, −u.x) and u the normalised direction of the present view.
@@ -612,7 +613,7 @@ impl<F: Application> System<F> {
     ///   read again, and the flag becomes `normalised(d(a)) % d(b) > A`.
     /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
     ///   [`circular_positions_angle_patterned`].
-    fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
+    pub(crate) fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32, flag: bool) -> bool {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let pattern = self.bond_geometry(p);
@@ -622,7 +623,9 @@ impl<F: Application> System<F> {
             let da = ga.direction(&view);
             let result = r.angular > da.cross(db).abs();
             // The reads of the flag: the caller does not use it on the ported path.
-            let _ = (ga.direction(&view), gb.direction(&view));
+            if flag {
+                let _ = (ga.direction(&view), gb.direction(&view));
+            }
             return result;
         }
         let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));

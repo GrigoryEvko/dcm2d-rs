@@ -165,13 +165,14 @@ impl<F: Application> System<F> {
     ///    of the identity and the component 64, and the result is 1. A circle g with the centre (the components 3):
     ///    `DCM2_t_c_cp_1d(g, bond data (g, o, end of h, root of chirality 1, 0))` gives the radius, the equivalences
     ///    follow with the equal radii and the component 8, and the result is 1. A line or a circle with none of
-    ///    the components gives 6, and so do the parametric curves (the types 4 thru 6). The other types give 0.
+    ///    the components gives 6, and so do the parametric curves (the types 4 thru 6). An ellipse goes to
+    ///    [`Self::ctf_coincident_ellipse`]. The other types give 0.
     ///
     /// # Panics
     ///
     /// For a point with "use best code" or a t node at the other bond (h +64 +80), for a point on a parametric curve
-    /// (`DCM2_h_node::has_fixed_parameter`), for an ellipse (`p_defines_ellipse_radius`, 0x4e6efc), and for a failure
-    /// of `DCM2_t_1d_1a` or `DCM2_t_c_cp_1d` (no measured model has one): task K.3.
+    /// (`DCM2_h_node::has_fixed_parameter`), and for a failure of `DCM2_t_1d_1a` or `DCM2_t_c_cp_1d` (no measured model
+    /// has one): task K.3. Also for the equal ellipse radii of the walk of an ellipse (`make_major_radii_equal`).
     pub(super) fn ctf_analyse_coincident(
         &mut self,
         g: Id<GNode>,
@@ -220,10 +221,166 @@ impl<F: Application> System<F> {
                 let t = self.ctf_circle_radius_transform(g, h, o, 0.0, "analyse_coincident", 0x4e_76c3);
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
             }
-            3 => not_ported("p_defines_ellipse_radius in analyse_coincident", 0x4e_6efc),
+            3 => self.ctf_coincident_ellipse(g, h, o, identicals),
             4..=6 => BondResult::Simultaneous,
             _ => BondResult::Nothing,
         }
+    }
+
+    /// The ellipse case of `analyse_coincident` (LABEL_18, the decompiled lines 191 thru 319): the ellipse `g` that is
+    /// not fixed and the fixed geometry o. O(b²) in the COINCIDENT bonds of o and of its lines, plus the walk.
+    ///
+    /// 1. With no centre of `g` (the components 3): 6.
+    /// 2. r is the distance of the centre of `g` (slot 55) and o (slot 50), and a and b the major and minor radii (slots
+    ///    57 and 58 with `true`). Then [`Self::ctf_p_defines_ellipse_radius`].
+    /// 3. 10 (o is on the major axis): with the major radius (the components 0x11), 2 if L > |r − a| and 5 if not.
+    ///    Else T with offset 1 `r − a`, `transform_stack(identicals, T)`, the equivalences with the equal major radii
+    ///    and the component 16, `mark_single_bond_used(d)`, and 1.
+    /// 4. 11 (o is on the minor axis): the same with the minor radius (0x21), b, offset 2, the equal minor radii, and the
+    ///    component 32.
+    /// 5. 0: 2 if `diametric_opposite_coi(g, h)`, else the d node gets bit 3 of +48 (the object has no occ stacks) and
+    ///    the result is 6.
+    fn ctf_coincident_ellipse(
+        &mut self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        identicals: &[Id<GNode>],
+    ) -> BondResult {
+        let d = self.bonds[h].d_node;
+        let number = self.g_nodes[g].number;
+        if number & 3 == 0 {
+            return BondResult::Simultaneous;
+        }
+        let view = self.bond_globals().view;
+        let ellipse = self.bond_geometry(g);
+        let centre = ellipse.ellipse_centre(&view, true);
+        let point = self.bond_geometry(o).value(&view);
+        let r = (centre - point).length();
+        let major = ellipse.ellipse_major_radius(&view, true);
+        let minor = ellipse.ellipse_minor_radius(&view, true);
+        let (difference, mask, kind, make, component) = match self.ctf_p_defines_ellipse_radius(g, o) {
+            10 => (r - major, 0x11, bond_type::MAJOR_RADII, Make::MajorRadiiEqual, 16),
+            11 => (r - minor, 0x21, bond_type::MINOR_RADII, Make::MinorRadiiEqual, 32),
+            _ => {
+                if self.ctf_diametric_opposite_coi(g, h) {
+                    return BondResult::Prune;
+                }
+                self.d_nodes[d].number |= 8;
+                return BondResult::Simultaneous;
+            }
+        };
+        if number & mask != 0 {
+            // LABEL_87: `comisd` with `cmovbe`, thus 5 for a NaN.
+            return if self.globals.resolutions.linear > difference.abs() {
+                BondResult::Prune
+            } else {
+                BondResult::Inconsistent
+            };
+        }
+        let mut t = Transform2d::IDENTITY;
+        if kind == bond_type::MAJOR_RADII {
+            t.offset_1 = difference;
+        } else {
+            t.offset_2 = difference;
+        }
+        self.ctf_solve_bond(g, identicals, &t, kind, make, component, Some(d))
+    }
+
+    /// `DCM2_constrained_to_fixed::p_defines_ellipse_radius(e, p)` (0x4e6850): 10 if the point `p` is on the major
+    /// axis of the ellipse `e`, 11 if it is on the minor axis, else 0. O(b²) in the COINCIDENT bonds.
+    ///
+    /// 1. Each active COINCIDENT bond of `p` (`store_all_active(6)`), from the top, to a line L that is parallel or
+    ///    perpendicular to `e` (the parallel class +148, `DCM2_g_node::parallel` and `perpendicular`): each active
+    ///    COINCIDENT bond of L, from the top, to a node X that is not in the identity class of `p` (+144, a class 0 or
+    ///    less is no class) and is concentric with `e` (the concentric class +152) gives `11 − parallel(L, e)`.
+    /// 2. Else with no direction of `e` (the components 5): 0.
+    /// 3. Else c and u are the centre and the direction of `e` (slots 55 and 56), and q the position of `p` (slot 50).
+    ///    L > the distance of q to `DCM2_line(c, u)` (`comisd` with `ja`) gives 10, else L > the distance of q to
+    ///    `DCM2_line(c, (u.y, −u.x))` gives 11, else 0.
+    fn ctf_p_defines_ellipse_radius(&self, e: Id<GNode>, p: Id<GNode>) -> i32 {
+        let classes = |x: Id<GNode>| self.g_nodes[x].classes;
+        let parallel = |a: Id<GNode>, b: Id<GNode>| classes(a)[0] != 0 && classes(b)[0] == classes(a)[0];
+        let perpendicular =
+            |a: Id<GNode>, b: Id<GNode>| classes(a)[0] != 0 && classes(b)[0].wrapping_add(classes(a)[0]) == 0;
+        let concentric = |a: Id<GNode>, b: Id<GNode>| classes(a)[1] != 0 && classes(b)[1] == classes(a)[1];
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(p, ConstraintKind::COINCIDENT, None, &mut bonds);
+        for &h in bonds.iter().rev() {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE || !(parallel(line, e) || perpendicular(line, e)) {
+                continue;
+            }
+            let mut others = Vec::new();
+            self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut others);
+            for &k in others.iter().rev() {
+                let x = self.other_node(k);
+                let class = self.g_nodes[x].identity_class;
+                if (class <= 0 || class != self.g_nodes[p].identity_class) && concentric(x, e) {
+                    return 11 - i32::from(parallel(line, e));
+                }
+            }
+        }
+        if self.g_nodes[e].number & 5 == 0 {
+            return 0;
+        }
+        let view = self.bond_globals().view;
+        let ellipse = self.bond_geometry(e);
+        let c = ellipse.ellipse_centre(&view, true);
+        let u = ellipse.ellipse_direction(&view, true, true);
+        let q = self.bond_geometry(p).value(&view);
+        let line = |direction| {
+            crate::construct::geometry::BondGeometry::new(
+                GeometryKind::LINE,
+                crate::model::geometry::GeometryValue::Line { point: c, direction },
+            )
+        };
+        let l = self.globals.resolutions.linear;
+        if l > crate::measure::geometries::gm_distance_to_point(q, &line(u), &view) {
+            return 10;
+        }
+        let normal = d3u::geom::Vec2::new(u.y, -u.x);
+        if l > crate::measure::geometries::gm_distance_to_point(q, &line(normal), &view) {
+            11
+        } else {
+            0
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::diametric_opposite_coi(e, h)` (0x4d7b80): `true` if a fixed point Q of an other
+    /// active COINCIDENT bond of the ellipse `e` is diametrically opposite the other node P of `h`. O(b) in the
+    /// COINCIDENT bonds of `e`.
+    ///
+    /// Each active COINCIDENT bond of `e` (`store_all_active(6)`), from the top, that is not `h`, has bit 3 of +48 of
+    /// its d node, goes to a node Q that is not in the identity class of P, and has all the components of Q fixed: with
+    /// u = `D3U_normalise(p − c)` and w = `D3U_normalise(q − c)` (the positions of P and Q with slot 50, and the centre
+    /// of `e` with slot 55), the result is `true` if A > |u × w| and u % w < 0.
+    fn ctf_diametric_opposite_coi(&self, e: Id<GNode>, h: Id<Bond>) -> bool {
+        use crate::measure::derivative::normalise;
+        let p = self.other_node(h);
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(e, ConstraintKind::COINCIDENT, None, &mut bonds);
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        for &k in bonds.iter().rev() {
+            if k == h || self.d_nodes[self.bonds[k].d_node].number & 8 == 0 {
+                continue;
+            }
+            let q = self.other_node(k);
+            let class = self.g_nodes[q].identity_class;
+            if (class > 0 && self.g_nodes[p].identity_class == class) || !self.ctf_all_components_fixed(q) {
+                continue;
+            }
+            let pp = self.bond_geometry(p).value(&view);
+            let pq = self.bond_geometry(q).value(&view);
+            let c = self.bond_geometry(e).ellipse_centre(&view, true);
+            let u = normalise(pp - c);
+            let w = normalise(pq - c);
+            if angular > u.cross(w).abs() && u.dot(w) < 0.0 {
+                return true;
+            }
+        }
+        false
     }
 
     /// The transform of `DCM2_t_c_cp_1d(g, bond data (g, o, end of h, root of chirality 1, value), T)`: the radius
@@ -428,9 +585,12 @@ impl<F: Application> System<F> {
     /// [`Self::d_node_satisfied`] and of [`Self::symmetry_star_satisfied`].
     pub(super) fn ctf_satisfied_with_parameter_constraints(&self, d: Id<DNode>) -> bool {
         // Slot 107 of a star d node of a symmetry star (the types 40 and 41) is the star case of the base function
-        // (0x40f150), which the port has in `symmetry_star_satisfied`.
+        // (0x40f150), which the port has in `symmetry_star_satisfied`. The case 42 of a pattern star is in
+        // `pattern_star_satisfied`.
         let satisfied = if self.symmetry_star_of_d(d).is_some() {
             self.symmetry_star_satisfied(d)
+        } else if self.pattern_star_of_d(d).is_some() {
+            self.pattern_star_satisfied(d)
         } else {
             self.d_node_satisfied(d)
         };

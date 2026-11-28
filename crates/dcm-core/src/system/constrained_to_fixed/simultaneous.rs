@@ -45,9 +45,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the entry of the functions that the port does not have: `solve_linear_pattern_simultaneous` (a linear
-    /// pattern), `DCM2_variable_circle_set_g_g_g_root` (three bonds), and `DCM2_dimension_data::reset_given` (the
-    /// result −1 with bonds): task K.3.
+    /// At the entry of the functions that the port does not have: `DCM2_variable_circle_set_g_g_g_root` (three bonds)
+    /// and `DCM2_dimension_data::reset_given` (the result −1 with bonds): task K.3. A linear pattern node (the type 16)
+    /// goes to [`Self::ctf_solve_linear_pattern_simultaneous`] after the test of the bond count.
     pub(super) fn ctf_solve_simultaneous_case(
         &mut self,
         g: Id<GNode>,
@@ -72,7 +72,8 @@ impl<F: Application> System<F> {
                 }
             }
             3..=6 | 18..=21 => return 0,
-            16 => not_ported("solve_linear_pattern_simultaneous", 0x4e_1690),
+            // Slot 135 of a linear pattern node (`pattern_node`) is the node itself.
+            16 => return self.ctf_solve_linear_pattern_simultaneous(g, identicals, used, prunes),
             _ => {}
         }
         if freedoms > n {
