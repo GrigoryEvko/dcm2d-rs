@@ -33,9 +33,19 @@
 //! before the rule. The compare used a build before three changes: `make_concentric` reads the centres in the present
 //! view, and the stops of `solve_parameter_values` and `solve_pattern_centres` became narrower. In the 31 CAD models
 //! and the 2 recorded scenarios that stopped in the constructor of that build, only the calls before the stop were
-//! compared. Open (task K.3): in the unit test, the second walk sees the position before the move of the first walk;
-//! the view of a read and the slot that `gm_transform` writes must agree before step 2 can use the positions. Without "use best code" (the manager globals byte +19), the flagged node lists +80 and +1176 stay
-//! empty, thus the destructor regenerates no node. No measured model sets the byte (the branch at 0x4d3965).
+//! compared. Without "use best code" (the manager globals byte +19) and t nodes, the flagged node lists +80 and +1176
+//! stay empty, thus the destructor regenerates no node. No measured model sets the byte (the branch at 0x4d3965).
+//!
+//! ## The view of the reads and the writes
+//!
+//! A make function writes its transform into slot S(state) (geometry slot 38), and a read in the present view
+//! (`value(true)`, slot 169) applies the transform of the state. Measured with `gdb` at the entry of the rule in 114
+//! generated models (the 14 seeds, 60 COMSOL and 40 CAD models that agree): each of the 428 calls of the original and
+//! of the port runs in the state 1, thus each read sees slot 0, which each write changes. In seed 1737,
+//! `make_identical` moves the point 25 onto the fixed point 33 (slot 0 gets the translation (0.00654, −0.01563)), and
+//! `DCM2_t_make_concentric` of the next walk gives the translation 0: its read sees the new position. In the state 0,
+//! `DCM2_point::value(true)` (0x5b7a20) reads the cached value with no transform, and so does the port (only read, not
+//! measured: no analysis runs in the state 0).
 //!
 //! The port skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
 //! `prune_rules`). Thus each d node that step 2 marks does not read its help point in the port, and the prune of step
@@ -233,7 +243,8 @@ mod tests {
     /// The fixed point 1 at (1, 2), the free point 2 at (5, −3), and their COINCIDENT 10, after `partition()`: the
     /// partition with the two points, the two g nodes, and the d node. The COINCIDENT gets the identity flag (bit 0 of
     /// +296) and the property bits of the bond types 1 and 2, as for the COINCIDENT of two points in a prune (the d
-    /// nodes 28, 32, and 34 of the generated model of seed 1737).
+    /// nodes 28, 32, and 34 of the generated model of seed 1737). The apply state is 1, as in each analysis that `gdb`
+    /// measured (428 calls in 114 generated models of the two profiles, the original and the port).
     fn coincident_points() -> (System<TestApp>, Ctf, [Id<GNode>; 2], Id<DNode>) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Point([1.0, 2.0]));
@@ -253,6 +264,7 @@ mod tests {
             .expect("a partition with the free point");
         s.d_nodes[d].flags |= 1;
         s.d_nodes[d].properties |= (1 << bond_type::CONCENTRIC) | (1 << bond_type::IDENTICAL);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
         let partition = &s.partitions[p];
         let ctf = Ctf {
             p,
@@ -272,20 +284,39 @@ mod tests {
         s.geometry(g).slots.slots[s.globals.apply_state.slot()]
     }
 
+    /// The position of the geometry of `g` in the present view (slot 169, `value(true)`).
+    fn position(s: &System<TestApp>, g: Id<GNode>) -> d3u::geom::Vec2 {
+        s.bond_geometry(g).value(&s.bond_globals().view)
+    }
+
     #[test]
     fn the_constructor_moves_the_identical_free_point_and_marks_the_coincident() {
         let (mut s, ctf, [a, b], d) = coincident_points();
-        let before = slot(&s, b);
         s.ctf_construct(&ctf);
         assert_eq!(s.g_nodes[a].number, comp::ALL | comp::CENTRE);
         assert_eq!(s.g_nodes[b].number, comp::ALL | comp::CENTRE);
         assert_eq!(s.d_nodes[d].number, 1, "mark_single_bond_used");
-        assert_ne!(slot(&s, b), before, "make_identical moves the free point");
+        // Measured in seed 1737 (the point 25 on the fixed point 33): `make_identical` writes the move into slot 0,
+        // and the read of `make_concentric` after it sees the new position, thus its translation is 0.
+        assert_eq!(slot(&s, b).translation(), d3u::geom::Vec2::new(-4.0, 5.0));
+        assert_eq!(position(&s, b), d3u::geom::Vec2::new(1.0, 2.0));
         assert_eq!(
             slot(&s, a),
             crate::model::transform::Transform2d::IDENTITY,
             "the fixed point does not move"
         );
+    }
+
+    #[test]
+    fn the_state_0_reads_the_cached_value_with_no_transform() {
+        // `DCM2_point::value(true)` (0x5b7a20) applies the transform only if the state (g2 globals +0) is not 0.
+        // Thus in the state 0 the second walk reads the position before the move, and moves the point a second
+        // time. No measured analysis runs in the state 0.
+        let (mut s, ctf, [_, b], _) = coincident_points();
+        s.globals.apply_state = crate::model::view::ApplyState(0);
+        s.ctf_construct(&ctf);
+        assert_eq!(slot(&s, b).translation(), d3u::geom::Vec2::new(-8.0, 10.0));
+        assert_eq!(position(&s, b), d3u::geom::Vec2::new(5.0, -3.0));
     }
 
     #[test]
