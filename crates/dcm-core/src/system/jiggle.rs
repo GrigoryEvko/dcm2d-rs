@@ -12,6 +12,8 @@
 //! - `make_transform4` (0xb2ad40): the radius offset is `(size·(md·s))·1.92837465` (0xb2ad8d thru 0xb2adb2). The
 //!   decompiled text gives `0.0·s`.
 
+use std::collections::BTreeSet;
+
 use d3u::geom::Vec2;
 use d3u::maths;
 
@@ -426,6 +428,35 @@ impl<F: Application> System<F> {
     /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse (tasks
     /// G.7 and B.3).
     pub fn jiggle_resolved_list(&mut self, p: Id<Partition>, size: f64) {
+        self.jiggle_resolved_list_flagged(p, size, None);
+    }
+
+    /// `DCM2_idimension_system::jiggled_geometries_compute()` (0x634b20): `true` if the apply state (the dword +0 of
+    /// the g2 globals) is 2, 5, 6, 12, 13 (`CSWTCH_2262`, the same bytes as `CSWTCH_846`), or 7 thru 9. The state 10
+    /// gives `false`. O(1).
+    ///
+    /// The function first asks slot 26 of the `DCM2_evaluation` object at the partition +3280. Its only writer
+    /// `set_evaluator` (0x65dfd0) has no caller (notes section 21), thus the pointer is null and the test does not
+    /// occur.
+    #[must_use]
+    pub fn jiggled_geometries_compute(&self) -> bool {
+        let state = self.globals.apply_state;
+        state.slot() == 2 || (7..=9).contains(&state.0)
+    }
+
+    /// `DCM2_idimension_system::jiggle_resolved_list(size, flag)` (0x64be80) with the flag argument `flag`, the g
+    /// nodes that have the flag. O(n) in the nodes and the bonds.
+    ///
+    /// The steps of [`Self::jiggle_resolved_list`], with these changes for a flag that is not null (decompiled lines
+    /// 116 thru 128 and 158 thru 241): only a node with the flag gets the numerator at +48 and the jiggle, and
+    /// `DCM2_jiggle_misc` gets the flag. Only a d node with the flag gets slot 116. The flag pass of the parallel
+    /// lines, the selection of the jiggler (also its reset), `reset_int`, and the loop of slot 281 do not read the
+    /// flag. `DCM2_last_chance_subdiag::lc_modify_transforms` gives the flag only to g nodes, thus no d node has it.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::jiggle_resolved_list`] panics.
+    pub fn jiggle_resolved_list_flagged(&mut self, p: Id<Partition>, size: f64, flag: Option<&BTreeSet<Id<GNode>>>) {
         let resolved = self.partitions[p].resolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, resolved);
         if nodes.is_empty() {
@@ -434,11 +465,14 @@ impl<F: Application> System<F> {
         let flagged = self.lines_parallel_to_fixed_parents(&nodes);
         let mut jiggler = self.select_jiggler(p);
         for &g in &nodes {
+            if flag.is_some_and(|f| !f.contains(&g)) {
+                continue;
+            }
             self.g_nodes[g].number = jiggler.numerator;
             self.jiggle_g_node(g, &mut jiggler, size, !flagged.contains(&g));
         }
         self.store_jiggler(p, jiggler);
-        self.jiggle_misc(resolved, &jiggler, size);
+        self.jiggle_misc(resolved, &jiggler, size, flag);
         let unresolved = self.partitions[p].unresolved;
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -452,7 +486,8 @@ impl<F: Application> System<F> {
         let help_size = maths::sqrt((r.linear * self.globals.linear_accuracy) / r.relative) * size;
         for list in [dimensions, system] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                if self.d_nodes[d].s_status[k] == RESOLVED {
+                // A flag holds only g nodes, thus no d node has it.
+                if flag.is_none() && self.d_nodes[d].s_status[k] == RESOLVED {
                     self.jiggle_help_points(d, &mut jiggler, help_size);
                     self.store_jiggler(p, jiggler);
                 }
@@ -478,11 +513,20 @@ impl<F: Application> System<F> {
     ///    size branch (the private function `jiggle_misc_equal_size`) in the loop of the step 2. For the other g nodes slot 270 is
     ///    the base function, and slot 310 (`variable_g`) gives null.
     ///
+    /// With a flag `flag` (the fourth argument, decompiled line 164), the steps 2 to 4 skip each node with no flag.
+    /// The step 1 of the circles does not read the flag.
+    ///
     /// # Panics
     ///
     /// For a split child of a fixed or frozen line in the line step (`jiggle_misc_line`, task G.7), and for the
     /// stops of its equal size branch (task B.4).
-    pub fn jiggle_misc(&mut self, list: Id<NodeList<GNode>>, jiggler: &Jiggler, size: f64) {
+    pub fn jiggle_misc(
+        &mut self,
+        list: Id<NodeList<GNode>>,
+        jiggler: &Jiggler,
+        size: f64,
+        flag: Option<&BTreeSet<Id<GNode>>>,
+    ) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.is_empty() {
             return;
@@ -515,14 +559,15 @@ impl<F: Application> System<F> {
                 counts[i] = c + 1;
             }
         }
-        for &g in &nodes {
+        let has_flag = |g: &Id<GNode>| flag.is_none_or(|f| f.contains(g));
+        for &g in nodes.iter().filter(|g| has_flag(g)) {
             if self.geometry(g).kind == GeometryKind::POINT {
                 self.jiggle_point_with_one_bond(g, jiggler, size);
             } else if self.g_nodes[g].equal_size.is_some() {
                 self.jiggle_misc_equal_size(g, jiggler, size);
             }
         }
-        for &g in &nodes {
+        for &g in nodes.iter().filter(|g| has_flag(g)) {
             if self.geometry(g).kind == GeometryKind::LINE {
                 self.jiggle_misc_line(g);
             }
@@ -1332,7 +1377,7 @@ mod tests {
         for &g in &ids {
             s.g_nodes[g].number = 4;
         }
-        s.jiggle_misc(unknown, &Jiggler::new(10), 1.0);
+        s.jiggle_misc(unknown, &Jiggler::new(10), 1.0, None);
         let r = s.globals.resolutions;
         let w = maxsd(s.globals.linear_accuracy, r.linear + r.linear);
         let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);

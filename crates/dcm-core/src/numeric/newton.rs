@@ -276,6 +276,11 @@ impl<F: Application> System<F> {
             }
         }
         self.post_process_result(s, &mut nr);
+        if s.last_chance {
+            // Slot 4 (`update_last_chance_cost(1)`, 0x67d240): the cost +26064 gets `1·n·m·m` (`imul` of dwords).
+            let cost = s.n.wrapping_mul(s.m).wrapping_mul(s.m);
+            s.last_chance_cost = s.last_chance_cost.wrapping_add(cost);
+        }
         match nr.status {
             SOLVED_LOOSE => self.compute_succeeded(s, true),
             SOLVED_TIGHT => self.compute_succeeded(s, false),
@@ -488,11 +493,14 @@ impl<F: Application> System<F> {
     /// Slot 392 of each row is empty (0x6cf370), and the subdiagram has no row in the list +320 and no inequality
     /// row. With `loose`, the byte +360, or the state 3 (+196), each member gets the worst t status 1. The port keeps
     /// no byte +360: the probe `the_numeric_compute_steps_agree` measures 0 there after `resolve_more`. A point and
-    /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps.
+    /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 11 and 13 call slot
+    /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
+    /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
+    /// with no change.
     ///
     /// # Panics
     ///
-    /// For a member of the types 7 to 9, 11, 13, or 27.
+    /// For a member of the types 7 to 9, 11, 13, or 27 that is not an equal size.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
         if loose || s.state == 3 {
             for r in &s.g {
@@ -500,8 +508,10 @@ impl<F: Application> System<F> {
             }
         }
         assert!(
-            s.g.iter()
-                .all(|r| !matches!(self.geometry(r.node).kind.0, 7..=9 | 11 | 13 | 27)),
+            s.g.iter().all(|r| {
+                let kind = self.geometry(r.node).kind.0;
+                !matches!(kind, 7..=9 | 11 | 13 | 27) || (kind == 13 && self.g_nodes[r.node].equal_size.is_some())
+            }),
             "compute_succeeded (0x75e170) of the types 7 to 9, 11, 13, or 27 is not in the slice"
         );
     }

@@ -123,7 +123,10 @@ impl<F: Application> System<F> {
             self.lc_passify_active(&activations);
             return 1;
         }
-        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true);
+        let modify = super::modify::LcModify::of(lc);
+        lc.sub.last_chance_cost = lc.cost;
+        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, Some(&modify));
+        lc.cost = lc.sub.last_chance_cost;
         if result == 0 {
             not_ported(
                 "a_localised_solving_mode and the loop of the removed components after the result 0 in the compute of \

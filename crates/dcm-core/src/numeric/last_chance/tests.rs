@@ -713,11 +713,11 @@ fn activate_passive_and_passify_active_change_the_same_bonds() {
     assert!(!s.bonds[other].passive);
 }
 
-/// The subdiagram of the last chance has the slots of the last chance, and the compute of the port stops at its
-/// slot 6.
+/// The subdiagram of the last chance has the slots of the last chance: slot 6 (`lc_modify_transforms`) runs. The
+/// subdiagram has one member, thus the limited-dof pass applies, and the port stops at `limit_dofs`.
 #[test]
-#[should_panic(expected = "DCM2_last_chance_subdiag::lc_modify_transforms (0x679c70)")]
-fn the_compute_of_a_last_chance_subdiagram_stops_at_lc_modify_transforms() {
+#[should_panic(expected = "limit_dofs (process_for_compute, 0xac8e20)")]
+fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
     let (mut s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
     assert!(lc.sub.last_chance && !lc.sub.single);

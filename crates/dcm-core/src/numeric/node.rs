@@ -353,7 +353,7 @@ impl<F: Application> System<F> {
             .subdiagram
             .take()
             .expect("a numeric node holds its subdiagram");
-        let result = self.subdiagram_compute(p, &mut s, args.normal_pass, args.transform_propagation, true);
+        let result = self.subdiagram_compute(p, &mut s, args.normal_pass, args.transform_propagation, true, None);
         assert!(
             matches!(result, 2 | 3),
             "the result {result} of DCM2_numerical_g_node::compute (0x35ed80) is not in the slice"

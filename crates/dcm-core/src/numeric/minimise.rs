@@ -292,7 +292,7 @@ impl<F: Application> System<F> {
             );
         }
         self.compute_succeeded(s, false);
-        s.rows.clear();
+        self.delete_rows(s);
         // The result 3 writes v53 = v238 (0x6f4192), thus `minsd(v53, v238)` is the merit.
         MinimiseResult {
             status: 3,
