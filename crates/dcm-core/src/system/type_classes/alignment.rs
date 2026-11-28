@@ -469,7 +469,7 @@ mod tests {
         );
         s.geometry_mut(g[0]).kind = GeometryKind::LINE;
         assert_eq!(s.relative_alignment_root(main, 0, g[0], g[0]), Ok(1), "the same line");
-        s.mark_alignment_unported(main, 0, "a case");
+        s.write_alignment_mark(main, 0, "a case");
         let error = s.relative_alignment(main, 0, g[0], g[0]).expect_err("a mark");
         assert!(error.contains("0x3b9700") && error.contains("a case"), "{error}");
     }

@@ -269,7 +269,7 @@ mod tests {
     fn the_pin_rule_stops_at_the_diamonds_if_the_classes_are_not_complete() {
         let (mut s, ..) = pruned();
         let main = s.main;
-        s.mark_type_classes_unported(main, 0, "a case of the test");
+        s.write_type_classes_mark(main, 0, "a case of the test".to_owned());
         let _ = s.constraints_implied_by_pin(main);
     }
 
