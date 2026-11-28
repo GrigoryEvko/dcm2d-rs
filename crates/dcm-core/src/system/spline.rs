@@ -254,6 +254,10 @@ pub struct SplineGeometry {
     /// The interpolation conditions: the `DCM2_ic_node` objects of the list +344, in the sequence of the list. Refer
     /// to [`super::spline_interp`].
     pub conditions: Vec<super::spline_interp::InterpCondition>,
+    /// The three curves of the `DCM2_spl_2d` "computed" copies: +3528 (index 0), +4240 for the states of the
+    /// transform slot 2 (index 1), and +4952 for the states 7, 8, and 9 (index 2). `store_computed` (0x5dd350)
+    /// copies the current curve into the copy of the apply state. Refer to [`super::spline_regenerate`].
+    pub computed: [BsCurve; 3],
 }
 
 impl SplineGeometry {
@@ -280,6 +284,7 @@ impl SplineGeometry {
             inter: BsCurve::new(0, Vec::new(), Vec::new()),
             control_bonds: Vec::new(),
             conditions: Vec::new(),
+            computed: std::array::from_fn(|_| BsCurve::new(0, Vec::new(), Vec::new())),
         }
     }
 

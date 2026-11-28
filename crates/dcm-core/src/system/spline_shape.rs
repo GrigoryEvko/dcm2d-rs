@@ -415,7 +415,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use dcm_types::AppPtr;
 
     use super::*;
@@ -430,7 +430,7 @@ mod tests {
 
     /// The model of `b3_comsol_spline`, with the spline in its partition. Return the system, the spline, and the four
     /// points.
-    fn comsol() -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
+    pub(crate) fn comsol() -> (System<TestApp>, Id<GNode>, Vec<Id<GNode>>) {
         let mut app = TestApp::default();
         for (i, p) in [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]].iter().enumerate() {
             app.shapes.insert(i + 1, Shape::Point(*p));
@@ -459,7 +459,7 @@ mod tests {
     }
 
     /// A translation by (dx, dy).
-    fn translation(dx: f64, dy: f64) -> Transform2d {
+    pub(crate) fn translation(dx: f64, dy: f64) -> Transform2d {
         let mut t = Transform2d::IDENTITY;
         t.tx = dx;
         t.ty = dy;
@@ -559,12 +559,12 @@ mod tests {
     }
 
     /// The result of [`processed`]: the system, the spline, the points, and the COINCIDENT nodes.
-    type Processed = (System<TestApp>, Id<GNode>, Vec<Id<GNode>>, Vec<Id<DNode>>);
+    pub(crate) type Processed = (System<TestApp>, Id<GNode>, Vec<Id<GNode>>, Vec<Id<DNode>>);
 
     /// The model of [`comsol`] after `process_spline_g_nodes`: the four DEPENDENCE bonds and the two implied
     /// COINCIDENT nodes of the clamped ends, each with a fixed p node and a locked help parameter with a source.
     /// Return the system, the spline, the points, and the two COINCIDENT nodes.
-    fn processed() -> Processed {
+    pub(crate) fn processed() -> Processed {
         let (mut s, g, points) = comsol();
         // The COMSOL profile writes 0 into option 17703.
         let _ = s.globals.options.set_key(STATUSES_MODE, 0, || false);

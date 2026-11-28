@@ -568,8 +568,8 @@ impl<F: Application> System<F> {
     /// For each node that is its own part parent (slot 316): the type bits, the count, and `fixed_freedoms` (slot 88,
     /// 0x5e61b0). A free node gives its freedoms (+136) and no rigid freedoms. A fixed or frozen node gives no
     /// freedoms and the rigid freedoms of its type. A system node (slot 55) adds its freedoms to the system freedoms
-    /// unless it is a set. Then `n_internal_constraints` (slot 200). `a_regenerated_parametric` is false for the
-    /// slice.
+    /// unless it is a set. Then `n_internal_constraints` (slot 200). A node that `a_regenerated_parametric(false)`
+    /// accepts (a free spline) adds the counts of `regenerated_parametric_balance` (`system/spline_balance.rs`).
     ///
     /// # Panics
     ///
@@ -632,6 +632,11 @@ impl<F: Application> System<F> {
             }
             sums.freedoms = sums.freedoms.wrapping_add(freedoms);
             sums.internal = sums.internal.wrapping_add(self.n_internal_constraints(g));
+            if self.a_regenerated_parametric(g, false) {
+                let (rows, more) = self.regenerated_parametric_balance(g, freedoms);
+                sums.rows = sums.rows.wrapping_add(rows);
+                sums.freedoms = sums.freedoms.wrapping_add(more);
+            }
         }
         points_and_lines
     }
