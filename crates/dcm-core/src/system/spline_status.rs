@@ -2,7 +2,7 @@
 //! `DCM2_ic_node`): `process_statuses` (0x6480f0) writes the status of each condition, and the output of the spline
 //! (`DCM2_spline_g_node_data::output_status`, 0x989300) sends the callback `spline_status` if one status changed.
 //!
-//! `gdb` measured the six solves of `x2_comsol_spline` with an output: each `G_COI` condition has its DEPENDENCE
+//! `gdb` measured the first five solves of `x2_comsol_spline` with an output: each `G_COI` condition has its DEPENDENCE
 //! (+152, a d node of the type 15 between the spline and the point of the condition), no bond at +144, and no s node
 //! (+184) or object +192. Thus `set_ic_node_statuses` (0x622d40) writes the public status (+216) of the DEPENDENCE,
 //! 11, into +212. The previous statuses (+204 and +208) are 0, because COMSOL adds the spline again before each solve.
