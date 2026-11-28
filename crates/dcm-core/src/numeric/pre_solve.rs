@@ -549,7 +549,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram_pre_solve::restore_from_cache()` (0x86dac0): the restore of the own cache with the detail 1,
     /// and the delete of the cache. O(n + m).
-    pub fn restore_pre_solve(&mut self, pre: &mut PreSolve, s: &Subdiagram) {
+    pub fn restore_pre_solve(&mut self, pre: &mut PreSolve, s: &mut Subdiagram) {
         if let Some(cache) = pre.cache.take() {
             self.restore_state_from_cache(&cache, s, RESTORE_DETAIL_1);
         }
@@ -586,7 +586,7 @@ mod tests {
         let k = s.globals.apply_state.slot();
         let before = s.geometry(l2).slots.slots[k];
         s.geometry_mut(l2).slots.slots[k].tx += 1.0;
-        s.restore_pre_solve(&mut pre, &sub);
+        s.restore_pre_solve(&mut pre, &mut sub);
         assert_eq!(s.geometry(l2).slots.slots[k], before);
         assert!(pre.cache.is_none());
     }
@@ -743,7 +743,7 @@ mod tests {
         let _ = s.residuals(&sub, &mut r);
         assert!(s.check_convergence(&sub, &r, true));
         assert!(!sub.flag_373);
-        s.restore_pre_solve(&mut pre, &sub);
+        s.restore_pre_solve(&mut pre, &mut sub);
         assert_eq!(s.geometry(l2).slots.slots[k], jiggled);
     }
 }

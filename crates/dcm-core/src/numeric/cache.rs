@@ -83,6 +83,10 @@ pub struct StateCache {
     /// g node (slot 310), the node and `DCM2_variable::value(true)` (0xb7baa0) in the present state
     /// (`save_variable_values`, 0xaa08b0)
     pub variable_values: Vec<(Id<GNode>, f64)>,
+    /// The numeric parameters (+24 is the count, +32 the array of 24-byte records): for each row from the head of the
+    /// list +304 and each numeric parameter i of the row (slots 27 and 28), the index of the row in
+    /// [`Subdiagram::rows`], i, and the value (`save_parameters`, 0xaa0690)
+    pub parameters: Vec<(usize, usize, f64)>,
 }
 
 impl<F: Application> System<F> {
@@ -93,8 +97,11 @@ impl<F: Application> System<F> {
     /// The other save steps keep nothing in the slice:
     ///
     /// - `save_splines` (0xaa0180) saves the spline members, and the slice has none.
-    /// - `save_parameters` (0xaa0690) saves the numeric parameters of each row. Slot 216 of a `DCM2_dimension_row`
-    ///   is `n_numeric_parameters` (0x6cf9d0), which returns 0.
+    ///
+    /// `save_parameters` (0xaa0690) saves the numeric parameters of each row from the head of the list +304. Slot 216
+    /// of a `DCM2_dimension_row` is `n_numeric_parameters` (0x6cf9d0), which returns 0. A `DCM2_parametric_row` has two
+    /// (0x6cf9f0), and slot 224 (`numeric_parameter(i)`, 0x6cfa80) gives the first for i = 0 and the second for the
+    /// other values.
     ///
     /// Refer to [`Self::save_help_point_copies`] and [`Self::save_variable_values`] for the help points and the
     /// variables.
@@ -122,12 +129,21 @@ impl<F: Application> System<F> {
         let help_points = self.save_help_point_copies(s);
         let dimension_values = self.save_dimension_values(s);
         let variable_values = self.save_variable_values(s);
+        let mut parameters = Vec::new();
+        for (index, row) in s.rows.iter().enumerate().rev() {
+            if let Some(p) = &row.parametric {
+                for (i, parameter) in p.parameters.iter().enumerate().take(p.n_numeric_parameters()) {
+                    parameters.push((index, i, parameter.numeric.value));
+                }
+            }
+        }
         StateCache {
             geometries,
             dimension_values,
             supports,
             help_points,
             variable_values,
+            parameters,
         }
     }
 
@@ -241,8 +257,10 @@ impl<F: Application> System<F> {
     ///    slot of the present state (`DCM2_geometry::set_transform(T, false)`, 0x5b5ce0, which copies T into that
     ///    slot outside the states 4 and 5).
     /// 2. `DCM2_hp_cache::restore` (0x61cf40): refer to [`Self::restore_help_points`].
-    /// 3. `regenerate_during_compute` of each member with `active_dependees` (only the types 4 to 6), the
-    ///    regeneration caches, and `restore_parameters`. They change nothing in the slice.
+    /// 3. `regenerate_during_compute` of each member with `active_dependees` (only the types 4 to 6) and the
+    ///    regeneration caches change nothing in the slice. Then `restore_parameters` (0xaa1170): for each row from the
+    ///    head and each of its numeric parameters, each saved record of that row and that parameter gives
+    ///    `set_value`. A locked parameter (+24) then gets `reset_locked_dcon` (0x74fd20).
     /// 4. `set_fvalue` of each saved dimension value. Then, for each saved variable value x,
     ///    `DCM2_scalar_freedom::set_value(x, is_rigid())` (0x59a410, slot 12 is `DCM2_variable::is_rigid`, 0xb7bb50).
     ///    The second argument changes the write only in the state 4, which this function does not permit. Thus the
@@ -253,9 +271,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a detail other than 1, for the apply states 4 and 5, for a member of the types 4 to 6, and for the
-    /// supports.
-    pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &Subdiagram, detail: i32) {
+    /// For a detail other than 1, for the apply states 4 and 5, for a member of the types 4 to 6, for the supports,
+    /// and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
+    pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &mut Subdiagram, detail: i32) {
         assert_eq!(
             detail, RESTORE_DETAIL_1,
             "restore_state_from_cache (0xaa15c0) with the detail {detail} is not in the slice"
@@ -279,6 +297,19 @@ impl<F: Application> System<F> {
             s.g.iter().all(|m| !(4..=6).contains(&self.geometry(m.node).kind.0)),
             "regenerate_during_compute (restore_state_from_cache, 0xaa15c0) is not in the slice"
         );
+        for &(index, i, value) in &cache.parameters {
+            let parameter = &mut s.rows[index]
+                .parametric
+                .as_deref_mut()
+                .expect("a saved numeric parameter is in a parametric row")
+                .parameters[i]
+                .numeric;
+            parameter.value = value;
+            assert!(
+                !parameter.locked,
+                "reset_locked_dcon (0x74fd20) of restore_parameters (0xaa1170) comes with task N.3"
+            );
+        }
         for &(v, value) in cache.dimension_values.iter().flatten() {
             self.data_mut(v).value = value;
         }
@@ -360,7 +391,7 @@ mod tests {
         for &d in &dimensions {
             s.data_mut(d).value += 1.0;
         }
-        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_1);
         for (g, slots) in &cache.geometries {
             assert_eq!(s.geometry(*g).slots.slots[k], slots.slots[k]);
         }
@@ -375,7 +406,7 @@ mod tests {
     /// radius.
     #[test]
     fn the_cache_keeps_the_value_of_an_r_record() {
-        let (mut s, sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let (mut s, mut sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
         s.save_help_points(&sub);
         let values = s.save_dimension_values(&sub);
         let r11 = sub.v[2].node;
@@ -385,7 +416,7 @@ mod tests {
         let cache = s.state_cache(&sub, false);
         assert_eq!(cache.dimension_values, values);
         s.data_mut(r11).value = 1.5;
-        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_1);
         assert_eq!(s.data(r11).value.to_bits(), 1.0_f64.to_bits());
     }
 
@@ -395,7 +426,7 @@ mod tests {
     fn the_cache_keeps_a_help_vector_and_the_restore_writes_its_slot() {
         use crate::model::help_vector::VectorEnd;
         use d3u::geom::Vec2;
-        let (mut s, sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let (mut s, mut sub, d) = crate::numeric::subdiagram::tests::circle_2_alone();
         let mut end = VectorEnd::new(crate::model::kinds::GeometryKind::CIRCLE).expect("a help vector");
         end.new_vector(Vec2::new(0.1, 0.2));
         s.d_nodes[d[0]].data.help_points[1] = true;
@@ -414,7 +445,7 @@ mod tests {
         let vector = s.d_nodes[d[0]].data.vectors[1].as_mut().expect("the end");
         vector.help.slots[k] = Vec2::ZERO;
         vector.reset_state = 3;
-        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_1);
         let vector = s.d_nodes[d[0]].data.vectors[1].expect("the end");
         // (0.1 + 0.3) − 0.1 is not 0.3 in its bits: the restore does not copy the saved slot.
         assert_eq!(copy.vector(state, true), Vec2::new(0.1 + 0.3, 0.2 + 0.7));
@@ -436,7 +467,7 @@ mod tests {
         let cache = s.state_cache(&sub, false);
         assert_eq!(cache.variable_values, vec![(v, 2.75)]);
         s.public_variable_mut(v).transforms[2] = 1.0;
-        s.restore_state_from_cache(&cache, &sub, RESTORE_DETAIL_1);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_1);
         assert_eq!(s.public_variable(v).transforms[2], 0.25);
         assert_eq!(s.public_variable(v).value_in(ApplyState(2)), 2.75);
     }

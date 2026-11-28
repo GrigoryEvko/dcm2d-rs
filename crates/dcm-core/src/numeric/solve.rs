@@ -509,6 +509,11 @@ impl<F: Application> System<F> {
             self.write_radius_residual(s, row, n, r);
             return;
         }
+        assert!(
+            row.parametric.is_none(),
+            "DCM2_parametric_row::write_residual (slot 304, 0x71b0d0) with DCM2_derivatives::dm_parametric_residual \
+             (0x3ec750) comes with task N.3"
+        );
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
@@ -676,7 +681,9 @@ impl<F: Application> System<F> {
             if row.n_active_rows() == 0 {
                 continue;
             }
-            let solved = if row.singular.is_some() {
+            let solved = if let Some(p) = &row.parametric {
+                self.parametric_row_solved(row, p, r, tol1, tol2)
+            } else if row.singular.is_some() {
                 self.singular_row_solved(s, row, r, tol1, tol2)
             } else if row.pattern.is_some() {
                 self.pattern_row_solved(row, r, tol1, tol2)
@@ -687,6 +694,11 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
+        // Slot 480 of a parametric row (`check_parameters`, 0x6d0470) asks `in_arc` (0xacfb40) of its help parameters.
+        Self::assert_no_parametric_slot(
+            s,
+            "check_parameters (0x6d0470) with DCM2_mr_util::check_para (0x71ec40)",
+        );
         // The equation rows are in the same list. The test has no side effect, thus the order does not change the
         // result.
         for (index, &e) in s.equations.iter().enumerate() {
@@ -713,7 +725,11 @@ impl<F: Application> System<F> {
             }
             let [g1, g2] = self.d_ends(d);
             let pegged = self.circle_radius_pegged(s, g1) || self.circle_radius_pegged(s, g2);
-            if pegged && !self.row_solved(row, r, s.a_lin, s.a_ang) {
+            let solved = |tol1, tol2| match &row.parametric {
+                Some(p) => self.parametric_row_solved(row, p, r, tol1, tol2),
+                None => self.row_solved(row, r, tol1, tol2),
+            };
+            if pegged && !solved(s.a_lin, s.a_ang) {
                 return false;
             }
         }
@@ -802,6 +818,7 @@ impl<F: Application> System<F> {
     ///
     /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
+        Self::assert_no_parametric_slot(s, "check_step (slot 344, 0x6d0ac0)");
         let mut scale = 2.0;
         for r in &s.g {
             if r.children != 0 {
@@ -891,6 +908,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn post_iteration_check(&self, s: &Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         let _ = (delta, flag);
+        Self::assert_no_parametric_slot(s, "post_iteration_check (slot 328, 0x6d03f0)");
         assert!(
             skip || s
                 .g
@@ -938,7 +956,7 @@ impl<F: Application> System<F> {
     /// (`use_t_nodes`), which the port does not have.
     #[must_use]
     pub fn unfix_parameters(&self, s: &Subdiagram) -> bool {
-        let _ = s;
+        Self::assert_no_parametric_slot(s, "unfix_parameters (slot 512, 0x6d05e0)");
         false
     }
     /// The inline accuracies at the start of `solve_constraints` (0x76587b). O(n) in the members.

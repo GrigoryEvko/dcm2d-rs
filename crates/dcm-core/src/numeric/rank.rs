@@ -210,6 +210,11 @@ impl<F: Application> System<F> {
                 self.write_pattern_derivative(s, row, j, limits);
                 continue;
             }
+            assert!(
+                row.parametric.is_none(),
+                "DCM2_parametric_row::write_derivative (slot 280, 0x70bfe0) with \
+                 DCM2_derivatives::dm_parametric_derivatives (0x3e3cc0) comes with task N.3"
+            );
             match (row.d, &row.pp_on_l) {
                 (VNode::D(_), Some(pp)) => self.pp_on_l_write_derivative(s, row, pp, j, limits),
                 (VNode::D(_), None) => self.write_derivative(s, row, j, limits),
