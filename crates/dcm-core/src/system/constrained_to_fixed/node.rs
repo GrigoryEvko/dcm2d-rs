@@ -99,7 +99,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. The integer +48 of `g` at the entry is n0. If not all the components of `g` are fixed:
     ///    `solve_equivalences_matching(g, IDENTICAL, make_identical, 0, null, null)`.
-    /// 2. A regenerated parametric gives `analyse_dependence_bonds` (it stops by name). For a circle, an ellipse, a
+    /// 2. A regenerated parametric gives [`Self::ctf_analyse_dependence_bonds`]. For a circle, an ellipse, a
     ///    fixed radius circle, or a linear pattern (the types 2, 3, 12, 16, with the manager globals byte +235 and the
     ///    byte +24 of the analysis, which is 1): the rigid r nodes of the active radius bonds of `g` and of its
     ///    identicals with no mark go to `analyse_rigid_rnode` (it stops by name).
@@ -125,7 +125,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `analyse_dependence_bonds` and `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
+    /// At `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
     /// (`my_set`), and for the panics of the analyses of the bonds.
     pub(super) fn ctf_analyse_node(
         &mut self,
@@ -139,7 +139,7 @@ impl<F: Application> System<F> {
             self.ctf_matching_one(g, bond_type::IDENTICAL, Make::Identical, 0, None);
         }
         if self.a_regenerated_parametric(g, false) {
-            not_ported("analyse_dependence_bonds in analyse_node", 0x4f_6caa);
+            self.ctf_analyse_dependence_bonds(g);
         }
         // 0x4f6427: the manager globals byte +235 and the byte +24 of the analysis (the constructor writes 1). The type
         // bits 0x11008 are the types 3, 12, and 16.
@@ -244,6 +244,76 @@ impl<F: Application> System<F> {
         }
         if self.ctf_all_components_fixed(g) {
             self.ctf_analyse_symmetry_ladders(g, used);
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_dependence_bonds(g)` (0x4f4040): a regenerated parametric whose
+    /// dependees are all fixed, with two fixed points or more among them, becomes fixed. O(n + b) in the dependees.
+    ///
+    /// If all the components of `g` are fixed, nothing occurs. Else each dependee from the top of the stack of
+    /// [`Self::ctf_stack_all_dependees`]: a dependee that is not fixed ([`Self::ctf_all_components_fixed`]) stops the
+    /// function with no change. A fixed point with no flag counts 1, and its identicals get the flag
+    /// (`set_flag_on_identicals(F, null, null, false)`). With a count of 2 or more, the integer +48 of `g` becomes 1
+    /// (the object has no occ stacks, +48 is null).
+    pub(super) fn ctf_analyse_dependence_bonds(&mut self, g: Id<GNode>) {
+        if self.ctf_all_components_fixed(g) {
+            return;
+        }
+        let dependees = self.ctf_stack_all_dependees(g);
+        let mut flag = HashSet::new();
+        let mut points = 0;
+        for &x in dependees.iter().rev() {
+            if !self.ctf_all_components_fixed(x) {
+                return;
+            }
+            if self.geometry(x).kind == GeometryKind::POINT && !flag.contains(&x) {
+                points += 1;
+                self.ctf_set_flag_on_identicals(x, None, false, &mut flag);
+            }
+        }
+        if points > 1 {
+            self.g_nodes[g].number = 1;
+        }
+    }
+
+    /// `DCM2_g_node::stack_all_dependees(stack, false)` (0x5f6590): the dependees of `g` in the sequence of the stack
+    /// (the index 0 is the bottom). O(n + b) in the dependees.
+    ///
+    /// The walk of the active bonds of a node (the count +16 of the list +168, from the head): the dependee
+    /// (`DCM2_d_node::dependee`, the second end) of each DEPENDENCE (15) or the type 24 that has no flag and is not the
+    /// node gets the flag and goes onto a local stack. A parametric curve (the type 4) gets the same walk at once
+    /// (`stack_all_unmarked_dependees`). Then the nodes leave the local stack from its top, and each node that is
+    /// not of the type 4 goes onto the result: the top of the result is the first dependee of the walk.
+    pub(super) fn ctf_stack_all_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flag = HashSet::new();
+        let mut local = Vec::new();
+        self.ctf_stack_unmarked_dependees(g, &mut flag, &mut local);
+        let mut out = Vec::with_capacity(local.len());
+        while let Some(x) = local.pop() {
+            if self.geometry(x).kind.0 != 4 {
+                out.push(x);
+            }
+        }
+        out
+    }
+
+    /// The walk of [`Self::ctf_stack_all_dependees`] from the node `g`. O(n + b) in the dependees.
+    fn ctf_stack_unmarked_dependees(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if !matches!(self.d_nodes[d].kind.0, 15 | 24) {
+                continue;
+            }
+            let x = self
+                .d_dependee(d)
+                .expect("a d node of the type 15 or 24 has a dependee");
+            if x == g || !flag.insert(x) {
+                continue;
+            }
+            out.push(x);
+            if self.geometry(x).kind.0 == 4 {
+                self.ctf_stack_unmarked_dependees(x, flag, out);
+            }
         }
     }
 

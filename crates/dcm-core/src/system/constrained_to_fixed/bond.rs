@@ -48,12 +48,13 @@ impl<F: Application> System<F> {
     /// - TANGENT: [`Self::ctf_analyse_tangent`].
     /// - SYMMETRY and AXIS_SYMMETRY (the star d nodes of a symmetry star): [`Self::ctf_analyse_symmetry`] and
     ///   [`Self::ctf_analyse_axis_symmetry`].
+    /// - The type 42 (a star d node of a pattern star): [`Self::ctf_analyse_pattern`].
     ///
     /// # Panics
     ///
     /// At the entry of the analyses that the port does not have: `analyse_rigid_distance`, `analyse_angle`,
-    /// `analyse_pattern`, `analyse_t_value`, and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal`
-    /// (task K.3), and for the panics of the analyses.
+    /// `analyse_t_value`, and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3), and for
+    /// the panics of the analyses.
     pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
         let d = self.bonds[h].d_node;
         let (g, o) = (self.bonds[h].g_node, self.other_node(h));
@@ -96,7 +97,7 @@ impl<F: Application> System<F> {
             }
             40 => self.ctf_analyse_symmetry(g, d, identicals),
             41 => self.ctf_analyse_axis_symmetry(g, d, identicals),
-            42 => not_ported("analyse_pattern", 0x4d_cb70),
+            42 => self.ctf_analyse_pattern(h, identicals),
             44 if nothing(0x11) => BondResult::Nothing,
             45 if nothing(0x21) => BondResult::Nothing,
             44 | 45 => not_ported(

@@ -672,7 +672,7 @@ impl<F: Application> System<F> {
     }
 
     /// The rigid star data of the star of `d` (slot 280, `DCM2_rigid_star_d_node::rigid_star_node`): the active
-    /// components of slots 303 and 304. O(1).
+    /// components of slots 303 and 304, for a symmetry star and for a pattern star. O(1).
     ///
     /// # Panics
     ///
@@ -680,7 +680,7 @@ impl<F: Application> System<F> {
     pub(super) fn ctf_rigid_star_of(&self, d: Id<DNode>) -> RigidStarData {
         self.g_nodes[self.ctf_star_of(d)]
             .rigid_star
-            .expect("the star of a SYMMETRY or AXIS_SYMMETRY d node is a rigid star (slot 280)")
+            .expect("the star of a star d node of the analysis is a rigid star (slot 280)")
     }
 
     /// Root 1 of the dimension data of slot 299 (`symmetric_dimension_data`, the data of the SYMMETRIC d node for a

@@ -77,7 +77,7 @@ impl<F: Application> System<F> {
             } else {
                 continue;
             }
-            self.ctf_set_flag_on_active_identicals(g, &mut flag);
+            self.ctf_set_flag_on_identicals(g, None, true, &mut flag);
             while let Some(n) = solved.pop() {
                 if !Self::ctf_pattern_kind(self.geometry(n).kind) {
                     self.ctf_reset_flag_on_identicals(n, None, true, &mut flag);
@@ -186,20 +186,31 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::set_flag_on_identicals(flag, null, null, true)` (0x5efc50): flag `g`, and through each identity
-    /// bond whose two bonds are active, each node with no flag in the same way. O(n + b) in the identicals.
-    fn ctf_set_flag_on_active_identicals(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>) {
+    /// `DCM2_g_node::set_flag_on_identicals(flag, null, from, active)` (0x5efc50): flag `g` (a node with the flag
+    /// does nothing). Then each of the active bonds of `g` (the count +16 of the list +168, from the head) other than
+    /// `from`, with an identity d node (bit 0 of +296), and with `active` only if the two bonds of the d node are
+    /// active: the other node with no flag gets the same walk, with the pair of the bond as `from` and `active`
+    /// false. O(n + b) in the identicals.
+    pub(super) fn ctf_set_flag_on_identicals(
+        &self,
+        g: Id<GNode>,
+        from: Option<Id<crate::system::nodes::Bond>>,
+        active: bool,
+        flag: &mut HashSet<Id<GNode>>,
+    ) {
         if !flag.insert(g) {
             return;
         }
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if self.d_nodes[d].flags & D_IDENTITY == 0 || !self.ctf_both_bonds_active(d) {
+            if (active && !self.ctf_both_bonds_active(d)) || Some(h) == from || self.d_nodes[d].flags & D_IDENTITY == 0
+            {
                 continue;
             }
-            let other = self.other_node(h);
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
             if !flag.contains(&other) {
-                self.ctf_set_flag_on_active_identicals(other, flag);
+                self.ctf_set_flag_on_identicals(other, Some(pair), false, flag);
             }
         }
     }
@@ -401,7 +412,7 @@ mod tests {
         assert_eq!(s.ctf_stack_identicals(a), [a, b]);
         assert!(s.ctf_identical_to_fixed(b));
         let mut flag = HashSet::new();
-        s.ctf_set_flag_on_active_identicals(b, &mut flag);
+        s.ctf_set_flag_on_identicals(b, None, true, &mut flag);
         assert_eq!(flag, HashSet::from([a, b]));
         s.ctf_reset_flag_on_identicals(a, None, true, &mut flag);
         assert!(flag.is_empty());

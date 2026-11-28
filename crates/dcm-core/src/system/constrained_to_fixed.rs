@@ -243,6 +243,7 @@ mod bond;
 mod equal_dist;
 mod equivalences;
 mod node;
+mod pattern;
 mod simultaneous;
 mod symmetry;
 
