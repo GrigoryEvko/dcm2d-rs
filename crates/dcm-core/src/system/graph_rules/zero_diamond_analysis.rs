@@ -16,10 +16,8 @@
 //! - Each diamond calls `DCM2_g_node::make_constraint` (0x5f12d0) with the type 8 at 0x37c72d, after
 //!   `allowed_implication` and `collect_constraint_loops(0)` (1 in each model).
 //!
-//! The port stops at the entries of three large callee subtrees: `get_angle_path` (0x362c20, the walk of
-//! `DCM2_find_implied_angle`, 16 of the 24 models), `DCM2_g_node_util::solve_to_fixed` (0x60afb0, each model), and
-//! `DCM2_pp_distanced_checker::implied_pp_min_dist_core` (0x377720, each model). Thus no model gets to the tail of
-//! `analyse_diamond` and of the impose: the tail comes from reading.
+//! The angle path of `analyse_diamond` (decompiled lines 607 thru 1290) is in the module `zero_diamond_angle`. The
+//! decompiled variables that go from one step to the next are in [`DiamondState`].
 
 use dcm_frustum::app::Application;
 
@@ -93,6 +91,71 @@ struct Head {
     v208: bool,
     /// `*a12`
     excited: bool,
+}
+
+/// The decompiled variables of `analyse_diamond` (0x378ce0) that go from one step to the next. Each field has the name
+/// of its decompiled variable.
+#[derive(Debug, Default)]
+pub(super) struct DiamondState {
+    /// `v19`: one of the first two bonds is a DISTANCE. The steps from `LABEL_46` use it again for their own flag.
+    pub v19: bool,
+    /// `LOBYTE(v209)` of the head: no DISTANCE in the first two bonds
+    pub no_distance: bool,
+    /// `v203`: one of the four nodes is marked not resolvable
+    pub v203: bool,
+    /// `v206`
+    pub v206: bool,
+    /// `v207`
+    pub v207: bool,
+    /// `v208`
+    pub v208: bool,
+    /// `LOBYTE(v211[0])`
+    pub v211: bool,
+    /// `LOBYTE(v215)`
+    pub v215: bool,
+    /// `v219`: a bond of the found angle path has a variable
+    pub v219: bool,
+    /// `v48`: the diamond type
+    pub v48: i32,
+    /// `inserted.m128i_i32[0]`
+    pub inserted: i32,
+    /// `v212.m128i_i64[0]` at `LABEL_52`: the function `get_angle_path` (`true`), or null
+    pub angle_function: bool,
+    /// `v45`: the PARALLEL, PERPENDICULAR, ANGLE, or type 9 d node of the bond loop
+    pub v45: Option<Id<DNode>>,
+    /// `v209` from `LABEL_46`: the fixed set of `a5`
+    pub f5: Option<Id<GNode>>,
+    /// `v215` from `LABEL_46`: the fixed set of `a7`
+    pub f7: Option<Id<GNode>>,
+    /// The stack `v241` (`v210`) of `get_angle_path`, in the push order
+    pub angle_stack: Vec<Id<Bond>>,
+    /// The stack `v247` (`v205`) that goes to `a11`, in the push order
+    pub stack: Vec<Id<Bond>>,
+    /// `*a12`
+    pub excited: bool,
+}
+
+impl DiamondState {
+    /// `LABEL_118` (decompiled line 1440): `v206` becomes `v19`, `v212` null, and `inserted` 2. O(1).
+    const fn label_118(&mut self) {
+        self.v206 = self.v19;
+        self.angle_function = false;
+        self.inserted = 2;
+    }
+
+    /// `LABEL_172` (decompiled line 1357): `v212` null, `v19` becomes `v206`, and `inserted` 2. O(1).
+    const fn label_172(&mut self) {
+        self.angle_function = false;
+        self.v19 = self.v206;
+        self.inserted = 2;
+    }
+
+    /// `LABEL_422` (decompiled line 1582): `v211` false, `v206` true, and `v212` null. O(1).
+    const fn label_422(&mut self) {
+        self.v211 = false;
+        self.v206 = true;
+        self.angle_function = false;
+    }
 }
 
 impl<F: Application> System<F> {
@@ -443,8 +506,8 @@ impl<F: Application> System<F> {
     /// The head of `analyse_diamond` (decompiled lines 256 thru 510): the type classes of A, of the pair of A, of the
     /// pair of B, and of D ([`Self::bond_type_class`]). O(b) in the items of the classes.
     ///
-    /// 1. One of the first two bonds is a DISTANCE: `distance` is `true`. The opposite (`v209`) is read only after the
-    ///    stops of [`Self::analyse_diamond`], thus the head does not keep it.
+    /// 1. One of the first two bonds is a DISTANCE: `distance` is `true`. The opposite is `LOBYTE(v209)`
+    ///    ([`DiamondState::no_distance`]).
     /// 2. With no class of A, `v208` is `true` and the other flags are `false`.
     /// 3. A contradiction of the class of A, no class or a contradiction of the classes of the two pairs, no class of D,
     ///    or a contradiction of the class of D: `v208` is `true`, `v206` and `v207` are `false`.
@@ -544,15 +607,17 @@ impl<F: Application> System<F> {
     /// 2. `v203`: [`Self::marked_not_resolvable`] of one of the four nodes.
     /// 3. The bonds of `a7` (`store_all_active`, from the top) to a node of the identity class of `a5`: refer to
     ///    [`Self::analyse_diamond_bond`]. A rejected bond gives the result `false`.
-    /// 4. If `a5` and `a7` are not parallel, not perpendicular, and `v206` is `false`: `get_angle_path` (0x362c20),
-    ///    a stop. Else the type is `DCM_ZD_DEFAULT`, and the steps of `LABEL_46` follow: refer to
-    ///    [`Self::analyse_diamond_fixed_sets`].
+    /// 4. If `a5` and `a7` are not parallel, not perpendicular, and `v206` is `false`: the angle path
+    ///    ([`Self::analyse_diamond_angle`]), then `v211` becomes `v206` and `v206` becomes `v215` (`LABEL_175`).
+    ///    Else the type is `DCM_ZD_DEFAULT` and `v211` is `false` (`LABEL_45`).
+    /// 5. The steps of `LABEL_46` ([`Self::analyse_diamond_fixed_sets`]) and of `LABEL_52`
+    ///    ([`Self::analyse_diamond_tail`]).
     ///
     /// # Panics
     ///
-    /// At `get_angle_path`, and for the panics of the steps.
+    /// For the panics of the steps.
     pub(crate) fn analyse_diamond(&self, bonds: [Id<Bond>; 4], [a5, a6, a7, a8]: [Id<GNode>; 4]) -> DiamondAnalysis {
-        let mut head = self.analyse_diamond_head(bonds);
+        let head = self.analyse_diamond_head(bonds);
         let mut analysis = DiamondAnalysis {
             excited: head.excited,
             ..DiamondAnalysis::default()
@@ -571,13 +636,31 @@ impl<F: Application> System<F> {
                 return analysis;
             }
         }
-        if !(self.g_parallel(a5, a7) || self.perpendicular(a5, a7) || head.v206) {
-            not_ported(
-                "get_angle_path (DCM2_find_implied_angle and the total rigid angle calculator) of analyse_diamond",
-                0x36_2c20,
-            );
+        let mut st = DiamondState {
+            v19: head.distance,
+            no_distance: !head.distance,
+            v203: marked,
+            v206: head.v206,
+            v207: head.v207,
+            v208: head.v208,
+            v45: found,
+            excited: head.excited,
+            ..DiamondState::default()
+        };
+        let nodes = [a5, a6, a7, a8];
+        if self.g_parallel(a5, a7) || self.perpendicular(a5, a7) || st.v206 {
+            st.v211 = false;
+            st.inserted = 0;
+            st.v48 = ZD_DEFAULT;
+        } else {
+            self.analyse_diamond_angle(&mut st, nodes);
+            st.v211 = st.v206;
+            st.v206 = st.v215;
         }
-        self.analyse_diamond_fixed_sets(&mut head, [a5, a6, a7, a8], found, marked, &mut analysis);
+        if self.analyse_diamond_fixed_sets(&mut st, nodes) {
+            self.analyse_diamond_tail(&mut st, nodes, &mut analysis);
+        }
+        analysis.excited = st.excited;
         analysis
     }
 
@@ -626,51 +709,58 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// The steps of `analyse_diamond` from `LABEL_46` (decompiled lines 1296 thru 1615) on the path where `a5` and `a7`
-    /// are parallel or perpendicular, or `v206` is `true` (the type `DCM_ZD_DEFAULT` and `inserted` 0). O(b²) in the
-    /// bonds of the two lines.
+    /// The steps of `analyse_diamond` from `LABEL_46` thru `LABEL_52` (decompiled lines 1296 thru 1615). The result
+    /// is `false` for `LABEL_121` (the result `false` of the analysis), else the steps of `LABEL_52` follow. O(b²) in
+    /// the bonds of the two lines, plus the callees.
     ///
-    /// 1. F5 and F7 are the fixed sets of `a5` and `a7` ([`Self::fixed_set_node`]). With the two, refer to
-    ///    [`Self::two_fixed_lines_of_analysis`].
-    /// 2. Without `distance`: two concentric circles with a radius bond, each tangent to one of the two lines (refer to
-    ///    [`Self::concentric_tangent_circles`]), give `distance` true and `inserted` 2 (`LABEL_118`). Then with one
-    ///    fixed set F of a line: the first COINCIDENT of the other line to a point with a fixed set, from the top. The
-    ///    port stops at `DCM2_g_node_util::zero_distance_to_point` of F and that set.
-    /// 3. `LABEL_50`: two parallel lines give `inserted` 1 and the steps of `LABEL_52`. Else
-    ///    `DCM2_g_node_util::solve_to_fixed` (0x60afb0), a stop.
+    /// 1. F5 and F7 (`v209` and `v215`) are the fixed sets of `a5` and `a7` ([`Self::fixed_set_node`]), and the stack
+    ///    `v247` becomes empty. An `inserted` that is not 0 gives `v206` and `v19` true and `v212` null.
+    /// 2. With F5 and F7: refer to [`Self::two_fixed_lines_of_analysis`].
+    /// 3. Without `v19`: two concentric circles with a radius bond, each tangent to one of the two lines (refer to
+    ///    [`Self::concentric_tangent_circles`]), give `v19` true and `LABEL_118`. Then with one fixed set F of a line:
+    ///    the first COINCIDENT of the other line to a point with a fixed set, from the top. The port stops at
+    ///    `DCM2_g_node_util::zero_distance_to_point` of F and that set.
+    /// 4. `LABEL_50`: two parallel lines give `inserted` 1. Then `solve_to_fixed` of the two lines
+    ///    ([`Self::lines_solve_to_parallel`]) gives `inserted` 1, and two perpendicular lines give `inserted` 2 with
+    ///    `v212` the function `get_angle_path`. Each of the three makes `v206` and `v19` true.
+    /// 5. With `v206`: if the angle path has no bond with a variable (`v219`), its stack goes onto the stack `v247`
+    ///    from the top, and `LABEL_172` follows. Else `implied_pp_min_dist_static(a6, a8, a5, a7, null)` gives 0:
+    ///    `v206` false, `v19` true, and `inserted` 2. Else `LABEL_422`.
+    /// 6. Else with the d node `v45` of the bond loop: a PARALLEL gives `v206` and `v19` true and `inserted` 1. An
+    ///    ANGLE or a PERPENDICULAR gives `v206` and `v19` true, `inserted` 2, and `v212` the function
+    ///    `get_angle_path`. Another type gives `v206` true and `v19` and `v211` false. With no `v45`, `LABEL_422`.
     ///
     /// # Panics
     ///
-    /// At `solve_to_fixed`, at `zero_distance_to_point`, and for the panics of the steps.
-    fn analyse_diamond_fixed_sets(
-        &self,
-        head: &mut Head,
-        [a5, a6, a7, a8]: [Id<GNode>; 4],
-        found: Option<Id<DNode>>,
-        marked: bool,
-        analysis: &mut DiamondAnalysis,
-    ) {
-        let _ = found;
-        let f5 = self.fixed_set_node(a5, None);
-        let f7 = self.fixed_set_node(a7, None);
-        if let (Some(f5), Some(f7)) = (f5, f7) {
-            match self.two_fixed_lines_of_analysis(head, [a5, a6, a7, a8], [f5, f7]) {
-                Some(inserted) => {
-                    self.analyse_diamond_tail(head, [a5, a6, a7, a8], inserted, None, marked, analysis);
-                }
-                None => analysis.result = false,
-            }
-            return;
+    /// At `zero_distance_to_point`, and for the panics of the steps.
+    fn analyse_diamond_fixed_sets(&self, st: &mut DiamondState, [a5, a6, a7, a8]: [Id<GNode>; 4]) -> bool {
+        st.f5 = self.fixed_set_node(a5, None);
+        st.f7 = self.fixed_set_node(a7, None);
+        st.stack.clear();
+        if st.inserted != 0 {
+            st.v206 = true;
+            st.v19 = true;
+            st.angle_function = false;
+            return true;
         }
-        if !head.distance {
+        if let (Some(f5), Some(f7)) = (st.f5, st.f7) {
+            return self.two_fixed_lines_of_analysis(st, [a5, a6, a7, a8], [f5, f7]);
+        }
+        if !st.v19 {
             if self.concentric_tangent_circles(a5, a7) {
-                head.distance = true;
-                head.v206 = true;
-                self.analyse_diamond_tail(head, [a5, a6, a7, a8], 2, None, marked, analysis);
-                return;
+                st.v19 = true;
+                st.label_118();
+                return true;
             }
+            let f5 = self.fixed_set_node(a5, None);
+            let f7 = self.fixed_set_node(a7, None);
             if f5.is_some() || f7.is_some() {
-                let (line, _) = if f5.is_some() { (a7, f5) } else { (a5, f7) };
+                st.v19 = f5.is_some() && f7.is_some();
+                if st.v19 {
+                    st.label_118();
+                    return true;
+                }
+                let line = if f5.is_some() { a7 } else { a5 };
                 let mut stack = Vec::new();
                 self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut stack);
                 let point =
@@ -680,51 +770,201 @@ impl<F: Application> System<F> {
                 if point.is_some() {
                     not_ported(
                         "DCM2_g_node_util::zero_distance_to_point of a fixed line and a fixed point in analyse_diamond",
-                        0x37_9ac9,
+                        0x60_8d70,
                     );
                 }
             }
         }
-        head.distance = self.g_parallel(a5, a7);
-        if head.distance {
-            head.v206 = true;
-            self.analyse_diamond_tail(head, [a5, a6, a7, a8], 1, None, marked, analysis);
-            return;
+        st.v19 = self.g_parallel(a5, a7);
+        if st.v19 || self.lines_solve_to_parallel(a5, a7) {
+            st.v19 = true;
+            st.v206 = true;
+            st.angle_function = false;
+            st.inserted = 1;
+            return true;
         }
-        not_ported(
-            "DCM2_g_node_util::solve_to_fixed of the two lines of analyse_diamond",
-            0x60_afb0,
-        );
+        st.v19 = self.perpendicular(a5, a7);
+        if st.v19 {
+            st.v206 = true;
+            st.angle_function = true;
+            st.inserted = 2;
+            return true;
+        }
+        if st.v206 {
+            let v171 = st.v219;
+            if !v171 {
+                while let Some(h) = st.angle_stack.pop() {
+                    st.stack.push(h);
+                }
+                st.label_172();
+                return true;
+            }
+            if self.implied_pp_min_dist_static(a6, a8, a5, a7, None) == 0 {
+                st.v206 = false;
+                st.v19 = v171;
+                st.angle_function = false;
+                st.inserted = 2;
+                return true;
+            }
+            st.label_422();
+            return true;
+        }
+        let Some(v45) = st.v45 else {
+            st.label_422();
+            return true;
+        };
+        let kind = self.d_nodes[v45].kind;
+        st.v206 = true;
+        if kind == ConstraintKind::PARALLEL {
+            st.v19 = true;
+            st.angle_function = false;
+            st.inserted = 1;
+        } else {
+            let angular = kind == ConstraintKind::ANGLE || kind == ConstraintKind::PERPENDICULAR;
+            st.v19 = angular;
+            st.angle_function = angular;
+            if angular {
+                st.inserted = 2;
+            } else {
+                st.v211 = false;
+            }
+        }
+        true
     }
 
-    /// The two fixed sets F5 and F7 of the two lines in step 1 of [`Self::analyse_diamond_fixed_sets`] (decompiled
-    /// lines 1316 thru 1362), from reading. The result is `inserted`, or `None` for the result `false` of the
-    /// analysis (`LABEL_121`). O(1).
+    /// The two fixed sets F5 and F7 of the two lines in step 2 of [`Self::analyse_diamond_fixed_sets`] (decompiled
+    /// lines 1316 thru 1362). The result is `false` for `LABEL_121`. O(1).
     ///
-    /// The fixed sets of `a6` and `a8` both, or two parallel lines, give `None`. With `distance`, the result is 2
-    /// (`LABEL_118`). Else the port stops at `DCM2_lines_intersect` of F5 and F7.
-    ///
-    /// # Panics
-    ///
-    /// At `DCM2_lines_intersect`.
+    /// The fixed sets of `a6` and `a8` both, or two parallel lines, give `false`. With `v19`, `LABEL_118`. Else
+    /// `DCM2_lines_intersect` of F5 and F7 gives `v206`: parallel sets give `false`. With x the intersection, the
+    /// fixed set of `a6` (or else of `a8`) at a distance from x more than the linear resolution gives `false`. Else
+    /// `LABEL_172`.
     fn two_fixed_lines_of_analysis(
         &self,
-        head: &mut Head,
+        st: &mut DiamondState,
         [a5, a6, a7, a8]: [Id<GNode>; 4],
-        [_, _]: [Id<GNode>; 2],
-    ) -> Option<i32> {
+        [f5, f7]: [Id<GNode>; 2],
+    ) -> bool {
         let f6 = self.fixed_set_node(a6, None);
         let f8 = self.fixed_set_node(a8, None);
         if (f6.is_some() && f8.is_some()) || self.g_parallel(a5, a7) {
-            return None;
+            return false;
         }
-        if head.distance {
-            head.v206 = true;
-            return Some(2);
+        if st.v19 {
+            st.label_118();
+            return true;
         }
+        let view = self.bond_globals().view;
+        let x = crate::construct::midstar::lines_intersect(&self.bond_geometry(f5), &self.bond_geometry(f7), &view);
+        st.v206 = x.is_some();
+        let Some(x) = x else {
+            return false;
+        };
+        if let Some(g) = f6.or(f8)
+            && (self.bond_geometry(g).value(&view) - x).length() > self.globals.resolutions.linear
+        {
+            return false;
+        }
+        st.label_172();
+        true
+    }
+
+    /// The two calls of `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) of `LABEL_50` with the
+    /// copies of the geometries of `a5` and `a7` (`DCM2_copy_geometry`), then `DCM2_geometries_parallel(copy5, copy7,
+    /// L, A)`: `A > |d5 × d7|` with the directions of the solved copies (slot 172, normalised). O(b) in the bonds of
+    /// the two lines.
+    fn lines_solve_to_parallel(&self, a5: Id<GNode>, a7: Id<GNode>) -> bool {
+        let Some(d5) = self.solve_line_to_fixed(a5) else {
+            return false;
+        };
+        let Some(d7) = self.solve_line_to_fixed(a7) else {
+            return false;
+        };
+        let angular = self.globals.resolutions.angular;
+        !crate::branch::jbe(angular, d5.normalised().cross(d7.normalised()).abs())
+    }
+
+    /// `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) for a line `g`: the direction of the line
+    /// that the fixed nodes give to `g`, or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
+    /// `angle_to_fixed`.
+    ///
+    /// 1. A fixed line (+140 is 0) that is not dragged directly gives its own direction (slot 172).
+    /// 2. The first COINCIDENT point of `g` from the top with a fixed set F that is not dragged directly: the fixed
+    ///    node A of `angle_to_fixed(g)`, not dragged directly and parallel or perpendicular to `g`, gives the
+    ///    direction of A (turned by −90°, (y, −x), for a perpendicular A). The line goes through the value of F.
+    ///    Else step 3 follows.
+    /// 3. The first two COINCIDENT points of `g` from the top with fixed sets F1 and F2 that are not dragged
+    ///    directly: the unit vector from F2 to F1 (`D3U_normalise`) if `|F1 − F2|` is more than the linear resolution,
+    ///    else `None`.
+    ///
+    /// The original makes the copy identical to the new line (`DCM2_gm_make_identical(copy, line, 1, false)`), which
+    /// rotates the copy with `DCM2_gm_make_parallel`. The port keeps only the direction of the new line, thus the
+    /// direction of the copy in the original can differ in the last bits. `analyse_diamond` compares only the cross
+    /// product of the two directions with the angular resolution.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a line: the points, the circles, and the ellipses get the fixed set (task G.7).
+    fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<d3u::geom::Vec2> {
+        assert!(
+            self.geometry(g).kind == GeometryKind::LINE,
+            "DCM2_g_node_util::solve_to_fixed (0x60afb0) of a node that is not a line comes with task G.7"
+        );
+        let view = self.bond_globals().view;
+        if self.g_nodes[g].fixed.0 == 0 && !self.being_dragged_directly(g, false) {
+            return Some(self.bond_geometry(g).direction(&view));
+        }
+        let fixed_points = || {
+            self.top_first(g, ConstraintKind::COINCIDENT)
+                .into_iter()
+                .filter_map(|h| {
+                    let p = self.other_node(h);
+                    if self.geometry(p).kind != GeometryKind::POINT {
+                        return None;
+                    }
+                    self.fixed_set_node(p, None)
+                        .filter(|&f| !self.being_dragged_directly(f, false))
+                })
+        };
+        if fixed_points().next().is_some()
+            && let Some(a) = self.angle_to_fixed(g)
+            && !self.being_dragged_directly(a, false)
+        {
+            let perpendicular = self.perpendicular(a, g);
+            if self.g_parallel(a, g) || perpendicular {
+                let u = self.bond_geometry(a).direction(&view);
+                return Some(if perpendicular {
+                    d3u::geom::Vec2::new(u.y, -u.x)
+                } else {
+                    u
+                });
+            }
+        }
+        let mut points = fixed_points();
+        let first = points.next()?;
+        let second = points.next()?;
+        let v = self.bond_geometry(first).value(&view) - self.bond_geometry(second).value(&view);
+        (v.length() > self.globals.resolutions.linear).then(|| v.normalised())
+    }
+
+    /// `implied_pp_min_dist_static(a1, a2, a3, a4, stack)` (0x378b90, static): a new `DCM2_pp_distanced_checker` and
+    /// its `implied_pp_min_dist_core` (0x377720). O(1).
+    ///
+    /// # Panics
+    ///
+    /// At the entry of `implied_pp_min_dist_core`, which comes with task G.7.
+    pub(super) fn implied_pp_min_dist_static(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        a3: Id<GNode>,
+        a4: Id<GNode>,
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let _ = (a1, a2, a3, a4, stack);
         not_ported(
-            "DCM2_lines_intersect of the fixed sets of the two lines of analyse_diamond",
-            0x37_9c4a,
+            "DCM2_pp_distanced_checker::implied_pp_min_dist_core of analyse_diamond",
+            0x37_7720,
         )
     }
 
@@ -761,93 +1001,138 @@ impl<F: Application> System<F> {
             })
     }
 
-    /// `LABEL_52` and the end of `analyse_diamond` (decompiled lines 1616 thru 1752), from reading. `inserted` is the
-    /// type of the earlier steps (1 for two parallel lines, 2 for two fixed or concentric ones) and `function` the
-    /// function of `v212`. O(b²) in the bonds of the start and the end.
+    /// `LABEL_52` and the end of `analyse_diamond` (decompiled lines 1616 thru 1752). O(b²) in the bonds of the start
+    /// and the end, plus the callees.
     ///
-    /// 1. A start that is a circle (the type 2 or 12): `circles_and_lines_have_same_singular_tangent_points`, a stop.
-    /// 2. The fixed sets of the start and of the end both: concentric (+152) ends give the result `false`. Else the
-    ///    port stops at the value reads of the two sets (decompiled lines 1635 thru 1670).
-    /// 3. `points_tan_and_coi_to_circle` of the start and the end, two times ([`Self::points_tan_and_coi_to_circle`]).
-    ///    With `true`, the type is `DCM_ZD_POINTS`.
-    /// 4. Else `implied_pp_min_dist_static` (0x378b90), a stop at `implied_pp_min_dist_core` (0x377720).
-    /// 5. With `distance` (`v19`): the type `inserted` equal to the type rejects the diamond. With `v206` (and no
-    ///    same singular tangent points, which these paths do not set), the rejection first calls the function of
-    ///    `v212` and the implied function, and writes the stack `a11` and the output `a10`: a stop. Else, with `v203`,
+    /// 1. A start that is a circle (the type 2 or 12) with no same singular tangent points
+    ///    (`circles_and_lines_have_same_singular_tangent_points`) gives `LABEL_60`: the type `DCM_ZD_POINTS` and no
+    ///    implied function.
+    /// 2. Else with the fixed sets of the start and of the end: concentric (+152) ends give the result `false`. Else
+    ///    refer to [`Self::fixed_ends_permit_points`]: `true` gives `LABEL_60`, `false` the result `false`.
+    /// 3. Else `points_tan_and_coi_to_circle` of the start and the end, and of the end and the start
+    ///    ([`Self::points_tan_and_coi_to_circle`]): `true` gives `LABEL_60`.
+    /// 4. Else `implied_pp_min_dist_static(a6, a8, a5, a7, null)`: a result that is not 0 gives the type
+    ///    `DCM_ZD_POINTS`, the implied function, and the same singular tangent points for the result 2. The result 0
+    ///    gives the type `DCM_ZD_POINTS` with `v207`, else `v19` becomes `v211`.
+    /// 5. With `v19`: `inserted` equal to the type rejects the diamond. Before, with `v206` and no same singular
+    ///    tangent points, the function of `v212` and the implied function push onto the stack `v247`, its bonds go onto
+    ///    `a11` from the top, and `a10` becomes `true` (with `v208`, only if `a11` is not empty). Else, with `v203`,
     ///    the result is `false`, and the type is `(inserted != 1) + 1`.
-    /// 6. Without `distance`: `v203` rejects the diamond. Else the type is `(inserted != 1) + 1` for an `inserted`
-    ///    that is not 0, and `(type != 2) + 1` for a type that is not 0.
+    /// 6. Without `v19`: `v203` rejects the diamond. Else the type is `(inserted != 1) + 1` for an `inserted` that is
+    ///    not 0, and `(type != 2) + 1` for a type that is not 0.
     /// 7. `inconsistent_effectively_fixed` of the four nodes gives `false` in the port (refer to
     ///    `zero_triangle_fixed_infos`), thus the result is `true`.
     ///
     /// # Panics
     ///
-    /// At the stops of the steps, and for the path of step 5 with the type equal to `inserted` and `v206` (the stack
-    /// of `a11` and the output `a10`).
+    /// For a start that is a circle, and for the panics of the callees.
     fn analyse_diamond_tail(
         &self,
-        head: &Head,
-        [_, a6, _, a8]: [Id<GNode>; 4],
-        inserted: i32,
-        function: Option<u32>,
-        marked: bool,
+        st: &mut DiamondState,
+        [a5, a6, a7, a8]: [Id<GNode>; 4],
         analysis: &mut DiamondAnalysis,
     ) {
-        let _ = function;
-        if matches!(self.geometry(a6).kind.0, 2 | 12) {
-            not_ported(
-                "circles_and_lines_have_same_singular_tangent_points in analyse_diamond",
-                0x36_6050,
-            );
-        }
         let f6 = self.fixed_set_node(a6, None);
         let f8 = self.fixed_set_node(a8, None);
-        if f6.is_some() && f8.is_some() {
-            if self.concentric(a6, a8) {
-                analysis.result = false;
+        let mut implied = false;
+        let mut same_points = false;
+        let circle = matches!(self.geometry(a6).kind.0, 2 | 12);
+        let label_60 = if circle && !self.circles_and_lines_have_same_singular_tangent_points(a6, a8, a5, a7) {
+            true
+        } else if let (Some(f6), Some(f8)) = (f6, f8) {
+            if self.concentric(a6, a8) || !self.fixed_ends_permit_points(st, f6, f8) {
                 return;
             }
-            not_ported(
-                "the value reads of the fixed sets of the start and the end in analyse_diamond",
-                0x37_92d3,
-            );
-        }
-        if !(self.points_tan_and_coi_to_circle(a6, a8) || self.points_tan_and_coi_to_circle(a8, a6)) {
-            not_ported(
-                "DCM2_pp_distanced_checker::implied_pp_min_dist_core of analyse_diamond",
-                0x37_7720,
-            );
-        }
-        let mut kind = ZD_POINTS;
-        if head.distance {
-            if inserted == kind {
-                if head.v206 {
-                    not_ported(
-                        "the stack a11 and the output a10 of analyse_diamond with the type of the earlier steps",
-                        0x37_8ce0,
-                    );
-                }
-                analysis.result = false;
-                return;
-            }
-            if marked {
-                analysis.result = false;
-                return;
-            }
-            kind = i32::from(inserted != 1) + 1;
+            true
+        } else if self.points_tan_and_coi_to_circle(a6, a8) || self.points_tan_and_coi_to_circle(a8, a6) {
+            true
         } else {
-            if marked {
-                analysis.result = false;
+            let v79 = self.implied_pp_min_dist_static(a6, a8, a5, a7, None);
+            if v79 != 0 {
+                implied = true;
+                st.v48 = ZD_POINTS;
+                same_points = v79 == 2;
+            } else if st.v207 {
+                st.v48 = ZD_POINTS;
+            } else {
+                st.v19 = st.v211;
+            }
+            false
+        };
+        if label_60 {
+            st.v48 = ZD_POINTS;
+        }
+        if st.v19 {
+            if st.inserted == st.v48 {
+                let v88 = st.v206 && !same_points;
+                if v88 {
+                    if st.angle_function {
+                        let _ = self.get_angle_path(a5, a7, &mut st.stack, None);
+                    }
+                    if implied {
+                        let _ = self.implied_pp_min_dist_static(a6, a8, a5, a7, Some(&mut st.stack));
+                    }
+                    while let Some(h) = st.stack.pop() {
+                        analysis.path.push(h);
+                    }
+                    analysis.over_defined = if st.v208 { !analysis.path.is_empty() } else { v88 };
+                }
                 return;
             }
-            if inserted != 0 {
-                kind = i32::from(inserted != 1) + 1;
-            } else if kind != 0 {
-                kind = i32::from(kind != ZD_POINTS) + 1;
+            if st.v203 {
+                return;
+            }
+            st.v48 = i32::from(st.inserted != 1) + 1;
+        } else {
+            if st.v203 {
+                return;
+            }
+            if st.inserted != 0 {
+                st.v48 = i32::from(st.inserted != 1) + 1;
+            } else if st.v48 != 0 {
+                st.v48 = i32::from(st.v48 != ZD_POINTS) + 1;
             }
         }
-        analysis.kind = kind;
+        analysis.kind = st.v48;
         analysis.result = true;
+    }
+
+    /// The value reads of step 2 of [`Self::analyse_diamond_tail`] (decompiled lines 1635 thru 1670) for the fixed
+    /// sets `f6` of the start and `f8` of the end: `true` for `LABEL_60`, `false` for the result `false`. O(1).
+    ///
+    /// u is the unit vector from the value of `f8` to the value of `f6` (slot 169, `D3U_normalise`). A fixed set F5
+    /// of `a5` with `|u × d|` more than the angular resolution A (d the direction of F5, slot 172; `comisd` with `ja`)
+    /// gives `false`. Else with no fixed set F7 of `a7` the result is `true`, and else the same test with F7 decides.
+    fn fixed_ends_permit_points(&self, st: &DiamondState, f6: Id<GNode>, f8: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let q = self.bond_geometry(f8).value(&view);
+        let p = self.bond_geometry(f6).value(&view);
+        let u = (p - q).normalised();
+        let across = |f: Id<GNode>| u.cross(self.bond_geometry(f).direction(&view)).abs() > angular;
+        if st.f5.is_some_and(across) {
+            return false;
+        }
+        st.f7.is_none_or(|f7| !across(f7))
+    }
+
+    /// `circles_and_lines_have_same_singular_tangent_points(a1, a2, a3, a4)` (0x366050, static).
+    ///
+    /// # Panics
+    ///
+    /// At the entry: the function comes with task G.7.
+    fn circles_and_lines_have_same_singular_tangent_points(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        a3: Id<GNode>,
+        a4: Id<GNode>,
+    ) -> bool {
+        let _ = (a1, a2, a3, a4);
+        not_ported(
+            "circles_and_lines_have_same_singular_tangent_points in analyse_diamond",
+            0x36_6050,
+        )
     }
 
     /// `points_tan_and_coi_to_circle(a1, a2)` (0x368670, static): `false` if `a1` or `a2` is not a point. Else each
@@ -991,6 +1276,7 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
+    use d3u::geom::Vec2;
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -1039,11 +1325,42 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "get_angle_path (DCM2_find_implied_angle and the total rigid angle calculator)")]
-    fn two_lines_that_are_not_parallel_stop_at_the_angle_path() {
+    #[should_panic(expected = "implied_pp_min_dist_core of analyse_diamond (0x377720)")]
+    fn two_lines_that_are_not_parallel_go_thru_the_angle_path_to_the_distance_checker() {
         let (mut s, g) = points();
         let main = s.main;
         s.find_all_diamonds(main, &g, false);
+    }
+
+    #[test]
+    fn the_angle_path_ends_at_a_line_parallel_to_the_other_line() {
+        let (mut s, g) = points();
+        s.app.shapes.insert(5, Shape::Line([0.0, 0.0], [1.0, 1.0]));
+        let l5 = s.add_g(AppPtr::from_addr(5)).unwrap();
+        s.app.dimensions.insert(14, (DType::Angle, 0.5));
+        let d = s.add_d(AppPtr::from_addr(14), g[2], l5).expect("an angle");
+        s.activate(d);
+        s.g_nodes[l5].identity_class = 5;
+        s.g_nodes[l5].classes[0] = 7;
+        s.g_nodes[g[3]].classes[0] = 7;
+        let mut stack = Vec::new();
+        let (found, variable) = s.get_angle_path(g[2], g[3], &mut stack, None);
+        assert!(found && !variable);
+        assert_eq!(stack, [s.d_nodes[d].bonds[0]]);
+        let mut stack = Vec::new();
+        assert_eq!(s.get_angle_path(g[3], g[0], &mut stack, None), (false, false));
+        assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn a_line_with_two_fixed_points_is_fixed_by_points() {
+        let (mut s, g) = points();
+        assert!(s.line_fixed_by_points(g[2]).is_none());
+        s.fix(g[0]);
+        s.fix(g[1]);
+        let (p, q, m, n) = s.line_fixed_by_points(g[2]).expect("two fixed points");
+        assert_eq!((m, n), (g[0], g[1]));
+        assert_eq!((p, q), (Vec2::new(0.3, 0.7), Vec2::new(0.24, 1.21)));
     }
 
     #[test]
