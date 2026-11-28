@@ -152,7 +152,8 @@ impl<F: Application> System<F> {
                 crate::model::kinds::ConstraintKind::EQUAL_DISTANCE => self.erase_equal_distance_links(d),
                 // `DCM2_symmetric_d_node::erase` (0x415110) writes null into +328 of the object at +344, if that
                 // object is not null, before the base erase. Only the rule `DCM2_replace_midpoints_with_symmetry`
-                // (0x6ef160) writes +344, and the port has no such rule. The reset before erased the star.
+                // (0x6ef160) writes +344, and its port stops by name before it writes. The reset before erased the
+                // star.
                 crate::model::kinds::ConstraintKind::SYMMETRIC => {
                     assert!(
                         self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
