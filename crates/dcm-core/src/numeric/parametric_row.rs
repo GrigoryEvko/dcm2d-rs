@@ -720,19 +720,6 @@ impl<F: Application> System<F> {
         unfixed
     }
 
-    /// Stop by name at a slot of a parametric row that the port does not have: `slots` names the slots and their
-    /// addresses. O(m) in the rows.
-    ///
-    /// # Panics
-    ///
-    /// If a row of `s` is a parametric row (task N.3).
-    pub fn assert_no_parametric_slot(s: &Subdiagram, slots: &str) {
-        assert!(
-            s.rows.iter().all(|row| row.parametric.is_none()),
-            "{slots} of DCM2_parametric_row (vtable 0xdeb0a0) comes with task N.3"
-        );
-    }
-
     /// The type of a g node (+24 of its geometry). O(1).
     fn g_kind(&self, g: Id<GNode>) -> GeometryKind {
         self.geometry(g).kind

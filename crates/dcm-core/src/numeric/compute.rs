@@ -332,22 +332,32 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::attempt_fixed_hp_pass()` (0xacb220): `true` if a d node of a required v record has a help
     /// point that the pass can fix. O(m).
     ///
-    /// The function collects the help points of the ends of each required d node (`enquire_help_point`). An r node
-    /// record is not a d node (slot 3), thus the loop skips it. The d nodes of the slice have no help point, thus the
-    /// result is `false`.
+    /// The function collects the ends of each required d node that is not a system dimension (slot 129): with no t
+    /// node (+80 of the bond) and a geometry end (none of the type bits 0xA703800), the help object of the end
+    /// (`DCM2_dimension_data::enquire_help_point`, 0x407620) must give slot 13 (`parametric_end`) and be on the base
+    /// geometry (slot 62). `DCM2_help_parameter::parametric_end` (0x619d10) gives the dword +76 if +28 is 0, and a help
+    /// vector gives 0 (0x619b70). With no such end, the result is `false`. `set_parametric_ends` (0x4098d0) acts only
+    /// for an end of the types 4 to 6. An r node record is not a d node (slot 3), thus the loop skips it.
     ///
     /// # Panics
     ///
-    /// For a d node with a help point.
+    /// For a help parameter at a parametric end (`DCM2_fixed_hp::initialise_p` and the fixed help point pass, task
+    /// N.3).
     #[must_use]
     pub fn attempt_fixed_hp_pass(&self, s: &Subdiagram) -> bool {
-        assert!(
-            s.v.iter().all(|v| match v.node {
-                crate::system::nodes::VNode::D(d) => self.d_nodes[d].data.help_points == [false; 2],
-                crate::system::nodes::VNode::R(_) => true,
-            }),
-            "attempt_fixed_hp_pass (0xacb220) of a help point is not in the slice"
-        );
+        for v in &s.v {
+            let crate::system::nodes::VNode::D(d) = v.node else {
+                continue;
+            };
+            let data = &self.d_nodes[d].data;
+            assert!(
+                data.parameters
+                    .iter()
+                    .flatten()
+                    .all(|e| e.help.dword_28 != 0 || e.help.parametric_end == 0),
+                "the help parameter at a parametric end of attempt_fixed_hp_pass (0xacb220) comes with task N.3"
+            );
+        }
         false
     }
 }

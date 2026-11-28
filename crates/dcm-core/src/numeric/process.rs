@@ -383,6 +383,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.remove_equivalences(s);
         let _ = self.prune_equivalences(s);
+        self.initialise_rigid_centres(s);
         assert!(
             !limited,
             "limit_dofs (process_for_compute, 0xac8e20) is not in the slice"
