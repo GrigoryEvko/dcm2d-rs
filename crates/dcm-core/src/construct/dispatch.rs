@@ -201,8 +201,9 @@ impl<'a> GeometrySolver<'a> {
     /// | 29, 44 (L, L) | `DCM2_r_l_l_a` for an angle. Else `DCM2_r_l_l_d`, and the result −1 |
     /// | 449, 451, 473, 701, 703 | `DCM2_r_l_l_a` |
     /// | 3, 84 | 0 for CONIC_CONSTRAINT (78) and CONCENTRIC (2). Else the flag clears, then the curve root (task G.7) |
-    /// | 31 | `DCM2_r_l_pa` ([`super::line_curve::r_l_pa`]) for a bond that is not an angle, else `DCM2_r_l_pa_a` (task G.7) |
-    /// | 85, 87 | the curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
+    /// | 31 | `DCM2_r_l_pa` ([`super::line_curve::r_l_pa`]) for a bond that is not an angle, else `DCM2_r_l_pa_a`, which gives 0 |
+    /// | 85 | an angle: `DCM2_r_pa_l_a`, which gives 0. Else the flag clears, then [`super::line_curve::r_pa_l`] |
+    /// | 87 | the curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
     /// | 464 (16, 16) | the root of two linear patterns (task B.4) |
     /// | other | −1 |
     ///
@@ -251,12 +252,14 @@ impl<'a> GeometrySolver<'a> {
                     -1
                 }
             }
-            31 if b.angle() => not_ported("DCM2_r_l_pa_a", 0x78_ab60, "G.7"),
+            // `DCM2_r_l_pa_a` (0x78ab60) gives 0.
+            31 if b.angle() => 0,
             31 => super::line_curve::r_l_pa(b),
-            85 if b.angle() => not_ported("DCM2_r_pa_l_a", 0x78_b490, "G.7"),
+            // `DCM2_r_pa_l_a` (0x78b490) gives 0.
+            85 if b.angle() => 0,
             85 => {
                 self.clear_flag();
-                not_ported("DCM2_r_pa_l", 0x78_b080, "G.7")
+                super::line_curve::r_pa_l(&mut self.bonds[0])
             }
             87 => {
                 if b.angle() {
@@ -290,7 +293,10 @@ impl<'a> GeometrySolver<'a> {
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
     /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: 3 gives `DCM2_t_p_pa(T)` ([`super::ellipse::t_p_pa`]), and 84 gives `DCM2_t_pa_p(T)` ([`super::ellipse::t_pa_p`]) |
-    /// | 31, 85, 449, 451 | the line and curve constructions (task G.7) |
+    /// | 31 | an angle: `DCM2_t_l_pa_a` (`DCM2_t_l_l_a(T, null)`). +1657: [`super::line_curve::t_l_pa_translate`]. Else [`super::line_curve::t_l_pa`] |
+    /// | 85 | an angle: [`super::line_curve::t_pa_l_a`]. Else [`super::line_curve::t_pa_l`] with +1657 |
+    /// | 451 | `DCM2_t_l_pa_a` of a linear pattern and a curve (task G.7) |
+    /// | 449 | `DCM2_t_l_pa_a` of a linear pattern and a line: `DCM2_t_l_l_a(T, null)` |
     /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. Other counts from 1 to 3: task G.7. +124 = 4, more than 5, or less than 1: 0 |
     /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |
     /// | other, also 473, 701, and 703 | 0 |
@@ -335,11 +341,12 @@ impl<'a> GeometrySolver<'a> {
             84 => super::ellipse::t_pa_p(&mut self.bonds[0], t),
             28 => t_l_p(b, t),
             29 | 44 => t_l_l_a(b, t, self.preferred_centre),
-            31 if angle => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
-            31 if self.translate_only => not_ported("DCM2_t_l_pa_translate", 0x78_d5c0, "G.7"),
-            31 => not_ported("DCM2_t_l_pa", 0x78_a1a0, "G.7"),
-            85 if angle => not_ported("DCM2_t_pa_l_a", 0x78_b420, "G.7"),
-            85 => not_ported("DCM2_t_pa_l", 0x78_ab70, "G.7"),
+            // `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then `DCM2_t_l_l_a(b, t, null)`.
+            31 if angle => t_l_l_a(b, t, None),
+            31 if self.translate_only => super::line_curve::t_l_pa_translate(&mut self.bonds[0], t),
+            31 => super::line_curve::t_l_pa(&mut self.bonds[0], t),
+            85 if angle => super::line_curve::t_pa_l_a(b, t),
+            85 => super::line_curve::t_pa_l(&mut self.bonds[0], t, self.translate_only),
             87 => match b.n_constraints {
                 2 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
                 3 if b.kind == ConstraintKind::COINCIDENT => {
