@@ -29,6 +29,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use d3u::maths;
+
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
 
 pub mod run;
@@ -157,12 +159,8 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// Return the length of a. The square root is correctly rounded on each platform.
-// The generator only makes the values of a scenario. Their bits need not agree with a function of the original, thus
-// the maths functions of `d3u::maths` are not necessary here. The three functions of this module with this allow are
-// the only maths calls of the generator.
-#[allow(clippy::disallowed_methods)]
 fn norm(a: Vec2) -> f64 {
-    dot(a, a).sqrt()
+    maths::sqrt(dot(a, a))
 }
 
 /// Return the distance between a and b.
@@ -176,7 +174,6 @@ fn middle(a: Vec2, b: Vec2) -> Vec2 {
 }
 
 /// Return the unit vector at an angle in degrees. The result is exact at the multiples of 90 degrees.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn unit_at(degrees: f64) -> Vec2 {
     let d = degrees.rem_euclid(360.0);
     let near = |target: f64| (d - target).abs() < 1e-12;
@@ -189,15 +186,13 @@ fn unit_at(degrees: f64) -> Vec2 {
     } else if near(270.0) {
         [0.0, -1.0]
     } else {
-        let (sin, cos) = d.to_radians().sin_cos();
-        [cos, sin]
+        direction_at(d.to_radians())
     }
 }
 
 /// Return the counterclockwise angle from the direction a to the direction b in radians, in [0, 2π).
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn angle_between(a: Vec2, b: Vec2) -> f64 {
-    cross(a, b).atan2(dot(a, b)).rem_euclid(TAU)
+    maths::atan2(cross(a, b), dot(a, b)).rem_euclid(TAU)
 }
 
 /// Return the angle of a vector in degrees, in [0, 360).
@@ -304,9 +299,8 @@ const INDEPENDENT: f64 = 1e-6;
 const CONDITIONED: f64 = 0.1;
 
 /// Return the unit direction at the angle `theta` in radians.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn direction_at(theta: f64) -> Vec2 {
-    [theta.cos(), theta.sin()]
+    [maths::cos(theta), maths::sin(theta)]
 }
 
 /// The kind of the parameters of a geometry in [`Rank`].
@@ -552,10 +546,9 @@ impl Rank {
     }
 }
 
-/// Return the length of a vector of any dimension.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
+/// Return the length of a vector of any dimension. O(n) in the values.
 fn norm_of(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+    maths::sqrt(v.iter().map(|x| x * x).sum::<f64>())
 }
 
 /// A line segment of COMSOL: the line and its two end points.
