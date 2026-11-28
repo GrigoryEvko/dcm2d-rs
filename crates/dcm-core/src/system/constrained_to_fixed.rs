@@ -58,13 +58,15 @@
 //! behind the switch `STEP_2`, which is `false`. The modules `node` (`analyse_node` and its bond order), `bond`
 //! (`analyse_bond`, `analyse_coincident`, `analyse_tangent`, `analyse_equal_distance`, `analyse_parameter_value`,
 //! `prune`, and `analyse_symmetry_ladders`), `symmetry` (`analyse_symmetry`, `analyse_axis_symmetry`, and the
-//! component prunes), `simultaneous` (`solve_simultaneous_case`), and `equal_dist` (`analyse_equal_dist`) have the
-//! analyses. With the switch on (a release build of the generator, the seeds 0 thru 19999, size 30, at the port of
-//! the symmetry analyses): the 14 seeds pass step 2 and stop later at the help points of `DCM2_get_dimension_points`
-//! (task G.7). No COMSOL model that agrees stops, and the nine real COMSOL scenarios agree in full. 37 CAD models that
-//! agree stop at `analyse_dependence_bonds` (21) and `analyse_pattern` (16), and the recorded pattern and spline
-//! scenarios stop at `analyse_pattern`, `analyse_dependence_bonds`, and `p_defines_ellipse_radius`. Thus the switch
-//! stays off.
+//! component prunes), `pattern` (`analyse_pattern` and `analyse_linear_pattern`), `simultaneous`
+//! (`solve_simultaneous_case`), and `equal_dist` (`analyse_equal_dist`) have the analyses, and `node` also has
+//! `analyse_dependence_bonds`. With the switch on (a release build of the generator, the seeds 0 thru 19999, size 30):
+//! the 14 seeds pass step 2 and stop later at the help points of `DCM2_get_dimension_points` (task G.7). No COMSOL
+//! model that agrees stops, and the nine real COMSOL scenarios agree in full. 14 CAD models that agree stop at
+//! `solve_linear_pattern_simultaneous` (0x4e1690, which needs `DCM2_fixed_pattern_data`). Of the recorded scenarios,
+//! `p4_linear_pattern`, `p4_linear_pattern_numeric`, `t4_patterns`, and `x2_comsol_pattern` stop at
+//! `solve_linear_pattern_simultaneous`, `p4_circular_pattern` at `analyse_circular_pattern_pat`, and
+//! `b3_ellipse_point_radii` at `p_defines_ellipse_radius`, before their floors. Thus the switch stays off.
 //!
 //! ### The measured paths of step 2
 //!
