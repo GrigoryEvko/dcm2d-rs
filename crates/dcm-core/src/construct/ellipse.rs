@@ -717,7 +717,7 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     let ctx = globals.view;
     let curve = *b.fixed();
     assert!(
-        curve.kind == GeometryKind::ELLIPSE,
+        curve.kind == GeometryKind::ELLIPSE || curve.kind == GeometryKind::SPLINE,
         "DCM2_t_p_pa (0x78cc00) of the partner type {} comes with task G.7",
         curve.kind.0
     );
@@ -725,7 +725,8 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
         .dimension
         .expect("DCM2_t_p_pa (0x78cc00) of a bond with no dimension data comes with task B.3");
     let partner_first = !b.order;
-    let parameter = if pn_discon_side_f(b) == 2 {
+    let side = pn_discon_side_f(b);
+    let parameter = if side == 2 {
         dm_get_parameter(&data, partner_first, &curve, b.moving(), &globals).1
     } else {
         current_parameter_f(&data, partner_first, &ctx)
@@ -736,17 +737,17 @@ pub fn t_p_pa(b: &mut BondData, t: &mut Transform2d) -> TStatus {
     } else {
         (v, if b.kept_root() == 1 { 1 } else { -1 })
     };
-    let e = curve.ellipse_evaluator(&ctx, parameter, true);
+    let (point, first) = super::spline_root::parametric_point(&curve, &ctx, parameter, side);
     let translation = if magnitude == 0.0 {
-        e.point - b.gm_value()
+        point - b.gm_value()
     } else {
-        let len = e.first.length();
+        let len = first.length();
         if !crate::branch::jbe(globals.epsilon, len) {
             return TStatus::Failed;
         }
-        let u = div(e.first, len);
+        let u = div(first, len);
         let normal = Vec2::new(u.y, -u.x) * (f64::from(sign) * magnitude);
-        (e.point - b.gm_value()) + normal
+        (point - b.gm_value()) + normal
     };
     t.then_translate(translation);
     if let Some(d) = b.dimension.as_mut() {

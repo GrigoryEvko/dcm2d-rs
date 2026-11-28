@@ -57,6 +57,20 @@ pub(crate) const fn geometry_type(g: &GeometryValue) -> i32 {
     }
 }
 
+/// The geometry type +24 of a spline.
+const SPLINE_TYPE: i32 = 5;
+
+/// The geometry type +24 that `DCM2_dm_effective_value` (0x38b0f0) reads: [`geometry_type`], and 5 for a spline.
+///
+/// `gdb` measured the two calls with a spline in the third `re_evaluate` of `x2_comsol_spline` (step 168, from
+/// `load_into_bond` of a COINCIDENT of a point and a spline): the types 0 and 5, the root 0, and the target 0.
+const fn effective_value_type(g: &GeometryValue) -> i32 {
+    match g {
+        GeometryValue::Spline => SPLINE_TYPE,
+        _ => geometry_type(g),
+    }
+}
+
 /// The position of a point or the centre of a circle (slot 169), or `None` for a line.
 pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
     match *g {
@@ -149,6 +163,13 @@ pub struct EffectiveValue {
 ///    smallest of `|(r1 + a) − r2|`, `|r2 + (r1 + a)|`, `|r2 + (a − r1)|`, and `|(a − r1) − r2|` (`a = |t|`).
 ///    The decompiled text shows `(r2 + a) − r1` for the third value. The machine code (0x38b300) computes
 ///    `r2 + (a − r1)`.
+///
+/// A spline has the type 5 (`effective_value_type`) and no radius capability.
+///
+/// # Panics
+///
+/// For a spline in step 4 (the radius rule with a root that is not 0, task B.3), and for the geometries that
+/// `geometry_type` does not give.
 #[must_use]
 pub fn dm_effective_value(
     data: &DimensionData,
@@ -177,8 +198,13 @@ pub fn dm_effective_value(
         return done(if root.0 as u32 > 2 { -FRAC_PI_2 } else { FRAC_PI_2 });
     }
     let mut v = data.value();
-    let (p1, p2) = (geometry_type(g1), geometry_type(g2));
+    let (p1, p2) = (effective_value_type(g1), effective_value_type(g2));
     let no_radius_rule = kind == ConstraintKind::ANGLE || kind == ConstraintKind::CURVE_LENGTH || root.0 == 0;
+    assert!(
+        no_radius_rule || (p1 != SPLINE_TYPE && p2 != SPLINE_TYPE),
+        "the radius rule of DCM2_dm_effective_value (0x38b0f0) with a spline and the root {} comes with task B.3",
+        root.0
+    );
     if p1 == 0 {
         if p2 == 0 && data.flags & NEGATE_POINT_DISTANCE != 0 {
             v = -v;
@@ -677,6 +703,23 @@ mod tests {
             dm_effective_value(&parallel, CircleRoot(1), &x, &x, L).kind,
             ConstraintKind::PARALLEL
         );
+    }
+
+    #[test]
+    fn a_coincident_of_a_point_and_a_spline_with_the_root_0_gives_its_value() {
+        let coincident = data(ConstraintKind::COINCIDENT, 0.0);
+        let p = point(1.0, 0.9);
+        let e = dm_effective_value(&coincident, CircleRoot(0), &p, &GeometryValue::Spline, L);
+        assert_eq!((e.kind, e.value, e.valid), (ConstraintKind::COINCIDENT, 0.0, true));
+        let e = dm_effective_value(&coincident, CircleRoot(0), &GeometryValue::Spline, &p, L);
+        assert_eq!(e.value, 0.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "the radius rule of DCM2_dm_effective_value (0x38b0f0) with a spline")]
+    fn the_radius_rule_with_a_spline_stops() {
+        let distance = data(ConstraintKind::DISTANCE, 2.0);
+        let _ = dm_effective_value(&distance, CircleRoot(1), &point(0.0, 0.0), &GeometryValue::Spline, L);
     }
 
     #[test]

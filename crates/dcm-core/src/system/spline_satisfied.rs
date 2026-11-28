@@ -10,7 +10,9 @@ use dcm_frustum::app::Application;
 use super::System;
 use super::nodes::{DNode, GNode};
 use crate::construct::geometry::BondGeometry;
-use crate::construct::spline_root::{dm_relax_parameter, spline_point_correct_dimension_points};
+use crate::construct::spline_root::{
+    dm_relax_parameter, point_spline_correct_dimension_points, spline_point_correct_dimension_points,
+};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -111,17 +113,20 @@ impl<F: Application> System<F> {
         self.parameter_values_equal(g1, fixed, r)
     }
 
-    /// The case 6 of `DCM2_d_node::satisfied(0, 0, false)` (0x40f150) of the COINCIDENT `d` of a spline (the first
-    /// bond) and a point, with the value t (slot 95). O(k) in the iterations of the projection.
+    /// The case 6 of `DCM2_d_node::satisfied(0, 0, false)` (0x40f150) of the COINCIDENT `d` of a spline and a point,
+    /// in the two orders, with the value t (slot 95). O(k) in the iterations of the projection.
     ///
     /// The bit 0 of +296 is clear, and slot 268 of the spline g node is null, thus the case goes to the default case
     /// (decompiled line 1287): the effective type is not 0, thus `satisfied` makes no help points. Slot 93
     /// (`measure_dimension(&m, true, true, false, null, null)`, 0x415ac0) of a COINCIDENT calls `DCM2_dm_distance`
-    /// (0x395570) with the target 0.0 and the correction: [`spline_point_correct_dimension_points`] gives a result
-    /// other than 0, thus m = 0.0. The result is L > ||m| − |t||, and a COINCIDENT has no directed distance.
+    /// (0x395570) with the target 0.0 and the correction: [`spline_point_correct_dimension_points`] (the spline first)
+    /// or [`point_spline_correct_dimension_points`] (the point first) gives a result other than 0, thus m = 0.0. The
+    /// result is L > ||m| − |t||, and a COINCIDENT has no directed distance.
     ///
-    /// `gdb` measured the 16 calls of `x2_comsol_spline`: `DCM2_correct_dimension_points` gives 1 after
-    /// `DCM2_get_dimension_points` with the result 3 (the label 42), and the result is 1.
+    /// `gdb` measured the 16 calls of `x2_comsol_spline` with the spline first: `DCM2_correct_dimension_points` gives 1
+    /// after `DCM2_get_dimension_points` with the result 3 (the label 42), and the result is 1. With the point first,
+    /// the call for the COINCIDENT 31 in step 168 (from the post-solve statuses): `DCM2_get_dimension_points` gives 3
+    /// with no turning point, the correction gives 1, m = 0, and the result is 1.
     ///
     /// # Panics
     ///
@@ -132,9 +137,10 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
         let kinds = [g1, g2].map(|g| self.geometry(g).kind);
+        let spline_first = kinds == [GeometryKind::SPLINE, GeometryKind::POINT];
         assert!(
             node.kind == ConstraintKind::COINCIDENT
-                && kinds == [GeometryKind::SPLINE, GeometryKind::POINT]
+                && (spline_first || kinds == [GeometryKind::POINT, GeometryKind::SPLINE])
                 && node.flags & 1 == 0
                 && node.data.flags & DATA_HELP_POINTS == 0,
             "satisfied (0x40f150) of the d node type {} of the geometry types {} and {} comes with task B.3",
@@ -143,8 +149,12 @@ impl<F: Application> System<F> {
             kinds[1].0
         );
         let globals = self.bond_globals();
-        let (spline, point) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
-        let (corrected, _) = spline_point_correct_dimension_points(&spline, &point, &node.data, 0.0, &globals);
+        let (first, second) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let (corrected, _) = if spline_first {
+            spline_point_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+        } else {
+            point_spline_correct_dimension_points(&first, &second, &node.data, 0.0, &globals)
+        };
         assert!(
             corrected != 0,
             "DCM2_dm_distance (0x395570) of a spline and a point with no correction comes with task B.3"

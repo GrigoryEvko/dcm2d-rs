@@ -404,14 +404,24 @@ impl<F: Application> System<F> {
     /// 2. [`Self::get_ladder_resolved_set_nodes`] with the maximum 2 must give one node or more.
     /// 3. [`Self::set_flag_on_res_set`] with one new flag must give `true` for each node, from the top.
     /// 4. [`Self::get_ladder_resolved_set_bonds`] must give one ladder bond or more and exactly two external bonds.
+    /// 5. `DCM2_resolving_util(g)` (0x9226d0) writes only the counts of `g`, and its stack stays empty. Different from
+    ///    [`Self::resolving_util`], it does not stack the active bonds. Then `load_bonds` (0x922cf0) pushes the external
+    ///    bonds onto the util stack, from the top of their stack. The steps 6 and 7 do not read the counts.
+    /// 6. `coupled_constraints` of the util stack (0x9237e0, `util_coupled_constraints`) and `coupled_angles`
+    ///    (0x923c00, `pair_coupled_angles`) with the d node of the top ladder bond must be `false`.
+    /// 7. The star partner of the top ladder bond and the node of the top external bond must be equivalent for the
+    ///    kind (`DCM2_g_node::equivalent_by_bond_type`, 0x48ce60, `equivalent_by_set_kind`). Else the result is 0.
     ///
     /// Measured with `gdb` in `x2_comsol_pattern`: the 451 calls each give 0. 13 calls, each on a line with the kind
-    /// 3 and the bond type 0, get two external bonds and one ladder bond.
+    /// 3 and the bond type 0, get two external bonds and one ladder bond. In each of the 13, `coupled_constraints` and
+    /// `coupled_angles` give `false`, and `equivalent_by_bond_type` gives `false` (0x91fffa), thus the result is 0.
     ///
     /// # Panics
     ///
-    /// For two external bonds and a ladder bond: the tests of the resolving util, the coupled angles, the pattern
-    /// stars, and the count of the supports (decompiled lines 150 to 371) come with task B.4.
+    /// For an equivalent star partner in step 7: the second equivalence, the pattern stars, and the count of the
+    /// supports (decompiled lines 171 to 371) come with task B.4. Also for two or more bonds of the util stack with an
+    /// internal equal dimension or with a variable (`coupled_constraints`), and for two COINCIDENT bonds from a point to
+    /// a line (`coupled_angles`).
     #[must_use]
     pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
         if self.store_active_along(g, along, true).len() != 1 {
@@ -430,14 +440,94 @@ impl<F: Application> System<F> {
             return 0;
         }
         let (externals, ladders) = self.get_ladder_resolved_set_bonds(g, along, kind);
-        if ladders.is_empty() || externals.len() != 2 {
+        let (Some(&top_ladder), Some(&top_external), 2) = (ladders.last(), externals.last(), externals.len()) else {
+            return 0;
+        };
+        let util: Vec<Id<Bond>> = externals.iter().rev().copied().collect();
+        if self.util_coupled_constraints(&util) || self.pair_coupled_angles(&util) {
+            return 0;
+        }
+        let partner = self
+            .star_partner_of(self.ladder_star(top_ladder), self.bonds[top_ladder].g_node)
+            .expect("a ladder bond has a star partner (0x91ffd8)");
+        if !self.equivalent_by_set_kind(partner, self.bonds[top_external].g_node, kind) {
             return 0;
         }
         not_ported(
-            "ladder_resolved_set_resolvable with two external bonds",
-            0x91_fc90,
+            "ladder_resolved_set_resolvable with two external bonds and an equivalent star partner",
+            0x92_0002,
             "B.4",
         )
+    }
+
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0) of the util stack `bonds` (the top is the last item).
+    /// O(b) in the bonds.
+    ///
+    /// The walk goes from the top. A bond with an internal equal dimension (d +288,
+    /// [`Self::an_internal_equal_dimension`]) counts its equal size. Else a bond with a variable (d +128) pushes the e
+    /// nodes of the cf list of its variable, and the second such bond tests for a shared e node. At the end, the
+    /// result is `true` only if two or more bonds have an internal equal dimension of one equal size, and their number
+    /// is the number of the hes nodes of `DCM2_equal_size_util`. Thus with less than two bonds of each kind, the
+    /// result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For two or more bonds with an internal equal dimension (the equal size util), and for two or more bonds with a
+    /// variable (the shared e node, task K.6).
+    fn util_coupled_constraints(&self, bonds: &[Id<Bond>]) -> bool {
+        let (mut equal, mut variables) = (0, 0);
+        for &h in bonds.iter().rev() {
+            let d = self.bonds[h].d_node;
+            if self.an_internal_equal_dimension(d) {
+                equal += 1;
+            } else if self.dimension_has_variable(d) {
+                variables += 1;
+            }
+        }
+        if equal > 1 {
+            not_ported(
+                "coupled_constraints of two internal equal dimensions in ladder_resolved_set_resolvable",
+                0x92_37e0,
+                "B.4",
+            );
+        }
+        if variables > 1 {
+            not_ported(
+                "coupled_constraints of two variable bonds in ladder_resolved_set_resolvable",
+                0x92_37e0,
+                "K.6",
+            );
+        }
+        false
+    }
+
+    /// `DCM2_g_node::equivalent_by_bond_type(other, kind)` (0x48ce60) with a `DCM2_resolvable_set_bond_type`: the two
+    /// nodes have the same class of the kind. O(1).
+    ///
+    /// - The kind 0: the concentric class (+152, `partition_concentrics`), which must not be 0.
+    /// - The kind 3: the distance class (+160, `partition_distances`), which must not be 0.
+    ///
+    /// Measured with `gdb` (the kind at 0x91fff5 and the result at 0x91fffa): the kind 3 gives 0 in the 13 calls of
+    /// `x2_comsol_pattern`. The kind 0 gives 0 in the 51 calls of the seven CAD models that agree after this port
+    /// (`cad_4563_30`, `cad_7865_30`, `cad_8367_30`, `cad_9929_30`, `cad_17844_30`, `cad_18432_30`, and
+    /// `cad_18817_30`), and 1 in the calls of `cad_18048_30` and `cad_17990_30`, which stop after it.
+    ///
+    /// # Panics
+    ///
+    /// For the other kinds, which [`Self::ladder_types`] does not give: the kinds 1 and 2 (the identity class and the
+    /// concentric class), the kind 4 (`shares_offset_tree`, 0x76a180), and the result `false` of the others come with
+    /// task B.4.
+    fn equivalent_by_set_kind(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
+        let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
+        match kind {
+            0 => x.classes[1] != 0 && x.classes[1] == y.classes[1],
+            3 => x.classes[3] != 0 && x.classes[3] == y.classes[3],
+            other => not_ported(
+                &format!("equivalent_by_bond_type of the kind {other} in ladder_resolved_set_resolvable"),
+                0x48_ce60,
+                "B.4",
+            ),
+        }
     }
 
     /// `DCM2_end_of_chain::find_end_and_update_n_external_bonds(g, count, end, bonds)` (0x918240) with the limit 2
@@ -448,12 +538,23 @@ impl<F: Application> System<F> {
     ///    and other than PARALLEL (4) with the kind 3, that is not internal to a set of the kind and is not a ladder
     ///    bond, adds 1 to `count`. A count of more than the limit gives `(true, None)` at once, with no bonds.
     /// 2. The bonds are the ladder bonds of [`Self::store_active_along`] of `g`, from the top (0x91830f).
-    /// 3. With one ladder bond, the result is `true` and the end is `g`. Else the result is `false` with no end.
+    /// 3. For a line with ladder bonds (0x918450 thru 0x91855e): the count of the different axes. For each bond from
+    ///    the top, a type 40 bond whose axis (slot 287, `symmetry_axis`) has no flag puts the axis onto a stack, and
+    ///    `set_flag_on_identicals` gives the flag to the axis and its identical nodes. At the end, each axis of the
+    ///    stack gets `reset_flag_on_identicals`. The count is the size of the stack. For a node that is not a line,
+    ///    and for a line with no ladder bond, the count is the count of the ladder bonds.
+    /// 4. The result is `true` if the count is 1 or if there is one ladder bond. Then the end is `g`. Else the result
+    ///    is `false` with no end.
+    ///
+    /// With one ladder bond the result is `true` for each count of axes, and the flags of step 3 are reset before the
+    /// return. Thus the port does not count the axes for one bond. Measured with `gdb`: in `x2_comsol_pattern`, 3 of
+    /// the 64 calls have a line with one ladder bond, each of the type 42 (no axis); in `cad_19905_30`, 119 of the 303
+    /// calls have a line with one ladder bond, each of the type 40 with one axis on the stack. Each of these calls
+    /// gives `true` with `g` as the end.
     ///
     /// # Panics
     ///
-    /// For a line with a ladder bond: the count of the different axes of the type 40 bonds, with the flags on the
-    /// identical nodes (0x918450), comes with task B.4.
+    /// For a line with more than one ladder bond: the count of the different axes (0x918450) comes with task B.4.
     pub fn find_end_and_update_n_external_bonds(
         &self,
         g: Id<GNode>,
@@ -476,10 +577,11 @@ impl<F: Application> System<F> {
         }
         let mut bonds = self.store_active_along(g, along, true);
         bonds.reverse();
-        if self.geometry(g).kind == GeometryKind::LINE && !bonds.is_empty() {
+        if self.geometry(g).kind == GeometryKind::LINE && bonds.len() > 1 {
             not_ported(
-                "the axes of a line in find_end_and_update_n_external_bonds",
-                0x91_8240,
+                "the count of the different axes of a line with more than one ladder bond in \
+                 find_end_and_update_n_external_bonds",
+                0x91_8450,
                 "B.4",
             );
         }

@@ -203,9 +203,10 @@ impl<F: Application> System<F> {
     /// 2. The readout bit of the data (the flag 0x40 of +122): [`Self::update_readout_help_points`].
     /// 3. Two geometries with a help vector (a point, a line, or a circle): [`Self::update_vector_help_points`].
     /// 4. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2. A point
-    ///    and an ellipse use [`crate::construct::ellipse::point_ellipse_correct_dimension_points`], and a spline and a
-    ///    point use [`crate::construct::spline_root::spline_point_correct_dimension_points`]. A result other than 0
-    ///    goes to step 5.
+    ///    and an ellipse use [`crate::construct::ellipse::point_ellipse_correct_dimension_points`], a spline and a
+    ///    point use [`crate::construct::spline_root::spline_point_correct_dimension_points`], and a point and a spline
+    ///    use [`crate::construct::spline_root::point_spline_correct_dimension_points`]. A result other than 0 goes to
+    ///    step 5.
     /// 5. For each such end: [`Self::set_end_help_parameter`].
     ///
     /// # Panics
@@ -248,7 +249,16 @@ impl<F: Application> System<F> {
             && bg2.kind == GeometryKind::POINT
             && available == [true, false]
             && data.parameters[0].is_some();
-        let (end, result, help) = if point_ellipse {
+        let point_spline = bg1.kind == GeometryKind::POINT
+            && bg2.kind == GeometryKind::SPLINE
+            && available == [false, true]
+            && data.parameters[1].is_some();
+        let (end, result, help) = if point_spline {
+            let globals = self.bond_globals();
+            let (result, help) =
+                crate::construct::spline_root::point_spline_correct_dimension_points(&bg1, &bg2, &data, a2, &globals);
+            (1, result, help)
+        } else if point_ellipse {
             let view = self.bond_globals().view;
             let linear = self.globals.resolutions.linear;
             let (result, help) =

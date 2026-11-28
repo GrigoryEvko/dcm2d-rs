@@ -106,9 +106,11 @@
 //!
 //! The row of 0x4fc030 gives the calls of `DCM2_prune_constrained_to_fixed`. The constructor and the destructor of
 //! its analysis have a port (the module `constrained_to_fixed`). Its `prune_redundant_constraints` (0x4fa190) stays
-//! skipped, although it changes the graph: measured with `callgrind`, `DCM2_constrained_to_fixed::prune` (0x4d8be0)
-//! prunes a d node in 12 COMSOL models and 1 CAD model of the generator (size 30) that differ, in 2 CAD models that
-//! stop at `constrained_to_fixed_reads`, and in no agreeing generated model (task K.3). The part of the rule after the
+//! skipped (its outer loop has a port behind the switch `STEP_2`, which is false), although it changes the graph:
+//! measured with `callgrind`, `DCM2_constrained_to_fixed::prune` (0x4d8be0) prunes a d node in 12 COMSOL models and
+//! 1 CAD model of the generator (size 30) that differ, in 1 CAD model that stops at `constrained_to_fixed_reads`, in
+//! 2 recorded runs, and in no agreeing generated model (task K.3). The repeating constraint prunes of
+//! `analyse_symmetry_ladders` (`prune_pinned`, 0x84e870) run in 30 of the CAD models that stop there. The part of the rule after the
 //! destructor (the set analyses and the `fixed_occ_case_*` functions) also has no port. In the measured agreeing models
 //! and the 14 seeds it calls no graph function. Refer to the module doc of `constrained_to_fixed`.
 //!
