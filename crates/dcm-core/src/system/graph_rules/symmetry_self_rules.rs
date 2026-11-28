@@ -71,7 +71,7 @@ impl<F: Application> System<F> {
     /// flagged type classes have active COINCIDENT items (the calls of slot 262 at 0xa68521 and 0xa6856a), but no
     /// vertex. In 49 generated models (for example the COMSOL seeds 2330, 3041, and 3067) the search finds a vertex
     /// (a point), and no bond of step 5 gets a prune. In 4 CAD models (for example the seeds 352, 7047, and 8162)
-    /// L3 is not null, and L4 is null.
+    /// L3 is not null, and L4 is null or has F (no call at 0xa681ff).
     ///
     /// # Panics
     ///
@@ -206,7 +206,7 @@ impl<F: Application> System<F> {
     ///    (`coincident_to(P, &h30, stack)`, 0xa6923c): `DCM2_active_through_ladder(h30)` (0xa69260) decides if the
     ///    d node of h29 gets `prune(14)` (0xa6928a) with a constraint loop.
     ///
-    /// Measured: in `x2_comsol_mirror` and in 8 of the 67 COMSOL models of the class "agree" (for example the seeds
+    /// Measured: in `x2_comsol_mirror` and in 7 of the 67 COMSOL models of the class "agree" (for example the seeds
     /// 5563, 5995, and 11216), the two stacks are not empty, and no bond of gact goes to a circle. In 100
     /// generated models a bond goes to a circle (the call at 0xa69207). Only in the COMSOL seed 4905 that circle is
     /// coincident to goth, its concentric point has a bond from the axis, and the prune acts.
@@ -467,7 +467,7 @@ impl<F: Application> System<F> {
     ///    null and is not in the class of L, the original reads `parallel_line_to(goth, L)` (0xa4e9cb). Then more
     ///    tests can give the three prunes and constraint loops of the function.
     ///
-    /// Measured: in `x2_comsol_mirror` and in 8 of the 67 COMSOL models of the class "agree" (for example the seeds
+    /// Measured: in `x2_comsol_mirror` and in 7 of the 67 COMSOL models of the class "agree" (for example the seeds
     /// 5563, 5995, and 11216), M is null in each call. In 3 generated models (for example the COMSOL seeds 4693 and
     /// 16654) the original calls `parallel_line_to`.
     ///
@@ -768,6 +768,32 @@ mod tests {
         let [_, h1] = s.symmetry_end_bonds(d);
         assert_eq!(s.bonds[h1].g_node, g[1]);
         assert!(!s.prune_tan_on_self_symmetric_circle(h1));
+    }
+
+    /// [`circles`] with the type classes of `initialise_type_classes(0, …)` with two empty lists
+    fn circles_with_classes() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let (mut s, g, d) = circles(&[]);
+        let main = s.main;
+        let (a1, a2) = (s.temporary_d_list(main), s.temporary_d_list(main));
+        s.initialise_type_classes(main, 0, a1, a2);
+        (s, g, d)
+    }
+
+    #[test]
+    #[should_panic(expected = "prune_symmetric_points_coi_to_self_symm_circle (0xa80df7)")]
+    fn the_class_of_the_axis_with_a_coincident_to_the_centre_stops_the_rule() {
+        let (mut s, g, d) = circles_with_classes();
+        assert!(s.use_type_classes());
+        assert!(s.class_coincident_bond(g[2], g[4]).is_some());
+        s.prune_symmetric_points_coi_to_self_symm_circle(d);
+    }
+
+    #[test]
+    fn the_class_of_the_axis_with_no_coincident_to_the_centre_gives_no_prune() {
+        let (mut s, g, d) = circles_with_classes();
+        s.g_nodes[g[4]].identity_class = 0;
+        assert_eq!(s.class_coincident_bond(g[2], g[4]), None);
+        assert!(!s.prune_symmetric_points_coi_to_self_symm_circle(d));
     }
 
     #[test]
