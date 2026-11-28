@@ -260,8 +260,10 @@ impl<F: Application> System<F> {
         // (`x2_comsol_points`).
         //
         // A class test can only reject a rule, thus the port differs only if it acts. Measured with a local panic at
-        // the act: only `x2_comsol_params`, `points`, `circles`, and `pattern` act with tables that are not complete,
-        // each with the mark of `DCM2_geo_2d::identical`. In the generated model of the seed 5068 (the scenario
+        // the act (a lower bound: the run stopped at the first failure, with no `_with_queries` variant):
+        // `x2_comsol_params`, `points`, `circles`, and `pattern` act with tables that are not complete, each with the
+        // mark of `DCM2_geo_2d::identical`. `x2_comsol_pattern` also acts at the step 1219 with the mark of the type
+        // classes of the geometry type 16, which is a stop at its floor. In the generated model of the seed 5068 (the scenario
         // `g1_zero_triangle_class_test`), the tables have the mark of `DCM2_d_node::exciting` (slot 144), and the original
         // rejects the d nodes 14, 3, and 2 with the position class of the point (`includes_contradiction` at 0xa2626c
         // gives 1, measured with `gdb`). Thus an act with another mark is a stop.
