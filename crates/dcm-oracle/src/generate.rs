@@ -2666,6 +2666,27 @@ mod tests {
         assert!(total(&|s| s.geometry.len() > 20) > 20, "large models");
     }
 
+    /// Add the bytes of a text to an FNV-1a hash. O(n) in the bytes.
+    fn fnv1a(hash: u64, text: &str) -> u64 {
+        text.bytes()
+            .fold(hash, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// The JSON of the COMSOL models of 200 seeds in 3 sizes, and of their exact variants, has the hash of the
+    /// generator of main a19103b. Thus a change of the generator does not change a COMSOL model.
+    #[test]
+    fn the_comsol_models_are_the_models_of_main() {
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        for seed in 0..200 {
+            for size in [3, 8, 30] {
+                for scenario in [generate(seed, size), generate_exact(seed, size)] {
+                    hash = fnv1a(hash, &serde_json::to_string(&scenario).unwrap());
+                }
+            }
+        }
+        assert_eq!(hash, 0x33c4_0aae_736d_eaa3, "the hash is {hash:#018x}");
+    }
+
     #[test]
     fn validate_finds_a_step_on_an_erased_node() {
         let mut scenario = generate(3, 10);
