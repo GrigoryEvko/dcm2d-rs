@@ -13,7 +13,6 @@ use super::super::System;
 use super::super::nodes::GNode;
 use super::super::pattern_star::PATTERN_STAR_D;
 use crate::model::arena::Id;
-use crate::model::list::nodes_of;
 
 /// Bit 0 of d +296: an identity bond.
 const D_IDENTITY: u32 = 1;
@@ -40,10 +39,11 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_grid::DCM2_pattern_grid(pattern, allowable_type_380)` (0x79d060). O(s·b + n + e) for the s stars
     /// of `pattern` and its b bonds, and the n nodes and e bonds of the parts.
     ///
-    /// The grid number starts at 0. While a star d node of the type 42 of the full bond list of `pattern` has an end
+    /// The grid number starts at 0. While a star d node of the type 42 of the active bonds of `pattern` has an end
     /// (gact, then goth) with no flag that is a point or a line (`allowable_type_380`), the walk from that end flags
     /// each node of its part, and gives the number to the identity class of each node that has no number. Then the
-    /// number increases by 1. The neighbours of a node are:
+    /// number increases by 1. Each walk of a bond list reads only the active bonds: the first bonds of the full bond
+    /// list (+168), as many as its active count (+16). The neighbours of a node are:
     ///
     /// - the other node of each identity bond (bit 0 of d +296)
     /// - the partner of each bond of the type 42 whose pattern node is `pattern`, or whose pattern node has a reference
@@ -67,7 +67,7 @@ impl<F: Application> System<F> {
                     grid.numbers.insert(class, number);
                 }
                 let mut next = Vec::new();
-                for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                for h in self.active_bonds(g) {
                     let d = self.bonds[h].d_node;
                     let other = if self.d_nodes[d].flags & D_IDENTITY != 0 {
                         self.other_node(h)
@@ -92,10 +92,10 @@ impl<F: Application> System<F> {
         grid
     }
 
-    /// The first end (gact, then goth) of the star d nodes of the type 42 of `pattern` that has no flag and is a point
-    /// or a line, or `None`. O(s) for the s bonds of `pattern`.
+    /// The first end (gact, then goth) of the star d nodes of the type 42 of the active bonds of `pattern` that has no
+    /// flag and is a point or a line, or `None`. O(s) for the s bonds of `pattern`.
     fn grid_start(&self, pattern: Id<GNode>, flagged: &HashSet<Id<GNode>>) -> Option<Id<GNode>> {
-        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[pattern].bonds)
+        self.active_bonds(pattern)
             .into_iter()
             .map(|h| self.bonds[h].d_node)
             .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)

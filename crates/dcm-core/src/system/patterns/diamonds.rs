@@ -17,11 +17,12 @@
 //! Each branch that the scenario does not reach is a named panic. The rule makes no constraint in the port, thus its
 //! result is always `false`.
 //!
-//! Open item (task B.4, part p): the call at the abort 4327 differs from the
-//! original: the first pattern node of the port has 8 star d nodes and no directed distance pattern, but in the
-//! original it has 1 star d node, and the two pattern nodes after it are directed distance patterns with 1 star d node
-//! each. The port then stops at the PARALLEL of slot 253. A probable cause is the teardown of the internal pattern
-//! nodes and their stars between the solves, which the port does not have.
+//! The rule, the tree, and the grid read only the active bonds of a bond list: the first bonds from the head, as many as
+//! the active count (+16 of the list). Measured with `gdb` in `x2_comsol_pattern` at the entry of the call of the abort
+//! 4327: the linear pattern node g54 has the active count 2 and 9 bonds. Its active bonds are the star d node c253 and
+//! the PARALLEL c238, and the seven other star d nodes (c241 to c262) are not active. The internal pattern nodes g72
+//! and g75 of the two directed distances have the counts 2 and 2, and each one is a directed distance pattern. The port
+//! has the same bonds and counts.
 
 use dcm_frustum::app::Application;
 
@@ -56,7 +57,8 @@ impl<F: Application> System<F> {
     /// 2. The pattern nodes (the types 16 and 17, slot 135) of `unknown_list` go to a stack, thus the rule takes them in
     ///    the opposite sequence of the list. Each one gets its tree ([`Self::pattern_tree`]) and its grid
     ///    ([`Self::pattern_grid`]).
-    /// 3. The d nodes of the type 42 of the full bond list of the pattern node go to a stack. For each one, if the
+    /// 3. The d nodes of the type 42 of the active bonds of the pattern node (the first bonds of the full bond list
+    ///    +168, as many as its active count +16) go to a stack. For each one, if the
     ///    pattern of the star is not a directed distance pattern ([`Self::directed_distance_pattern`]) and its gact is
     ///    a point or a line, the diamond search ([`Self::pattern_diamond_search`]). Then slot 253
     ///    (`DCM2_pattern_d_node::add_implied_parallel(system_dimension_list, false, null, true, 0, false)`, 0x7be2d0,
@@ -84,7 +86,8 @@ impl<F: Application> System<F> {
         for &pattern in patterns.iter().rev() {
             let tree = self.pattern_tree(pattern);
             let grid = self.pattern_grid(pattern);
-            let stars: Vec<Id<DNode>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[pattern].bonds)
+            let stars: Vec<Id<DNode>> = self
+                .active_bonds(pattern)
                 .into_iter()
                 .map(|h| self.bonds[h].d_node)
                 .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)
@@ -119,15 +122,20 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_util::directed_distance_pattern(g)` (0x609a50): a linear pattern node that is a system node (slot
-    /// 55, `system(false)`), with two bonds in its full bond list (+168), and with a value dimension: slot 137
-    /// (`linear_pattern_node`, which gives the node) and slot 370 (`value_dimensioned(null)`, 0x79da70). The caller
-    /// reads the low byte of the result. O(b) in the bonds of `g`.
+    /// 55, `system(false)`), with the active count 2 of its full bond list (+168, its +16), and with a value dimension:
+    /// slot 137 (`linear_pattern_node`, which gives the node) and slot 370 (`value_dimensioned(null)`, 0x79da70). Slot
+    /// 370 gives in its low byte `true` if the active count of the radius bond list (+176) is more than 0, and the
+    /// caller reads that byte. O(1).
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`, in the call 25 of 29 of `DCM2_pattern_diamonds`: the internal pattern
+    /// nodes g147 and g148 have the active count 2 and 3 bonds (the third is a d node of the type 63), and each one is
+    /// a directed distance pattern.
     #[must_use]
     pub fn directed_distance_pattern(&self, g: Id<GNode>) -> bool {
         self.geometry(g).kind == GeometryKind::LINEAR_PATTERN
             && self.system_node(g)
-            && nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds).len() == 2
-            && self.pattern_value_dimensioned(g) & 0xff != 0
+            && self.g_nodes[g].bond_counts.0[0] == 2
+            && self.pattern_value_dimensioned(g) > 0
     }
 
     /// `true` if `c` is a positive identity class (+144) of one of `nodes`. O(k) for k nodes.
@@ -396,6 +404,20 @@ mod tests {
     fn the_pattern_diamonds_stop_at_the_implied_parallel_of_two_lines() {
         let (s, _, _) = lines();
         s.pattern_diamonds(s.main);
+    }
+
+    #[test]
+    fn a_star_d_node_with_a_passive_bond_on_the_pattern_node_is_not_read() {
+        let (mut s, g, d) = lines();
+        let [_, _, third] = s.star_d_nodes(s.d_nodes[d].star.expect("the PATTERNED d node has its star"));
+        let h = s
+            .active_bonds(g[3])
+            .into_iter()
+            .find(|&h| s.bonds[h].d_node == third)
+            .expect("the third star d node is an active bond of the pattern node");
+        s.passify_bond(h);
+        assert_eq!(s.g_nodes[g[3]].bond_counts.0, [0, 1]);
+        assert!(!s.pattern_diamonds(s.main), "no slot 253 and no PARALLEL");
     }
 
     #[test]

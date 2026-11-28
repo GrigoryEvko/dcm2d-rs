@@ -23,15 +23,16 @@ use crate::model::list::nodes_of;
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
 
 impl<F: Application> System<F> {
-    /// The pattern nodes (the types 16 and 17) of `unknown_list` with the d nodes of the type 42 of their bond lists
-    /// (the walk of all bonds, from the head). O(n + b).
+    /// The pattern nodes (the types 16 and 17) of `unknown_list` with the d nodes of the type 42 of their active bonds:
+    /// the first bonds of the full bond list (+168), as many as its active count (+16), as `DCM2_imply_identical_patterns`
+    /// (0x7ea9a0, decompiled lines 234 thru 246) reads them. O(n + b).
     fn pattern_star_d_nodes(&self, p: Id<Partition>) -> Vec<(Id<GNode>, Id<DNode>)> {
         let unknown = self.partitions[p].unknown;
         nodes_of(&self.g_nodes, &self.g_lists, unknown)
             .into_iter()
             .filter(|&g| self.is_pattern_node(g))
             .flat_map(|g| {
-                nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                self.active_bonds(g)
                     .into_iter()
                     .map(|h| self.bonds[h].d_node)
                     .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)

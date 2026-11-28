@@ -22,7 +22,6 @@ use super::super::nodes::{DNode, GNode};
 use super::super::pattern_star::PATTERN_STAR_D;
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
 
 /// Bit 0 of d +296: an identity bond.
 const D_IDENTITY: u32 = 1;
@@ -135,9 +134,10 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, null)` (0x800080) with `generate` (0x7ffef0).
     /// O(n + b) for the n nodes and b bonds of the trees.
     ///
-    /// For each bond of the full bond list of `pattern` (+168, from the head) with a d node of the type 42, the star d
-    /// node must be a valid pattern (slot 304 `active_centre_component` and slot 303 `active_angle_component`). Then
-    /// the gact of the star gets `add_tree` if it is not in a tree. The goth then gets the same test.
+    /// For each active bond of `pattern` (the first bonds of the full bond list +168, as many as its active count +16)
+    /// with a d node of the type 42, the star d node must be a valid pattern (slot 304 `active_centre_component` and
+    /// slot 303 `active_angle_component`). Then the gact of the star gets `add_tree` if it is not in a tree. The goth
+    /// then gets the same test.
     ///
     /// # Panics
     ///
@@ -150,7 +150,7 @@ impl<F: Application> System<F> {
             in_tree: HashSet::new(),
             pushed: HashSet::new(),
         };
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[pattern].bonds) {
+        for h in self.active_bonds(pattern) {
             let d = self.bonds[h].d_node;
             if !self.valid_tree_pattern(d) {
                 continue;
@@ -209,13 +209,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::push_identicals(flagged)` (0x5ef0b0): put `g` into `set`, and through each identity bond (bit 0
-    /// of d +296) of the full bond list (+168), each other node that is not in `set` in the same way. O(n + b) in the
-    /// identicals.
+    /// of d +296) of the active bonds of `g` (the first bonds of the full bond list +168, as many as its active count
+    /// +16), each other node that is not in `set` in the same way. O(n + b) in the identicals.
     fn push_identicals(&self, g: Id<GNode>, set: &mut HashSet<Id<GNode>>) {
         if !set.insert(g) {
             return;
         }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
                 self.push_identicals(self.other_node(h), set);
             }
@@ -225,7 +225,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_tree::collect_neighbours(g, nodes, mults, signs)` (0x7fe710) of a tree with no filter and the
     /// byte +82 clear: the neighbours of `g` in the sequence of the pushes. O(b) in the bonds of `g`.
     ///
-    /// For each bond of the full bond list of `g` (+168, from the head):
+    /// For each active bond of `g` (the first bonds of the full bond list +168, as many as its active count +16):
     ///
     /// - An identity bond (bit 0 of d +296): the other node, the step 0, and `parallel_alignment_sign(g, other)`.
     /// - A PARALLEL with slot 113 of `g` (`angle_only`): a named panic.
@@ -240,7 +240,7 @@ impl<F: Application> System<F> {
     /// For a PARALLEL of a node with `angle_only`: no scenario gives it (task B.4).
     fn tree_neighbours(&self, tree: &mut PatternTree, g: Id<GNode>) -> Vec<Neighbour> {
         let mut out = Vec::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
                 let other = self.other_node(h);
