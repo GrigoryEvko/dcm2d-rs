@@ -118,6 +118,8 @@ pub enum Param {
     Count,
     /// An array of nodes of the kind of the letter: [`Arg::Nodes`]. An empty list gives a null array
     Nodes(char),
+    /// An array of application pointers, `void **`: [`Arg::Apps`]. An empty list gives a null array
+    Apps,
     /// An array of doubles: [`Arg::Doubles`]. An empty list gives a null array
     Doubles,
     /// One 3×3 transform in row order, `double (*)[3]`: [`Arg::Matrix`]
@@ -183,6 +185,8 @@ pub enum Arg {
     Enum(EnumValue),
     /// The nodes of a list of scenario ids
     Nodes(Vec<u32>),
+    /// The application pointers of a list of scenario ids
+    Apps(Vec<u32>),
     /// A list of doubles
     Doubles(Vec<f64>),
     /// One 3×3 transform in row order
@@ -198,7 +202,7 @@ impl Arg {
     #[must_use]
     pub fn list_length(&self) -> Option<usize> {
         match self {
-            Self::Nodes(list) => Some(list.len()),
+            Self::Nodes(list) | Self::Apps(list) => Some(list.len()),
             Self::Doubles(list) => Some(list.len()),
             Self::Matrices(list) => Some(list.len()),
             Self::Enums(list) => Some(list.len()),
@@ -422,6 +426,91 @@ calls! {
     /// `DCM_deduce_constraints0(ds, linear, angular, type)`: the number of constraints of the type that the model
     /// deduces with the two tolerances
     DCM_deduce_constraints0(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type")) -> Int;
+    /// `DCM_deduce_constraints1(ds, linear, angular, type, g)`: as `DCM_deduce_constraints0`, on one geometry
+    DCM_deduce_constraints1(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type"), g: p = N('g'))
+        -> Int;
+    /// `DCM_deduce_constraints2(ds, linear, angular, type, g1, g2)`: on two geometries
+    DCM_deduce_constraints2(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type"), g1: p = N('g'),
+        g2: p = N('g')) -> Int;
+    /// `DCM_deduce_constraints3(ds, linear, angular, type, g1, g2, g3)`: on three geometries
+    DCM_deduce_constraints3(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type"), g1: p = N('g'),
+        g2: p = N('g'), g3: p = N('g')) -> Int;
+    /// `DCM_deduce_constraints4(ds, linear, angular, type, g1, g2, g3, g4)`: on four geometries
+    DCM_deduce_constraints4(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type"), g1: p = N('g'),
+        g2: p = N('g'), g3: p = N('g'), g4: p = N('g')) -> Int;
+    /// `DCM_autoconstrain(ds, linear, angular, n1, gns1, ..., n6, gns6, n7)`: the autoconstraining of six lists of
+    /// geometries with two tolerances and a last integer (a `DCM_autocon_result`)
+    DCM_autoconstrain(linear: d = Double, angular: d = Double, n1: i = Param::Count, gns1: p = Param::Nodes('g'),
+        n2: i = Param::Count, gns2: p = Param::Nodes('g'), n3: i = Param::Count, gns3: p = Param::Nodes('g'),
+        n4: i = Param::Count, gns4: p = Param::Nodes('g'), n5: i = Param::Count, gns5: p = Param::Nodes('g'),
+        n6: i = Param::Count, gns6: p = Param::Nodes('g'), n7: i = Param::Int) -> Int;
+    /// `DCM_autodimension(ds)`: the autodimensioning of the model (a `DCM_autodim_status`)
+    DCM_autodimension() -> Int;
+    /// `DCM_change_chirality(ds, d, g)` (`change_chirality(d, g, NULL)`): change the side of the dimension on the
+    /// geometry (a `DCM_chirality_status`)
+    DCM_change_chirality(d: p = N('d'), g: p = N('g')) -> Int;
+    /// `DCM_change_chirality_ex(ds, d, g1, g2)`: as `DCM_change_chirality`, with a second geometry
+    DCM_change_chirality_ex(d: p = N('d'), g1: p = N('g'), g2: p = N('g')) -> Int;
+    /// `DCM_move_and_evaluate(ds, n, gns, mats, values1, values2, mode)`: move the geometries with the transforms, then
+    /// solve (a `DCM_m_and_e_outcome`). The two value arrays have one value for each geometry
+    DCM_move_and_evaluate(n: i = Param::Count, gns: p = Param::Nodes('g'), mats: p = Param::Matrices,
+        values1: p = Param::Doubles, values2: p = Param::Doubles, mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_evaluate_mode(ds, n, gns, mode)`: `evaluate(n, gns, mode)` (a `DCM_evaluation_type`)
+    DCM_evaluate_mode(n: i = Param::Count, gns: p = Param::Nodes('g'), mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_evaluate_sr(ds, n, gns)`: `evaluate(n, gns, DCM_STANDARD_SOLVE)`
+    DCM_evaluate_sr(n: i = Param::Count, gns: p = Param::Nodes('g')) -> Int;
+    /// `DCM_re_evaluate_mode(ds, n1, gns, n2, mode)`: `re_evaluate(n1, gns, n2, mode)`
+    DCM_re_evaluate_mode(n1: i = Param::Count, gns: p = Param::Nodes('g'), n2: i = Param::Int,
+        mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_re_evaluate_sr(ds, n1, gns, n2)`: `re_evaluate(n1, gns, n2, DCM_STANDARD_SOLVE)`
+    DCM_re_evaluate_sr(n1: i = Param::Count, gns: p = Param::Nodes('g'), n2: i = Param::Int) -> Int;
+    /// `DCM_next_re_evaluate_type_mode(ds, n, gns, mode)`: the type of the next incremental evaluation
+    DCM_next_re_evaluate_type_mode(n: i = Param::Count, gns: p = Param::Nodes('g'),
+        mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_old_re_evaluate(ds, n)`: the incremental evaluation of the previous interface
+    DCM_old_re_evaluate(n: i = Param::Int) -> Int;
+    /// `DCM_old_re_evaluate_mode(ds, n1, gns, n2, mode)`
+    DCM_old_re_evaluate_mode(n1: i = Param::Count, gns: p = Param::Nodes('g'), n2: i = Param::Int,
+        mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_old_re_evaluate_sr(ds, n1, gns, n2)`
+    DCM_old_re_evaluate_sr(n1: i = Param::Count, gns: p = Param::Nodes('g'), n2: i = Param::Int) -> Int;
+    /// `DCM_evaluate_partitions(ds, n1, partitions, n2, gns, mode)`: the evaluation of the partitions of the
+    /// application pointers
+    DCM_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Apps, n2: i = Param::Count,
+        gns: p = Param::Nodes('g'), mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_re_evaluate_partitions(ds, n1, partitions, n2, gns, n3, mode)`
+    DCM_re_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Apps, n2: i = Param::Count,
+        gns: p = Param::Nodes('g'), n3: i = Param::Int, mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_undo_evaluation_partitions(ds, n, partitions, mode)`
+    DCM_undo_evaluation_partitions(n: i = Param::Count, partitions: p = Param::Apps,
+        mode: i = Enum("DCM_undo_mode")) -> Void;
+    /// `DCM_transform_spline(ds, g, mat)`: apply a transform to a spline (a `DCM_bs_status`)
+    DCM_transform_spline(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
+    /// `DCM_update_extensions(ds, g)`
+    DCM_update_extensions(g: p = N('g')) -> Unsigned;
+}
+
+/// The rows of [`CALLS`] that call a frustum function with no default, which the recording application of
+/// [`crate::frustum`] does not have. Without that function, the original stops the process at the call. Measured on
+/// the original with a model of points and a line: each function calls the frustum function at its first call.
+pub const MISSING_CALLBACKS: &[(&str, &str)] = &[
+    ("DCM_autoconstrain", "automatic_class"),
+    ("DCM_autodimension", "automatic_dimension"),
+    ("DCM_deduce_constraints0", "deduced_constraint"),
+    ("DCM_deduce_constraints1", "deduced_constraint"),
+    ("DCM_deduce_constraints2", "deduced_constraint"),
+    ("DCM_deduce_constraints3", "deduced_constraint"),
+    ("DCM_deduce_constraints4", "deduced_constraint"),
+];
+
+/// Return the frustum function with no default that a call of `function` needs and that [`crate::frustum`] does not
+/// have, or `None`. Refer to [`MISSING_CALLBACKS`]. O(n) in the list.
+#[must_use]
+pub fn missing_callback(function: &str) -> Option<&'static str> {
+    MISSING_CALLBACKS
+        .iter()
+        .find(|(name, _)| *name == function)
+        .map(|(_, callback)| *callback)
 }
 
 /// Return the row of [`CALLS`] with the C name `name`. O(n) in the rows.
@@ -456,6 +545,12 @@ pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error
              different function"
         ))
     })?;
+    if let Some(callback) = missing_callback(function) {
+        return Err(Error::new(format!(
+            "the step call of {function} cannot run: the original calls the frustum function {callback}, which has no \
+             default and no C callback in dcm_oracle::frustum. Add the callback first"
+        )));
+    }
     let inputs: Vec<Param> = spec
         .params
         .iter()
@@ -498,6 +593,7 @@ pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error
                     .try_for_each(|value| value.resolve_int(name).map(|_| ()))?;
                 true
             }
+            (Param::Apps, Arg::Apps(ids)) => ids.iter().all(|id| model.node(*id).is_some()),
             (Param::Doubles, Arg::Doubles(_))
             | (Param::Matrix, Arg::Matrix(_))
             | (Param::Matrices, Arg::Matrices(_)) => true,
@@ -509,20 +605,56 @@ pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error
             )));
         }
     }
-    let counted = spec.params.windows(2).all(|pair| {
-        pair[0] != Param::Count
-            || matches!(
-                pair[1],
-                Param::Nodes(_) | Param::Doubles | Param::Matrices | Param::Enums(_)
-            )
-    });
-    if counted && spec.params.last() != Some(&Param::Count) {
-        Ok(())
-    } else {
-        Err(Error::new(format!(
-            "the row of {function} in CALLS has a count that is not before a list. Correct the row"
-        )))
+    validate_lengths(spec, args)
+}
+
+/// Make sure that each count of the row `spec` is before a list, and that each list with no count before it has the
+/// length of the list of the last count: the function reads that number of entries from it. O(n) in the parameters.
+fn validate_lengths(spec: &CallSpec, args: &[Arg]) -> Result<(), Error> {
+    let mut args = args.iter();
+    let mut counted: Option<usize> = None;
+    let mut after_count = false;
+    for param in spec.params {
+        if *param == Param::Count {
+            after_count = true;
+            continue;
+        }
+        let Some(arg) = param.takes_argument().then(|| args.next()).flatten() else {
+            if after_count {
+                return Err(Error::new(format!(
+                    "the row of {} in CALLS has a count that is not before a list. Correct the row",
+                    spec.name
+                )));
+            }
+            continue;
+        };
+        match (arg.list_length(), after_count) {
+            (Some(length), true) => counted = Some(length),
+            (Some(length), false) if counted.is_some_and(|count| count != length) => {
+                return Err(Error::new(format!(
+                    "the step call of {} gives a list of {length} entries for {param:?}, but the count is {}. Give \
+                     each list of the count the same length",
+                    spec.name,
+                    counted.unwrap_or_default()
+                )));
+            }
+            (None, true) => {
+                return Err(Error::new(format!(
+                    "the row of {} in CALLS has a count that is not before a list. Correct the row",
+                    spec.name
+                )));
+            }
+            _ => {}
+        }
+        after_count = false;
     }
+    if after_count {
+        return Err(Error::new(format!(
+            "the row of {} in CALLS ends with a count. Correct the row",
+            spec.name
+        )));
+    }
+    Ok(())
 }
 
 /// The addresses of the functions of [`CALLS`] in one library, by C name.
@@ -682,6 +814,10 @@ impl Prepared {
                     pointers.push(pointer);
                 }
                 self.pointers(pointers);
+            }
+            (Param::Apps, Arg::Apps(ids)) => {
+                self.inputs.extend(ids.iter().map(|id| Value::App(*id)));
+                self.pointers(ids.iter().map(|id| app_pointer(*id)).collect());
             }
             (Param::Doubles, Arg::Doubles(values)) => {
                 self.inputs.push(Value::doubles(values));
@@ -940,7 +1076,51 @@ mod tests {
         assert!(validate("DCM_check_type", &check("DCM_DISTANCE"), &model).is_ok());
         assert!(validate("DCM_check_type", &check("NO_SUCH_TYPE"), &model).is_err());
         let deduce = [Arg::F64(1e-6), Arg::Int(0), Arg::Enum(EnumValue::Int(0))];
-        assert!(validate("DCM_deduce_constraints0", &deduce, &model).is_ok());
+        let error = validate("DCM_deduce_constraints0", &deduce, &model).unwrap_err();
+        assert!(error.to_string().contains("deduced_constraint"), "{error}");
+        assert_eq!(missing_callback("DCM_autodimension"), Some("automatic_dimension"));
+        assert_eq!(missing_callback("DCM_help_point"), None);
+        assert!(MISSING_CALLBACKS.iter().all(|(name, _)| find(name).is_some()));
+    }
+
+    #[test]
+    fn each_list_of_a_count_has_the_length_of_the_count() {
+        let model = model();
+        let matrix = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+        let mode = Arg::Enum(EnumValue::Name("DCM_STANDARD_SOLVE".to_owned()));
+        let moved = |values: Vec<f64>| {
+            [
+                Arg::Nodes(vec![2]),
+                Arg::Matrices(vec![matrix]),
+                Arg::Doubles(values.clone()),
+                Arg::Doubles(values),
+                mode.clone(),
+            ]
+        };
+        assert!(validate("DCM_move_and_evaluate", &moved(vec![0.0]), &model).is_ok());
+        let error = validate("DCM_move_and_evaluate", &moved(Vec::new()), &model).unwrap_err();
+        assert!(error.to_string().contains("the count is 1"), "{error}");
+        let parts = [Arg::Apps(vec![0]), Arg::Nodes(vec![1, 2]), mode.clone()];
+        assert!(validate("DCM_evaluate_partitions", &parts, &model).is_err());
+        let parts = [Arg::Apps(vec![3]), Arg::Nodes(vec![1, 2]), mode];
+        assert!(validate("DCM_evaluate_partitions", &parts, &model).is_ok());
+        for row in CALLS {
+            let args: Vec<Arg> = row
+                .params
+                .iter()
+                .filter(|param| param.takes_argument())
+                .map(|param| match param {
+                    Param::Nodes(_) | Param::Apps => Arg::Nodes(Vec::new()),
+                    _ => Arg::Null,
+                })
+                .collect();
+            let error = validate_lengths(row, &args).err().map(|error| error.to_string());
+            assert!(
+                !error.is_some_and(|text| text.contains("Correct the row")),
+                "{}",
+                row.name
+            );
+        }
     }
 
     #[test]
