@@ -24,9 +24,13 @@
 //! and on the deep tests of the paths 4 and 5) in the 42 generated models (size 30) where the guard of the rule
 //! stopped: 14 COMSOL models and 28 CAD models. In each of them the rule acts, only through the paths 1 and 3:
 //!
-//! - Path 1 acts 208 times in 29 models (for example 11 times in `cad_12401_30`, the first time between the circles
-//!   app#13 and app#2 with the identity classes 5 and 6, the concentric class 1, and the radius class 2).
-//! - Path 3 acts 72 times in 13 models (for example 7 times in `cad_19616_30`).
+//! - Path 1 acts 208 times in 26 models, 20 CAD and 6 COMSOL (for example 11 times in `cad_12401_30`, the first time
+//!   between the circles app#13 and app#2 with the identity classes 5 and 6, the concentric class 1, and the radius
+//!   class 2). The new d node has the type 6, the flag word 0x101, and the property bits 23.
+//! - Path 3 acts 72 times in 16 models, 8 CAD and 8 COMSOL (for example 7 times in `cad_19616_30`). The circle v gets
+//!   the radius class of the other circle (1 becomes 2), and slot 58 of the COINCIDENT is `DCM2_d_node::prune`
+//!   (0x4145f0) with the flag word 0.
+//! - The two circles of each act have the type 2.
 //! - The circle class of each circle exists (1917 reads), and `includes_contradiction` gives 0 in each read.
 //! - `causes_tc_contradiction` gives 1 in 32 of the 305 reads of path 1 (all in `cad_13797_30`), and 0 in the 72 reads
 //!   of path 3.
@@ -34,7 +38,15 @@
 //!   occur.
 //! - `collect_constraint_loops(0)` gives 1 at each act, thus each act makes a `DCM2_constraint_loop`.
 //!
-//! The paths 2, 4, and 5 make no IDENTICAL in these models. Their acts stop with a named panic.
+//! The paths 2, 4, and 5 need TANGENT bonds. Measured with `gdb` in the 6718 generated models of the two profiles
+//! (seeds 0 to 19999, size 30) with a TANGENT: no make of the paths 2, 4, and 5 occurs. Path 2 gets to its test
+//! `concentric(w, v)` in 29 models. Path 4 gets to the COINCIDENT bonds of the circle c in 30 models, but it finds no
+//! point P. Path 5 gets to the TANGENT bonds of the line L in 2 models, and `concentric_point` and the path search do
+//! not occur. Thus the acts of the paths 2, 4, and 5 and the path search stop with a named panic.
+//!
+//! In the COMSOL model of the seed 6276, the rule acts 6 times through path 3, the first time at the abort 1187. The
+//! point of that path reaches the second circle through an identity bond (`store_all_active` follows the identity
+//! bonds), which the former guard did not read.
 
 use std::collections::HashSet;
 
