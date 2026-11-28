@@ -24,8 +24,9 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 29] = [
+pub const BOUND: [&str; 30] = [
     "DCM_change_chirality",
+    "DCM_check_type",
     "DCM_change_chirality_ex",
     "DCM_help_point",
     "DCM_underdefined_dof",
@@ -472,6 +473,20 @@ impl PortPlay {
                 Box::new(move |s| {
                     let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
                     Ok((Vec::new(), Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_check_type" => {
+                let kind = typed.enumeration(0, "DCM_d_type")?;
+                let g1 = typed.node(1)?;
+                let rest = [
+                    typed.optional_node(2)?,
+                    typed.optional_node(3)?,
+                    typed.optional_node(4)?,
+                ];
+                Box::new(move |s| {
+                    let result = s.check_type(kind, [Some(g1), rest[0], rest[1], rest[2]]);
+                    let result = ffi::DCM_check_result::from(result).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
                 })
             }
             "DCM_underdefined_dof" => {

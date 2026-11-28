@@ -12,6 +12,7 @@ pub mod accessors;
 pub mod balance;
 pub mod chain;
 pub mod changes;
+pub mod check;
 pub mod chirality;
 pub mod circle_root;
 pub mod compute;

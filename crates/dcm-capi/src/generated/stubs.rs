@@ -228,25 +228,6 @@ pub unsafe extern "C" fn DCM_check_directed(
 ) -> ffi::DCM_check_result {
     crate::not_implemented("DCM_check_directed")
 }
-/// `DCM_check_type` calls `dimension_system::check(DCM_d_type, g_node *, g_node *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_check_type(
-    ds: *mut ffi::dimension_system,
-    d_type: ffi::DCM_d_type,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    gn3: *mut ffi::g_node,
-    gn4: *mut ffi::g_node,
-) -> ffi::DCM_check_result {
-    crate::not_implemented("DCM_check_type")
-}
 /// `DCM_conic_evaluator` calls `dimension_system::conic_evaluator(g_node *, double, int, double *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

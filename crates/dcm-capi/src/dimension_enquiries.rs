@@ -12,7 +12,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::nodes::GNode;
-use dcm_types::enums::{ChiralityStatus, DofResultStatus};
+use dcm_types::enums::{CheckResult, ChiralityStatus, DofResultStatus};
 use dcm_types::ffi;
 
 use crate::edit::g_node;
@@ -114,6 +114,39 @@ pub unsafe extern "C" fn DCM_underdefined_dof(
         ffi::DCM_dof_result_status::from(status)
     };
     let failed = ffi::DCM_dof_result_status::from(DofResultStatus::Unknown);
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, failed, work) }
+}
+
+/// `DCM_check_type(ds, type, gn1, gn2, gn3, gn4)` (0x39a8f0): `dimension_system::check(type, …)` (0x3a1b80) calls
+/// `DCM2_idim_sys_manager::check` (0x691b50). Refer to `System::check_type` of the core. A null `gn1` stops the
+/// process: the part replacement reads it with no check.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, `gn1` a live g node of it, and each other g node null or a live g
+/// node of it.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_check_type(
+    ds: *mut ffi::dimension_system,
+    d_type: ffi::DCM_d_type,
+    gn1: *mut ffi::g_node,
+    gn2: *mut ffi::g_node,
+    gn3: *mut ffi::g_node,
+    gn4: *mut ffi::g_node,
+) -> ffi::DCM_check_result {
+    const NAME: &str = "DCM_check_type";
+    let work = |system: &mut System<CApp>| {
+        if gn1.is_null() {
+            fatal(
+                NAME,
+                "the first g node is null, and the original reads it with no check",
+            );
+        }
+        let g = [gn1, gn2, gn3, gn4].map(|gn| optional_g(system, NAME, gn));
+        ffi::DCM_check_result::from(system.check_type(d_type.0, g))
+    };
+    let failed = ffi::DCM_check_result::from(CheckResult::Unknown);
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, NAME, failed, work) }
 }
