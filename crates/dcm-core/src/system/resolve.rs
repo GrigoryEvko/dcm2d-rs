@@ -29,6 +29,7 @@ mod circles;
 mod concentric;
 #[cfg(test)]
 mod equal_level_tests;
+mod point_three;
 mod split;
 pub mod split_angular;
 #[cfg(test)]
@@ -828,19 +829,20 @@ impl<F: Application> System<F> {
         self.point(g, u, with_stack)
     }
 
-    /// The label POINT of the tree (`LABEL_116`): the codes 4 and 27 of a point, else WITHIN.
+    /// The label POINT of the tree (`LABEL_116`, decompiled lines 363 to 381): the codes 4 and 27 of a point, else
+    /// WITHIN. A point with D = 3 and V = 2 gives 27 if `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
     ///
     /// # Panics
     ///
-    /// For the point tests `point_4ed_supports_ok` and `two_equal_d_plus_one_resolvable`, which need four or three
-    /// position constraints (task K.5).
+    /// For a point with D = 4 and V = 4: `point_4ed_supports_ok` (0x924730) comes with task K.5.
     fn point(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
-        if self.geometry(g).kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
-            not_in_slice(
-                "point_4ed_supports_ok and two_equal_d_plus_one_resolvable",
-                0x90_a110,
-                "K.5",
-            );
+        if self.geometry(g).kind == GeometryKind::POINT {
+            if u.d == 4 && u.v == 4 {
+                not_in_slice("DCM2_resolving_util::point_4ed_supports_ok", 0x92_4730, "K.5");
+            }
+            if u.d == 3 && u.v == 2 && self.two_equal_d_plus_one_resolvable(u) {
+                return 27;
+            }
         }
         self.within(g, u, with_stack)
     }
@@ -1032,7 +1034,8 @@ impl<F: Application> System<F> {
     /// For the paths of the star types 40 to 42, 48, 64, and 65 (task B.4), the tangent and circle-centre tests of
     /// a circle (task G.7), and k ≥ 3 for a point or a circle (task K.5).
     ///
-    /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`].
+    /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`]. The path k = 3 of a
+    /// point starts at 0x91489b: refer to [`Self::point_three_level`].
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
         // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
@@ -1055,9 +1058,7 @@ impl<F: Application> System<F> {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
                 if any { 2 } else { 1 }
             }
-            [_, _, _] if t == GeometryKind::POINT => {
-                not_in_slice("resolve_level with k = 3 for a point", 0x91_489b, "K.5")
-            }
+            [e1, e2, e3] if t == GeometryKind::POINT => self.point_three_level(g, [e1, e2, e3], want),
             [e1, e2, e3] if is_circle(t) => self.circle_three_level(g, [e1, e2, e3], want),
             [_, _, _] if t.0 == 3 => not_in_slice("resolve_level with k = 3 for an ellipse", 0x91_5d00, "K.5"),
             [_, _, _] => 0,
@@ -1874,7 +1875,8 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s
-    /// index (1 to 3, 5, 7 to 15, 24 to 27, 30, and 31, task B.4). For three bonds: the panics of `three_bond_s_index` (for example
+    /// index (1 to 3, 5, 7 to 15, 24 to 26, 30, and 31, task B.4). The code 27 uses
+    /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
     /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
     /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
     /// variable circle (`s_index_from_two_non_rigid`, task G.7).
@@ -1900,7 +1902,12 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(node.s_index);
                 return index;
             }
-            1 | 2 | 3 | 5 | 7..=15 | 24..=27 | 30 | 31 => {
+            27 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.two_equal_d_plus_one_s_index(g));
+                return index;
+            }
+            1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
             _ => {}
