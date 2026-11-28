@@ -1159,6 +1159,69 @@ mod tests {
         assert!(prepared.outputs(spec.name).unwrap_err().contains("output 5"));
     }
 
+    /// A C function with the signature of `DCM_enquire_transform`: it writes the identity with a translation of the
+    /// address of the g node, and 7.0 to each value, and returns 1.
+    unsafe extern "C" fn fake_transform(
+        _: *mut ffi::dimension_system,
+        g: *mut c_void,
+        matrix: *mut [f64; 3],
+        v1: *mut f64,
+        v2: *mut f64,
+        v3: *mut f64,
+    ) -> c_int {
+        let rows = [
+            [1.0, 0.0, f64::from(u32::try_from(g.addr() % 100).unwrap())],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ];
+        // SAFETY: the caller gives a matrix of three rows and three values.
+        unsafe {
+            matrix.cast::<[[f64; 3]; 3]>().write(rows);
+            for value in [v1, v2, v3] {
+                value.write(7.0);
+            }
+        }
+        1
+    }
+
+    #[test]
+    fn the_typed_call_gives_the_return_and_the_outputs() {
+        let spec = find("DCM_enquire_transform").unwrap();
+        let mut node = |_: u32, _: char| Ok(std::ptr::without_provenance_mut::<c_void>(42));
+        let mut value = |_: *const c_void| Value::Ptr(1);
+        let prepared = prepare(spec, &[Arg::Node(2)], &mut node, &mut value).unwrap();
+        // SAFETY: a fn pointer type with no arguments has the size of the typed fn pointer, and the row gives it the
+        // typed signature again before the call.
+        let function = unsafe {
+            std::mem::transmute::<
+                unsafe extern "C" fn(
+                    *mut ffi::dimension_system,
+                    *mut c_void,
+                    *mut [f64; 3],
+                    *mut f64,
+                    *mut f64,
+                    *mut f64,
+                ) -> c_int,
+                RawFn,
+            >(fake_transform)
+        };
+        // SAFETY: the function has the signature of the row, and it reads no node.
+        let returned = unsafe { prepared.invoke(spec, function, std::ptr::null_mut()) }.unwrap();
+        assert!(matches!(returned, Returned::Int(1)));
+        let outputs = prepared.outputs(spec.name).unwrap();
+        assert_eq!(
+            outputs[0],
+            Value::doubles(&[1.0, 0.0, 42.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0])
+        );
+        assert_eq!(
+            outputs[1..],
+            [Value::doubles(&[7.0]), Value::doubles(&[7.0]), Value::doubles(&[7.0])]
+        );
+        let library = Library::open(std::path::Path::new("libc.so.6")).unwrap();
+        let addresses = CallAddresses::load(&library);
+        assert!(addresses.get("DCM_enquire_transform").is_none());
+    }
+
     /// A typed call that calls nothing, for a row of a test.
     unsafe fn no_call(_: RawFn, _: *mut ffi::dimension_system, _: &[Word]) -> Option<Returned> {
         None

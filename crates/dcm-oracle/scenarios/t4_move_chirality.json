@@ -1,11 +1,11 @@
 {
   "name": "t4_move_chirality",
-  "description": "T.4: the move of a CAD sketcher and the change of the side of a dimension, through the step call. A fixed point 1, a point 2 at a distance of 10 from it, and a point 4 at a distance of 2 from a fixed line 7. DCM_move_and_evaluate moves the point 2 by (1, 1) and solves. DCM_change_chirality moves the point 4 to the other side of the line in the next solve, and DCM_change_chirality_ex changes it back.",
+  "description": "T.4: the move of a CAD sketcher and the change of the side of a dimension, through the step call. A fixed point 1, a point 2 at a distance of 10 from it, and a point 4 at a distance of 2 from a fixed circle 7. DCM_move_and_evaluate moves the point 2 by (1, 1) and solves. DCM_change_chirality on the circle gives DCM_CHIRALITY_CHANGE, and the next solve moves the point 4 into the circle. DCM_change_chirality_ex on the circle and the point gives DCM_CHIRALITY_NO_CHANGE.",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "point": [3.0, 4.0] },
     { "id": 4, "point": [5.0, 1.0] },
-    { "id": 7, "line": { "point": [0.0, -3.0], "direction": [1.0, 0.0] } }
+    { "id": 7, "circle": { "center": [5.0, -3.0], "radius": 2.0 } }
   ],
   "dimensions": [
     { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] },
@@ -21,10 +21,10 @@
       { "matrices": [ [[1.0, 0.0, 1.0], [0.0, 1.0, 1.0], [0.0, 0.0, 1.0]] ] }, { "doubles": [0.0] }, { "doubles": [0.0] },
       { "enum": "DCM_STANDARD_SOLVE" } ] },
     { "op": "snapshot" },
-    { "op": "call", "function": "DCM_change_chirality", "args": [ { "node": 5 }, { "node": 4 } ] },
+    { "op": "call", "function": "DCM_change_chirality", "args": [ { "node": 5 }, { "node": 7 } ] },
     { "op": "re_evaluate" },
     { "op": "snapshot" },
-    { "op": "call", "function": "DCM_change_chirality_ex", "args": [ { "node": 5 }, { "node": 4 }, { "node": 7 } ] },
+    { "op": "call", "function": "DCM_change_chirality_ex", "args": [ { "node": 5 }, { "node": 7 }, { "node": 4 } ] },
     { "op": "re_evaluate" },
     { "op": "snapshot" }
   ]
