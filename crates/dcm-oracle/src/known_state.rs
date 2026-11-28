@@ -165,6 +165,10 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 /// the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0). Then `compute_size` (0x4803e0)
 /// writes only the hes node that is not the defining one. The port's `load_into_bond` does not write the dimension
 /// data, thus the defining d node keeps the length of `activate`.
+///
+/// The row of `x2_comsol_mirror` after the step 960 has the same cause (task B.4, part s): with a breakpoint on
+/// `set_value`, the two writes of 0x3fe8000000000000 (0.75) come from 0x46eea1 in `effective_value` at the abort
+/// count 3787, where the point cn 16 with the code 27 resolves. The port keeps the length 0.76 of `activate`.
 pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value of the equal size to an internal \
     distance in DCM2_equal_distance_handler::effective_value, and the port does not write it (task B.4)";
 
@@ -187,6 +191,7 @@ pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step wr
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
+    ("x2_comsol_mirror", "data_value after step 960, partition 0, list system_dimensions, position 44, node 0: original 0x3fe8000000000000, port 0x3fe851eb851eb852", EQUAL_DISTANCE_EFFECTIVE_VALUE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
