@@ -562,8 +562,8 @@ impl<F: Application> System<F> {
     /// (`DCM2_g_node::concentric`, 0x48d0f0). `None` gives the result 0. O(b⁴) in the bonds of the identity walk.
     ///
     /// The checker keeps the stack of each identity class (+1168). The port makes the stack again for each test. The
-    /// two can differ only if two nodes of one class have tests in the same checker, and one diamond (the only case of
-    /// [`Self::order_stacks`] with the core) has no such pair.
+    /// two can differ if two nodes of one class have tests in the same checker: [`Self::order_stacks`] with two
+    /// diamonds or more has one checker for all the diamonds (an open item).
     pub(crate) fn radius_implied_node(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<GNode>> {
         let mut stack = Vec::new();
         self.radial_bonds(a1, None, &mut stack);
