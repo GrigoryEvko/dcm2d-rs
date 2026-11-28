@@ -141,33 +141,70 @@ impl<F: Application> System<F> {
         }
         let stars = self.pattern_star_d_nodes(p);
         for &(pattern, d) in &stars {
+            let _ = pattern;
             let (gact, goth) = self.pattern_star_ends(d);
             assert!(
-                !(self.geometry(pattern).kind == GeometryKind::LINEAR_PATTERN
-                    && self.an_angular_geometry(gact)
-                    && self.an_angular_geometry(goth)),
-                "DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) of DCM2_pattern_diamonds (0x7e2030) comes with \
-                 task B.4"
+                self.pattern_implied_parallel_ends(d).is_none(),
+                "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds \
+                 (0x7e2030) comes with task B.4"
             );
             if !matches!(self.geometry(gact).kind, GeometryKind::POINT | GeometryKind::LINE) {
                 continue;
             }
-            let kinds = |g| -> Vec<i32> {
-                self.active_kinds(g)
-                    .into_iter()
-                    .filter(|k| DIAMOND_KINDS.contains(k))
-                    .collect()
-            };
-            let (a, b) = (kinds(gact), kinds(goth));
             assert!(
-                !a.iter().any(|k| b.contains(k)),
-                "the diamond search of DCM2_pattern_diamonds (0x7e2030) comes with task B.4"
+                !self.pattern_diamond_candidate(pattern, gact, goth),
+                "DCM2_pattern_grid::grid_number and DCM2_pattern_tree::mult of the diamond search of \
+                 DCM2_pattern_diamonds (0x7e2030) come with task B.4"
             );
         }
         assert!(
             stars.is_empty() || !self.point_on_circle_with_coincidents(p, &[GeometryKind::CIRCLE], 5),
             "the circles of the pattern tree of DCM2_pattern_diamonds (0x7e2030) come with task B.4"
         );
+    }
+
+    /// The tests of the diamond search of `DCM2_pattern_diamonds` (0x7e2030, decompiled lines 401 to 467) up to the
+    /// first test that the port does not have: `true` if an active bond hx of `gact` and an active bond hy of `goth`
+    /// pass them. O(a·b) for the active bonds a of `gact` and b of `goth`.
+    ///
+    /// The type of hx must be in [`DIAMOND_KINDS`] (the type 0 with a class number). Its other end X must not be in
+    /// the positive identity class of `gact` or `goth`, must not be self-patterned, and must be a point or a line.
+    /// hy must have the same type and, if hx has a class number, the same class number. Its other end Y must not be in
+    /// the positive identity class of X, `gact`, or `goth`, must have the type of X, and must not be self-patterned.
+    /// Then the original reads the pattern grid (`grid_number`) and the pattern tree (`mult`), which the port does not
+    /// have.
+    fn pattern_diamond_candidate(&self, pattern: Id<GNode>, gact: Id<GNode>, goth: Id<GNode>) -> bool {
+        let diamond = |d: Id<DNode>| {
+            let kind = self.d_nodes[d].kind.0;
+            DIAMOND_KINDS.contains(&kind) && (kind != 0 || self.class_number(d) != 0)
+        };
+        let other_class =
+            |c: i32, nodes: &[Id<GNode>]| c > 0 && nodes.iter().any(|&g| self.g_nodes[g].identity_class == c);
+        let (mut a, mut b) = (Vec::new(), Vec::new());
+        self.store_active_bonds(gact, None, &mut a);
+        self.store_active_bonds(goth, None, &mut b);
+        a.into_iter().any(|hx| {
+            let dx = self.bonds[hx].d_node;
+            let x = self.other_node(hx);
+            if !diamond(dx)
+                || other_class(self.g_nodes[x].identity_class, &[gact, goth])
+                || self.self_patterned(x, pattern)
+                || self.geometry(x).kind.0 > 1
+            {
+                return false;
+            }
+            b.iter().any(|&hy| {
+                let dy = self.bonds[hy].d_node;
+                let y = self.other_node(hy);
+                let class = self.class_number(dx);
+                self.d_nodes[dy].kind == self.d_nodes[dx].kind
+                    && diamond(dy)
+                    && (class == 0 || class == self.class_number(dy))
+                    && !other_class(self.g_nodes[y].identity_class, &[x, gact, goth])
+                    && self.geometry(y).kind == self.geometry(x).kind
+                    && !self.self_patterned(y, pattern)
+            })
+        })
     }
 
     /// The guard of `DCM2_identical_pattern_diamonds(unknown_list, patterned)` (0x7dfe80, decompiled line 1226 of
@@ -434,21 +471,29 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "add_implied_parallel (0x7be2d0) of DCM2_pattern_diamonds (0x7e2030)")]
+    #[should_panic(
+        expected = "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds"
+    )]
     fn the_pattern_diamonds_stop_at_the_implied_parallel_of_two_lines() {
         let (s, _, _) = lines();
         s.guard_pattern_diamonds(s.main);
     }
 
     #[test]
-    #[should_panic(expected = "the diamond search of DCM2_pattern_diamonds (0x7e2030)")]
-    fn the_pattern_diamonds_stop_at_two_ends_with_a_bond_of_the_same_type() {
+    #[should_panic(expected = "DCM2_pattern_grid::grid_number and DCM2_pattern_tree::mult of the diamond search")]
+    fn the_pattern_diamonds_stop_at_two_ends_with_a_coincident_to_two_other_lines() {
         let (mut s, g, _) = points();
-        s.app.shapes.insert(4, Shape::Point([5.0, 5.0]));
-        let other = s.add_g(AppPtr::from_addr(4)).expect("the point 4");
-        constrain(&mut s, g[1], other, ConstraintKind::DISTANCE);
+        s.app.shapes.insert(4, Shape::Line([5.0, 5.0], [0.0, 1.0]));
+        s.app.shapes.insert(5, Shape::Line([6.0, 5.0], [0.0, 1.0]));
+        let x = s.add_g(AppPtr::from_addr(4)).expect("the line 4");
+        let y = s.add_g(AppPtr::from_addr(5)).expect("the line 5");
+        // A DISTANCE with no class number and two bonds to one node are not a diamond.
+        constrain(&mut s, g[1], x, ConstraintKind::DISTANCE);
+        constrain(&mut s, g[2], x, ConstraintKind::DISTANCE);
         s.guard_pattern_diamonds(s.main);
-        constrain(&mut s, g[2], other, ConstraintKind::DISTANCE);
+        constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
+        s.guard_pattern_diamonds(s.main);
+        constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
         s.guard_pattern_diamonds(s.main);
     }
 
