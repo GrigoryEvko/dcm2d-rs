@@ -36,6 +36,7 @@ pub mod split_angular;
 #[cfg(test)]
 mod tests;
 mod unresolvable_circle;
+mod variable_circle_set;
 
 /// The internal status `RESOLVED` (`DCM2_node_status` 11).
 pub const RESOLVED: i32 = 11;
@@ -1211,14 +1212,13 @@ impl<F: Application> System<F> {
             }
         } else if t == GeometryKind::POINT || is_circle(t) {
             let code = self.g_nodes[g].resolvable_type;
-            if is_circle(t) && self.a_variable_circle(g) && code != 1 {
-                if code == 6 {
-                    not_in_slice(
-                        "variable_radius_set of the circle path of resolve_level",
-                        0x91_5a45,
-                        "B.5",
-                    );
-                }
+            // 0x915a3b thru 0x915a4c (the decompiled lines 918 to 925): a variable circle with the code 6 goes to CIRC
+            // only if it is a variable radius set of its set bond type (+292). Else it goes to the star tests.
+            let circ = is_circle(t)
+                && self.a_variable_circle(g)
+                && code != 1
+                && (code != 6 || self.variable_radius_set(g, self.g_nodes[g].set_bond_type));
+            if circ {
                 if let Some(level) = self.circle_level(g, e1, e2) {
                     return level;
                 }
@@ -1246,21 +1246,11 @@ impl<F: Application> System<F> {
         if self.an_internal_equal_distance(e1.d) || self.an_internal_equal_distance(e2.d) {
             return 2;
         }
-        // 0x914de8 thru 0x914e11: the mode 0 with the set bond type 1 goes to 0x916981. Interpretation from the
-        // disassembly, not measured: that path goes back to 0x914e17 also for the code 6, and it does not read the
-        // result of its `a_variable_circle` call. Else the code 6 goes to 0x9168d1, and a node that is not a variable
-        // circle goes back to 0x914e17 (measured: the point 6 of `l6_two_adds`).
-        let mode = self.partitions[p].mode;
-        if mode == 0 && self.g_nodes[g].set_bond_type == 1 {
-            not_in_slice(
-                "the set bond type 1 path of resolve_level in the mode 0",
-                0x91_6981,
-                "B.5",
-            );
-        }
-        // Measured with `gdb` in `g7_comsol_arc`: the centre point with the code 6 goes on.
-        if self.g_nodes[g].resolvable_type == 6 && self.a_variable_circle(g) {
-            not_in_slice("the variable circle set path of resolve_level", 0x91_68fd, "B.5");
+        // 0x914de8 thru 0x914e11 and 0x9168d1: a variable circle with the code 6 takes the path of a variable circle
+        // set. A node that is not a variable circle goes back to 0x914e17 (measured: the point 6 of `l6_two_adds`, and
+        // with `gdb` the centre point with the code 6 in `g7_comsol_arc`).
+        if self.takes_variable_circle_set_path(g, self.partitions[p].mode) {
+            return self.variable_circle_set_level(e1, e2);
         }
         // 0x9162cb jumps to 0x914cd0, which writes the level 2 and goes to the common end (0x91443f). Measured with
         // `gdb` in `x2_comsol_model1` (step 762): the dot product of the centre test is 0xbfe78e1960e6011f.
