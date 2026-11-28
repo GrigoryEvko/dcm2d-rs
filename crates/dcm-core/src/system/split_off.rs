@@ -313,8 +313,8 @@ impl<F: Application> System<F> {
     /// decide:
     ///
     /// - Two lines: with `translation` or two parallel lines (+148), `false`. Two lines with two fixed directions
-    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 also give `false`. Each other
-    ///   pair of lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
+    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 give `false` (no scenario measures
+    ///   it). Each other pair of lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
     ///   (0, 1) give |u × v| = 1, thus the result of `LABEL_13`, 1. In `gen_3425_30` the first line has no fixed
     ///   direction.
     /// - A line with a type that is more than 2 and not 12, or a point or circle with such a type: `false`.
@@ -323,7 +323,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (the geometry tests).
+    /// For the modes 4 and 5 (the geometry tests), and for two lines with fixed directions that are almost parallel
+    /// (task B.5).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
@@ -348,7 +349,10 @@ impl<F: Application> System<F> {
                     && let Some(v) = self.g_fixed_direction(b)
                     && !jbe(0.2, u.cross(v).abs())
                 {
-                    return false;
+                    not_ported(
+                        "splittable_with of two lines with fixed directions that are almost parallel",
+                        0x9b_3420,
+                    );
                 }
                 label_13()
             }

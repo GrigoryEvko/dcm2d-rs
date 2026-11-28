@@ -731,7 +731,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where [`Search::progress`] panics.
+    /// Where [`Search::progress`] panics. Measured with `gdb`: in `gen_13980_30` (the verify of the marker cn 17/18,
+    /// the search from cn 5) and in `gen_13404_30` (the markers cn 123/125, cn 162/164, and cn 201/203), a valid
+    /// search counts one d node that is not scale invariant, and `progress` gives 1 on the original. Thus the port
+    /// stops there (task N.3).
     fn search_progress(&self, search: &Search) -> bool {
         let one_d = search.valid && !search.count && search.d_count == 1 && search.r_count == 0;
         if let Some(d) = search.last_d.filter(|_| one_d)
@@ -789,9 +792,9 @@ impl<F: Application> System<F> {
     /// invariant. Only the variable g node of a chain gives a d node a variable. O(n) in the g nodes: the port finds
     /// the variable g node of the d node.
     ///
-    /// Measured with `gdb` in `gen_13980_30`: the scalable search of `DCM2_scale_or_affine` (0x95a4d0) from the
-    /// child cn 18 does not count the two internal distances of an EQUAL_DISTANCE, thus it counts one d node and
-    /// `progress` gives 1.
+    /// Measured with `gdb` in `gen_13980_30`: in the verify of the marker cn 17/18, the scalable search of
+    /// `DCM2_scale_or_affine` (0x95a4d0) from the parent cn 5 (a2) walks cn 5, 3, 19, and 20. It does not count the
+    /// two internal distances of an EQUAL_DISTANCE, thus it counts one d node and `progress` gives 1.
     #[must_use]
     pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind;

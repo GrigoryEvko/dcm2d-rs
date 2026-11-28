@@ -672,8 +672,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a v record with a variable (v node +128, task N.3, part o), and for the panics of
-    /// [`Self::old_fix_scaling_members`].
+    /// For a v record with a variable (v node +128) or an internal equal distance whose equal size is a member (task
+    /// N.3, part o), and for the panics of [`Self::old_fix_scaling_members`].
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
         match s.fixed.len() {
             0 => {}
@@ -729,7 +729,7 @@ impl<F: Application> System<F> {
                 "the variable of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
             );
             // Decompiled lines 145 to 164: the equal size (slot 77) of an internal equal distance must be a member, or
-            // the set of a member. Else the result is 1.
+            // the set of a member. Else the result is 1 (the exit 0xaaede0, measured with `gdb` in `gen_13069_30`).
             if self.an_internal_equal_distance(d) {
                 let size = self
                     .equal_size_of_d(d)
@@ -738,6 +738,10 @@ impl<F: Application> System<F> {
                 if !s.g.iter().any(|r| r.node == size || Some(r.node) == set) {
                     return true;
                 }
+                panic!(
+                    "the internal equal distance of a v record whose equal size is a member in \
+                     old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
+                );
             }
             if all_angles {
                 all_angles = self.d_an_angle(d);

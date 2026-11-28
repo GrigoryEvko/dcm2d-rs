@@ -123,10 +123,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the incremental mark (`a2`), the translation-only test (`a1` clear), the non-algebraic walks, and where
-    /// [`Self::gm_align`] and the walk panic (task B.5).
+    /// For a side a that is not split (no scenario measures it), the incremental mark (`a2`), the translation-only
+    /// test (`a1` clear), the non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn two_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.markers[&m];
+        if !marker.split_a {
+            not_ported(
+                "a two-point marker with the side a not split in position_subdiagram",
+                0x9b_4000,
+            );
+        }
         let parent = |s: &Self, c: Id<GNode>| {
             s.split_parent(c)
                 .expect("a split child of a marker has its parent (slot 48)")
