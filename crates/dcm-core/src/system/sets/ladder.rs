@@ -448,12 +448,23 @@ impl<F: Application> System<F> {
     ///    and other than PARALLEL (4) with the kind 3, that is not internal to a set of the kind and is not a ladder
     ///    bond, adds 1 to `count`. A count of more than the limit gives `(true, None)` at once, with no bonds.
     /// 2. The bonds are the ladder bonds of [`Self::store_active_along`] of `g`, from the top (0x91830f).
-    /// 3. With one ladder bond, the result is `true` and the end is `g`. Else the result is `false` with no end.
+    /// 3. For a line with ladder bonds (0x918450 thru 0x91855e): the count of the different axes. For each bond from
+    ///    the top, a type 40 bond whose axis (slot 287, `symmetry_axis`) has no flag puts the axis onto a stack, and
+    ///    `set_flag_on_identicals` gives the flag to the axis and its identical nodes. At the end, each axis of the
+    ///    stack gets `reset_flag_on_identicals`. The count is the size of the stack. For a node that is not a line,
+    ///    and for a line with no ladder bond, the count is the count of the ladder bonds.
+    /// 4. The result is `true` if the count is 1 or if there is one ladder bond. Then the end is `g`. Else the result
+    ///    is `false` with no end.
+    ///
+    /// With one ladder bond the result is `true` for each count of axes, and the flags of step 3 are reset before the
+    /// return. Thus the port does not count the axes for one bond. Measured with `gdb`: in `x2_comsol_pattern`, 3 of
+    /// the 64 calls have a line with one ladder bond, each of the type 42 (no axis); in `cad_19905_30`, 119 of the 303
+    /// calls have a line with one ladder bond, each of the type 40 with one axis on the stack. Each of these calls
+    /// gives `true` with `g` as the end.
     ///
     /// # Panics
     ///
-    /// For a line with a ladder bond: the count of the different axes of the type 40 bonds, with the flags on the
-    /// identical nodes (0x918450), comes with task B.4.
+    /// For a line with more than one ladder bond: the count of the different axes (0x918450) comes with task B.4.
     pub fn find_end_and_update_n_external_bonds(
         &self,
         g: Id<GNode>,
@@ -476,10 +487,11 @@ impl<F: Application> System<F> {
         }
         let mut bonds = self.store_active_along(g, along, true);
         bonds.reverse();
-        if self.geometry(g).kind == GeometryKind::LINE && !bonds.is_empty() {
+        if self.geometry(g).kind == GeometryKind::LINE && bonds.len() > 1 {
             not_ported(
-                "the axes of a line in find_end_and_update_n_external_bonds",
-                0x91_8240,
+                "the count of the different axes of a line with more than one ladder bond in \
+                 find_end_and_update_n_external_bonds",
+                0x91_8450,
                 "B.4",
             );
         }
