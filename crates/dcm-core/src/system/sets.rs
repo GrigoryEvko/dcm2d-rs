@@ -385,9 +385,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a partner that is not a
-    /// geometry, for two supports with an internal equal distance and three support rows in a set of the kind 0
-    /// (`two_equal_d_plus_one_set_resolvable`, task B.4), and for the panics of [`Self::variable_radius_set`].
+    /// For the kind 4 (task B.3), for a member with an active cf (`n_active_cf`, task K.5), for a split marker partner
+    /// (slot 112, `a_midstar_node`), for two supports with an internal equal distance and three support rows in a set
+    /// of the kind 0 (`two_equal_d_plus_one_set_resolvable`, task B.4), and for the panics of
+    /// [`Self::variable_radius_set`].
     pub fn check_set_resolvable(
         &self,
         g: Id<GNode>,
@@ -421,10 +422,11 @@ impl<F: Application> System<F> {
         let mut variable: Option<Id<GNode>> = None;
         // The sums of the original: the support rows v78, the angle supports v65, the internal bonds that are not set
         // bonds v58, the concentric COINCIDENT bonds v59, the support rows of a variable circle that do not go to its
-        // centre v67, the bonds of the types 46 and 71 v63, and the supports with an internal equal distance v60. The
-        // sums v64 (the partners that are not geometries) and v66 (the star partners) stay 0 in the port.
+        // centre v67, the bonds of the types 46 and 71 v63, the supports with an internal equal distance v60, the
+        // partners that are not geometries v64, and the internal bonds with a star partner v66.
         let (mut rows, mut angles, mut internal, mut coincident) = (0, 0, 0, 0);
         let (mut radial_rows, mut parametric, mut equal_supports) = (0, 0, 0);
+        let (mut not_geometry, mut star_partners) = (0, 0);
         // v61: the sum of v89 of each member, the active bonds with a variable or an internal equal dimension.
         let mut variable_bonds = 0;
         for &m in &walk.members {
@@ -455,16 +457,20 @@ impl<F: Application> System<F> {
                 if dt == 6 && self.geometry(m).kind == GeometryKind::POINT && is_circle(self.geometry(partner).kind) {
                     coincident += i32::from(self.concentric(m, partner));
                 }
-                // `star_d_node` (slot 324, 0x9cad10) is null for a plain d node, thus no star partner.
-                if walk.flagged.contains(&partner) {
+                // v80 (decompiled lines 257 to 280): the star partner of the bond, for a star d node that is not the
+                // third star d node (+544). A star partner in the set makes the bond internal.
+                let star_partner = self.set_star_partner(h);
+                if walk.flagged.contains(&partner) || star_partner.is_some_and(|x| walk.flagged.contains(&x)) {
                     if !self.resolvable_set_bond(d, kind, false) {
                         internal += 1;
+                        star_partners += i32::from(star_partner.is_some());
                     }
                     continue;
                 }
                 if dt != 71 {
+                    // v68 (decompiled lines 286 to 291): a partner that is not a geometry and not a midpoint star.
                     if self.geometry(partner).type_bit & NOT_GEOMETRY != 0 {
-                        not_in_slice("a_midstar_node of check_set_resolvable", 0x90_0300, "B.4");
+                        not_geometry += i32::from(!self.a_midstar_node(partner));
                     }
                     if dt == 12 || (dt == 75 && is_circle(self.geometry(m).kind)) {
                         circle_variable = false;
@@ -506,8 +512,13 @@ impl<F: Application> System<F> {
                     None => variable = Some(m),
                 }
             }
-            // With v64 = v66 = 0, v38 is true before the third test.
-            let checked = if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
+            // v38 (decompiled lines 406 to 452): a star partner gives `false`, and more than two support rows with a
+            // partner that is not a geometry give `kind != 0`. Else v38 is true before the third test.
+            let checked = if star_partners != 0 {
+                Some(false)
+            } else if rows > 2 && not_geometry != 0 {
+                Some(kind != 0)
+            } else if rows > 2 || angles > 1 || (offset_kind && rows - angles == 2) {
                 Some(true)
             } else if !circle_variable && coincident != 0 {
                 Some(rows <= 2 && angles <= 1)
@@ -641,6 +652,46 @@ impl<F: Application> System<F> {
     #[must_use]
     pub(super) fn util_a_minimum(&self, u: &ResolvingUtil) -> bool {
         u.bonds.iter().any(|&h| self.is_a_minimum(self.bonds[h].d_node))
+    }
+
+    /// The star partner of the bond `h` in `check_set_resolvable` (decompiled lines 257 to 270): `None` if the d node
+    /// is not a star d node (slot 324, `star_d_node`, is null) or if it is the third star d node of its star (+544).
+    /// Else `DCM2_h_node::star_partner` (0x61dd70): the other end of the star (`DCM2_star_node::partner`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the g node of `h` is not an end of the star: the original reads the flag of a null partner.
+    fn set_star_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+        let d = self.bonds[h].d_node;
+        let star = self.star_of_d(d)?;
+        let data = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("the star of a star d node has star data");
+        if data.d_nodes[2] == Some(d) {
+            return None;
+        }
+        let partner = self
+            .star_partner_of(star, self.bonds[h].g_node)
+            .expect("the end of a star d node that is not the third star d node is an end of its star");
+        Some(partner)
+    }
+
+    /// Slot 112 of a g node (`DCM2_g_node::a_midstar_node`, 0x5e4600, gives `false`): `true` for the star of a
+    /// midpoint (`DCM2_midpt_star::a_midstar_node`, 0x5991f0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a split marker: `DCM2_split_marker_g_node::marker` (0x9b0700) gives `true` and has the same base function,
+    /// but the slot of the override is not measured.
+    fn a_midstar_node(&self, g: Id<GNode>) -> bool {
+        if self.split_nodes.markers.contains_key(&g) || self.split_nodes.one_point_markers.contains_key(&g) {
+            not_in_slice("slot 112 of a split marker in check_set_resolvable", 0x9b_0700, "B.4");
+        }
+        self.g_nodes[g]
+            .star
+            .as_ref()
+            .is_some_and(|data| data.kind == super::star::StarKind::Midpoint)
     }
 }
 

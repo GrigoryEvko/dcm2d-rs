@@ -207,13 +207,15 @@ fn two_external_bonds_with_a_partner_that_is_not_equivalent_give_zero() {
 }
 
 #[test]
-#[should_panic(
-    expected = "ladder_resolved_set_resolvable with two external bonds and an equivalent star partner (0x920002)"
-)]
-fn an_equivalent_star_partner_stops_by_name() {
+fn an_equivalent_star_partner_needs_the_second_equivalence() {
     let (mut s, g) = two_external_bonds();
     s.g_nodes[g[0]].classes[1] = 5;
-    let _ = s.ladder_resolved_set_resolvable(g[1], 0, 1);
+    // The star partner (the point 1) and the node of the top external bond are equivalent. The node of the bottom
+    // ladder bond (the point 2) has the concentric class 0, thus the second equivalence (decompiled line 178) fails.
+    let (externals, ladders) = s.get_ladder_resolved_set_bonds(g[1], 1, 0);
+    assert_eq!(s.bonds[ladders[0]].g_node, g[1]);
+    assert_eq!(s.bonds[externals[0]].d_node, s.bonds[externals[1]].d_node);
+    assert_eq!(s.ladder_resolved_set_resolvable(g[1], 0, 1), 0);
 }
 
 #[test]
@@ -406,4 +408,24 @@ fn the_rearrangement_needs_the_best_code_and_the_types_follow_the_geometry() {
         s.rigid_star_rearrangement_resolvable(g[1])
     }));
     assert!(result.is_err(), "the best code stops at the rearrangement (0x91a500)");
+}
+
+#[test]
+fn the_angle_path_needs_an_angle_on_the_path_to_the_target() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    for (a, start) in [(1, [0.0, 0.0]), (2, [0.0, 1.0]), (3, [0.0, 2.0]), (4, [0.0, 3.0])] {
+        s.app.shapes.insert(a, Shape::Line(start, [1.0, 0.0]));
+    }
+    s.app.dimensions.insert(10, (DType::Angle, 0.5));
+    s.app.dimensions.insert(11, (DType::Parallel, 0.0));
+    s.app.dimensions.insert(12, (DType::Parallel, 0.0));
+    let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("an angle");
+    s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a parallel");
+    s.add_d(AppPtr::from_addr(12), g[0], g[3]).expect("a parallel");
+    // The path 1 to 3 goes through the ANGLE and then the PARALLEL. The path 1 to 4 has only a PARALLEL.
+    assert!(s.angle_on_path(g[0], g[2]));
+    assert!(s.angle_on_path(g[2], g[0]));
+    assert!(!s.angle_on_path(g[0], g[3]));
+    assert!(!s.angle_on_path(g[0], g[0]));
 }
