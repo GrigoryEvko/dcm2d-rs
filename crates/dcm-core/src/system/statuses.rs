@@ -729,15 +729,15 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_copy_d_node` of `copy_bond` (slot 43, 0x3fe390, which calls slot 43 of the original): no scenario
-    /// of the port measured it (task B.5).
+    /// Slot 43 of a `DCM2_copy_d_node` of `copy_bond` (`DCM2_copy_d_node::set_output_status`, 0x3fe390) calls slot 43
+    /// of its original (+312) with the same arguments, and the copy does not change. Measured with `gdb` in
+    /// `x2_comsol_polygon` (`set_list_output_statuses` at abort 2920 of the step 538): the six copies cn 88, 87, 73,
+    /// 72, 68, and 67 give the status 11 to their originals cn 11 and cn 12.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
-        assert!(
-            !self.split_nodes.copies.contains_key(&d),
-            "DCM2_copy_d_node::set_output_status (0x3fe390) comes with task B.5"
-        );
+        if let Some(&original) = self.split_nodes.copies.get(&d) {
+            self.set_d_output_status(original, s);
+            return;
+        }
         if self.d_is_directed(d) {
             self.directed_set_output_status(d);
             return;
@@ -1422,6 +1422,25 @@ mod tests {
         s.g_nodes[parent].fixed = FixedState::FIXED;
         s.set_output_status(child, G_OVER_DEFINED);
         assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_FIXED, 0));
+    }
+
+    /// A copy d node of `copy_bond` gives its output status to its original (0x3fe390), and its own +216 does not
+    /// change. Measured in `x2_comsol_polygon` (step 538): six copies give the status 11 to their originals.
+    #[test]
+    fn a_copy_d_node_gives_its_output_status_to_its_original() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        for app in [10, 11] {
+            s.app.dimensions.insert(app, (dcm_types::enums::DType::Distance, 1.0));
+        }
+        let original = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let copy = s.add_d(AppPtr::from_addr(11), g[0], g[1]).expect("a distance");
+        s.split_nodes.copies.insert(copy, original);
+        s.d_nodes[original].status = 0;
+        s.d_nodes[copy].status = 0;
+        s.set_d_output_status(copy, 11);
+        let expected = worse_d_node_status(0, 11);
+        assert_ne!(expected, 0);
+        assert_eq!((s.d_nodes[original].status, s.d_nodes[copy].status), (expected, 0));
     }
 
     /// A frozen split child stops: its branch of 0x9aef50 has no port.

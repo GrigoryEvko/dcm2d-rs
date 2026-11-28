@@ -2029,7 +2029,9 @@ impl<F: Application> System<F> {
     /// The steps of the original:
     ///
     /// 1. `load_into_bond(b, h, node, true)` (d node slot 326, 0x682450) for h1, then for h2
-    ///    ([`Self::load_into_bond_of_node`]). The node argument changes the bond only for a circle node.
+    ///    ([`Self::load_into_bond_of_node`]). The node argument changes the bond only for a circle node. The port does
+    ///    the writes of the two loaders first ([`Self::load_into_bond_writes`], measured with `gdb` at 0x910172 and
+    ///    0x910194: a renormalised d node and an internal equal distance), then the two loads.
     /// 2. If the d node is not a star node (slot 279, `star_node` 0x269300, `false` for a plain d node) and does not
     ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
     ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
@@ -2056,7 +2058,8 @@ impl<F: Application> System<F> {
     /// For the star d nodes that are not of a midpoint (the types 40 to 42, 64, and 65, task B.4), for the correct s
     /// indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
-    fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
+    fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
+        let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
         let node = &self.g_nodes[g];
         if self.globals.correct_s_indices_required {
             // `DCM2_idimension_system::correct_s_indices_required` (0x635ab0) is also true for the manager globals
@@ -2067,7 +2070,10 @@ impl<F: Application> System<F> {
                 "K.5",
             );
         }
-        let mut bonds = [h1, h2].map(|h| self.load_into_bond_of_node(h, true).0);
+        let mut bonds = [(h1, &writes[0]), (h2, &writes[1])].map(|(h, w)| {
+            self.load_written_into_bond_with_node(h, self.bonds[h].g_node, true, w)
+                .0
+        });
         for (b, h) in bonds.iter_mut().zip([h1, h2]) {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind.0;

@@ -66,7 +66,24 @@
 /// abort test (0x377d6b) before the abort test of `find_all_diamonds` (0x37cfa0). The port finds the zero diamonds in
 /// `dcm_core::system::graph_rules` (the module `zero_diamonds`), thus it does the same abort tests (the record entries
 /// 16626 and 18075).
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The two rows of `x2_comsol_polygon` (task B.4, part r) are the first transform of the step 538. The run of 580
+/// `abort_dcm` entries before it agrees in full, and each node compute of the step gives the same transform in the
+/// two libraries (measured with `gdb` on `DCM2_g_node::transform_geometry`, 0x591660, by the abort count). But the
+/// port computes a split marker (the type 23) as a plain node. Slot 185 of a `DCM2_split_marker_g_node` (0x9b0740)
+/// calls slot 368 of the marker (the vtables of `gdb`): `DCM2_two_point_marker::position_subdiagram` (0x9b4000) or
+/// `DCM2_one_point_marker::position_subdiagram` (0x9b3710). These move the members of the split. Measured with `gdb`
+/// by the abort count: 0x9b4000 at 2821, 2823, 2827, 2829, 2831, 2906, 2908, 2912, 2914, and 2916, and 0x9b3710 at
+/// 2825 and 2910. Thus the port does not move the lines 6, 10, and 14 and the point 12. The marker compute of
+/// `c8_over_defined_rectangle` agrees with its record, thus a stop there is not possible.
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    ("x2_comsol_polygon", 4207, SPLIT_MARKER_COMPUTE),
+    ("x2_comsol_polygon_with_queries", 4207, SPLIT_MARKER_COMPUTE),
+];
+
+/// The task of the rows of `x2_comsol_polygon` in [`KNOWN_DIFFERENCES`].
+const SPLIT_MARKER_COMPUTE: &str = "the compute of a split marker (DCM2_split_marker_g_node::compute, 0x9b0740, and \
+    position_subdiagram of the two-point marker, 0x9b4000, and of the one-point marker, 0x9b3710) comes with task B.5";
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
 /// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers
