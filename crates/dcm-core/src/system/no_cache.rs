@@ -233,8 +233,8 @@ impl<F: Application> System<F> {
     ///
     /// The analysis of the rule is in the module [`super::constrained_to_fixed`]: it has the constructor and the
     /// destructor with its help point reads, and the outer loop of `prune_redundant_constraints` behind a switch that
-    /// is off. In 32 of the 602 CAD models that stop here, step 2 also reads the part children through the frustum
-    /// (`line_point` and `line_direction`, measured with `callgrind`). Open (task K.3): the marks of
+    /// is off. In the 602 CAD models that stop here, step 2 also reads the part children through the frustum
+    /// (measured with `callgrind`: `line_point` in 32 of them, `line_direction` in 40). Open (task K.3): the marks of
     /// `prune_redundant_constraints`, thus their help point reads, have no port and no guard. Measured with `gdb` in
     /// the 14 COMSOL models of the generator (size 30) that differ at a `dimension_point` callback (the seeds 348,
     /// 454, 771, 1737, 2111, 3969, 4881, 4922, 8290, 9140, 16236, 17037, 17703, and 18807): each read comes from the

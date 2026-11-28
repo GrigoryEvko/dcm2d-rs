@@ -72,8 +72,8 @@
 //! `run` are in the dump before it. Only the call at the decompiled line 351 of 0x4fc030 calls `run`: the set object
 //! of the line 871 has the byte +24 at 0 (constructor 0x4ef750), and `DCM2_prune_rigid_dimensions` (0x4fad80), the
 //! third caller, runs outside the toggle. The addresses are the link addresses, and the Ir of the first instruction of
-//! a basic block is the number of runs of the block. A whole-rule toggle on `prune_redundant_constraints` would also
-//! count the set object: the counts before this measure were thus an upper bound for the set scenarios.
+//! a basic block is the number of runs of the block. A name with the suffix `'2` is a recursion level of the same
+//! function: the counts add it to the function.
 //!
 //! The runs (all with no failure, the classes of the generator at 4b8bc09f, size 30, the seeds 0 thru 19999): the 14
 //! seeds (67 calls of step 2), the 587 CAD models that agree (338 with a call, 1709 calls), the 602 CAD models that
@@ -118,7 +118,7 @@
 //! | `prune` | 0x4d8be0 | 11 | 5 | 5 | 12, 0, 1, 2 |
 //! | `analyse_equal_dist` | 0x4d8c90 | 87 | 8 | 32 | 1, 1193, 175, 20 |
 //! | `alignment_specified` | 0x4d9830 | 14 | 9 | 10 | 14, 5118, 602, 142 |
-//! | `solve_equiv_match` (two clones, the runs of the two) | 0x4da120 | 89 | 36 | 41 | 28, 9163, 960, 450 |
+//! | `solve_equiv_match` (the clone `.constprop.0`) | 0x4da120 | 89 | 36 | 41 | 14, 5456, 602, 418 |
 //! | `solve_equivalences_matching` | 0x4da750 | 21 | 9 | 10 | 14, 5456, 602, 418 |
 //! | `fix_and_solve_identity` | 0x4dab80 | 12 | 7 | 9 | 13, 5, 38, 2 |
 //! | `analyse_axis_symmetry` | 0x4dad80 | 192 | 0 | 36 | 0, 8, 59, 4 |
@@ -143,24 +143,30 @@
 //! | `analyse_set` | 0x4f8540 | 378 | 0 | 3 | 0, 0, 0, 8 |
 //! | `prune_redundant_constraints` | 0x4fa190 | 166 | 56 | 61 | 14, 5513, 602, 424 |
 //!
-//! Step 2 also runs 537 library functions outside the class. 171 of them have no address in the port. Most of these
+//! Step 2 also runs 520 library functions outside the class. 143 of them have no address in the port. Most of these
 //! are infrastructure (the flags, the heap, the stacks and deques, the copies of geometries, the bond data). The
-//! others are:
+//! others, with the callers that the measure gives:
 //!
-//! - The circle through three points of `analyse_coincident` and `solve_simultaneous_case`: `DCM2_t_c_ppp`
-//!   (0x2ee990), `DCM2_r_c_ppp` (0x2eeec0), `DCM2_circle_from_three_points` (0x2ed880), and
-//!   `c_ppp_estimate_errors` (0x2ecc50)
-//! - The bond filter of `analyse_node` (`store_all_active<DCM2_filter_for_analyse_node>`, 0x4ff290),
-//!   `store_all_active_radii` (0x5ed4d0), `DCM2_shared_h_node_stack` (0x96acb0), `DCM2_m_1d` (0xb23d60), the help
-//!   points (`DCM2_dm_get_help_points`, 0x38ed30), and `DCM2_equal_size_util::get_next_hes` (0x488c80)
-//! - The repeating constraint walks of `analyse_symmetry_ladders`: `collect_pins` (0x847010) and
-//!   `prune_all_pinned` (0x84e980) in each group, and `prune_pinned` (0x84e870), `prune_pinned_bonds` (0x84db00),
-//!   and `prune_all` (0x8e6f30) in 30 guard models, 1 CAD model that differs, and 2 recorded runs
-//! - The pattern data of the guard models (`DCM2_fixed_pattern_data::stack_pattern_recurse` and `find_components`),
-//!   `DCM2_t_t_pp` (0x7b5ed0), `t_make_axis_angle_sym_ll` (0xadb1a0), and `DCM2_gm_make_perpendicular` (0x5c6a00)
-//! - Two frustum reads: `circle_allow_inversion` (0x542560, from `DCM2_geometry_solver::circle_inverted`) in one
-//!   seed, and the reads of part children (`line_point` and `line_direction`, 0x541610 and 0x541780) in 32 guard
-//!   models.
+//! - In one seed, `solve_simultaneous_case` calls `DCM2_variable_circle_set_g_g_g_compute` and `_root`, thus
+//!   `DCM2_geometry_solver::compute` and `root`, and the circle through three points: `DCM2_t_c_ppp` (0x2ee990),
+//!   `DCM2_r_c_ppp` (0x2eeec0), `DCM2_circle_from_three_points` (0x2ed880), and `c_ppp_estimate_errors`
+//!   (0x2ecc50). On the same path, `DCM2_geometry_solver::circle_inverted` (0x590030) asks the frustum
+//!   (`circle_allow_inversion`, 0x542560).
+//! - `analyse_node` calls `store_all_active<DCM2_filter_for_analyse_node>` (0x4ff290) and `store_all_active_radii`
+//!   (0x5ed4d0). `DCM2_t_c_cp_1d` reads the help points (`DCM2_bond_data::get_help_points`, then
+//!   `DCM2_dm_get_help_points`, 0x38ed30). `analyse_equal_dist` calls `DCM2_equal_size_util::get_next_hes`
+//!   (0x488c80). `DCM2_dm_distance` calls `DCM2_m_1d` (0xb23d60), from `DCM2_d_node::satisfied` and from
+//!   `analyse_equal_dist` (`measured_value`).
+//! - `analyse_symmetry_ladders` calls `DCM2_prune_repeated_constraint`, then `prune_all_pinned` (0x84e980) with
+//!   `collect_pins` (0x847010) and `DCM2_shared_h_node_stack` (0x96acb0), in each group. Its `prune_pinned`
+//!   (0x84e870) with `prune_pinned_bonds` (0x84db00) runs in 30 guard models, 1 CAD model that differs, and 2
+//!   recorded runs, and `prune_all` (0x8e6f30) in 20 guard models, 1 CAD model that differs, and 2 recorded runs.
+//! - In the guard models: the pattern data (`DCM2_fixed_pattern_data::stack_pattern_recurse` and `find_components`),
+//!   `DCM2_t_t_pp` (0x7b5ed0, from the linear pattern functions), `t_make_axis_angle_sym_ll` (0xadb1a0, from
+//!   `analyse_axis_symmetry`), and `DCM2_gm_make_perpendicular` (0x5c6a00, from `make_angled`).
+//! - The reads of part children through the frustum (`DCM2_geometry::line_base_point` and `line_direction`):
+//!   `line_point` (0x541610) in 32 guard models and `line_direction` (0x541780) in 40, and the two in 1 CAD model
+//!   that differs. Such a read is a callback that the port does not send.
 //!
 //! The 14 seeds need the 36 functions of the table with a seed run (the smallest group of the class): the outer loop
 //! (`prune_redundant_constraints`, `stack_nodes_to_analyse`, `filter_out_unsolvable`, and the pruner `run`,
@@ -174,7 +180,9 @@
 //! `simple_not_resolvable`, `fix_and_solve_identity`, `prune_occ_point_case`, `satisfied_with_parameter_constraints`,
 //! and `prune`. The agreeing models also need `analyse_symmetry`, `analyse_axis_symmetry` (8 COMSOL runs each),
 //! `analyse_parameter_value`, and `analyse_dependence_bonds`, and they reach `analyse_equal_dist` in 1193 runs (the
-//! nodes with slot 270 `equal_dist`, for example `DCM2_equal_cur`). The guard models also need the 13 functions with
+//! nodes with slot 270 `equal_dist`: the port with the switch stops at its equal size nodes in the same 1193
+//! models). `analyse_equal_dist` is thus the first function for a wired step 2. The guard models also need the 13
+//! functions with
 //! a guard run only: the patterns, the centre and angle components, `transforming`, `make_angled`, and
 //! `all_rigid_components_fixed`. Only the recorded set scenarios reach `analyse_set` and the circular patterns.
 //!
@@ -184,6 +192,18 @@
 //! does nothing. In the 587 CAD and 8491 COMSOL models that agree, each call agrees. The port with the switch stops
 //! at `analyse_equal_dist` in 2 CAD and 1191 COMSOL models of them, and the calls before the stop agree. The calls
 //! before the port stops also agree in the 14 seeds, the 602 guard models, and the 458 recorded runs.
+//!
+//! The dump of the marks for the compare of a port of step 2 (a `gdb` Python script on `play`, with `set debuginfod
+//! enabled off`): a breakpoint at the entry of `~DCM2_constrained_to_fixed` arms the dump if the return address at
+//! `rsp` minus `pc` is 0x4fc15e − 0x4d3c00 (the call of the rule, not the set object or
+//! `DCM2_prune_rigid_dimensions`). Then at the entry of `reset_geometries` (`this` in `rdi`): the unknown list at
+//! `this + 40`, the system at `this + 32` and its dimension list at +104. A list has its head at +8, and each node its
+//! next at +16 (circular). For each g node: the integer +48, the fixed state +140, the geometry +208 with its
+//! application pointer +40 (the id is (p − 0xDC00000) / 16 in the oracle), its g2 globals +8 (the apply state at +0),
+//! and the transform slot S(state) at +56 + 56 · S (offsets +0, +8, +24, +32, +40, +48: offset 1, offset 2, c, s, tx,
+//! ty). S is [`crate::model::view::ApplyState::slot`]. For each d node: the integer +48 and the dimension data +112
+//! with its application pointer +24. The port gives the same lines from [`super::nodes::GNode::number`], the fixed
+//! state, the slot of `globals.apply_state`, and [`super::nodes::DNode::number`].
 //!
 //! In the agreeing models step 2 has no effect on the callback log. Measured with `gdb` at the entry of
 //! `reset_geometries` in 979 agreeing models (the 579 of the profile `cad` and 400 of the profile `comsol`): no d node

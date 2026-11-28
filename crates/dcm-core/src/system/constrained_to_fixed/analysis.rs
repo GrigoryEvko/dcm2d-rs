@@ -32,8 +32,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. An empty unknown list returns at once. Else the concentric set pruner runs (the byte +24 is 1).
     /// 2. `stack_nodes_to_analyse` gives the stack S. Each point whose active COINCIDENT bonds go to two fixed
-    ///    parametric curves or more (the types 4 thru 6) goes below the other nodes. The other nodes keep their
-    ///    sequence, and so do these points.
+    ///    parametric curves or more (the types 4 thru 6) goes below the other nodes. No measured model has such a
+    ///    point, and the port stops by name at it.
     /// 3. While S has a node: pop g. A node with the flag F is skipped. Else the identicals of g
     ///    (`stack_identicals`, then `filter_out_unsolvable`) and the analysis: `analyse_set` for a set,
     ///    `analyse_node` for a geometry, a pattern node (the types 16 and 17), or a t node, and
@@ -94,52 +94,38 @@ impl<F: Application> System<F> {
 
     /// The order of the stack of `prune_redundant_constraints` (0x4fa2c0 thru 0x4fa6a0): each node, from the top of
     /// `stack`, goes on the stack A, or on the stack B for a point with two active COINCIDENT bonds or more
-    /// (`store_all_active(6)`) to a fixed parametric curve (the types 4 thru 6, slot 13 of the node data gives the
-    /// base node). Then B and A go back from their tops. The result has the nodes of A above the nodes of B, and each
-    /// group has the sequence of `stack`. O(n · b).
+    /// (`store_all_active(6)`) to a fixed parametric curve (the types 4 thru 6 of the base node of the partner, slot
+    /// 13 of its node data). Then B and A go back from their tops: the nodes of A above the nodes of B, each group in
+    /// the sequence of `stack`. With an empty B, the result is `stack`. O(n · b).
     ///
     /// # Panics
     ///
-    /// For a COINCIDENT partner that is an offset curve (the types 18 thru 21): slot 13 (`offset_base`) of its node
-    /// data is not measured (task K.3).
+    /// For a point that goes on B (0x4fa7d6): no measured model has one (task K.3). For an offset curve partner:
+    /// [`System::offset_base`] has no port of `DCM2_offset_g_node_data::offset_base` (2 recorded runs reach 0x4faaa8,
+    /// and the port stops before at `DCM_add_offset_g`).
     fn ctf_points_on_parametrics_last(&self, stack: Vec<Id<GNode>>) -> Vec<Id<GNode>> {
-        let mut a = Vec::new();
-        let mut b = Vec::new();
         for &g in stack.iter().rev() {
             if self.geometry(g).kind != GeometryKind::POINT {
-                a.push(g);
                 continue;
             }
             let mut bonds = Vec::new();
             self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
-            let mut on_fixed_curves = 0;
-            for &h in bonds.iter().rev() {
-                let partner = self.other_node(h);
-                let kind = self.geometry(partner).kind.0;
-                if (18..=21).contains(&kind) {
-                    not_ported(
-                        "offset_base of an offset curve in prune_redundant_constraints",
-                        0x4f_aaa8,
-                    );
-                }
-                if (4..=6).contains(&kind) && self.g_nodes[partner].fixed == FixedState::FIXED {
-                    on_fixed_curves += 1;
-                }
-            }
-            if on_fixed_curves <= 1 {
-                a.push(g);
-            } else {
-                b.push(g);
+            let on_fixed_curves = bonds
+                .iter()
+                .rev()
+                .map(|&h| self.offset_base(self.other_node(h)))
+                .filter(|&base| {
+                    (4..=6).contains(&self.geometry(base).kind.0) && self.g_nodes[base].fixed == FixedState::FIXED
+                })
+                .count();
+            if on_fixed_curves > 1 {
+                not_ported(
+                    "a point on two fixed parametric curves in prune_redundant_constraints",
+                    0x4f_a7d6,
+                );
             }
         }
-        let mut result = Vec::with_capacity(a.len() + b.len());
-        while let Some(g) = b.pop() {
-            result.push(g);
-        }
-        while let Some(g) = a.pop() {
-            result.push(g);
-        }
-        result
+        stack
     }
 
     /// `stack_nodes_to_analyse(stack)` (0x4f54b0) of an object with no set (+56 is null): each node of the unknown
