@@ -529,11 +529,11 @@ fn a_variable_circle_with_all_its_freedoms_in_two_bonds_has_the_root_0() {
 }
 
 #[test]
-#[should_panic(expected = "the row 4704 of variable_circle_root_from_two_non_rigid (0x58cc10)")]
-fn a_variable_circle_with_two_rows_and_two_bonds_to_the_centre_stops() {
-    // The circle has no identity class, thus the two bonds hold the centre (+129): the row 4704.
+fn a_variable_circle_with_two_rows_and_two_bonds_to_the_centre_has_the_rigid_root() {
+    // The circle has no identity class, thus the two bonds hold the centre (+129): the row 4704, which goes to
+    // `root_from_two_rigid` (0x58cc10). The value −1 is from the port, not measured.
     let (mut s, _, h1, h2) = variable_circle(1);
-    s.g_g_g_root(h1, h2);
+    assert_eq!(s.g_g_g_root(h1, h2), -1);
 }
 
 #[test]

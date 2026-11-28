@@ -18,6 +18,7 @@ use super::circle_three::current_signed_distance;
 use super::dispatch::GeometrySolver;
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::r_2d;
+use super::points_lines::{r_p_l, r_p_p};
 use super::s_index::singular_index;
 use crate::branch::jbe;
 use crate::measure::roots::CircleRoot;
@@ -264,6 +265,40 @@ fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
     }
     let root = q + 1;
     root + 4 * i32::from(linear > t.abs())
+}
+
+/// The root of a variable circle with two partners of the alias 0 (points or circles): `DCM2_r_c_pp(a1, a2)`
+/// (0x2e3670). O(1).
+///
+/// With L the linear resolution of `a1` (manager globals +88), r the radius of the circle of `a1` (slot 54 with
+/// `true`), and x the distance between the two partners (`gm_value_f`):
+///
+/// 1. vi = |si|·ki for the signed distances si of the two bonds ([`current_signed_distance`]), with ki = 1 if L < si,
+///    else −1 (`cmpnltsd` with `blendvpd`, thus a NaN gives −1).
+/// 2. w = (v1 − v2)² − x². If w ≤ L and w ≤ −L (`comisd` with `ja`, then with `jbe`, thus also for a NaN), the far
+///    bit f is 4 if ((−x − v1) − v2)·0.5 + L > r (`setnbe`). Else f is 0.
+/// 3. The root is f + `DCM2_r_2d(a1, a2, false, null)` ([`r_2d`]).
+///
+/// The original also calls `gm_value_f` of the two bonds a second time, and does not use the values.
+///
+/// # Panics
+///
+/// As [`current_signed_distance`], [`BondData::radius`], and [`r_2d`].
+fn r_c_pp(a1: &mut BondData, a2: &mut BondData) -> i32 {
+    let linear = a1.globals.linear;
+    let r = a1.radius();
+    let x = (a1.gm_value_f() - a2.gm_value_f()).length();
+    let (s1, s2) = (current_signed_distance(a1), current_signed_distance(a2));
+    let signed = |s: f64| s.abs() * if linear < s { 1.0 } else { -1.0 };
+    let (v1, v2) = (signed(s1), signed(s2));
+    let e = v1 - v2;
+    let w = e * e - x * x;
+    let far = if jbe(w, linear) && jbe(w, -linear) {
+        4 * i32::from(((-x - v1) - v2) * 0.5 + linear > r)
+    } else {
+        0
+    };
+    far.wrapping_add(r_2d(a1, a2, false, None))
 }
 
 /// The flag 0x40000 of the dimension data of the line bond. With the order byte (+40) clear, `DCM2_t_c_pl` uses it
@@ -544,17 +579,23 @@ impl GeometrySolver<'_> {
     /// 2. If the counts of constraints (+124) of the two bonds add to 3, the original tests the types of the bonds
     ///    (0x58cc3d). Else the row is `28·alias(b0) + alias(b1)` of the partners (`gm_alias_f`), plus 1568 if b0 holds
     ///    the centre (+129), plus 3136 if b1 holds the centre.
-    /// 3. The row 28 (a line partner, then a point partner) gives `DCM2_r_c_pl(b1, b0)` (0x2e2810). The root is
-    ///    q + 1 or q + 3, plus 4 if L > |t|: q is the low bit of `DCM2_r_2d` − 1, and t is the signed distance of the
-    ///    line bond plus the radius.
+    /// 3. The rows of the switch at 0x58ccd0:
+    ///    - 0: `DCM2_r_c_pp(b0, b1)` (0x2e3670). 1: `DCM2_r_c_pl(b0, b1)`. 28: `DCM2_r_c_pl(b1, b0)` (0x2e2810). 29:
+    ///      `DCM2_r_c_ll`, which gives 0.
+    ///    - 3 and 31 with 2 constraints in b1, and 84 and 85 with 2 constraints in b0: `DCM2_r_c_gtpa`.
+    ///    - 1568 and 1569: `DCM2_r_p_p(b0)`. 1596 and 1597: `DCM2_r_p_l(b0, null)`. 3136 and 3164: `DCM2_r_p_p(b1)`.
+    ///      3137 and 3165: `DCM2_r_p_l(b1, null)`.
+    ///    - The other rows 3, 31, 84, and 85, and the rows 87, 1571, 1599, 1652, 1653, 1655, 3139, 3167, 3220, 3221,
+    ///      3223, 4704, 4705, 4707, 4732, 4733, 4735, 4788, 4789, and 4791 (the bit test of 0xB0000000000000B):
+    ///      [`GeometrySolver::root_from_two_rigid`] of the bonds 0 and 1.
+    ///    - Each other row: −1.
     ///
     /// Measured in `x2_comsol_circles` (three calls from `DCM2_variable_circle_set_g_g_root`): one row in each bond,
-    /// no bond to the centre, and the row 28.
+    /// no bond to the centre, and the row 28. The other rows are from the disassembly.
     ///
     /// # Panics
     ///
-    /// For the three rows and for each row other than 28 (task G.7). In `DCM2_r_c_pl`: for a centre that is not on
-    /// the negative side of the line, and for t not more than 0 (task G.7).
+    /// For the three rows (task G.7), and for `DCM2_r_c_gtpa` (0x793c30, task B.3). As the root functions of the rows.
     pub fn variable_circle_root_from_two_non_rigid(&mut self) -> i32 {
         self.bonds[0].convert_from_midpoint();
         self.bonds[1].convert_from_midpoint();
@@ -573,16 +614,31 @@ impl GeometrySolver<'_> {
         if b1.to_centre {
             row = row.wrapping_add(3136);
         }
+        let (n0, n1) = (b0.n_constraints, b1.n_constraints);
+        let gtpa = || {
+            not_ported(
+                "DCM2_r_c_gtpa of variable_circle_root_from_two_non_rigid",
+                0x79_3c30,
+                "B.3",
+            )
+        };
+        let (first, second) = self.bonds.split_at_mut(1);
+        let (b0, b1) = (&mut first[0], &mut second[0]);
         match row {
-            28 => {
-                let (first, second) = self.bonds.split_at_mut(1);
-                r_c_pl(&mut second[0], &mut first[0])
-            }
-            _ => not_ported(
-                &format!("the row {row} of variable_circle_root_from_two_non_rigid"),
-                0x58_cc10,
-                "G.7",
-            ),
+            0 => r_c_pp(b0, b1),
+            1 => r_c_pl(b0, b1),
+            28 => r_c_pl(b1, b0),
+            // `DCM2_r_c_ll` (0x2e1fb0) gives 0.
+            29 => 0,
+            3 | 31 if n1 == 2 => gtpa(),
+            84 | 85 if n0 == 2 => gtpa(),
+            1568 | 1569 => r_p_p(b0),
+            1596 | 1597 => r_p_l(b0, None),
+            3136 | 3164 => r_p_p(b1),
+            3137 | 3165 => r_p_l(b1, None),
+            3 | 31 | 84 | 85 | 87 | 1571 | 1599 | 1652 | 1653 | 1655 | 3139 | 3167 | 3220 | 3221 | 3223 | 4704
+            | 4705 | 4707 | 4732 | 4733 | 4735 | 4788 | 4789 | 4791 => self.root_from_two_rigid(0, 1),
+            _ => -1,
         }
     }
 
@@ -740,6 +796,22 @@ mod tests {
         b.order = false;
         b.to_centre = false;
         b
+    }
+
+    /// `DCM2_r_c_pp` for the circle (0, 0) with the radius 1 and the points (3, 0) and (0, −2) outside: v1 = 2 and
+    /// v2 = 1, thus w = 1 − 13 is less than −L. ((−√13 − 2) − 1)·0.5 + L is not more than 1, thus no far bit, and the
+    /// root is the root of `DCM2_r_2d`.
+    #[test]
+    fn r_c_pp_with_no_far_bit_is_the_root_of_r_2d() {
+        let pair = || {
+            (
+                on_circle(0.0, 0.0, 1.0, point(3.0, 0.0), ConstraintKind::COINCIDENT),
+                on_circle(0.0, 0.0, 1.0, point(0.0, -2.0), ConstraintKind::COINCIDENT),
+            )
+        };
+        let (mut a1, mut a2) = pair();
+        let (mut c1, mut c2) = pair();
+        assert_eq!(r_c_pp(&mut a1, &mut a2), r_2d(&mut c1, &mut c2, false, None));
     }
 
     /// `DCM2_s_c_pp` for the circle (0, 0) with the radius 1 and two COINCIDENT points. The root 70 has the signs
