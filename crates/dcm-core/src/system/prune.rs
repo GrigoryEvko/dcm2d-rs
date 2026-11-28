@@ -345,7 +345,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(2) {
             return false;
         }
-        self.guard_pattern_implies_coincident(p);
+        let _ = self.pattern_implies_coincident(p, false);
         // The 13 tests of the lines 1935 to 2019, then `DCM2_prune_constrained_to_fixed` (line 2026) and its reads of
         // the part children ([`Self::constrained_to_fixed_reads`]), then the tests of the lines 2028 to 2191.
         if self.abort_tests(13) {
@@ -507,7 +507,7 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         again(self.prune_implied_circle_on_curve(p, true))?;
         self.aborts(3)?;
-        self.guard_pattern_implies_coincident(p);
+        again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
         self.guard_imply_identical_patterns(p);
         self.aborts(1)?;
