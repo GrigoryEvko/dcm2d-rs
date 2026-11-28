@@ -129,8 +129,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the recursion budget (+2672), for a variable g node (0xb7fb60), a set g node (0x95cbd0), a d node with a
-    /// variable (+128), a parameter node (type 46 or bit 4 of +296), and for a dragged node in a partition with an
-    /// EQUAL_DISTANCE (task K.5).
+    /// variable (+128), a p node with terms (the list +136) on the pair of a bond, and for a dragged node in a partition
+    /// with an EQUAL_DISTANCE (task K.5).
     pub fn set_depth(
         &mut self,
         g: Id<GNode>,
@@ -192,10 +192,13 @@ impl<F: Application> System<F> {
             );
             let other = self.partner(h);
             self.set_depth(other, next, Some(origin), rc, level + 1);
-            let node = &self.d_nodes[dn];
+            // `DCM2_g_node::parameter_node(h)` (0x854f50) of the partner and the pair bond: only a p node with terms
+            // (the list +136) walks the e nodes of the terms (decompiled lines 130 thru 180).
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let p_node = self.parameter_node_of_bond(other, pair);
             assert!(
-                node.kind.0 != 46 && node.flags & 0x10 == 0,
-                "the parameter nodes of set_depth (parameter_node, 0x854f50) come with task K.5"
+                p_node.is_none_or(|p| self.p_nodes.nodes[p].terms.is_empty()),
+                "the terms of a p node in set_depth (0x431690) come with task K.5"
             );
         }
         if let Some(list) = self.g_nodes[g].radius_bonds {
@@ -219,12 +222,18 @@ impl<F: Application> System<F> {
 
     /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
     /// (two lines that are not parallel) writes 0.0. A circle measures from its centre (slot 169, `value(true)`), as a
-    /// point does. O(1).
+    /// point does. A spline end uses `System::spline_measured_distance` of the module `spline_measure`. O(1).
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, or a circle (task K.5).
+    /// For a geometry that is not a point, a line, a circle, or a spline (task K.5).
     fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        if [origin, g]
+            .iter()
+            .any(|&x| self.geometry(x).kind == GeometryKind::SPLINE)
+        {
+            return self.spline_measured_distance(origin, g);
+        }
         let value = |g: Id<GNode>| -> GeometryValue {
             let kind = self.geometry(g).kind;
             if kind == GeometryKind::CIRCLE {

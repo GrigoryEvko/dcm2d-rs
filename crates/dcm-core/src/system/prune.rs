@@ -357,11 +357,11 @@ impl<F: Application> System<F> {
         if self.abort_tests(4 + usize::from(!best) + 1) {
             return false;
         }
-        self.guard_prune_between_parametric_bonds(self.partitions[p].dimensions);
+        let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);
         if self.abort_tests(1) {
             return false;
         }
-        self.guard_prune_between_parametric_bonds(self.partitions[p].system_dimensions);
+        let _ = self.prune_between_parametric_bonds(self.partitions[p].system_dimensions);
         if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }

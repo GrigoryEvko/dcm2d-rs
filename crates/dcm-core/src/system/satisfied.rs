@@ -94,7 +94,7 @@ impl<F: Application> System<F> {
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
     /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15), PATTERNED_2D
-    /// (26) of two points, and PATT2D_EQ_LINK (63).
+    /// (26) of two points, PARAMETER_VALUE (46), and PATT2D_EQ_LINK (63).
     ///
     /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
@@ -105,7 +105,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 26 | 63 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 26 | 46 | 63 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -115,7 +115,8 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// SYMMETRIC uses [`Self::symmetric_satisfied`] (0x401960), and EQUAL_DISTANCE uses
-    /// [`Self::equal_distance_satisfied`] (0x462f00). The other types use the base function (0x40f150):
+    /// [`Self::equal_distance_satisfied`] (0x462f00). PARAMETER_VALUE and a COINCIDENT with a spline end use the cases of
+    /// the module `spline_satisfied`. The other types use the base function (0x40f150):
     ///
     /// | Type | Measure m | Result |
     /// |---|---|---|
@@ -147,6 +148,7 @@ impl<F: Application> System<F> {
         match node.kind.0 {
             9 => return self.symmetric_satisfied(d),
             13 => return self.equal_distance_satisfied(d),
+            46 => return self.parameter_value_satisfied(d),
             15 | 63 => {
                 assert!(
                     node.equal.is_none(),
@@ -324,6 +326,9 @@ impl<F: Application> System<F> {
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
+        if kinds.contains(&GeometryKind::SPLINE) {
+            return self.spline_coincident_satisfied(d, t);
+        }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
         let root = node.circle_roots[1];
         // An ellipse end has a help parameter, thus `DCM2_dm_distance` does not go to `DCM2_m_1d`.
