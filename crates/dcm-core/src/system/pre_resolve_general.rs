@@ -131,9 +131,11 @@ impl<F: Application> System<F> {
         self.prg_sort_candidates(&mut candidates);
         self.reset_int(unknown);
         let mut flag_c: HashSet<Id<GNode>> = candidates.iter().copied().collect();
+        // The flag v363 (made at 0x86236b, decompiled line 952) lives for all the candidates of the call.
+        let mut pp_aligned = HashSet::new();
         while let Some(g) = candidates.pop() {
             flag_c.remove(&g);
-            let Some((next, second)) = self.prg_pre_resolve_nodes(g, level) else {
+            let Some((next, second)) = self.prg_pre_resolve_nodes_with(g, level, &mut pp_aligned) else {
                 continue;
             };
             for x in std::iter::once(next).chain(second) {
@@ -260,6 +262,22 @@ impl<F: Application> System<F> {
     /// one or three kept bonds, for a kept CONCENTRIC with a pattern node, and where [`Self::prg_circle_kept`],
     /// [`Self::prg_two_kept`], and [`Self::prg_pruned_bonds`] panic: task B.4.
     pub fn prg_candidate_data(&self, g: Id<GNode>, level: i32) -> Option<PrgCandidate> {
+        self.prg_candidate_data_with(g, level, &mut HashSet::new())
+    }
+
+    /// The test of one candidate `g` (refer to [`Self::prg_candidate_data`]), with the d nodes of the flag `v363`
+    /// (`pp_aligned`) of this call of `DCM2_pre_resolve_general`: refer to [`Self::prg_pruned_bonds_with`]. O(b) in
+    /// the bonds of `g`, plus the search of [`Self::prg_pruned_bonds_with`].
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::prg_candidate_data`] panics: task B.4.
+    pub fn prg_candidate_data_with(
+        &self,
+        g: Id<GNode>,
+        level: i32,
+        pp_aligned: &mut HashSet<Id<DNode>>,
+    ) -> Option<PrgCandidate> {
         if self.g_status(g) == 2 || self.bond_lists[self.g_nodes[g].bonds].is_empty() {
             return None;
         }
@@ -304,11 +322,11 @@ impl<F: Application> System<F> {
                  1330) comes with task B.4"
             );
         }
-        let pruned = self.prg_pruned_bonds(d, &pruned)?;
+        let pruned = self.prg_pruned_bonds_with(d, constraint, &pruned, level, pp_aligned)?;
         Some(PrgCandidate {
             kept: d,
-            constraint,
-            pruned,
+            constraint: pruned.constraint,
+            pruned: pruned.stack,
         })
     }
 
@@ -367,7 +385,23 @@ impl<F: Application> System<F> {
     /// node (the other slots 185), and for a line with an identity that is not a linear pattern d node (slot 268 of
     /// that d node): task B.4.
     pub fn prg_pre_resolve_nodes(&mut self, g: Id<GNode>, level: i32) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
-        let candidate = self.prg_candidate_data(g, level)?;
+        self.prg_pre_resolve_nodes_with(g, level, &mut HashSet::new())
+    }
+
+    /// The pre-resolve of one candidate `g` (refer to [`Self::prg_pre_resolve_nodes`]), with the d nodes of the flag
+    /// `v363` (`pp_aligned`) of this call of `DCM2_pre_resolve_general`. O(b) in the bonds of `g`, plus the search of
+    /// [`Self::prg_pruned_bonds_with`].
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::prg_pre_resolve_nodes`] panics: task B.4.
+    pub fn prg_pre_resolve_nodes_with(
+        &mut self,
+        g: Id<GNode>,
+        level: i32,
+        pp_aligned: &mut HashSet<Id<DNode>>,
+    ) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
+        let candidate = self.prg_candidate_data_with(g, level, pp_aligned)?;
         let d = candidate.kept;
         self.prg_prune_pruned(g, &candidate.pruned);
         self.do_pre_resolve_g_with_roots(g, true);
