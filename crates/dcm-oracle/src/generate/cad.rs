@@ -6,7 +6,8 @@
 //! frees geometry:
 //!
 //! - The profile [`Profile::Oracle`] with the callbacks of [`CALLBACKS`]. Thus the library sends the status callbacks
-//!   of the test application, which COMSOL does not register. The query callbacks keep the defaults of the library.
+//!   of the test application, which COMSOL does not register. The query callbacks keep the defaults of the library,
+//!   and the behaviours of [`super::host`] change them.
 //! - The primitives: line segments and polygons as in COMSOL, circles and arcs with a center point, ellipses with a
 //!   center point, splines of control points, and interpolating splines through points. Most sketches of 8
 //!   geometries or more also have a frame: a fixed origin and two fixed axes.
@@ -839,13 +840,22 @@ impl Sketch {
         } else {
             "DCM_DT_GENERAL"
         };
-        for k in 1..=self.rng.between(2, 6) {
+        let moves = self.rng.between(2, 6);
+        // A radius drag grows the circle, or shrinks it to the radius zero at the last move, as a user drags a circle
+        // to a point. Sometimes the last move goes past zero, which can invert the circle.
+        let shrink = self.rng.chance(0.5);
+        let past = shrink && self.rng.chance(0.3);
+        for k in 1..=moves {
             let drag = match motion {
                 Motion::Radius(radius) => Drag {
                     id,
                     transformation: name("DCM_DT_RADIUS"),
                     matrix: IDENTITY,
-                    value: radius * (1.0 + 0.04 * k as f64),
+                    value: match (shrink, past && k == moves) {
+                        (true, true) => -0.1 * radius,
+                        (true, false) => radius * (1.0 - k as f64 / moves as f64),
+                        (false, _) => radius * (1.0 + 0.04 * k as f64),
+                    },
                 },
                 Motion::Turn(c) => Drag {
                     id,

@@ -4,10 +4,10 @@
 //! Usage:
 //!
 //! ```text
-//! fuzz [--seeds A..B] [--size N] [--profile P] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz [--seeds A..B] [--size N] [--profile P] [--hosts H,...] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --exact [--seeds A..B] [--size N] [--profile P] [--jobs J] [--timeout SECONDS]
-//! fuzz --print SEED [--size N] [--profile P]
+//! fuzz --print SEED [--size N] [--profile P] [--host H]
 //! fuzz --print-exact SEED [--size N] [--profile P]
 //! ```
 //!
@@ -16,9 +16,13 @@
 //! `--profile` selects the profile of the generator: `comsol` (the default) or `cad` (refer to
 //! `dcm_oracle::generate::GeneratorProfile`).
 //!
+//! `--hosts` gives the behaviours of the host as a list with commas, or `all` (refer to
+//! `dcm_oracle::generate::host::Host`). The driver plays each model with each behaviour that changes a scenario of
+//! the profile, and the summary gives the classes of each behaviour. The default is `base`.
+//!
 //! The defaults are the seeds `0..100`, the size 30, 16 jobs, the directory `/tmp/dcmgen`, and 60 seconds. The driver
-//! starts itself for each model as a child process with `--one SEED --size N --profile P` (or `--file PATH`), with the
-//! time limit.
+//! starts itself for each model as a child process with `--one SEED --size N --profile P --host H` (or
+//! `--file PATH`), with the time limit.
 //! The child plays the model on the original and on the port, writes `original done` after the run of the original, and
 //! writes `outcome JSON` at the end. The original can crash or hang, thus a child that stops with no outcome or reaches
 //! the time limit gives the class `original_failed` before the mark, and `port_failed` or `port_hang` after it.
@@ -45,10 +49,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use dcm_oracle::generate::host::Host;
 use dcm_oracle::generate::run::{
-    Class, Outcome, Summary, child_class, install_panic_hook, ranked, run_scenario, run_seed_with,
+    Class, Outcome, Summary, Variant, child_class, install_panic_hook, ranked, run_scenario, run_seed_with,
 };
-use dcm_oracle::generate::{GeneratorProfile, generate, generate_exact_with, generate_with};
+use dcm_oracle::generate::{GeneratorProfile, generate, generate_exact_with};
 use dcm_oracle::log::Entry;
 use dcm_oracle::scenario::{EnumValue, Step};
 use dcm_oracle::{Runner, Scenario, acquire};
@@ -74,6 +79,8 @@ struct Arguments {
     size: usize,
     /// The profile of the generator
     profile: GeneratorProfile,
+    /// The behaviours of the host
+    hosts: Vec<Host>,
     /// The number of child processes at the same time
     jobs: usize,
     /// The output directory
@@ -110,6 +117,14 @@ fn profile(text: &str) -> Result<GeneratorProfile, String> {
     })
 }
 
+/// Return the behaviour of the host of a name, or an error that gives the names.
+fn host(text: &str) -> Result<Host, String> {
+    Host::parse(text).ok_or_else(|| {
+        let names: Vec<&str> = Host::ALL.iter().map(|h| h.name()).collect();
+        format!("the host {text:?} is not known. Use one of: {}", names.join(", "))
+    })
+}
+
 /// Return the value after the option `option` in the arguments of a child, or `None`. O(n) in the arguments.
 fn option_value<'a>(arguments: &'a [String], option: &str) -> Option<&'a str> {
     arguments
@@ -125,6 +140,7 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         seeds: (0, 100),
         size: 30,
         profile: GeneratorProfile::Comsol,
+        hosts: vec![Host::Base],
         jobs: 16,
         out: PathBuf::from("/tmp/dcmgen"),
         timeout: Duration::from_secs(60),
@@ -150,6 +166,15 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
             }
             "--profile" => {
                 parsed.profile = profile(value(arguments, index, option)?)?;
+                index += 1;
+            }
+            "--hosts" => {
+                let text = value(arguments, index, option)?;
+                parsed.hosts = if text == "all" {
+                    Host::ALL.to_vec()
+                } else {
+                    text.split(',').map(host).collect::<Result<_, _>>()?
+                };
                 index += 1;
             }
             "--jobs" => {
@@ -182,8 +207,8 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
 /// One model for a child process.
 #[derive(Clone, Debug)]
 enum Job {
-    /// A generated model
-    Seed(u64),
+    /// A generated model with a behaviour of the host
+    Seed(u64, Host),
     /// A scenario file
     File(PathBuf),
 }
@@ -210,10 +235,10 @@ struct Running {
 fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
     let mut command = Command::new(std::env::current_exe()?);
     match &job {
-        Job::Seed(seed) => {
+        Job::Seed(seed, host) => {
             let mode = if arguments.exact { "--exact-one" } else { "--one" };
             command.args([mode, &seed.to_string(), "--size", &arguments.size.to_string()]);
-            command.args(["--profile", arguments.profile.name()]);
+            command.args(["--profile", arguments.profile.name(), "--host", host.name()]);
         }
         Job::File(path) => {
             command.arg("--file").arg(path);
@@ -264,7 +289,13 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
 /// Return the outcome of a job with a class that the driver gives.
 fn driver_outcome(job: &Job, arguments: &Arguments, class: Class) -> Outcome {
     match job {
-        Job::Seed(seed) => Outcome::without_run_with(arguments.profile, *seed, arguments.size, class),
+        Job::Seed(seed, host) => {
+            let variant = Variant {
+                profile: arguments.profile,
+                host: *host,
+            };
+            Outcome::without_run_with(variant, *seed, arguments.size, class)
+        }
         Job::File(path) => match Scenario::read(path) {
             Ok(scenario) => Outcome::for_scenario(&scenario, class),
             Err(_) => Outcome::for_scenario(&generate(0, 3), class),
@@ -324,10 +355,25 @@ fn run_jobs(
     }
 }
 
+/// Return the jobs of the seeds: each seed with each behaviour of the host that changes a scenario of the profile, or
+/// with the base behaviour only. O(s·h) for s seeds and h behaviours.
+fn seed_jobs(arguments: &Arguments) -> Vec<Job> {
+    let application = arguments.profile.application();
+    let hosts: Vec<Host> = arguments
+        .hosts
+        .iter()
+        .copied()
+        .filter(|host| host.applies_to(application))
+        .collect();
+    (arguments.seeds.0..arguments.seeds.1)
+        .flat_map(|seed| hosts.iter().map(move |host| Job::Seed(seed, *host)))
+        .collect()
+}
+
 /// The parent process of the differential mode: run the jobs, write the results, and print the summary.
 fn differential(arguments: &Arguments) -> Result<(), String> {
     let jobs: Vec<Job> = if arguments.files.is_empty() {
-        (arguments.seeds.0..arguments.seeds.1).map(Job::Seed).collect()
+        seed_jobs(arguments)
     } else {
         arguments.files.iter().cloned().map(Job::File).collect()
     };
@@ -380,6 +426,11 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
         .map_err(|error| format!("cannot write the summary into {}: {error}", arguments.out.display()))?;
     println!("{} models in {:.0} s", summary.models, start.elapsed().as_secs_f64());
     println!("classes: {:?}", summary.classes);
+    if summary.hosts.len() > 1 {
+        for (name, classes) in &summary.hosts {
+            println!("  host {name}: {classes:?}");
+        }
+    }
     for (title, groups, top) in [
         ("stops", &summary.stops, 20),
         ("differences", &summary.differences, 10),
@@ -472,7 +523,9 @@ fn exact_child(profile: GeneratorProfile, seed: u64, size: usize) -> Result<Stri
 /// The parent process of the exact mode: run the jobs, and print for each dimension type the number of models and the
 /// number of models with a move of more than 1e-9.
 fn exact(arguments: &Arguments) -> Result<(), String> {
-    let jobs = (arguments.seeds.0..arguments.seeds.1).map(Job::Seed).collect();
+    let jobs = (arguments.seeds.0..arguments.seeds.1)
+        .map(|seed| Job::Seed(seed, Host::Base))
+        .collect();
     let mut table: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     let mut moved = Vec::new();
     let mut failed = 0;
@@ -490,7 +543,7 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
             row[0] += 1;
             row[1] += usize::from(moves);
         }
-        if moves && let Job::Seed(seed) = job {
+        if moves && let Job::Seed(seed, _) = job {
             moved.push((*seed, most, geometry));
         }
     })
@@ -508,14 +561,14 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
 }
 
 /// The child of the differential mode: play one model and write the mark and the outcome.
-fn child(profile: GeneratorProfile, seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
+fn child(variant: Variant, seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
     install_panic_hook();
     let mark = || {
         println!("{ORIGINAL_DONE}");
         let _ = std::io::stdout().flush();
     };
     let outcome = match (seed, file) {
-        (Some(seed), _) => run_seed_with(profile, seed, size, mark),
+        (Some(seed), _) => run_seed_with(variant, seed, size, mark),
         (None, Some(path)) => {
             let scenario = Scenario::read(path).map_err(|e| e.to_string())?;
             run_scenario(&scenario, mark)
@@ -538,23 +591,27 @@ fn main() -> ExitCode {
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(30);
             let chosen = option_value(&arguments, "--profile").map_or(Ok(GeneratorProfile::Comsol), profile);
+            let behaviour = option_value(&arguments, "--host").map_or(Ok(Host::Base), host);
+            let chosen = chosen.and_then(|profile| behaviour.map(|host| Variant { profile, host }));
             match (mode, seed, chosen) {
                 (_, _, Err(error)) => Err(error),
                 (_, None, _) => Err(format!("give the seed after {mode}")),
                 ("--one", Some(seed), Ok(chosen)) => child(chosen, Some(seed), size, None),
-                ("--print", Some(seed), Ok(chosen)) => serde_json::to_string_pretty(&generate_with(chosen, seed, size))
+                ("--print", Some(seed), Ok(chosen)) => serde_json::to_string_pretty(&chosen.scenario(seed, size))
                     .map(|text| println!("{text}"))
                     .map_err(|error| error.to_string()),
                 ("--print-exact", Some(seed), Ok(chosen)) => {
-                    serde_json::to_string_pretty(&generate_exact_with(chosen, seed, size))
+                    serde_json::to_string_pretty(&generate_exact_with(chosen.profile, seed, size))
                         .map(|text| println!("{text}"))
                         .map_err(|error| error.to_string())
                 }
-                (_, Some(seed), Ok(chosen)) => exact_child(chosen, seed, size).map(|line| println!("{EXACT}{line}")),
+                (_, Some(seed), Ok(chosen)) => {
+                    exact_child(chosen.profile, seed, size).map(|line| println!("{EXACT}{line}"))
+                }
             }
         }
         Some("--file") => match arguments.get(1) {
-            Some(path) => child(GeneratorProfile::Comsol, None, 0, Some(Path::new(path))),
+            Some(path) => child(Variant::default(), None, 0, Some(Path::new(path))),
             None => Err("give the path after --file".to_owned()),
         },
         _ => parse(&arguments).and_then(|parsed| {

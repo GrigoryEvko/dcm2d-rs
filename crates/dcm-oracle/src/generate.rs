@@ -36,6 +36,7 @@ use serde::{Deserialize, Serialize};
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
 
 pub mod cad;
+pub mod host;
 pub mod run;
 
 /// The kind of session that the generator makes.
