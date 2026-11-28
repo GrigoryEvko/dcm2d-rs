@@ -308,22 +308,21 @@ impl<F: Application> System<F> {
     /// 3. After each bond: more than 5 constraints, two of the types 1, 4, and 5, or two of a radius gives 0.
     /// 4. The end: the tests of the decompiled lines 239 to 294 give 4, 3, 0, or `locally_resolvable`.
     ///
-    /// `locally_resolvable(alt, 0)` (0x9095e0) is 0, unless `min_dist_ineq_resolvable` gives 31.
+    /// `locally_resolvable(alt, 0)` (0x9095e0) of an ellipse is `locally_numerical_resolvable(0)` (0x909090). Measured
+    /// with `gdb` in the generated CAD model of seed 12854: `star_set_resolvable`, `partial_star_resolvable`, and
+    /// `rigid_dist_rearrangement_resolvable` give 0, and `locally_numerical_resolvable` gives 23.
     ///
     /// # Panics
     ///
     /// For the d node types 15, 24, 40, 42, 46, 64, and 71, for two position constraints with all the partners of
-    /// the line test (`line_through_points`, task B.3), and for the code 31 of `min_dist_ineq_resolvable` (task N.3).
+    /// the line test (`line_through_points`, task B.3), and for the panics of `locally_numerical_resolvable`.
     #[must_use]
     pub(crate) fn ellipse_resolvable(&self, g: Id<GNode>) -> i32 {
-        let locally = |s: &Self| {
-            assert!(
-                s.min_dist_ineq_resolvable(g) == 0,
-                "the code 31 of min_dist_ineq_resolvable in DCM2_g_node::ellipse_resolvable (0x9096c0) comes with task \
-                 N.3"
-            );
-            0
-        };
+        // `locally_resolvable(alt, 0)` (0x9095e0) of an ellipse: `star_set_resolvable`, `partial_star_resolvable`,
+        // slot 262 (`equal_distance_chain_resolvable`, 0x471750), and `rigid_dist_rearrangement_resolvable` give 0 for
+        // the type 3, and the code 13 test needs the types 1, 2, or 12. Then `locally_numerical_resolvable(0)`, and
+        // `arc_height_resolvable` and `min_dist_ineq_resolvable` give 0 for the type 3.
+        let locally = |s: &Self| s.locally_numerical_resolvable(g, 0);
         let node = &self.g_nodes[g];
         // v7 and v8: one MAJOR_RADIUS and one MINOR_RADIUS. v6: the constraint count.
         let (mut major, mut minor, mut n) = (0, 0, 0);
@@ -1031,6 +1030,31 @@ mod tests {
         // A second MAJOR_RADIUS gives 0.
         s.add_r(AppPtr::from_addr(13), e).expect("a major radius");
         assert_eq!(s.ellipse_resolvable(e), 0);
+    }
+
+    #[test]
+    fn a_concentric_a_coincident_and_a_radius_give_the_code_of_the_local_subdiagram() {
+        // The configuration of the generated CAD model of seed 12854 (measured with gdb): a free point concentric
+        // with the ellipse, a fixed point on it, and a MAJOR_RADIUS. `locally_numerical_resolvable(0)` gives 23.
+        use dcm_types::enums::DType;
+        let mut s = system();
+        s.app.shapes.insert(2, Shape::Point([1.0, 0.5]));
+        s.app.shapes.insert(3, Shape::Point([4.0, 0.5]));
+        s.app.dimensions.insert(10, (DType::Concentric, 0.0));
+        s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(12, (DType::MajorRadius, 3.0));
+        s.app.help_parameters.borrow_mut().insert((11, 1), 0.5);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let centre = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let on = s.add_g(AppPtr::from_addr(3)).expect("a point");
+        s.fix(on);
+        s.add_d(AppPtr::from_addr(10), centre, e).expect("a concentric");
+        s.add_d(AppPtr::from_addr(11), on, e).expect("a coincident");
+        // Without a radius, the concentric and the coincident give 4.
+        assert_eq!(s.ellipse_resolvable(e), 4);
+        s.add_r(AppPtr::from_addr(12), e).expect("a major radius");
+        assert_eq!(s.ellipse_resolvable(e), s.locally_numerical_resolvable(e, 0));
+        assert_eq!(s.ellipse_resolvable(e), 23);
     }
 
     #[test]

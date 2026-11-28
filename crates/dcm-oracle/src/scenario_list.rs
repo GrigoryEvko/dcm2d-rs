@@ -13,6 +13,7 @@
 macro_rules! for_each_scenario {
     ($callback:ident) => {
         $callback!(
+            b3_cad_concentric_ellipse,
             b3_comsol_replace_spline,
             b3_comsol_spline,
             b3_ellipse_point_radii,

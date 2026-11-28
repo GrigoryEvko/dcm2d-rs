@@ -1325,11 +1325,13 @@ mod tests {
     }
 
     /// The p node statuses of `set_solved_statuses` have a port for a spline only: the solve of an ellipse with a p
-    /// node stops in `values_differ`.
+    /// node stops in `values_differ`. The test erases the second COINCIDENT, because an ellipse with two points on it
+    /// gives the code 23 of the local subdiagram (`ellipse_resolvable`, 0x9096c0), which has no port for an ellipse.
     #[test]
     #[should_panic(expected = "DCM2_p_node::values_differ of a p node on the geometry type 3 (0x8534c0)")]
     fn a_solve_with_a_p_node_on_an_ellipse_stops_in_values_differ() {
-        let (mut s, g, [d10, _]) = ellipse_system();
+        let (mut s, g, [d10, d11]) = ellipse_system();
+        s.erase_d(d11);
         let p = s.partition_of(g[0]);
         // No p node: no stop.
         s.stop_at_p_nodes_in(p, "the walk of partition()", 0x6a_c5a0);
