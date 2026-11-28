@@ -129,7 +129,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::perpendicular(other)` (0x48d0d0): the parallel class (+148) of `a` is not 0, and the sum of the
     /// two classes is 0. O(1).
-    pub(super) fn perpendicular_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn perpendicular_classes(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].classes[0];
         class != 0 && self.g_nodes[b].classes[0].wrapping_add(class) == 0
     }

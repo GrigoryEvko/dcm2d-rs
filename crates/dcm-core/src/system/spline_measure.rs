@@ -6,32 +6,42 @@ use dcm_frustum::app::Application;
 
 use super::System;
 use super::nodes::GNode;
-use crate::construct::spline_root::PN_DEFAULT;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
+use crate::model::spline::{BsCurve, Side};
+
+/// `DCM2_bs2_curve::start()` (0x2c7d90) of `curve`: the point at the knot of the index +128 (the degree p), with the
+/// span −1 of the `DCM2_bs2_parameter`. The span of a parameter at the start knot is the last span of the knots that
+/// are equal to `knots[p]` ([`BsCurve::span_index`] with each side). O(p²) in the degree.
+///
+/// # Panics
+///
+/// For the panics of [`BsCurve::span_index`] and [`BsCurve::evaluate`].
+pub(crate) fn spline_start(curve: &BsCurve) -> Vec2 {
+    let t = curve.knots[curve.degree];
+    let [x, y] = curve.evaluate(curve.span_index(t, Side::Lower), t, 0)[0];
+    Vec2::new(x, y)
+}
 
 impl<F: Application> System<F> {
-    /// `DCM2_spline::value(true)` (slot 169, 0x5dd270) of the spline `g`: `DCM2_bs2_curve::start` (0x2c7d90), the
-    /// point at the knot of the index +128 of the curve (the degree), with the span −1. In an apply state that is not
-    /// 0, `DCM2_geometry::apply_transform_to` (0x5b6f50). O(p²) in the degree.
+    /// `DCM2_spline::value(true)` (slot 169, 0x5dd270) of the spline `g`: [`spline_start`] of the curve (the temporary
+    /// shape +1384, which the port does not have, or the application spline +520). In an apply state that is not 0,
+    /// `DCM2_geometry::apply_transform_to` (0x5b6f50). O(p²) in the degree.
     ///
     /// `gdb` measured `b3_comsol_spline` (step 30): the index 3 and the knot 0.0 of the clamped cubic, thus the first
     /// control point.
     ///
     /// # Panics
     ///
-    /// For the panics of [`crate::construct::geometry::BondGeometry::spline_evaluator`].
+    /// For the panics of [`spline_start`].
     pub(crate) fn spline_value(&self, g: Id<GNode>) -> Vec2 {
         let view = self.bond_globals().view;
-        let geometry = self.bond_geometry(g);
-        let curve = &self.spline(g).curve;
-        let start = curve.knots[curve.degree];
-        let point = geometry.spline_evaluator(&view, start, false, PN_DEFAULT).point;
+        let point = spline_start(&self.spline(g).curve);
         if view.state.0 == 0 {
             point
         } else {
-            geometry.apply_transform_to(point, &view)
+            self.bond_geometry(g).apply_transform_to(point, &view)
         }
     }
 
