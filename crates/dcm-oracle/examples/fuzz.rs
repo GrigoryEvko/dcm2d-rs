@@ -1,0 +1,529 @@
+//! The differential driver of the model generator (task T.2): play generated models on the original and on the port,
+//! class each result, and rank the places where the port stops.
+//!
+//! Usage:
+//!
+//! ```text
+//! fuzz [--seeds A..B] [--size N] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz --exact [--seeds A..B] [--size N] [--jobs J] [--timeout SECONDS]
+//! fuzz --print SEED [--size N]
+//! fuzz --print-exact SEED [--size N]
+//! ```
+//!
+//! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
+//!
+//! The defaults are the seeds `0..100`, the size 30, 16 jobs, the directory `/tmp/dcmgen`, and 60 seconds. The driver
+//! starts itself for each model as a child process with `--one SEED --size N` (or `--file PATH`), with the time limit.
+//! The child plays the model on the original and on the port, writes `original done` after the run of the original, and
+//! writes `outcome JSON` at the end. The original can crash or hang, thus a child that stops with no outcome or reaches
+//! the time limit gives the class `original_failed` before the mark, and `port_failed` or `port_hang` after it.
+//!
+//! The driver writes `summary.tsv`, `summary.json`, and the scenario of the smallest model of each cause into `examples`
+//! (refer to `dcm_oracle::generate::run::Summary::write`). With `--results`, it also writes `results.jsonl`: one
+//! outcome on each line, approximately 600 bytes for each model.
+//!
+//! `--files` plays scenario files, for example `scenarios/*.json`, to check the driver on known results: a scenario that
+//! the port tests pass must not give the class `difference`.
+//!
+//! `--exact` checks the conventions of the generator on the original only: it plays the exact variant of each model
+//! (`dcm_oracle::generate::generate_exact`), with a snapshot before and after the first solve. All constraints and
+//! dimensions of such a model are satisfied, thus a geometry that moves shows a convention of a dimension type that the
+//! generator gives incorrectly. The driver writes, for each dimension type, the number of models and the number of
+//! models with a move.
+
+use std::collections::BTreeMap;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use dcm_oracle::generate::run::{
+    Class, Outcome, Summary, child_class, install_panic_hook, ranked, run_scenario, run_seed,
+};
+use dcm_oracle::generate::{generate, generate_exact};
+use dcm_oracle::log::Entry;
+use dcm_oracle::scenario::{EnumValue, Step};
+use dcm_oracle::{Runner, Scenario, acquire};
+
+/// The mark that a child writes after the run of the original.
+const ORIGINAL_DONE: &str = "original done";
+
+/// The prefix of the line of the outcome of a child.
+const OUTCOME: &str = "outcome ";
+
+/// The prefix of the line of the result of a child in the exact mode.
+const EXACT: &str = "exact ";
+
+/// The number of characters of the standard error stream of a child that an outcome keeps.
+const STDERR_TAIL: usize = 600;
+
+/// The arguments of the driver.
+#[derive(Debug)]
+struct Arguments {
+    /// The first seed and the end of the seeds, not included
+    seeds: (u64, u64),
+    /// The size of the models
+    size: usize,
+    /// The number of child processes at the same time
+    jobs: usize,
+    /// The output directory
+    out: PathBuf,
+    /// The time limit of a child
+    timeout: Duration,
+    /// The scenario files of `--files`
+    files: Vec<PathBuf>,
+    /// The exact mode
+    exact: bool,
+    /// Write `results.jsonl`
+    results: bool,
+}
+
+/// Return the value after an option, or an error.
+fn value<'a>(arguments: &'a [String], index: usize, option: &str) -> Result<&'a str, String> {
+    arguments
+        .get(index + 1)
+        .map(String::as_str)
+        .ok_or_else(|| format!("the option {option} needs a value"))
+}
+
+/// Return a number from a text, or an error that names the option.
+fn number<T: std::str::FromStr>(text: &str, option: &str) -> Result<T, String> {
+    text.parse()
+        .map_err(|_| format!("the value {text:?} of {option} is not a correct number"))
+}
+
+/// Read the arguments of the parent process. O(n) in the arguments.
+fn parse(arguments: &[String]) -> Result<Arguments, String> {
+    let mut parsed = Arguments {
+        seeds: (0, 100),
+        size: 30,
+        jobs: 16,
+        out: PathBuf::from("/tmp/dcmgen"),
+        timeout: Duration::from_secs(60),
+        files: Vec::new(),
+        exact: false,
+        results: false,
+    };
+    let mut index = 0;
+    while index < arguments.len() {
+        let option = arguments[index].as_str();
+        match option {
+            "--seeds" => {
+                let text = value(arguments, index, option)?;
+                let (a, b) = text
+                    .split_once("..")
+                    .ok_or_else(|| format!("give the seeds as A..B, not {text:?}"))?;
+                parsed.seeds = (number(a, option)?, number(b, option)?);
+                index += 1;
+            }
+            "--size" => {
+                parsed.size = number(value(arguments, index, option)?, option)?;
+                index += 1;
+            }
+            "--jobs" => {
+                parsed.jobs = number::<usize>(value(arguments, index, option)?, option)?.max(1);
+                index += 1;
+            }
+            "--out" => {
+                parsed.out = PathBuf::from(value(arguments, index, option)?);
+                index += 1;
+            }
+            "--timeout" => {
+                parsed.timeout = Duration::from_secs(number(value(arguments, index, option)?, option)?);
+                index += 1;
+            }
+            "--exact" => parsed.exact = true,
+            "--results" => parsed.results = true,
+            "--files" => {
+                while let Some(path) = arguments.get(index + 1).filter(|a| !a.starts_with("--")) {
+                    parsed.files.push(PathBuf::from(path));
+                    index += 1;
+                }
+            }
+            other => return Err(format!("the option {other:?} is not known")),
+        }
+        index += 1;
+    }
+    Ok(parsed)
+}
+
+/// One model for a child process.
+#[derive(Clone, Debug)]
+enum Job {
+    /// A generated model
+    Seed(u64),
+    /// A scenario file
+    File(PathBuf),
+}
+
+/// A child process that runs.
+struct Running {
+    /// The model
+    job: Job,
+    /// The process
+    child: Child,
+    /// The start time
+    start: Instant,
+    /// Set when the child wrote [`ORIGINAL_DONE`]
+    original_done: Arc<AtomicBool>,
+    /// The result line of the child, without its prefix
+    result: Arc<Mutex<Option<String>>>,
+    /// The reader of the standard output stream
+    stdout: JoinHandle<()>,
+    /// The reader of the standard error stream, which gives the last characters
+    stderr: JoinHandle<String>,
+}
+
+/// Start a child process for a job.
+fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
+    let mut command = Command::new(std::env::current_exe()?);
+    match &job {
+        Job::Seed(seed) => {
+            let mode = if arguments.exact { "--exact-one" } else { "--one" };
+            command.args([mode, &seed.to_string(), "--size", &arguments.size.to_string()]);
+        }
+        Job::File(path) => {
+            command.arg("--file").arg(path);
+        }
+    }
+    let mut child = command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let original_done = Arc::new(AtomicBool::new(false));
+    let result = Arc::new(Mutex::new(None));
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| std::io::Error::other("the child has no standard output stream"))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| std::io::Error::other("the child has no standard error stream"))?;
+    let (done, line_result) = (Arc::clone(&original_done), Arc::clone(&result));
+    let stdout = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if line == ORIGINAL_DONE {
+                done.store(true, Ordering::SeqCst);
+            } else if let Some(text) = line.strip_prefix(OUTCOME).or_else(|| line.strip_prefix(EXACT)) {
+                *line_result.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
+            }
+        }
+    });
+    let stderr = std::thread::spawn(move || {
+        let mut text = String::new();
+        let _ = BufReader::new(stderr).read_to_string(&mut text);
+        let skip = text.chars().count().saturating_sub(STDERR_TAIL);
+        text.chars().skip(skip).collect()
+    });
+    Ok(Running {
+        job,
+        child,
+        start: Instant::now(),
+        original_done,
+        result,
+        stdout,
+        stderr,
+    })
+}
+
+/// Return the outcome of a job with a class that the driver gives.
+fn driver_outcome(job: &Job, size: usize, class: Class) -> Outcome {
+    match job {
+        Job::Seed(seed) => Outcome::without_run(*seed, size, class),
+        Job::File(path) => match Scenario::read(path) {
+            Ok(scenario) => Outcome::for_scenario(&scenario, class),
+            Err(_) => Outcome::for_scenario(&generate(0, 3), class),
+        },
+    }
+}
+
+/// Wait for the readers of a child that stopped, and give its result: the result line, or the class of a child with no
+/// result. `status` is `None` if the child reached the time limit.
+fn finish(running: Running, status: Option<ExitStatus>, arguments: &Arguments) -> Result<String, Box<Outcome>> {
+    let _ = running.stdout.join();
+    let stderr = running.stderr.join().unwrap_or_default();
+    if let Some(text) = running.result.lock().unwrap_or_else(PoisonError::into_inner).take() {
+        return Ok(text);
+    }
+    let done = running.original_done.load(Ordering::SeqCst);
+    let exit = status.map(|status| status.to_string());
+    let class = child_class(exit.as_deref(), done, arguments.timeout.as_secs(), &stderr);
+    Err(Box::new(driver_outcome(&running.job, arguments.size, class)))
+}
+
+/// Run the jobs in child processes, `arguments.jobs` at the same time, and call `done` with the result of each job.
+/// O(n) in the jobs, plus the runs.
+fn run_jobs(
+    jobs: Vec<Job>,
+    arguments: &Arguments,
+    mut done: impl FnMut(&Job, Result<String, Box<Outcome>>),
+) -> std::io::Result<()> {
+    let mut pending = jobs.into_iter();
+    let mut running: Vec<Running> = Vec::new();
+    loop {
+        while running.len() < arguments.jobs {
+            let Some(job) = pending.next() else { break };
+            running.push(spawn(job, arguments)?);
+        }
+        if running.is_empty() {
+            return Ok(());
+        }
+        let mut index = 0;
+        while index < running.len() {
+            let status = running[index].child.try_wait()?;
+            if let Some(status) = status {
+                let item = running.swap_remove(index);
+                let job = item.job.clone();
+                done(&job, finish(item, Some(status), arguments));
+            } else if running[index].start.elapsed() > arguments.timeout {
+                let mut item = running.swap_remove(index);
+                let _ = item.child.kill();
+                let _ = item.child.wait();
+                let job = item.job.clone();
+                done(&job, finish(item, None, arguments));
+            } else {
+                index += 1;
+            }
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+/// The parent process of the differential mode: run the jobs, write the results, and print the summary.
+fn differential(arguments: &Arguments) -> Result<(), String> {
+    let jobs: Vec<Job> = if arguments.files.is_empty() {
+        (arguments.seeds.0..arguments.seeds.1).map(Job::Seed).collect()
+    } else {
+        arguments.files.iter().cloned().map(Job::File).collect()
+    };
+    let total = jobs.len();
+    std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
+    let path = arguments.out.join("results.jsonl");
+    let mut results = if arguments.results {
+        Some(std::fs::File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?)
+    } else {
+        None
+    };
+    let mut summary = Summary::default();
+    let start = Instant::now();
+    let mut problem = None;
+    let every = (total / 20).max(100);
+    run_jobs(jobs, arguments, |job, result| {
+        let outcome = result.and_then(|text| {
+            serde_json::from_str::<Outcome>(&text).map_err(|error| {
+                let reason = format!("the outcome of the child is not correct JSON: {error}");
+                Box::new(driver_outcome(job, arguments.size, Class::PortFailed { reason }))
+            })
+        });
+        let outcome = outcome.unwrap_or_else(|outcome| *outcome);
+        summary.add(&outcome);
+        if let Some(file) = results.as_mut() {
+            let written = serde_json::to_string(&outcome)
+                .map_err(|error| format!("cannot write an outcome as JSON: {error}"))
+                .and_then(|line| {
+                    writeln!(file, "{line}").map_err(|error| format!("cannot write {}: {error}", path.display()))
+                });
+            if let Err(error) = written {
+                problem.get_or_insert(error);
+            }
+        }
+        if summary.models % every == 0 || summary.models == total {
+            eprintln!(
+                "{} of {total} models in {:.0} s: {:?}",
+                summary.models,
+                start.elapsed().as_secs_f64(),
+                summary.classes
+            );
+        }
+    })
+    .map_err(|error| format!("cannot run a child process: {error}"))?;
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    summary
+        .write(&arguments.out)
+        .map_err(|error| format!("cannot write the summary into {}: {error}", arguments.out.display()))?;
+    println!("{} models in {:.0} s", summary.models, start.elapsed().as_secs_f64());
+    println!("classes: {:?}", summary.classes);
+    for (title, groups, top) in [
+        ("stops", &summary.stops, 20),
+        ("differences", &summary.differences, 10),
+        ("failures", &summary.failures, 10),
+    ] {
+        println!("{title}: {} keys", groups.len());
+        for group in ranked(groups).into_iter().take(top) {
+            println!(
+                "  {:5}  {}  (seed {}, size {}, {} geometries)",
+                group.count, group.key, group.smallest.seed, group.smallest.size, group.smallest.geometries
+            );
+        }
+    }
+    println!("the summary is in {}", arguments.out.join("summary.tsv").display());
+    Ok(())
+}
+
+/// Return the type names of the dimensions of a scenario.
+fn types(scenario: &Scenario) -> Vec<String> {
+    let mut names: Vec<String> = scenario
+        .dimensions
+        .iter()
+        .filter_map(|d| match &d.d_type {
+            EnumValue::Name(name) => Some(name.clone()),
+            EnumValue::Int(_) => None,
+        })
+        .collect();
+    names.sort();
+    names.dedup();
+    names
+}
+
+/// The child of the exact mode: play the exact model of a seed on the original with a snapshot before and after the
+/// first solve, and return the line `MOVE TYPES`: the largest change of a geometry value, and the dimension types of
+/// the model. O(n) in the entries.
+fn exact_child(seed: u64, size: usize) -> Result<String, String> {
+    let mut scenario = generate_exact(seed, size);
+    let Some(first) = scenario.steps.iter().position(|s| matches!(s, Step::ReEvaluate { .. })) else {
+        return Err("the model has no solve".to_owned());
+    };
+    scenario.steps.insert(first + 1, Step::Snapshot);
+    scenario.steps.insert(first, Step::Snapshot);
+    scenario.steps.truncate(first + 3);
+    let oracle = acquire()
+        .map_err(|e| e.to_string())?
+        .ok_or("the original library is not available")?;
+    let log = Runner::original(&oracle).run(&scenario).map_err(|e| e.to_string())?;
+    let mut frames: Vec<BTreeMap<u32, Vec<f64>>> = Vec::new();
+    let mut in_frame = false;
+    for entry in &log.entries {
+        if let Entry::Geometry { id, values } = entry {
+            if !in_frame {
+                frames.push(BTreeMap::new());
+                in_frame = true;
+            }
+            if let Some(frame) = frames.last_mut() {
+                frame.insert(*id, values.iter().map(|v| v.value()).collect());
+            }
+        } else {
+            in_frame = false;
+        }
+    }
+    let [before, after] = frames.as_slice() else {
+        return Err(format!("the log has {} snapshots, not 2", frames.len()));
+    };
+    let (most, moved) = before
+        .iter()
+        .filter_map(|(id, a)| after.get(id).map(|b| (id, a, b)))
+        .flat_map(|(id, a, b)| a.iter().zip(b).map(move |(x, y)| ((x - y).abs(), *id)))
+        .fold((0.0_f64, 0), |best, item| if item.0 > best.0 { item } else { best });
+    Ok(format!("{most:e} {moved} {}", types(&scenario).join(" ")))
+}
+
+/// The parent process of the exact mode: run the jobs, and print for each dimension type the number of models and the
+/// number of models with a move of more than 1e-9.
+fn exact(arguments: &Arguments) -> Result<(), String> {
+    let jobs = (arguments.seeds.0..arguments.seeds.1).map(Job::Seed).collect();
+    let mut table: BTreeMap<String, [usize; 2]> = BTreeMap::new();
+    let mut moved = Vec::new();
+    let mut failed = 0;
+    run_jobs(jobs, arguments, |job, result| {
+        let Ok(text) = result else {
+            failed += 1;
+            return;
+        };
+        let mut words = text.split(' ');
+        let most: f64 = words.next().and_then(|w| w.parse().ok()).unwrap_or(f64::NAN);
+        let geometry = words.next().unwrap_or("").to_owned();
+        let moves = most.is_nan() || most > 1e-9;
+        for word in words {
+            let row = table.entry(word.to_owned()).or_default();
+            row[0] += 1;
+            row[1] += usize::from(moves);
+        }
+        if moves && let Job::Seed(seed) = job {
+            moved.push((*seed, most, geometry));
+        }
+    })
+    .map_err(|error| format!("cannot run a child process: {error}"))?;
+    println!("type\tmodels\tmoved");
+    for (name, [models, with_move]) in &table {
+        println!("{name}\t{models}\t{with_move}");
+    }
+    moved.sort_by_key(|(seed, ..)| *seed);
+    println!("{} models moved, {failed} failed", moved.len());
+    for (seed, most, geometry) in moved.iter().take(20) {
+        println!("  seed {seed}: the geometry {geometry} moves by {most:e}");
+    }
+    Ok(())
+}
+
+/// The child of the differential mode: play one model and write the mark and the outcome.
+fn child(seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
+    install_panic_hook();
+    let mark = || {
+        println!("{ORIGINAL_DONE}");
+        let _ = std::io::stdout().flush();
+    };
+    let outcome = match (seed, file) {
+        (Some(seed), _) => run_seed(seed, size, mark),
+        (None, Some(path)) => {
+            let scenario = Scenario::read(path).map_err(|e| e.to_string())?;
+            run_scenario(&scenario, mark)
+        }
+        (None, None) => return Err("the child has no model".to_owned()),
+    }
+    .map_err(|error| error.to_string())?;
+    let text = serde_json::to_string(&outcome).map_err(|error| error.to_string())?;
+    println!("{OUTCOME}{text}");
+    Ok(())
+}
+
+/// Read the arguments, and run the parent or a child.
+fn main() -> ExitCode {
+    let arguments: Vec<String> = std::env::args().skip(1).collect();
+    let result = match arguments.first().map(String::as_str) {
+        Some(mode @ ("--one" | "--exact-one" | "--print" | "--print-exact")) => {
+            let seed = arguments.get(1).and_then(|s| s.parse().ok());
+            let size = arguments
+                .iter()
+                .position(|a| a == "--size")
+                .and_then(|i| arguments.get(i + 1))
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(30);
+            match (mode, seed) {
+                (_, None) => Err(format!("give the seed after {mode}")),
+                ("--one", Some(seed)) => child(Some(seed), size, None),
+                ("--print", Some(seed)) => serde_json::to_string_pretty(&generate(seed, size))
+                    .map(|text| println!("{text}"))
+                    .map_err(|error| error.to_string()),
+                ("--print-exact", Some(seed)) => serde_json::to_string_pretty(&generate_exact(seed, size))
+                    .map(|text| println!("{text}"))
+                    .map_err(|error| error.to_string()),
+                (_, Some(seed)) => exact_child(seed, size).map(|line| println!("{EXACT}{line}")),
+            }
+        }
+        Some("--file") => match arguments.get(1) {
+            Some(path) => child(None, 0, Some(Path::new(path))),
+            None => Err("give the path after --file".to_owned()),
+        },
+        _ => parse(&arguments).and_then(|parsed| {
+            if parsed.exact {
+                exact(&parsed)
+            } else {
+                differential(&parsed)
+            }
+        }),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("fuzz: {error}");
+            ExitCode::FAILURE
+        }
+    }
+}
