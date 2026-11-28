@@ -7,8 +7,8 @@
 //! from its tail. The rules of the function before the loop (`prune_spline_symmetries`, `DCM2_prune_spline_sym_sym`,
 //! `prune_symmetry_concentric_to_conic`) and after `prune_simple_constraints` (the rules of the type 41 d nodes, the
 //! pattern rules, `prune_symmetries`, `DCM2_prune_centre_part_symmetries`, `prune_extra_sym_case_1`, and
-//! `prune_misc_case_14`) have no port. The measure of task B.4, part u, sees no change from them in
-//! `x2_comsol_mirror` and `b4_comsol`. The caller does not read the result.
+//! `prune_misc_case_14`) are in the modules `symmetry_prune_rules`, `symmetry_self_rules`, and `symmetry_sym_sym`,
+//! with their measured paths and a named panic where a body can act. The caller does not read the result.
 //!
 //! # The path of `x2_comsol_mirror` (measured with `gdb`)
 //!
@@ -80,6 +80,14 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.symmetric == 0 {
             return;
         }
+        let q = &self.partitions[p];
+        let (unknown, dimensions) = (q.unknown, q.dimensions);
+        let mut local = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions);
+        local.reverse();
+        // The guards give 0, thus v51 is the result of the loop only.
+        self.guard_spline_symmetries(p, &local);
+        self.guard_symmetry_concentric_to_conic(p, &local);
+        let mut changed = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, fixed_ne) {
             if self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
@@ -91,14 +99,11 @@ impl<F: Application> System<F> {
                 _ => self.simple_constraint(d),
             };
             if ladder {
-                self.prune_symmetry_ladder(d, false);
+                changed |= self.prune_symmetry_ladder(d, false);
             }
         }
-        let q = &self.partitions[p];
-        let (unknown, dimensions) = (q.unknown, q.dimensions);
-        let mut local = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions);
-        local.reverse();
-        self.prune_simple_constraints(unknown, dimensions, &local);
+        let simple = self.prune_simple_constraints(unknown, dimensions, &local);
+        let _ = self.symmetry_rules_after_simple(p, &local, changed, simple);
     }
 
     /// The static `prune_simple_constraints(unknown, dimensions, local, ...)` (0xa55ee0). The result is `true` if a
@@ -184,8 +189,9 @@ impl<F: Application> System<F> {
 
     /// The help point test of the two loops (0xa810c0 at `LABEL_49`, 0xa55ee0 at the line 224): the help point
     /// combination (`DCM2_d_node::help_point_combination`) is 4, or 1 or less, or 2 or 3 with the help point class
-    /// (+280) 0. The original compares the combination as an unsigned value. O(1).
-    fn ladder_help_points_test(&self, d: Id<DNode>) -> bool {
+    /// (+280) 0. The original compares the combination as an unsigned value. `prune_tan_on_self_symmetric_circle`
+    /// (0xa80070, decompiled lines 103 thru 108) has the same test. O(1).
+    pub(super) fn ladder_help_points_test(&self, d: Id<DNode>) -> bool {
         match u32::try_from(self.help_point_combination(d)) {
             Ok(0 | 1 | 4) => true,
             Ok(2 | 3) => self.d_nodes[d].help_point_class == 0,

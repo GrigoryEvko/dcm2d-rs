@@ -40,7 +40,7 @@ use crate::system::{Partition, System};
 const LEVEL_BUDGET: i32 = 1200;
 /// The budget of the system (+2672) at the entry of each measured call (`x2_comsol_mirror`, the calls 7 to 14 of
 /// 0xa810c0). The port has no field for it: the ladder adds its levels to this value.
-const SYSTEM_BUDGET: i32 = 400_000;
+pub(super) const SYSTEM_BUDGET: i32 = 400_000;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
 /// The bit 0x8000 of the g node flags (+488), which the COINCIDENT test of `is_centre_on_line` skips.
@@ -451,7 +451,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node that is not a star d node of a symmetry star with a rigid star.
-    fn star_active_centre(&self, d: Id<DNode>) -> bool {
+    pub(super) fn star_active_centre(&self, d: Id<DNode>) -> bool {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -615,7 +615,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node that is not a star d node of a symmetry star.
-    fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
+    pub(super) fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -627,7 +627,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond with no star partner.
-    fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(super) fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(self.bonds[h].d_node)
             .expect("a d node of the type 40 is a star d node of a symmetry star");

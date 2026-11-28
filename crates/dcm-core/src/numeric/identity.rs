@@ -246,7 +246,7 @@ impl<F: Application> System<F> {
     /// A parallel bond (the same parallel class, or a PARALLEL) adds 2 if bit 0 of `circle_root(1) − 1` is set.
     /// Each other bond adds or subtracts 1 by bit 1 of `circle_root(1) − 1` and by the first bond (+120) of its d
     /// node.
-    fn alignment_root_of(&self, stack: &[Id<Bond>]) -> i32 {
+    pub(crate) fn alignment_root_of(&self, stack: &[Id<Bond>]) -> i32 {
         let mut turns = 0_i32;
         for &h in stack.iter().rev() {
             let node = &self.d_nodes[self.bonds[h].d_node];
