@@ -204,7 +204,8 @@ impl<F: Application> System<F> {
     /// 1. The status: the worse t status of the child (+544) and its parent.
     /// 2. A parent line with a bond of the type 63 looks for the master of a 2D pattern. Else
     ///    `DCM2_gm_align(T, child, parent, null, null, true)` ([`Self::gm_align`]).
-    /// 3. Two lines of which one gives `angle_only` (slot 113) move the base point of a copy of the child.
+    /// 3. Two lines of which one gives `angle_only` (slot 113) move the base point of a copy of the child
+    ///    (`one_point_line_base_shift`).
     /// 4. A `DCM2_one_point_data(T, +528, null, !a1, status)` walks from the child (`point_walk`), also for the
     ///    identity.
     /// 5. The result: `check_splitting_equivalents` of the child. Then slot 186 ([`Self::marker_restore_graph`]).
@@ -214,9 +215,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the pattern path, the line base point path, the incremental mark (`a2` with T not the identity to E and the
-    /// incremental accuracy), the translation-only test (`a1` clear), and where [`Self::gm_align`] and the walk panic
-    /// (task B.5).
+    /// For the pattern path, the incremental mark (`a2` with T not the identity to E and the incremental accuracy), the
+    /// translation-only test (`a1` clear), and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn one_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.one_point_markers[&m];
         let child = marker.child;
@@ -234,13 +234,10 @@ impl<F: Application> System<F> {
                 0x9b_3990,
             );
         }
-        let (t, _) = self.gm_align(child, parent, None, true);
+        let (mut t, _) = self.gm_align(child, parent, None, true);
         let lines = self.geometry(child).kind == GeometryKind::LINE && self.geometry(parent).kind == GeometryKind::LINE;
         if lines && (self.angle_only(child) || self.angle_only(parent)) {
-            not_ported(
-                "the line base point of DCM2_one_point_marker::position_subdiagram",
-                0x9b_386c,
-            );
+            self.one_point_line_base_shift(child, &mut t);
         }
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
         let identity = t.am_i_identity(relative, accuracy);
@@ -266,18 +263,52 @@ impl<F: Application> System<F> {
         result
     }
 
+    /// The line base point step of `DCM2_one_point_marker::position_subdiagram` (0x9b3710, decompiled lines 104 thru
+    /// 126) for two lines of which one is `angle_only` (slot 113). O(1).
+    ///
+    /// 1. A `DCM2_copy_geometry` C of the geometry of the child (a temporary node of the port with
+    ///    [`Geometry::copy_of`]).
+    /// 2. b1 is `DCM2_copy_geometry::line_base_point(true)` of C (the base point of the original with the transform of
+    ///    the state), moved by T (`apply` with the relative resolution of the parent).
+    /// 3. `DCM2_geometry::reset_transform(false)` of C ([`Self::reset_transform`]). In a state with the status slot
+    ///    1 or 2 (`CSWTCH_267` gives 1 for the states 2, 5, 6, 12, and 13, and the states 7 thru 9),
+    ///    `DCM2_gm_jiggle(C, 1.0, 1.0, true, false)` ([`Self::gm_jiggle`]).
+    /// 4. b2 is the base point of C again. T gets the translation b2 − b1, and C goes.
+    ///
+    /// [`Geometry::copy_of`]: super::nodes::Geometry::copy_of
+    fn one_point_line_base_shift(&mut self, child: Id<GNode>, t: &mut Transform2d) {
+        let view = self.bond_globals().view;
+        let relative = self.globals.resolutions.relative;
+        let id = self.g_nodes[child].geometry;
+        let copy = super::nodes::Geometry::copy_of(&self.geometries[id], id);
+        let bonds = self.bond_lists.insert(crate::model::list::NodeList::new());
+        let c = self.insert_g_node(copy, bonds);
+        let before = t.apply_with_tolerance(self.bond_geometry(c).line_base_point(&view), relative);
+        self.reset_transform(c, false);
+        if super::edit::status_slot(self.globals.apply_state.0) != 0 {
+            self.gm_jiggle(c, 1.0, 1.0, true, false);
+        }
+        let view = self.bond_globals().view;
+        let after = self.bond_geometry(c).line_base_point(&view);
+        t.then_translate(after - before);
+        self.erase_plain_g_node(c);
+    }
+
     /// The byte +528 of a marker: the constructor of `DCM2_marker_g_node` (0x6af890) writes the `bool` argument, and
-    /// the constructor of the marker writes the same argument into the dword +532. O(1).
+    /// the constructor of the marker writes the same argument into the dword +532. After the constructor, the line
+    /// set object writes 2 into the dword +532 (`split_off_two_point`, 0x9c1cf0, decompiled line 218). The argument is
+    /// `translation_only` (slot 2) of the object, which is `true` for the line set object. Thus the dword 2 gives the
+    /// byte 1. O(1).
     ///
     /// # Panics
     ///
-    /// For a dword +532 that is not 0 or 1.
+    /// For a dword +532 that is not 0, 1, or 2.
     fn marker_byte_528(&self, kind: i32) -> bool {
         let _ = self;
         match kind {
             0 => false,
-            1 => true,
-            _ => not_ported("a marker with the dword +532 that is not 0 or 1", 0x6a_f890),
+            1 | 2 => true,
+            _ => not_ported("a marker with the dword +532 that is not 0, 1, or 2", 0x6a_f890),
         }
     }
 
@@ -328,7 +359,33 @@ impl<F: Application> System<F> {
         let r = self.globals.resolutions;
         let mut t = Transform2d::IDENTITY;
         let pair_kind = other.map(|(b, _)| self.geometry(b).kind.class_alias());
-        match (self.geometry(a).kind, pair_kind) {
+        // The switch on the type of `a` (+24): the types 0, 2, and 12 take the point helpers with the value (slot 169,
+        // the centre of a circle). Slot 3 of `b` selects the helper of the pair: for a point `a`, a type that is not 0
+        // takes `points_and_lines`, and for a line `a`, a type that is not 1 takes `lines_and_points`.
+        let family = match self.geometry(a).kind.0 {
+            0 | 2 | 12 => GeometryKind::POINT,
+            1 => GeometryKind::LINE,
+            3..=10 | 18..=21 => not_ported(
+                &format!(
+                    "DCM2_gm_align of the type {} (the concentric, parallel, and set helpers)",
+                    self.geometry(a).kind
+                ),
+                0x5c_7260,
+            ),
+            _ => return (t, true),
+        };
+        let pair_kind = pair_kind.map(|k| match (family, k) {
+            (GeometryKind::POINT, GeometryKind::POINT) => GeometryKind::POINT,
+            (GeometryKind::POINT, _) => GeometryKind::LINE,
+            (_, GeometryKind::LINE) => GeometryKind::LINE,
+            _ => GeometryKind::POINT,
+        });
+        match (family, pair_kind) {
+            (GeometryKind::LINE, Some(GeometryKind::LINE)) => {
+                let (b, pb) = other.expect("the second pair");
+                let (t, aligned) = self.two_pairs_lines(a, pa, b, pb, rotate);
+                (t, aligned)
+            }
             (GeometryKind::POINT, None) => {
                 let p = self.bond_geometry(a).value(&view);
                 let q = self.bond_geometry(pa).value(&view);
@@ -409,11 +466,68 @@ impl<F: Application> System<F> {
                 let moved = t.apply_with_tolerance(p2, r.relative);
                 (t, r.linear > (moved - q2).length())
             }
-            (kind, pair) => not_ported(
-                &format!("DCM2_gm_align of the type {kind} with the pair {pair:?}"),
-                0x5c_7260,
-            ),
+            _ => unreachable!("the family of a and of the pair is a point or a line"),
         }
+    }
+
+    /// `two_pairs_lines(T, a, pa, b, pb, tolerances, rotate)` of `DCM2_gm_align` (the wrapper 0xb20580 and the aligner
+    /// 0xb1fa20) from the identity, for two pairs of lines. The second result is the test of the wrapper. O(1).
+    ///
+    /// Each line gives its direction (slot 52 with `(true, true)`) and its base point (slot 51 with `true`). Let k1
+    /// be `da × db` and k2 be `dpa × dpb` (`D3U_vec2::operator*`).
+    ///
+    /// 1. With |k1| and |k2| more than the angular resolution A: x is the intersection of `a` and `b`, and y the
+    ///    intersection of `pa` and `pb` (x = ba + da·(((bb − ba) × db) / k1)). With `rotate`, a rotation about x by
+    ///    the angle from `da` to `dpa` (`then_rotate` with `dpa × da` and `dpa · da`). Then the translation y − x.
+    /// 2. Else with `rotate` and |da × dpa| more than A: a rotation about the intersection of `a` and `pa`.
+    /// 3. Else the translation of the base point of `a` onto `pa` along the normal (dpa.y, −dpa.x) of `pa`.
+    ///
+    /// The wrapper ignores the result of the aligner. T moves the base point of `b` (`apply` with the relative
+    /// resolution) and turns its direction (the packed product of 0xb20680: (s·y) + (c·x) and (c·y) + (−(s·x))). The
+    /// result is `true` if the turned direction × dpb is less than A, and (the moved base − bpb) × the turned
+    /// direction is less than the linear resolution L.
+    fn two_pairs_lines(
+        &self,
+        a: Id<GNode>,
+        pa: Id<GNode>,
+        b: Id<GNode>,
+        pb: Id<GNode>,
+        rotate: bool,
+    ) -> (Transform2d, bool) {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let mut t = Transform2d::IDENTITY;
+        let line = |g: Id<GNode>| {
+            let geometry = self.bond_geometry(g);
+            (
+                geometry.line_direction(&view, true, true),
+                geometry.line_base_point(&view),
+            )
+        };
+        let ((da, ba), (dpa, bpa), (db, bb), (dpb, bpb)) = (line(a), line(pa), line(b), line(pb));
+        let k1 = da.cross(db);
+        let k2 = dpa.cross(dpb);
+        if k1.abs() > r.angular && k2.abs() > r.angular {
+            let x = ba + da * ((bb - ba).cross(db) / k1);
+            let y = bpa + dpa * ((bpb - bpa).cross(dpb) / k2);
+            if rotate {
+                t.then_rotate_composed(x, dpa.cross(da), dpa.dot(da), r.linear, r.angular, r.relative);
+            }
+            t.then_translate(y - x);
+        } else {
+            let k = da.cross(dpa);
+            if rotate && k.abs() > r.angular {
+                let x = ba + da * ((bpa - ba).cross(dpa) / k);
+                t.then_rotate_composed(x, dpa.cross(da), dpa.dot(da), r.linear, r.angular, r.relative);
+            } else {
+                let normal = Vec2::new(dpa.y, -dpa.x);
+                t.then_translate(normal * (bpa - ba).cross(dpa));
+            }
+        }
+        let moved = t.apply_with_tolerance(bb, r.relative);
+        let turned = Vec2::new((t.s * db.y) + (t.c * db.x), (t.c * db.y) + (-(t.s * db.x)));
+        let aligned = r.angular > turned.cross(dpb).abs() && r.linear > (moved - bpb).cross(turned).abs();
+        (t, aligned)
     }
 
     /// `DCM2_g_node_util::all_connected(g, data, …)` (0x60cc00) with a point data: the walk of
@@ -430,12 +544,16 @@ impl<F: Application> System<F> {
     ///    slot 254 of the child).
     /// 3. The parent, if the node is positioned (`parent_hit`, slot 10).
     /// 4. `all_con_hr` (0x5df600): `r_hit` (0x269af0) only reads. The renormalised bonds (`renormalised_bond_hit`,
-    ///    0x269b10), the position-only partner (slot 13), and the computing object (slot 14) give 0.
+    ///    0x269b10), the renormalise r nodes (`renormalised_radius_hit`, 0x269b00), the position-only partner (slot
+    ///    13), and the computing object (slot 14) give 0.
+    ///
+    /// A node that is not a geometry (a star g node, the type 15) takes the same steps: its slots 36 (0x2834a0), 94,
+    /// and 236 are the base functions, and slot 236 does not transform it (the type bits 0xA703800).
     ///
     /// # Panics
     ///
-    /// For a node that is not a geometry, a d node in a set, a d node with a variable, an internal equal dimension, a
-    /// curve length on one node, and an r node with a variable (task B.5).
+    /// For a d node in a set, a d node with a variable, an internal equal dimension, a curve length on one node, and an
+    /// r node with a variable (task B.5).
     fn point_walk(
         &mut self,
         data: &PointData,
@@ -445,12 +563,6 @@ impl<F: Application> System<F> {
     ) {
         if !walked.insert(g) {
             return;
-        }
-        if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
-            not_ported(
-                "the walk of a point data through a node that is not a geometry",
-                0x5d_f9b0,
-            );
         }
         if !self.point_g_hit(data, g) {
             return;
@@ -782,6 +894,52 @@ mod tests {
             (t.c.abs() < 1.0e-12) && (t.s.abs() - 1.0).abs() < 1.0e-12,
             "a quarter turn: {t:?}"
         );
+    }
+
+    #[test]
+    fn two_pairs_of_lines_move_the_intersection_and_test_the_second_pair() {
+        // The lines a (y = 0) and b (x = 1) meet at (1, 0). The lines pa (x = 3) and pb (y = 2) meet at (3, 2).
+        let shapes = [
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([3.0, 0.0], [0.0, 1.0]),
+            Shape::Line([1.0, 0.0], [0.0, 1.0]),
+            Shape::Line([0.0, 2.0], [1.0, 0.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), true);
+        assert!(aligned, "{t:?}");
+        assert!(
+            (t.apply(Vec2::new(1.0, 0.0)) - Vec2::new(3.0, 2.0)).length() < 1.0e-12,
+            "{t:?}"
+        );
+        // With no rotation, the translation of the intersection does not put b onto pb.
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), false);
+        assert_eq!((t.c, t.s, t.tx, t.ty), (1.0, 0.0, 2.0, 2.0));
+        assert!(!aligned);
+        // Two parallel lines a and b: no intersection, and the rotation about the intersection of a and pa.
+        let shapes = [
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([3.0, 0.0], [0.0, 1.0]),
+            Shape::Line([0.0, 1.0], [1.0, 0.0]),
+            Shape::Line([4.0, 0.0], [0.0, 1.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), true);
+        assert!(
+            (t.apply(Vec2::new(3.0, 0.0)) - Vec2::new(3.0, 0.0)).length() < 1.0e-12,
+            "{t:?}"
+        );
+        assert!((t.s.abs() - 1.0).abs() < 1.0e-12, "a quarter turn: {t:?}");
+        // The line b (y = 1) turns onto x = 2, not onto pb (x = 4).
+        assert!(!aligned);
+    }
+
+    #[test]
+    fn a_circle_takes_the_point_helpers_with_its_centre() {
+        let (s, g) = free_shapes(&[Shape::Circle([1.0, 2.0], 0.5), Shape::Circle([4.0, 6.0], 0.5)]);
+        let (t, aligned) = s.gm_align(g[0], g[1], None, true);
+        assert!(aligned);
+        assert_eq!((t.c, t.s, t.tx, t.ty), (1.0, 0.0, 3.0, 4.0));
     }
 
     #[test]
