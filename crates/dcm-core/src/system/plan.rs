@@ -113,6 +113,10 @@ pub struct PlanState {
     /// (0xa36ab0) puts into the loop list of the partition (+256): the calls on each loop before the make and the new
     /// IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
     pub identical_ellipse_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
+    /// The `DCM2_constraint_loop` objects ("pseudo_fixed_lines_case_1") that `pseudo_fixed_lines_case_1` (0x9dcdc0)
+    /// puts into the loop list of the partition (+256): the calls on each loop. `clean_up_nodes` (0x640850) empties
+    /// the loop list.
+    pub pseudo_fixed_line_loops: Vec<super::graph_rules::PseudoFixedLineLoop>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

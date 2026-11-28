@@ -207,7 +207,8 @@ impl<F: Application> System<F> {
     /// 3. 18 tests (lines 679 to 939), [`Self::strip_zero_triangles`] (line 969), and 15 tests (lines 976 to 1106).
     ///    The reads of the part children in `DCM2_effectively_fixed::process` (line 787,
     ///    [`Self::effectively_fixed_reads`]) come after the third test, and the reads of
-    ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, [`Self::pseudo_fixed_line_reads`]) after the 17th.
+    ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, the module `graph_rules::pseudo_fixed_lines`) after
+    ///    the 17th.
     ///    The tests of [`Self::self_symmetry_triangles`] with `a3` true (line 1026) come after the fifth of the 15
     ///    tests.
     /// 4. Only with the manager globals byte +19 (`use_best_code`, lines 1142 to 1187): `DCM2_strip_zero_diamonds(..,
@@ -351,9 +352,9 @@ impl<F: Application> System<F> {
         let _ = self.pattern_implies_coincident(p, false);
         // The test of the line 1935, then `DCM2_prune_part_pins` (line 1937, the module `graph_rules::part_pins`),
         // whose result the caller does not read. Then the 12 tests of the lines 1941 to 2019,
-        // `DCM2_prune_constrained_to_fixed` (line 2026): the guard of the reads of the part children
-        // ([`Self::constrained_to_fixed_reads`]) and the analysis ([`Self::prune_constrained_to_fixed`]), then the
-        // tests of the lines 2028 to 2191.
+        // `DCM2_prune_constrained_to_fixed` (line 2026): the analysis ([`Self::prune_constrained_to_fixed`]) and the
+        // guard of the reads of the part children after its destructor ([`Self::fixed_occ_reads`]), then the tests of
+        // the lines 2028 to 2191.
         if self.abort_tests(1) {
             return false;
         }
@@ -361,8 +362,8 @@ impl<F: Application> System<F> {
         if self.abort_tests(12) {
             return false;
         }
-        self.constrained_to_fixed_reads(p);
         self.prune_constrained_to_fixed(p, [fixed_eq.list, fixed_ne.list]);
+        self.fixed_occ_reads(p);
         // `DCM2_some_preprocessing::prune_between_parametric_bonds` on the dimension list (line 2071) comes after the
         // test of the line 2064, and on the system dimension list (line 2075) after the test of the line 2073.
         if self.abort_tests(4 + usize::from(!best) + 1) {
@@ -470,7 +471,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.imply_identical_concentric_points(p))?;
         self.aborts(7)?;
-        self.pseudo_fixed_line_reads(p);
+        again(self.imply_constraints_to_pseudo_fixed_lines(p))?;
         self.aborts(1)?;
         again(self.strip_zero_triangles(p, fixed_ne.list))?;
         // The tests of the lines 976 to 1020 with `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (line 983)

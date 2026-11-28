@@ -292,7 +292,7 @@ impl<F: Application> System<F> {
     /// equal distance d node (`an_internal_equal_distance`), in the order of the list. The function continues on the
     /// other node of each identity bond with an active pair, without the d node of that bond. A bond to a node of the
     /// same identity class (+144, more than 0) is not pushed. O(n + b) in the identicals.
-    pub(super) fn store_all_active_equal_dist(
+    pub(crate) fn store_all_active_equal_dist(
         &self,
         g: Id<GNode>,
         exclude: Option<Id<DNode>>,

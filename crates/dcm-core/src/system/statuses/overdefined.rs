@@ -174,6 +174,10 @@ impl<F: Application> System<F> {
             "old_algorithm (0x319750) on the loop of impose_coincidents_from_stacks (0x37bbf0) comes with task G.7"
         );
         assert!(
+            self.partitions[p].plan.pseudo_fixed_line_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of pseudo_fixed_lines_case_1 (0x9dcdc0) comes with task K.3"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );

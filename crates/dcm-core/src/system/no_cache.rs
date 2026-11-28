@@ -13,7 +13,6 @@
 //! [`System::send_frustum_reads`] sends the callbacks of the log, in their order, before the next callback of the
 //! system and at the end of a solve.
 
-use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{FixedState, GNode};
@@ -171,94 +170,80 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The reads of `pseudo_fixed_lines_case_1` (0x9dcdc0) of `DCM2_imply_constraints_to_pseudo_fixed_lines`
-    /// (0x9e3900, decompiled line 918 of `prune_overconstrained`) for the part children of `p`. O(n).
+    /// The guard of the reads of a part child in the part of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled
+    /// line 2026 of `prune_overconstrained`) after the destructor of its analysis (decompiled lines 890 thru 1826).
+    /// O(n · b).
     ///
-    /// The first loop walks the unknown list from the head. Each fixed line reads `direction(true, true)` (slot 172,
-    /// 0x9dce5f), and the loop stops at the first direction that is parallel to (0, 1) (`DCM2_vec_2d::parallel`,
-    /// 0xb7fe90: `A > |d × (0, 1)|`). Then that line reads its direction again (0x9dcee8, the decompiled line 91), and
-    /// the second loop acts only on the lines that are not fixed (line 105). As for the other rules, the port uses
-    /// the result `false` for the rule. The scenario `k3d_shared_vertical_line` measures the two reads of a vertical
-    /// part child.
+    /// The analysis (`DCM2_constrained_to_fixed`, 0x4ef610, the module [`super::constrained_to_fixed`] with step 2
+    /// on) records the reads of the part children. Measured with the generator (the seeds 0 thru 19999, size 30, the
+    /// profile `cad`, at 24fca614 without the earlier guard of this function, which stopped each part child with a
+    /// bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point): of the 1965 models that stopped
+    /// at that guard, 1934 stop later at [`Self::satisfied_reads`], 20 at other stops, and 11 differ. No difference is
+    /// a read of the analysis. Ten are reads in later solves (`process_identities`, `angle_to_effectively_fixed_fl` or
+    /// `DCM2_t_l_l_a`, and `imply_ed_constraints_case_23`).
     ///
-    /// # Panics
+    /// The part after the destructor has no port. It walks the unknown list and calls `fixed_occ_case_2` thru
+    /// `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) for each node. Measured with `gdb` in `cad_3419_30` (entry 305):
+    /// `solve_to_fixed` (0x4ecea0) reads the base point of the part child of the line 2 from `fixed_occ_case_18`
+    /// (0x4ed4f0) and from `fixed_occ_case_2` (0x4edaf0). This function stops at the entries of these two cases:
     ///
-    /// If the loop stops, the list has a part child, and the list has a line that is not fixed: the second loop is
-    /// not ported (task K.3).
-    pub fn pseudo_fixed_line_reads(&self, p: Id<Partition>) {
-        let angular = self.globals.resolutions.angular;
-        let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
-        for &g in &list {
-            if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].fixed != FixedState::FIXED {
-                continue;
-            }
-            self.record_line_reads(g, &[LineRead::Direction]);
-            let Some(GeometryValue::Line { direction, .. }) = self.read_value(g) else {
-                panic!("a fixed line of pseudo_fixed_lines_case_1 (0x9dcdc0) has a value");
-            };
-            let d = self.line_direction(g, direction);
-            if angular > d.cross(Vec2::new(0.0, 1.0)).abs() {
-                self.record_line_reads(g, &[LineRead::Direction]);
-                let child = list.iter().any(|&n| self.geometry(n).frustum_reads);
-                let free_line = list.iter().any(|&n| {
-                    self.geometry(n).kind == GeometryKind::LINE && self.g_nodes[n].fixed != FixedState::FIXED
-                });
-                assert!(
-                    !(child && free_line),
-                    "the second loop of pseudo_fixed_lines_case_1 (0x9dcdc0) with a part child: task K.3"
-                );
-                return;
-            }
-        }
-    }
-
-    /// The guard of the reads of `DCM2_prune_constrained_to_fixed(unknown_list, D, system_dimension_list, false)`
-    /// (0x4fc030, decompiled line 2026 of `prune_overconstrained`) for the part children of `p`. O(n).
+    /// - `fixed_occ_case_18(P)` for a point: with an EQUAL_DISTANCE count (the global data +60) and a free P (+140 is
+    ///   not 0), P has two or more active internal equal distance bonds (`store_all_active_equal_dist`), and
+    ///   `solve_to_fixed` reads each line at the other end of an active COINCIDENT bond of P.
+    /// - `fixed_occ_case_2(L)` for a line: with a SYMMETRIC count (+52), L has more than two active COINCIDENT bonds,
+    ///   and `solve_to_fixed(L)` reads L.
     ///
-    /// With a fixed g node (the global data +0 is not 0), the function makes a `DCM2_constrained_to_fixed`
-    /// (0x4ef610) on the unknown list. Its `solve_equivalences` (0x4ef4e0) walks the identical, concentric, angled,
-    /// and radius bonds of each node (`solve_equivalences_matching`, 0x4e03a0), and reads the geometries of these
-    /// bonds. Measured with `gdb` in `cad_4945_30`: `DCM2_constrained_to_fixed::alignment_specified`
-    /// (`DCM2_geometries_perpendicular`) and `solve_equiv_match` (`DCM2_gm_make_parallel`) read the direction of the
-    /// part child of the fixed line 2, which has a PARALLEL to a free line. The records give no read here for these
-    /// part children: a DISTANCE (`k3b_shared_fixed_line`), and an ANGLE to a line and a COINCIDENT with a point
-    /// (`k2c_shared_fixed_line`).
+    /// `solve_to_fixed` calls itself (two levels in the measure). The guard does not read its body, thus it takes a
+    /// part child at the node of the read or at the other end of an active bond of that node.
     ///
-    /// The analysis of the rule is in the module [`super::constrained_to_fixed`], with step 2 on. Its geometry reads
-    /// record the reads of the part children, but two parts of the rule are not ported for them: some reads of step
-    /// 2, and the part after the destructor (the `fixed_occ_case_*` functions read the geometries). A preview without
-    /// this guard (the generator, the seeds 0 thru 19999, size 30) shows the reads of step 2 that are open. Of the 843
-    /// CAD models that stop here, 840 stop later (829 at [`Self::satisfied_reads`]) and 3 differ at a read of a part
-    /// child: in `cad_3419_30` (entry 305) the original reads the base point of the line 2 where the port reads its
-    /// direction, and in `cad_17004_30` (entry 246) and `cad_19428_30` (entry 1087) the original reads the direction
-    /// of the line 2 before the help point reads of the destructor, and the port does not (not measured, task K.3).
+    /// The other fixed occ cases read no part child in the 1965 models. Their reads of a part child are open (task
+    /// K.3).
     ///
     /// # Panics
     ///
-    /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active bond of
-    /// a shape that is not measured: each bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a
-    /// point. The reads of `DCM2_constrained_to_fixed` for such a bond are not ported (task K.3).
-    pub fn constrained_to_fixed_reads(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.fixed == 0 {
+    /// If the gate of `fixed_occ_case_18` or of `fixed_occ_case_2` passes and the case reads a part child with no
+    /// cache (task K.3).
+    pub fn fixed_occ_reads(&self, p: Id<Partition>) {
+        if self.no_cache_nodes(p).is_empty() {
             return;
         }
-        let not_measured = self.no_cache_nodes(p).into_iter().any(|g| {
-            self.active_bonds(g).iter().any(|&h| {
-                let partner = self.geometry(self.other_node(h)).kind;
-                !match self.d_nodes[self.bonds[h].d_node].kind {
-                    ConstraintKind::DISTANCE => true,
-                    ConstraintKind::ANGLE => partner == GeometryKind::LINE,
-                    ConstraintKind::COINCIDENT => partner == GeometryKind::POINT,
-                    _ => false,
-                }
-            })
-        });
-        assert!(
-            !not_measured,
-            "the reads of DCM2_constrained_to_fixed (0x4ef610) in DCM2_prune_constrained_to_fixed (0x4fc030) of a part \
-             child with no cache and a bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point \
-             are not ported: task K.3"
-        );
+        let data = self.partitions[p].global_data;
+        // `solve_to_fixed` calls itself on the nodes of the bonds of its node (the two levels of the measure), thus
+        // the gates take a part child at a node or at the other end of one of its active bonds.
+        let near_child = |g: Id<GNode>| {
+            self.geometry(g).frustum_reads
+                || self
+                    .active_bonds(g)
+                    .into_iter()
+                    .any(|h| self.geometry(self.other_node(h)).frustum_reads)
+        };
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            let kind = self.geometry(g).kind;
+            if kind == GeometryKind::POINT && data.equal_distances != 0 && self.g_nodes[g].fixed != FixedState::FIXED {
+                let mut equal = Vec::new();
+                self.store_all_active_equal_dist(g, None, &mut equal);
+                let reads_child = equal.len() > 1
+                    && self.active_stack(g, ConstraintKind::COINCIDENT).into_iter().any(|h| {
+                        let line = self.other_node(h);
+                        self.geometry(line).kind == GeometryKind::LINE && near_child(line)
+                    });
+                assert!(
+                    !reads_child,
+                    "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_18 (0x4ed4f0) in \
+                     DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
+                );
+            }
+            if kind == GeometryKind::LINE && data.symmetric != 0 {
+                let coincidents = self.active_stack(g, ConstraintKind::COINCIDENT);
+                let reads_child = coincidents.len() > 2
+                    && (self.geometry(g).frustum_reads || coincidents.iter().any(|&h| near_child(self.other_node(h))));
+                assert!(
+                    !reads_child,
+                    "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_2 (0x4edaf0) in \
+                     DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
+                );
+            }
+        }
     }
 
     /// The reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) in `post_solve_satisfied` (0x63b640) for the d nodes
@@ -351,6 +336,7 @@ mod tests {
     use crate::model::view::ApplyState;
     use crate::system::nodes::Geometry;
     use crate::system::test_app::{Shape, TestApp};
+    use d3u::geom::Vec2;
     use dcm_types::AppPtr;
 
     /// A system with the line 1 (point (1, 2), direction (3, 4)) and its plain copy with no cache.
@@ -459,11 +445,11 @@ mod tests {
         let (mut s, p1, p2, _) = shared_line();
         s.type_class_reads(p1);
         s.effectively_fixed_reads(p1, true);
-        s.pseudo_fixed_line_reads(p1);
+        assert!(!s.imply_constraints_to_pseudo_fixed_lines(p1));
         // The line in P2 has a cache: no callback.
         s.type_class_reads(p2);
         s.effectively_fixed_reads(p2, true);
-        s.pseudo_fixed_line_reads(p2);
+        assert!(!s.imply_constraints_to_pseudo_fixed_lines(p2));
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(
@@ -475,6 +461,19 @@ mod tests {
                 d  // pseudo_fixed_lines_case_1
             ]
         );
+    }
+
+    #[test]
+    fn a_part_child_with_a_distance_passes_the_gates_of_the_fixed_occ_cases() {
+        let (mut s, p1, p2, _) = shared_line();
+        s.fixed_occ_reads(p1);
+        s.fixed_occ_reads(p2);
+        // The child has no COINCIDENT bond, thus the gate of `fixed_occ_case_2` does not pass with a SYMMETRIC count.
+        s.partitions[p1].global_data.symmetric = 1;
+        s.partitions[p1].global_data.equal_distances = 1;
+        s.fixed_occ_reads(p1);
+        s.send_frustum_reads();
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

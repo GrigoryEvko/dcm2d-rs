@@ -31,6 +31,8 @@
 //!   (0x37d230, decompiled lines 1142 and 1189), with its abort tests and the measured path of its rules.
 //! - `zero_diamond_analysis`: the diamonds of `impose_coincidents_from_stacks` (0x37bbf0) with a start that is not a
 //!   circle: `find_directly_constrained_line` (0x366f90), `analyse_diamond` (0x378ce0), and the new IDENTICAL.
+//! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
+//!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
 mod circle_on_curve;
 mod concentric_points;
@@ -44,6 +46,7 @@ mod part_pins;
 mod pin_prune;
 mod pins;
 mod prune_identical;
+mod pseudo_fixed_lines;
 mod spline_controls;
 mod symmetry_diamonds;
 mod symmetry_ladder;
@@ -61,4 +64,5 @@ mod zero_diamonds;
 
 pub use concentric_points::ConcentricPointLoop;
 pub use identical_circles::{CircleLoopStep, IdenticalCircleLoop};
+pub use pseudo_fixed_lines::PseudoFixedLineLoop;
 pub use zero_diamond_analysis::ZeroDiamondLoop;

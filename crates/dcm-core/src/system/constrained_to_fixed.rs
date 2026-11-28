@@ -69,8 +69,9 @@
 //! `p4_circular_pattern`, and `b3_ellipse_point_radii` pass step 2.
 //!
 //! The geometry reads of the analysis record the reads of the part children (refer to the module `no_cache`). The
-//! guard of these reads (`constrained_to_fixed_reads`, which stops 843 CAD models) stays: refer to it for a preview
-//! without the guard.
+//! earlier guard of these reads (`constrained_to_fixed_reads`, which stopped 1965 CAD models at 24fca614) is removed:
+//! without it, no model differs at a read of the analysis. The guard `System::fixed_occ_reads` stops the reads of a
+//! part child in the part after the destructor.
 //!
 //! ### The present stops of step 2
 //!
