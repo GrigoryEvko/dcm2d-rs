@@ -1254,11 +1254,11 @@ pub(crate) mod tests {
     /// nothing changes. A circle (type 2) has a bound, which is not in the slice.
     #[test]
     fn the_members_of_a_pattern_have_no_bound() {
-        let (mut s, g, _, sub) = computed();
-        assert!(!s.post_iteration_check(&sub, &[0.0; 3], false, false));
+        let (mut s, g, _, mut sub) = computed();
+        assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, false));
         s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(2);
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            s.post_iteration_check(&sub, &[0.0; 3], false, false)
+            s.post_iteration_check(&mut sub, &[0.0; 3], false, false)
         }));
         assert!(stop.is_err());
     }
