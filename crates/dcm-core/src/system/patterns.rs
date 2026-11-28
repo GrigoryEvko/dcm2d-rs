@@ -14,6 +14,8 @@
 
 mod artificially_fixed;
 mod circular;
+mod diamonds;
+mod grid;
 pub mod pattern_2d;
 mod pattern_2d_solve;
 mod pattern_2d_star;
@@ -23,6 +25,7 @@ mod prune_guards;
 mod simplify_2d;
 mod slots;
 mod solve;
+mod tree;
 mod value;
 
 pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
