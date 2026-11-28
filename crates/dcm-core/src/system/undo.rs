@@ -147,8 +147,8 @@ impl<F: Application> System<F> {
     ///    becomes 2, the bytes +2805 and +2806 become 1, and the manager byte +1120 becomes 0. Else the last `e_status`
     ///    gets `e_status`, and `e_status` becomes 2.
     ///
-    /// `undo_help_points` on the dimension list and the system dimension list acts only on help points, which the
-    /// d nodes of the slice do not have.
+    /// In the two cases, [`Self::undo_help_points`] on the dimension list and on the system dimension list comes
+    /// after the inverses and before [`Self::toggle_status`] (decompiled lines 28, 29, 46, and 47).
     pub fn undo_to_initial(&mut self, p: Id<Partition>) {
         self.globals.apply_state = ApplyState(1);
         self.undo_inversions_to_previous(p);
@@ -157,6 +157,7 @@ impl<F: Application> System<F> {
             self.reset(p, true);
             let unknown = self.partitions[p].unknown;
             self.invert_transforms(unknown);
+            self.undo_partition_help_points(p, false);
             self.toggle_status(p);
             return;
         }
@@ -164,6 +165,7 @@ impl<F: Application> System<F> {
         for list in [q.unknown, q.resolved, q.unresolved] {
             self.invert_transforms(list);
         }
+        self.undo_partition_help_points(p, false);
         self.toggle_status(p);
         let q = &mut self.partitions[p];
         if e_status == 2 {
@@ -180,15 +182,16 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::undo_to_last_step()` (0x437c10): the undo to the previous state. O(n) in the nodes.
     ///
     /// The apply-transforms state 4 (`mov esi, 4` at 0x437c12), [`Self::invert_transforms_last_step`] on the unknown,
-    /// the resolved, and the unresolved list, and [`Self::toggle_to_inter_status`]. `undo_help_points_last_step` acts
-    /// only on help points. Then [`Self::undo_inversions_to_inter`] and `set_e_status`: 1 if `e_status` is 3, with the
-    /// bytes +2805 and +2806 = 1 and the manager byte +1120 = 0. Else 3.
+    /// the resolved, and the unresolved list, [`Self::undo_help_points`] with `last_step` on the dimension list and on
+    /// the system dimension list, and [`Self::toggle_to_inter_status`]. Then [`Self::undo_inversions_to_inter`] and
+    /// `set_e_status`: 1 if `e_status` is 3, with the bytes +2805 and +2806 = 1 and the manager byte +1120 = 0. Else 3.
     pub fn undo_to_last_step(&mut self, p: Id<Partition>) {
         self.globals.apply_state = ApplyState(4);
         let q = &self.partitions[p];
         for list in [q.unknown, q.resolved, q.unresolved] {
             self.invert_transforms_last_step(list);
         }
+        self.undo_partition_help_points(p, true);
         self.toggle_to_inter_status(p);
         self.undo_inversions_to_inter(p);
         let q = &mut self.partitions[p];
@@ -198,6 +201,56 @@ impl<F: Application> System<F> {
             q.evaluated = true;
         } else {
             q.e_status = 3;
+        }
+    }
+
+    /// [`Self::undo_help_points`] on the dimension list (+104) and then on the system dimension list (+144) of `p`.
+    /// O(d).
+    fn undo_partition_help_points(&mut self, p: Id<Partition>, last_step: bool) {
+        let q = &self.partitions[p];
+        let (dimensions, system) = (q.dimensions, q.system_dimensions);
+        self.undo_help_points(dimensions, last_step);
+        self.undo_help_points(system, last_step);
+    }
+
+    /// `DCM2_d_node_list::undo_help_points(globals)` (0x72fd40), or with `last_step`
+    /// `DCM2_d_node_list::undo_help_points_last_step(globals)` (0x72fdb0), on one list, from the head. O(d).
+    ///
+    /// Each d node calls slot 199 (`DCM2_d_node::undo_help_points`, 0x3ff090) or slot 200 (0x3ff0b0). Slot 40 gives
+    /// the dimension data (only `DCM2_t_d_node` has its own slot 40, and the port has no t node), and
+    /// `DCM2_dimension_data::undo` (0x386190) or `undo_to_last_step` (0x3861c0) acts on the end +32 and then on the end
+    /// +40: [`crate::model::help_vector::VectorEnd::undo`] or [`crate::model::help_parameter::ParameterEnd::undo`]
+    /// (or the `undo_to_last_step` forms) in the apply-transforms state. An end with no help object does not change.
+    /// The flag of the list (`DCM2_auto_reset_flag`) has no reader in the base slot.
+    ///
+    /// # Panics
+    ///
+    /// For an end with a help point that is not a help vector or a help parameter (task K.4).
+    pub fn undo_help_points(&mut self, list: Id<NodeList<DNode>>, last_step: bool) {
+        let state = self.globals.apply_state;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
+            let data = &mut self.d_nodes[d].data;
+            for end in 0..2 {
+                if let Some(vector) = data.vectors[end].as_mut() {
+                    if last_step {
+                        vector.undo_to_last_step(state);
+                    } else {
+                        vector.undo(state);
+                    }
+                } else if let Some(parameter) = data.parameters[end].as_mut() {
+                    if last_step {
+                        parameter.undo_to_last_step(state);
+                    } else {
+                        parameter.undo(state);
+                    }
+                } else {
+                    assert!(
+                        !data.help_points[end],
+                        "the undo of a help point that is not a help vector or a help parameter in \
+                         DCM2_dimension_data::undo (0x386190) comes with task K.4"
+                    );
+                }
+            }
         }
     }
 
