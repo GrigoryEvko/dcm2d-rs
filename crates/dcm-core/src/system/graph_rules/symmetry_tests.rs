@@ -73,13 +73,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each other type (task B.4): a circle and the type 12 use `centre_on_line` with the geometry test, the type
-    /// 3 has its own branch, and the node data of a conic (0x308720) and of a spline (0x987f50) have their own slot
-    /// 41. Also as [`Self::centre_on_line`].
+    /// For each other type (task B.4): the type 3 has its own branch, and the node data of a conic (0x308720) and of a
+    /// spline (0x987f50) have their own slot 41. Also as [`Self::is_centre_on_line`]. A circle and the type 12 use the
+    /// walk of `is_centre_on_line` with a new flag, and the patterns (the types 16 and 17) give the `default` case,
+    /// `false`.
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
-        match self.geometry(g).kind {
-            GeometryKind::POINT => self.centre_on_line(g, axis),
-            GeometryKind::LINE => self.line_self_symmetric(g, axis),
+        match self.geometry(g).kind.0 {
+            0 => self.centre_on_line(g, axis),
+            2 | 12 => self.is_centre_on_line(g, axis, &mut HashSet::new()),
+            1 => self.line_self_symmetric(g, axis),
+            16 | 17 => false,
             kind => panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"),
         }
     }
@@ -305,11 +308,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type CIRCLE")]
-    fn a_circle_stops_self_symmetric() {
+    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type 3")]
+    fn an_ellipse_stops_self_symmetric() {
+        let (mut s, g, ..) = symmetric_points();
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind(3);
+        s.self_symmetric(g[3], g[2]);
+    }
+
+    /// A circle uses the walk of `is_centre_on_line`, and a pattern node gives the `default` case.
+    #[test]
+    fn a_circle_walks_and_a_pattern_is_not_self_symmetric() {
         let (mut s, g, ..) = symmetric_points();
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CIRCLE;
-        s.self_symmetric(g[3], g[2]);
+        let mut visited = std::collections::HashSet::new();
+        let walk = s.is_centre_on_line(g[3], g[2], &mut visited);
+        assert_eq!(s.self_symmetric(g[3], g[2]), walk);
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::LINEAR_PATTERN;
+        assert!(!s.self_symmetric(g[3], g[2]));
     }
 
     /// The point 5 has a COINCIDENT to the point 4, and the point 4 has the COINCIDENT to the line 3. The walk goes
