@@ -34,6 +34,7 @@ mod tree;
 mod value;
 
 pub use circular::{CircularValueArgs, cpattern_value_from_p, map_into_range};
+pub(crate) use identical::internal_freedoms_can_be_merged;
 pub use pattern_2d::{Pattern2dData, Pattern2dGeometry, Patterned2dD};
 pub use pattern_2d_star::PATTERN_2D_STAR_D;
 pub use slots::{PATTERN_NODE_G_SLOTS, PatternNodeSlot};

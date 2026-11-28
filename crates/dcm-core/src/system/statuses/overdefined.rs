@@ -152,6 +152,11 @@ impl<F: Application> System<F> {
              task G.7"
         );
         assert!(
+            self.partitions[p].plan.identical_circle_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of DCM2_prune_implied_identical_circles (0xa3bd00) comes with task \
+             X.4"
+        );
+        assert!(
             self.partitions[p].plan.copy_bond_loops.is_empty(),
             "old_algorithm (0x319750) on the loop of copy_bond (0x9b52f0) comes with task B.5"
         );

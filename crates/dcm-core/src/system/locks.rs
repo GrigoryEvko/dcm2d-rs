@@ -258,6 +258,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.zero_triangle_loops.clear();
         self.partitions[p].plan.circle_on_line_loops.clear();
         self.partitions[p].plan.concentric_point_loops.clear();
+        self.partitions[p].plan.identical_circle_loops.clear();
         self.partitions[p].plan.copy_bond_loops.clear();
         self.partitions[p].plan.symmetry_ladder_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
