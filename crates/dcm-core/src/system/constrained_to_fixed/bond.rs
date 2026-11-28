@@ -1,0 +1,511 @@
+//! The analysis of one bond in step 2 of `DCM2_prune_constrained_to_fixed`: `analyse_bond` (0x4efb40) and the
+//! analyses of its d node types (`analyse_coincident`, 0x4e6da0, `analyse_tangent`, 0x4eaef0, and
+//! `analyse_equal_distance`, 0x4dcd20), with the helpers that they share (`transform_stack`, 0x4d2640,
+//! `satisfied_with_parameter_constraints`, 0x4d1cf0, `prune`, 0x4d8be0, and `analyse_symmetry_ladders`, 0x4d57e0).
+//!
+//! In each analysis, g is the own node of the bond and o the other node. A geometry with all its components fixed
+//! ([`System::ctf_all_components_fixed`]) is "fixed" here. The results are the codes of [`BondResult`].
+
+use super::equivalences::{Make, RIGID_DIMENSIONS};
+use super::node::BondResult;
+use super::{bond_type, not_ported};
+use crate::construct::bond::BondData;
+use crate::construct::circle_centre::t_c_cp_1d;
+use crate::construct::points_lines::two_bonds::{t_1d_1a, t_l_l_d};
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+use crate::model::status::{NodeStatus, TStatus};
+use crate::model::transform::Transform2d;
+use crate::numeric::identity::ParallelMode;
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, GNode};
+use dcm_frustum::app::Application;
+
+/// Bit 0 of the flag word +296 of a d node: an identity
+const D_IDENTITY: u32 = 1;
+
+/// The parametric curves and their offset curves (the types 4 thru 6 and 18 thru 21): a bond to such a node can have
+/// a parameter node (`DCM2_g_node::parameter_node`), which the port does not have.
+const fn parametric(kind: GeometryKind) -> bool {
+    matches!(kind.0, 4..=6 | 18..=21)
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_constrained_to_fixed::analyse_bond(h, identicals)` (0x4efb40): the analysis of the bond for its d node
+    /// type. The switch compares the type as an unsigned value with 71: the other types give 0. O(b) in the bonds of
+    /// the equivalence walks.
+    ///
+    /// - DISTANCE: `analyse_rigid_distance` for a rigid d node (with the manager globals byte +235), else
+    ///   [`Self::ctf_analyse_equal_distance`].
+    /// - CONCENTRIC, PARALLEL, PERPENDICULAR, EQUAL_RADIUS, and the equal ellipse radii: 0 if g has a component of
+    ///   the mask (3, 5, 5, 9, 0x11, 0x21) or o has none. Else the transform that moves g onto o
+    ///   (`DCM2_t_make_concentric`, `DCM2_t_make_parallel` with the root of chirality 1,
+    ///   `DCM2_t_make_perpendicular` with the root and "h is the first bond", `DCM2_t_make_radii_equal`) moves the
+    ///   identicals (`transform_stack`), the equivalences of g move with g (`solve_equivalences_matching` with the
+    ///   bond type and the component 2, 4, 4, 8, 16, 32), and the result is 1.
+    /// - COINCIDENT: 0 for an identity (bit 0 of +296), else [`Self::ctf_analyse_coincident`].
+    /// - TANGENT: [`Self::ctf_analyse_tangent`].
+    ///
+    /// # Panics
+    ///
+    /// At the entry of the analyses that the port does not have: `analyse_rigid_distance`, `analyse_angle`,
+    /// `analyse_symmetry`, `analyse_axis_symmetry`, `analyse_pattern`, `analyse_parameter_value`, `analyse_t_value`,
+    /// and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3).
+    pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
+        let d = self.bonds[h].d_node;
+        let (g, o) = (self.bonds[h].g_node, self.other_node(h));
+        let (gn, on) = (self.g_nodes[g].number, self.g_nodes[o].number);
+        let nothing = |mask: i32| gn & mask != 0 || on & mask == 0;
+        let node = &self.d_nodes[d];
+        let root = node.circle_roots[1];
+        let first = node.bonds[0] == h;
+        match u32::try_from(node.kind.0).unwrap_or(u32::MAX) {
+            0 if RIGID_DIMENSIONS && node.rigid => not_ported("analyse_rigid_distance", 0x4e_fc9b),
+            0 => self.ctf_analyse_equal_distance(g, h, o, identicals),
+            1 => not_ported("analyse_angle", 0x4e_fcb8),
+            2 if nothing(3) => BondResult::Nothing,
+            2 => {
+                let t = self.ctf_t_make_concentric(g, o);
+                self.ctf_solve_bond(g, identicals, &t, bond_type::CONCENTRIC, Make::Concentric, 0, None)
+            }
+            4 | 5 if nothing(5) => BondResult::Nothing,
+            4 => {
+                let mut t = Transform2d::IDENTITY;
+                self.t_make_parallel(g, o, ParallelMode::Root(root), &mut t);
+                self.ctf_solve_bond(g, identicals, &t, bond_type::ANGLED, Make::Angled, 0, None)
+            }
+            5 => {
+                let mut t = Transform2d::IDENTITY;
+                self.ctf_t_make_perpendicular(g, o, root, first, &mut t);
+                self.ctf_solve_bond(g, identicals, &t, bond_type::ANGLED, Make::Angled, 0, None)
+            }
+            6 if node.flags & D_IDENTITY != 0 => BondResult::Nothing,
+            6 => self.ctf_analyse_coincident(g, h, o, identicals),
+            7 => self.ctf_analyse_tangent(g, h, o, identicals),
+            12 if nothing(9) => BondResult::Nothing,
+            12 => {
+                // `DCM2_t_make_radii_equal(g, o, T)` (0xb1f220): the offset 1 of T gets `r(o) − r(g)` (slot 54).
+                let view = self.bond_globals().view;
+                let (r2, r1) = (self.bond_geometry(o).radius(&view), self.bond_geometry(g).radius(&view));
+                let mut t = Transform2d::IDENTITY;
+                t.offset_1 += r2 - r1;
+                self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 0, None)
+            }
+            40 => not_ported("analyse_symmetry", 0x4d_dc00),
+            41 => not_ported("analyse_axis_symmetry", 0x4d_ad80),
+            42 => not_ported("analyse_pattern", 0x4d_cb70),
+            44 if nothing(0x11) => BondResult::Nothing,
+            45 if nothing(0x21) => BondResult::Nothing,
+            44 | 45 => not_ported(
+                "DCM2_t_make_major_radii_equal and DCM2_t_make_minor_radii_equal in analyse_bond",
+                0x4e_ff54,
+            ),
+            46 => self.ctf_analyse_parameter_value(g, h, o),
+            71 => not_ported("analyse_t_value", 0x4e_fa40),
+            _ => BondResult::Nothing,
+        }
+    }
+
+    /// The common end of the analyses that solve g with one transform T: `transform_stack(identicals, T)`, then
+    /// `solve_equivalences_matching(g, kind, make, component)`, then `mark_single_bond_used` of `used` (if any). The
+    /// result is 1. `component` 0 takes the component of the bond type. O(n + b).
+    #[allow(clippy::too_many_arguments)]
+    fn ctf_solve_bond(
+        &mut self,
+        g: Id<GNode>,
+        identicals: &[Id<GNode>],
+        t: &Transform2d,
+        kind: u32,
+        make: Make,
+        component: i32,
+        used: Option<Id<DNode>>,
+    ) -> BondResult {
+        let component = if component != 0 {
+            component
+        } else {
+            match kind {
+                bond_type::CONCENTRIC => 2,
+                bond_type::ANGLED => 4,
+                bond_type::RADII => 8,
+                _ => 0,
+            }
+        };
+        self.ctf_transform_stack(identicals, t);
+        self.ctf_matching_one(g, kind, make, component, None);
+        if let Some(d) = used {
+            self.ctf_mark_used(d);
+        }
+        BondResult::Solved
+    }
+
+    /// `DCM2_constrained_to_fixed::transform_stack(stack, T)` (0x4d2640): `DCM2_gm_transform(T, geometry)` for each
+    /// node of the stack, from the top. Without "use best code" and t nodes, `transforming` does nothing. O(n).
+    ///
+    /// # Panics
+    ///
+    /// With t nodes (`transforming`, the flagged nodes +1176): task K.3.
+    pub(super) fn ctf_transform_stack(&mut self, stack: &[Id<GNode>], t: &Transform2d) {
+        for &g in stack.iter().rev() {
+            if self.use_t_nodes(self.partition_of(g)) {
+                not_ported("transforming with t nodes in transform_stack", 0x4d_268d);
+            }
+            self.gm_transform(g, t);
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_coincident(g, h, o, identicals)` (0x4e6da0). O(n + b).
+    ///
+    /// 1. If o is not fixed: 0. If g is fixed: 2 if `satisfied_with_parameter_constraints(d)`, else 5.
+    /// 2. A point g: 6. A line g with the direction or the full position (the components 5): `DCM2_t_1d_1a` with the
+    ///    bond data (g, o) and (g, g) moves the line through the point, the equivalences follow with the bond type
+    ///    of the identity and the component 64, and the result is 1. A circle g with the centre (the components 3):
+    ///    `DCM2_t_c_cp_1d(g, bond data (g, o, end of h, root of chirality 1, 0))` gives the radius, the equivalences
+    ///    follow with the equal radii and the component 8, and the result is 1. A line or a circle with none of
+    ///    the components gives 6, and so do the parametric curves (the types 4 thru 6). The other types give 0.
+    ///
+    /// # Panics
+    ///
+    /// For a point with "use best code" or a t node at the other bond (h +64 +80), for a point on a parametric curve
+    /// (`DCM2_h_node::has_fixed_parameter`), for an ellipse (`p_defines_ellipse_radius`, 0x4e6efc), and for a failure
+    /// of `DCM2_t_1d_1a` or `DCM2_t_c_cp_1d` (no measured model has one): task K.3.
+    pub(super) fn ctf_analyse_coincident(
+        &mut self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        identicals: &[Id<GNode>],
+    ) -> BondResult {
+        let d = self.bonds[h].d_node;
+        if !self.ctf_all_components_fixed(o) {
+            return BondResult::Nothing;
+        }
+        if self.ctf_all_components_fixed(g) {
+            return self.ctf_satisfied_result(d);
+        }
+        let number = self.g_nodes[g].number;
+        match self.geometry(g).kind.0 {
+            0 => {
+                if self.globals.use_best_code {
+                    not_ported("analyse_coincident of a point with use_best_code", 0x4e_73d0);
+                }
+                if (4..=6).contains(&self.geometry(o).kind.0) {
+                    not_ported(
+                        "has_fixed_parameter of a point on a fixed curve in analyse_coincident",
+                        0x4e_7224,
+                    );
+                }
+                BondResult::Simultaneous
+            }
+            1 if number & 5 == 0 => BondResult::Simultaneous,
+            1 => {
+                let t = {
+                    let globals = self.bond_globals();
+                    let line = || Some(self.bond_geometry(g));
+                    let b = BondData::new(line(), Some(self.bond_geometry(o)), None, true, 0.0, None, globals);
+                    let a = BondData::new(line(), line(), None, true, 0.0, None, globals);
+                    let mut t = Transform2d::IDENTITY;
+                    if t_1d_1a(&b, &a, &mut t, None) == TStatus::Failed {
+                        not_ported("the failure of DCM2_t_1d_1a in analyse_coincident", 0x4e_71a2);
+                    }
+                    t
+                };
+                self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
+            }
+            2 if number & 3 == 0 => BondResult::Simultaneous,
+            2 => {
+                let t = self.ctf_circle_radius_transform(g, h, o, 0.0, "analyse_coincident", 0x4e_76c3);
+                self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
+            }
+            3 => not_ported("p_defines_ellipse_radius in analyse_coincident", 0x4e_6efc),
+            4..=6 => BondResult::Simultaneous,
+            _ => BondResult::Nothing,
+        }
+    }
+
+    /// The transform of `DCM2_t_c_cp_1d(g, bond data (g, o, end of h, root of chirality 1, value), T)`: the radius
+    /// of the circle g with its centre fixed. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a failure (`what` and `address` name the caller), and for the panics of [`t_c_cp_1d`].
+    fn ctf_circle_radius_transform(
+        &self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        value: f64,
+        what: &str,
+        address: u32,
+    ) -> Transform2d {
+        let node = &self.d_nodes[self.bonds[h].d_node];
+        let b = BondData::with_root(
+            Some(self.bond_geometry(g)),
+            Some(self.bond_geometry(o)),
+            Some(node.data),
+            node.bonds[0] == h,
+            node.circle_roots[1],
+            value,
+            self.bond_globals(),
+        );
+        let mut t = Transform2d::IDENTITY;
+        if t_c_cp_1d(&self.bond_geometry(g), g == o, &b, &mut t) == TStatus::Failed {
+            not_ported(&format!("the failure of DCM2_t_c_cp_1d in {what}"), address);
+        }
+        t
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_tangent(g, h, o, identicals)` (0x4eaef0). O(n + b).
+    ///
+    /// 1. If o is not fixed: 0. If g is fixed: 2 if `satisfied_with_parameter_constraints(d)`, else 5.
+    /// 2. A line g with the components 5: `DCM2_rigid_set_g_compute(h, 0, false, true, T)` moves the line, the
+    ///    equivalences follow with the identity and the component 64, and the result is 1 (5 for a failure). A line
+    ///    with none of them gives 6. A circle g with the centre: as in [`Self::ctf_analyse_coincident`], else 6.
+    ///    The parametric curves (the types 4 thru 6) give 6, and the other types 0.
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse (0x4eb0d0), for a line with "use best code" or a t node at the other bond and a curve o (the
+    /// type bits 0xF0078), and for a failure of `DCM2_t_c_cp_1d`: task K.3.
+    pub(super) fn ctf_analyse_tangent(
+        &mut self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        identicals: &[Id<GNode>],
+    ) -> BondResult {
+        let d = self.bonds[h].d_node;
+        if !self.ctf_all_components_fixed(o) {
+            return BondResult::Nothing;
+        }
+        if self.ctf_all_components_fixed(g) {
+            return self.ctf_satisfied_result(d);
+        }
+        let number = self.g_nodes[g].number;
+        match self.geometry(g).kind.0 {
+            1 if number & 5 != 0 => {
+                let mut t = Transform2d::IDENTITY;
+                if self.rigid_set_g_compute(h, 0, false, true, &mut t) == TStatus::Failed {
+                    return BondResult::Inconsistent;
+                }
+                self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
+            }
+            1 => {
+                if self.globals.use_best_code && self.geometry(o).type_bit & 0xF_0078 != 0 {
+                    not_ported("the fixed parameter of a line on a curve in analyse_tangent", 0x4e_b3c0);
+                }
+                BondResult::Simultaneous
+            }
+            2 if number & 3 == 0 => BondResult::Simultaneous,
+            2 => {
+                let t = self.ctf_circle_radius_transform(g, h, o, 0.0, "analyse_tangent", 0x4e_b6a0);
+                self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 8, Some(d))
+            }
+            3 => not_ported("the ellipse of analyse_tangent", 0x4e_b0d0),
+            4..=6 => BondResult::Simultaneous,
+            _ => BondResult::Nothing,
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_equal_distance(g, h, o, identicals)` (0x4dcd20): a DISTANCE with a class
+    /// number (an equal distance). O(n + b).
+    ///
+    /// 1. If o is not fixed: 0. If the equal size of the d node (slot 274) has no fixed size (bit 0 or 7 of its +48):
+    ///    0. If g is fixed: 2 if `satisfied_with_parameter_constraints(d)`, else 5.
+    /// 2. A line g with the components 5 and a line o: `DCM2_t_l_l_d` with the bond data (g, o, end of h, root of
+    ///    chirality 1, the size of the equal size, slot 377) moves the line, the equivalences follow with the
+    ///    identity and the component 64, and the result is 1 (5 for a failure). Each other case gives 6.
+    pub(super) fn ctf_analyse_equal_distance(
+        &mut self,
+        g: Id<GNode>,
+        h: Id<Bond>,
+        o: Id<GNode>,
+        identicals: &[Id<GNode>],
+    ) -> BondResult {
+        let d = self.bonds[h].d_node;
+        if !self.ctf_all_components_fixed(o) {
+            return BondResult::Nothing;
+        }
+        let size = self
+            .equal_size_of_d(d)
+            .expect("analyse_equal_distance (0x4dcd20): a DISTANCE with a class number has an equal size");
+        if self.g_nodes[size].number & 0x81 == 0 {
+            return BondResult::Nothing;
+        }
+        if self.ctf_all_components_fixed(g) {
+            return self.ctf_satisfied_result(d);
+        }
+        let line = GeometryKind::LINE;
+        if self.geometry(g).kind != line || self.geometry(o).kind != line || self.g_nodes[g].number & 5 == 0 {
+            return BondResult::Simultaneous;
+        }
+        let value = self.equal_scalar_size(size);
+        let t = {
+            let node = &self.d_nodes[d];
+            let b = BondData::with_root(
+                Some(self.bond_geometry(g)),
+                Some(self.bond_geometry(o)),
+                Some(node.data),
+                node.bonds[0] == h,
+                node.circle_roots[1],
+                value,
+                self.bond_globals(),
+            );
+            let mut t = Transform2d::IDENTITY;
+            if t_l_l_d(&b, &mut t) == TStatus::Failed {
+                return BondResult::Inconsistent;
+            }
+            t
+        };
+        self.ctf_solve_bond(g, identicals, &t, bond_type::IDENTICAL, Make::Identical, 64, Some(d))
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_parameter_value(g, h, o)` (0x4d7e50): a PARAMETER_VALUE (46) between a
+    /// fixed point or line g and a fixed parametric o (`an_alias_parametric`). O(p) in the p nodes of o.
+    ///
+    /// An internal equal parameter value gives 0, and so does slot 78 (`var_para_d_node`), which is the base function
+    /// for each d node of the port. Then 0 unless the two nodes are fixed, o is an alias parametric, and g is a point or
+    /// a line. The p node of the other bond (`DCM2_g_node::parameter_node(o, h +64)`) must exist and be fixed (+248 is
+    /// 0), and the d node of its bond (+120) must have no used mark. Then 0 if the d node is in parallel with a
+    /// dependence, else 2 if `satisfied_with_parameter_constraints(d)` and 5 if not.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal parameter value (the handler +288), and at `DCM2_d_node::in_parallel_with_dependence`
+    /// (0x408ab0) of a parametric end, which the port does not have: task K.3.
+    fn ctf_analyse_parameter_value(&mut self, g: Id<GNode>, h: Id<Bond>, o: Id<GNode>) -> BondResult {
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].equal.is_some() {
+            not_ported(
+                "an_internal_equal_parameter_value in analyse_parameter_value",
+                0x4d_7e67,
+            );
+        }
+        if !self.ctf_all_components_fixed(g)
+            || !self.ctf_all_components_fixed(o)
+            || !self.an_alias_parametric(o)
+            || u32::try_from(self.geometry(g).kind.0).unwrap_or(u32::MAX) > 1
+        {
+            return BondResult::Nothing;
+        }
+        let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let Some(p) = self.parameter_node_of_bond(o, pair) else {
+            return BondResult::Nothing;
+        };
+        let node = &self.p_nodes.nodes[p];
+        if node.fixed != crate::system::nodes::FixedState::FIXED
+            || self.d_nodes[self.bonds[node.bond].d_node].number & 1 != 0
+        {
+            return BondResult::Nothing;
+        }
+        not_ported(
+            "DCM2_d_node::in_parallel_with_dependence in analyse_parameter_value",
+            0x4d_7f40,
+        )
+    }
+
+    /// The result of a bond between two fixed geometries: 2 (prune) if `satisfied_with_parameter_constraints(d)`, else
+    /// 5. O(1).
+    fn ctf_satisfied_result(&self, d: Id<DNode>) -> BondResult {
+        if self.ctf_satisfied_with_parameter_constraints(d) {
+            BondResult::Prune
+        } else {
+            BondResult::Inconsistent
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::satisfied_with_parameter_constraints(d)` (0x4d1cf0): slot 107 of the d node
+    /// (`satisfied(null, null, null)`). The t nodes of the two bonds (+80) are null in the port. With t nodes the
+    /// result is the satisfied value. Else the parameter nodes of the two ends (`DCM2_g_node::parameter_node`) must be
+    /// satisfied too. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an end on a parametric curve, which can have a parameter node (task K.3), and for the panics of
+    /// [`Self::d_node_satisfied`].
+    fn ctf_satisfied_with_parameter_constraints(&self, d: Id<DNode>) -> bool {
+        if !self.d_node_satisfied(d) {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.use_t_nodes(self.partition_of(self.bonds[h1].g_node)) {
+            return true;
+        }
+        if [h1, h2]
+            .iter()
+            .any(|&h| parametric(self.geometry(self.bonds[h].g_node).kind))
+        {
+            not_ported("the parameter node of satisfied_with_parameter_constraints", 0x4d_1dc1);
+        }
+        true
+    }
+
+    /// `DCM2_constrained_to_fixed::prune(d)` (0x4d8be0): a d node whose equivalence component
+    /// (`equivalence_constraining(false)`) is 0 or 512 gets `prune_without_t_nodes(PRUNED)`. A star d node and a d
+    /// node with an internal equal dimension get slot 58 (`prune(14)`). O(1), plus the moves of the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For the type 71 (`DCM2_t_node::prune_t_star`), and for the panics of [`Self::prg_prune_d_node`]: task K.3.
+    pub(super) fn ctf_prune(&mut self, d: Id<DNode>) {
+        let component = self.equivalence_constraining(d, false).map_or(0, |c| c.0);
+        if component & 0xFFFF_FDFF != 0 {
+            return;
+        }
+        if self.d_nodes[d].kind.0 == 71 {
+            not_ported("DCM2_t_node::prune_t_star in prune", 0x4d_8c30);
+        }
+        if self.star_of_d(d).is_some() || self.an_internal_equal_dimension(d) {
+            self.prg_prune_d_node(d);
+        } else {
+            let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_symmetry_ladders(g, used)` (0x4d57e0): the bonds of g and of its
+    /// identicals (`store_all_bonds(6, 7)`, [`Self::ctf_store_all_bonds`]), from the top. Each passive bond to a fixed
+    /// node, with no t node at its two bonds (+80, null in the port), gives `DCM2_prune_repeated_constraint(d, used,
+    /// false)` and `DCM2_prune_repeated_equal_distance(d, used)`. O(b · L).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::prune_repeated_constraint_of_used`] and of the guard of `prune_equal_distance`.
+    pub(super) fn ctf_analyse_symmetry_ladders(&mut self, g: Id<GNode>, used: &[Id<DNode>]) {
+        let mut bonds = Vec::new();
+        self.ctf_store_all_bonds(g, None, &mut bonds);
+        while let Some(h) = bonds.pop() {
+            if !self.bonds[h].passive || !self.ctf_all_components_fixed(self.other_node(h)) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            self.prune_repeated_constraint_of_used(d, used);
+            self.guard_prune_repeated_equal_distance_of_used(d);
+        }
+    }
+
+    /// `DCM2_g_node::store_all_bonds(COINCIDENT, TANGENT, stack, skip)` (0x5ecf80): each bond of `g` (active or
+    /// passive, from the head) whose d node is not `skip` and not ignored (`DCM2_d_node::ignore`). An identity d node
+    /// (bit 0 of +296) with an active bond gives the bonds of the other node, without that d node. Each other bond of a
+    /// COINCIDENT or a TANGENT to a node of a different identity class (+144, if the class of `g` is more than 0) goes
+    /// on the stack. O(n + b) in the identicals.
+    fn ctf_store_all_bonds(&self, g: Id<GNode>, skip: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+        let class = self.g_nodes[g].identity_class;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == skip || self.d_ignore(d) {
+                continue;
+            }
+            let node = &self.d_nodes[d];
+            let first = node.bonds[0];
+            let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+            let passive = self.bonds[first].passive && self.bonds[pair].passive;
+            if node.flags & D_IDENTITY != 0 && !passive {
+                self.ctf_store_all_bonds(self.other_node(h), Some(d), out);
+            } else if (class <= 0 || class != self.g_nodes[self.other_node(h)].identity_class)
+                && matches!(node.kind, ConstraintKind::COINCIDENT | ConstraintKind::TANGENT)
+            {
+                out.push(h);
+            }
+        }
+    }
+}

@@ -55,7 +55,15 @@
 //! `prune_rules`). Thus each d node that step 2 marks does not read its help point in the port, and the prune of step
 //! 2 does not occur: these are the open differences of task K.3. The module `analysis` has the outer loop of step 2
 //! (`prune_redundant_constraints`, `stack_nodes_to_analyse`, the identical walks, and the concentric set pruner),
-//! behind the switch `STEP_2`, which is `false`. `analyse_node` stops by name.
+//! behind the switch `STEP_2`, which is `false`. The modules `node` (`analyse_node` and its bond order), `bond`
+//! (`analyse_bond`, `analyse_coincident`, `analyse_tangent`, `analyse_equal_distance`, `analyse_parameter_value`,
+//! `prune`, and `analyse_symmetry_ladders`), `simultaneous` (`solve_simultaneous_case`), and `equal_dist`
+//! (`analyse_equal_dist`) have the analyses. With the switch on (a release build of the generator, the seeds 0 thru
+//! 19999, size 30): the 14 seeds pass step 2 and stop later at the help points of `DCM2_get_dimension_points`
+//! (task G.7). Of the models that agree, 16 COMSOL and 29 CAD models stop at the analyses that stop by name:
+//! `analyse_symmetry` (6), `analyse_axis_symmetry` (2), `analyse_dependence_bonds` (11 CAD), `analyse_pattern` (10
+//! CAD), and `analyse_parameter_value` (8 CAD, before its port); 8 COMSOL models stopped at the creation number of a
+//! star or equal size node in `fixed_occ_sort_fn`, which the port now has. Thus the switch stays off.
 //!
 //! ### The measured paths of step 2
 //!
@@ -230,7 +238,11 @@
 //! For a part child such a read is a callback that the port does not send (not measured).
 
 mod analysis;
+mod bond;
+mod equal_dist;
 mod equivalences;
+mod node;
+mod simultaneous;
 
 use super::nodes::{DNode, FixedState, GNode, VNode};
 use super::{Partition, System};

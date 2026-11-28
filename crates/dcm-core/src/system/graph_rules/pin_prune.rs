@@ -575,6 +575,47 @@ impl<F: Application> System<F> {
         rc.pruned
     }
 
+    /// `DCM2_prune_repeated_constraint(d, used, false)` (0x8e72d0), from `analyse_symmetry_ladders` of
+    /// `DCM2_constrained_to_fixed`: the ladder of the pins of `d`, as [`Self::prune_repeated_constraint`], but the hit d
+    /// nodes are the d nodes of `used` (not `d`), and the bytes +3289 and +3290 are 0 (no equal radius test and no
+    /// `prune_equal_distance`). O(L).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_repeated_constraint`].
+    pub(crate) fn prune_repeated_constraint_of_used(&mut self, d: Id<DNode>, used: &[Id<DNode>]) {
+        let kind = self.d_nodes[d].kind;
+        if kind.0 == 13 {
+            return;
+        }
+        assert!(
+            !matches!(kind.0, 73 | 75..=77),
+            "DCM2_ladder_base::propagate_teqd (0xb2ec80) of DCM2_prune_repeated_constraint (0x8e72d0) comes with task B.4"
+        );
+        let mut rc = Repeating {
+            p: self.partition_of_d(d),
+            d,
+            kind,
+            class: self.class_number(d),
+            hits: used.iter().copied().collect(),
+            visited: BTreeSet::new(),
+            equal_radius_test: false,
+            equal_distance: false,
+            pruned: Vec::new(),
+        };
+        let h = self.d_nodes[d].bonds[0];
+        let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
+        rc.visited.insert(self.rc_pair(g1, g2));
+        self.guard_prune_symmetric(g1, g2);
+        self.rc_prune_all_pinned(&mut rc, g1, g2, None);
+    }
+
+    /// The guard of `DCM2_prune_repeated_equal_distance(d, used)` (0x8e62a0), from `analyse_symmetry_ladders`:
+    /// `prune_equal_distance` on the two ends of `d` ([`Self::guard_prune_equal_distance`]). O(n + b).
+    pub(crate) fn guard_prune_repeated_equal_distance_of_used(&self, d: Id<DNode>) {
+        self.guard_prune_repeated_equal_distance(d);
+    }
+
     /// The pair of the identity classes (+144) of two nodes, with the lower class first. O(1).
     fn rc_pair(&self, a: Id<GNode>, b: Id<GNode>) -> (i32, i32) {
         class_pair(self.g_nodes[a].identity_class, self.g_nodes[b].identity_class)

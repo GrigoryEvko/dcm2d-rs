@@ -118,6 +118,39 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `solve_equivalences_matching(g, type, make, comp, null, null)` (0x4da750) for one node: `solve_equiv_match`
+    /// from `g` with a new visited set. A set node, an unmovable node that the drag moves directly, and a node that the
+    /// bond type cannot move (`appropriate_g_type`) do nothing. Each node of the walk that gets the component goes onto
+    /// `stack` (if any). O(b) in the bonds of the walk.
+    pub(super) fn ctf_matching_one(
+        &mut self,
+        g: Id<GNode>,
+        kind: u32,
+        make: Make,
+        component: i32,
+        stack: Option<&mut Vec<Id<GNode>>>,
+    ) {
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0
+            || (self.unmovable(g) && self.being_dragged_directly(g, false))
+        {
+            return;
+        }
+        if self.ctf_appropriate_g_type(g, kind) {
+            self.ctf_equiv_match(g, kind, make, component, &mut HashSet::new(), stack, None);
+        }
+    }
+
+    /// `DCM2_t_make_concentric(g, source, T)` (0xb1f370): T moves `g` by `c2 − c1`, with c1 and c2 the positions (slot
+    /// 169 with `true`, in this sequence) of `g` and `source` in the present view. O(1).
+    pub(super) fn ctf_t_make_concentric(&self, g: Id<GNode>, source: Id<GNode>) -> Transform2d {
+        let view = self.bond_globals().view;
+        let c1 = self.bond_geometry(g).value(&view);
+        let c2 = self.bond_geometry(source).value(&view);
+        let mut t = Transform2d::IDENTITY;
+        t.then_translate(c2 - c1);
+        t
+    }
+
     /// `solve_equiv_match(g, type, make, comp, flag, visited, stack, d)` (0x4da120, and 0x4d9910 with the same body):
     /// the walk of the bonds of the bond type from `g`. The result is 1 if a node of the walk gets the component.
     /// O(b) in the bonds of the walk.
@@ -272,7 +305,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the equal radii, for a rigid ANGLE, and for a partition with t nodes (the flagged nodes +1176): task K.3.
+    /// For the equal ellipse radii, for a rigid ANGLE, and for a partition with t nodes (the flagged nodes +1176): task
+    /// K.3. Also for the panic of [`Self::make_radii_equal`].
     fn ctf_make(&mut self, make: Make, h: Id<crate::system::nodes::Bond>, g: Id<GNode>, source: Id<GNode>) {
         if self.use_t_nodes(self.partition_of(g)) {
             not_ported("transforming with t nodes (the flagged nodes +1176)", 0x4d_4c20);
@@ -280,14 +314,9 @@ impl<F: Application> System<F> {
         match make {
             Make::Identical => self.gm_make_identical(g, source),
             Make::Concentric => {
-                // `DCM2_gm_make_concentric(g, source)` (0x5c6d10) with `DCM2_t_make_concentric` (0xb1f370): T moves g
-                // by c2 − c1, with c1 and c2 the positions (slot 169 with `true`, in this order) of g and source in the
-                // present view. Then geometry slot 38 applies T.
-                let view = self.bond_globals().view;
-                let c1 = self.bond_geometry(g).value(&view);
-                let c2 = self.bond_geometry(source).value(&view);
-                let mut t = Transform2d::IDENTITY;
-                t.then_translate(c2 - c1);
+                // `DCM2_gm_make_concentric(g, source)` (0x5c6d10): `DCM2_t_make_concentric`, then geometry slot 38
+                // applies T.
+                let t = self.ctf_t_make_concentric(g, source);
                 self.gm_transform(g, &t);
             }
             Make::Angled => {
@@ -305,7 +334,8 @@ impl<F: Application> System<F> {
                 }
                 self.gm_transform(g, &t);
             }
-            Make::RadiiEqual => not_ported("make_radii_equal", 0x4c_ec00),
+            // `make_radii_equal` (0x4cec00): `DCM2_gm_make_radii_equal(g, source)` (0x5c6e10).
+            Make::RadiiEqual => self.make_radii_equal(g, source),
             Make::MajorRadiiEqual => not_ported("make_major_radii_equal", 0x4c_e9a0),
             Make::MinorRadiiEqual => not_ported("make_minor_radii_equal", 0x4c_ed30),
         }
@@ -318,7 +348,14 @@ impl<F: Application> System<F> {
     /// changes its sign if bit 1 of `root − 1` is the same as `a4`. The centre is the position of `a` (slot 169) for
     /// the type bits 0xF847F, else the origin. Then `then_rotate(centre, d1 · d2, d1 × d2, L, A, E)` (0xb199c0), as
     /// in [`System::t_make_perpendicular`].
-    fn ctf_t_make_perpendicular(&self, a: Id<GNode>, b: Id<GNode>, root: i32, a4: bool, t: &mut Transform2d) {
+    pub(super) fn ctf_t_make_perpendicular(
+        &self,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        root: i32,
+        a4: bool,
+        t: &mut Transform2d,
+    ) {
         let view = self.bond_globals().view;
         let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
         let mut d2 = gb.direction(&view);

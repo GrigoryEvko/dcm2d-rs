@@ -71,9 +71,9 @@ impl<F: Application> System<F> {
                 || Self::ctf_pattern_kind(kind)
                 || kind == GeometryKind::T_NODE
             {
-                self.ctf_analyse_node(ctf, g, &identicals, &mut solved, &mut used);
+                self.ctf_analyse_node(g, &identicals, &mut solved, &mut used);
             } else if self.g_nodes[g].equal_size.is_some() {
-                not_ported("analyse_equal_dist in prune_redundant_constraints", 0x4d_8c90);
+                self.ctf_analyse_equal_dist(g, &mut solved, &mut used);
             } else {
                 continue;
             }
@@ -237,18 +237,6 @@ impl<F: Application> System<F> {
         let first = self.d_nodes[d].bonds[0];
         let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
         !self.bonds[first].passive && !self.bonds[pair].passive
-    }
-
-    /// `DCM2_constrained_to_fixed::analyse_node(g, identicals, solved, used)` (0x4f60c0). Not ported (task K.3).
-    fn ctf_analyse_node(
-        &mut self,
-        _ctf: &Ctf,
-        _g: Id<GNode>,
-        _identicals: &[Id<GNode>],
-        _solved: &mut Vec<Id<GNode>>,
-        _used: &mut Vec<Id<DNode>>,
-    ) {
-        not_ported("analyse_node", 0x4f_60c0);
     }
 
     /// `DCM2_concentric_set_pruner::run` (0x4f4cb0): for each circle or fixed radius circle (the types 2 and 12) of
@@ -420,10 +408,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "analyse_node (0x4f60c0)")]
     fn the_loop_analyses_the_free_point() {
-        let (mut s, ctf, ..) = coincident_points();
+        let (mut s, ctf, [a, b], d) = coincident_points();
         s.ctf_prune_redundant_constraints(&ctf);
+        // `analyse_node` of the free point: the identical walk (the component 0) marks the COINCIDENT, and the bond
+        // stack is empty, because the identity gives the bonds of the fixed point without the COINCIDENT.
+        assert_eq!(s.d_nodes[d].number, 1);
+        assert_eq!((s.g_nodes[a].number, s.g_nodes[b].number), (0, 0));
+    }
+
+    #[test]
+    fn after_the_constructor_the_free_point_is_fixed_and_its_coincident_is_used() {
+        let (mut s, ctf, [a, b], d) = coincident_points();
+        s.ctf_construct(&ctf);
+        // The identity walk gives the two points the components 1 and 2: all the components of a point.
+        assert!(s.ctf_all_components_fixed(a) && s.ctf_all_components_fixed(b));
+        assert!(s.ctf_is_all_used(d));
+        // Step 2 has nothing to analyse: the free point is fixed, and its only bond is used.
+        s.ctf_prune_redundant_constraints(&ctf);
+        assert_eq!(s.d_nodes[d].number, 1);
     }
 
     #[test]
