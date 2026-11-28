@@ -1194,10 +1194,11 @@ pub fn chord_length_parameters(
 ///    pass, and one time for a remainder of 1.
 /// 2. The first `order` knots are the first distinct parameter. Each knot at an index of the number of distinct
 ///    parameters or more is the last distinct parameter.
+/// 3. Each other knot k is the average of `order − 1` distinct parameters: the sum from 0.0 of the distinct parameters
+///    k − `order` + 1 thru k − 1, in that sequence (`addsd`), divided by `order − 1` (`cvtsi2sd` and `divsd`, 0x98ac80
+///    thru 0x98acd3). With `order` 1 the sum has no term, thus the knot is 0/0.
 ///
-/// # Panics
-///
-/// For more distinct parameters than `order`: the averaged knots between the ends come with task B.3.
+/// The knots of step 3 occur only with more distinct parameters than `order`. The port has no measurement of them.
 #[must_use]
 pub fn interpolating_knots(conditions: &[InterpCondition], order: usize, tol: f64) -> Vec<f64> {
     let mut distinct = Vec::with_capacity(conditions.len() + 1);
@@ -1230,17 +1231,20 @@ pub fn interpolating_knots(conditions: &[InterpCondition], order: usize, tol: f6
         i = end;
     }
     let count = distinct.len() + order;
-    assert!(
-        distinct.len() <= order,
-        "the averaged knots of find_interpolating_knot_vector (0x98a7f0) come with task B.3"
-    );
     let mut knots = vec![0.0; count];
     let ends = order.min(count);
     for knot in &mut knots[..ends] {
         *knot = distinct[0];
     }
-    for knot in &mut knots[ends..] {
-        *knot = distinct[distinct.len() - 1];
+    // The degree as the divisor: `cvtsi2sd` of the int `order − 1`.
+    let divisor = f64::from(i32::try_from(order).expect("the order of a spline fits an int") - 1);
+    for k in ends..count {
+        knots[k] = if distinct.len() <= k {
+            distinct[distinct.len() - 1]
+        } else {
+            let first = (k + 1).saturating_sub(order);
+            distinct[first..k].iter().fold(0.0, |sum, &t| sum + t) / divisor
+        };
     }
     knots
 }
@@ -1406,10 +1410,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the averaged knots of find_interpolating_knot_vector (0x98a7f0)")]
-    fn more_distinct_parameters_than_the_order_stop() {
+    fn more_distinct_parameters_than_the_order_give_the_averaged_knots() {
+        // A quadratic: the knot 3 is (0.35 + 0.65) / 2.
         let c = conditions(&points([0.0, 0.0]), &[0.0, 0.35, 0.65, 1.0]);
-        let _ = interpolating_knots(&c, 3, TOL);
+        let knots = interpolating_knots(&c, 3, TOL);
+        assert_eq!(knots, [0.0, 0.0, 0.0, (0.0 + 0.35 + 0.65) / 2.0, 1.0, 1.0, 1.0]);
+        // A cubic with six distinct parameters: the knots 4 and 5 average three parameters each.
+        let p = [0.0, 0.2, 0.4, 0.6, 0.8, 1.0];
+        let c = conditions(&[[0.0, 0.0]; 6], &p);
+        let knots = interpolating_knots(&c, 4, TOL);
+        let average = |a: usize| (0.0 + p[a] + p[a + 1] + p[a + 2]) / 3.0;
+        assert_eq!(knots, [0.0, 0.0, 0.0, 0.0, average(1), average(2), 1.0, 1.0, 1.0, 1.0]);
     }
 
     /// The first control points of the adds of the splines 10 and 30 (`gdb`, at the entry of 0x990e80).
