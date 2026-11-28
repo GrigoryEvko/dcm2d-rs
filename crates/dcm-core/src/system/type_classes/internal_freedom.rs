@@ -36,6 +36,10 @@ use crate::system::{Partition, System};
 
 /// The dimension type RADIUS: the constrainable internal freedom of a circle
 pub(crate) const RADIUS: i32 = 3;
+/// The dimension type MAJOR_RADIUS: the first constrainable internal freedom of an ellipse
+const MAJOR_RADIUS: i32 = 10;
+/// The dimension type MINOR_RADIUS: the second constrainable internal freedom of an ellipse
+const MINOR_RADIUS: i32 = 11;
 /// Bit 27 of the g node flag word +488 (bit 3 of the byte +491), which `unmovable_without_dragged` (0x5e66e0) reads
 const UNMOVABLE_BIT_491: u32 = 0x0800_0000;
 /// `CSWTCH.638` (0xb87e40, read with `gdb` on the file): the count of the constrainable internal freedoms of each
@@ -452,12 +456,15 @@ impl<F: Application> System<F> {
     /// have constraints (the sum of slot 199 `n_constraints(true)` minus slot 200 `n_internal_constraints` is not 0)
     /// and whose values can merge (`DCM2_constrained_value::can_be_merged`, 0x303e80, the states 3 and 3: the tolerance
     /// +56, the linear resolution for the scalar type 0, is more than the absolute difference). For a circle, the
-    /// measured RADIUS is the radius of the cache.
+    /// measured RADIUS is the radius of the cache (slot 432, `circle_radius(true)`). For an ellipse, the measured
+    /// MAJOR_RADIUS and MINOR_RADIUS are the two radii of the cache (slots 456 and 464,
+    /// `DCM2_ellipse::ellipse_major_radius(true)` and `ellipse_minor_radius(true)`, as `measured_internal_freedom`
+    /// 0x5b0470 calls them). As for the circle, the port does not apply the scale and the offset of the status 1.
     ///
     /// # Panics
     ///
     /// After the mark of the measured value: for two internal freedoms with values that can merge (the equal radius
-    /// is not ported), and for a measured member that is not a circle with a cache.
+    /// is not ported), and for a measured member that is not a circle or an ellipse with a cache.
     pub fn merge_internal_freedom_list(&self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return Ok(());
@@ -476,9 +483,13 @@ impl<F: Application> System<F> {
                 if constraints == 0 {
                     continue;
                 }
-                let Some(GeometryValue::Circle { radius, .. }) =
-                    self.cached_value(measured.g).filter(|_| measured.dim == RADIUS)
-                else {
+                let value = match (measured.dim, self.cached_value(measured.g)) {
+                    (RADIUS, Some(GeometryValue::Circle { radius, .. })) => Some(radius),
+                    (MAJOR_RADIUS, Some(GeometryValue::Ellipse { major_radius, .. })) => Some(major_radius),
+                    (MINOR_RADIUS, Some(GeometryValue::Ellipse { minor_radius, .. })) => Some(minor_radius),
+                    _ => None,
+                };
+                let Some(radius) = value else {
                     panic!(
                         "the measured value of the dimension type {} of the geometry type {} in \
                          DCM2_internal_freedom_list::merge (0x660050) comes with task B.5, part t",
@@ -557,13 +568,10 @@ impl<F: Application> System<F> {
 
     /// `merge_dependent_classes()` (0x280d00): [`Self::merge_point_dependent_classes`] of each class of the table 1
     /// (the positions) from the head, then [`Self::merge_internal_freedom_dependent_classes`] of each internal freedom
-    /// of the list of `tt`. An error marks the tables. O(k·m² + f·m²) for k classes, f internal freedoms, and m
-    /// members, plus the merges.
+    /// of the list of `tt`. O(k·m² + f·m²) for k classes, f internal freedoms, and m members, plus the merges.
     pub fn merge_dependent_classes(&mut self, p: Id<Partition>, tt: u8) {
         for class in self.type_classes.classes_of_unchecked(p, tt, 1) {
-            if let Err(reason) = self.merge_point_dependent_classes(p, class, tt) {
-                self.mark_type_classes_unported(p, tt, reason);
-            }
+            self.merge_point_dependent_classes(p, class, tt);
         }
         let freedoms = self
             .type_classes
@@ -587,19 +595,13 @@ impl<F: Application> System<F> {
     /// the last member is not an A, unless it is the only member (0x27ffc6 and 0x2800e4). Measured with `gdb`: each
     /// merge in the six COMSOL scenarios with circles and in `c8_fillet` is a merge of a circle with itself.
     ///
-    /// # Errors
-    ///
-    /// For an ellipse member A: the walk of an ellipse (0x280130) is not ported.
-    pub fn merge_point_dependent_classes(
-        &mut self,
-        p: Id<Partition>,
-        class: Id<TypeClass>,
-        tt: u8,
-    ) -> Result<(), String> {
+    /// An ellipse member A that is not flagged (0x280130) does the same walk with the ellipse classes (519) and the test
+    /// `ellipses_merge`. Each B that passes the test gets the merge and the flag.
+    pub fn merge_point_dependent_classes(&mut self, p: Id<Partition>, class: Id<TypeClass>, tt: u8) {
         let members = self.type_classes.classes[class].members.clone();
         let n = members.len();
         if n == 0 {
-            return Ok(());
+            return;
         }
         let mut flagged = vec![false; n];
         let mut i = 0;
@@ -626,14 +628,52 @@ impl<F: Application> System<F> {
                     }
                 }
             } else if !flagged[i] && kind == GeometryKind::ELLIPSE {
-                return Err(
-                    "merge_point_dependent_classes (0x27ff60) of an ellipse (0x280130, task B.5, part t)".to_owned(),
-                );
+                let comp = GComp::ELLIPSE;
+                let mut j = (i + 1) % n;
+                loop {
+                    let b = members[j];
+                    if self.ellipses_merge(a, b, tt) {
+                        self.merge_type_classes(p, a, comp, b, tt);
+                        flagged[j] = true;
+                    }
+                    j += 1;
+                    if j >= n {
+                        break;
+                    }
+                }
             }
             i = (i + 1) % n;
             if (i + 1) % n == 0 {
-                return Ok(());
+                return;
             }
+        }
+    }
+
+    /// The test of the ellipse walk of `merge_point_dependent_classes` (0x280130) for a member A and a member B of
+    /// one position class. O(1).
+    ///
+    /// B must be an ellipse, the ellipse classes (519, slot 334) of A and B must be different, A and B must have the
+    /// same major radius internal freedom (10), and B must have a minor radius internal freedom (11): the original
+    /// compares the internal freedom 11 of B with that of B (0x2801ad, `rdi` = `rsi` = B). A and B must be directed,
+    /// and their direction classes (`DCM2_g_node::direction_class`) must be the same. If one direction class is null,
+    /// A must be B.
+    fn ellipses_merge(&self, a: Id<GNode>, b: Id<GNode>, tt: u8) -> bool {
+        let tc = &self.type_classes;
+        if self.geometry(b).kind != self.geometry(a).kind
+            || tc.type_class_unchecked(a, GComp::ELLIPSE, tt) == tc.type_class_unchecked(b, GComp::ELLIPSE, tt)
+            || !self.equal_internal_freedom(a, MAJOR_RADIUS, b, tt)
+            || !self.equal_internal_freedom(b, MINOR_RADIUS, b, tt)
+            || !self.directed(a)
+            || !self.directed(b)
+        {
+            return false;
+        }
+        match (
+            tc.type_class_unchecked(a, GComp::DIRECTION, tt),
+            tc.type_class_unchecked(b, GComp::DIRECTION, tt),
+        ) {
+            (Some(x), Some(y)) => x == y,
+            _ => a == b,
         }
     }
 

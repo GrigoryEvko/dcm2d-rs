@@ -67,6 +67,10 @@ impl GComp {
     pub const LINE: Self = Self(1025);
     /// A circle: the centre and the radius
     pub const CIRCLE: Self = Self(514);
+    /// An ellipse (the type 3): the direction, the two radii, and the centre. The table of the index 4.
+    pub const ELLIPSE: Self = Self(519);
+    /// A spline (the type 5): the direction and the shape bit 0x4000. The table of the index 6.
+    pub const SPLINE: Self = Self(16385);
     /// A linear pattern (the type 16): the direction and the pattern value (0x8, `d_type` 27). The table of the index
     /// 12.
     pub const LINEAR_PATTERN: Self = Self(9);
@@ -126,6 +130,39 @@ impl GComp {
             return Some(2);
         }
         TABLE_MASKS.iter().position(|&m| m == self.0)
+    }
+
+    /// The entry of the type nodes record (`DCM2_type_nodes`) that `DCM2_geometry_type_class_data::type_node`
+    /// (0x614cc0) reads for the mask, as the index of the types table of that entry, or `None` (the result 0). O(1).
+    ///
+    /// The switch accepts more masks than [`Self::index`]: the bit 0x1 is optional for 0x200, 0x2000, 0x2080, 0x4000,
+    /// 0x4080, 0x1000, and 0x1100, and 0x1080 reads the entry of 4481. Thus `type_node(513)` of an ellipse (the rigid
+    /// mask of the type 3) gives the type node of its position.
+    #[must_use]
+    pub const fn entry_index(self) -> Option<usize> {
+        Some(match self.0 {
+            1 => 0,
+            0x200 | 0x201 => 1,
+            0x400 | 0x401 => 2,
+            514 => 3,
+            519 => 4,
+            0x2000 | 0x2001 => 5,
+            0x4000 | 0x4001 => 6,
+            647 => 7,
+            0x2080 | 0x2081 => 8,
+            0x1000 | 0x1001 | 0x1100 | 0x1101 => 9,
+            0x1080 | 0x1181 => 10,
+            0x4080 | 0x4081 => 11,
+            9 => 12,
+            520 => 13,
+            0x8000 => 14,
+            2073 => 15,
+            196_608 => 16,
+            0x4_0000 => 17,
+            0x8_0000 => 18,
+            196_640 => 19,
+            _ => return None,
+        })
     }
 
     /// `DCM2_type_class_of_index(i)` (0xb32420): the mask of the types table `i`, or `None` for an index that is not
@@ -261,8 +298,8 @@ pub struct TcItem {
     pub partner: Option<Id<TcItem>>,
     /// The dword +52 of the `DCM2_ap_node`: 1 after `passify` (0x61da80)
     pub passive: bool,
-    /// The third g node of a `DCM2_tc_rigid_star_h_node`: the g node of the first bond of the third star d node
-    /// (star +544 → +120 → +8 → +24). `None` for a `DCM2_tc_h_node`.
+    /// The third g node (+112) of a `DCM2_tc_rigid_star_h_node` or of a `DCM2_tc_star_h_node` (a midpoint): the g node
+    /// of the first bond of the third star d node (star +544 → +120 → +8 → +24). `None` for a `DCM2_tc_h_node`.
     pub rigid_star_hub: Option<Id<GNode>>,
 }
 
@@ -469,9 +506,8 @@ impl TypeClasses {
     }
 
     /// Slot 332 then the class: the type class of the type node of `g` for the mask `comp` and `tt`, or `None`.
-    /// `DCM2_geometry_type_class_data::type_node` (0x614cc0) selects the record entry by the mask. The masks of one
-    /// table give the same entry, thus the look up uses [`GComp::index`]. O(1) for a class, O(t) for t types tables
-    /// with no class.
+    /// `DCM2_geometry_type_class_data::type_node` (0x614cc0) selects the record entry by the mask
+    /// ([`GComp::entry_index`]). O(1) for a class, O(t) for t types tables with no class.
     ///
     /// # Panics
     ///
@@ -534,7 +570,7 @@ impl TypeClasses {
     /// of its partition first. O(1).
     #[must_use]
     pub(crate) fn type_class_unchecked(&self, g: Id<GNode>, comp: GComp, tt: u8) -> Option<Id<TypeClass>> {
-        let index = comp.index()?;
+        let index = comp.entry_index()?;
         self.type_nodes.get(&(g, tt, index)).copied()
     }
 
@@ -611,6 +647,29 @@ mod tests {
             assert_eq!(GComp(other).index(), None, "the mask {other}");
         }
         assert_eq!(GComp::of_index(14), Some(GComp::RELATIVE_TRANSFORM));
+    }
+
+    #[test]
+    fn the_type_node_entry_of_each_table_mask_is_its_table() {
+        for i in 0..TABLE_COUNT {
+            let comp = GComp::of_index(i).expect("an index of a table");
+            assert_eq!(comp.entry_index(), Some(i), "the mask {comp:?}");
+        }
+        // The masks that only the switch of 0x614cc0 accepts.
+        for (mask, i) in [
+            (513, 1),
+            (0x4000, 6),
+            (0x2000, 5),
+            (0x1080, 10),
+            (0x1001, 9),
+            (0x1100, 9),
+            (0x4080, 11),
+        ] {
+            assert_eq!(GComp(mask).entry_index(), Some(i), "the mask {mask:#x}");
+        }
+        for other in [0, 2, 3, 0x400 | 0x200, 196_672, 3_342_336, 0xfff, 0x3fff] {
+            assert_eq!(GComp(other).entry_index(), None, "the mask {other}");
+        }
     }
 
     #[test]

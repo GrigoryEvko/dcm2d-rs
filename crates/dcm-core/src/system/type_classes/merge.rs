@@ -259,33 +259,84 @@ impl<F: Application> System<F> {
     /// `x2_comsol_circles` (26 calls), and in 55 generated models (290 calls, the seeds that stopped at this compare),
     /// each copy of a direction class is (1.0, 0.0) and the result is 1. The g2 globals status is 1 at each call.
     ///
+    /// A position class (512) holds a `DCM2_pos_2d` (vtable 0xd92e48) of slot 1352 of the geometry
+    /// ([`Self::copy_position`]): the result is `L > length(p − q)` for the positions p of `this` and q of `a1`, and L
+    /// is the linear resolution (manager globals +88).
+    ///
     /// # Errors
     ///
-    /// For a class that is not a direction class: the position class (512, a `DCM2_pos_2d`) and the line class
-    /// (1025, a `DCM2_ray_2d`, vtable 0xd93090) are not ported ([`IDENTICAL_GEOMETRIES_MARK`]).
+    /// For a class that is not a direction or a position class: the other copies (for example the `DCM2_ray_2d` of
+    /// 1025, the `DCM2_cir_2d` of 514, and the `DCM2_ell_2d` of 519) are not ported ([`IDENTICAL_GEOMETRIES_MARK`]).
+    /// `DCM2_ray_2d::identical` itself is small, but after it the include of two fixed line classes reads
+    /// `DCM2_geometry::identical` (0x5c35e0) in `DCM2_pos_type_class::satisfied`, which the port does not have.
     ///
     /// # Panics
     ///
-    /// For two copies that are not identical: no measured call gives `false`. For the reasons of
-    /// [`Self::copy_direction`].
+    /// For the reasons of [`Self::copy_direction`] and [`Self::copy_position`].
     pub(crate) fn copies_identical(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         let kind = classes[this].kind();
         if classes[a1].kind() != kind {
             return Ok(false);
         }
-        if kind != GComp::DIRECTION {
-            return Err(IDENTICAL_GEOMETRIES_MARK.to_owned());
+        let r = &self.globals.resolutions;
+        match kind {
+            GComp::DIRECTION => {
+                let u = self.copy_direction(this);
+                let v = self.copy_direction(a1).normalised();
+                Ok(r.angular > u.cross(v).abs())
+            }
+            GComp::POSITION => {
+                let p = self.copy_position(this);
+                let q = self.copy_position(a1);
+                Ok(r.linear > (p - q).length())
+            }
+            _ => Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
         }
-        let u = self.copy_direction(this);
-        let v = self.copy_direction(a1).normalised();
-        let identical = self.globals.resolutions.angular > u.cross(v).abs();
+    }
+
+    /// The g node of the constrained geometry of a fixed class, in the apply state 1 of the copy of the
+    /// `DCM2_constrained_geometry` constructor (0x302ca0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a class with no constrained geometry, and for an apply state that is not 1 (the copy in a status above 1
+    /// uses the transform of that status).
+    fn copy_geometry(&self, class: Id<TypeClass>) -> Id<GNode> {
+        let g = self.type_classes.classes[class]
+            .constrained_geometry
+            .expect("a fixed class has the geometry of its set_fixed_excitation");
         assert!(
-            identical,
-            "DCM2_geo_2d::identical (0x569d50) of two fixed direction classes that are not parallel is not measured \
-             (task B.5, part u)"
+            self.globals.apply_state.0 == 1,
+            "the copy of DCM2_constrained_geometry (0x302ca0) in the apply state {} is not measured (task B.5, part u)",
+            self.globals.apply_state.0
         );
-        Ok(identical)
+        g
+    }
+
+    /// The position of the first copy (+72) of the constrained geometry of a position class: the `DCM2_pos_2d` of
+    /// `DCM2_geo_2d::make_from` (0x56b4c0, the component 512), with slot 1352 of the geometry in the status 1: the
+    /// position of a point, or the centre of a circle or an ellipse ([`Self::transformed_position`]). The assumption
+    /// of [`Self::copy_direction`] applies. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the reasons of `copy_geometry`, and for a geometry that is not a point, a circle, or an ellipse with a
+    /// value.
+    fn copy_position(&self, class: Id<TypeClass>) -> Vec2 {
+        let g = self.copy_geometry(class);
+        match self.read_value(g) {
+            Some(
+                GeometryValue::Point { position: p }
+                | GeometryValue::Circle { centre: p, .. }
+                | GeometryValue::Ellipse { centre: p, .. },
+            ) => self.transformed_position(g, p),
+            _ => panic!(
+                "slot 1352 of the geometry type {} in DCM2_geo_2d::make_from (0x56b4c0) of a position class is not \
+                 measured (task B.5, part u)",
+                self.geometry(g).kind.0
+            ),
+        }
     }
 
     /// The direction of the first copy (+72) of the constrained geometry of `class`: the `DCM2_dir_2d` of
@@ -302,20 +353,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a class with no constrained geometry, for an apply state that is not 1 (the copy in a status above 1 uses
-    /// the transform of that status), and for a geometry that is not a line with a value (slot 172 of an ellipse or a
-    /// spline).
+    /// For the reasons of `copy_geometry`, and for a geometry that is not a line or an ellipse with a value (slot 172
+    /// of a spline).
     fn copy_direction(&self, class: Id<TypeClass>) -> Vec2 {
-        let g = self.type_classes.classes[class]
-            .constrained_geometry
-            .expect("a fixed class has the geometry of its set_fixed_excitation");
-        assert!(
-            self.globals.apply_state.0 == 1,
-            "the copy of DCM2_constrained_geometry (0x302ca0) in the apply state {} is not measured (task B.5, part u)",
-            self.globals.apply_state.0
-        );
+        let g = self.copy_geometry(class);
         match self.read_value(g) {
-            Some(GeometryValue::Line { direction, .. }) => self.line_direction(g, direction).normalised(),
+            // `DCM2_ellipse::direction` (slot 172, then slot 56 `ellipse_direction`) turns and normalises the major
+            // direction (+552) as the line does.
+            Some(GeometryValue::Line { direction, .. } | GeometryValue::Ellipse { direction, .. }) => {
+                self.line_direction(g, direction).normalised()
+            }
             _ => panic!(
                 "slot 172 of the geometry type {} in DCM2_geo_2d::make_from (0x56b4c0) of a direction class is not \
                  measured (task B.5, part u)",
@@ -709,7 +756,8 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For a fixed member with the last command 4 or 7 of its partition (`DCM2_temp_move_transforms::apply_to`,
-    /// 0x6ff650, if the byte +2537 is 0), and for a second fixed member (`DCM2_geometry::equivalent`).
+    /// 0x6ff650, if the byte +2537 is 0), and for the errors of `equivalent_positions` (`DCM2_geometry::equivalent`
+    /// of a second fixed member).
     pub(crate) fn pos_satisfied(&self, class: Id<TypeClass>) -> Result<bool, String> {
         let c = &self.type_classes.classes[class];
         if c.members.len() <= 1 {
@@ -727,15 +775,52 @@ impl<F: Application> System<F> {
                         .to_owned(),
                 );
             }
-            if first.replace(g).is_some() {
-                return Err(
-                    "DCM2_geometry::equivalent of two fixed members in DCM2_pos_type_class::satisfied (0xb31960) \
-                     (task B.5, part u)"
-                        .to_owned(),
-                );
+            let Some(reference) = first else {
+                first = Some(g);
+                continue;
+            };
+            if !self.equivalent_positions(c.kind(), reference, g)? {
+                return Ok(false);
             }
         }
         Ok(true)
+    }
+
+    /// `DCM2_geometry::equivalent(c, other, c)` (0x5cab40) of the geometries of two fixed members of a pos class of
+    /// the kind `c`: `this` is the first fixed member. O(1).
+    ///
+    /// For the kind 512, slot 1352 (`value(true)`) gives the positions p of `this` and q of `other`, and the result
+    /// is `L > length(p − q)` with the linear resolution L (manager globals +88).
+    ///
+    /// # Errors
+    ///
+    /// For the other kinds (the ray of 1024, and the general path of 0x5cab40), and for a geometry with no cache
+    /// (the reads of a part child are not measured) or with no position.
+    fn equivalent_positions(&self, c: GComp, this: Id<GNode>, other: Id<GNode>) -> Result<bool, String> {
+        let unported = || {
+            format!(
+                "DCM2_geometry::equivalent (0x5cab40) of the component {} and the geometry types {} and {} in \
+                 DCM2_pos_type_class::satisfied (0xb31960) (task B.5, part u)",
+                c.0,
+                self.geometry(this).kind.0,
+                self.geometry(other).kind.0
+            )
+        };
+        if c != GComp::POSITION || self.geometry(this).frustum_reads || self.geometry(other).frustum_reads {
+            return Err(unported());
+        }
+        let position = |g: Id<GNode>| match self.read_value(g) {
+            Some(
+                GeometryValue::Point { position: p }
+                | GeometryValue::Circle { centre: p, .. }
+                | GeometryValue::Ellipse { centre: p, .. },
+            ) => Some(self.transformed_position(g, p)),
+            _ => None,
+        };
+        let (Some(p), Some(q)) = (position(this), position(other)) else {
+            return Err(unported());
+        };
+        Ok(self.globals.resolutions.linear > (p - q).length())
     }
 
     /// `DCM2_type_class::order_list()` (0xb3a420): the unmovable members (slot 94) go to the head, with the lowest
@@ -1433,8 +1518,21 @@ mod tests {
         s.type_classes.classes[point].members = vec![g[6], g[0]];
         assert_eq!(s.satisfied(point), Ok(true), "one fixed member");
         s.type_classes.classes[point].members = vec![g[6], g[0], g[1]];
-        let error = s.satisfied(point).expect_err("two fixed members");
+        let positions = [g[0], g[1]].map(|x| s.cached_value(x));
+        let expected = match positions {
+            [
+                Some(GeometryValue::Point { position: p }),
+                Some(GeometryValue::Point { position: q }),
+            ] => s.globals.resolutions.linear > (p - q).length(),
+            other => panic!("the fixed points have a cache: {other:?}"),
+        };
+        assert_eq!(s.satisfied(point), Ok(expected), "two fixed members");
+        s.geometry_mut(g[1]).cached = s.cached_value(g[0]);
+        assert_eq!(s.satisfied(point), Ok(true), "two fixed members at one position");
+        s.geometry_mut(g[1]).frustum_reads = true;
+        let error = s.satisfied(point).expect_err("a part child");
         assert!(error.contains("DCM2_geometry::equivalent"), "{error}");
+        s.geometry_mut(g[1]).frustum_reads = false;
         s.type_classes.classes[point].members = vec![g[6], g[0]];
         s.partitions[main].last_command = 7;
         let error = s.satisfied(point).expect_err("the last command 7");
@@ -1482,23 +1580,63 @@ mod tests {
         fix(&mut s, c, g[2]);
         s.type_classes.classes[c].index = 1;
         assert_eq!(s.freedoms_can_be_merged(a, c), Ok(false), "two kinds are not identical");
-        s.type_classes.classes[a].index = 1;
+        s.type_classes.classes[a].index = 3;
+        s.type_classes.classes[c].index = 3;
         assert_eq!(
             s.freedoms_can_be_merged(a, c),
             Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
-            "two position classes"
+            "two circle classes"
         );
         assert!(s.merge_states(a, c).is_err());
     }
 
     #[test]
-    #[should_panic(expected = "two fixed direction classes that are not parallel is not measured")]
-    fn two_fixed_direction_classes_that_are_not_parallel_stop() {
+    fn two_fixed_direction_classes_that_are_not_parallel_are_not_identical() {
         let (mut s, g, [a, b, _], _) = with_dir_classes();
         s.globals.apply_state = ApplyState(1);
         fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
         fixed_line(&mut s, b, g[1], Vec2::new(1.0, 1.0));
-        let _ = s.freedoms_can_be_merged(a, b);
+        assert_eq!(s.freedoms_can_be_merged(a, b), Ok(false));
+        assert_eq!(s.merge_constrained_geometry(a, b), Ok(()));
+        assert_eq!(s.type_classes.class_unchecked(a).state, FcState::Contradicted);
+    }
+
+    #[test]
+    fn the_copies_of_two_fixed_position_classes_compare_their_distance() {
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(1);
+        let linear = s.globals.resolutions.linear;
+        for (class, x, offset) in [(a, 3, 0.0), (b, 4, linear / 2.0)] {
+            s.geometry_mut(g[x]).cached = Some(GeometryValue::Point {
+                position: Vec2::new(1.0 + offset, 2.0),
+            });
+            s.type_classes.classes[class].index = 1;
+            fix(&mut s, class, g[x]);
+        }
+        assert_eq!(
+            s.freedoms_can_be_merged(a, b),
+            Ok(true),
+            "the distance is less than the resolution"
+        );
+        s.geometry_mut(g[4]).cached = Some(GeometryValue::Point {
+            position: Vec2::new(1.0 + 2.0 * linear, 2.0),
+        });
+        assert_eq!(
+            s.freedoms_can_be_merged(a, b),
+            Ok(false),
+            "the distance is two times the resolution"
+        );
+    }
+
+    #[test]
+    fn the_copies_of_two_fixed_line_classes_stay_a_mark() {
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(1);
+        fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
+        fixed_line(&mut s, b, g[1], Vec2::new(-2.0, 0.0));
+        s.type_classes.classes[a].index = 2;
+        s.type_classes.classes[b].index = 2;
+        assert_eq!(s.copies_identical(a, b), Err(IDENTICAL_GEOMETRIES_MARK.to_owned()));
     }
 
     #[test]

@@ -56,14 +56,7 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 /// 0x280d90, slot 210 0x2802a0, 0x27d0c0, 0x27d350, and `DCM2_internal_freedom_list::prune` 0x65ffb0). The models
 /// are the recorded scenarios and the generated models that reach the case:
 ///
-/// - An ellipse (0xb392e0 with the type 3): no hit in the four `b3` ellipse scenarios, `e2_p_node_term`, and six of
-///   the nine CAD models with a difference. In `cad_5293_30`, `cad_7636_30`, and `cad_10069_30`, 12 to 25 reads of
-///   `line_direction` of part children in `DCM2_dir_type_class::satisfied`.
-/// - A spline (the type 5): no hit in `b3_comsol_spline`, `x2_comsol_spline`, and three CAD models.
 /// - A circular pattern (the type 17): no hit in `p4_circular_pattern`.
-/// - A midpoint star d node (0x27d0c0): no hit in the six recorded midpoint scenarios and 41 generated models, with
-///   the two that have a difference (`cad_125_30` and `gen_11320_30`). The function only makes two
-///   `DCM2_tc_star_h_node` items (0xb39e40).
 /// - The measured value of a geometry that does not move (0x6610a0): no hit in the 15 recorded scenarios and two CAD
 ///   models, also in `DCM2_internal_freedom::prune` (0x65ed10). The internal freedom of the original then has the
 ///   state 3 (the constructor 0x303b50 writes +32 = 3), and the port keeps the state 0. Refer to
@@ -74,11 +67,8 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
 /// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`.
-pub(crate) const DEFERRED_MARKS: [&str; 8] = [
-    "the type classes of the geometry type 3 (",
-    "the type classes of the geometry type 5 (",
+pub(crate) const DEFERRED_MARKS: [&str; 5] = [
     "the type classes of the geometry type 17 (",
-    "DCM2_star_d_node::update_type_classes (0x27d0c0) of a midpoint",
     "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
     "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true",
     super::merge::IDENTICAL_GEOMETRIES_MARK,
@@ -86,7 +76,7 @@ pub(crate) const DEFERRED_MARKS: [&str; 8] = [
 ];
 
 /// The start of the text of the mark of the measured value of [`DEFERRED_MARKS`]
-pub(crate) const MEASURED_VALUE_MARK: &str = DEFERRED_MARKS[4];
+pub(crate) const MEASURED_VALUE_MARK: &str = DEFERRED_MARKS[1];
 
 impl<F: Application> System<F> {
     /// The gate of `update_type_classes_from_constraints` (0x280d90) and of `DCM2_manager_globals::use_type_classes`
@@ -570,7 +560,7 @@ impl<F: Application> System<F> {
 
     /// Slot 210 (`update_type_classes(false, true)`) of a d node: [`Self::update_type_classes_of_rigid_star_d`] for a
     /// star d node of a rigid star (0x27d350), [`Self::update_type_classes_of_plain_d`] for the other d nodes
-    /// (0x2802a0). A star d node of a midpoint (`DCM2_star_d_node::update_type_classes`, 0x27d0c0) marks the tables.
+    /// (0x2802a0), and [`Self::update_type_classes_of_star_d`] for a star d node of a midpoint (0x27d0c0).
     /// O(b) for b bond items of a class.
     pub fn update_type_classes_of_d(&mut self, p: Id<Partition>, d: Id<DNode>) {
         let Some(star) = self.star_of_d(d) else {
@@ -579,15 +569,67 @@ impl<F: Application> System<F> {
         };
         let kind = self.g_nodes[star].star.as_ref().map(|data| data.kind);
         if kind == Some(StarKind::Midpoint) {
-            let tt = self.active_tt(p);
-            self.mark_type_classes_unported(
-                p,
-                tt,
-                "DCM2_star_d_node::update_type_classes (0x27d0c0) of a midpoint (task B.5, part t)",
-            );
+            self.update_type_classes_of_star_d(p, d, star);
             return;
         }
         self.update_type_classes_of_rigid_star_d(p, d, star);
+    }
+
+    /// `DCM2_star_d_node::update_type_classes(a1, a2)` (0x27d0c0) of a star d node of a midpoint star. O(b) for b
+    /// bond items of a class.
+    ///
+    /// Only for the first star d node (star +528), if the type bits (+28) of the g node of its first bond and of
+    /// goth have a bit of 0xF047F, and if the component of the g node of the first bond of the third star d node is
+    /// not a scalar (0x40000) or a 2D vector (0x80000). Then, with [`Self::modify_type_classes`]:
+    /// `verify_h_type_class_data` of the first bonds of the three star d nodes, and the classes of the full
+    /// components of gact and goth (`DCM2_g_node::type_class()`, 0xb37290, with `g_comp`). If the two classes exist,
+    /// two `DCM2_tc_star_h_node` items (0xb39e40) go to the heads of the bond lists of the two classes, for the first
+    /// bonds of the first and of the second star d node. Each constructor keeps its item in its bond
+    /// (`DCM2_h_node::set_tc_h_node`), the items point to each other (+80), and they keep the g node of the first bond
+    /// of the third star d node (+112).
+    pub fn update_type_classes_of_star_d(&mut self, p: Id<Partition>, d: Id<DNode>, star: Id<GNode>) {
+        const STAR_TYPE_BITS: u32 = 0xF_047F;
+        let star_d = self.g_nodes[star].star.as_ref().map(|data| data.d_nodes);
+        let Some([Some(d1), Some(d2), Some(d3)]) = star_d else {
+            return;
+        };
+        if d1 != d {
+            return;
+        }
+        let (h1, h2, h3) = (
+            self.d_nodes[d1].bonds[0],
+            self.d_nodes[d2].bonds[0],
+            self.d_nodes[d3].bonds[0],
+        );
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let hub = self.bonds[h3].g_node;
+        let hub_comp = GComp::of_kind(self.geometry(hub).kind);
+        if self.geometry(self.bonds[h1].g_node).type_bit & STAR_TYPE_BITS == 0
+            || self.geometry(goth).type_bit & STAR_TYPE_BITS == 0
+            || hub_comp == GComp::SCALAR
+            || hub_comp == GComp(0x8_0000)
+            || !self.modify_type_classes(p)
+        {
+            return;
+        }
+        let tt = self.active_tt(p);
+        for h in [h1, h2, h3] {
+            self.verify_h_type_class_data(h);
+        }
+        let (Some(t1), Some(t2)) = (
+            self.type_classes
+                .type_class_unchecked(gact, GComp::of_kind(self.geometry(gact).kind), tt),
+            self.type_classes
+                .type_class_unchecked(goth, GComp::of_kind(self.geometry(goth).kind), tt),
+        ) else {
+            return;
+        };
+        let a = self.insert_tc_item(t1, h1, Some(hub));
+        self.type_classes.bond_items.insert((h1, tt), a);
+        let b = self.insert_tc_item(t2, h2, Some(hub));
+        self.type_classes.bond_items.insert((h2, tt), b);
+        self.type_classes.items[a].partner = Some(b);
+        self.type_classes.items[b].partner = Some(a);
     }
 
     /// `DCM2_rigid_star_d_node::update_type_classes(a1, a2)` (0x27d350). O(s) for s sub classes.
@@ -1033,18 +1075,23 @@ const fn centre(comp: GComp) -> GComp {
 
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
-/// a fixed-radius circle, a variable g node, a linear pattern, and a relative transform). `None` for the other types
-/// (task B.5, part t). O(1).
+/// an ellipse, a spline, a fixed-radius circle, a variable g node, a linear pattern, and a relative transform). `None`
+/// for the other types (task B.5, part t). O(1).
 ///
 /// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
-/// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`.
+/// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`. An ellipse (the type 3) reads
+/// `CSWTCH.1359` (0xbaa2e0, read with `gdb` on the file: 1, 512, 519), and a spline (the type 5) gives 1 and then
+/// 16385. Their type class data is a `DCM2_geometry_type_class_data` (vtable 0xd96138, constructor 0x6154e0 of
+/// `verify_g_type_class_data` 0x6157e0), whose slot 4 is 0x614a70 ([`System::make_new_type_class`]).
 #[must_use]
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
-        (0, 0) | (2 | 12, 0) => Some(GComp::POSITION),
-        (1 | 16, 0) => Some(GComp::DIRECTION),
+        (0, 0) | (2 | 12, 0) | (3, 1) => Some(GComp::POSITION),
+        (1 | 3 | 5 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
+        (3, 2) => Some(GComp::ELLIPSE),
+        (5, 1) => Some(GComp::SPLINE),
         (13, 0) => Some(GComp::SCALAR),
         (16, 1) => Some(GComp::LINEAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
@@ -1435,7 +1482,25 @@ pub(crate) mod tests {
         assert_eq!(sub_class(GeometryKind::POINT, 0), Some(GComp::POSITION));
         assert_eq!(sub_class(GeometryKind::LINE, 1), Some(GComp::LINE));
         assert_eq!(sub_class(GeometryKind(12), 1), Some(GComp::CIRCLE));
-        assert_eq!(sub_class(GeometryKind::ELLIPSE, 0), None);
+        let ellipse: Vec<_> = (0..4).map(|i| sub_class(GeometryKind::ELLIPSE, i)).collect();
+        assert_eq!(
+            ellipse,
+            [
+                Some(GComp::DIRECTION),
+                Some(GComp::POSITION),
+                Some(GComp::ELLIPSE),
+                None
+            ]
+        );
+        let spline = GeometryKind(5);
+        assert_eq!(sub_class(spline, 0), Some(GComp::DIRECTION));
+        assert_eq!(sub_class(spline, 1), Some(GComp::SPLINE));
+        for (kind, count) in [(3, 3), (5, 2)] {
+            assert_eq!(super::SUB_CLASS_COUNTS[kind], count);
+        }
+        for comp in [GComp::ELLIPSE, GComp::SPLINE] {
+            assert!(comp.index().is_some(), "the mask {comp:?} has a types table");
+        }
         assert_eq!(sub_class(GeometryKind::NUMBER, 0), Some(GComp::SCALAR));
         assert_eq!(sub_class(GeometryKind(11), 0), None);
         // Measured with `gdb` in `x2_comsol_pattern` (the prune of the abort 3866): each linear pattern gets the
