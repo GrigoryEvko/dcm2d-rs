@@ -842,8 +842,9 @@ pub fn transform_shape(shape: &mut Shape, m: &[f64; 9]) {
             }
         }
         Shape::Parametric(curve) => curve.transform(m),
-        // An offset curve has no position of its own: the curve of the offset gives it.
-        Shape::Offset(_) => {}
+        // An offset curve has no position of its own: the curve of the offset gives it. A set and a size also have no
+        // position: the members of a set move with their own transforms.
+        Shape::Offset(_) | Shape::Set(_) | Shape::Size(_) => {}
     }
 }
 

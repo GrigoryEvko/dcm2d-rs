@@ -417,6 +417,12 @@ impl GeometryRead for PortApp {
                             "app#{id} is a conic, which has no g_identify: DCM_g_type has no member 6"
                         ));
                     }
+                    Shape::Set(set) => {
+                        let value = set.kind.resolve_int("DCM_g_type").map_err(|error| error.to_string())?;
+                        GType::try_from(ffi::DCM_g_type(value))
+                            .map_err(|_| format!("app#{id} has the set type {value}, which is not a DCM_g_type"))?
+                    }
+                    Shape::Size(_) => GType::DistanceSize,
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
@@ -579,6 +585,82 @@ impl GeometryProperty for PortApp {
                 Ok(((args, vec![Value::doubles(&m)], Some(Value::Int(0))), rows(m)))
             },
         )
+    }
+
+    /// As `misc::scaling_centre` of the test application: the answer of the scenario (`DCM_SCALING_CENTRE_ORIGIN` or
+    /// `DCM_SCALING_CENTRE_DEFAULT`) with the null geometry, or `DCM_SCALING_CENTRE_DEFAULT` with no answer.
+    fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
+        let default = (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL);
+        self.callback(
+            "scaling_centre",
+            || default,
+            default,
+            |state| {
+                let node = state.pointer(set);
+                let answer = match app(set).ok().and_then(|id| state.model.answer(id, "scaling_centre")) {
+                    Some(answer) => answer
+                        .resolve_int("DCM_scaling_centre_return")
+                        .map_err(|error| error.to_string())?,
+                    None => default.0.0,
+                };
+                if answer == ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_SPECIFIED.0 {
+                    return Err(
+                        "the test application gives no DCM_SCALING_CENTRE_SPECIFIED: it has no g node of a centre"
+                            .to_owned(),
+                    );
+                }
+                Ok((
+                    (vec![node], vec![Value::Null], Some(Value::Int(answer.into()))),
+                    (ffi::DCM_scaling_centre_return(answer), AppPtr::NULL),
+                ))
+            },
+        )
+    }
+
+    /// As `misc::scale_direction` of the test application: the direction of the set of the scenario, or the zero
+    /// vector, with `DCM_SCALING_DIRECTION_SPECIFIED`.
+    fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
+        let specified = ffi::DCM_scaling_direction_return::DCM_SCALING_DIRECTION_SPECIFIED;
+        self.callback(
+            "scale_direction",
+            || (specified, [0.0; 2]),
+            (specified, [0.0; 2]),
+            |state| {
+                let node = state.pointer(set);
+                let direction = match app(set).ok().map(|id| state.model.shape(id)) {
+                    Some(Ok(Shape::Set(spec))) => spec.direction.unwrap_or_default(),
+                    _ => [0.0; 2],
+                };
+                Ok((
+                    (
+                        vec![node],
+                        vec![Value::doubles(&direction)],
+                        Some(Value::Int(specified.0.into())),
+                    ),
+                    (specified, direction),
+                ))
+            },
+        )
+    }
+
+    /// As `misc::size_start_value` of the test application: the value of the size of the scenario.
+    ///
+    /// # Panics
+    ///
+    /// If the scenario does not register the callback, because the original has no default (task CB.V5).
+    fn size_start_value(&self, g: AppPtr) -> f64 {
+        const NAME: &str = "size_start_value";
+        let unregistered = || -> f64 { panic!("the scenario does not register {NAME}, which has no default") };
+        self.callback(NAME, unregistered, 0.0, |state| {
+            let id = app(g)?;
+            let Shape::Size(value) = *state.model.shape(id)? else {
+                return Err(format!("app#{id} is not a size, and {NAME} does not apply"));
+            };
+            Ok((
+                (vec![Value::App(id)], Vec::new(), Some(Value::F64(value.into()))),
+                value,
+            ))
+        })
     }
 }
 
@@ -974,6 +1056,12 @@ impl GeometryOutput for PortApp {
             (),
             |state| {
                 let node = state.pointer(g);
+                // As the C callback: the value is the change of a size of the model.
+                if let Some(id) = app(g).ok()
+                    && let Ok(Shape::Size(size)) = state.model.shape_mut(id)
+                {
+                    *size += value;
+                }
                 Ok(((vec![node, Value::F64(value.into())], Vec::new(), None), ()))
             },
         );

@@ -108,6 +108,25 @@ pub enum Shape {
     /// A conic (the internal geometry type 6, which `DCM_g_type` does not name). `DCM_add_conic_g` adds it with a
     /// `DCM_conic_data` of these values
     Conic(ConicSpec),
+    /// A set (`DCM_SCALABLE_SET`, `DCM_UNI_SCALABLE_SET`, `DCM_BI_SCALABLE_SET`, or `DCM_SET`). `DCM_add_g` adds it,
+    /// and the step `call` of `DCM_move_to_set` puts a geometry into it
+    Set(SetSpec),
+    /// A size (`DCM_DISTANCE_SIZE`, 11) with its start value, which `size_start_value` gives. `size_transform` changes
+    /// it
+    Size(f64),
+}
+
+/// The data of a set geometry.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SetSpec {
+    /// The `DCM_g_type` value that `g_identify` gives, for example `DCM_SCALABLE_SET`
+    #[serde(rename = "type")]
+    pub kind: EnumValue,
+    /// The scale direction that `scale_direction` gives with `DCM_SCALING_DIRECTION_SPECIFIED`. With no direction, the
+    /// callback gives the zero vector, as `default_scale_direction` (0x540e20) does
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub direction: Option<[f64; 2]>,
 }
 
 impl Shape {
@@ -137,6 +156,8 @@ impl Shape {
             Self::Parametric(curve) => vec![curve.origin[0], curve.origin[1], curve.direction[0], curve.direction[1]],
             Self::Offset(offset) => vec![offset.distance],
             Self::Conic(conic) => conic.control_points.as_flattened().to_vec(),
+            Self::Set(set) => set.direction.map(|d| d.to_vec()).unwrap_or_default(),
+            Self::Size(value) => vec![*value],
         }
     }
 }

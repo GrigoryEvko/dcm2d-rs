@@ -139,6 +139,90 @@ pub(super) unsafe extern "C" fn conic_changed(pointer: *mut c_void) {
     pointer_only("conic_changed", pointer);
 }
 
+/// `DCM_scaling_centre` (field 14, method `get_scaling_centre` 0x550940): give the centre of a scalable set, spline,
+/// or conic, and the code `DCM_scaling_centre_return`.
+///
+/// The answer of the scenario for the geometry is `DCM_SCALING_CENTRE_ORIGIN` or `DCM_SCALING_CENTRE_DEFAULT`: the
+/// callback writes the null geometry and gives that code. Without an answer, the callback does the same as
+/// `default_scaling_centre_default` (0x540e10), which the library calls for an unregistered field with the option
+/// 10210 `FSCALING_CENTRE_ORIGIN` at its default: the null geometry and `DCM_SCALING_CENTRE_DEFAULT`. The test
+/// application gives no `DCM_SCALING_CENTRE_SPECIFIED`, because the library reads the written pointer as its own
+/// `DCM2_g_node *` (`update_scaling_centre_cache` of a spline 0x989660 and of a conic 0x3085c0 keep it at +56).
+pub(super) unsafe extern "C" fn scaling_centre(
+    pointer: *mut c_void,
+    centre: *mut *mut c_void,
+) -> ffi::DCM_scaling_centre_return {
+    let default = ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT;
+    callback("scaling_centre", default, |session| {
+        let node = session.pointer(pointer);
+        let answer = match app_id(pointer).and_then(|id| session.model.answer(id, "scaling_centre")) {
+            Some(answer) => ffi::DCM_scaling_centre_return(
+                answer
+                    .resolve_int("DCM_scaling_centre_return")
+                    .map_err(|error| error.to_string())?,
+            ),
+            None => default,
+        };
+        if answer == ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_SPECIFIED {
+            return Err(
+                "the test application gives no DCM_SCALING_CENTRE_SPECIFIED: it has no g node of a centre".to_owned(),
+            );
+        }
+        if centre.is_null() {
+            return Err("the library gave a null output for the centre".to_owned());
+        }
+        // SAFETY: the library gives a pointer to one of its `DCM2_g_node *` variables (the signature has `void **`).
+        unsafe { centre.write(std::ptr::null_mut()) };
+        Ok((
+            Record::args(vec![node])
+                .out(vec![Value::Null])
+                .result(Value::Int(answer.0.into())),
+            answer,
+        ))
+    })
+}
+
+/// `DCM_scale_direction` (field 15, method 0x5421c0): give the scale direction of a set with one scale direction. The
+/// callback writes the direction of the set of the scenario, or the zero vector, and gives 0
+/// (`DCM_SCALING_DIRECTION_SPECIFIED`), as `default_scale_direction` (0x540e20) does with the zero vector.
+pub(super) unsafe extern "C" fn scale_direction(
+    pointer: *mut c_void,
+    values: *mut f64,
+) -> ffi::DCM_scaling_direction_return {
+    let specified = ffi::DCM_scaling_direction_return::DCM_SCALING_DIRECTION_SPECIFIED;
+    callback("scale_direction", specified, |session| {
+        let node = session.pointer(pointer);
+        let direction = match app_id(pointer).map(|id| session.model.shape(id)) {
+            Some(Ok(crate::scenario::Shape::Set(set))) => set.direction.unwrap_or_default(),
+            _ => [0.0; 2],
+        };
+        // SAFETY: the library gives room for two values (the default writes two).
+        unsafe { write_out(values, direction)? };
+        Ok((
+            Record::args(vec![node])
+                .out(vec![Value::doubles(&direction)])
+                .result(Value::Int(specified.0.into())),
+            specified,
+        ))
+    })
+}
+
+/// `DCM_size_start_value` (field 20, method 0x549810): give the start value of a `DCM_DISTANCE_SIZE` geometry. The
+/// original has no default: `DCM2_idimension_system::add_g` (0x650250) asks `size_start_value_fn_registered` first,
+/// and with no field it sends the debug message "missing frustum function" and gives a null node.
+pub(super) unsafe extern "C" fn size_start_value(pointer: *mut c_void) -> f64 {
+    callback("size_start_value", 0.0, |session| {
+        let id = app(pointer)?;
+        let crate::scenario::Shape::Size(value) = *session.model.shape(id)? else {
+            return Err(format!("app#{id} is not a size, and size_start_value does not apply"));
+        };
+        Ok((
+            Record::args(vec![Value::App(id)]).result(Value::F64(value.into())),
+            value,
+        ))
+    })
+}
+
 /// `DCM_spline_update` (field 82, method 0x545960, default 0x540f60 with no effect): record the spline and the mask of
 /// the data that the library asks for (for example 0x400, `CP_VECTORS`).
 pub(super) unsafe extern "C" fn spline_update(pointer: *mut c_void, n: c_uint) {

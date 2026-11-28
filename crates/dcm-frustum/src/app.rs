@@ -321,9 +321,18 @@ pub trait GeometryProperty {
 
     // The scaling callbacks of tasks CB.S1 thru CB.S5.
 
-    /// Return the centre of a scalable set, and the code 0 (origin), 1 (default), or 2 (specified with the geometry).
-    /// Field `scaling_centre` (14), method `get_scaling_centre` (0x550940), default `default_scaling_centre`
-    /// (0x540df0: 1, `DCM_SCALING_CENTRE_DEFAULT`, with no write). The default gives the null geometry.
+    /// Return the centre of a scalable set, spline, or conic, and the code 0 (origin), 1 (default), or 2 (specified with
+    /// the geometry). Field `scaling_centre` (14), method `get_scaling_centre` (0x550940), default
+    /// `default_scaling_centre` (0x540df0: 1, `DCM_SCALING_CENTRE_DEFAULT`, with no write). The default gives the null
+    /// geometry.
+    ///
+    /// The callers are the slots `update_scaling_centre_cache` of a set (0x7311b0), a spline (0x989660), and a conic
+    /// (0x3085c0). For an unregistered field, `get_scaling_centre` calls `default_scaling_centre_default` (0x540e10:
+    /// 1 and the null geometry) with the option 10210 `FSCALING_CENTRE_ORIGIN` at 1, or `default_scaling_centre_origin`
+    /// (0x540e00: 0 and the null geometry) with the option at 0. The library reads the written pointer as its own
+    /// `DCM2_g_node *` (the caches keep it at +56 only with the code 2), thus the second value of the result is the g
+    /// node of the centre, not an application pointer. Measured in `cb_scalable_set` and `cb_scalable_set_origin`: the
+    /// code 1 scales the set about a member, and the code 0 about the origin.
     fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
         let _ = set;
         (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL)
@@ -414,8 +423,9 @@ pub trait GeometryOutput {
         let _ = (value1, value2, g);
     }
 
-    /// Give the new value of a `DCM_DISTANCE_SIZE` geometry. Field `size_transform` (57), method 0x550770. The library
-    /// does not read the C result.
+    /// Give the change of the value of a `DCM_DISTANCE_SIZE` geometry, from the value of the last `size_start_value`.
+    /// Field `size_transform` (57), method 0x550770. The library does not read the C result. Measured in
+    /// `cb_distance_size`: a size from 2.5 to 4 gives 1.5, and the next solve asks `size_start_value` again.
     fn size_transform(&self, g: AppPtr, value: f64) {
         let _ = (g, value);
     }

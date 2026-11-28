@@ -1,0 +1,92 @@
+{
+  "name": "cb_scalable_set_origin",
+  "callbacks": [
+    "scaling_centre",
+    "scale_direction"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        4.0,
+        0.0
+      ]
+    },
+    {
+      "id": 7,
+      "set": {
+        "type": "DCM_SCALABLE_SET"
+      },
+      "answers": {
+        "scaling_centre": "DCM_SCALING_CENTRE_ORIGIN"
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_DISTANCE",
+      "value": 6.0,
+      "geometry": [
+        1,
+        2
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 1
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 2
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ],
+  "description": "CB.S1: the set of cb_scalable_set, with the answer DCM_SCALING_CENTRE_ORIGIN of scaling_centre. The scale of 2 then has the centre at the origin: the point 1 moves from 1 to 2, and the point 2 from 4 to 8."
+}

@@ -1,0 +1,89 @@
+{
+  "name": "cb_scalable_set",
+  "callbacks": [
+    "scaling_centre",
+    "scale_direction"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        1.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        4.0,
+        0.0
+      ]
+    },
+    {
+      "id": 7,
+      "set": {
+        "type": "DCM_SCALABLE_SET"
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_DISTANCE",
+      "value": 6.0,
+      "geometry": [
+        1,
+        2
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 1
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 2
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ],
+  "description": "CB.S1, CB.S3: a scalable set 7 (DCM_SCALABLE_SET) with the free points 1 and 2 (DCM_move_to_set), and a distance 6 between them. The solve scales the set by 2: DCM2_non_rigid_set::update_scaling_centre_cache (0x7311b0) calls scaling_centre (get_scaling_centre, 0x550940), and DCM2_gm_apply_transform (0x5c1e40) calls scale_transform with the scale 2. The test application gives DCM_SCALING_CENTRE_DEFAULT and the null centre, as default_scaling_centre_default (0x540e10): the point 1 stays."
+}

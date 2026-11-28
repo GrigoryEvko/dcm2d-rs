@@ -1,0 +1,85 @@
+{
+  "name": "cb_distance_size",
+  "callbacks": [
+    "size_start_value",
+    "equal_value_dimension_type"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "id": 11,
+      "size": 2.5
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_EQUAL",
+      "geometry": [
+        1,
+        2,
+        11
+      ],
+      "answers": {
+        "equal_value_dimension_type": "DCM_DISTANCE"
+      }
+    },
+    {
+      "id": 4,
+      "type": "DCM_DISTANCE_SIZE_VALUE",
+      "value": 4.0,
+      "geometry": [
+        11
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ],
+  "description": "CB.V5, CB.S5, CB.X4: a size 11 (DCM_DISTANCE_SIZE) of 2.5, an equal dimension 3 (DCM_EQUAL, add_d3) of the fixed point 1, the free point 2, and the size, and a value 4 of the size (DCM_DISTANCE_SIZE_VALUE, add_r). DCM_add_g calls size_start_value, the add of the dimension 3 calls equal_value_dimension_type (the answer DCM_DISTANCE), and the solve calls size_transform with the change 1.5. The test application adds the change to the size, thus the second solve reads the start value 4 and moves nothing."
+}
