@@ -263,8 +263,8 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_node::apply_internal()` (slot 188, 0x79f6e0). O(1).
     ///
     /// A node with no radius bond list (+176), or with an active count that is not 1, gives the status 2. A step r
-    /// node that is not `RESOLVED` also gives 2. Else slot 158 of the r node (`DCM2_r_node::effective_value`,
-    /// 0x93e070) gives the value v, and `then_offset_1(v − pattern_value(true), false)` moves the value of the pattern.
+    /// node that is not `RESOLVED` also gives 2. Else slot 158 of the r node ([`Self::r_effective_value`]) gives the
+    /// value v, and `then_offset_1(v − pattern_value(true), false)` moves the value of the pattern.
     /// The result is slot 96 of the r node (`DCM2_v_node::value_t_status`, 0xb856d0): 2 for an r node with no
     /// variable (+128).
     ///
@@ -288,8 +288,7 @@ impl<F: Application> System<F> {
         if self.r_nodes[r].s_status[k] != crate::system::resolve::RESOLVED {
             return TStatus::Exact;
         }
-        self.stop_at_directed_r_override(r, 158);
-        let value = self.r_nodes[r].data.value();
+        let value = self.r_effective_value(r);
         let delta = value - self.pattern_value(g, true);
         self.then_offset_1(g, delta);
         TStatus::Exact

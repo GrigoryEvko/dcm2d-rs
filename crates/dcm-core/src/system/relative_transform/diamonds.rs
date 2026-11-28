@@ -271,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_ert_d_node::pin_hub (0x94b920) of a relative transform pin")]
+    #[should_panic(expected = "the relative transform pin of DCM2_pin_ladder::run (0x84bd80)")]
     fn a_coincident_of_two_points_with_no_identity_stops_at_the_relative_transform_pin_of_the_ladder() {
         let (mut s, g, _, _) = with_classes();
         let main = s.main;

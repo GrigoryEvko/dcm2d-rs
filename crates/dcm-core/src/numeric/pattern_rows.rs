@@ -590,8 +590,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_radius_row::write_residual(r)` (0x71a620) of a step r node (type 27): case 0x1B of
     /// `DCM2_r_node::residual(subdiagram)` (0x93ff90). The measure is slot 86 (`pattern_value(true)`) of the g node
-    /// of the bond of the r node, with no `use_gnode`. The target is the value of the dimension data (slot 158,
-    /// 0x93e070). The step of a circular pattern is an angle, thus its residual has the factor S/(2π). O(1).
+    /// of the bond of the r node, with no `use_gnode`. The target is slot 158 of the r node (`r_effective_value`:
+    /// 0x93e070, or 0x93ec10 for a directed r node). The step of a circular pattern is an angle, thus its residual
+    /// has the factor S/(2π). O(1).
     ///
     /// # Panics
     ///
@@ -602,13 +603,12 @@ impl<F: Application> System<F> {
             node.kind.0 == PATTERN_VALUE,
             "the r node {n:?} is not the step of a pattern"
         );
-        self.stop_at_directed_r_override(n, 158);
         let view = self.bond_globals().view;
         let value = self.bond_geometry(node.g_node).pattern_value(&view);
         let residual = r_node_residual(
             node.kind,
             Some(value),
-            node.data.value(),
+            self.r_effective_value(n),
             self.r_an_angle(n),
             s.scales.scales[0],
         );

@@ -141,19 +141,23 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// Slot 289 of a d node (`pin_hub`). For a star d node of a pattern star (the type 42,
-    /// `DCM2_pattern_d_node::pin_hub` 0x7bd900): the pattern node of the star, which is the g node of the first bond of
-    /// the third star d node (+544). Null for a plain d node. O(1).
+    /// Slot 289 of a d node (`pin_hub`). Null for a plain d node. O(1).
     ///
-    /// # Panics
+    /// - A star d node of a pattern star (the type 42, `DCM2_pattern_d_node::pin_hub` 0x7bd900): the pattern node of
+    ///   the star, which is the g node of the first bond of the third star d node (+544).
+    /// - A star d node of an equal relative transform star (the types 64 and 65, `DCM2_ert_d_node::pin_hub`,
+    ///   0x94b920): slot 152 (`relative_transform_node`) of the g node of the first bond of the third star d node. That
+    ///   slot gives the node itself only for a relative transform node.
     ///
-    /// For the types 64 and 65 (`DCM2_ert_d_node::pin_hub`, 0x94b920): task B.4.
+    /// Measured in `p4_relative_transform` (`DCM2_prune_part_pins`): the pins of the types 64 and 65 give the
+    /// relative transform node g8.
     pub(super) fn pin_hub_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         let kind = self.d_nodes[d].kind;
-        assert!(
-            kind != ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END && kind != TYPE_65,
-            "DCM2_ert_d_node::pin_hub (0x94b920) of a relative transform pin comes with task B.4"
-        );
+        if kind == ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END || kind == TYPE_65 {
+            let star = self.ert_star_of_d(d)?;
+            let third = self.star_third_node(star);
+            return self.g_nodes[third].relative_transform.is_some().then_some(third);
+        }
         if kind != PATTERN_STAR_D {
             return None;
         }
@@ -161,40 +165,70 @@ impl<F: Application> System<F> {
         Some(self.star_third_node(star))
     }
 
-    /// `DCM2_h_node::star_partner()` (0x61dd70) of a pin `h`: slot 277 of its d node (`DCM2_star_d_node::star_partner`,
-    /// 0x9caef0), the partner of the g node of `h` in the star (`DCM2_star_node::partner`, 0x9ccee0). O(1).
-    pub(super) fn pin_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
-        let d = self.bonds[h].d_node;
-        let star = self.pattern_star_of_d(d)?;
-        self.star_partner_of(star, self.bonds[h].g_node)
-    }
-
-    /// Slot 294 of a pin `d` (`DCM2_pattern_d_node::pin_multiplier(a, b)`, 0x7bef20): slot 293
-    /// (`pattern_multiplier`, 0x7be5b0), which is the signed multiplier of the PATTERNED d node of the star
-    /// ([`Self::signed_pattern_multiplier`]). O(1).
+    /// [`Self::pin_hub_of_d`] in a rule whose path of a relative transform pin has no port. O(1).
     ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a pattern star.
+    /// For a pin of the types 64 and 65 in the function `caller` at `address`: task B.4.
+    pub(super) fn pattern_pin_hub_of_d(&self, d: Id<DNode>, caller: &str, address: u32) -> Option<Id<GNode>> {
+        let kind = self.d_nodes[d].kind;
+        assert!(
+            kind != ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END && kind != TYPE_65,
+            "the relative transform pin of {caller} ({address:#x}) comes with task B.4"
+        );
+        self.pin_hub_of_d(d)
+    }
+
+    /// `DCM2_h_node::star_partner()` (0x61dd70) of a pin `h`: slot 277 of its d node (`DCM2_star_d_node::star_partner`,
+    /// 0x9caef0, also for a star d node of an equal relative transform star), the partner of the g node of `h` in the
+    /// star (`DCM2_star_node::partner`, 0x9ccee0). O(1).
+    pub(super) fn pin_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+        let d = self.bonds[h].d_node;
+        let star = self.pattern_star_of_d(d).or_else(|| self.ert_star_of_d(d))?;
+        self.star_partner_of(star, self.bonds[h].g_node)
+    }
+
+    /// Slot 294 of a pin `d` (`pin_multiplier(a, b)`). O(1).
+    ///
+    /// - A pattern pin (`DCM2_pattern_d_node::pin_multiplier`, 0x7bef20): slot 293 (`pattern_multiplier`, 0x7be5b0),
+    ///   which is the signed multiplier of the PATTERNED d node of the star ([`Self::signed_pattern_multiplier`]).
+    /// - A relative transform pin (`DCM2_ert_d_node::pin_multiplier`, 0x94be60): 1 if `a` is the first end of the
+    ///   star (`gact_node`) and `b` is the second end (`goth_node`), else −1.
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a pattern star or of an equal relative transform star.
     pub(super) fn pin_multiplier(&self, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        if let Some(star) = self.ert_star_of_d(d) {
+            let order = a == self.gact_node(star) && b == self.goth_node(star);
+            return if order { 1 } else { -1 };
+        }
         let origin = self
             .pattern_star_origin(d)
             .unwrap_or_else(|| panic!("pin_multiplier (0x7bef20) of the d node {d:?}, which is not a pattern pin"));
         self.signed_pattern_multiplier(origin, a, b)
     }
 
-    /// Slot 367 of a hub (`equal_multipliers(a, b, false)`): `a == b` for a linear pattern node
-    /// (`DCM2_pattern_node::equal_multipliers`, 0x37ea60). O(1).
+    /// Slot 367 of a hub (`equal_multipliers(a, b, false)`). O(1).
+    ///
+    /// - A linear pattern node (`DCM2_pattern_node::equal_multipliers`, 0x37ea60) and a relative transform node
+    ///   (`DCM2_relative_transform_node::equal_multipliers`, 0x94d3d0): `a == b`.
+    /// - A circular pattern node (`DCM2_circular_pattern_node::equal_multipliers`, 0x79dab0): with the count +540
+    ///   at 0, `a == b`. Else the two multipliers go into the range of the count, and they are compared modulo the
+    ///   count. Measured in `p4_circular_pattern` (the centre test of `DCM2_prune_part_pins`): +540 is 0.
     ///
     /// # Panics
     ///
-    /// For a circular pattern node (`DCM2_circular_pattern_node::equal_multipliers`, 0x79dab0, with the count +540)
-    /// and a relative transform node (0x94d3d0): task B.4. No scenario gives them.
+    /// For a circular pattern node with a count that is not 0: task B.4. No scenario gives it.
     pub(super) fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
-        assert!(
-            self.geometry(hub).kind == GeometryKind::LINEAR_PATTERN,
-            "equal_multipliers (slot 367) of a circular pattern or a relative transform hub comes with task B.4"
-        );
+        if self.geometry(hub).kind == GeometryKind::CIRCULAR_PATTERN {
+            let count = self.g_nodes[hub].pattern.as_ref().map_or(0, |data| data.int_540);
+            assert!(
+                count == 0,
+                "DCM2_circular_pattern_node::equal_multipliers (0x79dab0) with the count {count} (+540) comes with \
+                 task B.4"
+            );
+        }
         a == b
     }
 
@@ -390,7 +424,7 @@ impl<F: Application> System<F> {
         flagged.insert(g);
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            if self.pin_hub_of_d(d) != Some(hub) {
+            if self.pattern_pin_hub_of_d(d, "DCM2_concentric_pin::process_int", 0x84_68a0) != Some(hub) {
                 continue;
             }
             let partner = self
@@ -618,7 +652,9 @@ impl<F: Application> System<F> {
         }
         for &h in &pins2 {
             let d = self.bonds[h].d_node;
-            let hub = self.pin_hub_of_d(d).expect("a pin has a hub");
+            let hub = self
+                .pattern_pin_hub_of_d(d, "DCM2_pin_ladder::run", 0x84_bd80)
+                .expect("a pin has a hub");
             let skip = match self.geometry(hub).kind {
                 GeometryKind::LINEAR_PATTERN => matches!(ladder.kind.0, 0 | 4 | 5),
                 GeometryKind::CIRCULAR_PATTERN => ladder.kind.0 == 0,
@@ -654,7 +690,9 @@ impl<F: Application> System<F> {
             if self.class_number(d) != ladder.class {
                 continue;
             }
-            let hub = self.pin_hub_of_d(d).expect("a pin has a hub");
+            let hub = self
+                .pattern_pin_hub_of_d(d, "DCM2_pin_ladder::other_ladder_side_sp", 0x84_6c70)
+                .expect("a pin has a hub");
             if self.self_pinned(a2, hub) {
                 return Some(
                     self.pin_partner(h)
@@ -674,7 +712,7 @@ impl<F: Application> System<F> {
         }
         for &h in pins3 {
             let d = self.bonds[h].d_node;
-            if self.pin_hub_of_d(d) != Some(hub) {
+            if self.pattern_pin_hub_of_d(d, "DCM2_pin_ladder::other_ladder_side", 0x84_6d90) != Some(hub) {
                 continue;
             }
             let partner = self

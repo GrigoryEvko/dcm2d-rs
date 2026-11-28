@@ -420,8 +420,7 @@ impl<F: Application> System<F> {
     ///
     /// For an equivalent star partner in step 7: the second equivalence, the pattern stars, and the count of the
     /// supports (decompiled lines 171 to 371) come with task B.4. Also for two or more bonds of the util stack with an
-    /// internal equal dimension or with a variable (`coupled_constraints`), and for two COINCIDENT bonds from a point to
-    /// a line (`coupled_angles`).
+    /// internal equal dimension or with a variable (`coupled_constraints`).
     #[must_use]
     pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
         if self.store_active_along(g, along, true).len() != 1 {
@@ -444,7 +443,7 @@ impl<F: Application> System<F> {
             return 0;
         };
         let util: Vec<Id<Bond>> = externals.iter().rev().copied().collect();
-        if self.util_coupled_constraints(&util) || self.pair_coupled_angles(&util) {
+        if self.util_coupled_constraints(&util) || self.pair_coupled_angles(&util, self.bonds[top_ladder].d_node) {
             return 0;
         }
         let partner = self

@@ -682,7 +682,11 @@ impl<F: Application> System<F> {
         let mut seen = HashSet::new();
         let mut hubs = Vec::new();
         for &h in pins.iter().rev() {
-            let hub = self.pin_hub_of_d(self.bonds[h].d_node);
+            let hub = self.pattern_pin_hub_of_d(
+                self.bonds[h].d_node,
+                "DCM2_repeating_constraint::prune_all_pinned",
+                0x84_e980,
+            );
             if hub != exclude
                 && let Some(hub) = hub
                 && seen.insert(hub)
@@ -943,7 +947,10 @@ impl<F: Application> System<F> {
                 }
                 continue;
             }
-            if !matches!(self.d_nodes[d].kind.0, 42 | 64 | 65) || self.pin_hub_of_d(d) != Some(hub) {
+            let caller = "DCM2_repeating_constraint::collect_pin_neighbours";
+            if !matches!(self.d_nodes[d].kind.0, 42 | 64 | 65)
+                || self.pattern_pin_hub_of_d(d, caller, 0x84_8710) != Some(hub)
+            {
                 continue;
             }
             let Some(partner) = self.pin_partner(h).filter(|x| !flag.contains(x)) else {

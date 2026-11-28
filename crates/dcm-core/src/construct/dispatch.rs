@@ -92,6 +92,22 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
 }
 
+/// `DCM2_r_1gp_1d(a1, a2)` (0x7b5e70): the root of a pattern star bond `a1` (the class 5) and a distance. If the third
+/// end of `a1` (+48) is a circular pattern (the type 17), 0 for a line that moves (+140 is 1), else −1. For each other
+/// third end, −1. O(1).
+fn r_1gp_1d(a1: &BondData<'_>) -> i32 {
+    let circular = a1
+        .third
+        .as_ref()
+        .is_some_and(|third| third.kind == GeometryKind::CIRCULAR_PATTERN);
+    let line = a1.moving_kind == GeometryKind::LINE;
+    -i32::from(!(circular && line))
+}
+
+/// `DCM2_r_1gp_1a` (0x7b5ea0), `DCM2_r_1np_1c` (0x7b78b0), and `DCM2_r_1rte_1a` (0x9492c0): the root 0, with no read
+/// of the two bonds. O(1).
+const ROOT_ZERO: i32 = 0;
+
 /// Return two different bonds of the solver for mutable access.
 ///
 /// # Panics
@@ -395,7 +411,10 @@ impl<'a> GeometrySolver<'a> {
     /// | 29, 41, 42 | the axis rows | −1 (`DCM2_r_1ax_1ds` and `DCM2_r_1ax_1dx` give −1) |
     /// | 70 | (5, 5) | −1 unless (A +122 and B +121) or (B +122 and A +121). Then 0 if the third ends are equal, else −1 |
     /// | 112 | (8, 8) | 0 |
-    /// | 2, 26, 5, 65, 6, 78, 18, 66, 19, 79, 20, 92, 58, 82, 84 | the other rows | the root functions of task B.4, after the guards of the notes |
+    /// | 5, 65 | (0, 5), (5, 0) | −1 if the class-5 bond is not an angle, else `DCM2_r_1gp_1d(class 5, other)` |
+    /// | 18, 66 | (1, 5), (5, 1) | −1 if the class-5 bond is an angle, else `DCM2_r_1gp_1a`, which gives 0 |
+    /// | 20, 92, 58, 82 | (1, 7), (7, 1), (4, 6), (6, 4) | `DCM2_r_1rte_1a` and `DCM2_r_1np_1c`, which give 0 |
+    /// | 2, 26, 6, 78, 19, 79, 84 | the other rows | the root functions of task B.4, after the guards of the notes |
     /// | other | | −1 |
     ///
     /// The root functions of the rows 28, 29, 41, and 42 are trivial. Thus this port gives their results.
@@ -442,8 +461,8 @@ impl<'a> GeometrySolver<'a> {
                     -1
                 }
             }
-            5 if bb.angle() => not_ported("DCM2_r_1gp_1d", 0x7b_5e70, "B.4"),
-            65 if ba.angle() => not_ported("DCM2_r_1gp_1d", 0x7b_5e70, "B.4"),
+            5 if bb.angle() => r_1gp_1d(bb),
+            65 if ba.angle() => r_1gp_1d(ba),
             5 | 65 => -1,
             6 | 78 => not_ported("DCM2_r_1np_1d", 0x7b_b1a0, "B.4"),
             15 | 16 => {
@@ -460,12 +479,12 @@ impl<'a> GeometrySolver<'a> {
                     0
                 }
             }
-            18 if !bb.angle() => not_ported("DCM2_r_1gp_1a", 0x7b_5ea0, "B.4"),
-            66 if !ba.angle() => not_ported("DCM2_r_1gp_1a", 0x7b_5ea0, "B.4"),
+            18 if !bb.angle() => ROOT_ZERO,
+            66 if !ba.angle() => ROOT_ZERO,
             19 if !bb.angle() => not_ported("DCM2_r_1np_1a", 0x7b_7b20, "B.4"),
             79 if !ba.angle() => not_ported("DCM2_r_1np_1a", 0x7b_7b20, "B.4"),
             18 | 66 | 19 | 79 => -1,
-            20 | 92 => not_ported("DCM2_r_1rte_1a", 0x94_92c0, "B.4"),
+            20 | 92 => ROOT_ZERO,
             28 => {
                 if ba.angle() != bb.angle() {
                     // `DCM2_r_1as_1ds` (0xb2b910) gives 0.
@@ -479,7 +498,7 @@ impl<'a> GeometrySolver<'a> {
                 }
             }
             29 | 41 | 42 => -1,
-            58 | 82 => not_ported("DCM2_r_1np_1c", 0x7b_78b0, "B.4"),
+            58 | 82 => ROOT_ZERO,
             70 => {
                 let paired = (ba.angle_part && bb.distance_part) || (bb.angle_part && ba.distance_part);
                 // The original compares the pointers at +48. This port compares the values.

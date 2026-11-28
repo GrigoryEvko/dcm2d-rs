@@ -55,6 +55,14 @@ const STATUS_3: i32 = 3;
 /// Bit 3 of the under-defined bit set (+508) that `check_solved_status` (0xb4f120) reads.
 const UNDER_DEFINED_BIT_3: i32 = 8;
 
+/// `DCM2_g_node_util::already_computed(g)` (0x603bc0) for the internal status `status` of g (`DCM2_s_node::status`):
+/// `DCM2_not_consistent` (0x7310c0, the status minus 6 is 3 or less as an unsigned value), the status 10, or the
+/// status minus 12 is 1 or less as an unsigned value. Thus the statuses 6 thru 10, 12, and 13. O(1).
+fn already_computed(status: i32) -> bool {
+    let at_most = |base: i32, limit: u32| u32::try_from(status.wrapping_sub(base)).is_ok_and(|x| x <= limit);
+    at_most(6, 3) || status == 10 || at_most(12, 1)
+}
+
 /// The data of a `DCM2_angular_g_node` at +536 and +544. The parent (+528) is [`GNode::original`].
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct AngularData {
@@ -364,19 +372,23 @@ impl<F: Application> System<F> {
     /// node. The result is `Some(true)` if the compute stops with a success, else `None`: the compute continues. O(1).
     ///
     /// 1. The node is a line with two active bonds. One bond is a PARALLEL (the first if the two are). The other d node
-    ///    v46 is a line distance ([`Self::line_line_distance`]) or of the type 42.
-    /// 2. The other end of the distance is a line, the other end v48 of the PARALLEL is a line, and slot 59 of v48
-    ///    ([`Self::position_only_partner`]) is the node: v48 is the angular child of the node.
-    /// 3. If the geometry of the other end of the distance and the geometry of v48 are not parallel
-    ///    (`DCM2_geometries_parallel`, with the angular resolution of the manager globals +96): the status 3 (slot 30)
-    ///    for the node, v46, the other end of the distance, and the PARALLEL, in this sequence. The compute stops.
+    ///    v46 is a line distance ([`Self::line_line_distance`]) or of the type 42 (a pattern star d node).
+    /// 2. The partner P: for a line distance, the other end of the distance, which must be a line. For the type 42,
+    ///    slot 277 of v46 with the node (`star_partner`, the partner of the node in the star), which must not be null.
+    /// 3. The other end v48 of the PARALLEL is a line, and slot 59 of v48 ([`Self::position_only_partner`]) is the
+    ///    node: v48 is the angular child of the node.
+    /// 4. A line distance: if the geometry of P and the geometry of v48 are not parallel (`DCM2_geometries_parallel`,
+    ///    with the angular resolution of the manager globals +96), the status 3 (slot 30) for the node, v46, P, and
+    ///    the PARALLEL, in this sequence. The compute stops. Else the compute continues.
+    /// 5. The type 42: if v48 is not computed (`DCM2_g_node_util::already_computed`, 0x603bc0: the internal status
+    ///    is 6 thru 10, 12, or 13), the status 3 for the node, P, the PARALLEL, and the three star d nodes of the star
+    ///    of v46 (slot 291, +528, +536, +544), in this sequence. The compute stops. Else the compute continues.
     ///
-    /// Measured with `gdb` in `x2_comsol_model3`: the line of the split gets to step 3 (0x8fe7bf) in each compute.
+    /// Measured with `gdb` in `x2_comsol_model3`: the line of the split gets to step 4 (0x8fe7bf) in each compute.
     ///
     /// # Panics
     ///
-    /// For the type 42 (slot 277 of the d node and `already_computed`, task B.4), and for the status 3 in an
-    /// incremental compute (`invalidate_incremental`, task K.5).
+    /// For the status 3 in an incremental compute (`invalidate_incremental`, task K.5).
     pub fn parallel_line_pair_compute(&mut self, g: Id<GNode>, args: &ComputeArgs) -> Option<bool> {
         if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].bond_counts.0[0] != 2 {
             return None;
@@ -384,42 +396,60 @@ impl<F: Application> System<F> {
         let h1 = self.bond_lists[self.g_nodes[g].bonds].head()?;
         let h2 = self.bonds[h1].links.next()?;
         let parallel = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::PARALLEL;
-        let (h_distance, h_parallel) = if parallel(h1) {
+        let (h_other, h_parallel) = if parallel(h1) {
             (h2, h1)
         } else if parallel(h2) {
             (h1, h2)
         } else {
             return None;
         };
-        let (v46, v67) = (self.bonds[h_distance].d_node, self.bonds[h_parallel].d_node);
+        let (v46, v67) = (self.bonds[h_other].d_node, self.bonds[h_parallel].d_node);
         let distance = self.line_line_distance(v46);
-        if !distance {
-            if self.d_nodes[v46].kind.0 == TYPE_42 {
-                not_in_slice(
-                    "the type 42 in the parallel line test of DCM2_g_node::compute",
-                    0x8f_dd60,
-                    "B.4",
-                );
+        let star = if distance {
+            None
+        } else if self.d_nodes[v46].kind.0 == TYPE_42 {
+            Some(
+                self.pattern_star_of_d(v46)
+                    .expect("a d node of the type 42 is a star d node of a pattern star"),
+            )
+        } else {
+            return None;
+        };
+        let partner = match star {
+            None => {
+                let partner = self.other_node(h_other);
+                if self.geometry(partner).kind != GeometryKind::LINE {
+                    return None;
+                }
+                partner
             }
-            return None;
-        }
-        let partner = self.other_node(h_distance);
+            Some(star) => self.star_partner_of(star, g)?,
+        };
         let v48 = self.other_node(h_parallel);
-        if self.geometry(partner).kind != GeometryKind::LINE
-            || self.geometry(v48).kind != GeometryKind::LINE
-            || self.position_only_partner(v48) != Some(g)
-        {
+        if self.geometry(v48).kind != GeometryKind::LINE || self.position_only_partner(v48) != Some(g) {
             return None;
         }
-        let view = self.bond_globals().view;
-        let angular = self.globals.resolutions.angular;
-        if geometries_parallel(&self.bond_geometry(partner), &self.bond_geometry(v48), angular, &view) {
-            return None;
+        if let Some(star) = star {
+            if already_computed(self.s_status(v48)) {
+                return None;
+            }
+            self.set_node_status(g, STATUS_3);
+            self.set_node_status(partner, STATUS_3);
+            self.set_d_status(v67, STATUS_3);
+            for d in self.star_d_nodes(star) {
+                self.set_d_status(d, STATUS_3);
+            }
+        } else {
+            let view = self.bond_globals().view;
+            let angular = self.globals.resolutions.angular;
+            if geometries_parallel(&self.bond_geometry(partner), &self.bond_geometry(v48), angular, &view) {
+                return None;
+            }
+            self.set_node_status(g, STATUS_3);
+            self.set_d_status(v46, STATUS_3);
+            self.set_node_status(partner, STATUS_3);
+            self.set_d_status(v67, STATUS_3);
         }
-        self.set_node_status(g, STATUS_3);
-        self.set_d_status(v46, STATUS_3);
-        self.set_node_status(partner, STATUS_3);
-        self.set_d_status(v67, STATUS_3);
         if args.incremental {
             not_in_slice("invalidate_incremental in DCM2_g_node::compute", 0x8f_dd60, "K.5");
         }

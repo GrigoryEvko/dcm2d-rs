@@ -349,10 +349,16 @@ impl<F: Application> System<F> {
             return false;
         }
         let _ = self.pattern_implies_coincident(p, false);
-        // The 13 tests of the lines 1935 to 2019, then `DCM2_prune_constrained_to_fixed` (line 2026): the guard of the
-        // reads of the part children ([`Self::constrained_to_fixed_reads`]) and the analysis
-        // ([`Self::prune_constrained_to_fixed`]), then the tests of the lines 2028 to 2191.
-        if self.abort_tests(13) {
+        // The test of the line 1935, then `DCM2_prune_part_pins` (line 1937, the module `graph_rules::part_pins`),
+        // whose result the caller does not read. Then the 12 tests of the lines 1941 to 2019,
+        // `DCM2_prune_constrained_to_fixed` (line 2026): the guard of the reads of the part children
+        // ([`Self::constrained_to_fixed_reads`]) and the analysis ([`Self::prune_constrained_to_fixed`]), then the
+        // tests of the lines 2028 to 2191.
+        if self.abort_tests(1) {
+            return false;
+        }
+        let _ = self.prune_part_pins(p);
+        if self.abort_tests(12) {
             return false;
         }
         self.constrained_to_fixed_reads(p);

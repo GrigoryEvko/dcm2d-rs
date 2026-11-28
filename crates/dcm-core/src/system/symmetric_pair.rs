@@ -15,6 +15,7 @@
 //! [`SYMMETRIC_PAIR_G_SLOTS`] gives the slots of the class that differ from `DCM2_g_node`, measured with `gdb` in the
 //! vtable of the loaded library. The base class `DCM2_star_set_base` gives the slots 367 to 370.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
@@ -67,6 +68,8 @@ pub const SYMMETRIC_PAIR_G_SLOTS: &[(u16, &str, u32)] = &[
 const PARTNER_TYPE_BITS: u32 = 0x400_0380;
 /// The d node types 15, 24, and 41 (the mask 0x20001008000 of `symmetric_pair_resolvable`).
 const REJECTED_TYPES: u64 = 0x200_0100_8000;
+/// The limit of the absolute dot product of the two fixed directions in `coupled_angles` (the qword at 0xb89f20)
+const COUPLED_ANGLE_LIMIT: f64 = 0.2;
 
 /// Panic for a path of the original that the port does not have.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -236,7 +239,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag (step 2) and for two COINCIDENT bonds from a point to a line in step 5: task B.4.
+    /// For a drag (step 2): task B.4.
     #[must_use]
     pub fn symmetric_pair_resolvable(&self, g: Id<GNode>) -> i32 {
         let Some((partner, d40)) = self.pair_star_bond(g) else {
@@ -267,7 +270,9 @@ impl<F: Application> System<F> {
             counts.rows -= 1;
             counts.angles -= 1;
         }
-        if self.pair_coupled_angles(&stack) {
+        // `load_bonds` (0x922cf0) pushes the bonds from the top of the stack: the util stack has the opposite sequence.
+        let util: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        if self.pair_coupled_angles(&util, d40) {
             return 0;
         }
         if counts.angles > 1 {
@@ -377,30 +382,103 @@ impl<F: Application> System<F> {
         None
     }
 
-    /// `DCM2_resolving_util::coupled_angles(d)` (0x923c00) with the bonds of the stack. O(b²) in the bonds.
+    /// `DCM2_resolving_util::coupled_angles(d)` (0x923c00) of the util stack `stack` (the top is the last item).
+    /// O(b²) in the bonds.
     ///
-    /// The original first reads slot 287 (`symmetry_axis`) of `d`. Then it looks for a COINCIDENT (6) bond from a
-    /// point to a line, and for a second such bond after it, whose point has another identity class and whose line is
-    /// parallel to the first line. With one such bond or none, the result is `false` (`xor eax, eax` at 0x923c84).
+    /// 1. A = slot 287 of `d` ([`Self::symmetry_axis`]).
+    /// 2. The outer loop reads the stack from the top. A COINCIDENT (6) bond from a point P1 (the type 0) to a line L1
+    ///    starts the inner loop on the bonds after it.
+    /// 3. The inner loop looks for a COINCIDENT bond from a point P2 to a line L2 that is parallel to L1
+    ///    (`DCM2_g_node::parallel`, [`Self::same_parallel_class`]). P2 must not be in the identity class (+144) of P1,
+    ///    if that class is more than 0.
+    /// 4. For such a bond: if A has no fixed direction ([`Self::fixed_direction`]), the result is `false`. If L1 has
+    ///    no fixed direction, or if the absolute dot product of the two directions is more than 0.2 (the qword at
+    ///    0xb89f20), the outer loop continues after P1. Else the result is `true`.
+    ///
+    /// With no such pair, the result is `false` (`xor eax, eax` at 0x923c84).
     ///
     /// # Panics
     ///
-    /// For two COINCIDENT bonds from a point to a line: `DCM2_g_node::parallel` and `fixed_direction` come with task
-    /// B.4.
-    pub(crate) fn pair_coupled_angles(&self, stack: &[Id<Bond>]) -> bool {
-        let point_on_line = stack
-            .iter()
-            .filter(|&&h| {
-                self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
-                    && self.geometry(self.bonds[h].g_node).kind == GeometryKind::POINT
-                    && self.geometry(self.other_node(h)).kind == GeometryKind::LINE
-            })
-            .count();
-        assert!(
-            point_on_line < 2,
-            "the parallel lines of DCM2_resolving_util::coupled_angles (0x923c00) come with task B.4"
-        );
+    /// If step 4 reads A and `d` has no axis (the original reads a null node).
+    pub(crate) fn pair_coupled_angles(&self, stack: &[Id<Bond>], d: Id<DNode>) -> bool {
+        let axis = self.symmetry_axis(d);
+        let bonds: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        let point_on_line = |h: Id<Bond>| {
+            let (point, line) = (self.bonds[h].g_node, self.other_node(h));
+            let found = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
+                && self.geometry(point).kind == GeometryKind::POINT
+                && self.geometry(line).kind == GeometryKind::LINE;
+            found.then_some((point, line))
+        };
+        let mut i = 0;
+        'outer: while i < bonds.len() {
+            let h = bonds[i];
+            i += 1;
+            let Some((p1, l1)) = point_on_line(h) else {
+                continue;
+            };
+            let class = self.g_nodes[p1].identity_class;
+            for &h2 in &bonds[i..] {
+                let Some((p2, l2)) = point_on_line(h2) else {
+                    continue;
+                };
+                if (class > 0 && class == self.g_nodes[p2].identity_class) || !self.same_parallel_class(l2, l1) {
+                    continue;
+                }
+                let axis = axis.unwrap_or_else(|| {
+                    panic!("fixed_direction of the null axis of the d node {d:?} in coupled_angles (0x923c00)")
+                });
+                let Some(u) = self.fixed_direction(axis) else {
+                    return false;
+                };
+                let Some(v) = self.fixed_direction(l1) else {
+                    continue 'outer;
+                };
+                // `comisd` with `ja` (0x923d9a): a NaN product gives `true`.
+                if u.dot(v).abs() > COUPLED_ANGLE_LIMIT {
+                    continue 'outer;
+                }
+                return true;
+            }
+        }
         false
+    }
+
+    /// Slot 287 of a d node (`symmetry_axis`). O(1).
+    ///
+    /// - A SYMMETRIC d node (`DCM2_symmetric_d_node::symmetry_axis`, 0x269320): the axis (+312).
+    /// - Each other d node (`DCM2_d_node::symmetry_axis`, 0x287d00): slot 281 (`star_third_node`), which is the third
+    ///   end of the star for a star d node, and null for a plain d node.
+    #[must_use]
+    pub fn symmetry_axis(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        if self.d_nodes[d].kind == ConstraintKind::SYMMETRIC {
+            return self.d_nodes[d].extra[0];
+        }
+        self.star_of_d(d).map(|star| self.star_third_node(star))
+    }
+
+    /// `DCM2_g_node::fixed_direction(&v)` (0x5ed5a0): the direction of a line `g` that has a fixed angle. O(n + b) in
+    /// the walk of `angle_to_fixed`.
+    ///
+    /// `g` must be a line, and F = `angle_to_fixed(null, false)` ([`Self::angle_to_fixed`]) must not be null. If `g`
+    /// and F are parallel ([`Self::same_parallel_class`]), the direction is slot 172 of the geometry of F
+    /// (`direction(true, true)`). If they are perpendicular (`DCM2_g_node::perpendicular`), the direction (x, y) of F
+    /// gives (y, −x). Else `None`.
+    #[must_use]
+    pub fn fixed_direction(&self, g: Id<GNode>) -> Option<Vec2> {
+        if self.geometry(g).kind != GeometryKind::LINE {
+            return None;
+        }
+        let fixed = self.angle_to_fixed(g)?;
+        let view = self.bond_globals().view;
+        if self.same_parallel_class(g, fixed) {
+            return Some(self.bond_geometry(fixed).direction(&view));
+        }
+        if !self.perpendicular(g, fixed) {
+            return None;
+        }
+        let u = self.bond_geometry(fixed).direction(&view);
+        Some(Vec2::new(u.y, -u.x))
     }
 
     /// `DCM2_g_node::get_symmetric_pair_bonds(stack, &d, a3, a4)` (0x918790). The result is the stack (the top is
