@@ -90,9 +90,14 @@ impl<F: Application> System<F> {
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         // `DCM2_g_node_data::apply_transform` (0x5deb90, slot 207 of the g node) calls `DCM2_gm_apply_transform` only
-        // if slot 55 (`system(false)`) is false. An internal geometry, as a drag partner, gives true.
+        // if slot 55 (`system(false)`) is false. An internal geometry, as a drag partner, gives true. The function also
+        // returns for a linear or a circular pattern node (the types 16 and 17, decompiled line 39). Measured with
+        // `gdb` in the CAD seed 16929 of the generator: `DCM2_gm_apply_transform` gets no call for a geometry of the
+        // type 16, and no pattern node gets the callback `transform`.
+        let kind = self.geometries[g.geometry].kind;
         if self.geometries[g.geometry].internal
             || self.geometries[g.geometry].is_not_geometry()
+            || matches!(kind, GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN)
             || self.globals.options.flag(VTK_FRUSTUM_MODE)
         {
             return;
