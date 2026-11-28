@@ -133,13 +133,14 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::pp_on_l_row(d, first, list)` (0x85e260) for the v record `j`: the fields of the new row, or
     /// `None` if the row is a `DCM2_dimension_row`. O(b1 · b2) in the coincident bonds of the two points.
     ///
-    /// 1. The line at +80 of the v record, outside the diagnostic mode (slot 56 `set_roots` of the base subdiagram is
-    ///    `diagnostic_mode`), gives the row with no other step.
+    /// 1. The line at +80 of the v record gives the row with no other step, unless slot 56 (`set_roots`) is true.
+    ///    The base `set_roots` is `diagnostic_mode`, and `DCM2_last_chance_subdiag::set_roots` (0x67d260) gives 1.
     /// 2. Else [`Self::find_common_coi_line`]. No line, or a line with no record (+296), gives `None`.
     /// 3. The v record gets the line at +80. In the state 11 (`DCM2_temp_view_model_mode` with the mode 0 and the
-    ///    reference 1), [`Self::r_p_pl`] writes the root, and `set_root(root(1), g2 +138, 0)` writes it again.
-    ///    `is_last_chance` (slot 112) of the base subdiagram is false, thus the row gets the byte +104 = 0 and the
-    ///    root +108 = −1.
+    ///    reference 1), [`Self::r_p_pl`] writes the root, and `set_root(root(1), g2 +138, 0)` writes it again. With
+    ///    `is_last_chance` (slot 112, 1 for a last chance), the row gets the byte +104 = 1 and the root +108 =
+    ///    `root(1)` before `DCM2_r_p_pl`. The destructor of the row writes that root back
+    ///    ([`Self::delete_rows`]). Else the byte +104 is 0 and the root +108 is −1.
     ///
     /// # Panics
     ///
@@ -147,30 +148,51 @@ impl<F: Application> System<F> {
     pub fn pp_on_l_row(&mut self, s: &mut Subdiagram, j: usize) -> Option<PpOnL> {
         let d = s.v[j].d_node("DCM2_subdiagram::pp_on_l_row (0x85e260)");
         let [p1, p2] = self.d_ends(d);
-        let row = |line| PpOnL {
+        let row = |line, last_chance, root| PpOnL {
             p1,
             p2,
             line,
-            last_chance: false,
-            root: -1,
+            last_chance,
+            root,
         };
+        let set_roots = s.last_chance || s.diagnostic;
         if let Some(line) = s.v[j].common_line
-            && !s.diagnostic
+            && !set_roots
         {
-            return Some(row(line));
+            return Some(row(line, false, -1));
         }
         let line = self.find_common_coi_line(s, p1, p2)?;
         s.record_of(line)?;
         s.v[j].common_line = Some(line);
         let old = self.globals.apply_state;
         self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
+        let (last_chance, old_root) = if s.last_chance {
+            (true, self.d_nodes[d].data.root(1))
+        } else {
+            (false, -1)
+        };
         self.r_p_pl(d, p1, p2, line);
         let root_writes = self.globals.root_writes;
         let data = &mut self.d_nodes[d].data;
         let root = data.root(1);
         data.set_root(root, root_writes, 0);
         self.globals.apply_state = old;
-        Some(row(line))
+        Some(row(line, last_chance, old_root))
+    }
+
+    /// Delete the rows of `s` (the list +304): `DCM2_pp_on_l_row::~DCM2_pp_on_l_row` (0x6d8b10) of a row with the
+    /// byte +104 writes its root +108 back into the data of its d node (`set_root(root, g2 +138, 0)`). The other row
+    /// classes change no state of the system. O(r) in the rows.
+    pub fn delete_rows(&mut self, s: &mut Subdiagram) {
+        let root_writes = self.globals.root_writes;
+        for row in s.rows.drain(..) {
+            if let Some(pp) = row.pp_on_l
+                && pp.last_chance
+            {
+                let d = row.d_node("DCM2_pp_on_l_row::~DCM2_pp_on_l_row (0x6d8b10)");
+                self.d_nodes[d].data.set_root(pp.root, root_writes, 0);
+            }
+        }
     }
 
     /// `DCM2_r_p_pl(g1, g2, line, data)` (0xb23bc0): the root of a distance along a line. O(1).
@@ -322,19 +344,18 @@ impl<F: Application> System<F> {
     /// `DCM2_pp_on_l_row::write_residual(r)` (slot 38, 0x71ae90): `r[row] = m − v`. O(1).
     ///
     /// m is [`dm_ppd_on_l_residual`] of the two points and the line in the present state, with `root(1)` of the data
-    /// (slot 320). v is the value of the data (slot 1360), because slot 656 (`defining`) of the d node is false.
-    ///
-    /// # Panics
-    ///
-    /// For an internal equal distance (+288, task B.4).
+    /// (slot 320). For an internal equal distance (`an_internal_equal_distance`: the type 0 and a handler +288), v is
+    /// slot 377 (`size`) of the equal size of the d node (slot 274). Else v is the value of the data (slot 1360),
+    /// because slot 656 (`defining`) of the d node is false.
     pub fn pp_on_l_write_residual(&self, row: &super::process::MatrixRow, pp: &PpOnL, r: &mut [f64]) {
         let d = row.d_node("DCM2_pp_on_l_row::write_residual (0x71ae90)");
         let node = &self.d_nodes[d];
-        assert!(
-            !matches!(node.equal, Some(EqualLink::Handler { .. })),
-            "DCM2_pp_on_l_row::write_residual (0x71ae90) of an internal equal distance comes with task B.4"
-        );
-        let target = node.data.value();
+        let target = match node.equal {
+            Some(EqualLink::Handler { size, .. }) if node.kind == ConstraintKind::DISTANCE => {
+                self.equal_scalar_size(size)
+            }
+            _ => node.data.value(),
+        };
         let view = self.bond_globals().view;
         let direction = self.bond_geometry(pp.line).line_direction(&view, true, true);
         let [v1, v2] = [pp.p1, pp.p2].map(|g| self.bond_geometry(g).value(&view));
@@ -349,13 +370,13 @@ impl<F: Application> System<F> {
     ///
     /// [`dm_ppd_on_l_derivatives`] of the numeric geometries of the two points and the line, then
     /// `write_derivative_terms` (0x708cb0) for the first point, the second point, and the line, in this order, at
-    /// the first row number. Then `variable_g` and [`Self::write_variable_derivative`] (0x7098d0) at the same row
-    /// (the last two calls of 0x70b710).
+    /// the first row number. Then `variable_g` and [`Self::write_variable_derivative`] (0x7098d0) at the same row,
+    /// and last [`Self::write_equal_dist_and_angle_derivative`] (0x7099b0) of the d node.
     ///
     /// # Panics
     ///
-    /// For a geometry in a numerical set (`convert_to_set_derivatives`), and for an internal equal distance
-    /// (`write_equal_dist_and_angle_derivative`, task B.4).
+    /// For a geometry in a numerical set (`convert_to_set_derivatives`), and where
+    /// [`Self::write_equal_dist_and_angle_derivative`] panics.
     pub fn pp_on_l_write_derivative(
         &self,
         s: &Subdiagram,
@@ -366,10 +387,6 @@ impl<F: Application> System<F> {
     ) {
         let d = row.d_node("DCM2_pp_on_l_row::write_derivative (0x70b710)");
         let node = &self.d_nodes[d];
-        assert!(
-            !matches!(node.equal, Some(EqualLink::Handler { .. })),
-            "write_equal_dist_and_angle_derivative (0x7099b0) of DCM2_pp_on_l_row (0x70b710) comes with task B.4"
-        );
         let records = [pp.p1, pp.p2, pp.line].map(|g| {
             let record = Self::numeric_record(s, g).expect("each geometry of the row has a record");
             assert!(
@@ -402,6 +419,7 @@ impl<F: Application> System<F> {
             self.write_derivative_terms(record, number, derivative, j, limits);
         }
         self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
+        self.write_equal_dist_and_angle_derivative(s, d);
     }
 
     /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0).

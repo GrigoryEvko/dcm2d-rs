@@ -1215,7 +1215,10 @@ impl<F: Application> System<F> {
 mod build;
 mod compute;
 mod dependants;
+mod modify;
 mod process;
+
+pub use self::modify::LcModify;
 
 #[cfg(test)]
 mod tests;

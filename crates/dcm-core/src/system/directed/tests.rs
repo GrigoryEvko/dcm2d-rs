@@ -208,17 +208,21 @@ fn aligned() -> (System<TestApp>, Id<DNode>, [Id<GNode>; 2]) {
     (s, d, points)
 }
 
-/// The clean-up of a partition (the reset of the next full solve) stops at the internal pattern node of the dd
+/// The clean-up of a partition (the reset of the next full solve) erases the internal pattern node of the dd
 /// alignment, after the erase of the system dimension list and of the system radius list.
 #[test]
-#[should_panic(
-    expected = "the erase of the internal pattern node of a directed distance (DCM2_pattern_node::erase, slot 21) in \
-                clean_up (0x5fb440)"
-)]
-fn the_clean_up_of_a_dd_alignment_stops_at_the_internal_pattern_node() {
+fn the_clean_up_of_a_dd_alignment_erases_the_internal_pattern_node() {
     let (mut s, _, _) = aligned();
     let main = s.main;
+    let internal_pattern = |s: &System<TestApp>| {
+        s.g_nodes
+            .iter()
+            .any(|(_, n)| n.pattern.is_some() && s.geometries[n.geometry].internal)
+    };
+    assert!(internal_pattern(&s), "the construction makes the internal pattern node");
     s.clean_up_nodes(main);
+    assert!(!internal_pattern(&s), "the clean-up erases the internal pattern node");
+    assert!(nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions).is_empty());
 }
 
 /// Without option 1038100, the plain constructor takes a dd alignment, and its slot 2 follows the PERPENDICULAR of F and

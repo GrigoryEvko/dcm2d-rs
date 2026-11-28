@@ -41,6 +41,23 @@ impl ManagerCall {
     pub const OLD_RE_EVALUATE: Self = Self(1);
 }
 
+/// One entry of the arrays of `DCM_move_and_evaluate(ds, n, gns, mats, values1, values2, mode)` (0x39adb0).
+///
+/// The arrays `mats`, `values1`, and `values2` can each be null, and each entry of `mats` is a pointer that can be
+/// null (`update_moved_internal_parametrics`, 0x6931b0, and the accessors of `DCM2_partition_moved`, 0x6aa650 thru
+/// 0x6aa6d0, test them). `None` stands for a null array or a null entry.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Move {
+    /// The g node
+    pub node: Id<GNode>,
+    /// The 3×3 transform in row order (`mats[i]`)
+    pub matrix: Option<[[f64; 3]; 3]>,
+    /// The first value (`values1[i]`, the radius 1 of `DCM2_partition_moved`)
+    pub value1: Option<f64>,
+    /// The second value (`values2[i]`, the radius 2 of `DCM2_partition_moved`)
+    pub value2: Option<f64>,
+}
+
 /// `DCM2_re_evaluate_checker` (32 bytes, constructor 0x6a2270): the arguments of the last `re_evaluate`.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ReEvaluateChecker {
@@ -660,18 +677,27 @@ impl<F: Application> System<F> {
     }
 
     /// `dimension_system::move_and_evaluate(n, gns, mats, values1, values2, mode)` (0x3a8320): the move of the listed
-    /// geometries with their transforms, then a solve. `DCM_move_and_evaluate` (0x39adb0) calls it.
+    /// geometries with their transforms, then a solve. `DCM_move_and_evaluate` (0x39adb0) calls it. Each entry of
+    /// `moves` holds the node and its entries of the three arrays.
+    ///
+    /// The manager function (0x69df50) has these steps: the invalid input test (`invalid_m_and_e_input_data`,
+    /// 0x693540: an equal distance size, a pattern reference node, or a relative transform node sends a debug message
+    /// and gives the outcome 2), the solve statuses, `update_moved_internal_parametrics` (0x6931b0: the move
+    /// transform of each moved point), `partition()`, `DCM2_partition_moved` (0x6a9fa0: the arrays of each
+    /// partition), `DCM2_mande_setup::execute` (0x700370: bit 5 of +488 and `set_being_moved` of each moved
+    /// geometry), the refresh with the call 0, and for each partition `DCM2_idimension_system::move_and_evaluate`
+    /// (0x701cb0). That partition function is the evaluate sequence with the move form of `prepare` (0x6fee30, the
+    /// last command 4 and a `DCM2_move_and_evaluate_model_changes`), and `apply_move_transforms(null)` (0x701400)
+    /// after each `reset_for_compute`. The outcomes of the partitions combine: 3 wins, then 2, then 0, then 1. The
+    /// stack of the partitions gets `output_data`.
     ///
     /// # Panics
     ///
-    /// Always: `DCM2_idim_sys_manager::move_and_evaluate` (0x69df50) has no port. Its partition path
-    /// (`DCM2_mande_setup::execute`, `check_move_transforms` at 0x827fc0, `apply_move_transforms` at 0x81a000,
-    /// `internal_move_and_evaluate` at 0x819890, and `DCM2_idimension_system::move_and_evaluate` at 0x701cb0) and the
-    /// last command 4 come with task T.4.
-    pub fn move_and_evaluate(&mut self, nodes: &[Id<GNode>], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
+    /// Always: the manager function and its callees come with task T.4.
+    pub fn move_and_evaluate(&mut self, moves: &[Move], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
         panic!(
             "DCM2_idim_sys_manager::move_and_evaluate (0x69df50) for {} nodes in the mode {mode:?} comes with task T.4",
-            nodes.len()
+            moves.len()
         )
     }
 

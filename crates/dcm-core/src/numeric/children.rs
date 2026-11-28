@@ -31,6 +31,9 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::nodes::{FixedState, GNode, VNode};
 
+/// The type bits that are not a geometry (0xA703800): `remove_children` does not collapse such a member.
+const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+
 /// The data of a d node that the duplicate test of `remove_children` reads: the type (+236), the flag word (+296),
 /// and the two ends.
 type DuplicateKey = (ConstraintKind, u32, [Id<GNode>; 2]);
@@ -85,6 +88,7 @@ impl<F: Application> System<F> {
     /// Where the original marks a duplicate (`set_duplicate`, 0x74e490), and for two r nodes on one circle (slot 656
     /// is not in the port). Also where [`Self::find_overdefined_angle_loops`] panics.
     pub fn remove_children(&self, s: &Subdiagram) {
+        self.stop_at_collapse(s);
         let ends: Vec<Option<DuplicateKey>> =
             s.v.iter()
                 .map(|r| match r.node {
@@ -133,6 +137,43 @@ impl<F: Application> System<F> {
             );
         }
         self.find_overdefined_angle_loops(s);
+    }
+
+    /// The step 1 of `remove_children` (0xac7520): stop by name where the original makes a child record. O(n·(n +
+    /// f)) in the members and the fixed neighbours.
+    ///
+    /// For each fixed neighbour, and then for each pair of members, a member with none of the type bits 0xA703800
+    /// whose slot 64 (`split_original`) is the original of the other record goes to `collapse_children` (0xabffc0).
+    /// That function gives 0 only for a centre-only first node (slot 115) with a second node that is not centre only,
+    /// or with "use best code" for a radius-only pair (slot 114). `centre_only` gives `false` in the port, thus each
+    /// such pair collapses: `DCM2_t_make_identical`, the transform of the child, its parent at +60, the byte +362, the
+    /// owners of its components, and `add_child`. Measured with `gdb` in `x2_comsol_polygon` (step 633, the last
+    /// chances): the split children 68, 84, and 64 become children of the fixed point 12, and the record 85 a child
+    /// of the record 66, thus n is 20 and not 40.
+    ///
+    /// # Panics
+    ///
+    /// For a pair that collapses: the child records (the parent +60 and the child list +32 of a record, and their
+    /// readers in `use_numericg`, the walks, the rows, and the steps) come with task N.6 (part b).
+    fn stop_at_collapse(&self, s: &Subdiagram) {
+        let geometry = |g: Id<GNode>| self.geometry(g).type_bit & NOT_GEOMETRY_BITS == 0;
+        let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
+        let collapse = s.fixed.iter().any(|f| {
+            let original = self.split_original(f.node);
+            members
+                .iter()
+                .any(|&g| geometry(g) && self.split_original(g) == original)
+        }) || members.iter().enumerate().any(|(i, &a)| {
+            geometry(a)
+                && members[i + 1..]
+                    .iter()
+                    .any(|&b| geometry(b) && self.split_original(a) == self.split_original(b))
+        });
+        assert!(
+            !collapse,
+            "collapse_children (0xabffc0) of two records with one original in remove_children (0xac7520): the child \
+             records come with task N.6 (part b)"
+        );
     }
 
     /// `DCM2_subdiagram::find_overdefined_angle_loops()` (0xac7170) for the slice. O(n + m) in the records.

@@ -12,6 +12,7 @@ use dcm_core::model::arena::Id;
 use dcm_core::system::System;
 use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
+use dcm_core::system::manager::Move;
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
@@ -403,9 +404,19 @@ impl PortPlay {
                 })
             }
             "DCM_move_and_evaluate" => {
-                let (nodes, mode) = (typed.nodes(0)?, typed.mode(4)?);
+                let (nodes, matrices) = (typed.nodes(0)?, typed.matrices(1)?);
+                let (values1, values2, mode) = (typed.doubles(2)?, typed.doubles(3)?, typed.mode(4)?);
+                // The scenario gives each array in full, thus no entry is null.
+                let moves: Vec<Move> = (0..nodes.len())
+                    .map(|i| Move {
+                        node: nodes[i],
+                        matrix: matrices.get(i).copied(),
+                        value1: values1.get(i).copied(),
+                        value2: values2.get(i).copied(),
+                    })
+                    .collect();
                 Box::new(move |s| {
-                    let outcome = ffi::DCM_m_and_e_outcome::from(s.move_and_evaluate(nodes, mode)).0;
+                    let outcome = ffi::DCM_m_and_e_outcome::from(s.move_and_evaluate(&moves, mode)).0;
                     Ok((Vec::new(), Some(Value::Int(outcome.into()))))
                 })
             }

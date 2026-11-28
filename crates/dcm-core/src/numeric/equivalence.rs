@@ -529,7 +529,12 @@ impl<F: Application> System<F> {
         if bits & NOT_GEOMETRY_BITS != 0 {
             // `remove_no_geometry_equivalence_with` (0xabfc60) of a public variable: slot 269 (`equal_scalar`,
             // 0x277520) and slot 279 (`t_node`, 0x2775c0) of the vtable 0xde12c8 are the base functions, which give
-            // null (read with `gdb`). Thus nothing changes.
+            // null (read with `gdb`). Thus nothing changes. Slot 269 of an equal size (`DCM2_equal_dist`, vtable
+            // 0xdc6670) is `DCM2_equal_scalar::equal_scalar` (0x489d20), which gives the node.
+            if !measure && self.g_nodes[a_node].equal_size.is_some() {
+                self.remove_equal_scalar_equivalence_with(s, a, start);
+                return (false, 0.0);
+            }
             assert!(
                 measure || self.is_public_variable(a_node),
                 "remove_no_geometry_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
@@ -564,6 +569,50 @@ impl<F: Application> System<F> {
             self.equal_radius_step(s, a, i);
         }
         query
+    }
+
+    /// `DCM2_subdiagram::remove_equal_scalar_equivalence_with(record, start)` (0xabfb20) of the equal size of the
+    /// record `a`. O(n) in the members.
+    ///
+    /// With the component 0 of `a` owned, each member from `start` whose slot 268 (`equal_scalar`) is not null (an
+    /// equal size) and whose component 0 is owned goes to `equal_equal_scalar` with `a`. Only a `true` changes the
+    /// member: its component 0 gets the owner of `a`, its size becomes `sign · size(a)`, its record +80 gets `a`, and
+    /// the byte +120 of its numeric geometry gets `sign == −1`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::equal_equal_scalar`] panics.
+    fn remove_equal_scalar_equivalence_with(&self, s: &Subdiagram, a: Record, start: usize) {
+        let ra = s.record(a);
+        if !ra.owned.first().copied().unwrap_or(false) {
+            return;
+        }
+        for i in start..s.g.len() {
+            let member = s.g[i].node;
+            if self.g_nodes[member].equal_size.is_none() || !s.g[i].owned.first().copied().unwrap_or(false) {
+                continue;
+            }
+            self.equal_equal_scalar(ra.node, member);
+        }
+    }
+
+    /// `DCM2_subdiagram::equal_equal_scalar(a, b, &sign)` (0xabee50): `false` if the identity class (+144) of `a` is
+    /// 0 or less, or is not the class of `b`. O(1).
+    ///
+    /// In the last chance of `x2_comsol_polygon` (step 633), the two equal sizes of the records have the identity
+    /// classes 4 and 3 in the port, thus the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For two equal sizes of one identity class: the walk `equivalence_path_between(a, b, 2, flag, stack, false,
+    /// false)` (0xab3560) with a stack of the d nodes, and the sign from the roots of their dimension data, come with
+    /// task N.3.
+    fn equal_equal_scalar(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].identity_class;
+        if class <= 0 || class != self.g_nodes[b].identity_class {
+            return false;
+        }
+        panic!("the path of two equal sizes of one identity class in equal_equal_scalar (0xabee50) comes with task N.3")
     }
 
     /// LABEL_73 of `remove_equivalence_with` (0xac0da0): the member `i` gets the centre of the record `a`. O(b) in

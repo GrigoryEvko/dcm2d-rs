@@ -502,6 +502,20 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
+        // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function, then
+        // reads slot 124 (`numerical_g_node`) of the computing object (+304) of each member. Only a
+        // `DCM2_numerical_g_node` gives a node (the base 0x2772d0 gives null), and its v records give their statuses
+        // to the v records of the last chance.
+        assert!(
+            !s.last_chance
+                || s.g.iter().all(|r| {
+                    self.g_nodes[r.node]
+                        .computing_object
+                        .is_none_or(|o| self.g_nodes[o].subdiagram.is_none())
+                }),
+            "the statuses of the v records of a numerical g node in DCM2_last_chance_subdiag::init_numerics (0x677a50) \
+             come with task N.6 (part b)"
+        );
         for r in &s.v {
             let ends = match r.node {
                 VNode::D(d) => self.d_ends(d).to_vec(),
@@ -584,9 +598,14 @@ impl<F: Application> System<F> {
         }
         // The type 13 (a variable, the case 0xD): `find_associated_p_node` (0xaad550) gives null, because slot 78
         // (`var_para_d_node`) of a plain d node is the base function. An angle variable (slot 83 > 0) gets the angle
-        // scale, and a variable of the type 46 has a parameter scale.
+        // scale, and a variable of the type 46 has a parameter scale. For an equal size (`DCM2_equal_size`, vtable
+        // 0xdc4ea0, and `DCM2_equal_dist`, vtable 0xdc6670), slot 310 (`variable_g`) and the slots 271 thru 275, 283,
+        // and 287 are the base functions, which give 0. Thus the case goes to its end (LABEL_9) with no change.
+        let equal_size = self.g_nodes[r.node].equal_size.is_some();
         assert!(
-            kind != 13 || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 3)),
+            kind != 13
+                || equal_size
+                || (self.is_public_variable(r.node) && matches!(self.public_variable(r.node).kind, 0 | 3)),
             "init_numeric_g (0xab7f00) of an angle variable or a variable of the type 46 comes with task N.3"
         );
         if matches!(kind, 1 | 16) {
@@ -703,9 +722,11 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::fix_scaling_freedom()` (0xab1670). The result is `true` if the scaling freedom is fixed,
     /// thus no scale row is necessary.
     ///
-    /// A subdiagram with no geometry member (+192) gives `true`. +384 is −1, and slot 24 of the subdiagram is the
-    /// base `removed_components`. Without "use best code" and t nodes (+376), the result is
-    /// `old_fix_scaling_freedom` (0xaaea60).
+    /// A subdiagram with no geometry member (+192) gives `true`. +384 is −1. Slot 24 of the subdiagram
+    /// (`removed_components`) is null for the base, and for a last chance it is the object of its `compute`
+    /// (0x678490). Only `post_iteration_check` (0x75d8a0) adds to that object, in its bound branch, which the port
+    /// stops by name. Thus `n_to_be_removed` is 0, and `is_removed` of `process_for_compute` is `false`. Without "use
+    /// best code" and t nodes (+376), the result is `old_fix_scaling_freedom` (0xaaea60).
     ///
     /// # Panics
     ///
@@ -938,7 +959,7 @@ impl<F: Application> System<F> {
     ///
     /// For a scale factor row, and for the panics of the row tests.
     fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
-        s.rows.clear();
+        self.delete_rows(s);
         // Only the head of the list +336 (`min_row`, 0x6f2ef0) has a reader, thus the rows of an earlier pass go.
         s.min_rows.clear();
         let mut state = SingularRowState::default();
@@ -1157,6 +1178,12 @@ impl<F: Application> System<F> {
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"
         );
+        let node = &self.d_nodes[d];
+        // Case 6 (decompiled lines 93 thru 96): the bit values 1 and 4 of +296 make an equivalence bond, which differs
+        // from `d_node_overdef_row` (0xac5090).
+        if node.kind == ConstraintKind::COINCIDENT && node.flags & 5 != 0 {
+            return self.allocate_equivalence_bond(s, d);
+        }
         self.d_node_overdef_row(s, d, state)
     }
 
@@ -1224,16 +1251,29 @@ impl<F: Application> System<F> {
             "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
             kind.0
         );
+        // The bit value 4 of +296 makes a `DCM2_offset_row` for a DISTANCE. For a COINCIDENT, the bit values 1 (an
+        // identity) and 4 go to `d_node_row` with no singular tangent test (decompiled lines 154 thru 181), except
+        // two ends with slot 266 (two equal sizes) whose components 0 have different columns: they make a
+        // `DCM2_equal_size_identity_row`. The other types do not read the bits.
         assert!(
-            node.flags & 5 == 0,
-            "the bits 1 and 4 of +296 (d_node_overdef_row, 0xac5090) are not in the slice"
+            !(kind == ConstraintKind::DISTANCE && node.flags & 4 != 0),
+            "the DCM2_offset_row of a DISTANCE with the bit value 4 of +296 (d_node_overdef_row, 0xac5090) is not in \
+             the slice"
+        );
+        assert!(
+            !(kind == ConstraintKind::COINCIDENT
+                && node.flags & 5 != 0
+                && self.g_nodes[g1].equal_size.is_some()
+                && self.g_nodes[g2].equal_size.is_some()),
+            "the DCM2_equal_size_identity_row of a COINCIDENT of two equal sizes (d_node_overdef_row, 0xac5090) is not \
+             in the slice"
         );
         if kind == ConstraintKind::DISTANCE
             && let Some(k) = self.check_zero_pp_dist_row(s, d)
         {
             return Some(k);
         }
-        if kind == ConstraintKind::COINCIDENT {
+        if kind == ConstraintKind::COINCIDENT && node.flags & 5 == 0 {
             let first = node.bonds[0];
             let h = if self.geometry(g1).kind == GeometryKind::POINT {
                 Some(first)

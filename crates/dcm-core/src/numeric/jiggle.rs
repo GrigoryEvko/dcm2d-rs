@@ -325,6 +325,10 @@ impl<F: Application> System<F> {
                 self.then_offset_1(r.node, delta);
             }
             16 => self.pattern_canonical_modify(r, increments),
+            13 if self.g_nodes[r.node].equal_size.is_some() => panic!(
+                "slot 248 (canonical_modify_ng) of an equal size (DCM2_equal_scalar) in the modify of a record comes \
+                 with task N.6 (part b)"
+            ),
             13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }

@@ -351,6 +351,10 @@ pub struct Subdiagram {
     /// gives 1), 8 (`is_last_chance_with_created_min_dist`), 15 (`allowed_to_overwrite_status`, 0x66d400), and 16
     /// (`should_use_homotopy`, gives 0).
     pub last_chance: bool,
+    /// The cost of a last chance (`DCM2_last_chance_subdiag` +26064): slot 4 (`update_last_chance_cost(k)`,
+    /// 0x67d240) adds `k·n·m·m` (a 32-bit product), and `solve_numerically` (0x75fe60) gives k = 1. The base slot 4
+    /// (0x687bd0) does nothing, thus the field stays 0 for each other subdiagram.
+    pub last_chance_cost: i32,
 }
 
 impl Subdiagram {
@@ -421,6 +425,7 @@ impl Subdiagram {
             flag_359: false,
             local_kind: None,
             last_chance: false,
+            last_chance_cost: 0,
         }
     }
 
@@ -680,7 +685,8 @@ impl<F: Application> System<F> {
     /// 4. The tail gives the sizes and the scales.
     ///
     /// `DCM2_temp_view_model_mode` changes the transform state only if the manager globals byte +19 ("use best code")
-    /// is set. Thus the box reads the positions in the state of the caller.
+    /// is set. Thus the box reads the positions in the state of the caller. A last chance (slot 14, `is_last_chance`)
+    /// gives the mode 7 in place of 0 or 6, which also acts only with that byte.
     ///
     /// # Panics
     ///

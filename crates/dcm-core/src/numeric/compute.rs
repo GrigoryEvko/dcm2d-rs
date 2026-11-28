@@ -7,6 +7,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::last_chance::LcModify;
 use super::newton::{NewtonParameters, SOLVED_LOOSE, SOLVED_TIGHT};
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
@@ -101,8 +102,9 @@ impl<F: Application> System<F> {
     /// 2. [`Self::store_transform_substitutions`], and `regenerate_scalable_parametrics` (0xab8e50) acts only for the
     ///    members of the types 7 to 9. The two state caches and the size cache (S_o) are made. A restore of the
     ///    caches occurs only after a failed pass.
-    /// 3. `lc_modify_transforms` (slot 48) is the base function. No member has a linear pattern node (slot 1096 is
-    ///    the base function), thus the byte +18 is 0.
+    /// 3. Slot 6 (+48, `lc_modify_transforms`): the base function does nothing. A last-chance subdiagram calls
+    ///    `lc_modify_transforms` (0x679c70) with `modify`, the data of the last chance. No member has a linear pattern
+    ///    node (slot 1096 is the base function), thus the byte +18 is 0.
     /// 4. No v record is a linear inequality. A subdiagram with a minimum (+356) and no linear inequality (+372)
     ///    gets +373 = 1 and [`Self::minimise`], and the pass loop does not run. A result of 1 or less with the byte
     ///    +378 calls `minimise` again with +377 = 1. Then the step 8.
@@ -120,8 +122,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For linear inequalities (+372), for a second `minimise`, for `propagate`
-    /// (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, and for the panics of the
-    /// steps.
+    /// (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, for a last-chance subdiagram
+    /// with no `modify`, and for the panics of the steps.
     pub fn subdiagram_compute(
         &mut self,
         p: Id<Partition>,
@@ -129,6 +131,7 @@ impl<F: Application> System<F> {
         normal: bool,
         propagate: bool,
         limited: bool,
+        modify: Option<&LcModify>,
     ) -> i32 {
         let mut status = ComputeStatus {
             result: 0,
@@ -145,21 +148,23 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
             "regenerate_scalable_parametrics (compute, 0x762f50) is not in the slice"
         );
-        // Slot 6 (+48) of a last-chance subdiagram is `DCM2_last_chance_subdiag::lc_modify_transforms` (0x679c70).
-        // Its body (the jiggle of the members with the flag `fl_jig`, `apply_move_transforms`, and the sets of the
-        // root) is not ported. The reads of the other slots of the last chance in the passes (`is_last_chance`,
-        // `set_roots`, `removed_components`, `update_last_chance_cost`, and `allowed_to_overwrite_status`) come with
-        // it.
-        assert!(
-            !s.last_chance,
-            "DCM2_last_chance_subdiag::lc_modify_transforms (0x679c70) comes with task N.6 (part b)"
-        );
         let size_origin = s.size.map(|x| x.size_origin);
+        // Slot 6 (+48): the base function (0x687be0) does nothing. A last-chance subdiagram has
+        // `DCM2_last_chance_subdiag::lc_modify_transforms` (0x679c70).
+        if s.last_chance {
+            let lc = modify.expect("the compute of a last-chance subdiagram has the data of the last chance");
+            self.lc_modify_transforms(lc);
+        }
         assert!(
             !s.linear_inequalities,
             "the linear inequalities (+372) of compute (0x762f50) are not in the slice"
         );
         if s.minimum {
+            assert!(
+                !s.last_chance,
+                "minimise (0x6f3730) of a last chance (is_last_chance, is_last_chance_with_created_min_dist, and \
+                 update_last_chance_cost) comes with task N.6 (part b)"
+            );
             // Measured with `gdb` in the step 85 of `c8_rectangle`: three computes (n = 7, m = 6), each with +356 set
             // and +372 clear, call `minimise` one time, and each `minimise` gives 3.
             s.flag_373 = true;
@@ -210,7 +215,7 @@ impl<F: Application> System<F> {
             status.result = result.status;
             status.residual = result.residual;
             status.done = true;
-            s.rows.clear();
+            self.delete_rows(s);
             assert!(
                 matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT),
                 "a failed pass of compute (0x762f50) is not in the slice"
@@ -309,19 +314,18 @@ impl<F: Application> System<F> {
     /// `true` for that case. With more members, `shares_offset_tree` (0x76a180) of the first member and each other
     /// member must be true. Two members that are not offsets do not share an offset tree, thus the result is `false`.
     ///
+    /// Only `DCM2_offset_g_node_data` (slot 12 is 0x76af20) is an offset. The base constructor of a g node (0x5e3ac0)
+    /// makes it for an offset or a copy with a base node, and `add_g` does not use that constructor. The port makes
+    /// no such node data (`DCM_add_offset_g` is a stub of `dcm-capi`), thus slot 12 of each member gives `false`.
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the four last chances): the 22 members, also the two
+    /// equal sizes of the type 13, have slot 12 0x2813e0 (`DCM2_g_node_data::offset_node`), and the result is 0.
+    ///
     /// # Panics
     ///
-    /// For a subdiagram with no member, and for a member of a type other than a point, a line, a pattern star (15),
-    /// or a linear pattern (16), which can be an offset. The node data (+120) of these four types is not an offset
-    /// (slot 12, `offset_node`).
+    /// For a subdiagram with no member.
     #[must_use]
     pub fn attempt_limited_dof_pass(&self, s: &Subdiagram) -> bool {
         assert!(!s.g.is_empty(), "attempt_limited_dof_pass (0xaafd30) needs a member");
-        assert!(
-            s.g.iter()
-                .all(|r| matches!(self.geometry(r.node).kind.0, 0 | 1 | 15 | 16)),
-            "the offsets of attempt_limited_dof_pass (0xaafd30) are not in the slice"
-        );
         s.g.len() == 1
     }
 
@@ -393,7 +397,7 @@ mod tests {
         assert!(!s.attempt_limited_dof_pass(&sub));
         assert!(!s.attempt_fixed_hp_pass(&sub));
         let main = s.main;
-        let result = s.subdiagram_compute(main, &mut sub, true, false, true);
+        let result = s.subdiagram_compute(main, &mut sub, true, false, true, None);
         assert_eq!(result, crate::numeric::newton::SOLVED_TIGHT);
         assert!(sub.rows.is_empty() && !sub.flag_370 && sub.flag_369);
         assert_eq!((sub.n, sub.m), (4, 4));
