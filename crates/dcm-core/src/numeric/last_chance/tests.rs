@@ -568,3 +568,40 @@ fn the_query_walk_finds_a_node_with_the_flag_f_and_not_a_node_without_it() {
     assert!(s.lc_query(e, &std::collections::BTreeSet::from([c])));
     assert!(!s.lc_query(e, &std::collections::BTreeSet::new()));
 }
+
+#[test]
+fn process_gives_the_reversed_copies_of_the_stacks_of_build() {
+    let (s, nodes @ [a, b, c, e], d @ [d1, d2, d3]) = o4_with_e(true);
+    let (_, stacks) = o4_stacks(nodes, d);
+    let records = s.lc_process(&stacks, &LcFlags::of(&stacks));
+    assert_eq!(records.g, [e, c]);
+    assert_eq!(records.v, [d3, d2, d1]);
+    assert_eq!(records.fixed, [b, a]);
+}
+
+#[test]
+fn process_keeps_a_renormalised_d_node_that_is_not_defining_and_whose_partner_is_not_on_the_d_stack() {
+    let (mut s, marker) = split_square_in_resolved();
+    let d = s.split_nodes.markers[&marker].split;
+    let other = s
+        .d_nodes
+        .iter()
+        .map(|(x, _)| x)
+        .find(|&x| x != d)
+        .expect("a second d node");
+    let stacks = LcStacks {
+        d: vec![d],
+        ..LcStacks::default()
+    };
+    let set = |s: &mut System<TestApp>, partner: Id<DNode>, active: bool| {
+        let r = s.split_nodes.renormalised.get_mut(&d).expect("a renormalised d node");
+        (r.partner, r.active) = (partner, active);
+    };
+    set(&mut s, other, true);
+    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
+    set(&mut s, other, false);
+    assert_eq!(s.lc_process(&stacks, &LcFlags::default()).v, [d]);
+    // A partner with the flag (on the d stack) keeps the d node off the v stack.
+    set(&mut s, d, false);
+    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
+}

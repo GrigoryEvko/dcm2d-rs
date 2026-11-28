@@ -2,7 +2,7 @@
 //!
 //! `try_last_chance` (0x64ab50) makes a last-chance subdiagram on the stack for a node that failed in the walk, and
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
-//! solves the stacks numerically. The port has the path up to `process` (0x67a4b0) of the first collect:
+//! solves the stacks numerically. The port has the path up to `flag_extra` (0x66fb30) of the first collect:
 //!
 //! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
 //!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
@@ -13,7 +13,9 @@
 //! 4. The copies of the four stacks, and `add_dependants` (0x6701f0) one or two times (the submodule
 //!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result.
 //! 5. `DCM2_lc_sub_dependants::build` (0x671b30, the submodule `build`): the new stacks without the nodes that the
-//!    subdiagram does not solve. Then the port stops by name at `process` (0x67a4b0).
+//!    subdiagram does not solve.
+//! 6. `process` (0x67a4b0, the submodule `process`): the stacks of the records of the subdiagram. Then the port stops
+//!    by name at `flag_extra` (0x66fb30).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -21,14 +23,15 @@
 //! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
 //! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
 //!
-//! The steps of `collect` after `build` (`process`, 0x67a4b0, `flag_extra`, 0x66fb30, and the arrays of the
-//! subdiagram) and the steps of `execute` after a collect that gives `true` (`estimate_size`, the numeric solve of
+//! The steps of `collect` after `process` (`flag_extra`, 0x66fb30, and the arrays of the subdiagram) and the steps
+//! of `execute` after a collect that gives `true` (`estimate_size`, the numeric solve of
 //! the subdiagram, 0x678490, `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`)
 //! come with task N.6, part b.
 
 use dcm_frustum::app::Application;
 
 pub use self::dependants::{LcFlags, LcStacks};
+pub use self::process::LcRecords;
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -384,7 +387,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// for `build_empty`, where `build` panics, and at `process` (task N.6, part b).
+    /// for `build_empty`, where `build` panics, and at `flag_extra` after `process` (task N.6, part b).
     pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
@@ -418,8 +421,9 @@ impl<F: Application> System<F> {
         if !build {
             not_ported("DCM2_lc_sub_dependants::build_empty", 0x67_3120, "N.6 (part b)");
         }
-        let _built = self.lc_build(lc, &stacks);
-        not_ported("DCM2_last_chance_subdiag::process", 0x67_a4b0, "N.6 (part b)")
+        let built = self.lc_build(lc, &stacks);
+        let _records = self.lc_process(&built, &flags);
+        not_ported("DCM2_last_chance_subdiag::flag_extra", 0x66_fb30, "N.6 (part b)")
     }
 
     /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
@@ -969,6 +973,7 @@ impl<F: Application> System<F> {
 
 mod build;
 mod dependants;
+mod process;
 
 #[cfg(test)]
 mod tests;
