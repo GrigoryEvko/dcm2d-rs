@@ -139,8 +139,11 @@ impl<F: Application> System<F> {
     ///    Each fixed p node (+248 is 0) of the p node list of `g` (slot 216, +184), from the head, gets
     ///    [`Self::update_locked_hp`]. The p node +160 is null: no function of the port makes such a p node.
     ///
-    /// The result is `true`, or `false` from the step 3. The arguments `a1` and `apply_type` are not read in the
-    /// measured path, and `a4` is read only in the path of the interpolation conditions.
+    /// The result is `true`, or `false` from the step 3. The original does not read the arguments `a1` and
+    /// `apply_type`: the first instructions write `rdx` (0x99b28f) and `esi` (0x99b312) before a read. Only a call of
+    /// slot 18 or 24 that is not the function of the spline node data (`should_be_regenerated`, 0x989750, and `rigid`,
+    /// 0x2951c0) gets `rsi`, and each function of these two slots (also 0x5de420 and 0x5de490 of the base node data)
+    /// takes no argument. `a4` is read only in the path of the interpolation conditions.
     ///
     /// `gdb` measured the step 4 in `b3_comsol_spline`: slot 169 is `DCM2_point::value(bool)`, and the state 4 of
     /// the first `re_evaluate` writes (0, 0), (1, 2), (0x400c000000000000, 0x4000000000000000), and (4, 0). The
@@ -152,7 +155,7 @@ impl<F: Application> System<F> {
     /// For the paths that no scenario reaches: the returns of the step 1, a spline with split children
     /// (`relative_has_dependees`), and a spline in a set. Also for the stops of the called functions.
     pub(crate) fn apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
-        // The two arguments that the measured path does not read.
+        // The two arguments that the original does not read.
         let _ = (a1, apply_type);
         if self.spline(g).rigidity == 0 {
             not_ported("apply_shape_change of a RIGID spline", 0x99_b2d0);

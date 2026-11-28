@@ -452,13 +452,14 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::reset_for_compute_for_drag(a1)` (0x4379d0). The result is `false` after an abort or
     /// a failure of `process_chirality_changes`. O(n).
     ///
-    /// 1. `reset_status` on the resolved list: each node gets the status 11. `update_rigid_splines_and_conics` has no
-    ///    spline or conic.
+    /// 1. `reset_status` on the resolved list: each node gets the status 11. Then `update_rigid_splines_and_conics`
+    ///    (0x636150, refer to `system::spline_reset`).
     /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
     /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
-    ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a spline or a conic
-    ///    (0x5e5700, 0x5dff60). The slice has none of them, thus the port does not compute b.
+    ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a conic (0x5e5700,
+    ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. The
+    ///    slice has no object +336 and no conic, thus the port does not compute b.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
     ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
     ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
@@ -466,10 +467,11 @@ impl<F: Application> System<F> {
     ///    are empty.
     /// 5. `reset_drag_status` on each drag, then the abort test.
     /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` on the
-    ///    resolved list ([`Self::passify_transient_bonds_of_list`]), `reset_all_splines_and_conics`, and the snap
-    ///    position (manager globals byte +28, 0). The passify makes the supports of a resolved set passive again
-    ///    after the `restore_graph` of the last compute (measured with `gdb` in `cad_11622_30`: the support count of
-    ///    a point of the set stays 1 between the full compute and the incremental compute of a drag).
+    ///    resolved list ([`Self::passify_transient_bonds_of_list`]), `reset_all_splines_and_conics` (0x636100,
+    ///    measured in the drags of the CAD model of the seed 6281 in the states 2 and 4), and the snap position
+    ///    (manager globals byte +28, 0). The passify makes the supports of a resolved set passive again after the
+    ///    `restore_graph` of the last compute (measured with `gdb` in `cad_11622_30`: the support count of a point of
+    ///    the set stays 1 between the full compute and the incremental compute of a drag).
     /// 7. [`Self::reset_inversions_to_inter`], then [`Self::dynamic_root_update_lists`].
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let q = &self.partitions[p];
@@ -477,6 +479,7 @@ impl<F: Application> System<F> {
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.set_g_status(g, RESOLVED);
         }
+        self.update_rigid_splines_and_conics(p);
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.reset_geometry_for_compute(g);
@@ -514,6 +517,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.passify_transient_bonds_of_list(resolved);
+        self.reset_all_splines_and_conics(p);
         self.reset_inversions_to_inter(p);
         self.dynamic_root_update_lists(p);
         true

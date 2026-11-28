@@ -1663,8 +1663,9 @@ impl<F: Application> System<F> {
     /// that succeeds gets the walk flag of a `DCM2_auto_reset_flag`, which the destructor clears at the end. No code
     /// of the slice reads that flag, thus the port keeps no flag. At the end, +2721 becomes 1, also after an abort.
     ///
-    /// First, `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]). The conic
-    /// and spline positions (global data +28) do nothing in the slice.
+    /// First, `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]). At the end,
+    /// also after an abort, `store_conic_and_spline_positions_list` on the three g lists if the global data has a
+    /// spline or a conic ([`Self::store_conic_and_spline_positions`], measured in the CAD model of the seed 11172).
     fn do_the_compute(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool) -> bool {
         let list = self.partitions[p].resolved;
         self.passify_transient_bonds_of_list(list);
@@ -1680,6 +1681,7 @@ impl<F: Application> System<F> {
             }
         }
         self.partitions[p].walked = true;
+        self.store_conic_and_spline_positions(p);
         complete
     }
 
@@ -1734,6 +1736,8 @@ impl<F: Application> System<F> {
     ///
     /// The steps of the slice, in sequence:
     ///
+    /// 0. With a spline or a conic in the global data (the qword +28): `update_rigid_splines_and_conics` (0x636150) on
+    ///    the three g lists (refer to `system::spline_reset`).
     /// 1. `DCM2_g_node_list::reset_status` on `resolved_list`: each node gets the status `RESOLVED`.
     ///    `set_member_statuses` (slot 96, 0x283430) of a plain node has no body.
     /// 2. [`Self::reset_d_statuses`] on the dimension list. `DCM2_d_node::reset_for_compute(a1)` (0x3fe9c0) then
@@ -1744,7 +1748,9 @@ impl<F: Application> System<F> {
     ///    `system_dimension_list` (+144): each d node gets [`Self::reset_d_status`] and the help points.
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned`
-    ///    ([`Self::reset_positioned`]) clears the positioned byte of a split child.
+    ///    ([`Self::reset_positioned`]) clears the positioned byte of a split child. Then, with a spline or a conic in
+    ///    the global data, `reset_splines_and_conics_in_list(list, true)` (0x62e690) on the three g lists
+    ///    (`reset_all_splines_and_conics`, 0x636100).
     /// 4. Outside the states 12 and 13 (0x638466): [`Self::dynamic_root_update_lists`]. Before it,
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
@@ -1752,10 +1758,12 @@ impl<F: Application> System<F> {
     ///    An angular child has its own slot 203 ([`Self::stop_at_angular_unresolved`]).
     /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
-    /// The conics, the splines, the parametric curves, the snapping, and the r and e lists have no node in the slice.
+    /// The parametric curves (`regenerate_parametrics` with the global data +20), the snapping, and the r and e lists
+    /// have no node in the slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let resolved = self.partitions[p].resolved;
         let unresolved = self.partitions[p].unresolved;
+        self.update_rigid_splines_and_conics(p);
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.set_g_status(g, RESOLVED);
         }
@@ -1789,6 +1797,7 @@ impl<F: Application> System<F> {
                 self.reset_positioned(g);
             }
         }
+        self.reset_all_splines_and_conics(p);
         if !matches!(self.globals.apply_state.0, 12 | 13) {
             self.dynamic_root_update_lists(p);
         }

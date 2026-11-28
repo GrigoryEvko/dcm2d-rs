@@ -873,16 +873,30 @@ impl<F: Application> System<F> {
     /// state 12 + a1, after the normal compute. The result is the result of `jiggle_and_recompute(false, false,
     /// true, true)`. The state goes back to its old value. O(n) plus the compute.
     ///
-    /// The steps that have no effect in the slice: the conic and spline positions (the counts of the global data +28 and
-    /// +32 are 0), `set_stored_inverted` and `restore_stored_inverted` of the circles (the port does not keep the
-    /// inversion flags at geometry +376), the stack of the variable values (slot 270 `equal_dist` and slot 271
-    /// `equal_angle` are the base functions), and `regenerate_parametrics_to_normal_compute`. Then
-    /// `restore_variable_dimensions` (0x8210e0) in the old state.
+    /// The steps, in sequence:
+    ///
+    /// 1. In the state 0 (`DCM2_apply_transforms(0)`): `store_conic_and_spline_positions`.
+    /// 2. The jiggled compute in the state 12 + a1, then the old state again.
+    /// 3. `restore_conic_and_spline_positions`: the curve of each spline is the copy of the step 1 again.
+    /// 4. `regenerate_parametrics_to_normal_compute` on the resolved, the unknown, and the unresolved list.
+    /// 5. `store_conic_and_spline_positions` in the old state.
+    /// 6. `restore_variable_dimensions` (0x8210e0).
+    ///
+    /// The steps 1, 3, and 5 need a spline or a conic in the global data. The steps that have no effect in the slice:
+    /// `set_stored_inverted` and `restore_stored_inverted` of the circles (the port does not keep the inversion flags at
+    /// geometry +376), and the stack of the variable values (slot 270 `equal_dist` and slot 271 `equal_angle` are the
+    /// base functions). `gdb` measured the steps 1 thru 5 of a spline in the CAD models of the seeds 11172, 7826, 868,
+    /// 1186, and 1577 (refer to [`super::spline_reset`]).
     pub fn compute_jiggled_from_solved(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let old = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        self.store_conic_and_spline_positions(p);
         self.globals.apply_state = ApplyState(12 + i32::from(a1));
         let result = self.jiggle_and_recompute(p, false, false, true, true);
         self.globals.apply_state = old;
+        self.restore_conic_and_spline_positions(p);
+        self.regenerate_parametrics_to_normal_compute(p);
+        self.store_conic_and_spline_positions(p);
         self.restore_variable_dimensions(p);
         result
     }

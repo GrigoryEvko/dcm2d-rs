@@ -477,8 +477,14 @@ impl<F: Application> System<F> {
     /// measured the six calls of the first `re_evaluate` of `x2_comsol_spline`, each in the state 4, in the sequence of
     /// the port: the source of the help point of each implied or interpolation COINCIDENT gets slot 0 = 0.0 and +72 = 2.
     ///
-    /// The original also tests and sets the bit 3 of the data flags (+120, the output is done), which
-    /// `DCM2_d_node::reset_done_output` (0x3fe1a0) clears. The port does not keep the bit.
+    /// The original also tests and sets the bit 3 of the data flags (+120, the output is done). `App_outputter::execute`
+    /// clears it with `DCM2_d_node_list::reset_done_output` (0x72dd50) on the two lists immediately after this step.
+    /// Thus the bit stops only a second output of one dimension data in this walk. `gdb` measured
+    /// `DCM2_dimension_data::output` in `x2_comsol_spline`, `b3_comsol_spline`, `cb_spline_status`,
+    /// `b4_equal_distance`, `b4_equal_radius`, `cb_equal_distance_half_space`, `e2_equal_parameter`, and the CAD models
+    /// of the seeds 11172, 6281, and 868: no call of the 811 calls starts with the bit set, thus the port does not keep
+    /// the bit. Open: `DCM2_equal_dimension_d_node::output_help_points` (0x4619c0) also outputs the second data (+328) of
+    /// the d node, which this function does not output.
     ///
     /// # Panics
     ///

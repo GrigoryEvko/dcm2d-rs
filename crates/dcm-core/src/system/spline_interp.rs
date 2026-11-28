@@ -26,7 +26,7 @@ use crate::model::help_parameter::ParametricLimits;
 use crate::system::prepare::{maxsd, minsd};
 
 /// `DCM_BS_ITYPE_COI`
-const COI: i32 = 0;
+pub(crate) const COI: i32 = 0;
 /// `DCM_BS_ITYPE_G_COI`
 pub(crate) const G_COI: i32 = 1;
 /// `DCM_BS_IDURATION_ALWAYS`

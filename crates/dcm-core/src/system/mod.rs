@@ -92,6 +92,7 @@ pub mod spline_process;
 pub mod spline_prune;
 pub mod spline_regenerate;
 pub mod spline_replace;
+pub mod spline_reset;
 pub mod spline_resolve;
 pub mod spline_satisfied;
 pub mod spline_shape;
