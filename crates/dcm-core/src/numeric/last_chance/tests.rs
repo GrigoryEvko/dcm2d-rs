@@ -580,8 +580,30 @@ fn process_gives_the_reversed_copies_of_the_stacks_of_build() {
 }
 
 #[test]
-fn process_keeps_a_renormalised_d_node_that_is_not_defining_and_whose_partner_is_not_on_the_d_stack() {
-    let (mut s, marker) = split_square_in_resolved();
+fn process_keeps_a_defining_renormalised_d_node_off_the_v_stack() {
+    let (mut s, stacks, other) = renormalised_on_the_d_stack();
+    set_renormalised(&mut s, &stacks, other, true);
+    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
+    // A partner with the flag (on the d stack) also keeps the d node off the v stack.
+    let d = stacks.d[0];
+    set_renormalised(&mut s, &stacks, d, false);
+    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
+}
+
+#[test]
+#[should_panic(
+    expected = "process of a renormalised d node that is not defining, with no partner on the d stack \
+                           (0x67acf0) comes with task N.6 (part b)"
+)]
+fn process_of_a_renormalised_d_node_for_the_v_stack_stops() {
+    let (mut s, stacks, other) = renormalised_on_the_d_stack();
+    set_renormalised(&mut s, &stacks, other, false);
+    let _ = s.lc_process(&stacks, &LcFlags::default());
+}
+
+/// The split square with its renormalised d node on the d stack, and a second d node of the system.
+fn renormalised_on_the_d_stack() -> (System<TestApp>, LcStacks, Id<DNode>) {
+    let (s, marker) = split_square_in_resolved();
     let d = s.split_nodes.markers[&marker].split;
     let other = s
         .d_nodes
@@ -593,15 +615,15 @@ fn process_keeps_a_renormalised_d_node_that_is_not_defining_and_whose_partner_is
         d: vec![d],
         ..LcStacks::default()
     };
-    let set = |s: &mut System<TestApp>, partner: Id<DNode>, active: bool| {
-        let r = s.split_nodes.renormalised.get_mut(&d).expect("a renormalised d node");
-        (r.partner, r.active) = (partner, active);
-    };
-    set(&mut s, other, true);
-    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
-    set(&mut s, other, false);
-    assert_eq!(s.lc_process(&stacks, &LcFlags::default()).v, [d]);
-    // A partner with the flag (on the d stack) keeps the d node off the v stack.
-    set(&mut s, d, false);
-    assert!(s.lc_process(&stacks, &LcFlags::default()).v.is_empty());
+    (s, stacks, other)
+}
+
+/// Write the partner (slot 162) and the byte +320 of the renormalised d node of `stacks`.
+fn set_renormalised(s: &mut System<TestApp>, stacks: &LcStacks, partner: Id<DNode>, active: bool) {
+    let r = s
+        .split_nodes
+        .renormalised
+        .get_mut(&stacks.d[0])
+        .expect("a renormalised d node");
+    (r.partner, r.active) = (partner, active);
 }

@@ -25,8 +25,8 @@
 //! bonds, to the node 5) gives 1. The two equal sizes go onto the new g stack at its top: first the equal size near
 //! the bottom of the g stack, then the other one. Each one has a defining hes node (the d nodes 102 and 104) whose
 //! two ends have the flag F. The stack of the sub-dependants stays empty. The port gives the same walks, the same
-//! `d_hit` results, and the same four stacks as the first call. In the second call, the bonds of the nodes 8 and 10
-//! have a different sequence, thus the `d_hit` calls of the walks have a different sequence.
+//! `d_hit` results, and the same four stacks as the first call. In the second call, the bonds of the nodes 8, 10, and
+//! 4 have a different sequence, thus the `d_hit` calls of the walks have a different sequence.
 
 use std::collections::BTreeSet;
 
@@ -72,6 +72,15 @@ impl QueryWalk<'_> {
 }
 
 /// The slots of `DCM2_lc_query_dep_data` (vtable 0xde73a0).
+///
+/// The walks of `x2_comsol_polygon` call only `g_hit` and `d_hit` (measured with `gdb`). The other slots that the
+/// walk reads stop by name (task N.6, part b):
+/// - `child_hit` (0x67d2e0), `parent_hit` (0x67d2d0), and `computing_object_hit` (0x67d2f0) give 1.
+/// - `renormalised_bond_hit` (0x66d3a0) gives the node of the first bond of the partner (slot 162) of the d node.
+/// - `hes_hit` (0x66ebc0): an equal size with the flag F sets the byte +80 and gives 0. Else the hes node must be the
+///   defining hes node, or the size has none, and the size must be under-defined (13), have the status 12, be
+///   unmovable, or be `lc_fixed`.
+/// - `leaving_equal_size` (0x66d420) gives `!defining_equal_size` of the d node of the hes node.
 impl LcVisitor for QueryWalk<'_> {
     const NAME: &'static str = "DCM2_lc_query_dep_data";
     const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
@@ -89,22 +98,42 @@ impl LcVisitor for QueryWalk<'_> {
         s.lq_d_hit(self, h)
     }
     fn child_hit<F: Application>(&mut self, _s: &System<F>, _c: Id<GNode>) -> bool {
-        true
+        not_ported(
+            "DCM2_lc_dep_data::child_hit of the query walk",
+            0x67_d2e0,
+            "N.6 (part b)",
+        )
     }
     fn parent_hit<F: Application>(&mut self, _s: &System<F>, _parent: Id<GNode>) -> bool {
-        true
+        not_ported(
+            "DCM2_lc_dep_data::parent_hit of the query walk",
+            0x67_d2d0,
+            "N.6 (part b)",
+        )
     }
     fn computing_object_hit<F: Application>(&mut self, _s: &System<F>, _g: Id<GNode>) -> bool {
-        true
+        not_ported(
+            "DCM2_lc_dep_data::computing_object_hit of the query walk",
+            0x67_d2f0,
+            "N.6 (part b)",
+        )
     }
-    fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
-        Some(s.lq_renormalised_bond_hit(h))
+    fn renormalised_bond_hit<F: Application>(&mut self, _s: &System<F>, _h: Id<Bond>) -> Option<Id<GNode>> {
+        not_ported(
+            "DCM2_lc_dep_data::renormalised_bond_hit of the query walk",
+            0x66_d3a0,
+            "N.6 (part b)",
+        )
     }
-    fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool {
-        s.lq_hes_hit(self, size, d)
+    fn hes_hit<F: Application>(&mut self, _s: &System<F>, _size: Id<GNode>, _d: Id<DNode>) -> bool {
+        not_ported("DCM2_lc_query_dep_data::hes_hit", 0x66_ebc0, "N.6 (part b)")
     }
-    fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
-        !s.lc_defining_equal_size(d)
+    fn leaving_equal_size<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>) -> bool {
+        not_ported(
+            "DCM2_lc_dep_data::leaving_equal_size of the query walk",
+            0x66_d420,
+            "N.6 (part b)",
+        )
     }
 }
 
@@ -280,26 +309,5 @@ impl<F: Application> System<F> {
             return false;
         }
         self.lc_support_like(other)
-    }
-
-    /// `DCM2_lc_dep_data::renormalised_bond_hit(h)` (0x66d3a0): the node of the first bond of the partner (slot 162,
-    /// `renormalise_partner`) of the renormalised d node of `h`, with no test. O(log n).
-    fn lq_renormalised_bond_hit(&self, h: Id<Bond>) -> Id<GNode> {
-        let partner = self.split_nodes.renormalised[&self.bonds[h].d_node].partner;
-        self.bonds[self.d_nodes[partner].bonds[0]].g_node
-    }
-
-    /// `DCM2_lc_query_dep_data::hes_hit(hes)` (0x66ebc0) of the hes node of the d node `d` in the equal size `size`.
-    /// O(h + b) in the hes nodes and the bonds of the size (`defining`).
-    ///
-    /// An equal size with the flag F sets the byte +80 and gives `false`. Else the hes node must be the defining hes
-    /// node, or the size has none, and the size must be under-defined (13), have the status 12, be unmovable, or be
-    /// `lc_fixed`.
-    fn lq_hes_hit(&self, w: &mut QueryWalk<'_>, size: Id<GNode>, d: Id<DNode>) -> bool {
-        if !w.flag_hit(size) {
-            return false;
-        }
-        let defining = self.equal_size_defining(size);
-        (defining.is_none() || defining == Some(d)) && self.lc_support_like(size)
     }
 }
