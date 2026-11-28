@@ -319,7 +319,7 @@ pub fn calc_max_min(
 ///
 /// For a bond with no dimension data (the original reads a null end), and for an end with no help parameter
 /// (`dm_get_parameters` or `DCM2_ellipse_near_point`, task B.3).
-fn parametric_dimension_point_f(b: &BondData, state: ApplyState) -> f64 {
+pub(super) fn parametric_dimension_point_f(b: &BondData, state: ApplyState) -> f64 {
     let data = b
         .dimension
         .expect("parametric_dimension_point_f (0x2bdff0) of a bond with no dimension data reads a null dimension end");
@@ -452,18 +452,18 @@ pub fn r_pp_pel(a: &BondData, b: &BondData) -> i32 {
 }
 
 /// The normal (v.y, −v.x) of a vector: `D3U_vec2(v.y, −v.x)`.
-fn normal(v: Vec2) -> Vec2 {
+pub(super) fn normal(v: Vec2) -> Vec2 {
     Vec2::new(v.y, -v.x)
 }
 
 /// Divide each component by `s`: `D3U_vec2::operator/=(double)` (`divpd`).
-fn div(v: Vec2, s: f64) -> Vec2 {
+pub(super) fn div(v: Vec2, s: f64) -> Vec2 {
     Vec2::new(v.x / s, v.y / s)
 }
 
 /// The geometry of the 1-D solves of an ellipse: `geom` (0x44dd00 and 0x44dcf0) gives the ellipse, with the parametric
 /// accuracy of its period.
-fn ellipse_geometry(globals: &BondGlobals) -> Nr1Geometry {
+pub(super) fn ellipse_geometry(globals: &BondGlobals) -> Nr1Geometry {
     Nr1Geometry {
         kind: GeometryKind::ELLIPSE,
         accuracy: ParametricLimits::ELLIPSE.accuracy(globals.epsilon),
