@@ -47,6 +47,7 @@ macro_rules! for_each_scenario {
             cb_parametric_closed,
             cb_parametric_extensions,
             cb_parametric_open,
+            cb_spline_status,
             cb_splines,
             cb_tasks,
             cb_tasks_not_implemented,

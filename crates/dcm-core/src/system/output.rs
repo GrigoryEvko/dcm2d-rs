@@ -145,6 +145,14 @@ impl<F: Application> System<F> {
     /// 55 (`system(false)`) is false and slot 316 (`part_parent`) gives the node itself: thus a part child sends none.
     /// The p node list of the node sends its callbacks between the two callbacks of the node
     /// ([`Self::p_node_list_output_status`]).
+    ///
+    /// A spline has its own node data function (`DCM2_spline_g_node_data::output_status`, 0x989300): after the base
+    /// function, it calls `spline_status(ag)` (frustum slot 53, 0x54de00) if the status of one of its interpolation
+    /// conditions changed. Measured in `cb_spline_status`.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with interpolation conditions: the status of a condition comes with task B.3.
     fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
@@ -166,6 +174,12 @@ impl<F: Application> System<F> {
                 if old_under != under {
                     self.change_underdefined_status(old_under, under, ag);
                 }
+                let geometry = &self.geometries[self.g_nodes[node].geometry];
+                assert!(
+                    geometry.spline.as_ref().is_none_or(|s| s.conditions.is_empty()),
+                    "DCM2_spline_g_node_data::output_status (0x989300) of a spline with interpolation conditions \
+                     (DCM2_ic_node::status_changed and the callback spline_status) comes with task B.3"
+                );
             }
         }
     }
