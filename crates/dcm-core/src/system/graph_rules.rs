@@ -53,6 +53,9 @@ mod symmetry_self_rules;
 mod symmetry_sym_sym;
 mod symmetry_tests;
 mod zero_diamond_analysis;
+mod zero_diamond_angle;
+mod zero_diamond_checker;
+mod zero_diamond_misc;
 mod zero_diamonds;
 
 pub use concentric_points::ConcentricPointLoop;
