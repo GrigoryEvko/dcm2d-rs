@@ -56,8 +56,8 @@
 //! | 1325, 1664 | `DCM2_imply_fixed_al_tan` (0xa12ef0) | none |
 //!
 //! `DCM2_imply_identical_ellipses` (0xa36ab0, line 828) has a guard: refer to `guard_imply_identical_ellipses`.
-//! `DCM2_prune_implied_identical_circles` (0xa3bd00, line 819) has a guard of its first act path, which acts in
-//! `cad_12401_30` (measured): refer to `guard_prune_implied_identical_circles`.
+//! `DCM2_prune_implied_identical_circles` (0xa3bd00, line 819) has a guard of its first and third act paths, which
+//! act in `cad_12401_30` and `cad_19616_30` (measured): refer to `guard_prune_implied_identical_circles`.
 //! `DCM2_prune_identical_parameter_equations` (0xb0bb50, line 614) has a port up to its prune of an e node, which
 //! needs a rigid linear equation: refer to `prune_identical_parameter_equations`. `DCM2_prune_identical` (0xa405e0,
 //! lines 616 and 1577) has a port of its measured paths: refer to the module `graph_rules::prune_identical`.
@@ -261,7 +261,7 @@ use std::collections::HashSet;
 use dcm_frustum::app::Application;
 
 use super::e_node::EType;
-use super::nodes::{DNode, GNode};
+use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -488,8 +488,8 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of `DCM2_prune_implied_identical_circles(unknown_list, system_dimension_list, global data)`
-    /// (0xa3bd00, decompiled line 819 of `prune_overconstrained`) for its first act path. O(n·b) in the nodes of the
-    /// list and their bonds.
+    /// (0xa3bd00, decompiled line 819 of `prune_overconstrained`) for its first and third act paths. O(n·b²) in the
+    /// nodes of the list and their bonds.
     ///
     /// The rule returns at once if the circle count (+12) is 0. Then for each circle v (the type 2 or 12) of the list,
     /// it walks the active bonds of v (the count +16 of the bond list). The partner w of a bond is
@@ -508,15 +508,18 @@ impl<F: Application> System<F> {
     /// EQUAL_RADIUS). Then `DCM2_imply_identical_concentric_points` joins app#1 and app#12, where the port joins
     /// app#1 and app#4, and the solve moves the other circle.
     ///
+    /// The guard also reads the third act path, the COINCIDENT points between two concentric circles (lines 291 to
+    /// 392): refer to [`Self::second_concentric_circle`].
+    ///
     /// The guard does not read the circle class of v (`circle_class`, `includes_contradiction`) and
     /// `causes_tc_contradiction`, which the port does not have. Thus it can stop also where the original does not act.
-    /// It does not read the four other act paths (open, task X.4): the TANGENT (7) to a concentric circle (lines 235
-    /// to 287), the COINCIDENT points between two concentric circles (lines 291 to 392), the TANGENT circles with
-    /// coincident points (lines 411 to 514), and the two TANGENT bonds of the second part (lines 534 to 791).
+    /// It does not read the three other act paths (open, task X.4): the TANGENT (7) to a concentric circle (lines 235
+    /// to 287), the TANGENT circles with coincident points (lines 411 to 514), and the two TANGENT bonds of the second
+    /// part (lines 534 to 791).
     ///
     /// # Panics
     ///
-    /// For the first act path: task X.4.
+    /// For the first and the third act path: task X.4.
     pub(crate) fn guard_prune_implied_identical_circles(&self, p: Id<Partition>) {
         if self.partitions[p].global_data.circles == 0 {
             return;
@@ -547,13 +550,49 @@ impl<F: Application> System<F> {
                     && radius_v != 0
                     && radius_w == radius_v
                     && (circle(self, w) || kind == self.geometry(v).kind.0);
+                let tests = concentric_geometry && other_class && implication;
                 assert!(
-                    !(concentric_geometry && other_class && implication && identical),
+                    !(tests && identical),
                     "DCM2_prune_implied_identical_circles (0xa3bd00) makes an IDENTICAL of two concentric circles with \
                      an equal radius: comes with task X.4"
                 );
+                let coincident = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+                let coincident_point = coincident && kind == 0;
+                assert!(
+                    !(tests && coincident_point && self.second_concentric_circle(v, w, h)),
+                    "DCM2_prune_implied_identical_circles (0xa3bd00) makes an IDENTICAL of two concentric circles \
+                     through a coincident point: comes with task X.4"
+                );
             }
         }
+    }
+
+    /// The tests of the third act path of `DCM2_prune_implied_identical_circles` (0xa3bd00, decompiled lines 291 to
+    /// 392) for the circle `v`, its COINCIDENT bond `h`, and the point `w` at the other end. O(b) in the bonds of `w`.
+    ///
+    /// `store_all_active(w, COINCIDENT)` puts the active COINCIDENT bonds of `w` on a stack. For each bond k that is
+    /// not the pair of `h`, the partner x of k acts if x is a circle (the type 2 or 12), the identity class of x is 0
+    /// or less or different from v, `allowed_implication(v, x)`, and `concentric(x, v)`. The guard does not read
+    /// `fixed_set` of the two circles and `causes_tc_contradiction`, which the port does not have. Measured with `gdb`
+    /// in `cad_19616_30`: the rule acts through this path (the return address 0xa3c871) in the first solve.
+    fn second_concentric_circle(&self, v: Id<GNode>, w: Id<GNode>, h: Id<Bond>) -> bool {
+        let back = self.bonds[h].pair;
+        let active = usize::try_from(self.g_nodes[w].bond_counts.0[0]).unwrap_or(0);
+        let class_v = self.g_nodes[v].identity_class;
+        let concentric_v = self.g_nodes[v].classes[1];
+        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[w].bonds)
+            .into_iter()
+            .take(active)
+            .filter(|&k| Some(k) != back && self.d_nodes[self.bonds[k].d_node].kind == ConstraintKind::COINCIDENT)
+            .map(|k| self.partner(k))
+            .any(|x| {
+                let class_x = self.g_nodes[x].identity_class;
+                matches!(self.geometry(x).kind.0, 2 | 12)
+                    && (class_x <= 0 || class_x != class_v)
+                    && self.allowed_implication(v, x)
+                    && concentric_v != 0
+                    && self.g_nodes[x].classes[1] == concentric_v
+            })
     }
 
     /// The guard of `DCM2_imply_identical_ellipses(unknown_list, system_dimension_list, global data)` (0xa36ab0,
