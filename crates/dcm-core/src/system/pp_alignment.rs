@@ -16,7 +16,8 @@
 //! makes them not resolvable at the end of `free_stage`. Measured with `gdb` in the scenarios `p4_*`, `lk_vertical`,
 //! `vt_rectangle_sides`, and `x2_comsol_*`: no push occurs at the three push sites (0x85c1d3, 0x85c6ea, and 0x85d34b),
 //! `invade` (0x85c1f0) gets no call, and `set_not_resolvable` gets no call. Thus the port has no list, and each push
-//! is a named panic. `add_one` (0x85d390), `add_constraint` (0x85d5b0), `do_aligned_bonds` (0x85c560), and
+//! is a named panic. The merge of two classes in `set_end_classes` (with `invade`) has a port: the generated models
+//! with linear patterns get it. `add_one` (0x85d390), `add_constraint` (0x85d5b0), `do_aligned_bonds` (0x85c560), and
 //! `process_OD` (0x85cbf0) get no call. `process_new_constraint` (0x85d640) gets calls from `DCM2_d_node::initialise`
 //! (return address 0x414844) during the prune, but none reaches `set_end_classes` or a push.
 //!
@@ -353,11 +354,12 @@ impl<F: Application> System<F> {
     /// - An end with the class 0 gets the class of the other end, with the rotation of [`Self::rotated_by_d_node`].
     /// - Two ends with the class 0 get a new class: the counter plus 4.
     /// - Two ends in the same class: with the flags 0x40 and 0x80, a rotation that does not agree pushes the d node.
+    /// - Two ends in different classes: the class of the second end goes into the class of the first end
+    ///   ([`Self::pp_invade`]).
     ///
     /// # Panics
     ///
-    /// For the push (0x85c6ea), and for two ends in different classes (the merge with `invade`, 0x85c1f0). Measured,
-    /// no recorded scenario has them.
+    /// For the push (0x85c6ea). Measured, no recorded scenario has it.
     fn set_end_classes(&mut self, d: Id<DNode>, handler: &mut PpAlignmentHandler) {
         let [g1, g2] = self.pp_ends(d);
         let (c1, c2) = (self.g_nodes[g1].pp_class, self.g_nodes[g2].pp_class);
@@ -380,13 +382,48 @@ impl<F: Application> System<F> {
                     not_measured("the push of set_end_classes", 0x85_c6ea);
                 }
             }
-            (true, true) => not_measured("the merge of two classes in set_end_classes", 0x85_c1f0),
+            (true, true) => {
+                // 0x85c6f8: the class of the second end goes into the class of the first end. `delta` is the change
+                // of the rotations, `(rotated − r2) mod 4`.
+                let mut delta = self.rotated_by_d_node(c1 & 3, d, false) - (c2 & 3);
+                if delta < 0 {
+                    delta += 4;
+                }
+                self.pp_invade(g2, k2, k1, delta);
+            }
             (true, false) => self.g_nodes[g2].pp_class = k1 + self.rotated_by_d_node(c1 & 3, d, false),
             (false, true) => self.g_nodes[g1].pp_class = k2 + self.rotated_by_d_node(c2 & 3, d, true),
             (false, false) => {
                 handler.counter += 4;
                 self.g_nodes[g1].pp_class = handler.counter;
                 self.g_nodes[g2].pp_class = handler.counter + self.rotated_by_d_node(0, d, false);
+            }
+        }
+    }
+
+    /// The merge of the class `from` into the class `to` (the loops of `set_end_classes` at 0x85c718 and
+    /// `DCM2_pp_alignment_handler::invade(g, h, from, to, delta)`, 0x85c1f0). O(c·b) for c g nodes of the class with b
+    /// bonds each.
+    ///
+    /// `g` gets the class `to` with its rotation plus `delta`. Then each g node of the class `from` that a d node with
+    /// `pp_alignment_type` connects to a changed g node gets the same change. The original recurses through `invade`,
+    /// and each change makes the class of the g node different from `from`. Thus a stack gives the same classes.
+    fn pp_invade(&mut self, g: Id<GNode>, from: i32, to: i32, delta: i32) {
+        let rotate = |class: i32| to + ((class + delta) & 3);
+        self.g_nodes[g].pp_class = rotate(self.g_nodes[g].pp_class);
+        let mut stack = vec![g];
+        while let Some(g) = stack.pop() {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                if !self.pp_alignment_type(self.bonds[h].d_node) {
+                    continue;
+                }
+                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                let other = self.bonds[pair].g_node;
+                let class = self.g_nodes[other].pp_class;
+                if class & !3 == from {
+                    self.g_nodes[other].pp_class = rotate(class);
+                    stack.push(other);
+                }
             }
         }
     }
@@ -599,6 +636,22 @@ mod tests {
         s.d_nodes[perpendicular].data.flags &= !(flags::MEASURED_SIDE | flags::ROOT_LOCK);
         s.set_roots(dimensions);
         assert_eq!(s.d_nodes[perpendicular].circle_roots, [3, 3]);
+    }
+
+    #[test]
+    fn the_merge_moves_the_class_of_the_second_end_into_the_class_of_the_first_end() {
+        let (mut s, _, g, [parallel, _]) = lines();
+        s.d_nodes[parallel].circle_roots = [1, 1];
+        s.d_nodes[parallel].data.flags &= !SPECIFIED_AND_LOCKED;
+        for (x, class) in g.into_iter().zip([4, 9, 10]) {
+            s.g_nodes[x].pp_class = class;
+        }
+        let mut handler = PpAlignmentHandler::default();
+        s.set_end_classes(parallel, &mut handler);
+        // The root 1 gives the step 0, thus the line 2 wants the rotation 0: the change is 3. The PERPENDICULAR takes
+        // the line 3 into the class 4 with the same change.
+        assert_eq!(g.map(|x| s.g_nodes[x].pp_class), [4, 4, 5]);
+        assert_eq!(handler, PpAlignmentHandler::default());
     }
 
     #[test]
