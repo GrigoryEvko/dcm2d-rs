@@ -1,0 +1,27 @@
+{
+  "name": "cb_equal_distance_half_space",
+  "description": "CB.X3: an EQUAL_DISTANCE of the pairs (point 1, line 2) and (point 3, line 4), with the fixed lines and a distance 2 of the first pair. The add and the refresh of the solve call equal_distance_half_space(ad, point, line, null, h2) for each pair, because a line permits the second half space. The answer 0 (DCM_HALF_SPACE_NOT_SPECIFIED) changes nothing.",
+  "callbacks": [
+    "equal_distance_half_space"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 1.0] },
+    { "id": 2, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 3, "point": [5.0, 6.5] },
+    { "id": 4, "line": { "point": [0.0, 5.0], "direction": [1.0, 0.0] } }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [1, 2] },
+    { "id": 11, "type": "DCM_EQUAL_DISTANCE", "geometry": [1, 2, 3, 4] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 2 },
+    { "op": "fix", "id": 4 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 10, "value": 3.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

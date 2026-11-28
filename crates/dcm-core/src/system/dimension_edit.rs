@@ -4,7 +4,7 @@
 //! `update_cache` with the frustum wrappers of 111.9. Each step that the slice does not reach panics with the task
 //! that ports it, so that no path gives a silent difference.
 
-use dcm_types::AppPtr;
+use dcm_types::{AppPtr, ffi};
 
 use dcm_frustum::app::Application;
 
@@ -69,6 +69,27 @@ fn can_have_half_space(own: GeometryKind, other: GeometryKind, circle_rule: bool
         3..=6 | 18..=21 => matches!(other.0, 0 | 2 | 12),
         _ => false,
     }
+}
+
+/// Return the two answers of `equal_distance_half_space` (frustum slot 117, 0x549520) for the cache of an
+/// EQUAL_DISTANCE. The library writes 0 (`DCM_HALF_SPACE_NOT_SPECIFIED`) into each output first (0x560f50), and the
+/// default of the library does not change them.
+///
+/// # Panics
+///
+/// For an answer that is not 0: `DCM2_process_equal_distance_half_spaces` (0x465020) and the prune rules that read
+/// the half spaces of an EQUAL_DISTANCE have no port (task B.4).
+pub(super) fn equal_distance_half_spaces(
+    answer: (ffi::DCM_half_space, ffi::DCM_half_space),
+) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+    assert!(
+        answer.0.0 == 0 && answer.1.0 == 0,
+        "a half space of an EQUAL_DISTANCE from equal_distance_half_space ({}, {}): \
+         DCM2_process_equal_distance_half_spaces (0x465020) comes with task B.4",
+        answer.0.0,
+        answer.1.0
+    );
+    answer
 }
 
 impl<F: Application> System<F> {
@@ -634,11 +655,14 @@ impl<F: Application> System<F> {
     }
 
     /// `update_cached_half_spaces` (0x3850e0) for the types 0, 13, 38, and 43: both half spaces become 0, then one
-    /// `dimension_half_space` call asks for the permitted ones.
+    /// call of the wrapper `dimension_half_space` (0x560f50) asks for the permitted ones. The wrapper calls the
+    /// frustum slot 117 (`equal_distance_half_space`) for the type 13, and slot 116 (`dimension_half_space`) for the
+    /// other types. Measured in `cb_equal_distance_half_space`: the first pair (point, line) of an EQUAL_DISTANCE
+    /// gives `equal_distance_half_space(ad, ag1, ag2, null, h2)`.
     ///
     /// # Panics
     ///
-    /// For the type 13 with a permitted half space: the callback `equal_distance_half_space` (task B.4).
+    /// For the type 13 with an answer that is not 0 (refer to [`equal_distance_half_spaces`]).
     fn read_half_spaces(&mut self, d: Id<DNode>, ad: AppPtr) {
         self.d_nodes[d].data.half_spaces = [0, 0];
         let t = self.d_nodes[d].kind.0;
@@ -652,12 +676,12 @@ impl<F: Application> System<F> {
         if !want.0 && !want.1 {
             return;
         }
-        assert!(
-            t != 13,
-            "the callback equal_distance_half_space of the wrapper 0x560f50 comes with task B.4"
-        );
         let (a1, a2) = (self.geometry(g1).app, self.geometry(g2).app);
-        let (r1, r2) = self.app.dimension_half_space(ad, a1, a2, want);
+        let (r1, r2) = if t == 13 {
+            equal_distance_half_spaces(self.app.equal_distance_half_space(ad, a1, a2, want))
+        } else {
+            self.app.dimension_half_space(ad, a1, a2, want)
+        };
         let data = &mut self.d_nodes[d].data;
         if want.0 {
             data.half_spaces[0] = r1.0;

@@ -717,6 +717,31 @@ impl DimensionRead for PortApp {
             },
         )
     }
+
+    /// As `misc::equal_value_dimension_type` of the test application: the answer of the scenario, or an error entry and
+    /// `DCM_DISTANCE` with no answer.
+    ///
+    /// # Panics
+    ///
+    /// If the scenario does not register the callback, because the original has no default (task CB.X4).
+    fn equal_value_dimension_type(&self, d: AppPtr) -> ffi::DCM_d_type {
+        const NAME: &str = "equal_value_dimension_type";
+        let unregistered =
+            || -> ffi::DCM_d_type { panic!("the scenario does not register {NAME}, which has no default") };
+        self.callback(NAME, unregistered, ffi::DCM_d_type::DCM_DISTANCE, |state| {
+            let id = app(d)?;
+            let answer = state
+                .model
+                .answer(id, NAME)
+                .ok_or_else(|| format!("the scenario gives no answer of {NAME} for app#{id}"))?
+                .resolve_int("DCM_d_type")
+                .map_err(|error| error.to_string())?;
+            Ok((
+                (vec![Value::App(id)], Vec::new(), Some(Value::Int(answer.into()))),
+                ffi::DCM_d_type(answer),
+            ))
+        })
+    }
 }
 
 impl Resolution for PortApp {
@@ -3686,6 +3711,43 @@ mod tests {
         assert_eq!(c_answers.0, 1, "COMSOL gives DCM_ALLOW_ZERO_RADIUS_OFF");
         assert_eq!(port.state.borrow().entries, c_entries);
         assert_eq!(c_entries.len(), 24);
+    }
+
+    /// The C callback and the method of `PortApp` of `equal_value_dimension_type` give the same answer and the same
+    /// entries: the answer of the scenario, or an error entry with no answer (task CB.X4).
+    #[test]
+    fn the_equal_value_type_of_the_c_callback_and_the_port_agree() {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "callbacks": [ "equal_value_dimension_type" ],
+                 "geometry": [ { "id": 1, "point": [0, 0] }, { "id": 2, "point": [3, 4] } ],
+                 "dimensions": [
+                   { "id": 3, "type": "DCM_EQUAL", "geometry": [1, 2],
+                     "answers": { "equal_value_dimension_type": "DCM_DISTANCE" } },
+                   { "id": 4, "type": "DCM_EQUAL", "geometry": [1, 2] } ],
+                 "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        let (table, registered) = frustum::table(scenario.profile, &scenario.callbacks).expect("make the table");
+        let active = crate::frustum::ActiveSession::start(crate::frustum::Session::new(
+            Model::from_scenario(&scenario).expect("make the model"),
+        ))
+        .expect("start the session");
+        let field = table
+            .equal_value_dimension_type
+            .expect("the scenario registers the callback");
+        // SAFETY: the field holds the C callback of the oracle, which reads only the pointer value.
+        let c_answers = unsafe { (field(app_pointer(3)), field(app_pointer(4))) };
+        let c_entries = active.finish().expect("finish the session").entries;
+        let port = PortApp::new(Model::from_scenario(&scenario).expect("make the model"), &registered);
+        let a = |id| AppPtr::from_raw(app_pointer(id));
+        let port_answers = (
+            port.equal_value_dimension_type(a(3)),
+            port.equal_value_dimension_type(a(4)),
+        );
+        assert_eq!(c_answers, port_answers);
+        assert_eq!(c_answers.0, ffi::DCM_d_type::DCM_DISTANCE);
+        assert_eq!(port.state.borrow().entries, c_entries);
+        assert!(matches!(&c_entries[1], Entry::Error { context, .. } if context == "equal_value_dimension_type"));
     }
 
     /// The C callbacks and the methods of `PortApp` give the same help points, and `dimension_point_update` changes
