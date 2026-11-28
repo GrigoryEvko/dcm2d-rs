@@ -46,20 +46,49 @@
 //! later calls. In seed 1737, `make_identical` moves the point 25 onto the fixed point 33 (slot 0 gets the
 //! translation (0.00654, −0.01563)), and `DCM2_t_make_concentric` of the next walk gives the translation 0: its read
 //! sees the new position. After the constructor, slot 0 of the three moved points has the same bits in the port. In
-//! the state 0,
-//! `DCM2_point::value(true)` (0x5b7a20) reads the cached value with no transform, and so does the port (only read, not
-//! measured: no analysis runs in the state 0).
+//! the state 0, `DCM2_point::value(true)` (0x5b7a20) reads the cached value with no transform, and so does the port
+//! (only read, not measured: no analysis runs in the state 0).
+//!
+//! ## Step 2 (task K.3, open)
 //!
 //! The port skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
 //! `prune_rules`). Thus each d node that step 2 marks does not read its help point in the port, and the prune of step
-//! 2 does not occur: these are the open differences of task K.3. Step 2 is large: a `callgrind` measure of the
-//! original on the 8789 generated models that agree (the profiles `comsol` and `cad`, size 30) and on the 14 seeds
-//! executes approximately 4000 instructions of 43 functions of `DCM2_constrained_to_fixed`, plus their callees
-//! (`DCM2_concentric_set_pruner`, `DCM2_t_c_cp_1d`, `DCM2_t_1d_1a`, `DCM2_rigid_set_g_g_root`, the repeated
-//! constraint prunes of `analyse_symmetry_ladders`, and the sort of `sort_bonds_in_importance`). The seeds also reach
-//! paths that no agreeing model reaches: `DCM2_t_c_cp_1d` in `analyse_coincident` (13 of the 14 seeds), and
-//! `satisfied_with_parameter_constraints` with `DCM2_constrained_to_fixed::prune` (0x4d8be0, 12 of the 14 seeds),
-//! which prunes a COINCIDENT of two fixed geometries (`DCM2_d_node::prune_without_t_nodes`).
+//! 2 does not occur: these are the open differences of task K.3.
+//!
+//! The measured paths, with `callgrind` (the instructions of the library in the calls of 0x4fc030) on 3051 runs of the
+//! original: the 14 seeds, 2587 generated models that agree (all 579 of the profile `cad`, 2008 of the profile
+//! `comsol`), and the 229 recorded scenarios (450 runs, with the query runs). Step 2 executes 4911 instructions of 48
+//! functions of `DCM2_constrained_to_fixed` and `DCM2_concentric_set_pruner` that have no port: 3379 in the seeds, 3326
+//! in the agreeing models, and 4664 in the recorded scenarios. The largest are `analyse_node` (0x4f60c0, 537),
+//! `solve_simultaneous_case` (0x4f2480, 356), `prune_redundant_constraints` (352), `sort_bonds_l_pp` (0x4d1610, 228),
+//! `analyse_coincident` (0x4e6da0, 231), `stack_nodes_to_analyse` (0x4f54b0, 221), `analyse_symmetry` (0x4ddc00, 191,
+//! not in the seeds), and `concentric_set_pruner::prune_stack` (0x4f48c0, 169). Their callees outside the class come in
+//! addition, for example `DCM2_t_c_cp_1d`, `DCM2_t_1d_1a`, `DCM2_rigid_set_g_g_compute`, `DCM2_d_node::satisfied`,
+//! the repeated constraint prunes, and the heap of `sort_bonds_in_importance`. The recorded scenarios also reach the
+//! pattern and set analyses (`analyse_pattern`, `analyse_set`, `jiggle_scalable_set`).
+//!
+//! In the agreeing models step 2 has no effect on the callback log. Measured with `gdb` at the entry of
+//! `reset_geometries` in 979 agreeing models (the 579 of the profile `cad` and 400 of the profile `comsol`): no d node
+//! with a help object has a mark, and no d node is pruned. Step 2 moves geometries in 403 of these models and marks d
+//! nodes with no help object in 410, but the destructor puts all of them back. With `callgrind`, no agreeing model calls
+//! `DCM2_constrained_to_fixed::prune` (0x4d8be0), `prune_without_t_nodes`, or `DCM2_h_node::passify` in the rule. The
+//! seeds mark a d node with a help object (all 14) and prune a COINCIDENT of two fixed geometries (12 of them, not 9140
+//! and 17703): `satisfied_with_parameter_constraints` (0x4d1cf0), then `prune` and `prune_without_t_nodes`. The
+//! recorded scenario `cb_autodim` prunes in 4 of its calls, but the port stops before (at
+//! `DCM_add_autodimension_mask`).
+//!
+//! ## The part after the destructor
+//!
+//! After the destructor (0x4fc15e), the rule has a second part with no port: an analysis of each set node (the lists
+//! "g_pre_resolved", "g_done", and "g_ignore", if the global data has a set or a scalable set at +104 thru +116), then
+//! `fixed_occ_case_2` thru `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) on each node. It executes 2824 instructions of 15
+//! functions in the measured runs. Measured with `callgrind` and `gdb`: in the agreeing models and the seeds it calls no
+//! function that changes the graph (the prunes, the d node constructors, `make_constraint`, `passify`, `activate`, and
+//! `move_to_list`). The recorded set and spline scenarios call `passify`, `activate`, and `move_to_list` in it
+//! (`b3_spline_point` and `cb_splines`: 2, 2, and 8; the `cb_*scalable_set*` and `cb_equal_derivative_alignment*`
+//! scenarios: `move_to_list` only), but the port stops before the rule in them. The fixed occ cases also read the
+//! geometries (`DCM2_gm_distance_to_point`) and the parameter values (`DCM2_p_node::parameter_value`); for a part child
+//! such a read is a callback that the port does not send (not measured).
 
 mod equivalences;
 

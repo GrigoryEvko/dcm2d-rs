@@ -106,7 +106,9 @@
 //! its analysis have a port (the module `constrained_to_fixed`). Its `prune_redundant_constraints` (0x4fa190) stays
 //! skipped, although it changes the graph: measured with `callgrind`, `DCM2_constrained_to_fixed::prune` (0x4d8be0)
 //! prunes a d node in 12 COMSOL models and 1 CAD model of the generator (size 30) that differ, in 2 CAD models that
-//! stop at `constrained_to_fixed_reads`, and in no agreeing generated model (task K.3).
+//! stop at `constrained_to_fixed_reads`, and in no agreeing generated model (task K.3). The part of the rule after the
+//! destructor (the set analyses and the `fixed_occ_case_*` functions) also has no port. In the measured agreeing models
+//! and the 14 seeds it calls no graph function. Refer to the module doc of `constrained_to_fixed`.
 //!
 //! The row of 0x267a60 (`DCM2_tan_tan_par_alignments`) gives its calls (one in each pass after a start again). Its
 //! result at 0x6468d1 is `false` in each call, and the graph functions get no hit in it. `x2_comsol_pattern` gives 26
