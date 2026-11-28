@@ -457,8 +457,9 @@ impl<F: Application> System<F> {
     /// 2. `reset_geometry_for_compute` and `reset_positioned` on the resolved and the unresolved list.
     /// 3. `re_initialise(b)` on the resolved, the unresolved, and the unknown list, with b = `e_status` ≠ 0, the last
     ///    command 1, 5, or 6, and `geometries_in_synch` (0x63be10: the apply-transforms state 4, 5, 8, or 13). The
-    ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a spline or a conic
-    ///    (0x5e5700, 0x5dff60). The slice has none of them, thus the port does not compute b.
+    ///    flag b acts only on the object at g node +336 and in slot 44 of the node data of a conic (0x5e5700,
+    ///    0x5dff60). Slot 44 of a spline (0x999690) does not read b: it writes `rsi` at 0x9996b3 before a read. The
+    ///    slice has no object +336 and no conic, thus the port does not compute b.
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
     ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
     ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list

@@ -479,11 +479,12 @@ impl<F: Application> System<F> {
     ///
     /// The original also tests and sets the bit 3 of the data flags (+120, the output is done). `App_outputter::execute`
     /// clears it with `DCM2_d_node_list::reset_done_output` (0x72dd50) on the two lists immediately after this step.
-    /// Thus the bit stops only a second output of one dimension data in this walk. In the port, each d node has its
-    /// own data and is in one list, thus the walk cannot reach one data two times, and the port does not keep the bit.
-    /// `gdb` measured `DCM2_dimension_data::output` in `x2_comsol_spline`, `b3_comsol_spline`, `cb_spline_status`,
+    /// Thus the bit stops only a second output of one dimension data in this walk. `gdb` measured
+    /// `DCM2_dimension_data::output` in `x2_comsol_spline`, `b3_comsol_spline`, `cb_spline_status`,
     /// `b4_equal_distance`, `b4_equal_radius`, `cb_equal_distance_half_space`, `e2_equal_parameter`, and the CAD models
-    /// of the seeds 11172, 6281, and 868: no call of the 811 calls starts with the bit set.
+    /// of the seeds 11172, 6281, and 868: no call of the 811 calls starts with the bit set, thus the port does not keep
+    /// the bit. Open: `DCM2_equal_dimension_d_node::output_help_points` (0x4619c0) also outputs the second data (+328) of
+    /// the d node, which this function does not output.
     ///
     /// # Panics
     ///
