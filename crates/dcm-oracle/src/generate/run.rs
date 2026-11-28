@@ -18,7 +18,7 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Rng, generate, knobs};
+use super::{GeneratorProfile, Rng, generate_with, knobs};
 use crate::log::{Entry, Log, Value};
 use crate::port::{PortRun, PortRunner, without_registration};
 use crate::scenario::EnumValue;
@@ -109,6 +109,9 @@ pub struct Outcome {
     pub seed: u64,
     /// The size argument of the generator, or 0 for a scenario file
     pub size: usize,
+    /// The profile of the generator. The default is [`GeneratorProfile::Comsol`]
+    #[serde(default)]
+    pub profile: GeneratorProfile,
     /// The style of the model (`Under`, `Well`, or `Over`), or `file`
     pub style: String,
     /// The number of geometries
@@ -147,13 +150,20 @@ fn types(scenario: &Scenario) -> Vec<String> {
 }
 
 impl Outcome {
-    /// Return an outcome of a model with no run, for a class that the driver gives.
+    /// Return an outcome of a COMSOL model with no run, for a class that the driver gives.
     #[must_use]
     pub fn without_run(seed: u64, size: usize, class: Class) -> Self {
-        let scenario = generate(seed, size);
+        Self::without_run_with(GeneratorProfile::Comsol, seed, size, class)
+    }
+
+    /// Return an outcome of a model of a profile with no run, for a class that the driver gives.
+    #[must_use]
+    pub fn without_run_with(profile: GeneratorProfile, seed: u64, size: usize, class: Class) -> Self {
+        let scenario = generate_with(profile, seed, size);
         let mut outcome = Self::for_scenario(&scenario, class);
         outcome.seed = seed;
         outcome.size = size;
+        outcome.profile = profile;
         outcome.style = style_of(seed, size).to_owned();
         outcome
     }
@@ -165,6 +175,7 @@ impl Outcome {
             name: scenario.name.clone(),
             seed: 0,
             size: 0,
+            profile: GeneratorProfile::Comsol,
             style: "file".to_owned(),
             geometries: scenario.geometry.len(),
             dimensions: scenario.dimensions.len(),
@@ -197,7 +208,8 @@ pub fn child_class(exit: Option<&str>, original_done: bool, seconds: u64, stderr
     }
 }
 
-/// Return the style of the generated model of a seed: `Under`, `Well`, or `Over`.
+/// Return the style of the generated model of a seed: `Under`, `Well`, or `Over`. The two profiles of the generator
+/// make the knobs of a seed with the same function, thus the style is the same in the two profiles.
 #[must_use]
 pub fn style_of(seed: u64, size: usize) -> &'static str {
     match knobs(&mut Rng::new(seed), size, false).style {
@@ -232,17 +244,34 @@ fn millis(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Play the generated model of a seed on the original and on the port, and give the outcome. `on_original` runs after
-/// the run of the original, before the run of the port. O(n) in the entries of the logs, plus the runs.
+/// Play the generated COMSOL model of a seed on the original and on the port, and give the outcome. `on_original`
+/// runs after the run of the original, before the run of the port. O(n) in the entries of the logs, plus the runs.
 ///
 /// # Errors
 ///
 /// If the original library is not available.
 pub fn run_seed(seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Outcome, Error> {
-    let scenario = generate(seed, size);
+    run_seed_with(GeneratorProfile::Comsol, seed, size, on_original)
+}
+
+/// Play the generated model of a seed in a profile on the original and on the port, and give the outcome.
+/// `on_original` runs after the run of the original, before the run of the port. O(n) in the entries of the logs,
+/// plus the runs.
+///
+/// # Errors
+///
+/// If the original library is not available.
+pub fn run_seed_with(
+    profile: GeneratorProfile,
+    seed: u64,
+    size: usize,
+    on_original: impl FnOnce(),
+) -> Result<Outcome, Error> {
+    let scenario = generate_with(profile, seed, size);
     let mut outcome = run_scenario(&scenario, on_original)?;
     outcome.seed = seed;
     outcome.size = size;
+    outcome.profile = profile;
     outcome.style = style_of(seed, size).to_owned();
     Ok(outcome)
 }
@@ -312,7 +341,7 @@ fn statuses(log: &Log) -> [usize; 2] {
             continue;
         };
         match (name.as_str(), result) {
-            ("DCM_re_evaluate", _) => solved = true,
+            ("DCM_re_evaluate" | "DCM_evaluate", _) => solved = true,
             ("DCM_status_d" | "DCM_status_r", Some(Value::Int(status))) if solved => {
                 counts[1] += 1;
                 if (3..=9).contains(status) {
@@ -497,6 +526,9 @@ pub struct Example {
     pub seed: u64,
     /// The size argument
     pub size: usize,
+    /// The profile of the generator
+    #[serde(default)]
+    pub profile: GeneratorProfile,
     /// The number of geometries
     pub geometries: usize,
     /// The number of steps
@@ -549,6 +581,7 @@ fn add_to(groups: &mut BTreeMap<String, Group>, key: &str, op: &str, sample: &st
         name: outcome.name.clone(),
         seed: outcome.seed,
         size: outcome.size,
+        profile: outcome.profile,
         geometries: outcome.geometries,
         steps: outcome.steps,
     };
@@ -701,7 +734,7 @@ impl Summary {
                 if example.size == 0 {
                     continue;
                 }
-                let scenario = generate(example.seed, example.size);
+                let scenario = generate_with(example.profile, example.seed, example.size);
                 let text = serde_json::to_string_pretty(&scenario).map_err(std::io::Error::other)?;
                 std::fs::write(examples.join(format!("{prefix}_{:03}.json", rank + 1)), text)?;
             }
@@ -713,6 +746,7 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generate::generate;
     use crate::port::Stop;
 
     /// Return a callback entry with no values.
@@ -916,12 +950,12 @@ mod tests {
     fn a_small_run_gives_a_summary() {
         let dir = std::env::temp_dir().join(format!("dcm-oracle-generate-{}", std::process::id()));
         let mut summary = Summary::default();
-        for seed in 0..3 {
+        for (seed, profile) in [0, 1, 2].into_iter().zip(GeneratorProfile::ALL.into_iter().cycle()) {
             let mut marked = false;
-            match run_seed(seed, 6, || marked = true) {
+            match run_seed_with(profile, seed, 6, || marked = true) {
                 Ok(outcome) => {
                     assert!(marked, "the run of the original gave the mark");
-                    assert_eq!((outcome.seed, outcome.size), (seed, 6));
+                    assert_eq!((outcome.seed, outcome.size, outcome.profile), (seed, 6, profile));
                     assert!(!matches!(outcome.class, Class::GeneratorError { .. }), "{outcome:?}");
                     summary.add(&outcome);
                 }
@@ -933,13 +967,29 @@ mod tests {
         }
         let written = summary.write(&dir);
         let table = std::fs::read_to_string(dir.join("summary.tsv"));
-        let examples = std::fs::read_dir(dir.join("examples")).map(Iterator::count);
+        let examples: Vec<String> = std::fs::read_dir(dir.join("examples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
         written.expect("write the summary");
         assert_eq!(summary.models, 3);
         assert_eq!(summary.classes.values().sum::<usize>(), 3);
+        for group in summary.stops.values().chain(summary.differences.values()) {
+            let start = match group.smallest.profile {
+                GeneratorProfile::Comsol => "gen",
+                GeneratorProfile::Cad => "cad",
+            };
+            let prefix = format!("\"name\": \"{start}_{}_", group.smallest.seed);
+            assert!(
+                examples.iter().any(|text| text.contains(&prefix)),
+                "no example of {prefix}"
+            );
+        }
         assert!(table.expect("read the summary").starts_with("# classes"));
         let groups = summary.stops.len() + summary.differences.len() + summary.failures.len();
-        assert_eq!(examples.expect("read the examples"), groups);
+        assert_eq!(examples.len(), groups);
     }
 }

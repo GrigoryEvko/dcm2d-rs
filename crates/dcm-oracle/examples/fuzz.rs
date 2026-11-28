@@ -4,17 +4,21 @@
 //! Usage:
 //!
 //! ```text
-//! fuzz [--seeds A..B] [--size N] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
+//! fuzz [--seeds A..B] [--size N] [--profile P] [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! fuzz --files SCENARIO.json... [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
-//! fuzz --exact [--seeds A..B] [--size N] [--jobs J] [--timeout SECONDS]
-//! fuzz --print SEED [--size N]
-//! fuzz --print-exact SEED [--size N]
+//! fuzz --exact [--seeds A..B] [--size N] [--profile P] [--jobs J] [--timeout SECONDS]
+//! fuzz --print SEED [--size N] [--profile P]
+//! fuzz --print-exact SEED [--size N] [--profile P]
 //! ```
 //!
 //! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
+//! `--profile` selects the profile of the generator: `comsol` (the default) or `cad` (refer to
+//! `dcm_oracle::generate::GeneratorProfile`).
+//!
 //! The defaults are the seeds `0..100`, the size 30, 16 jobs, the directory `/tmp/dcmgen`, and 60 seconds. The driver
-//! starts itself for each model as a child process with `--one SEED --size N` (or `--file PATH`), with the time limit.
+//! starts itself for each model as a child process with `--one SEED --size N --profile P` (or `--file PATH`), with the
+//! time limit.
 //! The child plays the model on the original and on the port, writes `original done` after the run of the original, and
 //! writes `outcome JSON` at the end. The original can crash or hang, thus a child that stops with no outcome or reaches
 //! the time limit gives the class `original_failed` before the mark, and `port_failed` or `port_hang` after it.
@@ -27,10 +31,10 @@
 //! the port tests pass must not give the class `difference`.
 //!
 //! `--exact` checks the conventions of the generator on the original only: it plays the exact variant of each model
-//! (`dcm_oracle::generate::generate_exact`), with a snapshot before and after the first solve. All constraints and
-//! dimensions of such a model are satisfied, thus a geometry that moves shows a convention of a dimension type that the
-//! generator gives incorrectly. The driver writes, for each dimension type, the number of models and the number of
-//! models with a move.
+//! (`dcm_oracle::generate::generate_exact_with`), with a snapshot before the first solve and after each solve. All
+//! constraints and dimensions of such a model are satisfied, thus a geometry that moves in a solve shows a convention
+//! of a dimension type that the generator gives incorrectly. The driver writes, for each dimension type, the number of
+//! models and the number of models with a move.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -42,9 +46,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use dcm_oracle::generate::run::{
-    Class, Outcome, Summary, child_class, install_panic_hook, ranked, run_scenario, run_seed,
+    Class, Outcome, Summary, child_class, install_panic_hook, ranked, run_scenario, run_seed_with,
 };
-use dcm_oracle::generate::{generate, generate_exact};
+use dcm_oracle::generate::{GeneratorProfile, generate, generate_exact_with, generate_with};
 use dcm_oracle::log::Entry;
 use dcm_oracle::scenario::{EnumValue, Step};
 use dcm_oracle::{Runner, Scenario, acquire};
@@ -68,6 +72,8 @@ struct Arguments {
     seeds: (u64, u64),
     /// The size of the models
     size: usize,
+    /// The profile of the generator
+    profile: GeneratorProfile,
     /// The number of child processes at the same time
     jobs: usize,
     /// The output directory
@@ -96,11 +102,29 @@ fn number<T: std::str::FromStr>(text: &str, option: &str) -> Result<T, String> {
         .map_err(|_| format!("the value {text:?} of {option} is not a correct number"))
 }
 
+/// Return the profile of the generator of a name, or an error that gives the names.
+fn profile(text: &str) -> Result<GeneratorProfile, String> {
+    GeneratorProfile::parse(text).ok_or_else(|| {
+        let names: Vec<&str> = GeneratorProfile::ALL.iter().map(|p| p.name()).collect();
+        format!("the profile {text:?} is not known. Use one of: {}", names.join(", "))
+    })
+}
+
+/// Return the value after the option `option` in the arguments of a child, or `None`. O(n) in the arguments.
+fn option_value<'a>(arguments: &'a [String], option: &str) -> Option<&'a str> {
+    arguments
+        .iter()
+        .position(|a| a == option)
+        .and_then(|i| arguments.get(i + 1))
+        .map(String::as_str)
+}
+
 /// Read the arguments of the parent process. O(n) in the arguments.
 fn parse(arguments: &[String]) -> Result<Arguments, String> {
     let mut parsed = Arguments {
         seeds: (0, 100),
         size: 30,
+        profile: GeneratorProfile::Comsol,
         jobs: 16,
         out: PathBuf::from("/tmp/dcmgen"),
         timeout: Duration::from_secs(60),
@@ -122,6 +146,10 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
             }
             "--size" => {
                 parsed.size = number(value(arguments, index, option)?, option)?;
+                index += 1;
+            }
+            "--profile" => {
+                parsed.profile = profile(value(arguments, index, option)?)?;
                 index += 1;
             }
             "--jobs" => {
@@ -185,6 +213,7 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
         Job::Seed(seed) => {
             let mode = if arguments.exact { "--exact-one" } else { "--one" };
             command.args([mode, &seed.to_string(), "--size", &arguments.size.to_string()]);
+            command.args(["--profile", arguments.profile.name()]);
         }
         Job::File(path) => {
             command.arg("--file").arg(path);
@@ -233,9 +262,9 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
 }
 
 /// Return the outcome of a job with a class that the driver gives.
-fn driver_outcome(job: &Job, size: usize, class: Class) -> Outcome {
+fn driver_outcome(job: &Job, arguments: &Arguments, class: Class) -> Outcome {
     match job {
-        Job::Seed(seed) => Outcome::without_run(*seed, size, class),
+        Job::Seed(seed) => Outcome::without_run_with(arguments.profile, *seed, arguments.size, class),
         Job::File(path) => match Scenario::read(path) {
             Ok(scenario) => Outcome::for_scenario(&scenario, class),
             Err(_) => Outcome::for_scenario(&generate(0, 3), class),
@@ -254,7 +283,7 @@ fn finish(running: Running, status: Option<ExitStatus>, arguments: &Arguments) -
     let done = running.original_done.load(Ordering::SeqCst);
     let exit = status.map(|status| status.to_string());
     let class = child_class(exit.as_deref(), done, arguments.timeout.as_secs(), &stderr);
-    Err(Box::new(driver_outcome(&running.job, arguments.size, class)))
+    Err(Box::new(driver_outcome(&running.job, arguments, class)))
 }
 
 /// Run the jobs in child processes, `arguments.jobs` at the same time, and call `done` with the result of each job.
@@ -318,7 +347,7 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
         let outcome = result.and_then(|text| {
             serde_json::from_str::<Outcome>(&text).map_err(|error| {
                 let reason = format!("the outcome of the child is not correct JSON: {error}");
-                Box::new(driver_outcome(job, arguments.size, Class::PortFailed { reason }))
+                Box::new(driver_outcome(job, arguments, Class::PortFailed { reason }))
             })
         });
         let outcome = outcome.unwrap_or_else(|outcome| *outcome);
@@ -383,17 +412,28 @@ fn types(scenario: &Scenario) -> Vec<String> {
     names
 }
 
-/// The child of the exact mode: play the exact model of a seed on the original with a snapshot before and after the
-/// first solve, and return the line `MOVE TYPES`: the largest change of a geometry value, and the dimension types of
-/// the model. O(n) in the entries.
-fn exact_child(seed: u64, size: usize) -> Result<String, String> {
-    let mut scenario = generate_exact(seed, size);
-    let Some(first) = scenario.steps.iter().position(|s| matches!(s, Step::ReEvaluate { .. })) else {
+/// The child of the exact mode: play the exact model of a seed on the original with a snapshot before the first solve
+/// and after each solve, and return the line `MOVE ID TYPES`: the largest change of a geometry value between two
+/// snapshots, the id of that geometry, and the dimension types of the model. An add does not move a geometry, thus
+/// each change is a move of a solve. O(n) in the entries.
+fn exact_child(profile: GeneratorProfile, seed: u64, size: usize) -> Result<String, String> {
+    let exact = generate_exact_with(profile, seed, size);
+    let solve = |step: &Step| matches!(step, Step::ReEvaluate { .. } | Step::Evaluate);
+    let Some(first) = exact.steps.iter().position(solve) else {
         return Err("the model has no solve".to_owned());
     };
-    scenario.steps.insert(first + 1, Step::Snapshot);
-    scenario.steps.insert(first, Step::Snapshot);
-    scenario.steps.truncate(first + 3);
+    let mut scenario = exact.clone();
+    scenario.steps = Vec::with_capacity(2 * exact.steps.len());
+    for (index, step) in exact.steps.into_iter().enumerate() {
+        if index == first {
+            scenario.steps.push(Step::Snapshot);
+        }
+        let solves = solve(&step);
+        scenario.steps.push(step);
+        if solves {
+            scenario.steps.push(Step::Snapshot);
+        }
+    }
     let oracle = acquire()
         .map_err(|e| e.to_string())?
         .ok_or("the original library is not available")?;
@@ -413,13 +453,18 @@ fn exact_child(seed: u64, size: usize) -> Result<String, String> {
             in_frame = false;
         }
     }
-    let [before, after] = frames.as_slice() else {
-        return Err(format!("the log has {} snapshots, not 2", frames.len()));
-    };
-    let (most, moved) = before
-        .iter()
-        .filter_map(|(id, a)| after.get(id).map(|b| (id, a, b)))
-        .flat_map(|(id, a, b)| a.iter().zip(b).map(move |(x, y)| ((x - y).abs(), *id)))
+    if frames.len() < 2 {
+        return Err(format!("the log has {} snapshots, not 2 or more", frames.len()));
+    }
+    let (most, moved) = frames
+        .windows(2)
+        .flat_map(|pair| {
+            let (before, after) = (&pair[0], &pair[1]);
+            before
+                .iter()
+                .filter_map(|(id, a)| after.get(id).map(|b| (id, a, b)))
+                .flat_map(|(id, a, b)| a.iter().zip(b).map(move |(x, y)| ((x - y).abs(), *id)))
+        })
         .fold((0.0_f64, 0), |best, item| if item.0 > best.0 { item } else { best });
     Ok(format!("{most:e} {moved} {}", types(&scenario).join(" ")))
 }
@@ -463,14 +508,14 @@ fn exact(arguments: &Arguments) -> Result<(), String> {
 }
 
 /// The child of the differential mode: play one model and write the mark and the outcome.
-fn child(seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
+fn child(profile: GeneratorProfile, seed: Option<u64>, size: usize, file: Option<&Path>) -> Result<(), String> {
     install_panic_hook();
     let mark = || {
         println!("{ORIGINAL_DONE}");
         let _ = std::io::stdout().flush();
     };
     let outcome = match (seed, file) {
-        (Some(seed), _) => run_seed(seed, size, mark),
+        (Some(seed), _) => run_seed_with(profile, seed, size, mark),
         (None, Some(path)) => {
             let scenario = Scenario::read(path).map_err(|e| e.to_string())?;
             run_scenario(&scenario, mark)
@@ -489,26 +534,27 @@ fn main() -> ExitCode {
     let result = match arguments.first().map(String::as_str) {
         Some(mode @ ("--one" | "--exact-one" | "--print" | "--print-exact")) => {
             let seed = arguments.get(1).and_then(|s| s.parse().ok());
-            let size = arguments
-                .iter()
-                .position(|a| a == "--size")
-                .and_then(|i| arguments.get(i + 1))
+            let size = option_value(&arguments, "--size")
                 .and_then(|s| s.parse().ok())
                 .unwrap_or(30);
-            match (mode, seed) {
-                (_, None) => Err(format!("give the seed after {mode}")),
-                ("--one", Some(seed)) => child(Some(seed), size, None),
-                ("--print", Some(seed)) => serde_json::to_string_pretty(&generate(seed, size))
+            let chosen = option_value(&arguments, "--profile").map_or(Ok(GeneratorProfile::Comsol), profile);
+            match (mode, seed, chosen) {
+                (_, _, Err(error)) => Err(error),
+                (_, None, _) => Err(format!("give the seed after {mode}")),
+                ("--one", Some(seed), Ok(chosen)) => child(chosen, Some(seed), size, None),
+                ("--print", Some(seed), Ok(chosen)) => serde_json::to_string_pretty(&generate_with(chosen, seed, size))
                     .map(|text| println!("{text}"))
                     .map_err(|error| error.to_string()),
-                ("--print-exact", Some(seed)) => serde_json::to_string_pretty(&generate_exact(seed, size))
-                    .map(|text| println!("{text}"))
-                    .map_err(|error| error.to_string()),
-                (_, Some(seed)) => exact_child(seed, size).map(|line| println!("{EXACT}{line}")),
+                ("--print-exact", Some(seed), Ok(chosen)) => {
+                    serde_json::to_string_pretty(&generate_exact_with(chosen, seed, size))
+                        .map(|text| println!("{text}"))
+                        .map_err(|error| error.to_string())
+                }
+                (_, Some(seed), Ok(chosen)) => exact_child(chosen, seed, size).map(|line| println!("{EXACT}{line}")),
             }
         }
         Some("--file") => match arguments.get(1) {
-            Some(path) => child(None, 0, Some(Path::new(path))),
+            Some(path) => child(GeneratorProfile::Comsol, None, 0, Some(Path::new(path))),
             None => Err("give the path after --file".to_owned()),
         },
         _ => parse(&arguments).and_then(|parsed| {
