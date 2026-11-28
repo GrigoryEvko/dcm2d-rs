@@ -19,6 +19,7 @@ use std::f64::consts::TAU;
 use dcm_frustum::app::Application;
 
 use super::System;
+use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, RNode};
 use crate::branch::{jb, jbe};
 use crate::construct::geometry::BondGeometry;
@@ -58,8 +59,8 @@ impl<F: Application> System<F> {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)
     }
 
-    /// The bond geometry of a g node with no read log. [`Self::satisfied_reads`] records the reads of a part child
-    /// in the sequence of the original, thus the measures do not record them again. O(1).
+    /// The bond geometry of a g node with no read log. Each measure records the reads of a part child in the
+    /// sequence of the original ([`LineRead`]), thus the readers do not record them again. O(1).
     fn quiet_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         BondGeometry {
             frustum: None,
@@ -147,9 +148,14 @@ impl<F: Application> System<F> {
     pub fn d_node_satisfied(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         match node.kind.0 {
-            9 => return self.symmetric_satisfied(d),
-            13 => return self.equal_distance_satisfied(d),
-            46 => return self.parameter_value_satisfied(d),
+            9 | 13 | 46 => {
+                self.assert_no_satisfied_reads(d);
+                return match node.kind.0 {
+                    9 => self.symmetric_satisfied(d),
+                    13 => self.equal_distance_satisfied(d),
+                    _ => self.parameter_value_satisfied(d),
+                };
+            }
             15 | 63 => {
                 assert!(
                     node.equal.is_none(),
@@ -161,13 +167,18 @@ impl<F: Application> System<F> {
             _ => {}
         }
         if self.d_satisfied_measure(d) == SatisfiedMeasure::NotMeasured {
+            self.assert_no_satisfied_reads(d);
             return true;
         }
         assert!(
             node.equal.is_none() && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
             "satisfied (0x40f150) of a d node with a handler at +288 or the bit 0 of +296 comes with task S.3"
         );
+        if node.kind.0 != 0 && !matches!(node.kind.0, 4..=7) {
+            self.assert_no_satisfied_reads(d);
+        }
         if node.flags & 1 != 0 {
+            self.assert_no_satisfied_reads(d);
             // Case 6 (0x40f150, decompiled line 1302): the bit 0 with a first end of the type 4, 5, or 6, or a second
             // end of the type 4, goes to `parametric_coincident_satisfied`.
             let [k1, k2] = self.satisfied_ends(d).map(|g| self.geometry(g).kind.0);
@@ -204,6 +215,14 @@ impl<F: Application> System<F> {
             }
             2 => linear > (g1.value(&view) - g2.value(&view)).length(),
             4 | 5 => {
+                // Slot 93 (`measure_dimension`, 0x415ac0) reads slot 172 (`direction(true, true)`) of g1, then g2 for a
+                // PARALLEL, and of g2, then g1 for a PERPENDICULAR. Measured with `gdb` in `cad_9803_30`: the
+                // PARALLEL of a line and a part child reads the direction of the part child one time (0x415e70).
+                let [e1, e2] = self.satisfied_ends(d);
+                let order = if node.kind.0 == 4 { [e1, e2] } else { [e2, e1] };
+                for g in order {
+                    self.record_line_reads(g, &[LineRead::Direction]);
+                }
                 let (d1, d2) = (
                     g1.line_direction(&view, true, true),
                     g2.line_direction(&view, true, true),
@@ -363,6 +382,7 @@ impl<F: Application> System<F> {
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
         let node = &self.d_nodes[d];
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
+            self.assert_no_satisfied_reads(d);
             return self.directed_distance_satisfied(d, t);
         }
         let distance = node.kind == ConstraintKind::DISTANCE;
@@ -376,6 +396,7 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         if kinds.contains(&GeometryKind::SPLINE) {
+            self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t);
         }
         let two_points = kinds.iter().all(|&k| k == GeometryKind::POINT);
@@ -396,6 +417,7 @@ impl<F: Application> System<F> {
             "satisfied (0x40f150) of a readout d node with no circle end or with an ellipse end comes with task S.3"
         );
         let m = if circle || ellipse {
+            self.assert_no_satisfied_reads(d);
             let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
             let tol = PointTolerances {
                 linear,
@@ -418,6 +440,7 @@ impl<F: Application> System<F> {
             }
             m
         } else {
+            self.distance_satisfied_reads(d);
             let [v1, v2] = ends.map(|g| self.quiet_value(g));
             // `DCM2_m_l_l_d` (0xb23a20) of two lines that are not parallel (`|d1 × d2| > A`) gives 0, thus
             // `DCM2_dm_distance` gives `false`, as for a circle end above.
@@ -471,6 +494,9 @@ impl<F: Application> System<F> {
         }
         let view = self.bond_globals().view;
         let [h1, h2] = node.bonds;
+        for h in [h1, h2] {
+            self.record_line_reads(self.bonds[h].g_node, &[LineRead::Direction]);
+        }
         let d1 = self
             .quiet_geometry(self.bonds[h1].g_node)
             .line_direction(&view, true, true);

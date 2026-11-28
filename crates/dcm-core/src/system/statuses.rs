@@ -1072,8 +1072,8 @@ impl<F: Application> System<F> {
     /// 8. Option 1000570 (`FCORRECT_BETWEEN_RIGID_STATUSES`, default 0) with the unusable bit (+228 0x40) gives a
     /// different path in the loops 2 and 3.
     ///
-    /// A part child has no cache, thus the measure of its d node calls the application. The port records these reads
-    /// first ([`Self::satisfied_reads`]): the measures send no other callback.
+    /// A part child has no cache, thus the measure of its d node calls the application. Each measure records these
+    /// reads in its sequence (refer to [`Self::d_node_satisfied`]).
     ///
     /// # Panics
     ///
@@ -1082,7 +1082,6 @@ impl<F: Application> System<F> {
         use crate::model::kinds::ConstraintKind;
         const NOT_SATISFIED: i32 = 8;
         const UNUSABLE_OPTION: i32 = 1_000_570;
-        self.satisfied_reads(p);
         let mut result = true;
         let dimensions = self.partitions[p].dimensions;
         for two_passive in [false, true] {
