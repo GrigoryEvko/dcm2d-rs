@@ -416,7 +416,9 @@ impl Rank {
                     .extend_from_slice(&[center[0], center[1], theta, *major_radius, *minor_radius]);
                 Parameters::Ellipse
             }
-            Shape::Spline(_) => return,
+            // The generator makes no parametric curve and no offset curve: they have no parameters of the rank, as a
+            // spline.
+            Shape::Spline(_) | Shape::Parametric(_) | Shape::Offset(_) => return,
         };
         self.offsets.insert(id, (offset, kind));
     }

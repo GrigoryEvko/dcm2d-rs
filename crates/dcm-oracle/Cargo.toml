@@ -7,6 +7,7 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+# The maths of the generator and of the parametric curves of the test application (`src/parametric.rs`).
 d3u.workspace = true
 dcm-core.workspace = true
 dcm-frustum.workspace = true

@@ -101,6 +101,10 @@ pub enum Shape {
     },
     /// A B-spline (`DCM_SPLINE`, 5). `DCM_add_spline_g` adds it with a `DCM_bs_data` of these values
     Spline(SplineSpec),
+    /// A parametric curve (`DCM_PARAMETRIC`, 4) that the callbacks of the application evaluate. `DCM_add_g` adds it
+    Parametric(Box<crate::parametric::ParametricSpec>),
+    /// An offset curve of a different curve of the scenario. `DCM_add_offset_g` adds it with the g node of the curve
+    Offset(crate::parametric::OffsetSpec),
 }
 
 impl Shape {
@@ -127,6 +131,8 @@ impl Shape {
                 *minor_radius,
             ],
             Self::Spline(spline) => spline.control_points.as_flattened().to_vec(),
+            Self::Parametric(curve) => vec![curve.origin[0], curve.origin[1], curve.direction[0], curve.direction[1]],
+            Self::Offset(offset) => vec![offset.distance],
         }
     }
 }

@@ -779,6 +779,9 @@ pub fn transform_shape(shape: &mut Shape, m: &[f64; 9]) {
                 *p = move_point(*p);
             }
         }
+        Shape::Parametric(curve) => curve.transform(m),
+        // An offset curve has no position of its own: the curve of the offset gives it.
+        Shape::Offset(_) => {}
     }
 }
 

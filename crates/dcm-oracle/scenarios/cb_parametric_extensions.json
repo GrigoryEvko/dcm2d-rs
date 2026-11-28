@@ -1,0 +1,39 @@
+{
+  "name": "cb_parametric_extensions",
+  "description": "CB.P: an open parametric curve, the parabola (t, t²/2) with the limits -1 and 1, with a custom extension at the minimum end and a linear extension at the maximum end. The curve follows the point 3, and a DCM_DEPENDENCE of the curve on the point 3 makes the library ask parametric_regenerate in each solve. The point 3 is at a distance of 2 from the fixed point 4, and the point 2 is coincident with the curve. DCM_update_extensions asks parametric_extension_data and parametric_extension_parameters for the two ends. Then the distance becomes 3 and the system solves again.",
+  "callbacks": ["parametric_limits", "parametric_period", "parametric_direction", "parametric_evaluator",
+    "parametric_n_discons", "parametric_discon_data", "p_node_discon_side", "parametric_extension_data",
+    "parametric_extension_parameters", "parametric_extension_evaluator", "parametric_regenerate",
+    "parametric_undo_regenerate", "dimension_parameter", "dimension_parameter_update"],
+  "geometry": [
+    { "id": 1, "parametric": { "origin": [0.0, -1.0], "x": [0.0, 1.0], "y": [0.0, 0.0, 0.5], "limits": [-1.0, 1.0],
+      "follow": 3,
+      "extension_min": { "type": "DCM_PARA_EXT_TYPE_CUSTOM", "parameters": [-3.0, -1.0] },
+      "extension_max": { "type": "DCM_PARA_EXT_TYPE_LINEAR", "start_type": "DCM_PARA_EXT_START_TYPE_END",
+        "end_type": "DCM_PARA_EXT_END_TYPE_VARIABLE", "parameters": [1.0, 3.0] } } },
+    { "id": 2, "point": [2.5, 0.0] },
+    { "id": 3, "point": [0.0, -1.0] },
+    { "id": 4, "point": [-2.0, -2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1], "help_parameters": { "1": 2.0 } },
+    { "id": 12, "type": "DCM_DEPENDENCE", "geometry": [1, 3] },
+    { "id": 13, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [4, 3] }
+  ],
+  "steps": [
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 1 },
+    { "op": "fix", "id": 4 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 12 },
+    { "op": "add", "id": 13 },
+    { "op": "call", "function": "DCM_update_extensions", "args": [ { "node": 1 } ] },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "set_value", "id": 13, "value": 3.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

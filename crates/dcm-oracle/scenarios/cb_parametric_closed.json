@@ -1,0 +1,35 @@
+{
+  "name": "cb_parametric_closed",
+  "description": "CB.P: a closed parametric curve, the ellipse (2 cos t, sin t) with no limits and the period 2π, with two discontinuities at the parameters 1 and 4. The curve and the point 3 are fixed, a point 2 is coincident with the curve (help parameter 0.9), the parameter node 20 is on that coincidence, and the point 2 is at a distance of 4 from the point 3. The add of the curve asks parametric_limits (DCM_FALSE), then parametric_period, parametric_n_discons, and parametric_discon_data for the indices 1 and 2 on each side. Then the distance becomes 3 and the system solves again.",
+  "callbacks": ["parametric_limits", "parametric_period", "parametric_direction", "parametric_evaluator",
+    "parametric_n_discons", "parametric_discon_data", "p_node_discon_side", "parametric_extension_data",
+    "parametric_extension_parameters", "parametric_extension_evaluator", "parametric_regenerate",
+    "parametric_undo_regenerate", "dimension_parameter", "dimension_parameter_update"],
+  "geometry": [
+    { "id": 1, "parametric": { "cos": [2.0, 0.0], "sin": [0.0, 1.0], "period": 6.283185307179586,
+      "discontinuities": [1.0, 4.0] } },
+    { "id": 2, "point": [1.0, 1.0] },
+    { "id": 3, "point": [5.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1], "help_parameters": { "1": 0.9 } },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 4.0, "geometry": [3, 2] }
+  ],
+  "parameters": [ { "id": 20, "dimension": 10, "geometry": 1 } ],
+  "steps": [
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 1 },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 20 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 20 },
+    { "op": "set_value", "id": 11, "value": 3.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

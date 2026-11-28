@@ -1,0 +1,131 @@
+{
+  "name": "cb_offset_inside",
+  "description": "CB.O: an offset curve 2 inside a fixed ellipse 1 with the start distance 0.5, a free point 3 that is coincident with the offset (help parameter 0), and a distance of 2 between the point 3 and the fixed point 4 at the center. The solve moves the point and changes the offset distance, thus the output gives update_offset_data with the side DCM_OFFSET_INSIDE and the new distance. Then the step status reads the status of the offset, the distance becomes 2.2, and the system solves again.",
+  "callbacks": [
+    "ellipse_center",
+    "ellipse_direction",
+    "ellipse_major_radius",
+    "ellipse_minor_radius",
+    "offset_orientation",
+    "offset_distance",
+    "update_offset_data",
+    "dimension_parameter",
+    "dimension_parameter_update"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "ellipse": {
+        "center": [
+          0.0,
+          0.0
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ],
+        "major_radius": 3.0,
+        "minor_radius": 2.0
+      }
+    },
+    {
+      "id": 2,
+      "offset": {
+        "parent": 1,
+        "distance": 0.5,
+        "side": "DCM_OFFSET_INSIDE"
+      }
+    },
+    {
+      "id": 3,
+      "point": [
+        2.0,
+        0.3
+      ]
+    },
+    {
+      "id": 4,
+      "point": [
+        0.0,
+        0.0
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "geometry": [
+        3,
+        2
+      ],
+      "help_parameters": {
+        "2": 0.0
+      }
+    },
+    {
+      "id": 11,
+      "type": "DCM_DISTANCE",
+      "value": 2.0,
+      "geometry": [
+        4,
+        3
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "fix",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "set_value",
+      "id": 11,
+      "value": 2.2
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ]
+}

@@ -102,6 +102,8 @@ use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
 use crate::scenario::{OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
+mod parametric;
+
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
 
@@ -404,6 +406,8 @@ impl GeometryRead for PortApp {
                     Shape::Circle { .. } => GType::Circle,
                     Shape::Ellipse { .. } => GType::Ellipse,
                     Shape::Spline(_) => GType::Spline,
+                    Shape::Parametric(_) => GType::Parametric,
+                    Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
@@ -2103,6 +2107,8 @@ impl PortPlay {
         let node = self.system.app.state.borrow().model.node(id).cloned();
         match node {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
+            // `DCM_add_offset_g` is a stub of `dcm-capi`: the port stops before the call, as the runner of the C path does.
+            Some(Node::Geometry(Shape::Offset(_))) => return Err(crate::calls::stub_cause("DCM_add_offset_g")),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
                 let added = self.guarded(|system| {
