@@ -603,7 +603,7 @@ impl<F: Application> System<F> {
 
     /// The active symmetry star bonds of `g` (`store_all_active(40)`, 0x5ea880) as the stack of the original, from
     /// its top. O(b).
-    fn star_stack(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
+    pub(super) fn star_stack(&self, g: Id<GNode>) -> Vec<Id<Bond>> {
         let mut out = Vec::new();
         self.store_active_bonds_of_kind(g, ConstraintKind(SYMMETRY_STAR_D), None, &mut out);
         out.reverse();
@@ -637,7 +637,7 @@ impl<F: Application> System<F> {
 
     /// The flag of `self_symmetric` in the two `other_ladder_side` functions: `!option 17801`, or `false` with the
     /// manager globals byte +19 ("use best code"). O(1).
-    fn ladder_self_symmetry_flag(&self) -> bool {
+    pub(super) fn ladder_self_symmetry_flag(&self) -> bool {
         !self.globals.use_best_code && !self.globals.options.flag(LADDER_SELF_SYMMETRY)
     }
 
@@ -699,7 +699,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the other types (task B.4), and as [`Self::ladder_centre_on_line`].
-    fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
+    pub(super) fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
         match self.geometry(g).kind {
             GeometryKind::POINT => self.ladder_centre_on_line(g, axis, flag),
             GeometryKind::LINE => self.line_self_symmetric(g, axis).then_some(None),

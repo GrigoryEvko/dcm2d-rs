@@ -62,13 +62,16 @@ use crate::model::heap::{Heap, HeapItem};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::numeric::cache::a_dimension;
-use crate::system::nodes::{DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
 /// Bit 0 of the d node flag word (+296): an identity d node
 const D_IDENTITY: u32 = 1;
 /// The bit 0x20 of +296 (a fixed parameter)
 const D_FIXED_PARAMETER: u32 = 0x20;
+/// Bit 1 of the d node flag word (+296): `prune_symmetric` puts a repeat with the bit into the hit d nodes with no prune
+/// test
+const D_SKIP_PRUNE: u32 = 2;
 /// The bit 0x40000 of +296 that `prune_pinned_bonds` writes into a pruned repeat (0x84e23b)
 const D_PIN_PRUNED: u32 = 0x4_0000;
 /// The key that the flag of a self-patterned end adds in the heap of 0x7e9c80
@@ -122,6 +125,10 @@ struct Repeating {
     hits: HashSet<Id<DNode>>,
     /// The visited pairs of identity classes (+3272), each pair with the lower class first
     visited: BTreeSet<(i32, i32)>,
+    /// The byte +3288: 1 from `DCM2_prune_repeated_constraint(d, d, ...)` (0x8e70d0), and the argument a3 of
+    /// `DCM2_prune_repeated_constraint(d, stack, a3)` (0x8e72d0). The second side of a symmetric rung
+    /// (`other_ladder_side`) uses it as the flag of `self_symmetric`.
+    self_symmetry: bool,
     /// The byte +3289 (the argument a4 of `DCM2_prune_repeated_constraint`): `equal_distance_could_imply_equal_radius`
     /// tests the equal radii
     equal_radius_test: bool,
@@ -560,6 +567,7 @@ impl<F: Application> System<F> {
             class: self.class_number(d),
             hits: HashSet::from([d]),
             visited: BTreeSet::new(),
+            self_symmetry: true,
             equal_radius_test,
             equal_distance,
             pruned: Vec::new(),
@@ -567,7 +575,7 @@ impl<F: Application> System<F> {
         let h = self.d_nodes[d].bonds[0];
         let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
         rc.visited.insert(self.rc_pair(g1, g2));
-        self.guard_prune_symmetric(g1, g2);
+        self.rc_prune_symmetric(&mut rc, g1, g2);
         if rc.equal_distance {
             self.guard_prune_equal_distance(g1, g2);
         }
@@ -599,6 +607,7 @@ impl<F: Application> System<F> {
             class: self.class_number(d),
             hits: used.iter().copied().collect(),
             visited: BTreeSet::new(),
+            self_symmetry: false,
             equal_radius_test: false,
             equal_distance: false,
             pruned: Vec::new(),
@@ -606,7 +615,7 @@ impl<F: Application> System<F> {
         let h = self.d_nodes[d].bonds[0];
         let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
         rc.visited.insert(self.rc_pair(g1, g2));
-        self.guard_prune_symmetric(g1, g2);
+        self.rc_prune_symmetric(&mut rc, g1, g2);
         self.rc_prune_all_pinned(&mut rc, g1, g2, None);
     }
 
@@ -628,23 +637,150 @@ impl<F: Application> System<F> {
         self.guard_prune_equal_distance(self.bonds[h].g_node, self.other_node(h));
     }
 
-    /// The guard of `DCM2_repeating_constraint::prune_symmetric(a1, a2)` (0x8e6530). O(n + b).
+    /// `DCM2_repeating_constraint::prune_symmetric(a1, a2)` (0x8e6530): the symmetric rungs of the ladder. S1 and S2
+    /// are the active symmetry star bonds of `a1` and `a2` (`store_all_active(40)` on the two shared stacks, read from
+    /// their tops). O(L) for the rungs of the ladder.
     ///
-    /// The function walks the active symmetry star bonds (the type 40) of the two ends. With no such bond, it does
-    /// nothing.
+    /// 1. The first rungs: each star bond of S2, in sequence, whose axis makes `a1` symmetric to itself
+    ///    ([`Self::rc_other_ladder_side_ss`]). The sides are `a1` and the star partner of that bond.
+    /// 2. The second rungs: for each star bond of S1, the sides are the star partner of that bond and the second
+    ///    side of [`Self::rc_other_ladder_side`] with its axis (a bond with no second side is skipped).
+    ///
+    /// Each rung goes to [`Self::rc_symmetric_rung`].
+    fn rc_prune_symmetric(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>) {
+        let s1 = self.star_stack(a1);
+        let s2 = self.star_stack(a2);
+        let mut index = 0;
+        while let Some((own, star_bond)) = self.rc_other_ladder_side_ss(a1, &s2, &mut index) {
+            let side2 = self.star_partner(star_bond);
+            let d1 = own.map(|h| self.bonds[h].d_node);
+            self.rc_symmetric_rung(rc, a1, a2, a1, side2, [d1, Some(self.bonds[star_bond].d_node)]);
+        }
+        for &h in &s1 {
+            let d1 = self.bonds[h].d_node;
+            let axis = self.star_axis(d1);
+            let side1 = self.star_partner(h);
+            let Some((side2, out)) = self.rc_other_ladder_side(rc, a2, axis, &s2) else {
+                continue;
+            };
+            let d2 = out.map(|x| self.bonds[x].d_node);
+            self.rc_symmetric_rung(rc, a1, a2, side1, side2, [Some(d1), d2]);
+        }
+    }
+
+    /// One rung of [`Self::rc_prune_symmetric`] (LABEL_8, 0x8e66b0 thru 0x8e6a20): the sides `side1` and `side2`
+    /// (+407 and +408) and the d nodes of the two bonds of the rung (v6 and v7). O(L) for the next levels.
+    ///
+    /// 1. A rung whose sides have one positive class, or whose pair of classes is visited, does nothing.
+    /// 2. With the byte +3289 and an internal equal distance as the ladder d node: two circles (the types 2 and 12)
+    ///    `a2` and `side2` of classes that are not one positive class, with no active EQUAL_RADIUS between them
+    ///    (`constrained_directly_to(12, true)`), stop the rung. Then the same test for `a1` and `side1`.
+    /// 3. The repeat of the ladder constraint between the sides (`repeat_exists`, which is `constrained_by_type(side1,
+    ///    type, side2, class)`) goes into the hit d nodes. A repeat with no bit 1 of +296 and no hit gets the prune
+    ///    test first (`symmetric_help_points`), which stops by name.
+    /// 4. Each d node of the rung that is not of the type 40 goes into the hit d nodes. The pair of the classes of
+    ///    the sides becomes visited, then `prune_symmetric`, `prune_equal_distance` with the byte +3290, and
+    ///    `prune_all_pinned` on the sides. Then the two d nodes of the rung go out of the hit d nodes (the flag of
+    ///    each one is reset, also for the type 40).
     ///
     /// # Panics
     ///
-    /// For an active symmetry star bond of an end: task B.4.
-    fn guard_prune_symmetric(&self, a1: Id<GNode>, a2: Id<GNode>) {
-        for g in [a1, a2] {
-            let mut stars = Vec::new();
-            self.store_active_bonds_of_kind(g, SYMMETRY_STAR_D, None, &mut stars);
-            assert!(
-                stars.is_empty(),
-                "DCM2_repeating_constraint::prune_symmetric (0x8e6530) with a symmetry star comes with task B.4"
-            );
+    /// For the prune test of a repeat (0x8e6b02, `DCM2_ladder_base::symmetric_help_points`): task B.4.
+    fn rc_symmetric_rung(
+        &mut self,
+        rc: &mut Repeating,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        side1: Id<GNode>,
+        side2: Id<GNode>,
+        rung: [Option<Id<DNode>>; 2],
+    ) {
+        let (c1, c2) = (self.g_nodes[side1].identity_class, self.g_nodes[side2].identity_class);
+        if (c1 > 0 && c1 == c2) || rc.visited.contains(&class_pair(c1, c2)) {
+            return;
         }
+        if rc.equal_radius_test && self.an_internal_equal_distance(rc.d) {
+            let circle = |s: &Self, g: Id<GNode>| matches!(s.geometry(g).kind.0, 2 | 12);
+            for (end, side) in [(a2, side2), (a1, side1)] {
+                let class = self.g_nodes[end].identity_class;
+                if circle(self, end)
+                    && circle(self, side)
+                    && (class <= 0 || class != self.g_nodes[side].identity_class)
+                    && self
+                        .constrained_directly_to(end, ConstraintKind::EQUAL_RADIUS, side, true)
+                        .is_none()
+                {
+                    return;
+                }
+            }
+        }
+        if let Some(h) = self.constrained_by_type(side1, rc.kind, side2, rc.class) {
+            let repeat = self.bonds[h].d_node;
+            assert!(
+                self.d_nodes[repeat].flags & D_SKIP_PRUNE != 0 || rc.hits.contains(&repeat),
+                "the prune of a symmetric repeat (DCM2_ladder_base::symmetric_help_points, 0x8e6b02) of \
+                 DCM2_repeating_constraint::prune_symmetric comes with task B.4"
+            );
+            rc.hits.insert(repeat);
+        }
+        for d in rung.into_iter().flatten() {
+            if self.d_nodes[d].kind != SYMMETRY_STAR_D {
+                rc.hits.insert(d);
+            }
+        }
+        rc.visited.insert(self.rc_pair(side1, side2));
+        self.rc_prune_symmetric(rc, side1, side2);
+        if rc.equal_distance {
+            self.guard_prune_equal_distance(side1, side2);
+        }
+        self.rc_prune_all_pinned(rc, side1, side2, None);
+        for d in rung.into_iter().flatten() {
+            rc.hits.remove(&d);
+        }
+    }
+
+    /// `DCM2_repeating_constraint::other_ladder_side_ss(a1, &axis, &h1, &h2, s2, &index)` (0x8e2860): from `index`
+    /// of `s2` (from its top), the first star bond of `a2` whose axis (slot 287) makes `a1` symmetric to itself
+    /// (`self_symmetric(axis, false)`). The result is the bond of that test and the star bond. `index` gets the index
+    /// after the star bond, and does not change if no bond agrees. O(s·b).
+    fn rc_other_ladder_side_ss(
+        &self,
+        a1: Id<GNode>,
+        s2: &[Id<Bond>],
+        index: &mut usize,
+    ) -> Option<(Option<Id<Bond>>, Id<Bond>)> {
+        let mut i = *index;
+        while let Some(&h) = s2.get(i) {
+            i += 1;
+            let axis = self.star_axis(self.bonds[h].d_node);
+            if let Some(own) = self.ladder_self_symmetric(a1, axis, false) {
+                *index = i;
+                return Some((own, h));
+            }
+        }
+        None
+    }
+
+    /// `DCM2_repeating_constraint::other_ladder_side(a2, axis, &h, s2)` (0x8e2970): the second side of a rung and
+    /// the bond of its d node. `a2` itself if it is symmetric to itself about the axis (`self_symmetric` with the
+    /// byte +3288, or `false` with "use best code" or option 17801). Else the star partner of the first star bond of
+    /// `s2` (from its top) whose axis has the identity class of `axis` (more than 0). O(s·b).
+    fn rc_other_ladder_side(
+        &self,
+        rc: &Repeating,
+        a2: Id<GNode>,
+        axis: Id<GNode>,
+        s2: &[Id<Bond>],
+    ) -> Option<(Id<GNode>, Option<Id<Bond>>)> {
+        let flag = self.ladder_self_symmetry_flag() && rc.self_symmetry;
+        if let Some(out) = self.ladder_self_symmetric(a2, axis, flag) {
+            return Some((a2, out));
+        }
+        let class = self.g_nodes[axis].identity_class;
+        s2.iter().find_map(|&h| {
+            let c = self.g_nodes[self.star_axis(self.bonds[h].d_node)].identity_class;
+            (c > 0 && c == class).then(|| (self.star_partner(h), Some(h)))
+        })
     }
 
     /// The guard of `DCM2_repeating_constraint::prune_equal_distance(a1, a2)` (0x8e5dc0). O(n + b).
@@ -711,7 +847,7 @@ impl<F: Application> System<F> {
     /// `prune_all_pinned` with the hub `hub` excluded. O(L).
     fn rc_prune_all(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>, hub: Id<GNode>) {
         rc.visited.insert(self.rc_pair(a1, a2));
-        self.guard_prune_symmetric(a1, a2);
+        self.rc_prune_symmetric(rc, a1, a2);
         if rc.equal_distance {
             self.guard_prune_equal_distance(a1, a2);
         }

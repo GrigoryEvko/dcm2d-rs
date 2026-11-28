@@ -46,12 +46,14 @@ impl<F: Application> System<F> {
     ///   bond type and the component 2, 4, 4, 8, 16, 32), and the result is 1.
     /// - COINCIDENT: 0 for an identity (bit 0 of +296), else [`Self::ctf_analyse_coincident`].
     /// - TANGENT: [`Self::ctf_analyse_tangent`].
+    /// - SYMMETRY and AXIS_SYMMETRY (the star d nodes of a symmetry star): [`Self::ctf_analyse_symmetry`] and
+    ///   [`Self::ctf_analyse_axis_symmetry`].
     ///
     /// # Panics
     ///
     /// At the entry of the analyses that the port does not have: `analyse_rigid_distance`, `analyse_angle`,
-    /// `analyse_symmetry`, `analyse_axis_symmetry`, `analyse_pattern`, `analyse_parameter_value`, `analyse_t_value`,
-    /// and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal` (task K.3).
+    /// `analyse_pattern`, `analyse_t_value`, and `DCM2_t_make_major_radii_equal` and `DCM2_t_make_minor_radii_equal`
+    /// (task K.3), and for the panics of the analyses.
     pub(super) fn ctf_analyse_bond(&mut self, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
         let d = self.bonds[h].d_node;
         let (g, o) = (self.bonds[h].g_node, self.other_node(h));
@@ -92,8 +94,8 @@ impl<F: Application> System<F> {
                 t.offset_1 += r2 - r1;
                 self.ctf_solve_bond(g, identicals, &t, bond_type::RADII, Make::RadiiEqual, 0, None)
             }
-            40 => not_ported("analyse_symmetry", 0x4d_dc00),
-            41 => not_ported("analyse_axis_symmetry", 0x4d_ad80),
+            40 => self.ctf_analyse_symmetry(g, d, identicals),
+            41 => self.ctf_analyse_axis_symmetry(g, d, identicals),
             42 => not_ported("analyse_pattern", 0x4d_cb70),
             44 if nothing(0x11) => BondResult::Nothing,
             45 if nothing(0x21) => BondResult::Nothing,
@@ -422,9 +424,16 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an end on a parametric curve, which can have a parameter node (task K.3), and for the panics of
-    /// [`Self::d_node_satisfied`].
-    fn ctf_satisfied_with_parameter_constraints(&self, d: Id<DNode>) -> bool {
-        if !self.d_node_satisfied(d) {
+    /// [`Self::d_node_satisfied`] and of [`Self::symmetry_star_satisfied`].
+    pub(super) fn ctf_satisfied_with_parameter_constraints(&self, d: Id<DNode>) -> bool {
+        // Slot 107 of a star d node of a symmetry star (the types 40 and 41) is the star case of the base function
+        // (0x40f150), which the port has in `symmetry_star_satisfied`.
+        let satisfied = if self.symmetry_star_of_d(d).is_some() {
+            self.symmetry_star_satisfied(d)
+        } else {
+            self.d_node_satisfied(d)
+        };
+        if !satisfied {
             return false;
         }
         let [h1, h2] = self.d_nodes[d].bonds;
