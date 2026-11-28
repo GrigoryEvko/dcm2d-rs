@@ -5,15 +5,18 @@
 //! gives `system_dimension_list` as the list, and a result that is not 0 starts the rules again. After the rules, the
 //! line 1931 gives null, and the caller does not read the result.
 //!
-//! The port has the paths that `gdb` measured in `x2_comsol_pattern`: 49 calls, each with the result 0, no d node,
-//! and no abort callback. The calls before step 1682 have these paths:
+//! The port has the paths that `gdb` measured in `x2_comsol_pattern`: 49 calls, each with the result 0. No call gets
+//! to `find_circular_path`, `imply_coincidents`, `gather_tree`, a pattern tree, or the `store_all_active(42)` of the
+//! closed pattern step. From the reading, the rule has no abort test. The calls before step 1682 have these paths:
 //!
 //! - In step 1219 (the sixth `DCM_re_evaluate`), the partition with 24 nodes (7 points, 10 lines, 1 circle, 3 star
 //!   nodes, and 3 linear patterns) gets the two calls with the count 10 of the PATTERNED constraints. With the list,
 //!   the walk flags 21 nodes (three are identicals of a previous node) and reads the COINCIDENT bonds of 6 points.
 //!   Two points have more than two such bonds (4 and 3). For their pairs of lines, `store_all_active(42)` of the
-//!   first line occurs 6 times, `star_partner` 4 times, and the 4 patterns of the stars are linear. With no list, 6
-//!   points have more than one COINCIDENT bond, `store_all_active(42)` occurs 5 times, and the 2 patterns are linear.
+//!   first line occurs 6 times, `star_partner` 4 times, and the 4 patterns of the stars are linear. The port gives
+//!   the same sequence of points, counts, lines, partners, and pattern types. With no list, 6 points have more than
+//!   one COINCIDENT bond, `store_all_active(42)` occurs 5 times, and the 2 patterns are linear. The port stops before
+//!   this call (at `DCM2_imply_identical_patterns`), thus only the original is measured there.
 //! - The other calls before step 1682 have the count 0, or an empty unknown list, and return at once.
 //!
 //! The circular pattern of step 1682 and the circular pattern of `p4_circular_pattern` go into the steps of the type
