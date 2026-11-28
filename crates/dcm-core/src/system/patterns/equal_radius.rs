@@ -6,11 +6,11 @@
 //! the bond data of the four COINCIDENT bonds, `DCM2_pat_top_eqr_pattern_diamonds` can then make a PATTERNED d node
 //! between C1 and C2 (`DCM2_g_node::make_pattern_constraint`).
 //!
-//! Measured with `gdb` in `x2_comsol_pattern` and in the 161 CAD seeds of the generator that stopped at this rule
-//! (size 30): 2135 calls, 1525 trees, and 2552 tree nodes, all points. The points have 1712 active COINCIDENT bonds,
-//! 398 of them to a circle C1 of a linear pattern, and each C1 has 2 or more active COINCIDENT bonds. C1 has 915 points
-//! Q, 517 of them not in the identity class of P. For each of these Q, `mult(P, Q)` and `contains(Q)` give `false`.
-//! Thus the walk of the tree from Q never starts, and the rule gives 0.
+//! Measured with `gdb` in `x2_comsol_pattern`, in the 161 CAD seeds of the generator that stopped at this rule, and in
+//! 86 other CAD seeds with patterns (size 30): 6566 calls, 3313 trees, and 5390 tree nodes, all points. The points
+//! have 4006 active COINCIDENT bonds, 592 of them to a circle C1 of a linear pattern. 17 C1 have only one COINCIDENT.
+//! The other C1 have 1298 points Q, 723 of them not in the identity class of P. For each of these Q, `mult(P, Q)` and
+//! `contains(Q)` give `false`. Thus the walk of the tree from Q never starts, and the rule gives 0.
 
 use dcm_frustum::app::Application;
 
@@ -61,12 +61,18 @@ impl<F: Application> System<F> {
     ///    the positive identity class (+144) of P, and `mult(it, Q)` (0x7fe2d0, from the tree node of P) must give
     ///    `false`. Then `contains(Q)` (0x7fe150) must give `true`.
     ///
-    /// The measured calls take only the linear patterns, and `contains(Q)` gives `false` each time. The circular test
-    /// and the skips of steps 2 and 3 come from the disassembly.
+    /// No measured call takes a tree node that is not a point, or a circular pattern with a circle C1. The port has
+    /// these two skips from the disassembly: they come before the circle test of the guard that this function replaces,
+    /// thus a named panic there could stop a model that the guard let continue. Each branch of step 3 that no measured
+    /// call takes stops by name.
     ///
     /// # Panics
     ///
-    /// If `contains(Q)` gives `true`: the walk of the tree from Q (0x7c84e0) comes with task B.4.
+    /// For each branch of step 3 that no measured call takes (task B.4):
+    ///
+    /// - Q is not a point (the skip at 0x7c83da).
+    /// - `mult(it, Q)` gives `true` (the skip at 0x7c8419).
+    /// - `contains(Q)` gives `true`: the walk of the tree from Q (0x7c84e0).
     fn equal_radius_pattern_diamonds_of(&self, tree: &PatternTree) -> bool {
         let pattern = tree.pattern;
         let circular = self.geometry(pattern).kind == GeometryKind::CIRCULAR_PATTERN;
@@ -92,16 +98,25 @@ impl<F: Application> System<F> {
                 }
                 for hq in on_c1 {
                     let q = self.other_node(hq);
+                    assert!(
+                        self.geometry(q).kind == GeometryKind::POINT,
+                        "the skip of a COINCIDENT of a circle to a node that is not a point in \
+                         imply_equal_radius_pattern_diamonds (0x7c83da) comes with task B.4"
+                    );
                     let class_q = self.g_nodes[q].identity_class;
-                    if self.geometry(q).kind != GeometryKind::POINT || (class_q > 0 && class_q == class_p) {
+                    if class_q > 0 && class_q == class_p {
                         continue;
                     }
-                    if tree.mult_from(it, class_p, class_q).is_none() && tree.contains(class_q) {
-                        panic!(
-                            "the walk of the tree from a point on a circle in imply_equal_radius_pattern_diamonds \
-                             (0x7c84e0) comes with task B.4"
-                        );
-                    }
+                    assert!(
+                        tree.mult_from(it, class_p, class_q).is_none(),
+                        "the skip of a point with a multiplier from P in imply_equal_radius_pattern_diamonds (0x7c8419) \
+                         comes with task B.4"
+                    );
+                    assert!(
+                        !tree.contains(class_q),
+                        "the walk of the tree from a point on a circle in imply_equal_radius_pattern_diamonds \
+                         (0x7c84e0) comes with task B.4"
+                    );
                 }
             }
         }
@@ -137,16 +152,30 @@ mod tests {
         assert!(!s.imply_equal_radius_pattern_diamonds(s.main));
     }
 
-    /// Two points of the tree on one circle: `mult(P, Q)` gives the multiplier of the star, thus no walk.
+    /// Two points of one star on one circle: `mult(P, Q)` gives the multiplier of the star. No measured call skips Q
+    /// there.
     #[test]
-    fn two_points_of_one_star_on_a_circle_give_no_constraint() {
+    #[should_panic(expected = "the skip of a point with a multiplier from P in imply_equal_radius_pattern_diamonds")]
+    fn two_points_of_one_star_on_a_circle_stop_at_the_skip_of_the_multiplier() {
         let (mut s, g, _) = points();
         with_classes(&mut s, &g);
         s.app.shapes.insert(4, Shape::Circle([0.0, 1.0], 1.0));
         let circle = s.add_g(AppPtr::from_addr(4)).expect("the circle");
         constrain(&mut s, g[1], circle, ConstraintKind::COINCIDENT);
         constrain(&mut s, g[2], circle, ConstraintKind::COINCIDENT);
-        assert!(!s.imply_equal_radius_pattern_diamonds(s.main));
+        let _ = s.imply_equal_radius_pattern_diamonds(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "the skip of a COINCIDENT of a circle to a node that is not a point")]
+    fn a_circle_with_a_coincident_line_stops() {
+        let (mut s, g, _) = points();
+        with_classes(&mut s, &g);
+        s.app.shapes.insert(4, Shape::Circle([0.0, 1.0], 1.0));
+        let circle = s.add_g(AppPtr::from_addr(4)).expect("the circle");
+        constrain(&mut s, g[1], circle, ConstraintKind::COINCIDENT);
+        constrain(&mut s, g[0], circle, ConstraintKind::COINCIDENT);
+        let _ = s.imply_equal_radius_pattern_diamonds(s.main);
     }
 
     /// A point of the tree and a point that is not in the tree on one circle: `contains(Q)` gives `false`.
