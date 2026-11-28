@@ -467,12 +467,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the walk of the concentric class (+152) in make_constraint (0x5f12d0) of two points")]
-    fn two_points_with_two_concentric_classes_stop_at_the_walk() {
-        let (mut s, [_, a, b]) = two_concentric_points([0.0, 0.0], false);
+    fn two_points_with_two_concentric_classes_get_the_class_of_the_second_end() {
+        let (mut s, [circle, a, b]) = two_concentric_points([0.0, 0.0], false);
         s.g_nodes[a].classes[1] = 3;
         s.g_nodes[b].classes[1] = 4;
+        s.g_nodes[circle].classes[1] = 3;
         let main = s.main;
-        let _ = s.imply_identical_concentric_points(main);
+        let before: HashSet<Id<DNode>> = s.d_nodes.iter().map(|(d, _)| d).collect();
+        assert!(s.imply_identical_concentric_points(main));
+        let (_, node) = s
+            .d_nodes
+            .iter()
+            .find(|(d, _)| !before.contains(d))
+            .expect("one new d node");
+        let [f, q] = node.bonds.map(|h| s.bonds[h].g_node);
+        let class = s.g_nodes[q].classes[1];
+        // The walk gives the class of q to each node of the ring of F with the old class of F.
+        let changed = [a, b, circle].map(|g| s.g_nodes[g].classes[1]);
+        assert_eq!(s.g_nodes[f].classes[1], class);
+        assert!(changed.iter().all(|&c| c == class), "{changed:?}");
     }
 }

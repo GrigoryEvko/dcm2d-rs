@@ -536,25 +536,24 @@ impl<F: Application> System<F> {
     /// `DCM2_pp_alignment_handler::add_constraint` does not occur.
     ///
     /// Then slot 253 (`add_implied_parallel(list, false, &out, true, NOT_SPECIFIED, false)`, 0x408890, measured as
-    /// the slot of the d node of two points) of the new d node: refer to [`Self::add_implied_parallel_with`]. Then
-    /// the type of `g1` (geometry +24) selects the class step:
+    /// the slot of the d node of two points) of the new d node: refer to [`Self::add_implied_parallel_with`]. It
+    /// makes a PARALLEL only for two lines that are not parallel (no PARALLEL d node and not the same parallel class).
+    /// Then the type of `g1` (geometry +24) selects the class step (decompiled lines 102 thru 175):
     ///
     /// - A point (0): the concentric class (+152) of each node of the list ring of `g1` (+16) that has the class of
-    ///   `g1` becomes the class of `g2`. Measured in the seven acts of `x2_comsol_circles`: the two classes are the
-    ///   same, thus the walk changes nothing.
-    /// - A line (1): `update_parallel_class(g1, +148 of g2)` (0x5e2850), which does not change a class that is the
-    ///   class of `g2`.
-    /// - A circle (2): the concentric class (+152) and then the radius class (+156) of the ring of `g1`
-    ///   ([`Self::replace_class_on_ring`]). Slot 253 makes no PARALLEL, because the two ends are not lines. Measured
-    ///   with `gdb` in the 280 acts of `DCM2_prune_implied_identical_circles` (0xa3bd00) of 42 generated models: the
-    ///   two nodes are circles of the type 2.
-    /// - A fixed-radius circle (12), from reading: no class step. No measured act has such a node.
+    ///   `g1` becomes the class of `g2` ([`Self::replace_class_on_ring`]). Measured in the seven acts of
+    ///   `x2_comsol_circles`: the two classes are the same, thus the walk changes nothing.
+    /// - A line (1): `update_parallel_class(g1, +148 of g2)` (0x5e2850, [`Self::update_parallel_class`]).
+    /// - A circle (2): the concentric class (+152) and then the radius class (+156) of the ring of `g1`. Slot 253 makes
+    ///   no PARALLEL, because the two ends are not lines. Measured with `gdb` in the 280 acts of
+    ///   `DCM2_prune_implied_identical_circles` (0xa3bd00) of 42 generated models: the two nodes are circles of the
+    ///   type 2.
+    /// - An ellipse (3): `update_parallel_class`, then the concentric class of the ring.
+    /// - Each other type (for example a fixed-radius circle, 12): no class step.
     ///
     /// # Panics
     ///
-    /// For two nodes that are not two points, two lines, or two circles of the type 2, for a PARALLEL of slot 253,
-    /// for two points with two different concentric classes, and for a parallel class of `g1` that is not 0 and not
-    /// the class of `g2`.
+    /// For the panics of [`Self::add_implied_parallel_with`] and [`Self::update_parallel_class`].
     pub(crate) fn make_identical(
         &mut self,
         p: Id<Partition>,
@@ -562,52 +561,44 @@ impl<F: Application> System<F> {
         g2: Id<GNode>,
         list: Id<NodeList<DNode>>,
     ) -> Id<DNode> {
+        self.make_identical_with_parallel(p, g1, g2, list).0
+    }
+
+    /// [`Self::make_identical`] with the output `out` of `make_constraint`: the new d node and the PARALLEL of its
+    /// slot 253, or `None` if slot 253 makes no PARALLEL. O(n) in the g nodes of the partition, plus the callees.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_identical`].
+    pub(crate) fn make_identical_with_parallel(
+        &mut self,
+        p: Id<Partition>,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        list: Id<NodeList<DNode>>,
+    ) -> (Id<DNode>, Option<Id<DNode>>) {
         let d = self.make_unpruned_constraint(g1, g2, ConstraintKind::COINCIDENT, list);
         self.update_type_classes_of_new_d(p, d);
         if self.d_nodes[d].flags & D_IDENTITY != 0 {
             let class = self.g_nodes[g2].identity_class;
             self.prune_identity_class_of_new(g1, class, d);
         }
-        match [g1, g2].map(|g| self.geometry(g).kind) {
-            [GeometryKind::POINT, GeometryKind::POINT] => {
-                let parallel = self.add_implied_parallel_with(d, list, false, true);
-                assert!(
-                    parallel.is_none(),
-                    "slot 253 (0x408890) makes no PARALLEL for two points"
-                );
-                assert!(
-                    self.g_nodes[g1].classes[1] == self.g_nodes[g2].classes[1],
-                    "the walk of the concentric class (+152) in make_constraint (0x5f12d0) of two points with two \
-                     different classes comes with task G.7, part x"
-                );
-            }
-            [GeometryKind::LINE, GeometryKind::LINE] => {
-                assert!(
-                    self.parallel_as_well(d).is_some() || self.same_parallel_class(g1, g2),
-                    "DCM2_d_node::add_implied_parallel (0x408890) of make_constraint (0x5f12d0) comes with task B.4"
-                );
-                let (own, class) = (self.g_nodes[g1].classes[0], self.g_nodes[g2].classes[0]);
-                assert!(
-                    own == 0 || own == class,
-                    "update_parallel_class (0x5e2850) of two different classes comes with task B.5"
-                );
-                self.g_nodes[g1].classes[0] = class;
-            }
-            [GeometryKind::CIRCLE, GeometryKind::CIRCLE] => {
-                let parallel = self.add_implied_parallel_with(d, list, false, true);
-                assert!(
-                    parallel.is_none(),
-                    "slot 253 (0x408890) makes no PARALLEL for two circles"
-                );
-                self.replace_class_on_ring(g1, 1, self.g_nodes[g2].classes[1]);
+        let out = self.add_implied_parallel_with(d, list, false, true);
+        let concentric = |s: &mut Self| s.replace_class_on_ring(g1, 1, s.g_nodes[g2].classes[1]);
+        match self.geometry(g1).kind {
+            GeometryKind::POINT => concentric(self),
+            GeometryKind::LINE => self.update_parallel_class(p, g1, self.g_nodes[g2].classes[0]),
+            GeometryKind::CIRCLE => {
+                concentric(self);
                 self.replace_class_on_ring(g1, 2, self.g_nodes[g2].classes[2]);
             }
-            _ => panic!(
-                "make_constraint (0x5f12d0) of the type 8 for two geometries that are not two points, two lines, or \
-                 two circles of the type 2 comes with task B.5"
-            ),
+            GeometryKind::ELLIPSE => {
+                self.update_parallel_class(p, g1, self.g_nodes[g2].classes[0]);
+                concentric(self);
+            }
+            _ => {}
         }
-        d
+        (d, out)
     }
 
     /// The class step of `make_constraint(IDENTICAL)` (0x5f12d0, decompiled lines 102 to 144) for a circle `g1` (the

@@ -315,9 +315,9 @@ impl<F: Application> System<F> {
     /// 1. `collect_constraint_loops(0)`: with `true`, a `DCM2_constraint_loop` ("zero_diamond"). For the type 1 and two
     ///    parallel lines (the class +148, [`Self::g_parallel`]), `add_path(g1, g2, 1)`.
     /// 2. With `parallel` (`not_direct` and the type 1), `make_constraint(g1, PARALLEL, g2, list)`: a stop. Else
-    ///    `make_constraint(g1, IDENTICAL, g2, list, null, &out, NOT_SPECIFIED, a12, true)` ([`Self::make_identical`]),
-    ///    and with `out` null slot 253 (`add_implied_parallel(list, true, &out, true, NOT_SPECIFIED, false)`) of the
-    ///    new d node. `a12` (the output `excited` of [`Self::analyse_diamond`]) goes to the third argument of slot 51
+    ///    `make_constraint(g1, IDENTICAL, g2, list, null, &out, NOT_SPECIFIED, a12, true)`
+    ///    ([`Self::make_identical_with_parallel`], whose slot 253 writes `out`), and with `out` null slot 253
+    ///    (`add_implied_parallel(list, true, &out, true, NOT_SPECIFIED, false)`) of the new d node again. `a12` (the output `excited` of [`Self::analyse_diamond`]) goes to the third argument of slot 51
     ///    (`initialise`) of the new d node, which reads it only with the system byte +2722. The port has no such byte,
     ///    thus the make does not take `a12`.
     /// 3. Slot 58 (`prune(14)`) of the d nodes of the two bonds.
@@ -350,8 +350,8 @@ impl<F: Application> System<F> {
             );
         }
         let list = self.partitions[p].system_dimensions;
-        let new = self.make_identical(p, g1, g2, list);
-        let out = self.add_implied_parallel_with(new, list, true, true);
+        let (new, out) = self.make_identical_with_parallel(p, g1, g2, list);
+        let out = out.or_else(|| self.add_implied_parallel_with(new, list, true, true));
         for h in pruned {
             let dh = self.bonds[h].d_node;
             assert!(
