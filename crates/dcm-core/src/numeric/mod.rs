@@ -85,6 +85,7 @@ pub mod node;
 mod order;
 pub mod order_angular;
 mod overdefined;
+mod parametric_derivative;
 pub mod parametric_row;
 pub mod params;
 pub mod pattern_rows;

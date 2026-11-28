@@ -1,0 +1,446 @@
+//! The derivatives and the residuals of a `DCM2_parametric_row` (vtable 0xdeb0a0): `write_derivative` (slot 280,
+//! 0x70bfe0) with `write_2nd_parameter_row_derivatives` (slot 87, 0x70cab0), and `write_residual` (slot 304,
+//! 0x71b0d0) with `write_2nd_parameter_residual` (slot 89, 0x71b780).
+//!
+//! The row has the dimension row (its first row number), then a row for each help parameter that writes a row
+//! (`DCM2_subdiagram_parameter::write_row`). The measures are in [`crate::measure::parametric`].
+//!
+//! # The measured path (`gdb` in the generated CAD model of seed 11949)
+//!
+//! The 2240 CAD models of 20000 that stopped at `write_derivative` have the COINCIDENT of a point (the first end)
+//! and an ellipse, with no zero curvature. Thus the first help parameter (the point) is fixed and writes no row, and
+//! the second (the ellipse) writes the row of slot 87.
+
+use dcm_frustum::app::Application;
+use dcm_matrix::Matrix;
+
+use super::parametric_row::{NO_DISCON_SIDE, PARAMETER_FIXED, ParametricRow, SubdiagramParameter, end_discon_side};
+use super::process::MatrixRow;
+use super::subdiagram::{NumericG, Subdiagram};
+use crate::measure::parametric::{
+    CurveData, EndInput, FootFlags, ParameterState, ParametricContext, ParametricDerivatives, ParametricEnd,
+    Scalability, dm_parametric_derivatives, dm_parametric_residual, parametric_derivative, parametric_residual,
+};
+use crate::measure::residual::d_node_effective_value;
+use crate::measure::roots::CircleRoot;
+use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
+use crate::system::System;
+use crate::system::nodes::{DNode, GNode};
+
+/// The offset type bits of a geometry (slot 121, +28): the mask 0xF0000.
+const OFFSET_TYPE_BITS: u32 = 0xF_0000;
+
+/// The circle types (2 and 12) of the circle steps of `write_residual` (0x71b0d0).
+const fn is_circle(kind: GeometryKind) -> bool {
+    matches!(kind.0, 2 | 12)
+}
+
+/// The inputs of the two ends of a parametric row: the numeric geometries, the curve data of the help parameters,
+/// their states, and the scalabilities.
+struct RowEnds {
+    /// The numeric geometries of the first and of the second end
+    ends: [ParametricEnd; 2],
+    /// `DCM2_subdiagram_parameter::pt_on_curve` of the two help parameters
+    curves: [CurveData; 2],
+    /// The states of the two numeric parameters
+    states: [ParameterState; 2],
+    /// `determine_g_node_scalability` of the two g nodes
+    scales: [Scalability; 2],
+}
+
+impl RowEnds {
+    /// The input of the end `i` (0 or 1). O(1).
+    fn input(&self, i: usize) -> EndInput<'_> {
+        EndInput {
+            end: &self.ends[i],
+            curve: &self.curves[i],
+            parameter: self.states[i],
+            scale: self.scales[i],
+        }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// The fields of the numeric geometry of the record `r` that the parametric measures read. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::numeric_geometry`].
+    pub fn parametric_end(&self, r: &NumericG) -> ParametricEnd {
+        let geometry = self.geometry(r.node);
+        let ng = self.numeric_geometry(r);
+        ParametricEnd {
+            kind: geometry.kind.0,
+            value: ng.value,
+            reference: r.reference,
+            angle_scale: r.angle_scale,
+            parameter_scale: r.parameter_scale,
+            accuracy: self.bond_globals().accuracy,
+            offset: geometry.type_bit & OFFSET_TYPE_BITS != 0,
+        }
+    }
+
+    /// The values of the solver for the parametric measures: L, A, and 10ε of the manager globals, and the angle
+    /// scale S/(2π) of the derivative scales of `s`. O(1).
+    pub fn parametric_context(&self, s: &Subdiagram) -> ParametricContext {
+        let r = &self.globals.resolutions;
+        ParametricContext {
+            linear: r.linear,
+            angular: r.angular,
+            zero: r.relative,
+            angle_scale: s.scales.scales[0],
+        }
+    }
+
+    /// `DCM2_matrix_row::determine_g_node_scalability(s, g, &scalability)` (0x709240). O(n) in the records.
+    ///
+    /// Slot 302 (`copy_parent`, 0x31d7d0) of a g node gives the node. With no record (`use_numericg`), or for an
+    /// ellipse (the type 3), the kind is 0. The record types 5, 7, 8, and 9 read the spline data or the set of the
+    /// node. The other types give the kind 0.
+    ///
+    /// # Panics
+    ///
+    /// For a node of the types 5, 7, 8, and 9 (the scale vectors of slot 616 or 624 of a set, task N.3).
+    pub fn determine_g_node_scalability(&self, s: &Subdiagram, g: Id<GNode>) -> Scalability {
+        let Some(r) = Self::numeric_record(s, g) else {
+            return Scalability::NONE;
+        };
+        let kind = self.geometry(g).kind;
+        if kind == GeometryKind::ELLIPSE {
+            return Scalability::NONE;
+        }
+        let record_kind = self.geometry(r.node).kind.0;
+        assert!(
+            !matches!(record_kind, 5 | 7 | 8 | 9),
+            "determine_g_node_scalability (0x709240) of the type {record_kind} comes with task N.3"
+        );
+        Scalability::NONE
+    }
+
+    /// `DCM2_subdiagram_parameter::pt_on_curve()` (0xad0570), that is `DCM2_numeric_parameter::pt_on_curve()`
+    /// (0x74f770), with no discontinuity object (+40). O(1).
+    ///
+    /// For a geometry with the alias 3 (slot 3), `DCM2_curve_data(g, t′, true, side)` (0x2c0370) with t′ the
+    /// snapped value (slot 227, the identity for an ellipse) and the side of the parameter: slot 61 of the geometry
+    /// with `true`. For each other geometry, the value and three zero vectors.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric geometry other than an ellipse (slot 227 and slot 61, task N.3).
+    pub fn pt_on_curve(&self, s: &Subdiagram, p: &SubdiagramParameter) -> CurveData {
+        let g = s.record(p.record).node;
+        let t = p.numeric.value;
+        let kind = self.geometry(g).kind;
+        if !matches!(kind.0, 3..=6 | 18..=21) {
+            return CurveData::of_value(t);
+        }
+        assert!(
+            kind == GeometryKind::ELLIPSE,
+            "slot 227 and slot 61 of pt_on_curve (0x74f770) of the parametric type {} come with task N.3",
+            kind.0
+        );
+        let view = self.bond_globals().view;
+        let e = self.bond_geometry(g).ellipse_evaluator(&view, t, true);
+        CurveData {
+            t,
+            point: e.point,
+            first: e.first,
+            second: e.second,
+        }
+    }
+
+    /// The discontinuity side of the end `end` of the d node `d`: slot 10 of its dimension data
+    /// (`pn_discon_side(g)`, 0x382930), which is 2 for an end with no help parameter. O(1).
+    fn pn_discon_side(&self, d: Id<DNode>, end: usize) -> i32 {
+        self.d_nodes[d].data.parameters[end].map_or(NO_DISCON_SIDE, |e| end_discon_side(e.mask))
+    }
+
+    /// The inputs of the two ends of the parametric row `p` in `s`. O(n) in the records.
+    fn row_ends(&self, s: &Subdiagram, p: &ParametricRow) -> RowEnds {
+        let [g1, g2] = self.d_ends(p.d);
+        let [a, b] = &p.parameters;
+        RowEnds {
+            ends: [a, b].map(|q| self.parametric_end(s.record(q.record))),
+            curves: [a, b].map(|q| self.pt_on_curve(s, q)),
+            states: [a, b].map(|q| ParameterState {
+                locked: q.numeric.locked,
+                side: self.pn_discon_side(p.d, q.end),
+            }),
+            scales: [g1, g2].map(|g| self.determine_g_node_scalability(s, g)),
+        }
+    }
+
+    /// Stop by name for a record in a numerical set: `in_numerical_set` (a record of the types 7 to 10) calls
+    /// `convert_to_set_derivatives`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a record of the types 7 to 10 (task N.3).
+    fn assert_not_in_numerical_set(&self, r: &NumericG, reader: &str) {
+        assert!(
+            !(7..=10).contains(&self.geometry(r.node).kind.0),
+            "convert_to_set_derivatives of {reader} comes with task N.3"
+        );
+    }
+
+    /// `DCM2_parametric_row::write_derivative(J, limits)` (slot 280, 0x70bfe0). O(n) in the records.
+    ///
+    /// 1. The scalabilities of the two ends ([`Self::determine_g_node_scalability`]) and the curve data of the two
+    ///    help parameters ([`Self::pt_on_curve`]).
+    /// 2. With an active first row number: [`dm_parametric_derivatives`] with the circle root of the d node
+    ///    (`circle_root(1)`), `write_derivative_terms` for the two ends, `write_parameter_derivative` (0xad0600) of
+    ///    the two help parameters (with `false`, `false`), `write_variable_derivative`, and
+    ///    `write_equal_dist_and_angle_derivative`. The port has no offset node, thus
+    ///    `write_offset_scale_derivatives` does not run.
+    /// 3. With more than one row and an active second row number: slot 86 for a first help parameter that writes a
+    ///    row, then slot 87 (`write_2nd_parameter_row_derivatives`, 0x70cab0) for a second help parameter that writes
+    ///    a row, with the next row number.
+    ///
+    /// # Panics
+    ///
+    /// For a zero curvature (`dm_parametric_zero_curvature_derivatives`, 0x3e95b0), for a fixed end tangent (+96),
+    /// for a first help parameter that writes a row (slot 86, `write_1st_parameter_row_derivatives`, 0x70c5a0), and
+    /// for the panics of the steps.
+    pub fn parametric_write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        let p = row.parametric.as_deref().expect("a parametric row");
+        assert!(
+            !p.fixed_end_tangent,
+            "the fixed end tangent (+96) of DCM2_parametric_row::write_derivative (0x70bfe0) comes with task N.3"
+        );
+        let ends = self.row_ends(s, p);
+        let [r1, r2] = p.parameters.map(|q| s.record(q.record));
+        if let Ok(number) = usize::try_from(row.numbers[0]) {
+            assert!(
+                !p.zero_curvature,
+                "dm_parametric_zero_curvature_derivatives (0x3e95b0) comes with task N.3"
+            );
+            let root = CircleRoot(self.d_nodes[p.d].circle_roots[1]);
+            let data_root = self.d_nodes[p.d].data.roots[1];
+            let ctx = self.parametric_context(s);
+            let derivatives = dm_parametric_derivatives(ends.input(0), ends.input(1), root, data_root, &ctx);
+            for (r, d) in [r1, r2].into_iter().zip(&derivatives) {
+                self.assert_not_in_numerical_set(r, "DCM2_parametric_row::write_derivative (0x70bfe0)");
+                self.write_derivative_terms(r, number, &d.end, j, limits);
+            }
+            for (q, d) in p.parameters.iter().zip(&derivatives) {
+                Self::write_parameter_derivative(s, q, d, number, j, limits, false, false);
+            }
+            self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
+            self.write_equal_dist_and_angle_derivative(s, p.d);
+        }
+        if p.count <= 1 {
+            return;
+        }
+        let Ok(number) = usize::try_from(row.numbers[1]) else {
+            return;
+        };
+        // Slot 86 increments the row number for slot 87.
+        if p.parameters[0].write_row() {
+            panic!("DCM2_parametric_row::write_1st_parameter_row_derivatives (slot 86, 0x70c5a0) comes with task N.3");
+        }
+        if row.numbers[p.count - 1] >= 0 && p.parameters[1].write_row() {
+            self.write_2nd_parameter_row_derivatives(s, p, &ends, j, limits, number);
+        }
+    }
+
+    /// `DCM2_parametric_row::write_2nd_parameter_row_derivatives(J, limits, row)` (slot 87, 0x70cab0): the row of the
+    /// second help parameter. O(n) in the records.
+    ///
+    /// With b = (+64 = 3) or (the two help parameters have the byte +72), and the flag l = the first help parameter
+    /// is locked and the side of the first end is 2:
+    ///
+    /// 1. If the side of the second end is not 2 or its help parameter is not locked: [`parametric_derivative`]
+    ///    with the second end first (b, `false`, l), `write_derivative_terms` for the first end and then the second
+    ///    end. Then [`Self::write_parameter_derivative`] of the two help parameters (with `true`, `false`).
+    /// 2. Else `parametric_derivative` with `true` as a6. A fixed second help parameter goes to the step 1 writes of
+    ///    the help parameters. Else the column of the second help parameter gets 1.0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`parametric_derivative`], and for a record in a numerical set.
+    fn write_2nd_parameter_row_derivatives(
+        &self,
+        s: &Subdiagram,
+        p: &ParametricRow,
+        ends: &RowEnds,
+        j: &mut Matrix,
+        limits: &mut [f64],
+        number: usize,
+    ) {
+        let [first, second] = &p.parameters;
+        let both = p.count == 3 || (first.alias && second.alias);
+        let locked = ends.states[0].locked && ends.states[0].side == 2;
+        let unlocked = ends.states[1].side != 2 || !ends.states[1].locked;
+        let flags = FootFlags {
+            both,
+            locked_other: !unlocked,
+            locked,
+            data_flags: self.d_nodes[p.d].data.flags,
+        };
+        let ctx = self.parametric_context(s);
+        let [d2, d1] = parametric_derivative(ends.input(1), ends.input(0), flags, &ctx);
+        let [r1, r2] = p.parameters.map(|q| s.record(q.record));
+        if unlocked {
+            for (r, d) in [(r1, &d1), (r2, &d2)] {
+                self.assert_not_in_numerical_set(
+                    r,
+                    "DCM2_parametric_row::write_2nd_parameter_row_derivatives (0x70cab0)",
+                );
+                self.write_derivative_terms(r, number, &d.end, j, limits);
+            }
+        } else if second.numeric.fixed != PARAMETER_FIXED {
+            let column = usize::try_from(second.numeric.column).expect("a help parameter with a row has a column");
+            *j.get_mut(number, column).expect("the row and the column are in J") += 1.0;
+            return;
+        }
+        Self::write_parameter_derivative(s, first, &d1, number, j, limits, true, false);
+        Self::write_parameter_derivative(s, second, &d2, number, j, limits, true, false);
+    }
+
+    /// `DCM2_subdiagram_parameter::write_parameter_derivative(row, J, limits, a4, a5)` (0xad0600): the derivative of
+    /// the row for the help parameter `q`, from +24 and +32 of the numeric geometry of its end (`d`). O(1).
+    ///
+    /// A parameter with the fixed status 1 or with no column (+88 < 0) writes nothing. With f the fixed status 1 or
+    /// 2 and k the lock byte (+24): without `a5`, f becomes `f | k` if not `a4`. With `a5` and not `a4`, f becomes
+    /// k. If f is set, the column gets 1.0 only with k. Else (and with `a4` and `a5`) the column gets
+    /// `+24 / S_p + J`, and the step limit of the column becomes +32 if it is more than +32.
+    #[allow(clippy::too_many_arguments)]
+    fn write_parameter_derivative(
+        s: &Subdiagram,
+        q: &SubdiagramParameter,
+        d: &ParametricDerivatives,
+        number: usize,
+        j: &mut Matrix,
+        limits: &mut [f64],
+        a4: bool,
+        a5: bool,
+    ) {
+        if q.numeric.fixed == PARAMETER_FIXED {
+            return;
+        }
+        let Ok(column) = usize::try_from(q.numeric.column) else {
+            return;
+        };
+        let locked = q.numeric.locked;
+        let fixed = q.numeric.fixed_or_fixed_during_solve();
+        let flag = match (a4, a5) {
+            (false, false) => Some(fixed || locked),
+            (true, false) => Some(fixed),
+            (false, true) => Some(locked),
+            (true, true) => None,
+        };
+        let entry = j.get_mut(number, column).expect("the row and the column are in J");
+        if flag == Some(true) {
+            if locked {
+                *entry += 1.0;
+            }
+            return;
+        }
+        let scale = s.record(q.record).parameter_scale;
+        // The original adds +24 / S_p + J. An addition gives the same bits in the two orders.
+        *entry += d.parameter / scale;
+        if limits[column] > d.parameter_limit {
+            limits[column] = d.parameter_limit;
+        }
+    }
+
+    /// `DCM2_parametric_row::write_residual(r)` (slot 304, 0x71b0d0). O(n) in the records.
+    ///
+    /// 1. With an active first row number: the target t is the effective value of the d node (slot 156), and the
+    ///    measure m is [`dm_parametric_residual`] of the two ends with the curve data of the help parameters. A
+    ///    circle end of a d node with no minimum distance bond goes through `DCM2_dm_distance_to_circle`. Without
+    ///    the fixed end tangent (+96), r of the row becomes m − t.
+    /// 2. With more than one row and an active second row number: slot 88 for a first help parameter that writes a
+    ///    row, then slot 89 (`write_2nd_parameter_residual`, 0x71b780) for a second help parameter that writes a row.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance (slot 274 and slot 377), for a zero curvature
+    /// (`dm_parametric_zero_curvature_residual`, 0x3ecd50), for a circle end (`DCM2_dm_distance_to_circle`), for a
+    /// fixed end tangent, for a first help parameter that writes a row (slot 88, `write_1st_parameter_residual`,
+    /// 0x71b5f0), and for the panics of the measures.
+    pub fn parametric_write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        let p = row.parametric.as_deref().expect("a parametric row");
+        assert!(
+            !p.fixed_end_tangent,
+            "the fixed end tangent (+96) of DCM2_parametric_row::write_residual (0x71b0d0) comes with task N.3"
+        );
+        let ends = self.row_ends(s, p);
+        if let Ok(number) = usize::try_from(row.numbers[0]) {
+            let d = &self.d_nodes[p.d];
+            assert!(
+                !self.an_internal_equal_distance(p.d),
+                "the internal equal distance of DCM2_parametric_row::write_residual (0x71b0d0) comes with task N.3"
+            );
+            assert!(
+                !self.loader_writes(p.d),
+                "slot 156 of a renormalised d node in DCM2_parametric_row::write_residual (0x71b0d0) comes with task \
+                 B.5"
+            );
+            let root = CircleRoot(d.circle_roots[1]);
+            let target = d_node_effective_value(
+                &d.data,
+                root,
+                &ends.ends[0].value,
+                &ends.ends[1].value,
+                self.globals.resolutions.linear,
+            );
+            assert!(
+                !p.zero_curvature,
+                "dm_parametric_zero_curvature_residual (0x3ecd50) comes with task N.3"
+            );
+            let measure = dm_parametric_residual(
+                ends.input(0),
+                ends.input(1),
+                d.data.roots[1],
+                self.globals.resolutions.relative,
+            );
+            let [g1, g2] = self.d_ends(p.d);
+            assert!(
+                !is_circle(self.geometry(g1).kind) && !is_circle(self.geometry(g2).kind),
+                "DCM2_dm_distance_to_circle of DCM2_parametric_row::write_residual (0x71b0d0) comes with task N.3"
+            );
+            r[number] = measure - target.value;
+        }
+        if p.count <= 1 {
+            return;
+        }
+        let Ok(number) = usize::try_from(row.numbers[1]) else {
+            return;
+        };
+        if p.parameters[0].write_row() {
+            panic!("DCM2_parametric_row::write_1st_parameter_residual (slot 88, 0x71b5f0) comes with task N.3");
+        }
+        if row.numbers[p.count - 1] >= 0 && p.parameters[1].write_row() {
+            self.write_2nd_parameter_residual(s, p, &ends, r, number);
+        }
+    }
+
+    /// `DCM2_parametric_row::write_2nd_parameter_residual(r, row)` (slot 89, 0x71b780). O(1).
+    ///
+    /// If the side of the second end is 2 and its help parameter is locked, r of the row becomes 0. Else, with b =
+    /// (+64 = 3) or (slot 3 of the two geometries gives 3), r of the row becomes [`parametric_residual`] with the
+    /// second end first (b, `false`, and the lock of the first help parameter with the side 2 of the first end).
+    fn write_2nd_parameter_residual(
+        &self,
+        s: &Subdiagram,
+        p: &ParametricRow,
+        ends: &RowEnds,
+        r: &mut [f64],
+        number: usize,
+    ) {
+        if ends.states[1].side == 2 && ends.states[1].locked {
+            r[number] = 0.0;
+            return;
+        }
+        let alias = |e: &ParametricEnd| matches!(e.kind, 3..=6 | 18..=21);
+        let flags = FootFlags {
+            both: p.count == 3 || (alias(&ends.ends[0]) && alias(&ends.ends[1])),
+            locked_other: false,
+            locked: ends.states[0].locked && ends.states[0].side == 2,
+            data_flags: self.d_nodes[p.d].data.flags,
+        };
+        r[number] = parametric_residual(ends.input(1), ends.input(0), flags, &self.parametric_context(s));
+    }
+}

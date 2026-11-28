@@ -487,7 +487,8 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
     ///
     /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), a pattern row to
-    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), and a radius row to
+    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a parametric row to its slot 304 (0x71b0d0,
+    /// [`Self::parametric_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
@@ -509,11 +510,10 @@ impl<F: Application> System<F> {
             self.write_radius_residual(s, row, n, r);
             return;
         }
-        assert!(
-            row.parametric.is_none(),
-            "DCM2_parametric_row::write_residual (slot 304, 0x71b0d0) with DCM2_derivatives::dm_parametric_residual \
-             (0x3ec750) comes with task N.3"
-        );
+        if row.parametric.is_some() {
+            self.parametric_write_residual(s, row, r);
+            return;
+        }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);

@@ -736,19 +736,23 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_r_node::internal_freedom_component()` (0x940680): the component of the geometry that the row of an r node
-    /// changes. 2 for the types 3 and 28. For a step r node (type 27), 2 on a circular pattern and 0 on a linear
-    /// pattern. O(1).
+    /// changes. O(1).
     ///
-    /// # Panics
-    ///
-    /// For the other types (the types 10, 11, 29, 34, 57, 59, and 61 have their own components).
+    /// The types 3 and 28 give 2, the types 10 (MAJOR_RADIUS), 29, and 61 give 3, the type 11 (MINOR_RADIUS) gives 4,
+    /// and the types 57 and 59 give 1. A step r node (type 27) gives 2 on a circular pattern and 0 on a linear
+    /// pattern. The type 34 gives 1 on a line and 2 on the other geometries. Each other type gives 0.
     #[must_use]
     pub fn internal_freedom_component(&self, n: Id<RNode>) -> usize {
         let node = &self.r_nodes[n];
+        let kind = self.geometry(node.g_node).kind;
         match node.kind.0 {
             3 | 28 => 2,
-            PATTERN_VALUE => 2 * usize::from(self.geometry(node.g_node).kind == GeometryKind::CIRCULAR_PATTERN),
-            kind => panic!("internal_freedom_component (0x940680) of the type {kind} is not in the slice"),
+            10 | 29 | 61 => 3,
+            11 => 4,
+            PATTERN_VALUE => 2 * usize::from(kind == GeometryKind::CIRCULAR_PATTERN),
+            34 => usize::from(kind != GeometryKind::LINE) + 1,
+            57 | 59 => 1,
+            _ => 0,
         }
     }
 

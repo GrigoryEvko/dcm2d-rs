@@ -235,6 +235,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
+        self.initialise_rigid_centres(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         s.non_rigid = 0;
@@ -728,6 +729,45 @@ impl<F: Application> System<F> {
                         || self.geometry(other).kind.0 != 1,
                     "solve_rigid_distances_with (0xab5420) of two lines is not in the slice"
                 );
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::initialise_rigid_centres()` (0xab0710): the reference point (+8) of the numeric geometries
+    /// that turn around a centre. O(n + m) in the records and the v records.
+    ///
+    /// 1. `initialise_rigid_centre(record, null)` (0xaaf3e0) of each member record: an ellipse (the type 3) gets its
+    ///    centre (slot 55 with `true`) as the reference point. The other types of the port go to the default of the
+    ///    switch, which changes nothing.
+    /// 2. The ends of each required v record of a d node whose record is a set (the type bits 0x4000380) get
+    ///    `initialise_rigid_centre` with the graph node of the bond. The slice has no set record.
+    /// 3. A member with an offset node (slot 96 of +120) gets the reference point of the record of its set. The port
+    ///    has no offset node.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 11949: the record of the ellipse 2 has the reference
+    /// (1.75, 2.45), the centre of the ellipse, at `dm_parametric_derivatives` (0x3e3cc0). The reference point is the
+    /// centre of the turn of the angle component (`modify_geometries`).
+    ///
+    /// # Panics
+    ///
+    /// For a member of the types 4 to 10, 18 to 21, and 26 (the parametric limits, the average of a set, and the
+    /// relative transform), and for an offset ellipse (type 19).
+    pub fn initialise_rigid_centres(&self, s: &mut Subdiagram) {
+        assert!(
+            s.g.iter()
+                .chain(&s.fixed)
+                .all(|r| self.geometry(r.node).type_bit & 0x0400_0380 == 0),
+            "the set records of initialise_rigid_centres (0xab0710) are not in the slice"
+        );
+        let view = self.bond_globals().view;
+        for r in &mut s.g {
+            let kind = self.geometry(r.node).kind.0;
+            assert!(
+                !matches!(kind, 4..=10 | 18..=21 | 26),
+                "initialise_rigid_centre (0xaaf3e0) of the type {kind} comes with task N.3"
+            );
+            if kind == 3 {
+                r.reference = self.bond_geometry(r.node).ellipse_centre(&view, true);
             }
         }
     }

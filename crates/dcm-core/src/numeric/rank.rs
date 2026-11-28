@@ -184,7 +184,8 @@ impl<F: Application> System<F> {
     /// 2. [`Self::update_limits`] with [`Self::derivative_step_limit`].
     /// 3. Each row from the head of the list +304 (the reverse of [`Subdiagram::rows`]) with an active row number
     ///    calls slot 280, [`Self::write_derivative`] (a singular tangent row:
-    ///    [`Self::write_singular_derivative`], 0x70b440).
+    ///    [`Self::write_singular_derivative`], 0x70b440, and a parametric row:
+    ///    [`Self::parametric_write_derivative`], 0x70bfe0).
     /// 4. The inequality rows (+328) and the dependence rows (+344) are empty in the slice.
     ///
     /// The first loop of the original pushes the d node of each v record onto a flagged list. Only
@@ -210,11 +211,10 @@ impl<F: Application> System<F> {
                 self.write_pattern_derivative(s, row, j, limits);
                 continue;
             }
-            assert!(
-                row.parametric.is_none(),
-                "DCM2_parametric_row::write_derivative (slot 280, 0x70bfe0) with \
-                 DCM2_derivatives::dm_parametric_derivatives (0x3e3cc0) comes with task N.3"
-            );
+            if row.parametric.is_some() {
+                self.parametric_write_derivative(s, row, j, limits);
+                continue;
+            }
             match (row.d, &row.pp_on_l) {
                 (VNode::D(_), Some(pp)) => self.pp_on_l_write_derivative(s, row, pp, j, limits),
                 (VNode::D(_), None) => self.write_derivative(s, row, j, limits),

@@ -266,8 +266,8 @@ impl<F: Application> System<F> {
     ///    The second argument changes the write only in the state 4, which this function does not permit. Thus the
     ///    write is [`crate::system::variables::PublicVariable::set_value_in`]. `is_rigid` reads two values in
     ///    the states 1 and 2 and puts the state back, thus it changes nothing.
-    /// 5. With the detail 1, `initialise_rigid_centres` (0xab0710), which changes nothing in the slice (refer to
-    ///    [`Self::process_children`]).
+    /// 5. With the detail 1, [`Self::initialise_rigid_centres`] (0xab0710): the reference point of each ellipse
+    ///    member becomes its restored centre.
     ///
     /// # Panics
     ///
@@ -317,6 +317,7 @@ impl<F: Application> System<F> {
             self.public_variable_mut(v).set_value_in(state, value);
         }
         assert!(!cache.supports, "restore_support (0xaa15c0) is not in the slice");
+        self.initialise_rigid_centres(s);
     }
 
     /// `DCM2_hp_cache::restore()` (0x61cf40): for each copy in the order of the cache, slot 34 of the copy
