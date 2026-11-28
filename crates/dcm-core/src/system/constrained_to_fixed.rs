@@ -49,25 +49,30 @@
 //! the state 0, `DCM2_point::value(true)` (0x5b7a20) reads the cached value with no transform, and so does the port
 //! (only read, not measured: no analysis runs in the state 0).
 //!
-//! ## Step 2 (task K.3, open)
+//! ## Step 2 (task K.3)
 //!
-//! The solve skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
-//! `prune_rules`). Thus each d node that step 2 marks does not read its help point in the port, and the prune of step
-//! 2 does not occur: these are the open differences of task K.3. The module `analysis` has the outer loop of step 2
-//! (`prune_redundant_constraints`, `stack_nodes_to_analyse`, the identical walks, and the concentric set pruner),
-//! behind the switch `STEP_2`, which is `false`. The modules `node` (`analyse_node` and its bond order), `bond`
-//! (`analyse_bond`, `analyse_coincident`, `analyse_tangent`, `analyse_equal_distance`, `analyse_parameter_value`,
-//! `prune`, and `analyse_symmetry_ladders`), `symmetry` (`analyse_symmetry`, `analyse_axis_symmetry`, and the
-//! component prunes), `pattern` (`analyse_pattern` and `analyse_linear_pattern`), `simultaneous`
-//! (`solve_simultaneous_case`), `fixed_pattern` (`solve_linear_pattern_simultaneous` with `DCM2_fixed_pattern_data`),
-//! and `equal_dist` (`analyse_equal_dist`) have the analyses, and `node` also has `analyse_dependence_bonds`. With the
-//! switch on (a release build of the generator, the seeds 0 thru 19999, size 30, before the port of
-//! `solve_linear_pattern_simultaneous`): the 14 seeds pass step 2 and stop later at the help points of
-//! `DCM2_get_dimension_points` (task G.7). No COMSOL model that agrees stops, and the nine real COMSOL scenarios agree
-//! in full. With the port of `solve_linear_pattern_simultaneous`, `p4_linear_pattern`, `p4_linear_pattern_numeric`,
-//! `t4_patterns`, and `x2_comsol_pattern` pass step 2, and with the ports of `analyse_circular_pattern_pat`,
-//! `analyse_circular_pattern`, and `p_defines_ellipse_radius` so do `p4_circular_pattern` and
-//! `b3_ellipse_point_radii`: each test passes with the switch on.
+//! The module `analysis` has the outer loop of step 2 (`prune_redundant_constraints`, `stack_nodes_to_analyse`, the
+//! identical walks, and the concentric set pruner), behind the switch `STEP_2`, which is `true`. The modules `node`
+//! (`analyse_node` and its bond order), `bond` (`analyse_bond`, `analyse_coincident` with `p_defines_ellipse_radius`
+//! and `diametric_opposite_coi`, `analyse_tangent`, `analyse_equal_distance`, `analyse_parameter_value`, `prune`, and
+//! `analyse_symmetry_ladders`), `symmetry` (`analyse_symmetry`, `analyse_axis_symmetry`, and the component prunes),
+//! `pattern` (`analyse_pattern`, `analyse_linear_pattern`, `analyse_circular_pattern_pat`, and
+//! `analyse_circular_pattern`), `simultaneous` (`solve_simultaneous_case`), `fixed_pattern`
+//! (`solve_linear_pattern_simultaneous` with `DCM2_fixed_pattern_data`), and `equal_dist` (`analyse_equal_dist`) have
+//! the analyses, and `node` also has `analyse_dependence_bonds`.
+//!
+//! The switch is on since the generator run of 2026-11-28 (a release build, the seeds 0 thru 19999, size 30, the two
+//! profiles): no model that agrees with the switch off leaves "agree", and each test passes. The 16 COMSOL models that
+//! differed at a `dimension_point` callback (among them the 14 seeds) pass step 2 and stop later in other tasks. The
+//! recorded scenarios `p4_linear_pattern`, `p4_linear_pattern_numeric`, `t4_patterns`, `x2_comsol_pattern`,
+//! `p4_circular_pattern`, and `b3_ellipse_point_radii` pass step 2.
+//!
+//! The geometry reads of the analysis record the reads of the part children (refer to the module `no_cache`). The
+//! guard of these reads before the switch (`constrained_to_fixed_reads`, which stopped 843 CAD models) is removed: of
+//! these models, 840 stop later and 3 differ at a read of a part child. In `cad_3419_30` (entry 305) the original
+//! reads the base point of the line 2 where the port reads its direction. In `cad_17004_30` (entry 246) and
+//! `cad_19428_30` (entry 1087) the original reads the direction of the line 2 before the help point reads of the
+//! destructor, and the port does not (not measured, task K.3).
 //!
 //! ### The measured paths of step 2
 //!
@@ -306,10 +311,10 @@ pub(crate) struct Ctf {
     pub d_lists: [Id<NodeList<DNode>>; 4],
 }
 
-/// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`): `false` until the port of step 2
-/// gives the marks of the original at the entry of `reset_geometries` in the measured models, and stops by name in
-/// no agreeing model. With `false`, the solve skips step 2, as it did before the port of its first part.
-const STEP_2: bool = false;
+/// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`). With `false`, the solve skips step 2,
+/// as it did before the port of its first part. It is `true` because the port of step 2 stops by name in no model
+/// that agrees (refer to the module doc).
+const STEP_2: bool = true;
 
 /// Stop the port at a path of the analysis that no measured scenario reaches.
 fn not_ported(what: &str, address: u32) -> ! {
