@@ -1461,7 +1461,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. The types 4 to 6: slot 28 (`idim_sys`) gives the partition, and `DCM2_idimension_system::
     ///    invalidate_incremental` (0x659c40) writes 4 into its incremental status (+2816).
-    /// 2. A point (the type 0): `store_all_active(COINCIDENT)` puts the active COINCIDENT bonds onto a stack. Each
+    /// 2. A point (the type 0): `store_all_active(COINCIDENT)` (0x5ea880, [`Self::store_active_bonds_of_kind`]) puts
+    ///    the active COINCIDENT bonds, also of the identicals, onto a stack. Each
     ///    bond to a spline (the type 5) gives slot 58 of the node data of the spline, then slot 60
     ///    ([`Self::is_an_interpolation_point`]) with the point. A result of `true` gives
     ///    [`Self::mark_interpolation_points_incremental`] of the spline.
@@ -1484,13 +1485,11 @@ impl<F: Application> System<F> {
             let p = self.partition_of(g);
             self.partitions[p].incremental_status = 4;
         } else if kind == 0 {
-            for h in self.active_bonds(g) {
-                let d = self.bonds[h].d_node;
+            let mut coincidents = Vec::new();
+            self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut coincidents);
+            for h in coincidents {
                 let partner = self.other_node(h);
-                if self.d_nodes[d].kind == ConstraintKind::COINCIDENT
-                    && self.geometry(partner).kind == GeometryKind::SPLINE
-                    && self.is_an_interpolation_point(partner, g)
-                {
+                if self.geometry(partner).kind == GeometryKind::SPLINE && self.is_an_interpolation_point(partner, g) {
                     self.mark_interpolation_points_incremental(partner);
                 }
             }

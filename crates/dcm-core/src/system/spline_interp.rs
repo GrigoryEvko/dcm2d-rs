@@ -668,14 +668,15 @@ impl<F: Application> System<F> {
     /// 3. Slot 59 of the node data of the original (slot 62) gives the node data of `g`, because `g` is not a split
     ///    child.
     /// 4. `CHORD_LENGTH` (2) and the parameterisation 4 (`(p − 2) & ~2` is 0) take
-    ///    [`Self::chord_length_new_parameterisation`].
+    ///    [`Self::chord_length_new_parameterisation`]. Only the parameterisation 2 is measured.
     ///
     /// `gdb` measured each call of `x2_comsol_spline` and of the CAD model of the seed 14025: the dependence `INTERP`,
     /// the parameterisation 2, and the byte +250 is 1.
     ///
     /// # Panics
     ///
-    /// For a split spline, for `CENTRIPETAL` (`new_parameterisation<DCM2_Centripetal_vec2>`, 0x9a7910), and for the
+    /// For a split spline, for the parameterisation 4 (not measured), for `CENTRIPETAL`
+    /// (`new_parameterisation<DCM2_Centripetal_vec2>`, 0x9a7910), and for the
     /// other parameterisations (the application callout of the decompiled lines 48 thru 82: slot 54 of the frustum with
     /// the mask (+32 & 0x80) | 0x20000): task B.3.
     pub(crate) fn new_parameterisation(&mut self, g: Id<GNode>) -> bool {
@@ -689,7 +690,11 @@ impl<F: Application> System<F> {
             "new_parameterisation (0x99b050) of a split spline (slot 59 of the original) comes with task B.3"
         );
         match parameterisation {
-            CHORD_LENGTH | 4 => self.chord_length_new_parameterisation(g),
+            CHORD_LENGTH => self.chord_length_new_parameterisation(g),
+            4 => panic!(
+                "new_parameterisation<DCM2_Chord_length_vec2> (0x9a61b0) for the parameterisation 4 is not measured: \
+                 task B.3"
+            ),
             CENTRIPETAL => panic!("new_parameterisation<DCM2_Centripetal_vec2> (0x9a7910) comes with task B.3"),
             other => panic!(
                 "the application callout of new_parameterisation (0x99b0d8) for the parameterisation {other} comes \
