@@ -123,7 +123,8 @@ impl<F: Application> System<F> {
     ///
     /// The walk goes along the list at g node +176 from the head. The result is the first r node that is a system r
     /// node (slot 129, [`Self::r_system`]), has no variable (+128), is not renormalised (slot 82), and has the type
-    /// `t`. The r nodes of the port have no variable and no renormalisation.
+    /// `t`. The r nodes of the port have no variable. A renormalise r node of a split circle
+    /// ([`Self::r_renormalised`]) does not count.
     ///
     /// With no such r node (LABEL_3), a circle (the types 2 and 12) walks its active bonds for an `EQUAL_RADIUS`, and
     /// an ellipse (the type 3) walks them for an `EQUAL_MAJOR_RADIUS` or `EQUAL_MINOR_RADIUS` with `t` 10 or 11. The
@@ -138,7 +139,7 @@ impl<F: Application> System<F> {
         if let Some(list) = self.g_nodes[g].radius_bonds {
             for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
                 let r = self.radius_bonds[h].r_node;
-                if self.r_system(r) && self.r_nodes[r].kind == t {
+                if self.r_system(r) && !self.r_renormalised(r) && self.r_nodes[r].kind == t {
                     return Some(r);
                 }
             }
@@ -229,13 +230,19 @@ impl<F: Application> System<F> {
     }
 
     /// The erase of the system radius list (+152) in `clean_up_nodes` (0x640850): slot 21 (`DCM2_r_node::erase`,
-    /// 0x9437e0) on the head until the list is empty. A system r node sends no `erased_node`. O(n).
+    /// 0x9437e0) on the head until the list is empty. A system r node sends no `erased_node`. Slot 21 of a renormalise
+    /// r node (0x9439f0) also takes its hren node out of the list of its radius freedom
+    /// ([`Self::erase_renormalise_r_node`]). O(n).
     pub fn erase_system_radii(&mut self, p: Id<Partition>) {
         let Some(list) = self.partitions[p].system_radii else {
             return;
         };
         while let Some(r) = self.r_lists[list].head() {
-            self.erase_r_node(r);
+            if self.r_renormalised(r) {
+                self.erase_renormalise_r_node(r);
+            } else {
+                self.erase_r_node(r);
+            }
         }
     }
 

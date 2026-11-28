@@ -81,6 +81,7 @@ pub mod prune_rules;
 pub mod queries;
 pub mod query;
 pub mod radius_edit;
+pub mod radius_freedom;
 pub mod re_evaluate;
 pub mod refresh;
 pub mod relative_transform;

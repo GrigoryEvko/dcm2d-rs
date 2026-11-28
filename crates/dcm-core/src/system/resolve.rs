@@ -241,15 +241,21 @@ impl<F: Application> System<F> {
     }
 
     /// `n_internal_constraints()` (slot 200, 0x5e74d0): the sum of `n_constraints` (slot 64) of the r nodes of the
-    /// first (active count) radius bonds of +176. `DCM2_r_node::n_constraints` (0x93dd30) gives 1. Thus the result
-    /// is the active count of the list, or 0 without a list. O(1).
+    /// first (active count) radius bonds of +176, or 0 without a list. `DCM2_r_node::n_constraints` (0x93dd30) gives
+    /// 1, thus with no renormalise r node ([`Self::renormalise_n_constraints`]) the result is the active count. O(b)
+    /// in the radius bonds.
     #[must_use]
     pub fn n_internal_constraints(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
-        if node.radius_bonds.is_none() {
+        let Some(list) = node.radius_bonds else {
             return 0;
-        }
-        node.radius_bond_counts.0[0].max(0)
+        };
+        let n = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(n)
+            .map(|h| self.renormalise_n_constraints(self.radius_bonds[h].r_node).unwrap_or(1))
+            .sum()
     }
 
     /// The rows of a d node: `DCM2_d_node::n_constraints` (slot 64), the dword +248.
@@ -942,6 +948,9 @@ impl<F: Application> System<F> {
         if self.is_public_variable(g) {
             return self.public_variable_mark_resolved(g);
         }
+        if self.is_radius_freedom(g) {
+            return self.radius_freedom_mark_resolved(g);
+        }
         assert!(
             self.g_nodes[g].variable.is_none(),
             "DCM2_variable_g_node::mark_resolved (0xb7c840) comes with task K.6c"
@@ -976,6 +985,9 @@ impl<F: Application> System<F> {
     /// scenario measured them (task B.5).
     pub fn mark_resolved_with_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
         let _ = prune;
+        if self.is_radius_freedom(g) {
+            return self.radius_freedom_mark_resolved(g);
+        }
         let node = &self.g_nodes[g];
         assert!(
             node.star.is_none()
@@ -1573,6 +1585,9 @@ impl<F: Application> System<F> {
         }
         if self.is_public_variable(g) {
             return self.public_variable_resolve(p, g, unknown);
+        }
+        if self.is_radius_freedom(g) {
+            return self.radius_freedom_resolve(p, g, unknown);
         }
         if self.g_nodes[g].flags & PRUNED != 0 {
             not_in_slice("DCM2_equal_para_pruner::run(0)", 0x90_f230, "K.5");

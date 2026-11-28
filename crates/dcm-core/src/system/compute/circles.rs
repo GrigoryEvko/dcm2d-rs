@@ -40,7 +40,10 @@ impl<F: Application> System<F> {
         if self.r_nodes[r].s_status[status_slot(self.globals.apply_state.0)] != RESOLVED {
             return TStatus::Exact;
         }
-        let value = self.r_nodes[r].data.value();
+        // Slot 158 of a renormalise r node (0x93f750) measures the radius of the circle of its radius freedom.
+        let value = self
+            .renormalise_effective_value(r)
+            .unwrap_or_else(|| self.r_nodes[r].data.value());
         let linear = self.globals.resolutions.linear;
         // `comisd L, v` and `jbe` (0x5d5a29): a NaN value is valid. Then `comisd −L, v` and `ja` (0x5d5a37): a value
         // less than −L is not valid. Else `allow_zero_radius` (slot 59).
@@ -57,7 +60,9 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let radius = self.bond_geometry(g).radius(&view);
         self.then_offset_1(g, value - radius);
-        TStatus::Exact
+        // Slot 96 (`value_t_status`): `DCM2_v_node::value_t_status` (0xb856d0) gives 2 for an r node with no variable,
+        // and a renormalise r node (0x93ef60) reads the t status of its radius freedom.
+        self.renormalise_value_t_status(r).unwrap_or(TStatus::Exact)
     }
 
     /// The failure path of `apply_internal` (0x8fd530) for a radius value that `valid_radius` (0x5d5a20) refuses (a

@@ -190,6 +190,10 @@ impl Geometry {
     /// (`internal`, 0x5b06f0) of the copy gives the result of the original, refer to `System::geometry_internal`.
     /// The identity loop of the constructor runs only for a nested copy (+400), which a circle does not have. The
     /// creation number is 0 until `set_creation_number` writes it.
+    ///
+    /// The original (+392) is slot 177 of `parent` (`set_original`): `parent` itself (0x5b0640), or the original of a
+    /// copy (`DCM2_copy_geometry::original`, 0x5b06e0). Thus a copy of a copy points to the root geometry, and the
+    /// erase of the copy between them does not affect it.
     #[must_use]
     pub fn copy_of(parent: &Self, id: Id<Self>) -> Self {
         Self {
@@ -206,7 +210,7 @@ impl Geometry {
             cached: None,
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
-            original: Some(id),
+            original: Some(parent.original.unwrap_or(id)),
             frustum_reads: false,
             answers: None,
             pattern: None,
@@ -421,6 +425,9 @@ pub struct GNode {
     /// in quarter turns. The constructor (0x5e4ee0, the qword +160 at 0x5e505a) writes 0. Refer to
     /// [`super::pp_alignment`].
     pub pp_class: i32,
+    /// The data of a `DCM2_radius_freedom` (0x228 bytes, constructor 0x940fb0, vtable 0xe10570, +528 thru +549), or
+    /// `None` for each other node. Refer to [`super::radius_freedom`].
+    pub radius_freedom: Option<Box<super::radius_freedom::RadiusFreedomData>>,
 }
 
 impl GNode {
@@ -490,6 +497,7 @@ impl GNode {
             angular: None,
             dir_dist_line: None,
             pp_class: 0,
+            radius_freedom: None,
         }
     }
 }
@@ -656,6 +664,9 @@ pub struct RNode {
     /// The original DISTANCE (+256) of a `DCM2_directed_r_node` (0x108 bytes, vtable 0xe110f8), the PATTERN_VALUE of
     /// a dd alignment that `make_directed_r` (0x3bdac0) makes. `None` for each other r node.
     pub directed: Option<Id<DNode>>,
+    /// The fields of a `DCM2_renormalise_r_node` (0x110 bytes, constructor 0x940a80, vtable 0xe0fff8), or `None` for
+    /// each other r node. Refer to [`super::radius_freedom`].
+    pub renormalise: Option<super::radius_freedom::Renormalise>,
 }
 
 impl RNode {

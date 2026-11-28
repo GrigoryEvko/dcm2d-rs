@@ -155,7 +155,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::stack_identicals(stack, null, false)` (0x5fc540, with `DCM2_g_node_util::stack_identicals`,
     /// 0x606310): `g`, then in depth first sequence each node that an identity bond (bit 0 of d +296) with an active
     /// bond connects. The result is the stack in its push sequence: `g` is at the bottom. O(n + b) in the identicals.
-    pub(super) fn ctf_stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn ctf_stack_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut stack = Vec::new();
         let mut flagged = HashSet::new();
         self.ctf_stack_identicals_from(g, &mut flagged, &mut stack);

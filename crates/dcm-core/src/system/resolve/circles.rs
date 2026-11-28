@@ -422,8 +422,13 @@ impl<F: Application> System<F> {
         while i < self.g_nodes[g].radius_bond_counts.0[0] {
             let Some(cur) = h else { break };
             let r = self.radius_bonds[cur].r_node;
-            self.r_nodes[r].s_status[k] = RESOLVED;
             h = self.radius_bonds[cur].links.next();
+            if self.r_renormalised(r) {
+                // Slot 157 of a renormalise r node (0x943460) also passifies its hren node.
+                self.renormalise_resolve(r);
+            } else {
+                self.r_nodes[r].s_status[k] = RESOLVED;
+            }
             i += 1;
         }
     }

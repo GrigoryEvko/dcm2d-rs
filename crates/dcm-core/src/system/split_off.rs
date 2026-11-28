@@ -113,6 +113,10 @@ const D_DRAG_CONSTRUCTION: u32 = 0x1_0000;
 /// The bit 3 of the d node flag word +296: `add_required_parallels` (0x5fdd30) sets it on each new PARALLEL. The
 /// reader is not known.
 const D_REQUIRED_PARALLEL: u32 = 8;
+/// The bit 0 of the d node flag word +296: an identity d node.
+const D_IDENTITY: u32 = 1;
+/// The type bits of the sets (types 7 thru 9 and 26) that `make_split_child` (0x9c06d0) reads at the geometry +28.
+const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The virtual bond type 3 of `virtual_bond_type` (0x9beff0): the pair is not splittable.
 pub const NOT_SPLITTABLE_BOND: i32 = 3;
 /// The virtual bond type 43 of `virtual_bond_type` (0x9beff0) for two points or circles of an object that permits
@@ -485,7 +489,8 @@ impl<F: Application> System<F> {
     ///    its split-off type
     ///    (+1116) is 0, gets [`Self::split_direct_type`]. The first d node that the calls find gives the result. If its
     ///    first bond and its second bond have ends that are splitting equivalent to `a` and `b`, a COINCIDENT gives 6,
-    ///    except between a point and a circle. Each other type gives 0.
+    ///    except between a point and a circle (decompiled line 170). Each other type, and a d node with other ends,
+    ///    gives 0.
     /// 4. With no d node, `position_only_partner` (slot 59) of `a`, then of `b`, gives 3 if it is not null. Else the
     ///    result is 0.
     ///
@@ -498,9 +503,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the branches that no scenario measured: a d node of `direct_type` whose ends are not equivalent to `a` and
-    /// `b`, and a COINCIDENT of `direct_type` between a point and a circle. Also where
-    /// [`Self::split_two_lines_bond_type`] panics.
+    /// Where [`Self::split_two_lines_bond_type`] panics.
     #[must_use]
     pub fn split_virtual_bond_type(
         &self,
@@ -549,10 +552,7 @@ impl<F: Application> System<F> {
         let (g1, g2) = self.split_d_ends(d);
         let eq = |x: Id<GNode>, y: Id<GNode>| self.split_splitting_equivalent(x, y);
         if !((eq(a, g1) && eq(b, g2)) || (eq(a, g2) && eq(b, g1))) {
-            not_ported(
-                "virtual_bond_type with a d node of direct_type whose ends are not equivalent to the pair",
-                0x9b_eff0,
-            );
+            return 0;
         }
         if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
             return 0;
@@ -560,10 +560,7 @@ impl<F: Application> System<F> {
         let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
         let circle = |t: i32| matches!(t, 2 | 12);
         if (circle(t1) && t2 == 0) || (t1 == 0 && circle(t2)) {
-            not_ported(
-                "virtual_bond_type with a COINCIDENT of direct_type between a point and a circle",
-                0x9b_eff0,
-            );
+            return 0;
         }
         ConstraintKind::COINCIDENT.0
     }
@@ -794,30 +791,104 @@ impl<F: Application> System<F> {
         self.split_nodes.children.get(&g).and_then(|c| c.first().copied())
     }
 
-    /// `DCM2_g_node::make_split_child(r, g_new)` (0x9c06d0) of a point or a line `g`: a new child at the head of
-    /// `g_new`. Return the child. O(1).
+    /// `DCM2_g_node::make_split_child(r, g_new)` (0x9c06d0) of `g`: a new child at the head of `g_new`. Return the
+    /// child. O(b) in the bonds and the radius bonds of the identical circles.
     ///
-    /// 1. The g node constructor (0x5e4ee0) with a7 = 1 and a10 = 1: a `DCM2_copy_geometry` around the geometry of
-    ///    `g`, the next creation number of the manager +36, the fixed state 2 (free), and no split parent data.
-    ///    `DCM2_geometry::set_split_node(1)` has no reader in the slice, thus the port does not keep it.
-    /// 2. `DCM2_split_child_data(child, g, false)` (0x9ae470): the child goes to the index 0 of the children of `g`.
-    ///    For a parent that is not in a set: slot 194 (`initialise`), then the identity class and the four
-    ///    equivalence classes (+144 to +163), the bit 2 of +492, and the depth (+272) of the parent. With the manager
-    ///    globals byte +19 the heap key (+264), else the s index data (+256). A parent with a drag status that is not
-    ///    0 gives the child drag data with its drag status (4 becomes 3) and its drag type. The type classes and the
-    ///    direction alignment nodes have no state in the port.
+    /// 1. The class of the child. A spline (type 5) and a conic (type 6) get the node data of their class
+    ///    (`DCM2_spline_g_node_data`, `DCM2_conic_g_node_data`). A node whose slot 304 (`rigid_copy_base`) is not null
+    ///    gets a `DCM2_copy_g_node`: the port has no copy node, thus slot 304 gives null. A node whose node data slot 12
+    ///    (an offset) is true gets the split child of its base curve and a `DCM2_offset_g_node_data`: the port has no
+    ///    offset geometry, thus slot 12 gives `false`. A set (the type bits 0x4000380 of the geometry +28) gets a
+    ///    `DCM2_set_g_node`. Each other node gets a plain child ([`Self::make_plain_split_child`]).
+    /// 2. A fixed radius circle (type 12): `set_type(FIXED_RADIUS_CIRCLE)` and `set_degrees_of_freedom` (0x591230)
+    ///    of the child. The copy has the type of the parent already, thus the two calls write the same values again.
+    /// 3. A circle (type 2) that is `centre_only` (slot 115, [`Self::centre_only`]) stops. Else, with no fixed radius
+    ///    circle in its identicals ([`Self::fixed_radius_identical`]), `radius_freedom(g_new, r, RADIUS)` (0x600210,
+    ///    [`Self::split_radius_freedom`]) of the parent. A radius freedom gives the child a renormalise r node in the
+    ///    list `r` (the system radius list +152 of the split object).
+    /// 4. An ellipse (type 3): the same for `MAJOR_RADIUS` and then for `MINOR_RADIUS`, with no test of slot 115.
     ///
     /// # Panics
     ///
-    /// For a type that is not 0 or 1 (circles, rigid copies, sets, splines, and conics), and for a parent in a set:
-    /// task B.5.
+    /// For a spline, a conic, a set, and a parent in a resolved set (task B.5), and where
+    /// [`Self::split_radius_freedom`] panics.
     fn make_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
-        if !matches!(self.geometry(g).kind.0, 0 | 1) {
-            not_ported("make_split_child of a type that is not a point or a line", 0x9c_06d0);
+        let kind = self.geometry(g).kind;
+        match kind.0 {
+            5 => not_ported(
+                "make_split_child of a spline (DCM2_spline_g_node_data, 0x9c0751)",
+                0x9c_06d0,
+            ),
+            6 => not_ported(
+                "make_split_child of a conic (DCM2_conic_g_node_data, 0x9c07c3)",
+                0x9c_06d0,
+            ),
+            _ => {}
+        }
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            not_ported("make_split_child of a DCM2_set_g_node (0x9c08d0)", 0x9c_06d0);
         }
         if self.g_nodes[g].set.is_some() {
             not_ported("DCM2_split_child_data of a parent in a set", 0x9a_e470);
         }
+        let child = self.make_plain_split_child(p, g, g_new);
+        let radii: &[ConstraintKind] = match kind.0 {
+            12 => {
+                let freedoms = GeometryKind::FIXED_RADIUS_CIRCLE.freedoms();
+                self.geometry_mut(child).kind = GeometryKind::FIXED_RADIUS_CIRCLE;
+                self.geometry_mut(child).type_bit = GeometryKind::FIXED_RADIUS_CIRCLE.type_bit();
+                self.g_nodes[child].freedoms = freedoms;
+                &[]
+            }
+            2 if self.centre_only(g) || self.fixed_radius_identical(g, &mut Vec::new()) => &[],
+            2 => &[ConstraintKind::RADIUS],
+            3 => &[ConstraintKind::MAJOR_RADIUS, ConstraintKind::MINOR_RADIUS],
+            _ => &[],
+        };
+        if !radii.is_empty() {
+            let list = self.system_radius_list(p);
+            for &radius in radii {
+                if let Some(freedom) = self.split_radius_freedom(g, g_new, list, radius) {
+                    self.new_renormalise_r_node(child, freedom, list);
+                }
+            }
+        }
+        child
+    }
+
+    /// `fixed_radius_identical(g, flags)` (0x9b5000): `true` if `g` or a node that a chain of identity d nodes (bit 0
+    /// of +296) joins to it is a fixed radius circle (type 12). `flagged` holds the nodes with the flag. The walk
+    /// reads the first n bonds from the head, with n the active count (+16) at the time of the read. O(n·b) in the
+    /// nodes and the bonds of the chain.
+    fn fixed_radius_identical(&self, g: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> bool {
+        if flagged.contains(&g) {
+            return false;
+        }
+        flagged.push(g);
+        if self.my_set(g).is_some() {
+            return false;
+        }
+        if self.geometry(g).kind == GeometryKind::FIXED_RADIUS_CIRCLE {
+            return true;
+        }
+        let mut next = self.bond_lists[self.g_nodes[g].bonds].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].bond_counts.0[0] {
+            let Some(h) = next else { break };
+            next = self.bonds[h].links.next();
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0
+                && self.fixed_radius_identical(self.bond_partner_g(h), flagged)
+            {
+                return true;
+            }
+            i += 1;
+        }
+        false
+    }
+
+    /// The plain branch of `make_split_child` (0x9c06d0, decompiled lines 155 thru 202) and the split child data of
+    /// a parent that is not a set (`DCM2_split_child_data`, 0x9ae470). Return the child. O(1).
+    fn make_plain_split_child(&mut self, p: Id<Partition>, g: Id<GNode>, g_new: Id<NodeList<GNode>>) -> Id<GNode> {
         let id = self.g_nodes[g].geometry;
         let copy = Geometry::copy_of(&self.geometries[id], id);
         let bonds = self.bond_lists.insert(NodeList::new());
@@ -993,8 +1064,15 @@ impl<F: Application> System<F> {
     ///    implied copy ([`super::plan::PlanState::copy_bond_loops`]).
     /// 6. A `DCM2_temp_view_model_mode(3, true)` for the steps 7 and 8.
     /// 7. `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured): no d node seed.
-    /// 8. `parallel_as_well(o, true)` ([`Self::split_parallel_as_well`]) gives `None` (measured), thus no copy of a
-    ///    PARALLEL.
+    /// 8. `parallel_as_well(o, true)` ([`Self::split_parallel_as_well`]). With no such PARALLEL, nothing more occurs.
+    /// 9. Else (decompiled lines 104 thru 198), if `d` itself has no PARALLEL as well: the second end of `d` gets a
+    ///    new flag, and `flood_equivalence_angles(flag, false, null)` (0x5edbc0) floods from the first end. A flood
+    ///    that gets to a node with the flag (a chain of angles between the two ends) stops the function.
+    /// 10. `collect_constraint_loops(2)`, then slot 253 of the copy (`add_implied_parallel(D, true, &out, false,
+    ///     NOT_SPECIFIED, true)`, [`Self::add_implied_parallel_slot`]). A new PARALLEL gets the loop "copy_parallel"
+    ///     with the PARALLEL of o if the loops of the kind 2 are permitted (the port keeps it with the loops of
+    ///     `copy_bond`), and the bit 3 of +296 (the bit of `add_required_parallels`). `collection_of_partial_resolving_allowed`
+    ///     gives `false`, thus no d node seed.
     ///
     /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the COINCIDENT cn 11 and cn 12 between two points (the
     /// copies cn 67 and cn 68 with 2 rows, the property bits 7, and the flag word 0x101), the copy cn 68 of a copy
@@ -1003,8 +1081,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps that no scenario of the port measured: an original with the drag construction bit, and an
-    /// original with a PARALLEL as well (the copy of the PARALLEL and the loop "copy_parallel").
+    /// For an original with the drag construction bit (no scenario of the port measured it), and where
+    /// [`Self::add_implied_parallel_slot`] panics.
     fn copy_bond(&mut self, p: Id<Partition>, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> Id<DNode> {
         let original = self.d_original(d);
         let kind = self.d_nodes[original].kind;
@@ -1019,11 +1097,26 @@ impl<F: Application> System<F> {
         if self.collect_constraint_loops(p, 0) {
             self.partitions[p].plan.copy_bond_loops.push([d, copy]);
         }
-        if self.split_parallel_as_well(original).is_some() {
-            not_ported(
-                "copy_bond of a d node with a PARALLEL as well (copy_parallel)",
-                0x9b_52f0,
-            );
+        let Some(parallel) = self.split_parallel_as_well(original) else {
+            return copy;
+        };
+        if self.split_parallel_as_well(d).is_none() {
+            let (g1, g2) = self.split_d_ends(d);
+            let mut flagged = vec![g2];
+            let looped = flagged.contains(&g1) || {
+                flagged.push(g1);
+                self.flood_equivalence_angles_from(g1, &mut flagged, None)
+            };
+            if looped {
+                return copy;
+            }
+        }
+        let loops = self.collect_constraint_loops(p, 2);
+        if let Some(implied) = self.add_implied_parallel_slot(copy, list, true, false, true) {
+            if loops {
+                self.partitions[p].plan.copy_bond_loops.push([parallel, implied]);
+            }
+            self.d_nodes[implied].flags |= D_REQUIRED_PARALLEL;
         }
         copy
     }
@@ -1090,26 +1183,17 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::check_split_equivalents(g_new)` (0x5ff0b0) of a parent after the split. O(n·b) in the class of
     /// `g`.
     ///
-    /// A point gets `check_identical_circle_radii` (0x5fca60), which acts only on the circles of the splitting
-    /// equivalence class of the point. A line gets [`Self::check_line_set_parallels`].
+    /// A point, a circle, and a fixed radius circle (the bits 0, 2, and 12 of 4101) get
+    /// `check_identical_circle_radii` (0x5fca60, [`Self::check_identical_circle_radii`]), which acts only on the
+    /// circles of the splitting equivalence class. A line gets [`Self::check_line_set_parallels`].
     ///
     /// # Panics
     ///
-    /// For a circle, or a circle in the class of a point: task B.5. Also where
-    /// [`Self::check_line_set_parallels`] panics.
+    /// Where [`Self::check_line_set_parallels`] panics.
     pub(super) fn check_split_equivalents(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
-            0 => {
-                if self
-                    .split_equivalent_class(g)
-                    .into_iter()
-                    .any(|x| matches!(self.geometry(x).kind.0, 2 | 12))
-                {
-                    not_ported("check_identical_circle_radii of a circle", 0x5f_ca60);
-                }
-            }
+            0 | 2 | 12 => self.check_identical_circle_radii(g),
             1 => self.check_line_set_parallels(g),
-            2 | 12 => not_ported("check_identical_circle_radii in check_split_equivalents", 0x5f_ca60),
             _ => {}
         }
     }
@@ -1214,12 +1298,12 @@ impl<F: Application> System<F> {
     /// The walk reads all bonds of `g` from the head, other than the bond `from`. A passive bond (+52) of a d node with
     /// no bit 2 of +296 goes to the next bond. A d node with a type that is not 4 or 5 also goes. A partner with the
     /// flag gives the result `true` (a loop of angles), which `add_required_parallels` does not read. A partner with
-    /// no flag gets it, and the flood continues from it with the other bond of the d node as `from`.
+    /// no flag gets it, and the flood continues from it with the other bond of the d node as `from`. A renormalised d
+    /// node (slot 82) goes on only if slot 270 gives `true` ([`Self::renormalise_implies_perpendicular`]).
     ///
     /// # Panics
     ///
-    /// For a renormalised d node of the type 4 or 5 (slot 82 is 1, and slot 270 of `DCM2_renormalise_d_node` is not
-    /// measured).
+    /// Where [`Self::renormalise_implies_perpendicular`] panics.
     fn flood_equivalence_angles_from(
         &self,
         g: Id<GNode>,
@@ -1238,11 +1322,8 @@ impl<F: Application> System<F> {
             if !matches!(self.d_nodes[d].kind.0, 4 | 5) {
                 continue;
             }
-            if self.split_nodes.renormalised.contains_key(&d) {
-                not_ported(
-                    "flood_equivalence_angles over a renormalised d node of the type 4 or 5",
-                    0x5e_09f0,
-                );
+            if self.split_nodes.renormalised.contains_key(&d) && !self.renormalise_implies_perpendicular(d) {
+                continue;
             }
             let pair = self.bonds[h]
                 .pair
@@ -1438,13 +1519,14 @@ impl<F: Application> System<F> {
     /// A marker with no double bond gives the result of [`Self::verify_double_bond`]. For an R2 with 2 constraints:
     /// c1 and c2 are the ends of R2, and p1 and p2 are the ends of its partner R1 (slot 162).
     ///
-    /// 1. `try_to_free_radius(c1)` (0x9b13f0), the walk of `split_check_free_radius`.
-    /// 2. Two active bonds of c1 to c2 of the type 43, from the head, give 2 (R2 is one of them). Else the same count
-    ///    for p1 and p2.
+    /// 1. `try_to_free_radius(c1)` (0x9b13f0, `split_free_radius`).
+    /// 2. Two active bonds of c1 of the type 43 whose other end is the second end c2 of R2, from the head, give 2 (R2
+    ///    is one of them). Else the same count for p1 and the second end p2 of R1.
     /// 3. Else `resolvable_if_split(c1)` or `resolvable_if_split(p1)` (0x903920, with an alt:
     ///    [`Self::mark_resolved_with_alt`]) gives 1.
-    /// 4. Else the result is 2 minus `DCM2_scale_or_affine(c1, p1, null, null, null, null)`.
-    /// 5. `reset_freed_radius(c1)`, which has the walk of step 1.
+    /// 4. Else the result is 2 minus `DCM2_scale_or_affine(c1, p1, null, null, null, null)`
+    ///    (`scale_or_affine_searches` with the two starts).
+    /// 5. `reset_freed_radius(c1)` (0x9b1270), after each result of the steps 2 thru 4.
     ///
     /// Measured in `x2_comsol_polygon` (step 538, abort 2651): the R2 cn 90 between cn 45 and cn 48, and the R2 cn 82
     /// between cn 39 and cn 40, of the type 43 with 2 rows. For each one, no count gives 2,
@@ -1452,8 +1534,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps that no scenario of the port measured: two bonds of the type 43 (the result 2 of step 2) and
-    /// `DCM2_scale_or_affine` (step 4). Also where [`Self::mark_resolved_with_alt`] panics.
+    /// Where [`Self::mark_resolved_with_alt`] and the searches of `DCM2_scale_or_affine` panic.
     pub fn verify_double_bond_in(&mut self, p: Id<Partition>, marker: Id<GNode>) -> i32 {
         if self.split_nodes.one_point_markers.contains_key(&marker) {
             return 0;
@@ -1465,7 +1546,7 @@ impl<F: Application> System<F> {
         let r1 = self.split_nodes.renormalised[&r2].partner;
         let (c1, c2) = self.split_d_ends(r2);
         let (p1, p2) = self.split_d_ends(r1);
-        self.split_check_free_radius(c1);
+        self.split_free_radius(c1, true);
         let two_translation_bonds = |this: &Self, a: Id<GNode>, b: Id<GNode>| {
             this.split_active_bonds(a)
                 .into_iter()
@@ -1475,36 +1556,29 @@ impl<F: Application> System<F> {
                 .nth(1)
                 .is_some()
         };
-        if two_translation_bonds(self, c1, c2) || two_translation_bonds(self, p1, p2) {
-            not_ported("verify_double_bond with two bonds of the type 43", 0x9b_1570);
-        }
-        if !self.resolvable_if_split(p, c1) && !self.resolvable_if_split(p, p1) {
-            not_ported("DCM2_scale_or_affine in verify_double_bond", 0x9b_1570);
-        }
-        self.split_check_free_radius(c1);
-        1
+        let result = if two_translation_bonds(self, c1, c2) || two_translation_bonds(self, p1, p2) {
+            2
+        } else if self.resolvable_if_split(p, c1) || self.resolvable_if_split(p, p1) {
+            1
+        } else {
+            2 - i32::from(self.scale_or_affine_searches(&[c1, p1], None))
+        };
+        self.split_free_radius(c1, false);
+        result
     }
 
     /// The type that `DCM2_d_node::measured_value` (slot 92, 0x409f90) measures for the d node `d`: DISTANCE for a
     /// renormalised d node of the type 43, else the type of `d`. O(1).
     ///
     /// A renormalised d node has no own slot 92. Its type 43 is not 0 or 38, thus slot 92 calls `DCM2_dm_distance`
-    /// (0x395570) with the circle root +244, as a DISTANCE does. Measured in `c8_rectangle` (step 85): the value of a
-    /// type 43 between two points is the value of the DISTANCE between the same points (2.0017828312112855).
-    ///
-    /// # Panics
-    ///
-    /// For a renormalised d node of the type 43 with an end that is not a point (the circles of a translation bond,
-    /// task B.5).
+    /// (0x395570) with the circle root +244, as a DISTANCE does, also between two circles. Measured in `c8_rectangle`
+    /// (step 85): the value of a type 43 between two points is the value of the DISTANCE between the same points
+    /// (2.0017828312112855). The measure of a DISTANCE between two circles is the part of the caller.
     #[must_use]
     pub fn measured_kind(&self, d: Id<DNode>) -> ConstraintKind {
         let kind = self.d_nodes[d].kind;
         if kind.0 != TRANSLATION_BOND || !self.split_nodes.renormalised.contains_key(&d) {
             return kind;
-        }
-        let (a, b) = self.split_d_ends(d);
-        if self.geometry(a).kind != GeometryKind::POINT || self.geometry(b).kind != GeometryKind::POINT {
-            not_ported("the measured value of a type 43 between circles", 0x40_9f90);
         }
         ConstraintKind::DISTANCE
     }
@@ -1515,22 +1589,23 @@ impl<F: Application> System<F> {
         (self.bonds[h1].g_node, self.bonds[h2].g_node)
     }
 
-    /// `try_to_free_radius(g, flag)` (0x9b13f0) and `reset_freed_radius(g, flag)` (0x9b1270) in the slice. O(n·b) in
-    /// the nodes and the bonds of the class of `g`.
+    /// `try_to_free_radius(g, flag)` (0x9b13f0) with `free`, and `reset_freed_radius(g, flag)` (0x9b1270) without it.
+    /// O(n·b) in the nodes and the bonds of the class of `g`.
     ///
-    /// The two functions have the same walk: `g` gets the flag of the call, then each active radius bond (+176) whose
-    /// r node is renormalised (slot 82) gets slot 164 (free the radius) or slot 165 (reset it). Then each active bond
-    /// from the head with a splitting equivalence, no second visit ([`EquivalentWalk::second_visit`]), and a partner
-    /// with no flag of the call gives the walk of the partner. The walk frees no radius, because no node of the class
-    /// has a radius bond.
+    /// The two functions have the same walk: `g` gets the flag of the call, then each of the first n radius bonds
+    /// (+176, n the counter +16 at each read) whose r node is renormalised (slot 82) gets slot 164
+    /// ([`Self::renormalise_set_preview_free_flags`]) or slot 165 ([`Self::renormalise_reset_preview_free_flags`]).
+    /// Then each of the first n bonds from the head with a splitting equivalence, no second visit
+    /// ([`EquivalentWalk::second_visit`]), and a partner with no flag of the call gives the walk of the partner. The
+    /// flag of the call leaves `g` at the end, thus only the nodes of the path have it.
     ///
     /// # Panics
     ///
-    /// For a node of the class with radius bonds, and for a d node that keeps the flag of `second_visit` after the
-    /// walk (refer to [`Self::split_all_equivalent`]): task B.5.
-    fn split_check_free_radius(&self, g: Id<GNode>) {
+    /// For a d node that keeps the flag of `second_visit` after the walk (refer to [`Self::split_all_equivalent`]):
+    /// task B.5.
+    fn split_free_radius(&mut self, g: Id<GNode>, free: bool) {
         let mut walk = EquivalentWalk::default();
-        self.split_free_radius_walk(g, &mut walk);
+        self.split_free_radius_walk(g, free, &mut walk);
         if !walk.visited.is_empty() {
             not_ported(
                 "try_to_free_radius with a d node that keeps the flag of second_visit",
@@ -1539,21 +1614,37 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The recursion of [`Self::split_check_free_radius`]. O(n·b) in the class.
-    fn split_free_radius_walk(&self, g: Id<GNode>, walk: &mut EquivalentWalk) {
-        if self.g_nodes[g].radius_bond_counts.0[1] != 0 {
-            not_ported("try_to_free_radius of a node with a radius bond", 0x9b_13f0);
-        }
+    /// The recursion of [`Self::split_free_radius`]. O(n·b) in the class.
+    fn split_free_radius_walk(&mut self, g: Id<GNode>, free: bool, walk: &mut EquivalentWalk) {
         walk.path.push(g);
-        for h in self.split_active_bonds(g) {
+        if let Some(list) = self.g_nodes[g].radius_bonds {
+            let mut next = self.radius_bond_lists[list].head();
+            let mut i = 0;
+            while i < self.g_nodes[g].radius_bond_counts.0[0] {
+                let Some(h) = next else { break };
+                next = self.radius_bonds[h].links.next();
+                let r = self.radius_bonds[h].r_node;
+                if self.r_renormalised(r) {
+                    if free {
+                        self.renormalise_set_preview_free_flags(r);
+                    } else {
+                        self.renormalise_reset_preview_free_flags(r);
+                    }
+                }
+                i += 1;
+            }
+        }
+        let mut next = self.bond_lists[self.g_nodes[g].bonds].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].bond_counts.0[0] {
+            let Some(h) = next else { break };
+            next = self.bonds[h].links.next();
             let d = self.bonds[h].d_node;
-            if !self.splitting_equivalence(d) || walk.second_visit(d) {
-                continue;
-            }
             let partner = self.bond_partner_g(h);
-            if !walk.path.contains(&partner) {
-                self.split_free_radius_walk(partner, walk);
+            if self.splitting_equivalence(d) && !walk.second_visit(d) && !walk.path.contains(&partner) {
+                self.split_free_radius_walk(partner, free, walk);
             }
+            i += 1;
         }
         walk.path.pop();
     }
@@ -1577,12 +1668,15 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// `resolvable_at_split(g, other)` (0x9b17e0): with the radius of `g` free, `rigid_copy_base` (slot 304) gives
-    /// null, thus the result is [`Self::resolvable_if_split`] of `g` or of `other`. The node data of the slice has no
-    /// offset node (slot 12), thus no regenerated parametric test follows. O(n).
+    /// `resolvable_at_split(g, other)` (0x9b17e0): `try_to_free_radius(g)` ([`Self::split_free_radius`]). Then
+    /// `rigid_copy_base` (slot 304) gives null, thus the result is [`Self::resolvable_if_split`] of `g` or of
+    /// `other`. The node data of the slice has no offset node (slot 12), thus no regenerated parametric test
+    /// follows. Then `reset_freed_radius(g)`. O(n).
     pub(super) fn resolvable_at_split(&mut self, p: Id<Partition>, g: Id<GNode>, other: Id<GNode>) -> bool {
-        self.split_check_free_radius(g);
-        self.resolvable_if_split(p, g) || self.resolvable_if_split(p, other)
+        self.split_free_radius(g, true);
+        let result = self.resolvable_if_split(p, g) || self.resolvable_if_split(p, other);
+        self.split_free_radius(g, false);
+        result
     }
 
     /// `DCM2_two_point_marker::verify(list, sets)` (slot 369, 0x9b2120) of `marker`. O(n²) for the searches.
@@ -1629,9 +1723,12 @@ impl<F: Application> System<F> {
                 None => self.resolvable_at_split(p, c2, p2),
             };
             if !found {
-                self.split_check_free_radius(c1);
-                self.split_check_free_radius(c2);
-                if !self.scale_or_affine([c1, p1, c2, p2], sets) {
+                self.split_free_radius(c1, true);
+                self.split_free_radius(c2, true);
+                let scalable = self.scale_or_affine([c1, p1, c2, p2], sets);
+                self.split_free_radius(c1, false);
+                self.split_free_radius(c2, false);
+                if !scalable {
                     // The return of the decompiled lines 133 to 144: no move of the classes.
                     let hit = |x: Id<GNode>| x == c2 || x == c1;
                     let a_off = !m.split_a || hit(m.a);
@@ -1755,23 +1852,25 @@ impl<F: Application> System<F> {
     ///    - An active bond of a splitting equivalence: the d node goes (`DCM2_depth_root_seed_list::erasing`, which
     ///      has no seed in the port, then slot 21). Measured: the copies of `copy_bond`.
     ///    - A system PARALLEL with the bit 3 of +296 (`add_required_parallels`), no bit 12, not in the auto dimension
-    ///      list (+2912, empty in the port), and ends of one identity class (+144, not 0): the d node goes.
+    ///      list (+2912, empty in the port), and ends of one identity class (+144, not 0): the d node goes in the same
+    ///      way. It is a system d node of the system dimension list (+144).
     ///    - Each other bond moves to p (`DCM2_split::move_h_to_g_node`, 0x9bef00). The help point references (+256,
     ///      +264) of the d node have no state in the port.
-    /// 3. The head of step 1 goes to the head again. The radius bonds of c with a renormalised r node: c has none.
-    /// 4. c leaves the children of its parent. Then the erase (slot 21) of c.
+    /// 3. The head of step 1 goes to the head again.
+    /// 4. The r node of the head of the radius bonds (+176) of c, until the list is empty: a renormalised r node
+    ///    (slot 82) gets slot 159 (`renormalise_r_node`, 0x944710, the node itself) and
+    ///    [`Self::renormalise_remove_and_erase`]. The loop of the original reads the head again after each step, thus
+    ///    an r node that is not renormalised stops it never.
+    /// 5. c leaves the children of its parent. Each child of c (`child(k)` from the index 0) gets p as its parent
+    ///    (`DCM2_split_child_data::set_parent`, 0x9b0670) and goes to the index 0 of the children of p
+    ///    (`add_child`, 0x9ae2e0). The references +256 and +264 of the d nodes of the bonds of the child have no state
+    ///    in the port. c has no active cf node. Then the erase (slot 21) of c.
     ///
     /// # Panics
     ///
-    /// For c with children (the move of the children to p) or radius bonds, for the erase of a required PARALLEL or of
-    /// an application d node, and for the dependents of a spline (the types 15 and 24): task B.5.
+    /// For a radius bond of c whose r node is not renormalised (the loop of the original does not stop), for the
+    /// erase of an application d node, and for the dependents of a spline (the types 15 and 24): task B.5.
     fn unsplit_member(&mut self, c: Id<GNode>, p: Id<GNode>) {
-        if self.split_nodes.children.get(&c).is_some_and(|x| !x.is_empty()) {
-            not_ported("DCM2_split_child_data::unsplit of a child with children", 0x9a_f9e0);
-        }
-        if self.g_nodes[c].radius_bond_counts.0[1] != 0 {
-            not_ported("DCM2_split_child_data::unsplit with a radius bond", 0x9a_f9e0);
-        }
         let head = if self.g_nodes[p].bond_counts.0[0] > 0 {
             self.bond_lists[self.g_nodes[p].bonds].head()
         } else {
@@ -1779,22 +1878,16 @@ impl<F: Application> System<F> {
         };
         while let Some(h) = self.bond_lists[self.g_nodes[c].bonds].head() {
             let d = self.bonds[h].d_node;
-            if !self.bonds[h].passive && self.splitting_equivalence(d) {
+            if (!self.bonds[h].passive && self.splitting_equivalence(d)) || self.split_required_parallel(d) {
                 if !self.d_nodes[d].app.is_null() {
                     not_ported(
-                        "the erase of an application splitting equivalence in DCM2_split_child_data::unsplit",
+                        "the erase of an application d node in DCM2_split_child_data::unsplit",
                         0x9a_f9e0,
                     );
                 }
                 self.split_nodes.copies.remove(&d);
                 self.erase_between_fixed(d);
                 continue;
-            }
-            if self.split_required_parallel(d) {
-                not_ported(
-                    "the erase of a required PARALLEL in DCM2_split_child_data::unsplit",
-                    0x9a_f9e0,
-                );
             }
             if matches!(self.d_nodes[d].kind.0, 15 | 24) {
                 not_ported("DCM2_split_child_data::unsplit of the types 15 and 24", 0x9a_f9e0);
@@ -1804,10 +1897,26 @@ impl<F: Application> System<F> {
         if let Some(head) = head {
             move_to_head(&mut self.bonds, &mut self.bond_lists, head);
         }
+        while let Some(list) = self.g_nodes[c].radius_bonds
+            && let Some(h) = self.radius_bond_lists[list].head()
+        {
+            let r = self.radius_bonds[h].r_node;
+            if !self.r_renormalised(r) {
+                not_ported(
+                    "DCM2_split_child_data::unsplit with a radius bond that is not renormalised",
+                    0x9a_f9e0,
+                );
+            }
+            self.renormalise_remove_and_erase(r);
+        }
         if let Some(parent) = self.split_nodes.parent.remove(&c)
             && let Some(children) = self.split_nodes.children.get_mut(&parent)
         {
             children.retain(|&x| x != c);
+        }
+        for k in self.split_nodes.children.remove(&c).unwrap_or_default() {
+            self.split_nodes.parent.insert(k, p);
+            self.split_nodes.children.entry(p).or_default().insert(0, k);
         }
         self.erase_plain_g_node(c);
     }
@@ -1835,6 +1944,124 @@ impl<F: Application> System<F> {
     fn flood_equivalence_angles(&self, g: Id<GNode>) -> bool {
         let mut flagged = vec![g];
         self.flood_equivalence_angles_from(g, &mut flagged, None)
+    }
+
+    /// `DCM2_renormalise_d_node::implies_perpendicular()` (slot 270, 0x416b00) of the renormalised d node `d`. O(n + b)
+    /// in the nodes and the bonds of the walk.
+    ///
+    /// 1. Ends g1 and g2 that are not two lines, or a type that is not 5 (PERPENDICULAR), give `false`.
+    /// 2. Two fixed lines (+140 is 0) that are not dragged directly (`being_dragged_directly(false)`) give `true`.
+    /// 3. Else a `DCM2_find_perpendicular_data` with the second end of the partner of `d` (+312) as its target. g1
+    ///    and g2 get the flag of the data, and the walk `all_connected(start, data, null, true, false)` starts from the
+    ///    first end of the partner ([`Self::find_perpendicular_walk`]). The result is the byte +40: the walk got to
+    ///    the target.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::find_perpendicular_walk`] panics.
+    fn renormalise_implies_perpendicular(&self, d: Id<DNode>) -> bool {
+        let (g1, g2) = self.split_d_ends(d);
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(g1) || !line(g2) || self.d_nodes[d].kind != ConstraintKind::PERPENDICULAR {
+            return false;
+        }
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED && !self.being_dragged_directly(g, false);
+        if fixed(g1) && fixed(g2) {
+            return true;
+        }
+        let partner = self.split_nodes.renormalised[&d].partner;
+        let (start, target) = self.split_d_ends(partner);
+        let mut walked = BTreeSet::from([g1, g2]);
+        let mut found = false;
+        self.find_perpendicular_walk(start, target, None, &mut walked, &mut found);
+        found
+    }
+
+    /// The walk of `DCM2_g_node_util::all_connected` (0x60cc00, `DCM2_g_node_data::all_connected`, 0x5df9b0) with a
+    /// `DCM2_find_perpendicular_data` (vtable 0xd8c398). `walked` holds the nodes with the flag of the data. O(n + b)
+    /// in the nodes and the bonds of the walk.
+    ///
+    /// A node with the flag stops the walk. Else the node gets the flag and `g_hit` (0x26b850): the target sets
+    /// `found` and stops, and each other node goes on (`my_set` is null in the port). Then:
+    ///
+    /// 1. `all_con_hn` (0x5df770): each bond from the head other than `arriving`. `d_hit` (0x26a1a0) needs a d node
+    ///    with the bit 2 of +296 or two active bonds, that is not renormalised (slot 82), of the type 4 or 5. A hit
+    ///    walks to the node of the other bond, with that bond as the arriving bond.
+    /// 2. The children, the parent, the position-only partner, the computing object, the set, the renormalise r
+    ///    nodes, and the cf nodes: the slots of the data give 0. The radius bonds have no variable and no equal size.
+    ///    The offset list (+192) is null in the port.
+    /// 3. Each bond of the list from the head with a renormalised d node: `renormalised_bond_hit` (0x26a1f0) of a
+    ///    type 5 gives the end of the partner (slot 162) on the same side (the second end for the second bond), and
+    ///    the walk goes to it with no arriving bond.
+    ///
+    /// # Panics
+    ///
+    /// For a d node in a set (slot 262), a d node with a variable, and a curve length with its two ends on one node
+    /// (task B.5).
+    fn find_perpendicular_walk(
+        &self,
+        g: Id<GNode>,
+        target: Id<GNode>,
+        arriving: Option<Id<Bond>>,
+        walked: &mut BTreeSet<Id<GNode>>,
+        found: &mut bool,
+    ) {
+        if !walked.insert(g) {
+            return;
+        }
+        if g == target {
+            *found = true;
+            return;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        for &h in &bonds {
+            if Some(h) == arriving {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            if self.internal_to_set(d) {
+                not_ported(
+                    "all_con_hn of a d node in a set (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+            if self.v_variable_g(super::nodes::VNode::D(d)).is_some() {
+                not_ported(
+                    "all_con_hn of a d node with a variable (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let node = &self.d_nodes[d];
+            let active = !self.bonds[h].passive && !self.bonds[pair].passive;
+            let hit = (node.flags & D_BETWEEN_FIXED != 0 || active)
+                && !self.split_nodes.renormalised.contains_key(&d)
+                && matches!(node.kind.0, 4 | 5);
+            if !hit {
+                continue;
+            }
+            let partner = self.bonds[pair].g_node;
+            if partner != g {
+                self.find_perpendicular_walk(partner, target, Some(pair), walked, found);
+            } else if node.kind.0 == 25 {
+                not_ported(
+                    "all_con_hn of a curve length on one node (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+        }
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            let Some(r) = self.split_nodes.renormalised.get(&d) else {
+                continue;
+            };
+            if self.d_nodes[d].kind != ConstraintKind::PERPENDICULAR {
+                continue;
+            }
+            let (first, second) = self.split_d_ends(r.partner);
+            let next = if self.d_nodes[d].bonds[1] == h { second } else { first };
+            self.find_perpendicular_walk(next, target, None, walked, found);
+        }
     }
 
     /// `DCM2_g_node::erase()` (slot 21, 0x5fb5b0) of a split child or a marker with no bond: the node leaves its
@@ -2318,28 +2545,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_double_bond_of_the_square_stops_at_the_unmeasured_steps() {
+    fn the_double_bond_of_the_square_gives_2_with_no_resolvable_end_and_with_two_translation_bonds() {
         let (mut s, p) = square();
         let main = s.main;
         let (_, marker) = split_square(&mut s, p, SplitKind::WithoutAngles);
         let r2 = s.split_nodes.markers[&marker].split;
         assert_eq!((s.d_nodes[r2].kind.0, s.d_nodes[r2].rows), (super::TRANSLATION_BOND, 2));
-        let message = |result: std::thread::Result<i32>| {
-            let payload = result.expect_err("the port stops");
-            payload.downcast_ref::<String>().cloned().unwrap_or_default()
-        };
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond(marker)));
-        assert!(message(stop).contains("verify_double_bond of a double bond"));
-        // No end resolves: the next step is `DCM2_scale_or_affine`.
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond_in(main, marker)));
-        assert!(message(stop).contains("DCM2_scale_or_affine in verify_double_bond"));
-        // A second bond of the type 43 between the children gives the result 2 of the original.
+        let payload = stop.expect_err("the port stops");
+        let message = payload.downcast_ref::<String>().cloned().unwrap_or_default();
+        assert!(message.contains("verify_double_bond of a double bond"));
+        // No end resolves, and the searches of `DCM2_scale_or_affine` from the two corners find no subdiagram: 2 − 0.
         let [h1, h2] = s.d_nodes[r2].bonds;
         let (c1, c2) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
+        let r1 = s.split_nodes.renormalised[&r2].partner;
+        let p1 = s.bonds[s.d_nodes[r1].bonds[0]].g_node;
+        assert!(!s.scale_or_affine_searches(&[c1, p1], None));
+        assert_eq!(s.verify_double_bond_in(main, marker), 2);
+        // A second bond of the type 43 between the children also gives the result 2, with no search.
         let list = s.partitions[main].system_dimensions;
         s.make_unpruned_constraint(c1, c2, ConstraintKind(super::TRANSLATION_BOND), list);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.verify_double_bond_in(main, marker)));
-        assert!(message(stop).contains("two bonds of the type 43"));
+        assert_eq!(s.verify_double_bond_in(main, marker), 2);
     }
 
     #[test]
@@ -2437,15 +2663,14 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "whose ends are not equivalent to the pair")]
-    fn a_direct_d_node_with_other_ends_is_not_ported() {
+    fn a_direct_d_node_with_other_ends_gives_the_bond_type_0() {
         let (mut s, p) = square();
         let mut split = square_split(&s, p, SplitKind::WithAngles);
         for (i, class) in [5, 6, 7, 8].into_iter().enumerate() {
             s.g_nodes[p[i]].classes[1] = class;
         }
         split.components[0].split_off = 0;
-        let _ = s.split_virtual_bond_type(&split, false, 0, 1, p[1], p[3]);
+        assert_eq!(s.split_virtual_bond_type(&split, false, 0, 1, p[1], p[3]), 0);
     }
 
     /// The square after `split_off_components` of the object `kind`: the split, its marker, and the flags.
@@ -2501,13 +2726,14 @@ pub(crate) mod tests {
         for d in [m.split, r1] {
             assert_eq!(s.measured_kind(d), crate::model::kinds::ConstraintKind::DISTANCE);
         }
-        // A d node of the model keeps its type, and a type 43 between a point and a line stops the port.
+        // A d node of the model keeps its type, and a type 43 between two circles also measures as a DISTANCE.
         let h = bond_of(&s, p[1], 10);
         let d = s.bonds[h].d_node;
         assert_eq!(s.measured_kind(d), s.d_nodes[d].kind);
-        s.geometry_mut(m.a).kind = GeometryKind::LINE;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.measured_kind(m.split)));
-        assert!(stop.is_err());
+        for g in [m.a, m.b] {
+            s.geometry_mut(g).kind = GeometryKind::CIRCLE;
+        }
+        assert_eq!(s.measured_kind(m.split), ConstraintKind::DISTANCE);
     }
 
     /// The ring of the split of the square has R1 and R2. `free_subgraph` of R2 clears its byte +320 and prunes R1

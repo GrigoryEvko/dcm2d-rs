@@ -959,7 +959,8 @@ impl<F: Application> System<F> {
         self.r_an_angle(r)
     }
 
-    /// The rows of an r node: `DCM2_r_node::n_constraints()` (slot 64, 0x93dd30) gives 1. O(1).
+    /// The rows of an r node: `DCM2_r_node::n_constraints()` (slot 64, 0x93dd30) gives 1. A renormalise r node has its
+    /// own slot 64 ([`Self::renormalise_n_constraints`]). O(r).
     ///
     /// # Panics
     ///
@@ -967,6 +968,9 @@ impl<F: Application> System<F> {
     /// locks. The port does not make such a node.
     #[must_use]
     pub fn r_n_constraints(&self, r: Id<RNode>) -> i32 {
+        if let Some(rows) = self.renormalise_n_constraints(r) {
+            return rows;
+        }
         let kind = self.r_nodes[r].kind.0;
         assert!(
             !(32..=34).contains(&kind),
