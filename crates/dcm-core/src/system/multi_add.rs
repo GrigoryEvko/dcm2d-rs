@@ -256,12 +256,14 @@ impl<F: Application> System<F> {
     /// the rigidity. The type 13 has no curve distance flag and no value. Thus the refresh that is not full changes
     /// nothing, and the full refresh clears the directed record (0x385520), the dd alignment state (0x3856b0), and the
     /// half spaces (0x3850e0). The parents of g3 and g4 are different, thus the half spaces use the rules of the type
-    /// 0.
+    /// 0. A permitted half space asks `equal_distance_half_space(ad, ag3, ag4, h1, h2)` through the wrapper
+    /// `dimension_half_space` (0x560f50). Measured in `cb_equal_distance_half_space`: the second pair (point, line)
+    /// gives the call with a null h1, after the call of the first pair.
     ///
     /// # Panics
     ///
-    /// If the d node has no g3 or g4, for a help point (the refresh `update_hp_cache`, task G.7), and for a permitted
-    /// half space (the callback `equal_distance_half_space` of the wrapper 0x560f50, task B.4).
+    /// If the d node has no g3 or g4, for a help point (the refresh `update_hp_cache`, task G.7), and for a half space
+    /// answer that is not 0 (refer to `equal_distance_half_spaces` of `dimension_edit`).
     pub(crate) fn update_internal_data_cache(&mut self, d: Id<DNode>, full: bool) {
         let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
             panic!("the internal dimension data of the d node {d:?} needs g3 and g4");
@@ -278,14 +280,17 @@ impl<F: Application> System<F> {
             return;
         }
         let want = self.half_space_rule(g3, g4, help);
-        assert!(
-            !want.0 && !want.1,
-            "the callback equal_distance_half_space of the wrapper 0x560f50 comes with task B.4"
-        );
+        let mut half_spaces = [0, 0];
+        if want.0 || want.1 {
+            let (ad, a3, a4) = (self.d_nodes[d].app, self.geometry(g3).app, self.geometry(g4).app);
+            let (r1, r2) =
+                super::dimension_edit::equal_distance_half_spaces(self.app.equal_distance_half_space(ad, a3, a4, want));
+            half_spaces = [if want.0 { r1.0 } else { 0 }, if want.1 { r2.0 } else { 0 }];
+        }
         if let Some(data) = self.d_nodes[d].internal.as_deref_mut() {
             data.directed = None;
             data.dd_alignment_state = 0;
-            data.half_spaces = [0, 0];
+            data.half_spaces = half_spaces;
         }
     }
 
@@ -464,10 +469,31 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "equal_distance_half_space")]
-    fn an_equal_distance_with_a_line_stops_at_its_half_space_callback() {
+    fn an_equal_distance_with_a_line_asks_the_half_space_of_the_line() {
         let mut s = system();
         s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
+        s.app.take_log();
+        let d = s.add_d4(AppPtr::from_addr(10), g[0], g[1], g[2], g[3]).unwrap();
+        // The pair (point 1, point 2) permits no half space. The pair (line 3, point 4) permits the half space of the
+        // line, thus the internal dimension data asks for it.
+        let asked: Vec<String> = s
+            .app
+            .take_log()
+            .into_iter()
+            .filter(|line| line.contains("half_space"))
+            .collect();
+        assert_eq!(asked, ["equal_distance_half_space(10, 3, 4, (true, false))"]);
+        assert_eq!(s.d_nodes[d].internal.as_ref().unwrap().half_spaces, [0, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_process_equal_distance_half_spaces (0x465020)")]
+    fn a_half_space_answer_of_an_equal_distance_stops() {
+        let mut s = system();
+        s.app.shapes.insert(4, Shape::Point([2.0, 1.0]));
+        s.app.half_space_answer = Some(1);
         let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
         s.app.dimensions.insert(10, (DType::EqualDistance, 0.0));
         let _ = s.add_d4(AppPtr::from_addr(10), g[0], g[1], g[2], g[3]);

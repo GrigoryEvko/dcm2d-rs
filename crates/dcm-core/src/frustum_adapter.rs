@@ -17,7 +17,7 @@ use d3u::journal::{Call, Journaller};
 use dcm_frustum::FIELDS;
 use dcm_frustum::app::{
     Application, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, VariableValues,
+    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_frustum::app::{CurveValues, Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
@@ -1056,6 +1056,32 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
+/// The callbacks of [`ValueOutput`]. The core calls none of them yet: the arc length d node (type 31) stops by name in
+/// `add_d3`, before the original calls `winding_angle_start_value`.
+impl<F: Application> AppFrustum<F> {
+    pub(crate) fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
+        self.unported("DCM_equal_distance_dimension_point_update");
+        self.app.equal_distance_dimension_point_update(d, g1, g2, point);
+    }
+
+    pub(crate) fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
+        self.unported("DCM_dimension_parameters_update");
+        self.app.dimension_parameters_update(d, values);
+    }
+
+    pub(crate) fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
+        self.unported("DCM_equal_distance_dimension_parameter_update");
+        self.app.equal_distance_dimension_parameter_update(value, d, g1, g2);
+    }
+
+    /// `DCM2_application_frustum::winding_angle_new_value(value, ad)` (0x550130, frustum slot 98). The original calls
+    /// it in `DCM2_arc_length_d_node::output_winding_angle` (0x283c30) after a solve, if the winding angle changed.
+    pub(crate) fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
+        self.unported("DCM_winding_angle_new_value");
+        self.app.winding_angle_new_value(value, d);
+    }
+}
+
 /// Implement each callback trait for the adapter: each trait method calls the method of the adapter with the same name.
 macro_rules! forward {
     ($($trait:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* })*) => {$(
@@ -1126,6 +1152,12 @@ forward! {
         fn scale_transform(value: f64, g: AppPtr);
         fn bi_scale_transform(value1: f64, value2: f64, g: AppPtr);
         fn size_transform(g: AppPtr, value: f64);
+    }
+    ValueOutput {
+        fn equal_distance_dimension_point_update(d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]);
+        fn dimension_parameters_update(d: AppPtr, values: [f64; 2]);
+        fn equal_distance_dimension_parameter_update(value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr);
+        fn winding_angle_new_value(value: f64, d: AppPtr);
     }
     Ellipses {
         fn ellipse_center(g: AppPtr) -> [f64; 2];
@@ -1213,7 +1245,7 @@ forward! {
 #[cfg(test)]
 mod tests {
     /// The callback traits that `Application` holds.
-    const TRAITS: [&str; 13] = [
+    const TRAITS: [&str; 14] = [
         "Parametrics",
         "Offsets",
         "GeometryRead",
@@ -1221,6 +1253,7 @@ mod tests {
         "DimensionRead",
         "Resolution",
         "GeometryOutput",
+        "ValueOutput",
         "StatusOutput",
         "Control",
         "Equations",

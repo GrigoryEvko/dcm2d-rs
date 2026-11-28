@@ -11,7 +11,7 @@ use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput,
 };
-use dcm_frustum::app::{Offsets, Parametrics};
+use dcm_frustum::app::{Offsets, Parametrics, ValueOutput};
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -69,6 +69,9 @@ pub struct TestApp {
     /// The help point of each (dimension pointer, geometry pointer): the answer of `dimension_point`. A pair with no
     /// point gives `DCM_FALSE`. `dimension_point_update` changes it.
     pub dimension_points: RefCell<HashMap<(usize, usize), [f64; 2]>>,
+    /// The answer of `equal_distance_half_space` for each wanted half space, or `None` for the default 0
+    /// (`DCM_HALF_SPACE_NOT_SPECIFIED`)
+    pub half_space_answer: Option<i32>,
 }
 
 impl TestApp {
@@ -249,6 +252,9 @@ impl Parametrics for TestApp {}
 /// Refer to the impl of [`Parametrics`].
 impl Offsets for TestApp {}
 
+/// The core calls no output of this trait yet: each method is the default of the trait, the same as a null field.
+impl ValueOutput for TestApp {}
+
 /// The query callbacks record their call and give the default answer of the library.
 impl Resolution for TestApp {
     fn dd_alignment(&self, d: AppPtr) -> ffi::DCM_alignment {
@@ -289,6 +295,22 @@ impl Resolution for TestApp {
             g2.addr()
         ));
         (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
+    }
+    fn equal_distance_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        self.record(format!(
+            "equal_distance_half_space({}, {}, {}, {want:?})",
+            d.addr(),
+            g1.addr(),
+            g2.addr()
+        ));
+        let answer = ffi::DCM_half_space(self.half_space_answer.unwrap_or(0));
+        (answer, answer)
     }
 }
 

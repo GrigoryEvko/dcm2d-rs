@@ -1,0 +1,25 @@
+{
+  "name": "cb_winding_angle",
+  "description": "CB.X1: an ARC_LENGTH of 1 between the fixed point 2 and the free point 3 on the fixed unit circle 1. The add and the refresh of the solve call winding_angle_start_value, which gives 0 (DCM_FALSE). The output after the solve calls winding_angle_new_value with the angle 1 of the arc.",
+  "callbacks": [
+    "winding_angle_start_value",
+    "winding_angle_new_value"
+  ],
+  "geometry": [
+    { "id": 1, "circle": { "center": [0.0, 0.0], "radius": 1.0 } },
+    { "id": 2, "point": [1.0, 0.0] },
+    { "id": 3, "point": [0.0, 1.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1] },
+    { "id": 11, "type": "DCM_COINCIDENT", "geometry": [3, 1] },
+    { "id": 12, "type": "DCM_ARC_LENGTH", "value": 1.0, "geometry": [2, 3, 1] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

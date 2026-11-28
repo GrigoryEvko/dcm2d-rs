@@ -623,8 +623,9 @@ pub trait Offsets {
 /// The library tells the application a new help point or a new parameter of a dimension: the members of group
 /// [`crate::groups::Group::ValueOutput`] with a default function of no effect.
 ///
-/// The core calls no method of this trait yet. Thus [`Application`] does not include it. The task that ports the
-/// first caller adds it.
+/// [`Application`] includes this trait (task CB.X1). The core calls no method of it yet: the callers in the original
+/// are the arc length d node (`output_winding_angle`, 0x283c30) and the help point and parameter outputs, and the port
+/// stops by name before them.
 pub trait ValueOutput {
     /// Give the new help point of an EQUAL_DISTANCE dimension on two geometries. Field
     /// `equal_distance_dimension_point_update` (27), default 0x540f20 (no effect).
@@ -1014,7 +1015,7 @@ pub trait Patterns {
     }
 }
 
-/// All callback groups that the solver core calls. Each type that implements the eleven traits implements this
+/// All callback groups that the solver core calls. Each type that implements the fourteen traits implements this
 /// trait.
 pub trait Application:
     GeometryRead
@@ -1022,6 +1023,7 @@ pub trait Application:
     + DimensionRead
     + Resolution
     + GeometryOutput
+    + ValueOutput
     + StatusOutput
     + Control
     + Equations
@@ -1039,6 +1041,7 @@ impl<T> Application for T where
         + DimensionRead
         + Resolution
         + GeometryOutput
+        + ValueOutput
         + StatusOutput
         + Control
         + Equations
