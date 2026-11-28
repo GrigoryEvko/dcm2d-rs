@@ -10,6 +10,11 @@
 //!   (0x987ec0) gives the g node of the other bond.
 //! - One COINCIDENT with a fixed help parameter at each clamped end (`add_implied_control_point_cois`, 0x9a0450).
 //!
+//! A spline with the dependence `INTERP` makes no DEPENDENCE of a control point. Each `G_COI` condition gets a
+//! DEPENDENCE between the spline and its point, and a COINCIDENT with the help parameter of the condition, fixed at an
+//! end of the spline (`process_interp_dependent`, 0x627ab0). Then the fast spline solver (refer to
+//! [`super::spline_fast`]).
+//!
 //! `gdb` measured the system dimension list of `b3_comsol_spline` after the first `process_spline_g_nodes`, from the
 //! head: PARAMETER_VALUE (46, creation 9), COINCIDENT (6, creation 8, flags +296 = 0x30), PARAMETER_VALUE (7),
 //! COINCIDENT (6), then the four DEPENDENCE nodes with the creation numbers 5, 4, 3, and 2 (rows 1, +296 = 0, and the
@@ -19,10 +24,16 @@
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::spline_fast::FastSplineSolver;
+use super::spline_interp::G_COI;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::help_parameter::{HelpParameter, ParameterEnd};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
+
+/// `DCM_BS_DEPENDENCE_INTERP`: slot 52 (`an_interp_dependent_spline`, 0x987ed0) gives `true` for it.
+const INTERP: i32 = 1;
 
 /// The type bits of a set geometry (0x4000380): `process_splines` walks the members of such a node (slot 26).
 const SET_TYPE_BITS: u32 = 0x400_0380;
@@ -140,11 +151,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_spline_g_node_data::process_spline(a1, D)` (0x9a07a0) of the spline `g`. O(n²) in the n control points
-    /// (the search for a repeated control point), plus the bonds of the control points.
+    /// (the search for a repeated control point), plus the bonds of the control points and the conditions.
     ///
     /// The steps for a spline with the dependence `CP`, not in a rigid set, and with no t node:
     ///
-    /// 1. The fast spline solver of the last call (+384) is deleted. The port never makes one.
+    /// 1. The fast spline solver of the last call (+384) is deleted.
     /// 2. With the mask bit `CP_G_NODES`: each control g node that has no DEPENDENCE gets one, in the sequence of the
     ///    array (refer to [`Self::make_control_point_dependence`]). A repeated control g node gets the bond of its
     ///    first info. A `DCM2_flag` marks the nodes during the loop.
@@ -153,32 +164,25 @@ impl<F: Application> System<F> {
     ///    with control vectors has only null control points.
     /// 4. `internal_refresh(true)` (refer to [`Self::internal_refresh_spline`]), then
     ///    [`Self::add_implied_control_point_cois`].
-    /// 5. `add_internal_interpolation_conditions` (0x99fbe0) and `order_interpolation_conditions` (0x98c950) act only
-    ///    on the interpolation conditions (+344): the port stops for the dependence `INTERP` and for a spline with
-    ///    conditions. `create_cp_dependence_bonds`
-    ///    (0x99ff70) returns for the dependence `CP`. Then [`Self::create_parametric_dependence_bonds`] and
-    ///    `create_fast_spline_solver` (0x98f360): `spline_attributes_ok` (0x9abd00) is false for the dependence `CP`
-    ///    (slot 52, `an_interp_dependent_spline`), thus +384 stays null (measured in `b3_comsol_spline`). For the
-    ///    dependence `INTERP`, +384 is not null: `gdb` measured a fast solver on the `InterpolationCurve` of
-    ///    `x2_comsol_spline` in `apply_shape_change` (0x99b250).
+    /// 5. The steps of the label 11: refer to [`Self::process_spline_conditions`]. For the dependence `CP`,
+    ///    `spline_attributes_ok` (0x9abd00) is false (slot 52, `an_interp_dependent_spline`), thus +384 stays null
+    ///    (measured in `b3_comsol_spline`).
+    ///
+    /// A spline with the dependence `INTERP` (slot 52 is the base function, +40 is 1) that is not in a rigid set goes
+    /// from step 1 directly to step 5: no DEPENDENCE of a control point, no refresh, and no implied COINCIDENT.
+    /// `gdb` measured each `process_spline` of `x2_comsol_spline` (twelve calls, eight of them on the
+    /// `InterpolationCurve`): the `INTERP` calls take this path.
     ///
     /// # Panics
     ///
-    /// For the dependence `INTERP`, for a spline in a rigid set or with t nodes, for a periodic spline, for a null
-    /// control point, and for the stops of the called functions (task B.3).
+    /// For a spline with t nodes, for a periodic spline, for a null control point, and for the stops of the called
+    /// functions (task B.3). The port has no rigid set, thus the arm of a spline in a rigid set does not occur.
     fn process_spline(&mut self, g: Id<GNode>, _a1: Id<NodeList<GNode>>, d: Id<NodeList<DNode>>) {
         let p = self.partition_of(g);
         let spline = self.spline(g);
         let (mask, dependence, limited) = (spline.mask, spline.dependence, spline.limits.limited);
+        self.spline_mut(g).fast_solver = None;
         let cp_type = self.control_point_type(g);
-        assert!(
-            dependence != 1,
-            "process_spline (0x9a07a0) of a spline with the dependence INTERP comes with task B.3"
-        );
-        assert!(
-            spline.conditions.is_empty(),
-            "add_internal_interpolation_conditions (0x99fbe0) in process_spline (0x9a07a0) comes with task B.3"
-        );
         assert!(
             !self.use_t_nodes(p),
             "process_spline (0x9a07a0) with t nodes comes with task B.3"
@@ -187,6 +191,10 @@ impl<F: Application> System<F> {
             limited,
             "process_spline (0x9a07a0) of a periodic spline comes with task B.3"
         );
+        if dependence == INTERP {
+            self.process_spline_conditions(g, cp_type, d);
+            return;
+        }
         if mask & super::spline::bits::CP_G_NODES != 0 {
             self.make_dependence_bonds(g, d);
         }
@@ -206,7 +214,240 @@ impl<F: Application> System<F> {
         }
         self.internal_refresh_spline(g);
         self.add_implied_control_point_cois(g, d);
+        self.process_spline_conditions(g, cp_type, d);
+    }
+
+    /// The steps of the label 11 of `process_spline` (0x9a07a0) of the spline `g` with the control point type
+    /// `cp_type`, in the list `d`. O(m + b) in the m conditions and the b bonds of `g`.
+    ///
+    /// 1. [`Self::add_internal_interpolation_conditions`].
+    /// 2. If the spline has a condition list (+344) and `cp_type` is not 0: `DCM2_ic_node_list::process(null)`
+    ///    (0x628580), refer to [`Self::process_interp_conditions`].
+    /// 3. `order_interpolation_conditions` (0x98c950): [`super::spline_interp::interpolation_order`] into +360.
+    /// 4. [`Self::create_cp_dependence_bonds`], [`Self::create_parametric_dependence_bonds`], and
+    ///    [`Self::create_fast_spline_solver`].
+    fn process_spline_conditions(&mut self, g: Id<GNode>, cp_type: i32, d: Id<NodeList<DNode>>) {
+        self.add_internal_interpolation_conditions(g);
+        if !self.spline(g).conditions.is_empty() && cp_type != 0 {
+            self.process_interp_conditions(g, d);
+        }
+        let order = super::spline_interp::interpolation_order(&self.spline(g).conditions);
+        self.spline_mut(g).condition_order = order;
+        self.create_cp_dependence_bonds(g);
         self.create_parametric_dependence_bonds(g);
+        self.create_fast_spline_solver(g);
+    }
+
+    /// `DCM2_spline_g_node_data::add_internal_interpolation_conditions()` (0x99fbe0) of the spline `g`. O(m²) in the m
+    /// conditions (each group walks to its end).
+    ///
+    /// Only the dependence `INTERP` acts. From each condition that starts a group, the group holds the conditions that
+    /// follow in the list with a parameter t where |t − t0| is not more than (10 tol) (|t0| + 1), with t0 the parameter
+    /// of the first condition and `tol` the relative resolution (manager globals +104). The compare is `comisd` with
+    /// `ja`, thus a NaN goes into the group. A group with an odd sum of freedoms ([`super::spline_interp::n_dof`])
+    /// gets an internal condition (`CURVATURE`, `DERIV1_DIR`, or `DERIV1_LEN`, with the duration `REFRESH_ONLY`).
+    /// Then the array +352 holds the conditions in the sequence of the list: the port keeps the conditions in that
+    /// sequence.
+    ///
+    /// `gdb` measured the eight calls of `x2_comsol_spline`: four `G_COI` conditions (two freedoms each) at four
+    /// parameters give no internal condition.
+    ///
+    /// # Panics
+    ///
+    /// For a group with an odd number of freedoms: the internal condition comes with task B.3.
+    fn add_internal_interpolation_conditions(&self, g: Id<GNode>) {
+        let spline = self.spline(g);
+        if spline.dependence != INTERP {
+            return;
+        }
+        let conditions = &spline.conditions;
+        let tol = self.globals.resolutions.relative;
+        let mut start = 0;
+        while start < conditions.len() {
+            let t0 = conditions[start].parameter;
+            let limit = 10.0 * tol * (t0.abs() + 1.0);
+            let end = (start + 1..conditions.len())
+                .find(|&i| !crate::branch::jbe((conditions[i].parameter - t0).abs(), limit))
+                .unwrap_or(conditions.len());
+            let freedoms: i32 = conditions[start..end]
+                .iter()
+                .map(|c| super::spline_interp::n_dof(c.kind))
+                .sum();
+            assert!(
+                freedoms % 2 == 0,
+                "the internal condition of add_internal_interpolation_conditions (0x99fbe0) at the parameter {t0} \
+                 comes with task B.3"
+            );
+            start = end;
+        }
+    }
+
+    /// `DCM2_ic_node_list::process(null)` (0x628580) of the conditions of the spline `g`, in the sequence of the list:
+    /// each condition gets the byte +217 = 0, then [`Self::process_interp_dependent`] if slot 52 of its spline
+    /// (`an_interp_dependent_spline`) gives `true`, else `process_cp_dependent` (0x6274f0). O(m) in the m conditions,
+    /// plus the bonds of `g` for each condition.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with the dependence `CP`: `process_cp_dependent` comes with task B.3.
+    fn process_interp_conditions(&mut self, g: Id<GNode>, d: Id<NodeList<DNode>>) {
+        assert!(
+            self.spline(g).dependence == INTERP,
+            "process_cp_dependent (0x6274f0) of the conditions of a spline with the dependence CP comes with task B.3"
+        );
+        for i in 0..self.spline(g).conditions.len() {
+            self.process_interp_dependent(g, i, d);
+        }
+    }
+
+    /// `DCM2_ic_node::process_interp_dependent()` (0x627ab0) of the condition `i` of the spline `g`, with the system
+    /// dimension list `d`, for a `G_COI` condition with the duration `ALWAYS` or 3 and no t node. O(b) in the bonds of
+    /// `g`.
+    ///
+    /// 1. `make_var_interp_d_node` (0x622080) returns at once, because the two v nodes (+112, +120) are null: the add
+    ///    of the port stops for an interpolation v node.
+    /// 2. The g node of the condition (+104) is the point. The spline and the point are in no set, thus
+    ///    `DCM2_g_node::make_constraint(point, DEPENDENCE, D, null, false, null, true, NOT_SPECIFIED, 3, false)`
+    ///    (0x5f0ff0, [`Self::make_unpruned_constraint`]): the spline is the dependent. Its first bond goes to +152.
+    /// 3. The end test: the spline has limits (slot 66) and the parameter t is less than lo + a, or more than hi − a,
+    ///    with the parametric accuracy a (slot 187). The two compares are `comisd` with `jbe` and `setnbe`, thus a
+    ///    NaN gives no end.
+    /// 4. `coincident_to(point)` (0x5f2150) of the spline is false: a `DCM2_help_point_dimension` of the type 6 with a
+    ///    `DCM2_help_parameter(spline, t)` (0x61ca10, the base t with no map to the limits), the COINCIDENT d node of
+    ///    the spline and the point at the head of `D`, `just_constructed`, slot 51 (`initialise(0, true, false)`), and
+    ///    the bit 0x200 of +228 (refer to [`Self::make_help_coincident`]). Its first bond goes to +176.
+    /// 5. At an end, `DCM2_h_node::make_fixed_parameter(0, false, false)` (0x85a5a0) on that bond
+    ///    ([`Self::make_fixed_parameter`]).
+    ///
+    /// `gdb` measured the 32 calls of `x2_comsol_spline`: each condition gives the DEPENDENCE (15) and the COINCIDENT
+    /// (6), and the two end conditions (the parameters 0.0 and 1.0) give the PARAMETER_VALUE (46) of the fixed
+    /// parameter. `coincident_to` is false in each call.
+    ///
+    /// # Panics
+    ///
+    /// For a condition that is not `G_COI` (an internal point, a line, or a variable), for another duration (an
+    /// internal point on the spline), and for a point that is already coincident to the spline (`fixed_parameter_at`
+    /// and `has_defined_parameter`), task B.3.
+    fn process_interp_dependent(&mut self, g: Id<GNode>, i: usize, d: Id<NodeList<DNode>>) {
+        let c = self.spline(g).conditions[i];
+        assert!(
+            c.kind == G_COI,
+            "process_interp_dependent (0x627ab0) of a condition of the type {} comes with task B.3",
+            c.kind
+        );
+        assert!(
+            matches!(c.duration, 1 | 3),
+            "process_interp_dependent (0x627ab0) of a G_COI condition with the duration {} (a point on the spline) \
+             comes with task B.3",
+            c.duration
+        );
+        let point = c.g_node.expect("check_data gives a g node for each G_COI condition");
+        let dependence = self.make_unpruned_constraint(g, point, ConstraintKind::DEPENDENCE, d);
+        let bond = self.d_nodes[dependence].bonds[0];
+        self.spline_mut(g).conditions[i].dependence = Some(bond);
+        let t = c.parameter;
+        let limits = self.spline(g).limits;
+        let accuracy = limits.accuracy(self.globals.resolutions.relative);
+        let at_end = limits.limited
+            && (!crate::branch::jbe(limits.lo + accuracy, t) || !crate::branch::jbe(t, limits.hi - accuracy));
+        assert!(
+            !self.coincident_to(g, point),
+            "process_interp_dependent (0x627ab0) of a point that is coincident to its spline comes with task B.3"
+        );
+        let mut help = HelpParameter::new(false);
+        help.base = t;
+        let node = self.make_help_coincident(g, point, help, d);
+        let h = self.d_nodes[node].bonds[0];
+        self.spline_mut(g).conditions[i].coincidence = Some(h);
+        if at_end {
+            self.make_fixed_parameter(h, 0);
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::create_cp_dependence_bonds(D)` (0x99ff70) of the spline `g`. O(n + b) in the n control
+    /// points and the b bonds of `g`.
+    ///
+    /// Only the dependence `INTERP` acts. The flag of the function is set if a COINCIDENT bond of `g` goes to a spline
+    /// with the dependence `CP` (the types 40 and 42 read `star_partner`). Then each control point that is not null,
+    /// and each null control point with the flag, gets a `DCM2_cp_dependence_d_node` (0x31e8d0), with a new internal
+    /// point for a null control point. A periodic spline has n − (order − 1) such control points.
+    ///
+    /// `gdb` measured the eight calls of the `InterpolationCurve` of `x2_comsol_spline`: no
+    /// `DCM2_cp_dependence_d_node`.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 40 or 42 (`star_partner`), and for a control point that gets a
+    /// `DCM2_cp_dependence_d_node` (task B.3).
+    fn create_cp_dependence_bonds(&self, g: Id<GNode>) {
+        if self.spline(g).dependence != INTERP {
+            return;
+        }
+        let mut coincident_cp_spline = false;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind;
+            assert!(
+                !matches!(kind.0, 40 | 42),
+                "star_partner of the type {} in create_cp_dependence_bonds (0x99ff70) comes with task B.3",
+                kind.0
+            );
+            if kind != ConstraintKind::COINCIDENT {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.geometry(other).kind == GeometryKind::SPLINE && self.spline(other).dependence != INTERP {
+                coincident_cp_spline = true;
+                break;
+            }
+        }
+        for j in 0..self.spline(g).control_nodes.len() {
+            let cp = self.control_point(g, j);
+            assert!(
+                cp.is_none() && !coincident_cp_spline,
+                "the DCM2_cp_dependence_d_node (0x31e8d0) of the control point {j} in create_cp_dependence_bonds \
+                 (0x99ff70) comes with task B.3"
+            );
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::create_fast_spline_solver()` (0x98f360) of the spline `g`. O(m) in the m conditions.
+    ///
+    /// The solver of the last call (+384) is deleted. `spline_attributes_ok` (0x9abd00) is true for the dependence
+    /// `INTERP` (slot 52) with `splines_450` false, limits (slot 70), no rational curve (slot 139, `spline_rational`),
+    /// and no control point with the freedom `FIXED` (`control_point_freedom`, 0x990d90, gives `FREE` for the
+    /// dependence `INTERP`). Then the solver and [`FastSplineSolver::initialise`] with the order of the spline (slot
+    /// 140) and the number of control points (+328).
+    fn create_fast_spline_solver(&mut self, g: Id<GNode>) {
+        let tol = self.globals.resolutions.relative;
+        let spline = self.spline_mut(g);
+        spline.fast_solver = None;
+        let attributes_ok = spline.dependence == INTERP
+            && !super::spline_interp::SPLINES_450
+            && spline.limits.limited
+            && !spline.curve.rational;
+        if attributes_ok {
+            let (order, n) = (spline.curve.degree + 1, spline.control_nodes.len());
+            spline.fast_solver = FastSplineSolver::initialise(&spline.conditions, order, n, tol);
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::clean_up()` (0x988910) of the spline `g`, which `DCM2_g_node::clean_up` (0x5fb440)
+    /// calls as slot 43 of the node data. O(m) in the m conditions.
+    ///
+    /// The array +360 goes. The internal conditions (the byte +218) are erased: the port makes none. The array +352
+    /// gets the remaining conditions again. Then `DCM2_ic_node::clean_up` (0x622410) of each condition writes null into
+    /// +144 thru +199, thus the DEPENDENCE (+152) and the COINCIDENT (+176) of the condition go. A list with no
+    /// condition is deleted. The fast solver (+384) stays.
+    ///
+    /// `gdb` measured each call of `x2_comsol_spline`: `clean_up_nodes` (0x640ac0) calls `null_system_pointers` and then
+    /// this function on each spline of the partition, from a `reset` of `erase_node` or of `merge`.
+    pub(crate) fn spline_clean_up(&mut self, g: Id<GNode>) {
+        let spline = self.spline_mut(g);
+        spline.condition_order.clear();
+        for c in &mut spline.conditions {
+            c.dependence = None;
+            c.coincidence = None;
+        }
     }
 
     /// The loop of the mask bit `CP_G_NODES` in `process_spline` (0x9a07a0): a DEPENDENCE between the spline `g` and
@@ -410,19 +651,40 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the root of a spline in slot 51 (task B.3).
     fn make_implied_coincident(&mut self, g: Id<GNode>, cp: Id<GNode>, t: f64, d: Id<NodeList<DNode>>) {
-        let node = self.construct_plain_d_node(g, cp, ConstraintKind::COINCIDENT, d);
-        self.just_constructed(node);
         let limits = self.spline(g).limits;
         let tol = self.globals.resolutions.relative;
+        let mut help = HelpParameter::new(false);
+        help.new_parameter(t, limits, tol);
+        let node = self.make_help_coincident(g, cp, help, d);
+        let h = self.d_nodes[node].bonds[0];
+        self.make_fixed_parameter(h, 0);
+    }
+
+    /// The COINCIDENT d node of the spline `g` and the point `cp` with an internal help point dimension that holds
+    /// the help parameter `help` on the spline, at the head of the list `d`: the steps that `make_coincident`
+    /// (0x9a0300) and `process_interp_dependent` (0x627ab0) share. O(1).
+    ///
+    /// The port makes the d node with no dimension (`construct_plain_d_node`) and `just_constructed`. Then the end of
+    /// the spline (the first bond) gets the help parameter, and the source of the help point (the dimension +136)
+    /// gets the same help parameter. Then slot 51 (`initialise_new_d_node`). Refer to
+    /// [`Self::make_implied_coincident`] for the sequence.
+    fn make_help_coincident(
+        &mut self,
+        g: Id<GNode>,
+        cp: Id<GNode>,
+        help: HelpParameter,
+        d: Id<NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let node = self.construct_plain_d_node(g, cp, ConstraintKind::COINCIDENT, d);
+        self.just_constructed(node);
         let data = &mut self.d_nodes[node].data;
-        let mut end = crate::model::help_parameter::ParameterEnd::new(false);
-        end.help.new_parameter(t, limits, tol);
-        data.help_point_source[0] = Some(end.help);
+        let mut end = ParameterEnd::new(false);
+        end.help = help;
+        data.help_point_source[0] = Some(help);
         data.parameters[0] = Some(end);
         data.help_points[0] = true;
         self.initialise_new_d_node(node);
-        let h = self.d_nodes[node].bonds[0];
-        self.make_fixed_parameter(h, 0);
+        node
     }
 
     /// The internal path of `DCM2_dimension_data::update_hp_cache(end, a2)` (0x386960, decompiled lines 45 to 53) for

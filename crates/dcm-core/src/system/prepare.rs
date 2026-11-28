@@ -899,9 +899,11 @@ impl<F: Application> System<F> {
                 );
                 // `remove_chains` (0x2d98a0) frees the chain array (+248), then 0x5fb440 writes null into the
                 // computing object (+304) of a node that it does not erase.
-                // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`.
+                // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`. Then
+                // 0x5fb440 calls slot 43 of the node data (`DCM2_spline_g_node_data::clean_up`).
                 if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
                     self.spline_null_system_pointers(g);
+                    self.spline_clean_up(g);
                 }
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();
