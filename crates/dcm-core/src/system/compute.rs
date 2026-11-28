@@ -22,6 +22,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::enums::HalfSpace;
 
+pub use self::renormalised::LoaderWrites;
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
@@ -29,8 +30,6 @@ use crate::compute::ComputeArgs;
 use crate::construct::bond::{BondData, BondGlobals, effective_type};
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::measure::residual::d_node_effective_value;
-use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::geometry::GeometryValue;
@@ -325,14 +324,33 @@ impl<F: Application> System<F> {
     /// holds a copy of the dimension data. A root function writes the copy, thus the caller writes it back with
     /// [`Self::store_bond_roots`].
     ///
-    /// The slice uses these values of the d node slots: `is_a_minimum` (slot 122, 0x68275d) is
-    /// [`Self::is_a_minimum`], `compute_dimension_data` (slot 170) gives the dimension data, and `directed_vector`
-    /// (slot 157) is [`Self::d_directed_vector`]. A renormalised d node stops (`stop_at_renormalised_data`).
+    /// The loader of a renormalised d node and of a d node with an equal distance handler writes the system with a
+    /// value. For these d nodes the caller uses [`Self::load_into_bond_writes`] and then
+    /// [`Self::load_written_into_bond`] (refer to the module `compute::renormalised`).
     ///
     /// # Panics
     ///
-    /// If the geometry that moves is an ellipse (task B.3), or for a half space that is not a value of the enum.
+    /// For a d node whose loader writes, with a value. Also as [`Self::load_written_into_bond`].
     pub fn load_into_bond(&self, h: Id<Bond>, with_value: bool) -> (BondData<'_>, bool) {
+        let w = self.loader_reads(h, with_value);
+        self.load_written_into_bond(h, with_value, &w)
+    }
+
+    /// The loader of a bond after its writes ([`Self::load_into_bond_writes`]): the steps of `load_into_bond`
+    /// (0x682450) after slot 156, with the result `w` of the writes.
+    ///
+    /// The slice uses these values of the d node slots: slot 156 (`effective_value`) is the result in `w`,
+    /// `is_a_minimum` (slot 122, 0x68275d) is [`Self::is_a_minimum`], and `directed_vector` (slot 157) is
+    /// [`Self::d_directed_vector`]. The constructor of the bond data reads the own dimension data of `w` (the
+    /// dimension end +8). With a value, +16 then gets the data of slot 170 (0x68264a, [`Self::compute_dimension_data`])
+    /// from `w`: for a renormalised d node, the data of the active member of its ring.
+    ///
+    /// # Panics
+    ///
+    /// If the geometry that moves is an ellipse (task B.3), and for a half space that is not a value of the enum. Also
+    /// if `w` is the result of the writes of a different bond or of a different `with_value`, or if a write changed
+    /// the data of slot 170 after the writes (for example the writes of a second bond).
+    pub fn load_written_into_bond(&self, h: Id<Bond>, with_value: bool, w: &LoaderWrites) -> (BondData<'_>, bool) {
         let g = self.bonds[h].g_node;
         let f = self.partner(h);
         let d = self.bonds[h].d_node;
@@ -355,52 +373,41 @@ impl<F: Application> System<F> {
             return self.load_ert_star_into_bond(h, with_value);
         }
         self.stop_at_override(d, 326);
-        self.stop_at_renormalised_data(d, "load_into_bond (0x682450)");
+        let w = self.checked_loader_writes(h, with_value, w);
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
         let (e1, e2) = (self.bonds[dn.bonds[0]].g_node, self.bonds[dn.bonds[1]].g_node);
-        let (mut ok, mut v) = (true, 0.0);
-        if with_value {
-            // Slot 156 takes the two geometries in the order of the ends of the d node.
-            let ev = d_node_effective_value(
-                &dn.data,
-                CircleRoot(dn.circle_roots[1]),
-                &self.value_in_view(e1),
-                &self.value_in_view(e2),
-                globals.linear,
-            );
-            (ok, v) = (ev.valid, ev.value);
-        }
+        let (ok, v) = if with_value {
+            w.effective
+                .expect("the loader writes of a bond with a value hold the result of slot 156")
+        } else {
+            (true, 0.0)
+        };
         let (gg, fg) = (self.bond_geometry(g), self.bond_geometry(f));
         let first_end = h == dn.bonds[0];
         let lines = self.geometry(e1).kind == GeometryKind::LINE && self.geometry(e2).kind == GeometryKind::LINE;
-        let mut b = if lines && effective_type(dn.data.kind) == ConstraintKind::DISTANCE {
+        // The constructor reads the own data (the dimension end +8) and slot 40 gives the half spaces: the own data
+        // before the writes of slot 170.
+        let own = w.own;
+        let mut b = if lines && effective_type(own.kind) == ConstraintKind::DISTANCE {
             let view = globals.view;
             let d1 = gg.line_direction(&view, true, true);
             let d2 = fg.line_direction(&view, true, true);
             let w = fg.line_base_point(&view) - gg.line_base_point(&view);
             let dot = (d1.x * d2.x) + (d1.y * d2.y);
             let cross = d1.cross(w);
-            let [h1, h2] = line_distance_half_spaces(dot, cross, globals.angular, globals.linear, dn.data.half_spaces);
+            let [h1, h2] = line_distance_half_spaces(dot, cross, globals.angular, globals.linear, own.half_spaces);
             BondData::with_half_spaces(
                 Some(gg),
                 Some(fg),
-                Some(dn.data),
+                Some(own),
                 first_end,
                 [half_space(h1), half_space(h2)],
                 v,
                 globals,
             )
         } else {
-            BondData::with_root(
-                Some(gg),
-                Some(fg),
-                Some(dn.data),
-                first_end,
-                dn.circle_roots[1],
-                v,
-                globals,
-            )
+            BondData::with_root(Some(gg), Some(fg), Some(own), first_end, dn.circle_roots[1], v, globals)
         };
         b.n_constraints = dn.rows;
         b.minimum = self.is_a_minimum(d);
@@ -409,6 +416,11 @@ impl<F: Application> System<F> {
             // 0x682450, decompiled lines 234 to 247: +129 is 1 for a CONCENTRIC, else slot 82 (0x3fe240, `false`).
             // With a value: +88 gets the result of `effective_value`, +72 gets +64, and +80 gets `solved_value`.
             self.stop_at_override(d, 82);
+            assert!(
+                !self.split_nodes.renormalised.contains_key(&d),
+                "slot 82 of a renormalised d node (0x3fe3a0, the result 1) in the ellipse branch of load_into_bond \
+                 (0x682450) comes with task B.3"
+            );
             b.to_centre = dn.kind == ConstraintKind::CONCENTRIC;
             if with_value {
                 b.value_valid = ok;
@@ -417,38 +429,15 @@ impl<F: Application> System<F> {
             }
         }
         b.circle_root = dn.circle_roots[0];
+        if with_value {
+            // LABEL_19 (0x682644): +16 gets slot 170, the data of the active member of the ring of a renormalised d node.
+            b.dimension = Some(w.data);
+        }
         if with_value && dn.rows > 1 {
             b.directed = self.d_directed_vector(d, b.order);
         }
         b.offset_offset = dn.flags & 4 != 0;
         (b, ok)
-    }
-
-    /// The stop of a reader of the dimension data of a `DCM2_renormalise_d_node` that reads the data of the d node.
-    /// O(log n) in the renormalised d nodes.
-    ///
-    /// The class overrides slot 170 (`compute_dimension_data`, 0x401180): the data of the d node if +320 is set, else
-    /// of its partner (+312) if the partner has +320, else of the d node. For the first two cases, without bit 2 of
-    /// d node +296, `DCM2_g_g_root` (0x613cd0) on the first bond of that d node writes its roots first. The class also
-    /// overrides slot 156 (`effective_value`, 0x403ae0): the own value (+336) with the byte +344, else
-    /// `DCM2_dm_measured_value` between the ends of the partner (or of the d node, if only the d node has +320).
-    ///
-    /// Measured with `gdb` in `x2_comsol_polygon` (step 538): the five pairs (90, 89), (82, 81), (75, 74), (70, 69),
-    /// and (66, 65), with +344 = 0 and bit 2 of +296 clear. `DCM2_dynamic_root_update` (from `reset_for_compute` at
-    /// abort 2750 and from `compute_node`) and `load_into_bond` (from `DCM2_rigid_set_g_compute` at abort 2789) call
-    /// slot 170. At abort 2795 the DISTANCE cn 65 (+320 = 0) gives the target of the point cn 5: the measured
-    /// distance of the ends cn 24 and cn 25 of cn 66. With the data of cn 65 (the value 0), the port moved the point
-    /// onto cn 9.
-    ///
-    /// # Panics
-    ///
-    /// For a renormalised d node (task B.4).
-    pub(crate) fn stop_at_renormalised_data(&self, d: Id<DNode>, reader: &str) {
-        assert!(
-            !self.split_nodes.renormalised.contains_key(&d),
-            "DCM2_renormalise_d_node::compute_dimension_data (0x401180, slot 170) and effective_value (0x403ae0, slot \
-             156) in {reader} come with task B.4"
-        );
     }
 
     /// `directed_vector(order)` (d node slot 157) of `d`, which `load_into_bond` writes into the bond data +96 with
@@ -1009,7 +998,8 @@ impl<F: Application> System<F> {
         if self.d_nodes[d].kind.0 == 81 {
             not_ported("the type 81 of DCM2_rigid_set_g_compute", 0x2f_a020, "B.4");
         }
-        let (mut b, ok) = self.load_into_bond(h, true);
+        let w = self.load_into_bond_writes(h, true);
+        let (mut b, ok) = self.load_written_into_bond(h, true, &w);
         if !ok {
             return TStatus::Failed;
         }
@@ -1078,10 +1068,15 @@ impl<F: Application> System<F> {
     /// `common_line_for_pp_pp_translate` (0x946750) can give a line for the third end (+48) of the two bonds. The
     /// π-flip guard acts only if partition +3280 is set, which the slice does not set.
     ///
+    /// The port does the writes of the two loaders first ([`Self::load_into_bond_writes`], measured with `gdb` at
+    /// 0x2fae16 and 0x2fae3f: the internal equal distances of `x2_comsol_mirror` and `x2_comsol_polygon`), then the
+    /// two loads.
+    ///
     /// # Panics
     ///
-    /// For "use best code" (the copy constructor with two arguments is not read) and for a point with two circle
-    /// partners (task G.7).
+    /// For "use best code" (the copy constructor with two arguments is not read), for a point with two circle
+    /// partners (task G.7), and if the first load fails after the writes of a second loader that writes: the original
+    /// does not load the second bond then (task B.4, part r).
     pub fn rigid_set_g_g_compute(
         &mut self,
         h1: Id<Bond>,
@@ -1092,11 +1087,18 @@ impl<F: Application> System<F> {
         t: &mut Transform2d,
     ) -> TStatus {
         let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
-        let (mut b1, ok1) = self.load_into_bond(h1, true);
+        let w1 = self.load_into_bond_writes(h1, true);
+        let w2 = self.load_into_bond_writes(h2, true);
+        let (mut b1, ok1) = self.load_written_into_bond(h1, true, &w1);
         if !ok1 {
+            assert!(
+                !self.loader_writes(d2),
+                "the writes of the second loader of DCM2_rigid_set_g_g_compute (0x2fad50) before a failed first load \
+                 come with task B.4 (part r)"
+            );
             return TStatus::Failed;
         }
-        let (mut b2, ok2) = self.load_into_bond(h2, true);
+        let (mut b2, ok2) = self.load_written_into_bond(h2, true, &w2);
         if !ok2 {
             return TStatus::Failed;
         }
@@ -1161,7 +1163,8 @@ impl<F: Application> System<F> {
         let n = self.bonds[h].g_node;
         if self.d_nodes[d].flags & 1 != 0 {
             // The original ignores the result of the loader in this path.
-            let (bond, _) = self.load_into_bond(h, true);
+            let w = self.load_into_bond_writes(h, true);
+            let (bond, _) = self.load_written_into_bond(h, true, &w);
             let mut solver = GeometrySolver::new(vec![bond]);
             solver.geometry = SolverGeometry::Moving;
             let r = solver.compute_geometry();
@@ -1802,6 +1805,7 @@ fn root_with_flag(solver: &mut GeometrySolver, ok: Option<&mut bool>) -> i32 {
 mod circles;
 mod common_line;
 mod equal_radius;
+mod renormalised;
 #[cfg(test)]
 mod tests;
 mod variable_circle;

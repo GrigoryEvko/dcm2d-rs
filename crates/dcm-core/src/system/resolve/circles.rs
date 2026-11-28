@@ -220,7 +220,7 @@ impl<F: Application> System<F> {
     /// stack too. Measured with `gdb` in `x2_comsol_model1` (step 762): the first bond of the circle of the arc is
     /// the bond of its centre point (the type 0) with a COINCIDENT to a line. Thus `would_be_to_circle_centre` reads
     /// that point, which is an alias point.
-    fn stack_bond(&self, e: super::End) -> Id<Bond> {
+    pub(super) fn stack_bond(&self, e: super::End) -> Id<Bond> {
         let [h1, h2] = self.d_nodes[e.d].bonds;
         if self.bonds[h1].g_node == e.other { h2 } else { h1 }
     }
@@ -673,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the root of a node with 3 support bonds")]
+    #[should_panic(expected = "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type 2")]
     fn update_ambiguous_roots_needs_the_root_of_three_bonds() {
         let (mut s, c) = circle_with_bonds(3);
         s.g_nodes[c].root_number = 0x201;

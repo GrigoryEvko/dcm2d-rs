@@ -729,15 +729,15 @@ impl<F: Application> System<F> {
     /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
     /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_copy_d_node` of `copy_bond` (slot 43, 0x3fe390, which calls slot 43 of the original): no scenario
-    /// of the port measured it (task B.5).
+    /// Slot 43 of a `DCM2_copy_d_node` of `copy_bond` (`DCM2_copy_d_node::set_output_status`, 0x3fe390) calls slot 43
+    /// of its original (+312) with the same arguments, and the copy does not change. Measured with `gdb` in
+    /// `x2_comsol_polygon` (`set_list_output_statuses` at abort 2920 of the step 538): the six copies cn 88, 87, 73,
+    /// 72, 68, and 67 give the status 11 to their originals cn 11 and cn 12.
     pub fn set_d_output_status(&mut self, d: Id<super::nodes::DNode>, s: i32) {
-        assert!(
-            !self.split_nodes.copies.contains_key(&d),
-            "DCM2_copy_d_node::set_output_status (0x3fe390) comes with task B.5"
-        );
+        if let Some(&original) = self.split_nodes.copies.get(&d) {
+            self.set_d_output_status(original, s);
+            return;
+        }
         if self.d_is_directed(d) {
             self.directed_set_output_status(d);
             return;
@@ -1243,10 +1243,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
     ///    nodes that fail stay.
-    /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. The slice has no spline, conic, or
-    ///    parametric curve to regenerate or store. `fix_inverted_roots` on the dimension list and the system
-    ///    dimension list. Then each node of the resolved list for which slot 124 (`numerical_g_node`) is not null
-    ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
+    /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. Then the regenerate and the store of
+    ///    the splines (`tidy_up_regenerate` in `system/spline_regenerate.rs`). `fix_inverted_roots` on the dimension
+    ///    list and the system dimension list. Then each node of the resolved list for which slot 124
+    ///    (`numerical_g_node`) is not null gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
@@ -1273,6 +1273,7 @@ impl<F: Application> System<F> {
         self.partitions[p].selector = last;
         let mut again = self.process_statuses(p, 0);
         self.globals.last_apply_state = self.globals.apply_state;
+        let regenerated = self.tidy_up_regenerate(p);
         self.fix_inverted_roots(p);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -1280,7 +1281,8 @@ impl<F: Application> System<F> {
                 s.restore_num_occ_statuses();
             }
         }
-        let mut failed = false;
+        // v10 of the decompiled text: the negation of `regenerate_all_splines_and_conics`.
+        let mut failed = !regenerated;
         let mut pass = 0;
         loop {
             // The original uses a bitwise OR, thus `post_solve_satisfied` runs also when `again` is true.
@@ -1420,6 +1422,25 @@ mod tests {
         s.g_nodes[parent].fixed = FixedState::FIXED;
         s.set_output_status(child, G_OVER_DEFINED);
         assert_eq!((s.g_nodes[parent].status, s.g_nodes[child].status), (G_FIXED, 0));
+    }
+
+    /// A copy d node of `copy_bond` gives its output status to its original (0x3fe390), and its own +216 does not
+    /// change. Measured in `x2_comsol_polygon` (step 538): six copies give the status 11 to their originals.
+    #[test]
+    fn a_copy_d_node_gives_its_output_status_to_its_original() {
+        let (mut s, g) = solved(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([1.0, 0.0]))]);
+        for app in [10, 11] {
+            s.app.dimensions.insert(app, (dcm_types::enums::DType::Distance, 1.0));
+        }
+        let original = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+        let copy = s.add_d(AppPtr::from_addr(11), g[0], g[1]).expect("a distance");
+        s.split_nodes.copies.insert(copy, original);
+        s.d_nodes[original].status = 0;
+        s.d_nodes[copy].status = 0;
+        s.set_d_output_status(copy, 11);
+        let expected = worse_d_node_status(0, 11);
+        assert_ne!(expected, 0);
+        assert_eq!((s.d_nodes[original].status, s.d_nodes[copy].status), (expected, 0));
     }
 
     /// A frozen split child stops: its branch of 0x9aef50 has no port.

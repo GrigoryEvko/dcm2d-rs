@@ -152,22 +152,9 @@ impl<F: Application> System<F> {
     ///
     /// If `collect_constraint_loops(2)` is true (the loop "pattern_d_node::add_implied_parallel", task K.5).
     pub fn pattern_add_implied_parallel(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> bool {
-        let Some(star) = self.pattern_star_of_d(d) else {
+        let Some((a, b)) = self.pattern_implied_parallel_ends(d) else {
             return false;
         };
-        let pattern = self.star_third_node(star);
-        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN || pattern != first {
-            return false;
-        }
-        let (a, b) = (self.gact_node(star), self.goth_node(star));
-        if !self.an_angular_geometry(a)
-            || self.parallel_as_well(d).is_some()
-            || !self.an_angular_geometry(b)
-            || self.same_parallel_class(a, b)
-        {
-            return false;
-        }
         let parallel = self.make_constraint(a, b, ConstraintKind::PARALLEL, list);
         let p = self.partition_of_d(parallel);
         self.update_type_classes_of_new_d(p, parallel);
@@ -177,6 +164,25 @@ impl<F: Application> System<F> {
             "the constraint loop of pattern_d_node::add_implied_parallel (0x7be2d0) comes with task K.5"
         );
         true
+    }
+
+    /// The tests of the steps 1 to 3 of [`Self::pattern_add_implied_parallel`] (slot 253, 0x7be2d0) with a2 false: the
+    /// two ends A and B of the PARALLEL that the function makes, or `None` if it makes no PARALLEL. O(b) in the bonds
+    /// of the first end of `d`.
+    #[must_use]
+    pub(crate) fn pattern_implied_parallel_ends(&self, d: Id<DNode>) -> Option<(Id<GNode>, Id<GNode>)> {
+        let star = self.pattern_star_of_d(d)?;
+        let pattern = self.star_third_node(star);
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN || pattern != first {
+            return None;
+        }
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        let makes = self.an_angular_geometry(a)
+            && self.parallel_as_well(d).is_none()
+            && self.an_angular_geometry(b)
+            && !self.same_parallel_class(a, b);
+        makes.then_some((a, b))
     }
 
     /// `DCM2_rigid_star_node::prune_angle_component()` (0x931c70) of the rigid star `star`, which slot 268 of its star

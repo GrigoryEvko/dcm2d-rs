@@ -145,7 +145,9 @@ fn child_process() {
     let library =
         Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
     let api = DcmApi::load(&library).unwrap_or_else(|error| panic!("cannot load the C functions: {error}"));
+    // A step `call` of a stub stops the run before the call, because the stub stops the process.
     let log = Runner::with_library(&api, "libdcm_capi.so (dcm-capi)", &library)
+        .stop_at_stubs()
         .run(&scenario)
         .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name));
     println!("{BEGIN}{}{END}", log.to_json().expect("write the log as JSON"));
@@ -317,6 +319,28 @@ fn each_scenario_file_has_a_test() {
     let mut tested = TESTED.to_vec();
     tested.sort_unstable();
     assert_eq!(files, tested, "add each new scenario file to dcm_oracle::scenario_list");
+}
+
+/// A step `call` of a stub stops the runner of the C library before the call, and not the process: the log gets an
+/// error entry with the name of the stub, and the runner deletes the system.
+#[test]
+fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
+    let log = run_child("t4_enquiries", false, usize::MAX).expect("the runner stops before the stub");
+    let stop = log
+        .errors()
+        .find(|entry| matches!(entry, Entry::Error { context, .. } if context == "call"))
+        .unwrap_or_else(|| panic!("the log has no stop of the step call:\n{log}"));
+    assert!(stop.to_string().contains("DCM_enquire_transform has no port"), "{stop}");
+    assert!(
+        !log.entries
+            .iter()
+            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_enquire_transform")),
+        "the runner called the stub:\n{log}"
+    );
+    assert!(
+        matches!(log.entries.last(), Some(Entry::Return { name, .. }) if name == "DCM_delete_dimension_system"),
+        "the runner deletes the system after the stop:\n{log}"
+    );
 }
 
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.

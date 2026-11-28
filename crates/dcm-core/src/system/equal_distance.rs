@@ -18,7 +18,7 @@ use super::nodes::{Bond, DNode, GNode, Geometry};
 use super::{Partition, System};
 use crate::measure::residual::dm_measured_value;
 use crate::model::arena::Id;
-use crate::model::dimension::DimensionData;
+use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
 use crate::model::scalar_freedom;
@@ -40,6 +40,8 @@ const FOUR_ENDS: usize = 4;
 const SHARED_ENDS: usize = 3;
 /// The internal type 40: a star d node of a symmetry star, in the guard of the prune.
 const SYMMETRY_STAR_D: i32 = 40;
+/// The type bits of a geometry with a radius, which `DCM2_equal_distance_handler::effective_value` tests (0x46eeaf).
+const RADIUS_BITS: u32 = 0x404;
 
 /// The data of an equal size g node: `DCM2_equal_size` (constructor 0x482a00) and `DCM2_equal_dist` (constructor
 /// 0x483c40), +528 thru +561.
@@ -810,6 +812,53 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_equal_distance_handler::effective_value(&t, &v, null, null)` (handler slot 12, 0x46edb0) of the internal
+    /// distance `d`: d node slot 156 (`DCM2_d_node::effective_value`, 0x403810) of a d node with a handler (+288). The
+    /// result and the value. The loader of a bond calls it first ([`Self::load_into_bond_writes`]). O(1).
+    ///
+    /// 1. Slot 270 of the equal size (the handler +16, then +8, then +24) gives the equal size, and slot 65 of the hes
+    ///    node (+56) gives the d node of the hes node, which is `d`. The type is DISTANCE (0).
+    /// 2. The value is the size (handler slot 2, [`Self::equal_distance_handler_size`]). The byte +48 of the handler
+    ///    is 1 (the constructor 0x46f19a), thus the sign does not change (0x46ee18).
+    /// 3. If `DCM2_dm_factorisable_chirality` (0x38d890) of the two ends is false (two points) and the data has the
+    ///    flag 0x10000, the value changes its sign (0x46eef0).
+    /// 4. `DCM2_dimension_data::set_value` (0x3849a0, the call at 0x46ee9c) writes the value into the data of `d`.
+    /// 5. An end with a radius (the type bits 0x404) that is not concentric changes the value with the circle signs
+    ///    (0x46ef08).
+    /// 6. The result is slot 379 of the equal size (`DCM2_equal_scalar::historical_size_return`, 0x47fd70): `true` if
+    ///    the s status is 11, 12, or 13.
+    ///
+    /// Measured with `gdb` (59 calls in `x2_comsol_polygon`, `x2_comsol_mirror`, `b4_comsol`, `b4_equal_distance`,
+    /// `b4e_comsol_equal_lengths`, `b4e_comsol_shared_end`, and `j1_b4_journal`): the hes node gives `d`, the byte +48
+    /// is 1, and no call goes to 0x46eef0, 0x46ef08, or 0x46eff0. In `x2_comsol_polygon` at abort 1846, the internal
+    /// distances cn 35 and cn 36 get 0x3ff27c33a9f8db84 (the old values 0x3ff2ba3ebdc9a7e6 and 0x3ff23e2896280f23) and
+    /// the result `false`. In `x2_comsol_mirror` at abort 3787 (from `calculate_s_index`), cn 189 and cn 190 get
+    /// 0x3fe8000000000000.
+    ///
+    /// # Panics
+    ///
+    /// For the steps 3 and 5 (task B.4), and if `d` has no equal size.
+    pub fn equal_distance_effective_value(&mut self, d: Id<DNode>) -> (bool, f64) {
+        let size = self
+            .equal_size_of_d(d)
+            .expect("an internal distance has its equal size");
+        let v = self.equal_distance_handler_size(d);
+        let [g1, g2] = self.equal_ends(d);
+        let points = self.geometry(g1).kind == GeometryKind::POINT && self.geometry(g2).kind == GeometryKind::POINT;
+        assert!(
+            !points || self.d_nodes[d].data.flags & flags::NEGATE_POINT_DISTANCE == 0,
+            "the negative size of DCM2_equal_distance_handler::effective_value (0x46eef0) comes with task B.4"
+        );
+        self.d_nodes[d].data.set_value(v);
+        let radius = (self.geometry(g1).type_bit | self.geometry(g2).type_bit) & RADIUS_BITS != 0;
+        assert!(
+            !radius || self.concentric(g1, g2),
+            "the circle signs of DCM2_equal_distance_handler::effective_value (0x46ef08) come with task B.4"
+        );
+        let status = self.s_status(size);
+        (status > 10 && status <= 13, v)
+    }
+
     /// The equal sizes of `unknown_list`, from the head. O(n) in the g nodes.
     fn equal_sizes_of(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
         nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
@@ -1386,6 +1435,62 @@ pub(crate) mod tests {
         let g2 = s.equal_ends(internal[0])[1];
         s.g_nodes[g2].identity_class = 3;
         assert_eq!(s.distance_in_parallel(internal[0]), Some(d10));
+    }
+
+    /// The effective value of an internal distance (0x46edb0) writes the size into the data, and its result is the s
+    /// status test of the equal size (`historical_size_return`, 0x47fd70).
+    #[test]
+    fn the_effective_value_of_an_internal_distance_writes_the_size() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, size }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        let mean = s.equal_size(size).size;
+        assert_ne!(
+            s.d_nodes[internal[0]].data.value, mean,
+            "activate gives the length of the pair"
+        );
+        let k = status_slot(s.globals.apply_state.0);
+        for (status, result) in [(10, false), (11, true), (13, true), (14, false)] {
+            s.g_nodes[size].s_status[k] = status;
+            assert_eq!(s.equal_distance_effective_value(internal[0]), (result, mean));
+        }
+        assert_eq!(s.d_nodes[internal[0]].data.value.to_bits(), mean.to_bits());
+        // The loader with a value writes the size of the other internal distance first.
+        let h = s.d_nodes[internal[1]].bonds[0];
+        let w = s.load_into_bond_writes(h, true);
+        assert_eq!(s.d_nodes[internal[1]].data.value.to_bits(), mean.to_bits());
+        let (b, ok) = s.load_written_into_bond(h, true, &w);
+        assert!(!ok);
+        assert_eq!(b.value.to_bits(), mean.to_bits());
+        assert_eq!(b.dimension, Some(s.d_nodes[internal[1]].data));
+    }
+
+    #[test]
+    #[should_panic(expected = "writes the dimension data: the caller must use load_into_bond_writes")]
+    fn the_effective_value_of_an_internal_distance_with_no_writes_stops() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, .. }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        let _ = s.d_effective_value(internal[0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the negative size of DCM2_equal_distance_handler::effective_value (0x46eef0)")]
+    fn the_negative_size_of_two_points_stops() {
+        let (mut s, _, _, d) = model(B4, &[0, 2]);
+        let main = s.main;
+        s.process_equal_distance_constraints(main);
+        let Some(EqualLink::Owner { internal, .. }) = s.d_nodes[d].equal else {
+            panic!("slot 89 gave the d node its equal size");
+        };
+        s.d_nodes[internal[0]].data.flags |= crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
+        let _ = s.equal_distance_effective_value(internal[0]);
     }
 
     /// Two pairs of the same length: the size of the equal size is the length, thus each internal distance is

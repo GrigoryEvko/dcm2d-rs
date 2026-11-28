@@ -129,7 +129,10 @@ fn play(which: Which, scenario: &Scenario) -> Log {
             let library = Library::open(&path)
                 .unwrap_or_else(|error| panic!("cannot open the drop-in library {}: {error}", path.display()));
             let api = DcmApi::load_cpp(&library).expect("load the C++ methods of the drop-in library");
+            // A step `call` calls the C function of the drop-in library, because the drop-in exports no C++ method of
+            // these functions (refer to `dcm_oracle::calls`). A stub stops the run before the call.
             let log = Runner::with_library(&api, "libdcu2d.so (dcm-cpp, C++ methods)", &library)
+                .stop_at_stubs()
                 .run(scenario)
                 .unwrap_or_else(|error| panic!("cannot play {}: {error}", scenario.name));
             // The process ends with the library open. A close of the library is not necessary, and it runs no Rust

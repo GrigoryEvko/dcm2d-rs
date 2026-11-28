@@ -29,6 +29,7 @@ mod circles;
 mod concentric;
 #[cfg(test)]
 mod equal_level_tests;
+mod point_three;
 mod split;
 pub mod split_angular;
 #[cfg(test)]
@@ -828,19 +829,20 @@ impl<F: Application> System<F> {
         self.point(g, u, with_stack)
     }
 
-    /// The label POINT of the tree (`LABEL_116`): the codes 4 and 27 of a point, else WITHIN.
+    /// The label POINT of the tree (`LABEL_116`, decompiled lines 363 to 381): the codes 4 and 27 of a point, else
+    /// WITHIN. A point with D = 3 and V = 2 gives 27 if `two_equal_d_plus_one_resolvable` (0x9243a0) is `true`.
     ///
     /// # Panics
     ///
-    /// For the point tests `point_4ed_supports_ok` and `two_equal_d_plus_one_resolvable`, which need four or three
-    /// position constraints (task K.5).
+    /// For a point with D = 4 and V = 4: `point_4ed_supports_ok` (0x924730) comes with task K.5.
     fn point(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
-        if self.geometry(g).kind == GeometryKind::POINT && ((u.d == 4 && u.v == 4) || (u.d == 3 && u.v == 2)) {
-            not_in_slice(
-                "point_4ed_supports_ok and two_equal_d_plus_one_resolvable",
-                0x90_a110,
-                "K.5",
-            );
+        if self.geometry(g).kind == GeometryKind::POINT {
+            if u.d == 4 && u.v == 4 {
+                not_in_slice("DCM2_resolving_util::point_4ed_supports_ok", 0x92_4730, "K.5");
+            }
+            if u.d == 3 && u.v == 2 && self.two_equal_d_plus_one_resolvable(u) {
+                return 27;
+            }
         }
         self.within(g, u, with_stack)
     }
@@ -1032,7 +1034,8 @@ impl<F: Application> System<F> {
     /// For the paths of the star types 40 to 42, 48, 64, and 65 (task B.4), the tangent and circle-centre tests of
     /// a circle (task G.7), and k ≥ 3 for a point or a circle (task K.5).
     ///
-    /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`].
+    /// The path k = 3 of a circle starts at 0x9152d0: refer to [`Self::circle_three_level`]. The path k = 3 of a
+    /// point starts at 0x91489b: refer to [`Self::point_three_level`].
     fn node_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>, stack: &[Id<Bond>], want: bool) -> i32 {
         // The filter: the types 66 (with this node as `dependent`) and 71 leave the stack. Slots 78 and 79 are the
         // base functions, and no bond has an internal equal parameter value. Thus e = v = 0.
@@ -1055,9 +1058,7 @@ impl<F: Application> System<F> {
                 let any = ends.iter().any(|e| self.resolvable_code(e.other) != 0);
                 if any { 2 } else { 1 }
             }
-            [_, _, _] if t == GeometryKind::POINT => {
-                not_in_slice("resolve_level with k = 3 for a point", 0x91_489b, "K.5")
-            }
+            [e1, e2, e3] if t == GeometryKind::POINT => self.point_three_level(g, [e1, e2, e3], want),
             [e1, e2, e3] if is_circle(t) => self.circle_three_level(g, [e1, e2, e3], want),
             [_, _, _] if t.0 == 3 => not_in_slice("resolve_level with k = 3 for an ellipse", 0x91_5d00, "K.5"),
             [_, _, _] => 0,
@@ -1229,9 +1230,9 @@ impl<F: Application> System<F> {
             not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
         }
         let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
-        // The loop reads B from the top (0x914f01), thus f is the last push.
-        let first = b.last().copied();
-        for &d in b.iter().rev() {
+        let kept = self.read_bonds_between_supports(&b);
+        let first = kept.first().copied();
+        for &d in &kept {
             if self.tangent_tests(g, d, e1, e2) {
                 self.set_s_index_case(g, SIndexCase(4));
                 return 1;
@@ -1251,6 +1252,24 @@ impl<F: Application> System<F> {
             return 1;
         }
         self.level_l443(g, e1, e2, !b.is_empty())
+    }
+
+    /// The d nodes B of `DCM2_find_bonds_between_rigid_supports` that the GEN path of `resolve_level` (0x9141f0) reads
+    /// after the call at 0x914eda, in the read order. O(b) in B, plus the variable tests.
+    ///
+    /// The loop reads B from the top (0x914f01). It skips a d node with a variable (d +128, the test at 0x914f0c) and
+    /// an internal equal dimension (`an_internal_equal_dimension` at 0x91680a). The first d node of the result is f
+    /// (`cmovz` at 0x91681a), and only the d nodes of the result get the tangent tests.
+    ///
+    /// Measured with `gdb` in the generated model of the seed 2093 (the scenario `g1_internal_equal_support_bond`): in
+    /// the first `empty_unknown_list` of the eighth solve, B of two lines with two COINCIDENT points has one d node, an
+    /// internal equal DISTANCE. Thus f is null, and the level of each line is 3 (`level_l443`), not 2 and 1.
+    pub(crate) fn read_bonds_between_supports(&self, b: &[Id<DNode>]) -> Vec<Id<DNode>> {
+        b.iter()
+            .rev()
+            .copied()
+            .filter(|&d| !self.dimension_has_variable(d) && !self.an_internal_equal_dimension(d))
+            .collect()
     }
 
     /// The identity class test of LINE2 of `resolve_level` for a line with two partners that are not equivalent
@@ -1591,7 +1610,7 @@ impl<F: Application> System<F> {
         if !keep {
             self.clear_undo_for_dynamic(stack);
         }
-        self.resolve_coupled_equal_distances(stack);
+        self.resolve_coupled_equal_distances_in(p, stack, unknown);
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         let partition = &mut self.partitions[p];
@@ -1763,7 +1782,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7. For an
+    /// For 4 support bonds: `DCM2_5g_root` comes with tasks G.6 and G.7. For 3 support bonds: where
+    /// [`Self::g_g_g_g_root_keep`] panics. For an
     /// `allowed` value other than 0 and 2: no caller of the slice gives it.
     pub fn calculate_roots(&mut self, g: Id<GNode>, allowed: i32) -> bool {
         self.calculate_roots_keep(g, allowed, None)
@@ -1797,8 +1817,9 @@ impl<F: Application> System<F> {
             _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
             [h] => self.g_g_root_keep(h, keep),
             [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
+            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
             _ => panic!(
-                "the root of a node with {} support bonds (DCM2_g_g_g_g_root, DCM2_5g_root) comes with tasks G.6 and G.7",
+                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
                 kept.len()
             ),
         };
@@ -1874,7 +1895,8 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s
-    /// index (1 to 3, 5, 7 to 15, 24 to 27, 30, and 31, task B.4). For three bonds: the panics of `three_bond_s_index` (for example
+    /// index (1 to 3, 5, 7 to 15, 24 to 26, 30, and 31, task B.4). The code 27 uses
+    /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
     /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
     /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
     /// variable circle (`s_index_from_two_non_rigid`, task G.7).
@@ -1900,7 +1922,12 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(node.s_index);
                 return index;
             }
-            1 | 2 | 3 | 5 | 7..=15 | 24..=27 | 30 | 31 => {
+            27 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.two_equal_d_plus_one_s_index(g));
+                return index;
+            }
+            1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
             _ => {}
@@ -2002,7 +2029,9 @@ impl<F: Application> System<F> {
     /// The steps of the original:
     ///
     /// 1. `load_into_bond(b, h, node, true)` (d node slot 326, 0x682450) for h1, then for h2
-    ///    ([`Self::load_into_bond_of_node`]). The node argument changes the bond only for a circle node.
+    ///    ([`Self::load_into_bond_of_node`]). The node argument changes the bond only for a circle node. The port does
+    ///    the writes of the two loaders first ([`Self::load_into_bond_writes`], measured with `gdb` at 0x910172 and
+    ///    0x910194: a renormalised d node and an internal equal distance), then the two loads.
     /// 2. If the d node is not a star node (slot 279, `star_node` 0x269300, `false` for a plain d node) and does not
     ///    have the type 73: `load_geom(geometry, false)` and `load_geom_f(partner)`, with the geometries of
     ///    `offset_base` (slot 13 of the node data +120), which is the node itself. The port loads the same
@@ -2029,7 +2058,8 @@ impl<F: Application> System<F> {
     /// For the star d nodes that are not of a midpoint (the types 40 to 42, 64, and 65, task B.4), for the correct s
     /// indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
-    fn two_bond_s_index(&self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
+    fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
+        let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
         let node = &self.g_nodes[g];
         if self.globals.correct_s_indices_required {
             // `DCM2_idimension_system::correct_s_indices_required` (0x635ab0) is also true for the manager globals
@@ -2040,7 +2070,10 @@ impl<F: Application> System<F> {
                 "K.5",
             );
         }
-        let mut bonds = [h1, h2].map(|h| self.load_into_bond_of_node(h, true).0);
+        let mut bonds = [(h1, &writes[0]), (h2, &writes[1])].map(|(h, w)| {
+            self.load_written_into_bond_with_node(h, self.bonds[h].g_node, true, w)
+                .0
+        });
         for (b, h) in bonds.iter_mut().zip([h1, h2]) {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind.0;

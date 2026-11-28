@@ -448,11 +448,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
+    /// The dimension data of steps 1, 2, and 7 is the data of slot 170 (0x439b3a, [`Self::compute_dimension_data`]):
+    /// for a renormalised d node, the data of the active member of its ring, after the root write of the slot. The
+    /// other steps read slot 40, the own data of `d` (the `+140h` calls of the helpers 0x40e970, 0x4047e0, and
+    /// 0x402100).
+    ///
+    /// # Panics
+    ///
     /// For an end with the inversion bit (task G.7), for the panics of [`dimension_root_changed`], for the old
-    /// flag 0x200000 (a PGM loop parametric, which the port does not have), and for a renormalised d node, whose slot
-    /// 170 gives other data (refer to `stop_at_renormalised_data`, task B.4).
+    /// flag 0x200000 (a PGM loop parametric, which the port does not have), and for the panics of
+    /// [`Self::compute_dimension_data`].
     pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
-        self.stop_at_renormalised_data(d, "DCM2_dynamic_root_update (0x439b20)");
+        let owner = self.compute_dimension_data(d);
         let (g1, g2) = self.ends(d);
         let (geometry1, geometry2) = (self.geometry(g1), self.geometry(g2));
         if (geometry1.type_bit | geometry2.type_bit) & NOT_GEOMETRY_BITS != 0 {
@@ -464,16 +471,18 @@ impl<F: Application> System<F> {
         let node = &mut self.d_nodes[d];
         let locked = node.data.root_locked();
         let circle0 = node.circle_roots[0];
-        let root0 = node.data.root(0);
         if apply {
             write_unless_locked(locked, &mut node.circle_roots[1], circle0);
         }
-        node.data.set_root(root0, apply, 1);
-        let old = node.data.flags;
-        node.data.flags = old & !CLEARED_FLAGS;
+        let data = &mut self.d_nodes[owner].data;
+        let root0 = data.root(0);
+        data.set_root(root0, apply, 1);
+        let old = data.flags;
+        data.flags = old & !CLEARED_FLAGS;
         let mut flip_both = old & FLIP_BOTH != 0;
         let mut flip_first = old & FLIP_FIRST != 0;
         let mut flip_second = old & FLIP_SECOND != 0;
+        let node = &self.d_nodes[d];
         let kind = node.kind.0;
         let half_space_type = kind == DIRECTED_DISTANCE || kind == 0;
         if half_space_type && (node.circle_roots[1] & 0x60 != 0x60 || self.concentric(g1, g2)) {
@@ -524,7 +533,7 @@ impl<F: Application> System<F> {
         }
         self.swap_centres(d, (g1, g2));
         if old & flags::RADIUS_INVERTS_ALIGNMENT != 0 {
-            let data = &mut self.d_nodes[d].data;
+            let data = &mut self.d_nodes[owner].data;
             data.set_root(3i32.wrapping_sub(data.root(1)), apply, 1);
         }
         assert!(
