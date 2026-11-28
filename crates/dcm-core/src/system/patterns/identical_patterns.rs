@@ -34,8 +34,9 @@
 //!
 //! No call reads the tree store (`DCM2_pattern_tree_store::get_tree`, 0x8003b0), `DCM2_pattern_tree::mult` (0x7fe380),
 //! `bond_exists` (0x7cc550), or `line_through_points` (0x5f18d0). Thus the port has no tree store, and each branch that
-//! reads one of them is a named panic. Each branch that can make a constraint is also a named panic, thus the result of
-//! the port is always `false`.
+//! reads it is a named panic. The cad model of the seed 4376 of the generator gets to the stars of the points in the
+//! parallel branch, where each `line_through_points` gives null ([`System::identical_parallel_point_stars`]). Each
+//! branch that can make a constraint is also a named panic, thus the result of the port is always `false`.
 //!
 //! Each `store_all_active` fills a stack, and the rule reads each stack from its top ([`System::stack_of_kind`]).
 
@@ -150,19 +151,19 @@ impl<F: Application> System<F> {
     /// reference of P. For each active COINCIDENT bond of the gact, from the top of the stack, to a line L: L must not be
     /// in the parallel class of R, and `DCM2_geometries_parallel(L, R, linear, angular)` (0x5c00e0, the resolutions of
     /// the manager globals +88 and +96) must be false. Then each active COINCIDENT bond of L to a point X that is not
-    /// in the positive identity class (+144) of the gact gets `store_all_active(42)` of X.
+    /// in the positive identity class (+144) of the gact gets [`Self::identical_parallel_point_stars`].
     ///
     /// Measured with `gdb` in the calls 25 and 28 of `x2_comsol_pattern`: each such point X has no active star bond.
     ///
     /// # Panics
     ///
-    /// For a point X with an active star bond: the walk of its stars (decompiled lines 439 to 490, `star_partner`,
-    /// `pattern_star`, `line_through_points`, and slot 374 `replace_by`) comes with task B.4.
+    /// Where [`Self::identical_parallel_point_stars`] panics.
     fn identical_patterns_parallel(&self, star: Id<GNode>) {
         let Some((pattern, gact)) = self.linear_star_with_point_gact(star) else {
             return;
         };
         let reference = self.pattern_reference(pattern);
+        let goth = self.goth_node(star);
         let class = self.g_nodes[gact].identity_class;
         let view = self.bond_globals().view;
         let angular = self.globals.resolutions.angular;
@@ -185,12 +186,50 @@ impl<F: Application> System<F> {
                 if self.geometry(point).kind != GeometryKind::POINT || (other > 0 && other == class) {
                     continue;
                 }
-                assert!(
-                    self.stack_of_kind(point, PATTERN_STAR_D).is_empty(),
-                    "the stars of a point in the parallel branch of DCM2_imply_identical_patterns (0x7ea9a0, decompiled \
-                     lines 439 to 490) come with task B.4"
-                );
+                self.identical_parallel_point_stars(point, pattern, reference, goth);
             }
+        }
+    }
+
+    /// The walk of the stars of a point X in the parallel branch (decompiled lines 436 to 490). `pattern` is the
+    /// pattern node P of the star of the gact, `reference` is its reference R, and `goth` is the goth of that star. O(b)
+    /// for the b active star bonds of X and their `line_through_points`.
+    ///
+    /// For each active star bond k of X (`store_all_active(42)`, from the top of the stack), with its star partner Y
+    /// (`DCM2_h_node::star_partner`) and the pattern node Q of its star (`DCM2_h_node::pattern_star`, then the third
+    /// end): Q must not be P, Q must be a linear pattern, and R must be in the parallel class of the reference of Q.
+    /// Then `line_through_points(goth, Y, null, null, true)` (0x5f18d0, [`Self::line_through_points`]).
+    ///
+    /// Measured with `gdb` in the cad model of the seed 4376 of the generator (the size 30): 8 star bonds pass the
+    /// tests, and each `line_through_points` gives null. No call of `x2_comsol_pattern` gets here.
+    ///
+    /// # Panics
+    ///
+    /// For a line through the goth and Y: the PARALLEL test of that line, the multiplier (slot 293), and slot 374
+    /// (`replace_by`) come with task B.4.
+    fn identical_parallel_point_stars(
+        &self,
+        point: Id<GNode>,
+        pattern: Id<GNode>,
+        reference: Id<GNode>,
+        goth: Id<GNode>,
+    ) {
+        for k in self.stack_of_kind(point, PATTERN_STAR_D) {
+            let partner = self
+                .bond_star_partner(k)
+                .expect("a star bond of a point has a star partner (slot 277)");
+            let other = self.star_bond_pattern(k);
+            if other == pattern
+                || self.geometry(other).kind != GeometryKind::LINEAR_PATTERN
+                || !self.same_parallel_class(reference, self.pattern_reference(other))
+            {
+                continue;
+            }
+            assert!(
+                self.line_through_points(goth, partner).is_none(),
+                "the line through the goth and a star partner in the parallel branch of DCM2_imply_identical_patterns \
+                 (0x7ea9a0, decompiled lines 463 to 489) comes with task B.4"
+            );
         }
     }
 
@@ -409,23 +448,34 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the stars of a point in the parallel branch of DCM2_imply_identical_patterns")]
-    fn the_parallel_branch_stops_at_a_point_of_a_line_of_the_gact_with_a_star() {
+    #[should_panic(expected = "the line through the goth and a star partner in the parallel branch")]
+    fn the_parallel_branch_stops_at_a_line_through_the_goth_and_a_star_partner() {
         let (mut s, mut g, _) = points();
         s.app.shapes.insert(12, Shape::Line([0.0, 1.0], [1.0, 0.0]));
         s.app.shapes.insert(13, Shape::Line([1.0, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(14, Shape::Line([0.0, 0.0], [1.0, 1.0]));
         let reference = s.add_g(AppPtr::from_addr(12)).expect("the second reference");
         let line = s.add_g(AppPtr::from_addr(13)).expect("a line across the references");
-        let second = second_star(&mut s, reference, Shape::Point([0.0, 2.0]), Shape::Point([3.0, 2.0]));
-        g.extend([reference, line]);
-        g.extend(second);
+        let across = s
+            .add_g(AppPtr::from_addr(14))
+            .expect("a second line across the references");
+        let [x, y, pattern] = second_star(&mut s, reference, Shape::Point([0.0, 2.0]), Shape::Point([3.0, 2.0]));
+        g.extend([reference, line, across, x, y, pattern]);
         with_classes(&mut s, &g);
         s.g_nodes[g[0]].classes[0] = 5;
         s.g_nodes[reference].classes[0] = 5;
         let main = s.main;
         assert!(!s.imply_identical_patterns(main), "the gacts have no COINCIDENT bond");
-        constrain(&mut s, g[1], line, ConstraintKind::COINCIDENT);
-        constrain(&mut s, g[2], line, ConstraintKind::COINCIDENT);
+        for end in [g[1], g[2], x] {
+            constrain(&mut s, end, line, ConstraintKind::COINCIDENT);
+        }
+        assert!(
+            !s.imply_identical_patterns(main),
+            "no line goes through the goth and the star partner"
+        );
+        for end in [g[1], g[2], y] {
+            constrain(&mut s, end, across, ConstraintKind::COINCIDENT);
+        }
         s.imply_identical_patterns(main);
     }
 
