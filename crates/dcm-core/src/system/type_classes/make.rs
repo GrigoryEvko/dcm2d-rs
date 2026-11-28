@@ -735,7 +735,7 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if the g node is directed: `DCM2_g_node::directed()` (0x591320), the bit of the type in 0x3D007A. O(1).
-    pub(super) fn directed(&self, g: Id<GNode>) -> bool {
+    pub(crate) fn directed(&self, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         u32::try_from(kind).is_ok_and(|k| k <= 21 && (0x3D_007A_u32 >> k) & 1 != 0)
     }
