@@ -219,26 +219,29 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active
-    /// PARALLEL, PERPENDICULAR, or COINCIDENT with a line: the reads of `DCM2_constrained_to_fixed` are not ported
-    /// (task K.3).
+    /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active bond of
+    /// a shape that is not measured: each bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a
+    /// point. The reads of `DCM2_constrained_to_fixed` for such a bond are not ported (task K.3).
     pub fn constrained_to_fixed_reads(&self, p: Id<Partition>) {
         if self.partitions[p].global_data.fixed == 0 {
             return;
         }
-        let equivalence = self.no_cache_nodes(p).into_iter().any(|g| {
-            self.active_bonds(g)
-                .iter()
-                .any(|&h| match self.d_nodes[self.bonds[h].d_node].kind {
-                    ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR => true,
-                    ConstraintKind::COINCIDENT => self.geometry(self.other_node(h)).kind == GeometryKind::LINE,
+        let not_measured = self.no_cache_nodes(p).into_iter().any(|g| {
+            self.active_bonds(g).iter().any(|&h| {
+                let partner = self.geometry(self.other_node(h)).kind;
+                !match self.d_nodes[self.bonds[h].d_node].kind {
+                    ConstraintKind::DISTANCE => true,
+                    ConstraintKind::ANGLE => partner == GeometryKind::LINE,
+                    ConstraintKind::COINCIDENT => partner == GeometryKind::POINT,
                     _ => false,
-                })
+                }
+            })
         });
         assert!(
-            !equivalence,
+            !not_measured,
             "the reads of DCM2_constrained_to_fixed (0x4ef610) in DCM2_prune_constrained_to_fixed (0x4fc030) of a part \
-             child with no cache and a PARALLEL, a PERPENDICULAR, or a COINCIDENT with a line are not ported: task K.3"
+             child with no cache and a bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point \
+             are not ported: task K.3"
         );
     }
 
