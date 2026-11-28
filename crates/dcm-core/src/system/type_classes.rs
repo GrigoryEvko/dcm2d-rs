@@ -34,7 +34,6 @@ pub use internal_freedom::{
     merge_constrained_values, n_constrainable_internal_freedoms,
 };
 pub use make::sub_class;
-pub use merge::geometries_can_be_merged;
 
 /// The count of the types tables of one `DCM2_types_tables` (+16 thru +168): one for each index of
 /// [`GComp::index`].

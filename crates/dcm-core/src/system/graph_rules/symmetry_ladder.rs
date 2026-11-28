@@ -398,10 +398,7 @@ impl<F: Application> System<F> {
             }
             let d = self.make_constraint(s1, s2, ladder.kind, list);
             self.update_type_classes_of_new_d(ladder.p, d);
-            assert!(
-                !self.collect_constraint_loops(ladder.p, 0),
-                "the constraint loop DCM2_symmetry_ladder::propagate_ladder (0xa9f4e5) comes with task K.5"
-            );
+            self.record_ladder_loop(ladder, d);
             rung_d = Some(d);
             next = Some(self.d_nodes[d].bonds[0]);
             result = true;
@@ -440,6 +437,32 @@ impl<F: Application> System<F> {
             hits.insert(d);
         }
         (result, next)
+    }
+
+    /// The constraint loop of the imply mode (0xa9f4e5 thru 0xa9f5b9) for the new rung d node `d`. O(1).
+    ///
+    /// If `collect_constraint_loops(0)` is `true`, a `DCM2_constraint_loop` ("DCM2_symmetry_ladder::propagate_ladder")
+    /// gets the d node of the ladder (the ladder +32, `DCM2_constraint_loop::add`, 0x3174e0). With
+    /// `collect_constraint_loops(2)`, it also gets the d nodes of the two sides, or the self symmetry bonds of a side with
+    /// no d node (`DCM2_g_node::self_symmetry_bonds`). Then `add_implied(d)` (0x317e60) and `loop_complete` (0x316910).
+    /// The port keeps the loop in [`crate::system::plan::PlanState::symmetry_ladder_loops`].
+    ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (the solves 10 and 11, one loop in each): `collect_constraint_loops(0)`
+    /// gives 1 at 0xa9f4ea, and `collect_constraint_loops(2)` gives 0 at 0xa9f563.
+    ///
+    /// # Panics
+    ///
+    /// If `collect_constraint_loops(2)` is `true`: no scenario reaches the sides of the loop (task K.5).
+    fn record_ladder_loop(&mut self, ladder: &Ladder, d: Id<DNode>) {
+        if !self.collect_constraint_loops(ladder.p, 0) {
+            return;
+        }
+        assert!(
+            !self.collect_constraint_loops(ladder.p, 2),
+            "the sides of the constraint loop of DCM2_symmetry_ladder::propagate_ladder (0xa9f563) come with task K.5"
+        );
+        let start = self.bonds[ladder.first].d_node;
+        self.partitions[ladder.p].plan.symmetry_ladder_loops.push([start, d]);
     }
 
     /// `DCM2_symmetry_ladder::build_symmetric_dimension(h, axis, s1, s2)` (0xa9d940) up to its first test: the result

@@ -138,10 +138,15 @@ impl<F: Application> System<F> {
     /// read the other two steps (`process_angles` and `process_line_positions`): they read no part child in the
     /// measured scenarios.
     ///
+    /// With `first` false (a pass of the rules after a start again in one `prune_overconstrained`), the fixed info of
+    /// the child exists, thus only the second round occurs: 4 reads. Measured with `gdb` in the generated model of the
+    /// seed 15920 (the profile `cad`): after the start again of the symmetry ladder, the four next calls of `process`
+    /// in one prune read only the second round (0x4ca69c and 0x4ca5e9), and the next prune reads the two rounds again.
+    ///
     /// # Panics
     ///
     /// For a part child that is not a fixed line, or that has an identity d node (task K.3).
-    pub fn effectively_fixed_reads(&self, p: Id<Partition>) {
+    pub fn effectively_fixed_reads(&self, p: Id<Partition>, first: bool) {
         let children = self.no_cache_nodes(p);
         for &g in &children {
             self.assert_fixed_line(g, "DCM2_effectively_fixed::process_identities (0x4cb400)");
@@ -153,9 +158,11 @@ impl<F: Application> System<F> {
                 "the identicals of a part child in process_identities (0x4cb400) are not ported: task K.3"
             );
         }
-        for &g in &children {
-            self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
-            self.record_line_reads(g, &[LineRead::Direction, LineRead::Point, LineRead::Direction]);
+        if first {
+            for &g in &children {
+                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
+                self.record_line_reads(g, &[LineRead::Direction, LineRead::Point, LineRead::Direction]);
+            }
         }
         for &g in &children {
             self.record_line_reads(g, &[LineRead::Direction, LineRead::Direction, LineRead::Point]);
@@ -442,11 +449,11 @@ mod tests {
     fn the_prune_reads_of_a_part_child_follow_the_probe() {
         let (mut s, p1, p2, _) = shared_line();
         s.type_class_reads(p1);
-        s.effectively_fixed_reads(p1);
+        s.effectively_fixed_reads(p1, true);
         s.pseudo_fixed_line_reads(p1);
         // The line in P2 has a cache: no callback.
         s.type_class_reads(p2);
-        s.effectively_fixed_reads(p2);
+        s.effectively_fixed_reads(p2, true);
         s.pseudo_fixed_line_reads(p2);
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
@@ -459,6 +466,15 @@ mod tests {
                 d  // pseudo_fixed_lines_case_1
             ]
         );
+    }
+
+    #[test]
+    fn a_pass_after_a_start_again_reads_only_the_second_round() {
+        let (mut s, p1, _, _) = shared_line();
+        s.effectively_fixed_reads(p1, false);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        assert_eq!(s.app.take_log(), [d, d, p, d]);
     }
 
     #[test]
