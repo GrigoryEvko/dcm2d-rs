@@ -1134,7 +1134,7 @@ mod tests {
         assert_eq!(b.pattern_multiplier, 2);
         let mut t = crate::model::transform::Transform2d::IDENTITY;
         assert_eq!(
-            crate::construct::three_ended::compute_pattern_star(&b, &mut t),
+            crate::construct::pattern_star::compute_pattern_star(&b, &mut t, false),
             crate::model::status::TStatus::Exact
         );
         assert_eq!(t.apply(d3u::geom::Vec2::new(3.25, 0.5)), d3u::geom::Vec2::new(3.0, 0.0));
@@ -1184,7 +1184,7 @@ mod tests {
         s.globals.apply_state = crate::model::view::ApplyState(4);
         let (b, _) = s.load_into_bond(s.d_nodes[d2].bonds[0], true);
         let mut t = crate::model::transform::Transform2d::IDENTITY;
-        let status = crate::construct::three_ended::compute_pattern_star(&b, &mut t);
+        let status = crate::construct::pattern_star::compute_pattern_star(&b, &mut t, false);
         assert_eq!(status, crate::model::status::TStatus::Exact);
         let moved = t.apply(d3u::geom::Vec2::new(0.25, 1.75));
         assert_eq!(

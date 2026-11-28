@@ -66,51 +66,23 @@ impl GeometrySolver<'_> {
 /// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a point and a circle (the
 ///   types 0, 2, and 12) give [`t_p_p_symmetry`], and a line gives [`t_l_l_symmetry`].
 /// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`].
+/// - The type 42 (a pattern star) gives [`super::pattern_star::compute_pattern_star`] with `apply` (the byte +1656 of
+///   the solver).
 /// - The type 62 (`PATT2D_INT`) gives [`super::pattern_2d::compute_pattern_2d_star`].
 ///
 /// # Panics
 ///
 /// For the other types and partners of the table of the original (the ellipses and the curves of the type 40, the
-/// line partners of the type 41, the types 42, 64, 65, 16, and 17): task B.4.
-pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d) -> TStatus {
+/// line partners of the type 41, the types 64, 65, 16, and 17): task B.4.
+pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d, apply: bool) -> TStatus {
     match (b.kind.0, b.gm_type_f().0) {
         (40, _) if matches!(b.moving_kind.0, 0 | 2 | 12) => t_p_p_symmetry(b, t),
         (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
-        (42, _) => compute_pattern_star(b, t),
+        (42, _) => super::pattern_star::compute_pattern_star(b, t, apply),
         (62, _) => super::pattern_2d::compute_pattern_2d_star(b, t),
         (kind, partner) => not_ported(
             &format!("compute_from_one_three_ended of the type {kind} with the partner type {partner}"),
-            0x58_df90,
-            "B.4",
-        ),
-    }
-}
-
-/// The case 42 (a bond of a pattern star) of `compute_from_one_three_ended` (0x58df90). O(1).
-///
-/// - The geometry that moves (+140) is a linear pattern (16): `DCM2_t_t_pp` or `DCM2_t_t_ll` (not ported).
-/// - A circular pattern (17): the `DCM2_t_oc_*` and `DCM2_t_o_*` families (not ported).
-/// - Else (an end of the star) the type of the third end (+48) selects the family: a linear pattern gives
-///   [`t_p_p_lpattern`] for the types 0, 2, and 12 that move, and a circular pattern gives `DCM2_t_p_p_cpattern`
-///   (0x7bbb90, not ported). The other types are not ported.
-///
-/// # Panics
-///
-/// For the functions that are not ported (task B.4), and if the bond has no third end.
-pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d) -> TStatus {
-    let third = b
-        .third
-        .expect("compute_from_one_three_ended (0x58df90) of the type 42 needs a third end")
-        .kind
-        .0;
-    match (b.moving_kind.0, third) {
-        (16, _) => not_ported("DCM2_t_t_pp of a pattern star", 0x58_df90, "B.4"),
-        (17, _) => not_ported("DCM2_t_o_pp of a pattern star", 0x58_df90, "B.4"),
-        (0 | 2 | 12, 16) => t_p_p_lpattern(b, t),
-        (0 | 2 | 12, 17) => t_p_p_cpattern(b, t),
-        (moving, _) => not_ported(
-            &format!("the pattern transform of the type {moving} that moves"),
             0x58_df90,
             "B.4",
         ),
@@ -144,48 +116,73 @@ pub fn t_p_p_lpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
     TStatus::Exact
 }
 
-/// `DCM2_t_p_p_cpattern(bond, T)` (0x7bbb90) and `DCM2_t_make_centre_cpatterned(A, P, C, data, T)` (0x7bb8d0): move
-/// the geometry A (+0) to the partner P (+8) turned m steps around the centre of the circular pattern C (+48). O(1).
-///
-/// 1. m = slot 22 of the dimension data ([`BondData::pattern_multiplier`]). The result is [`TStatus::Failed`] if m
-///    is 0.
-/// 2. c = `pattern_centre(true)` of C, and x = `(m · pattern_value(true)) · sense` (slot 96).
-/// 3. R = `set_rotation(c, sin(−x), cos(x), L)` ([`Transform2d::set_rotation_about`]), with the library `cos` first.
-/// 4. A copy of P (`DCM2_copy_geometry` with the transforms of P) gets R (`apply_transform`), and q is its value
-///    (`value(true)`). The value of A is its position (slot 169), or its projection of q for a line (not ported).
-/// 5. T gets the translation `q − A` (`then_translate`). The result is 1, thus [`TStatus::Exact`] (2·1).
+/// `DCM2_t_p_p_cpattern(bond, T)` (0x7bbb90): [`make_centre_cpatterned`] of the geometry that moves (+0), the partner
+/// (+8), and the circular pattern (+48), with the multiplier of the bond ([`BondData::pattern_multiplier`]). The
+/// result is 2 times the result of that function: [`TStatus::Exact`], or [`TStatus::Failed`] if m is 0. O(1).
 ///
 /// # Panics
 ///
-/// If the bond has no third end, and for a line A (`DCM2_gm_projected_point`, task B.4).
+/// If m is not 0 and the bond has no third end.
 pub fn t_p_p_cpattern(b: &BondData, t: &mut Transform2d) -> TStatus {
-    let g = b.globals;
-    let view = g.view;
-    let m = b.pattern_multiplier;
+    let moved = make_centre_cpatterned(
+        b.moving(),
+        b.fixed(),
+        b.third.as_ref(),
+        b.pattern_multiplier,
+        t,
+        &b.globals,
+    );
+    if moved { TStatus::Exact } else { TStatus::Failed }
+}
+
+/// `DCM2_t_make_centre_cpatterned(A, P, C, data, T)` (0x7bb8d0): move the geometry A to the partner P turned m steps
+/// around the centre of the circular pattern C. O(1).
+///
+/// 1. m is slot 22 of the dimension data with `(P, A)`, which the caller gives. The result is `false` if m is 0.
+/// 2. c = `pattern_centre(true)` (slot 95) of C, and x = `(m · pattern_value(true)) · sense` (slot 96).
+/// 3. R = `set_rotation(c, sin(−x), cos(x), L)` ([`Transform2d::set_rotation_about`]), with the library `cos` first.
+/// 4. A copy of P (`DCM2_copy_geometry` with the transforms of P) gets R (`apply_transform`), and q is its value
+///    (`value(true)`).
+/// 5. The point of A is the projection of q onto A for a line (`DCM2_gm_projected_point`, thus
+///    `DCM2_ln_projected_point`), else the position of A (slot 169).
+/// 6. T gets the translation `q − point` (`then_translate`). The result is `true`.
+///
+/// # Panics
+///
+/// If m is not 0 and C is `None` or is not a pattern.
+pub fn make_centre_cpatterned(
+    a: &super::geometry::BondGeometry,
+    p: &super::geometry::BondGeometry,
+    c: Option<&super::geometry::BondGeometry>,
+    m: i32,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) -> bool {
     if m == 0 {
-        return TStatus::Failed;
+        return false;
     }
-    let pattern = b.third.expect("DCM2_t_p_p_cpattern (0x7bbb90) needs a third end");
+    let view = g.view;
+    let pattern = c.expect("DCM2_t_make_centre_cpatterned (0x7bb8d0) needs the circular pattern");
     let centre = pattern.value(&view);
     let crate::model::geometry::GeometryValue::Pattern { sense, .. } = pattern.value else {
-        panic!("the third end of DCM2_t_p_p_cpattern (0x7bbb90) is a pattern");
+        panic!("the third geometry of DCM2_t_make_centre_cpatterned (0x7bb8d0) is a pattern");
     };
     let x = (f64::from(m) * pattern.pattern_value(&view)) * f64::from(sense);
     let cos = d3u::maths::cos(x);
     let sin = d3u::maths::sin(-x);
     let mut r = Transform2d::IDENTITY;
     r.set_rotation_about(centre, sin, cos, g.linear);
-    let mut copy = *b.fixed();
+    let mut copy = *p;
     copy.copy = true;
     copy.apply_transform(&r, &view);
     let q = copy.value(&view);
-    let a = b.moving();
-    assert!(
-        a.kind != crate::model::kinds::GeometryKind::LINE,
-        "DCM2_gm_projected_point of a line in DCM2_t_make_centre_cpatterned (0x7bb8d0) comes with task B.4"
-    );
-    t.then_translate(q - a.value(&view));
-    TStatus::Exact
+    let point = if a.kind == crate::model::kinds::GeometryKind::LINE {
+        crate::system::compute::ln_projected_point(q, a, &view)
+    } else {
+        a.value(&view)
+    };
+    t.then_translate(q - point);
+    true
 }
 
 /// `DCM2_t_l_pp_symmetry(bond, T)` (0xadc060): move the axis line (+0) so that the partner (+8) and the third end
@@ -677,7 +674,7 @@ mod tests {
         );
         b.kind = ConstraintKind(41);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        assert_eq!(compute_from_one_three_ended(&b, &mut t, false), TStatus::Exact);
         let base = t.apply_with_tolerance(Vec2::ZERO, 1.0e-12);
         let dir = t.apply_with_tolerance(Vec2::new(1.0, 0.0), 1.0e-12) - base;
         assert!(
@@ -709,7 +706,7 @@ mod tests {
         let s = d3u::maths::sqrt(0.5);
         let b = bond(line((3.0, 2.0), (1.0, 0.0)), line((0.0, 1.0), (s, s)));
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        assert_eq!(compute_from_one_three_ended(&b, &mut t, false), TStatus::Exact);
         let base = t.apply_with_tolerance(Vec2::new(3.0, 2.0), 1.0e-12);
         let dir = t.apply_with_tolerance(Vec2::new(4.0, 2.0), 1.0e-12) - base;
         assert!(
@@ -737,7 +734,7 @@ mod tests {
     fn a_point_moves_onto_the_reflection_of_its_partner_in_the_axis() {
         let b = bond(point(3.0, 1.0), point(0.5, 2.0));
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(compute_from_one_three_ended(&b, &mut t), TStatus::Exact);
+        assert_eq!(compute_from_one_three_ended(&b, &mut t, false), TStatus::Exact);
         assert_eq!((t.tx, t.ty), (0.5 - 3.0, -2.0 - 1.0));
         assert_eq!((t.c, t.s), (1.0, 0.0), "a pure translation");
     }
@@ -748,7 +745,7 @@ mod tests {
         let mut b = bond(point(0.0, 1.0), point(0.0, -1.0));
         b.moving_kind = crate::model::kinds::GeometryKind(5);
         let mut t = Transform2d::IDENTITY;
-        let _ = compute_from_one_three_ended(&b, &mut t);
+        let _ = compute_from_one_three_ended(&b, &mut t, false);
     }
 
     #[test]
