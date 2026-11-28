@@ -6,15 +6,18 @@
 //! 3120) and in `p4_circular_pattern` (2 calls of each function), each call gives 0:
 //!
 //! - `process_patterned_rigid_sets` gets the arguments `(true, true)` and a list. The manager globals byte +16 is 0, and
-//!   the options let the processor run. `generate_trees` reads the star d nodes of the full bond list of the node (1 in
-//!   `p4_circular_pattern`, 3 in `x2_comsol_pattern`), and `patterned_axis_bond` gives 0 for each one. Thus the
-//!   processor has no tree, and `imply_patterned`, `process_polygon_side`, and `process_patterned_erts` give 0.
+//!   the options let the processor run. In `generate_trees`, `my_set(true)` of the two members of the point class gives
+//!   null. Then the walk reads the star d nodes of the full bond list of the node (1 in `p4_circular_pattern`, 3 in
+//!   `x2_comsol_pattern`), and `patterned_axis_bond` gives 0 for each one at the test of the gact, which is not a line
+//!   (no `my_set` call follows `gact_node`). Thus the processor has no tree, and `imply_patterned`,
+//!   `process_polygon_side`, and `process_patterned_erts` give 0.
 //! - In `p4_circular_pattern`, `pattern_imply_prune_angle_case_one` reads one star with a point gact.
 //!   `collect_patterned_set` collects the gact and its partner (two calls), thus the sorted set has two nodes and the
 //!   function does nothing. In `x2_comsol_pattern`, the node has no active star bond.
 //!
 //! The port has no set node (`DCM2_set_g_node`), thus `my_set` gives null and the processor has no tree in the port
-//! also. Each branch that the measured calls do not reach is a named panic.
+//! also. `DCM2_g_node::my_set(true)` (0x5f3c90) gives the set of `my_set(false)` only if that set has the geometry type
+//! 10, thus it is null where `my_set(false)` is null. Each branch that the measured calls do not reach is a named panic.
 
 use std::collections::HashSet;
 
