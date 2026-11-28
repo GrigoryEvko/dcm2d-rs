@@ -35,10 +35,10 @@
     { "op": "call", "function": "DCM_old_re_evaluate_sr", "args": [ { "nodes": [] }, { "int": 1 } ] },
     { "op": "snapshot" },
     { "op": "set_value", "id": 3, "value": 6.0 },
-    { "op": "call", "function": "DCM_evaluate_partitions", "args": [ { "apps": [] }, { "nodes": [] }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "call", "function": "DCM_evaluate_partitions", "args": [ { "nodes": [] }, { "nodes": [] }, { "enum": "DCM_STANDARD_SOLVE" } ] },
     { "op": "set_value", "id": 3, "value": 5.5 },
-    { "op": "call", "function": "DCM_re_evaluate_partitions", "args": [ { "apps": [] }, { "nodes": [] }, { "int": 1 }, { "enum": "DCM_STANDARD_SOLVE" } ] },
-    { "op": "call", "function": "DCM_undo_evaluation_partitions", "args": [ { "apps": [] }, { "enum": "DCM_UNDO_TO_PREVIOUS" } ] },
+    { "op": "call", "function": "DCM_re_evaluate_partitions", "args": [ { "nodes": [] }, { "nodes": [] }, { "int": 1 }, { "enum": "DCM_STANDARD_SOLVE" } ] },
+    { "op": "call", "function": "DCM_undo_evaluation_partitions", "args": [ { "nodes": [] }, { "enum": "DCM_UNDO_TO_PREVIOUS" } ] },
     { "op": "snapshot" },
     { "op": "last_evaluation_type" }
   ]

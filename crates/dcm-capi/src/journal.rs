@@ -2,8 +2,8 @@
 //! `dcm_core::journal` for the open, the lines, and the close.
 //!
 //! The three functions `DCM_debug_xmit`, `DCM_debug_xmit_opts`, and `DCM_debug_xmit_opts2` write the transmit file
-//! (refer to `dcm_core::journal_xmit`). `DCM_journal_by_ptr` is a stub: the journal of a `DCM2_file` has no port (task
-//! B.7, part b).
+//! (refer to `dcm_core::journal_xmit`). `DCM_journal_by_ptr` stops in the core: the journal of a `DCM2_file` has no
+//! port (task B.7, part b).
 
 use core::ffi::{CStr, c_char, c_int, c_uint};
 
@@ -64,6 +64,24 @@ pub unsafe extern "C" fn DCM_journal_by_name(
     let work = |system: &mut System<CApp>| c_int::from(journal::journal_by_name(system, name, n1, n2));
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, "DCM_journal_by_name", 0, work) }
+}
+
+/// `DCM_journal_by_ptr(ds, file, options, n)` (0x39b260): `dimension_system::journal_by_ptr` (0x3b22d0). Refer to
+/// `journal::journal_by_ptr` of the core, which stops with a named panic: the journal on a `DCM2_file` has no port.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `file` a file object of the original library or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_journal_by_ptr(
+    ds: *mut ffi::dimension_system,
+    file: *mut ffi::DCM2_file,
+    n1: c_uint,
+    n2: c_int,
+) -> c_int {
+    let work = |system: &mut System<CApp>| c_int::from(journal::journal_by_ptr(system, file.addr(), n1, n2));
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, "DCM_journal_by_ptr", 0, work) }
 }
 
 /// The work of the three transmit functions: `dimension_system::debug_xmit(name, n, flush)` (0x3b0c20). A null name

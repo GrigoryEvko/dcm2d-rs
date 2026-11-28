@@ -120,3 +120,19 @@ pub unsafe extern "C" fn DCM_set_option2(
     // SAFETY: the caller guarantees that `ds` is a live system of this library.
     unsafe { with_system(ds, "DCM_set_option2", SetOptionReturn::Error.into(), journalled) }
 }
+
+/// `DCM_set_non_algebraic(ds, n)` (0x39ad10): `dimension_system::set_non_algebraic(n)` (0x3b0a80) calls
+/// `DCM2_idim_sys_manager::set_option2(10030, n != 0)` (`FSOLVE_NON_ALGEBRAIC`), with no result. Refer to
+/// `System::set_option2` of the core.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_set_non_algebraic(ds: *mut ffi::dimension_system, n: c_int) {
+    let work = |system: &mut System<CApp>| {
+        let _ = system.set_option2(dcm_core::options::keys::SOLVE_NON_ALGEBRAIC, c_int::from(n != 0));
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, "DCM_set_non_algebraic", (), work) }
+}

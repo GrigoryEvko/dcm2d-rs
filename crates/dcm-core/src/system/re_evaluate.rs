@@ -359,7 +359,9 @@ impl<F: Application> System<F> {
     /// `resolve_geometries` to `tidy_up`. The result is `false` after a failed step. O(n) in the nodes, plus the plan
     /// and the compute.
     fn re_evaluate_path_a(&mut self, p: Id<Partition>, list: &[Id<GNode>], flag: bool) -> bool {
-        self.resolve_geometries(p);
+        // TODO(task K.4): the original stops the path at a failed `resolve_geometries` (0x64f940, line 76), and the
+        // port ignores the result.
+        self.resolve_geometries_listed(p, list);
         if !list.is_empty() && !self.process_soft_references(p, list) {
             return false;
         }

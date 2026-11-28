@@ -1137,7 +1137,7 @@ impl Sketch {
                     ),
                     _ => call(
                         "DCM_evaluate_partitions",
-                        vec![Arg::Apps(Vec::new()), Arg::Nodes(Vec::new()), Arg::Enum(mode)],
+                        vec![Arg::Nodes(Vec::new()), Arg::Nodes(Vec::new()), Arg::Enum(mode)],
                     ),
                 }),
             };

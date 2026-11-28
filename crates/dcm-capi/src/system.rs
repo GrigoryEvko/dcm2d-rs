@@ -444,6 +444,62 @@ pub unsafe extern "C" fn DCM_enquire_frustum_functions(
     unsafe { with_system(ds, NAME, (), journalled) }
 }
 
+/// `DCM_register_maths_frustum_functions(ds, table)` (0x39af50): `dimension_system::register_maths_frustum_functions`
+/// (0x3b18f0). Refer to [`CApp::register_maths`]. The result is 1 if the library keeps the table, else 0.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `maths_frustum_functions` must point to a readable table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_register_maths_frustum_functions(
+    ds: *mut ffi::dimension_system,
+    maths_frustum_functions: *mut ffi::DCM_maths_frustum_functions,
+) -> c_int {
+    const NAME: &str = "DCM_register_maths_frustum_functions";
+    let work = |system: &mut System<CApp>| {
+        // SAFETY: the caller guarantees a readable table, or null.
+        let Some(table) = (unsafe { maths_frustum_functions.as_ref() }) else {
+            fatal(NAME, "the table is null, and the original reads it with no check")
+        };
+        c_int::from(system.app.register_maths(*table))
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
+/// `DCM_enquire_maths_frustum_functions(ds, table)` (0x39af70): `dimension_system::enquire_maths_frustum_functions`
+/// (0x3b1cc0) copies the table of the manager globals (+152) into `table`: the null fields of the constructor, or the
+/// table of the last registration that the library kept.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `maths_frustum_functions` must point to a writable table.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_enquire_maths_frustum_functions(
+    ds: *mut ffi::dimension_system,
+    maths_frustum_functions: *mut ffi::DCM_maths_frustum_functions,
+) {
+    const NAME: &str = "DCM_enquire_maths_frustum_functions";
+    let work = |system: &mut System<CApp>| {
+        if maths_frustum_functions.is_null() {
+            fatal(NAME, "the table is null, and the original writes it with no check");
+        }
+        // SAFETY: the caller guarantees a writable table at the pointer, and it is not null.
+        unsafe { maths_frustum_functions.write(*system.app.maths()) };
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, (), work) }
+}
+
+/// `DCM_register_thread()` (0x3306f0): the function of the original has no body. The thread pool of the library needs
+/// no registration in 78.3.0.
+#[unsafe(no_mangle)]
+pub extern "C" fn DCM_register_thread() {}
+
+/// `DCM_unregister_thread()` (0x330700): the function of the original has no body, as [`DCM_register_thread`].
+#[unsafe(no_mangle)]
+pub extern "C" fn DCM_unregister_thread() {}
+
 /// `DCM2_set_all_numerical(ds, on)` (0x2aeeb0): the backdoor that writes the byte +237 of the manager globals. Then
 /// `resolve_more` (0x64a0a0) gives each unknown node to the numerical solver. A null system does nothing.
 ///
@@ -482,6 +538,46 @@ mod tests {
             take_frustum_reads().is_empty(),
             "a different system of the thread must not get the reads of the failed system"
         );
+    }
+
+    #[test]
+    fn the_thread_functions_have_no_effect() {
+        super::DCM_register_thread();
+        super::DCM_unregister_thread();
+        super::DCM_register_thread();
+    }
+
+    /// A LAPACK function with the signature of `dgesv`, which the test does not call.
+    unsafe extern "C" fn no_dgesv(
+        _: *mut core::ffi::c_int,
+        _: *mut core::ffi::c_int,
+        _: *mut f64,
+        _: *mut core::ffi::c_int,
+        _: *mut core::ffi::c_int,
+        _: *mut f64,
+        _: *mut core::ffi::c_int,
+        _: *mut core::ffi::c_int,
+    ) {
+    }
+
+    #[test]
+    fn the_maths_table_needs_all_three_lapack_functions_or_none() {
+        use dcm_types::ffi::DCM_maths_frustum_functions as Table;
+        let ds = super::DCM_dimension_system1(core::ptr::null_mut());
+        let mut table = Table::default();
+        // SAFETY: `ds` is a live system of this library, and the table is readable and writable.
+        unsafe {
+            assert_eq!(super::DCM_register_maths_frustum_functions(ds, &raw mut table), 1);
+            let mut partial = Table {
+                dgesv: Some(no_dgesv),
+                ..Table::default()
+            };
+            assert_eq!(super::DCM_register_maths_frustum_functions(ds, &raw mut partial), 0);
+            let mut read = partial;
+            super::DCM_enquire_maths_frustum_functions(ds, &raw mut read);
+            assert!(read.dgesv.is_none() && read.dgels.is_none() && read.maths_get_version.is_none());
+            super::DCM_delete_dimension_system(ds);
+        }
     }
 
     #[test]

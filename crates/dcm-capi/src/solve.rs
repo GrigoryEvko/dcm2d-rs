@@ -91,7 +91,7 @@ pub unsafe extern "C" fn DCM_undo_evaluation(ds: *mut ffi::dimension_system, und
 /// # Safety
 ///
 /// If `n` is more than 0, `array` must be null or point to `n` readable elements that stay valid during the call.
-unsafe fn elements<'a, T>(name: &str, what: &str, array: *const T, n: c_int) -> &'a [T] {
+pub(crate) unsafe fn elements<'a, T>(name: &str, what: &str, array: *const T, n: c_int) -> &'a [T] {
     let count = usize::try_from(n).unwrap_or(0);
     if count == 0 {
         return &[];

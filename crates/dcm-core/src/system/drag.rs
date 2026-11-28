@@ -16,7 +16,7 @@
 //! 2) and the other drag types stop with the name of task K.5.
 
 use dcm_frustum::app::Application;
-use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode};
+use dcm_types::enums::{DraggingResult, EvaluationType, SolvingMode, UndoMode};
 
 use super::nodes::GNode;
 use super::refresh::ManagerCall;
@@ -109,6 +109,30 @@ impl<F: Application> System<F> {
         result
     }
 
+    /// `DCM_dynamic_evaluate_partitionsg(ds, n1, partitions, n2, nodes, …)` (0x39ada0):
+    /// `dimension_system::dynamic_evaluate_partitions` (0x3a7bf0) calls
+    /// `DCM2_idim_sys_manager::dynamic_evaluate_partitions` (0x69dca0), which clears the solve signatures, sets the
+    /// solve iteration to 1, and calls `dynamic_evaluate_internal(n1, partitions, …, true)` (0x69d330).
+    ///
+    /// A partition list with at least one node gives the stack of [`Self::active_partitions`] with all of them, also
+    /// for the third call with one configuration (decompiled line 208). An empty list gives the steps of
+    /// [`Self::dynamic_evaluate`]. The signatures of the drag (`output_signatures_and_checksums_drag`) need the
+    /// manager globals byte +255, which the port does not set.
+    pub fn dynamic_evaluate_partitions(
+        &mut self,
+        partitions: &[Id<GNode>],
+        drags: &[Drag],
+        option: i32,
+        mode: SolvingMode,
+    ) -> (EvaluationType, DraggingResult) {
+        self.stop_at_equations("dimension_system::dynamic_evaluate_partitions", 0x3a_7bf0);
+        self.assert_no_frustum_reads();
+        self.solve_iteration = 1;
+        let result = self.dynamic_evaluate_listed(Some(partitions), drags, option, mode as i32);
+        self.send_frustum_reads();
+        result
+    }
+
     /// `dynamic_evaluate_internal(0, null, n, nodes, matrices, values, transformations, &result, option, mode, false)`
     /// (0x69d330). O(n) in the partitions and the drags, plus the solves.
     ///
@@ -143,6 +167,18 @@ impl<F: Application> System<F> {
         option: i32,
         mode: i32,
     ) -> (EvaluationType, DraggingResult) {
+        self.dynamic_evaluate_listed(None, drags, option, mode)
+    }
+
+    /// `dynamic_evaluate_internal(n1, partitions, …, a11)` (0x69d330), with `partitions` `Some` for `a11`. Refer to
+    /// [`Self::dynamic_evaluate_internal`]. O(n) in the partitions and the drags, plus the solves.
+    fn dynamic_evaluate_listed(
+        &mut self,
+        partitions: Option<&[Id<GNode>]>,
+        drags: &[Drag],
+        option: i32,
+        mode: i32,
+    ) -> (EvaluationType, DraggingResult) {
         self.re_evaluate_checker = None;
         self.last_result = EvaluationType::EvalAborted;
         if self.user_abort(true) {
@@ -159,10 +195,10 @@ impl<F: Application> System<F> {
         };
         let count = checker.count + 1;
         self.dynamic_checker = Some(DynamicEvaluateChecker { count, ..checker });
-        let stack = if count <= 2 {
-            self.stack_partitions()
-        } else {
-            self.dragged_partitions(drags)
+        let stack = match partitions {
+            Some(listed) if !listed.is_empty() => self.active_partitions(listed, true, UndoMode::Initial),
+            _ if count <= 2 => self.stack_partitions(),
+            _ => self.dragged_partitions(drags),
         };
         let split: Vec<Vec<Drag>> = stack
             .iter()

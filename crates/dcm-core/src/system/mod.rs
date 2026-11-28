@@ -496,6 +496,10 @@ pub struct System<F> {
     /// only when it merges all partitions (`configured()`, manager globals byte +242 is 0, or an active PGM),
     /// which the port does not reach.
     pub partitioned: bool,
+    /// Manager byte +56: the depths of the minimum move mode come from the driving dimensions. The constructor
+    /// (0x6a01c0) writes 1. `evaluate_internal` (0x69e5a0) and `re_evaluate_internal` (0x69f3e0) write 0 during a
+    /// solve with listed nodes, and then write the old value again.
+    pub depths_from_driving: bool,
     /// The partition whose g2 globals are the g2 values of [`Self::globals`] (refer to [`Self::use_g2`]). The
     /// constructor gives the main partition.
     pub g2_owner: Id<Partition>,
@@ -607,6 +611,7 @@ impl<F: Application> System<F> {
             radius_bond_lists: Arena::new(),
             d_owner: main_dimensions.into_iter().map(|l| (l, main)).collect(),
             partitioned: true,
+            depths_from_driving: true,
             g2_owner: main,
             dynamic_checker: None,
             trial_rows: 0,

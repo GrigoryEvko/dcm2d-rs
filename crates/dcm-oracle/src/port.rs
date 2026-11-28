@@ -63,6 +63,7 @@ use dcm_types::handles::AnyNode;
 use crate::curves::{add_spline_args, choices, condition_enums, spline_args, spline_values};
 
 mod auto;
+mod call_steps;
 
 /// The control g nodes of the data of a spline, in their sequence.
 type ControlNodes = Vec<Option<Id<GNode>>>;
@@ -2294,22 +2295,8 @@ impl PortPlay {
                 let written = self.guarded(|system| journal::debug_xmit(system, &name, *n, *flush));
                 written.map(|on| self.finish_return(NAME, Some(Value::Int(i32::from(on).into()))))
             }
-            Step::Call { function, .. } => Self::call_function(function),
+            Step::Call { function, args } => self.call_function(function, args),
         })
-    }
-
-    /// The step `call` of the C runner on the port. A stub of `dcm-capi` has no port, thus the run stops before the call,
-    /// with the name of the function in the cause and no entry of the call. The C runner of a library of this project
-    /// stops at the same place (refer to `Runner::stop_at_stubs`). The port has no binding of a function of
-    /// [`crate::calls::CALLS`] that is not a stub, thus such a step also stops before the call.
-    fn call_function(function: &str) -> StepOutcome {
-        if crate::calls::is_capi_stub(function) {
-            Err(crate::calls::stub_cause(function))
-        } else {
-            Err(format!(
-                "the port runner has no binding of {function}. Add one to PortPlay::call_function"
-            ))
-        }
     }
 
     /// Change the model as the step `set_value` or `set_shape` of the C runner does, and record the edit entry that
@@ -3950,10 +3937,10 @@ mod tests {
             "the log has no entry of the stub or of a step after it"
         );
         assert!(
-            PortPlay::call_function("DCM_no_binding")
-                .unwrap_err()
-                .contains("no binding of DCM_no_binding")
+            call_steps::stop_before("DCM_no_binding")
+                .is_some_and(|cause| cause.contains("no binding of DCM_no_binding"))
         );
+        assert_eq!(call_steps::stop_before("DCM_evaluate_mode"), None);
     }
 
     #[test]

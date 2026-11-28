@@ -67,6 +67,7 @@ pub mod labels;
 pub mod patterns;
 pub mod query;
 pub mod solve;
+pub mod solve_lists;
 pub mod solve_values;
 #[path = "generated/stubs.rs"]
 pub mod stubs;
