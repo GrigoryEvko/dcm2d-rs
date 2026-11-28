@@ -17,7 +17,9 @@
 //! 6. `process` (0x67a4b0, the submodule `process`): the stacks of the records of the subdiagram.
 //! 7. `flag_extra` (0x66fb30) and the arrays of the subdiagram (`initialise_arrays`, 0xaa67c0).
 //! 8. In `execute`: the count of the members that are not identical, `estimate_size` (0xac2a30), and
-//!    `re_order_nodes` (0xaa94b0) with "use best code". Then the port stops by name at `compute` (0x678490).
+//!    `re_order_nodes` (0xaa94b0) with "use best code".
+//! 9. `compute` (0x678490, the submodule `compute`) up to `DCM2_subdiagram::compute`. The port stops by name at
+//!    slot 6 of the subdiagram (`lc_modify_transforms`, 0x679c70).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -137,6 +139,12 @@ pub struct LastChance {
     /// child or parent must move again, and `execute` gives the stack to `lc_compute_flagged` (0x671790) after the
     /// solve. The last item is the top.
     pub extra: Vec<Id<GNode>>,
+    /// The stack of the members (+24944) that `compute` (0x678490) fills from the g record 0. The last item is the
+    /// top. `lc_modify_transforms`, `set_increm`, and the t statuses read it from the top.
+    pub member_stack: Vec<Id<GNode>>,
+    /// The stack of the v nodes (+23888) that `compute` (0x678490) fills from the v record 0. The last item is the
+    /// top. `activate_passive` and `passify_active` read it from the top.
+    pub v_stack: Vec<VNode>,
     /// The byte +21768: a walk of `add_dependants` went to a split child, a split parent, or a renormalised partner.
     /// The constructor writes 0.
     pub flag_21768: bool,
@@ -158,8 +166,10 @@ impl LastChance {
     pub const fn new(root: Id<GNode>) -> Self {
         Self {
             root,
-            sub: Subdiagram::new(root, false),
+            sub: Subdiagram::new_last_chance(root),
             extra: Vec::new(),
+            member_stack: Vec::new(),
+            v_stack: Vec::new(),
             members: Vec::new(),
             fixed: Vec::new(),
             dimensions: Vec::new(),
@@ -225,7 +235,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a count of more than 250 (0x67ceb0), for the next collect (LABEL_15, 0x67cae8, and a collect with no g
-    /// record, 0x67cb30), and at `compute` (0x678490): task N.6, part b.
+    /// record, 0x67cb30), and after `compute` (0x678490, at 0x67cb94): task N.6, part b. Also where `compute`
+    /// panics.
     pub(crate) fn last_chance_execute(
         &mut self,
         p: Id<Partition>,
@@ -269,7 +280,13 @@ impl<F: Application> System<F> {
         if self.globals.use_best_code {
             self.re_order_nodes(&mut lc.sub);
         }
-        not_ported("DCM2_last_chance_subdiag::compute", 0x67_8490, "N.6 (part b)")
+        let [normal, propagate, incremental, _] = flags;
+        let computed = self.lc_compute(p, &mut lc, normal, propagate, incremental);
+        not_ported(
+            &format!("the steps of execute after the compute of the last chance (the result {computed})"),
+            0x67_cb94,
+            "N.6 (part b)",
+        )
     }
 
     /// The count of `execute` (0x67c830, decompiled lines 209 thru 235): each g record from the record 0 whose node
@@ -1124,6 +1141,7 @@ impl<F: Application> System<F> {
 }
 
 mod build;
+mod compute;
 mod dependants;
 mod process;
 

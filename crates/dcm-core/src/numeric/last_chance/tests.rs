@@ -681,6 +681,45 @@ fn flag_extra_stops_at_a_split_marker_that_is_the_root() {
     s.lc_flag_extra(s.main, &lc, &LcFlags::default());
 }
 
+/// `activate_passive` reads the v stack from the top and makes each passive bond active. `passify_active` makes the
+/// same bonds passive again.
+#[test]
+fn activate_passive_and_passify_active_change_the_same_bonds() {
+    let (mut s, [.., c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    lc.v_stack = vec![VNode::D(d1), VNode::D(d2)];
+    let codes = s.lc_activate_passive(&lc);
+    // The first bond of each d node is passive, and the second one is active: the code 3.
+    assert_eq!(codes.v, [(d2, 3), (d1, 3)]);
+    let [h1, h2] = [d1, d2].map(|d| s.d_nodes[d].bonds[0]);
+    assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    s.lc_passify_active(&codes);
+    assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+    let other = s.d_nodes[d1].bonds[1];
+    assert!(!s.bonds[other].passive);
+}
+
+/// The subdiagram of the last chance has the slots of the last chance, and the compute of the port stops at its
+/// slot 6.
+#[test]
+#[should_panic(expected = "DCM2_last_chance_subdiag::lc_modify_transforms (0x679c70)")]
+fn the_compute_of_a_last_chance_subdiagram_stops_at_lc_modify_transforms() {
+    let (mut s, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    assert!(lc.sub.last_chance && !lc.sub.single);
+    System::<TestApp>::lc_initialise_arrays(
+        &mut lc,
+        &LcRecords {
+            g: vec![c],
+            v: vec![d1, d2],
+            fixed: vec![a, b],
+        },
+    );
+    s.estimate_size(&mut lc.sub);
+    let p = s.main;
+    s.lc_compute(p, &mut lc, true, false, false);
+}
+
 /// Write the partner (slot 162) and the byte +320 of the renormalised d node of `stacks`.
 fn set_renormalised(s: &mut System<TestApp>, stacks: &LcStacks, partner: Id<DNode>, active: bool) {
     let r = s
