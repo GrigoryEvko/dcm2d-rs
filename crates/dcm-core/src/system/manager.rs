@@ -146,7 +146,6 @@ impl<F: Application> System<F> {
     /// The result is [`EvaluationType::FullEval`], or [`EvaluationType::EvalAborted`] if the application aborts.
     /// The solve signatures and the timer of `evaluate_partitions` give no callbacks.
     pub fn evaluate(&mut self, mode: SolvingMode) -> EvaluationType {
-        self.stop_at_equations("DCM_evaluate", 0x39_ab90);
         self.assert_no_frustum_reads();
         self.solve_iteration = 1;
         let result = self.evaluate_internal(mode);
@@ -172,6 +171,8 @@ impl<F: Application> System<F> {
         let stack = self.stack_partitions();
         // The slot `configured` of the manager is the base function, thus the refresh always runs.
         self.update_cache(&stack, ManagerCall::EVALUATE, FULL_MASK);
+        // The solve of the inequalities has no port (task B.2).
+        self.stop_at_equation_solve();
         // `Task_distributor<Evaluator>::execute_all` (0x6a10d0): one task for each partition, then the abort test
         // without a reset. An abort after the last task also stops the output.
         self.distribute_tasks(stack.len());
