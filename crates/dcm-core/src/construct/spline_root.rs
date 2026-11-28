@@ -149,6 +149,40 @@ impl<'a> BondGeometry<'a> {
     }
 }
 
+/// `DCM2_spline::smooth_evaluator(t, P, D1, D2, …, true)` (0x5dc1f0) of the spline `curve` with the transform of
+/// the apply state, through the evaluator of slot 61 with the side 2. `accuracy` is the linear accuracy Lg of the g2
+/// globals (+88). O(p²) in the degree.
+///
+/// In an apply state that is not 0, the transform T of the geometry (`DCM2_geometry::transform`) applies if
+/// `am_i_identity(E, Lg)` (0xb1a0c0) is false. Then P gets `apply(T, P, E)` (0xb18cd0), and each derivative D gets
+/// the rotation of the packed instructions: (Dy·s + Dx·c, Dy·c + Dx·(−s)). The scale and the translation of T do not
+/// change a derivative.
+///
+/// # Panics
+///
+/// For the panics of [`BondGeometry::spline_evaluator`].
+#[must_use]
+pub fn transformed_spline_evaluator(
+    curve: &BondGeometry,
+    ctx: &ViewContext,
+    accuracy: f64,
+    t: f64,
+) -> CurveDerivatives {
+    let mut e = curve.spline_evaluator(ctx, t, false, PN_DEFAULT);
+    if ctx.state.0 == 0 {
+        return e;
+    }
+    let tr = curve.transform(ctx);
+    if tr.am_i_identity(ctx.epsilon, accuracy) {
+        return e;
+    }
+    e.point = tr.apply_with_tolerance(e.point, ctx.epsilon);
+    let rotate = |d: Vec2| Vec2::new((d.y * tr.s) + (d.x * tr.c), (d.y * tr.c) + (d.x * -tr.s));
+    e.first = rotate(e.first);
+    e.second = rotate(e.second);
+    e
+}
+
 /// The point and the tangent at the parameter `t` of a parametric curve: slot 61 with `transformed` and the side
 /// `side`. An ellipse ([`BondGeometry::ellipse_evaluator`]) has no discontinuity, thus the side has no effect. A spline
 /// uses [`BondGeometry::spline_evaluator`]. O(p²) in the degree of a spline.
@@ -487,13 +521,13 @@ pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &Vi
 /// in `x2_comsol_spline` (597): the two locked ends with the bit 0 of +36, with t = 0.0 and t = 1.0. The result −1 of
 /// [`spline_point_correct_dimension_points`] is from reading only.
 ///
+/// With the bit 0 of the flag word +36 of end 0 at 0, the new help parameter gets no parameter, and the function goes
+/// to the decompiled label 42 ([`spline_point_turning_points`]).
+///
 /// # Panics
 ///
 /// - For other types or other help points (task B.3), and if end 0 has no help parameter.
-/// - For the bit 0 of the flag word +36 of end 0 at 0: the two `DCM2_dm_help_point` calls, `DCM2_gm_turning_point`,
-///   and `find_help_points` of the decompiled label 42 (task B.3, measured in `x2_comsol_spline` at the abort count
-///   844 with no bits of the path).
-/// - For the panics of [`help_parameter_point`].
+/// - For the panics of [`help_parameter_point`] and [`spline_point_turning_points`].
 #[must_use]
 pub fn spline_point_dimension_points(
     spline: &BondGeometry,
@@ -514,11 +548,9 @@ pub fn spline_point_dimension_points(
         panic!("DCM2_get_dimension_points (0x38dea0) of a spline end with no help parameter comes with task G.7")
     };
     let ctx = &globals.view;
-    assert!(
-        end.mask & 1 != 0,
-        "the turning point (decompiled label 42) of DCM2_get_dimension_points (0x38dea0) of a spline and a point comes \
-         with task B.3"
-    );
+    if end.mask & 1 == 0 {
+        return spline_point_turning_points(spline, point, data, globals);
+    }
     let t = end.help.parameter(ctx.state, true);
     let mut h1 = HelpParameter::new(end.help.unmapped);
     h1.new_parameter(t, spline.spline_limits(), globals.epsilon);
@@ -530,6 +562,64 @@ pub fn spline_point_dimension_points(
     );
     let mut h2 = HelpVector::default();
     h2.new_vector(q);
+    (3, h1, h2)
+}
+
+/// The decompiled label 42 of `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a spline g1 with a
+/// help parameter at end 0 that a solve did not write (the bit 0 of the flag word +36 is 0), and a point g2 with no
+/// help object. The result is the result of the original (3), the help parameter h1, and the help vector h2. O(k) in
+/// the iterations of the projection.
+///
+/// 1. `DCM2_dm_help_point(g1, data, true, w1)` (0x38c5c0): the new help parameter w1 gets `new_parameter` of
+///    `dimension_parameter(true)`, that is `parameter(true)` of the help object of end 0. For a help parameter the
+///    result is always 1 (0x38c742 thru 0x38c75a). A locked end also writes 1 into +28 of w1, which no step reads.
+/// 2. `DCM2_dm_help_point(g2, data, false, w2)`: end 1 has no help point, thus w2 gets `value(true)` of the point
+///    (slot 169), and the result is 0.
+/// 3. The results 1 and 0 give the projection of w1 onto the point: w2 gets `DCM2_gm_projected_point` of
+///    `vector(true)` of w1 ([`help_parameter_point`]), with `new_vector`.
+/// 4. `DCM2_gm_turning_point(g1, w1, g2, w2, h1, h2, null)` (0x5cf0e0): the type 5 goes to
+///    `DCM2_parametric_turning_point` (0x781de0). Its case of a point: h2 gets the point (slot 50 with `true`), and
+///    [`parametric_projected_point`] of `vector(true)` of h2 from `parameter(true)` of w1 gives t. h1 gets
+///    `new_parameter(t)`, also for a failed projection. The point w2 of step 3 is not read.
+/// 5. `find_help_points(g1, g2, root, h1, h2, 0)` (0x38a0b0): two ends with no radius give 3.
+///
+/// Measured with `gdb` in `x2_comsol_spline`: the 16 calls from `satisfied` of the COINCIDENT of a middle condition.
+/// The two `DCM2_dm_help_point` calls give 1 and 0, `DCM2_gm_turning_point` gives 1, and `find_help_points` gives 3.
+/// For the condition at 0.6447060189835317 (0x3FE4A16E8462322B), the point (1.6, 0.4) gives the same t and the same
+/// point (0x3FF999999999999A, 0x3FD999999999999A).
+///
+/// # Panics
+///
+/// For a failed projection (the copies of w1 and w2 into h1 and h2, and the result 0): task B.3. Also for the panics of
+/// [`help_parameter_point`] and [`parametric_projected_point`].
+#[must_use]
+pub fn spline_point_turning_points(
+    spline: &BondGeometry,
+    point: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter, HelpVector) {
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let limits = spline.spline_limits();
+    let unmapped = data.parameters[0].is_some_and(|e| e.help.unmapped);
+    let mut w1 = HelpParameter::new(unmapped);
+    let _ = spline_end_help_point(data, true, &mut w1, limits, globals);
+    let mut w2 = HelpVector::default();
+    w2.new_vector(point.value(ctx));
+    let (q, _) =
+        crate::measure::dimension_points::gm_projected_point(help_parameter_point(spline, &w1, ctx), point, ctx);
+    w2.new_vector(q);
+    let mut h2 = HelpVector::default();
+    h2.new_vector(point.value(ctx));
+    let p = h2.vector(state, true);
+    let (ok, _, t) = parametric_projected_point(p, w1.parameter(state, true), spline, globals);
+    let mut h1 = HelpParameter::new(unmapped);
+    h1.new_parameter(t, limits, globals.epsilon);
+    assert!(
+        ok,
+        "the failed turning point of a spline and a point in DCM2_get_dimension_points (0x38dea0) comes with task B.3"
+    );
     (3, h1, h2)
 }
 
@@ -648,6 +738,63 @@ pub fn dm_get_parameter(
         "dm_get_parameter (0x392ea0) of a locked help parameter of a spline comes with task B.3"
     );
     dm_relax_parameter(data, first, curve, other, globals)
+}
+
+/// `DCM2_help_parameter::jiggle(factor, size)` (0x61b850) of a help parameter t on the spline `curve`: the new value
+/// before `map_to_parametric_limits` (slot 15) and `set_value`. O(p²) in the degree.
+///
+/// 1. m = `mapped_parameter(t)` (slot 225). Slot 66 (`has_limits(&hi, &lo)`) gives the limits, and hi gets slot 225.
+/// 2. v = |P′(`unmapped_parameter(m)`)| (slot 226, then slot 61 with `true` and the side 2). If the linear accuracy
+///    of the g2 globals (+88) is more than v (`comisd` with `jbe`), v = (hi − lo) × 0.01.
+/// 3. s = ((factor + 1) × 1.97865342) × (size / v), and s is negated if 0.5 < factor (`cmpltsd`, `blendvpd`). A spline
+///    is not of the type 3, thus `map_into_range` does not occur. The value is s + m.
+/// 4. With limits: a value more than hi gives m − s, and s changes its sign. Then lo more than the value gives m − s.
+///    Then a value more than hi gives m + (hi − lo) × 0.5, or m − (hi − lo) × 0.5 if that is also more than hi. Each
+///    compare is `comisd` with `ja`, thus a NaN does not change the value.
+/// 5. The result is `unmapped_parameter` (slot 226) of the value.
+///
+/// The port keeps no discontinuity map, thus slots 225 and 226 give their argument. `gdb` measured this identity in
+/// `x2_comsol_spline`, and the bits of the first jiggle: t = 0.6447060189835317 (0x3FE4A16E8462322B), the factor 0.6,
+/// the size 0.00034641016151377546, v = 2.743385148144875 (0x4005F273E99CEA32), and the value 0.6443062643074431
+/// (0x3FE49E282BB9DE6A).
+///
+/// # Panics
+///
+/// For a spline with no limits (the periodic `map_to_period` of the evaluator, task B.3), and for the panics of
+/// [`BondGeometry::spline_evaluator`].
+#[must_use]
+pub fn spline_jiggle_value(curve: &BondGeometry, t: f64, factor: f64, size: f64, globals: &BondGlobals) -> f64 {
+    let limits = curve.spline_limits();
+    let (hi, lo) = (limits.hi, limits.lo);
+    let m = t;
+    let mut v = transformed_spline_evaluator(curve, &globals.view, globals.accuracy, m)
+        .first
+        .length();
+    if globals.accuracy > v {
+        v = (hi - lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
+    }
+    let mut s = ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / v);
+    if 0.5 < factor {
+        s = -s;
+    }
+    let mut value = s + m;
+    if limits.limited {
+        if value > hi {
+            value = m - s;
+            s = -s;
+        }
+        if lo > value {
+            value = m - s;
+        }
+        if value > hi {
+            let half = (hi - lo) * 0.5;
+            value = m + half;
+            if value > hi {
+                value = m - half;
+            }
+        }
+    }
+    value
 }
 
 #[cfg(test)]
@@ -820,9 +967,40 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the turning point (decompiled label 42) of DCM2_get_dimension_points (0x38dea0)")]
-    fn an_end_that_no_solve_wrote_stops() {
-        let _ = spline_point_dimension_points(&cubic(), &point(4.0, 0.0), &coincident(0, 1.0), &globals());
+    fn the_jiggle_of_an_end_parameter_turns_back_into_the_limits() {
+        // The clamped cubic has P′(1) = 3 (P3 − P2) = (3, −6) and P′(0) = 3 (P1 − P0) = (3, 6), thus |P′| = √45 at
+        // the two ends. The factor 0.4 keeps the sign of s, and the factor 0.6 negates it.
+        let g = globals();
+        let size = 1.0e-3;
+        let len = Vec2::new(3.0, -6.0).length();
+        let step = |factor: f64| ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / len);
+        let high = spline_jiggle_value(&cubic(), 1.0, 0.4, size, &g);
+        assert_eq!(high.to_bits(), (1.0 - step(0.4)).to_bits(), "more than hi gives m − s");
+        let low = spline_jiggle_value(&cubic(), 0.0, 0.6, size, &g);
+        assert_eq!(
+            low.to_bits(),
+            (0.0 + step(0.6)).to_bits(),
+            "less than lo gives m − (−s)"
+        );
+        let middle = spline_jiggle_value(&cubic(), 0.5, 0.4, size, &g);
+        assert!(middle > 0.5 && middle < 0.5 + 1.0e-3);
+    }
+
+    #[test]
+    fn an_end_that_no_solve_wrote_gets_the_turning_point_of_the_point() {
+        // The label 42: the projection of the point (2.0, 1.5) from t = 0.4 gives t = 0.5, where the clamped cubic
+        // gives the point. The help vector of the point is the point.
+        let g = globals();
+        let q = Vec2::new(2.0, 1.5);
+        let data = coincident(0, 0.4);
+        let (points, h1, h2) = spline_point_dimension_points(&cubic(), &point(q.x, q.y), &data, &g);
+        assert_eq!(points, 3);
+        assert!((h1.parameter(g.view.state, true) - 0.5).abs() < 1.0e-12);
+        assert!((help_parameter_point(&cubic(), &h1, &g.view) - q).length() < g.linear);
+        assert_eq!(h2.vector(g.view.state, true), q);
+        let (result, help) = spline_point_correct_dimension_points(&cubic(), &point(q.x, q.y), &data, 0.0, &g);
+        assert_eq!(result, 1);
+        assert_eq!(help, h1);
     }
 
     #[test]

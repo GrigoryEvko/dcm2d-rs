@@ -1,7 +1,7 @@
 //! The symmetry ladder (task B.4, part o): `DCM2_symmetry_ladder::propagate_ladder` (0xa9e600) in the imply mode of
 //! `sym_lad_imply_simple_constraints` (0xa507a0), which `DCM2_constraints_implied_by_symmetry` (0xa7ca30, the line
-//! 1026 of `prune_overconstrained`) calls, and the guard of the prune mode of `DCM2_prune_implied_by_symmetry`
-//! (0xa810c0, line 1863).
+//! 1026 of `prune_overconstrained`) calls, and the prune mode of `DCM2_prune_symmetry_ladder` (0xa9fa70), which
+//! `DCM2_prune_implied_by_symmetry` (0xa810c0, line 1863) calls (refer to the module `symmetry_prune`).
 //!
 //! A ladder starts at a d node D of the type T between the nodes a1 and a2. For each active symmetry star bond of a1
 //! (the type 40), the image s1 of a1 and the image s2 of a2 about the axis of the star are the two sides of a rung. In
@@ -28,6 +28,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
+use crate::model::NodeStatus;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
@@ -39,7 +40,7 @@ use crate::system::{Partition, System};
 const LEVEL_BUDGET: i32 = 1200;
 /// The budget of the system (+2672) at the entry of each measured call (`x2_comsol_mirror`, the calls 7 to 14 of
 /// 0xa810c0). The port has no field for it: the ladder adds its levels to this value.
-const SYSTEM_BUDGET: i32 = 400_000;
+pub(super) const SYSTEM_BUDGET: i32 = 400_000;
 /// The internal type 40: a star d node of a symmetry star.
 const SYMMETRY_STAR_D: i32 = 40;
 /// The bit 0x8000 of the g node flags (+488), which the COINCIDENT test of `is_centre_on_line` skips.
@@ -48,6 +49,12 @@ const STOP_FLAG: u32 = 0x8000;
 const CONCENTRIC_PROPERTY: i32 = 2;
 /// The key of option 17801, which `other_ladder_side` reads (0xa98003).
 const LADDER_SELF_SYMMETRY: i32 = 17_801;
+/// The bit 1 of the d node flag word (+296): the prune mode does not prune a rung d node with the bit.
+const D_FLAG_2: u32 = 2;
+/// The bit 0x20 of +296 (a fixed parameter): `prune_symmetric_parameters` calls `prune_symmetric_pnode`.
+const D_FIXED_PARAMETER: u32 = 0x20;
+/// The bit 0x40000 of +296 that the prune mode writes into a pruned rung d node (decompiled line 381).
+const D_LADDER_PRUNED: u32 = 0x4_0000;
 
 /// One `DCM2_symmetry_ladder` (0xa99800): the ladder of one d node.
 #[derive(Debug)]
@@ -66,6 +73,9 @@ struct Ladder {
     visited: (Vec<Id<GNode>>, Vec<Id<GNode>>),
     /// The levels of the walk at this time
     depth: i32,
+    /// The byte +2176 (the argument a3 of `DCM2_prune_symmetry_ladder`): `other_ladder_side_ss` reads the star
+    /// bonds of the second end from the bottom of the stack
+    reverse: bool,
 }
 
 /// The out values of `other_ladder_side_ss` and `other_ladder_side`: the axis, the two sides, the two d nodes of
@@ -104,42 +114,15 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_prune_implied_by_symmetry("d_fixed_ne", ...)` (0xa810c0, decompiled line 1863 of
-    /// `prune_overconstrained`). O(d·L).
-    ///
-    /// The rule returns at once if the SYMMETRIC count (global data +52) is 0. Else its prunes come from
-    /// `DCM2_prune_symmetry_ladder(d, null, false)` (0xa9fa70) on the d nodes of `fixed_ne` and of the lists of
-    /// `prune_simple_constraints` (0xa55ee0). The guard runs the prune mode of the ladder on each d node of a ladder
-    /// type (2, 4, 5, 6, and 7) with an active first bond in `fixed_ne`, `dimension_list`, and
-    /// `system_dimension_list`, with one set of hit d nodes for each ladder. The ladder stops with a named panic at
-    /// the prune of a rung (0xa9f64c). Thus the guard can stop also where the original does not visit the d node.
-    ///
-    /// Measured: the calls 1 to 12 of `x2_comsol_mirror` and the four calls of `b4_comsol` prune no rung. The calls 13
-    /// and 14 of `x2_comsol_mirror` (n = 7031 and 8002) prune the COINCIDENT of the ladder of cn 3.
+    /// `DCM2_prune_symmetry_ladder(d, null, reverse)` (0xa9fa70): the prune mode of the ladder of `d`, with a new set
+    /// of hit d nodes. The result is `true` if the ladder pruned a rung. O(L).
     ///
     /// # Panics
     ///
-    /// Where a ladder prunes a rung (task B.4, part o), and as [`Self::propagate_ladder`].
-    pub(in crate::system) fn guard_prune_implied_by_symmetry(
-        &mut self,
-        p: Id<Partition>,
-        fixed_ne: Id<NodeList<DNode>>,
-    ) {
-        if self.partitions[p].global_data.symmetric == 0 {
-            return;
-        }
-        let q = &self.partitions[p];
-        let lists = [fixed_ne, q.dimensions, q.system_dimensions];
-        for list in lists {
-            for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-                let first = self.d_nodes[d].bonds[0];
-                if self.bonds[first].passive || !matches!(self.d_nodes[d].kind.0, 2 | 4 | 5 | 6 | 7) {
-                    continue;
-                }
-                let mut hits = HashSet::new();
-                self.run_ladder(d, None, &mut hits);
-            }
-        }
+    /// As [`Self::run_ladder`].
+    pub(in crate::system) fn prune_symmetry_ladder(&mut self, d: Id<DNode>, reverse: bool) -> bool {
+        let mut hits = HashSet::new();
+        self.run_ladder(d, None, &mut hits, reverse)
     }
 
     /// `sym_lad_imply_simple_constraints(list, hits)` (0xa507a0) in the imply mode. O(d·L) for d d nodes and L the
@@ -171,7 +154,7 @@ impl<F: Application> System<F> {
             let class = self.g_nodes[g1].identity_class;
             if candidate && (class <= 0 || class != self.g_nodes[g2].identity_class) {
                 let system = self.partitions[p].system_dimensions;
-                result |= self.run_ladder(d, Some(system), hits);
+                result |= self.run_ladder(d, Some(system), hits, false);
             }
         }
         result
@@ -188,13 +171,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_imply_symmetry_ladder(d, hits)` (0xa9f950) with the imply list `imply`, and the prune mode of
-    /// `DCM2_prune_symmetry_ladder(d, null, false)` (0xa9fa70) with `None`: the ladder of `d` from its first bond.
+    /// `DCM2_prune_symmetry_ladder(d, null, reverse)` (0xa9fa70) with `None`: the ladder of `d` from its first bond.
     /// O(L).
     ///
     /// # Panics
     ///
     /// For the types 73 and 75 thru 77 (`propagate_teqd`, task B.4).
-    fn run_ladder(&mut self, d: Id<DNode>, imply: Option<Id<NodeList<DNode>>>, hits: &mut HashSet<Id<DNode>>) -> bool {
+    fn run_ladder(
+        &mut self,
+        d: Id<DNode>,
+        imply: Option<Id<NodeList<DNode>>>,
+        hits: &mut HashSet<Id<DNode>>,
+        reverse: bool,
+    ) -> bool {
         let kind = self.d_nodes[d].kind;
         assert!(
             kind.0 != 73 && !(75..=77).contains(&kind.0),
@@ -209,6 +198,7 @@ impl<F: Application> System<F> {
             imply,
             visited: (Vec::new(), Vec::new()),
             depth: 0,
+            reverse,
         };
         let (a1, a2) = (self.bonds[first].g_node, self.other_node(first));
         self.propagate_ladder(&mut ladder, a1, a2, Some(first), hits)
@@ -237,10 +227,15 @@ impl<F: Application> System<F> {
         let s1 = self.star_stack(a1);
         let s2 = self.star_stack(a2);
         let mut result = false;
-        let mut index = 0_i32;
-        while let Some(rung) = self.other_ladder_side_ss(a1, &s2, &mut index) {
+        // The start index (v100): the bottom of the stack with the byte +2176.
+        let mut index = if ladder.reverse {
+            i32::try_from(s2.len()).expect("a stack has less than 2^31 bonds") - 1
+        } else {
+            0
+        };
+        while let Some(rung) = self.other_ladder_side_ss(a1, &s2, &mut index, ladder.reverse) {
             if self.axis_supported_for_laddering(rung.axis) {
-                result |= self.ladder_step(ladder, a1, a2, a3, rung, hits);
+                self.ladder_step(ladder, a1, a2, a3, rung, hits, &mut result);
             }
         }
         for &h in &s1 {
@@ -258,7 +253,7 @@ impl<F: Application> System<F> {
                     d1: Some(d),
                     d2,
                 };
-                result |= self.ladder_step(ladder, a1, a2, a3, rung, hits);
+                self.ladder_step(ladder, a1, a2, a3, rung, hits, &mut result);
             }
         }
         ladder.depth -= 1;
@@ -272,14 +267,17 @@ impl<F: Application> System<F> {
     ///    of the two orders, each class more than 0), gives 0.
     /// 2. `find_rung_bonds`. A result 0 takes `constrained_by_type(s1, T, s2, class)`. Else, with a bond a3 and no
     ///    rung bond, the imply list. With a rung bond, `matching_rung_bond`.
-    /// 3. The imply mode ([`Self::ladder_imply`]), or the prune mode: a rung bond stops (task B.4), and with no rung
-    ///    bond the d nodes of the sides that are not star d nodes go into `hits`.
+    /// 3. The imply mode ([`Self::ladder_imply`]), or the prune mode: the prune of a rung bond
+    ///    ([`Self::ladder_prune_rung`]), and then the d nodes of the sides that are not star d nodes go into `hits`.
     /// 4. The recursion on the two sides with the rung bond. In the prune mode, the d nodes of the sides leave `hits`.
+    ///
+    /// `result` is the result of the call of `propagate_ladder` (v97) up to this rung. O(v + L).
     ///
     /// # Panics
     ///
-    /// For the prune of a rung (0xa9f64c), which comes with task B.4, part o (the prune mode of
-    /// `DCM2_prune_implied_by_symmetry`), and for `find_rung_bonds` with no bond a3 (task B.4).
+    /// For `find_rung_bonds` with no bond a3 (task B.4), and as [`Self::ladder_imply`] and
+    /// [`Self::ladder_prune_rung`].
+    #[allow(clippy::too_many_arguments)]
     fn ladder_step(
         &mut self,
         ladder: &mut Ladder,
@@ -288,18 +286,19 @@ impl<F: Application> System<F> {
         a3: Option<Id<Bond>>,
         rung: Rung,
         hits: &mut HashSet<Id<DNode>>,
-    ) -> bool {
+        result: &mut bool,
+    ) {
         let (s1, s2) = (rung.side1, rung.side2);
         let (c1, c2) = (self.g_nodes[s1].identity_class, self.g_nodes[s2].identity_class);
         if c1 > 0 && c2 == c1 {
-            return false;
+            return;
         }
         let visited = ladder.visited.0.iter().zip(&ladder.visited.1).any(|(&x, &y)| {
             let (cx, cy) = (self.g_nodes[x].identity_class, self.g_nodes[y].identity_class);
             (cx > 0 && cx == c1 && cy > 0 && cy == c2) || (cx > 0 && cx == c2 && cy > 0 && cy == c1)
         });
         if visited {
-            return false;
+            return;
         }
         let rung_bond = match self.find_rung_bonds(ladder, s1, s2) {
             None => self.constrained_by_type(s1, ladder.kind, s2, ladder.class),
@@ -312,25 +311,22 @@ impl<F: Application> System<F> {
                 self.matching_rung_bond(ladder, &stack)
             }
         };
-        let mut result = false;
         let next = if let Some(list) = ladder.imply {
             let (r, next) = self.ladder_imply(ladder, list, a1, a2, a3, rung, rung_bond, hits);
-            result |= r;
+            *result |= r;
             next
         } else {
-            assert!(
-                rung_bond.is_none(),
-                "the prune of a rung in DCM2_symmetry_ladder::propagate_ladder (0xa9f64c) comes with task B.4, part o \
-                 (the prune mode of DCM2_prune_implied_by_symmetry, 0xa810c0)"
-            );
+            if let Some(h) = rung_bond {
+                self.ladder_prune_rung(ladder, a3, rung, h, hits, result);
+            }
             for d in [rung.d1, rung.d2].into_iter().flatten() {
                 if self.d_nodes[d].kind.0 != SYMMETRY_STAR_D {
                     hits.insert(d);
                 }
             }
-            None
+            rung_bond
         };
-        result |= self.propagate_ladder(ladder, s1, s2, next, hits);
+        *result |= self.propagate_ladder(ladder, s1, s2, next, hits);
         if ladder.imply.is_none() {
             for d in [rung.d1, rung.d2].into_iter().flatten() {
                 if self.d_nodes[d].kind.0 != SYMMETRY_STAR_D {
@@ -338,7 +334,131 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        result
+    }
+
+    /// The prune mode of the body (decompiled lines 320 to 441, the call at 0xa9f17c thru the prune at 0xa9f64c) for
+    /// the rung bond `h` of the rung d node D. `a3` is the ladder bond of this level (v92), and `result` is v97. O(1)
+    /// plus the prune.
+    ///
+    /// D is not pruned if it is in `hits`, if it has the bit 1 of +296, or if `symmetric_help_points` gives 0. For a
+    /// COINCIDENT, also if a symmetry star d node of a side (the type 40) has no active centre component (slot 304,
+    /// `active_centre_component`). Then `prune_symmetric_parameters` must give 1. For the prune, slot 324
+    /// (`rigid_star_d_node`) of D is null: D gets the bit 0x40000 of +296 and slot 58 `prune(14)`
+    /// (`DCM2_d_node::prune`, 0x4145f0, at 0xa9f64c). With `collect_constraint_loops(0)`, a `DCM2_constraint_loop`
+    /// ("DCM2_symmetry_ladder::propagate_ladder") gets the d node of the ladder and D. After a prune, or after a
+    /// skipped D with `result` already `true`, D goes into `hits` and `result` becomes `true`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (the calls 13 and 14 of `DCM2_prune_implied_by_symmetry`, n = 7031
+    /// and 8002): the ladder of the COINCIDENT of the point in the class 14 and the line in the class 17 finds the
+    /// COINCIDENT of the imply as its rung bond. `symmetric_help_points` gives 1, slot 304 of the star d node of the
+    /// first side gives 1 (the second side has no star d node), `prune_symmetric_parameters` gives 1, and slot 324
+    /// gives null. The rung gets `prune(14)` with +296 0x40000.
+    ///
+    /// # Panics
+    ///
+    /// For a star rung d node (slot 324 is not null: `star_node` and `prune_whole`, task B.4), for a rung d node with a
+    /// helper object (+288), for the sides of the constraint loop (task K.5), and as [`Self::symmetric_help_points`]
+    /// and [`Self::prune_symmetric_parameters`].
+    fn ladder_prune_rung(
+        &mut self,
+        ladder: &Ladder,
+        a3: Option<Id<Bond>>,
+        rung: Rung,
+        h: Id<Bond>,
+        hits: &mut HashSet<Id<DNode>>,
+        result: &mut bool,
+    ) {
+        let d = self.bonds[h].d_node;
+        let a3 = a3.expect("a rung bond in the prune mode comes with a ladder bond a3 (v92)");
+        let star_d = |x: Option<Id<DNode>>| x.filter(|&x| self.d_nodes[x].kind.0 == SYMMETRY_STAR_D);
+        let no_centre = |x: Option<Id<DNode>>| star_d(x).is_some_and(|x| !self.star_active_centre(x));
+        let act = !hits.contains(&d)
+            && self.d_nodes[d].flags & D_FLAG_2 == 0
+            && self.symmetric_help_points(a3, h)
+            && !(self.d_nodes[d].kind == ConstraintKind::COINCIDENT && (no_centre(rung.d1) || no_centre(rung.d2)))
+            && self.prune_symmetric_parameters(ladder.p, h);
+        if act {
+            assert!(
+                self.d_nodes[d].star.is_none(),
+                "the prune of a star rung d node (slot 324 is not null, 0xa9f26d) in DCM2_symmetry_ladder::propagate_ladder \
+                 comes with task B.4"
+            );
+            assert!(
+                self.d_nodes[d].equal.is_none(),
+                "DCM2_d_node::prune (0x4145f0) of a rung d node with a helper object (+288) comes with task B.4"
+            );
+            self.d_nodes[d].flags |= D_LADDER_PRUNED;
+            self.prune_without_t_nodes(d, NodeStatus::Pruned);
+            if self.collect_constraint_loops(ladder.p, 0) {
+                assert!(
+                    !self.collect_constraint_loops(ladder.p, 2),
+                    "the sides of the constraint loop of the prune of DCM2_symmetry_ladder::propagate_ladder (decompiled \
+                     line 393) come with task K.5"
+                );
+                let start = self.bonds[ladder.first].d_node;
+                self.partitions[ladder.p].plan.symmetry_ladder_loops.push([start, d]);
+            }
+        }
+        if act || *result {
+            hits.insert(d);
+            *result = true;
+        }
+    }
+
+    /// `DCM2_ladder_base::symmetric_help_points(a3, h, axis)` (0xa9df20) for the ladder bond `a3` and the rung bond
+    /// `h`. O(1).
+    ///
+    /// The measured path: the help point classes (+280) of the two d nodes are the same, and 1 or less. The result
+    /// is 1.
+    ///
+    /// # Panics
+    ///
+    /// For two different classes (`same_symmetric_hp` with a help point combination), and for the classes 2 and more
+    /// (the result 0, or the t nodes of the class 3): task B.4.
+    fn symmetric_help_points(&self, a3: Id<Bond>, h: Id<Bond>) -> bool {
+        let (c1, c2) = (
+            self.d_nodes[self.bonds[a3].d_node].help_point_class,
+            self.d_nodes[self.bonds[h].d_node].help_point_class,
+        );
+        assert!(
+            c1 == c2 && c1 <= 1,
+            "symmetric_help_points (0xa9df20) with the help point classes {c1} and {c2} comes with task B.4"
+        );
+        true
+    }
+
+    /// `DCM2_ladder_base::prune_symmetric_parameters(a3, h, s1, s2)` (0xa98690) for the rung bond `h`: with no t
+    /// nodes, 1 if the rung d node has no bit 0x20 of +296. O(1).
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes` (`prune_symmetric_t_nodes`), and for the bit 0x20 (`prune_symmetric_pnode`): task B.4.
+    fn prune_symmetric_parameters(&self, p: Id<Partition>, h: Id<Bond>) -> bool {
+        assert!(
+            !self.use_t_nodes(p),
+            "prune_symmetric_t_nodes of prune_symmetric_parameters (0xa98690) comes with task B.4"
+        );
+        assert!(
+            self.d_nodes[self.bonds[h].d_node].flags & D_FIXED_PARAMETER == 0,
+            "prune_symmetric_pnode of prune_symmetric_parameters (0xa98690) comes with task B.4"
+        );
+        true
+    }
+
+    /// Slot 304 (`DCM2_rigid_star_d_node::active_centre_component`, 0x9cb590) of the symmetry star d node `d`: the
+    /// centre component of its rigid star is active. O(log n).
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is not a star d node of a symmetry star with a rigid star.
+    pub(super) fn star_active_centre(&self, d: Id<DNode>) -> bool {
+        let star = self
+            .symmetry_star_of_d(d)
+            .expect("a d node of the type 40 is a star d node of a symmetry star");
+        self.g_nodes[star]
+            .rigid_star
+            .expect("a symmetry star is a rigid star")
+            .active_centre()
     }
 
     /// The imply mode of the body (LABEL_26, 0xa9e9a0): the result and the rung bond of the recursion. O(1) plus the
@@ -495,7 +615,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node that is not a star d node of a symmetry star.
-    fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
+    pub(super) fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -507,7 +627,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond with no star partner.
-    fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(super) fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(self.bonds[h].d_node)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
@@ -525,12 +645,16 @@ impl<F: Application> System<F> {
     /// index `index` of the stack `s2` (from its top), the first star bond of a2 whose axis makes a1 symmetric to
     /// itself. The rung has a1 as its first side and the star partner of the bond as its second side. O(s·b).
     ///
+    /// With `reverse` (the byte +2176), the step is −1 (decompiled line 57), and the caller starts at the bottom of
+    /// the stack.
+    ///
     /// Measured: each call in `x2_comsol_mirror`, `b4_comsol`, and `j1_b4_journal` gives 0 (a point a1 and a line
     /// axis).
-    fn other_ladder_side_ss(&self, a1: Id<GNode>, s2: &[Id<Bond>], index: &mut i32) -> Option<Rung> {
+    fn other_ladder_side_ss(&self, a1: Id<GNode>, s2: &[Id<Bond>], index: &mut i32, reverse: bool) -> Option<Rung> {
         let flag = self.ladder_self_symmetry_flag();
+        let step = if reverse { -1 } else { 1 };
         while let Some(&h) = usize::try_from(*index).ok().and_then(|i| s2.get(i)) {
-            *index += 1;
+            *index += step;
             let d = self.bonds[h].d_node;
             let axis = self.star_axis(d);
             if let Some(out) = self.ladder_self_symmetric(a1, axis, flag) {
@@ -569,8 +693,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::self_symmetric(axis, flag, &h)` (slot 261 and `DCM2_g_node_data::self_symmetric`, 0xade9f0):
     /// `Some(h)` if `g` is symmetric to itself about `axis`, with the bond of the test. O(b).
     ///
-    /// A line is symmetric to itself if it is perpendicular to the axis, or if it has the identity class of the axis
-    /// (more than 0), with no bond. A point uses `centre_on_line` ([`Self::ladder_centre_on_line`]).
+    /// A line uses [`Self::line_self_symmetric`], with no bond. A point uses `centre_on_line`
+    /// ([`Self::ladder_centre_on_line`]).
     ///
     /// # Panics
     ///
@@ -578,11 +702,7 @@ impl<F: Application> System<F> {
     fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
         match self.geometry(g).kind {
             GeometryKind::POINT => self.ladder_centre_on_line(g, axis, flag),
-            GeometryKind::LINE => {
-                let class = self.g_nodes[g].identity_class;
-                let on_axis = class > 0 && self.g_nodes[axis].identity_class == class;
-                (self.perpendicular(g, axis) || on_axis).then_some(None)
-            }
+            GeometryKind::LINE => self.line_self_symmetric(g, axis).then_some(None),
             kind => panic!("self_symmetric (0xade9f0) of a ladder side of the type {kind} comes with task B.4"),
         }
     }
@@ -760,8 +880,12 @@ mod tests {
         assert_eq!(s.star_axis(s.bonds[stack[0]].d_node), g[2]);
         assert_eq!(s.star_partner(stack[0]), g[1]);
         let mut index = 0;
-        assert!(s.other_ladder_side_ss(g[0], &stack, &mut index).is_none());
+        assert!(s.other_ladder_side_ss(g[0], &stack, &mut index, false).is_none());
         assert_eq!(index, 1);
+        // With the byte +2176, the walk starts at the bottom and goes to the index −1.
+        let mut index = 0;
+        assert!(s.other_ladder_side_ss(g[0], &stack, &mut index, true).is_none());
+        assert_eq!(index, -1);
     }
 
     /// With no d node of a ladder type, the imply gives `false` and changes no list.

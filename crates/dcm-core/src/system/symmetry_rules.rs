@@ -1,14 +1,16 @@
-//! The guards of the rules of the symmetry stars in `prune_overconstrained` (task B.4).
+//! The rules of the symmetry stars in `prune_overconstrained` (task B.4), and the guards of the rules that the port
+//! does not have.
 //!
 //! `self_symmetry_triangles` (0xa7c860) and `DCM2_symmetry_diamonds` (0xa79340) apply rules to each active star d
-//! node of the type 41 (`AXIS_SYMMETRY`). The port does not have the rules of `self_symmetry_triangles` and the
-//! TANGENT rule of `DCM2_symmetry_diamonds`. Each guard reads the conditions of the decompiled code up to the first
-//! test that the port does not have. If the conditions agree, a rule can act, and the guard stops with a named panic.
-//! Thus the port never ignores a rule silently. The diamond rule of `DCM2_symmetry_diamonds` has a port in the module
-//! `graph_rules::symmetry_diamonds`.
+//! node of the type 41 (`AXIS_SYMMETRY`). `self_symmetry_triangle` (0xa65070) has a port up to its rules for each
+//! geometry type, which stop with a named panic. The port does not have `parallel_geometry_symmetry` (0xa7c090) and
+//! the TANGENT rule of `DCM2_symmetry_diamonds`. Each guard reads the conditions of the decompiled code up to the
+//! first test that the port does not have. If the conditions agree, a rule can act, and the guard stops with a named
+//! panic. Thus the port never ignores a rule silently. The diamond rule of `DCM2_symmetry_diamonds` has a port in the
+//! module `graph_rules::symmetry_diamonds`.
 //!
 //! A guard can stop also where the original does not act, because it does not do the last tests
-//! (`DCM2_g_node::self_symmetric`, `DCM2_g_node::symmetric`, `allowed_implication`, and the geometry tests).
+//! (`DCM2_g_node::symmetric`, `allowed_implication`, and the geometry tests).
 
 use dcm_frustum::app::Application;
 
@@ -35,11 +37,12 @@ impl<F: Application> System<F> {
     }
 
     /// The active bonds of `g` (`DCM2_g_node::store_all_active(stack, null)`, 0x5e85d0) with the other node of each
-    /// bond. O(n + b) in the identicals of `g`.
+    /// bond, from the top of the stack (the last push first), as the loops of the original read them. O(n + b) in the
+    /// identicals of `g`.
     fn active_bonds_with_other(&self, g: Id<GNode>) -> Vec<(Id<Bond>, Id<GNode>)> {
         let mut bonds = Vec::new();
         self.store_active_bonds(g, None, &mut bonds);
-        bonds.into_iter().map(|h| (h, self.other_node(h))).collect()
+        bonds.into_iter().rev().map(|h| (h, self.other_node(h))).collect()
     }
 
     /// The guard of the first walk of `self_symmetry_triangles` (0xa7c860, `a3` true) for the type 41 d node `d` with
@@ -67,45 +70,62 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The guard of `self_symmetry_triangle(d1, list, a3)` (0xa65070) in the second walk of `self_symmetry_triangles`
-    /// (0xa7c860) for the type 41 d node `d` with an active first bond. O(b²) in the active bonds of the two ends.
+    /// `self_symmetry_triangle(d1, list, a3)` (0xa65070) in the second walk of `self_symmetry_triangles` (0xa7c860)
+    /// for the type 41 d node `d` with an active first bond. The result is the number of new constraints, which is 0
+    /// on each path that the port has. O(b²) in the active bonds of the two ends.
     ///
-    /// With A and O the two ends and X the axis: if A has an identity class (+144) more than 0 and O has the same
-    /// class, the result is 0. Else the function looks for an active bond of A of the type 2, 6, or 7 to a node P
-    /// that is not identical to O, and an active bond of O of the same type to a node Q of the type of P. P and Q
-    /// must be identical (the same class, more than 0), and not identical to X. Then `DCM2_g_node::self_symmetric(P,
-    /// X)` (slot 261) decides if the rules can make a constraint.
+    /// With A and O the two ends of the star and X its axis (`star_third_node`):
+    ///
+    /// 1. If A has an identity class (+144) more than 0 and O has the same class, the result is 0.
+    /// 2. `store_all_active(stack, null)` of A and of O (0xa65179, 0xa651ac). The two loops read each stack from its
+    ///    top.
+    /// 3. A bond of A of the type 2, 6, or 7 to a node P that is not identical to O (the class of P is 0 or less, or
+    ///    not the class of O), and a bond of O of the same type to a node Q of the geometry type of P, make a pair if
+    ///    P is not identical to X, and P and Q are identical (the same class, more than 0, not the class of X).
+    /// 4. For a pair, `DCM2_g_node::self_symmetric(P, X, true, null)` (slot 261, the call of slot 41 of the node data
+    ///    at 0xa653a6). A `true` result goes to the next bond of O (0xa654aa).
+    ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (a breakpoint on the entry, after the call at 0xa653a6, on the type
+    /// test at 0xa6546e, and on the return): the solves 5, 10, and 11 call the function 8 times, with `a3` true and
+    /// false. Each result is 0. At n = 6938 and 6966 (the solve 10) and at n = 7909 and 7937 (the solve 11), the bond
+    /// of A to P is a COINCIDENT, P is a line in the identity class 17, X is in the class 3, and the result of slot 41
+    /// is 1 (P is perpendicular to X). The type test of the rules does not occur.
     ///
     /// # Panics
     ///
-    /// For such a pair of bonds: task B.4.
-    pub(crate) fn guard_self_symmetry_triangle(&self, d: Id<DNode>) {
+    /// For a pair with the result 0 of slot 261: the rules of the type of P (0xa6546e) can make a constraint, and they
+    /// come with task B.4. Also as [`Self::self_symmetric`].
+    pub(crate) fn self_symmetry_triangle(&self, d: Id<DNode>, a3: bool) -> u32 {
         let (gact, goth, axis) = self.symmetry_star_nodes(d);
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
         if class(gact) > 0 && class(goth) == class(gact) {
-            return;
+            return 0;
         }
         let goth_bonds = self.active_bonds_with_other(goth);
         for (h, p) in self.active_bonds_with_other(gact) {
-            let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
-            if !matches!(kind, 2 | 6 | 7) || (class(p) > 0 && class(goth) == class(p)) {
+            let kind = self.d_nodes[self.bonds[h].d_node].kind;
+            if !matches!(kind.0, 2 | 6 | 7) || (class(p) > 0 && class(goth) == class(p)) {
                 continue;
             }
-            let pair = goth_bonds.iter().any(|&(k, q)| {
+            for &(k, q) in &goth_bonds {
                 let (cp, cq) = (class(p), class(q));
-                self.d_nodes[self.bonds[k].d_node].kind.0 == kind
+                let pair = self.d_nodes[self.bonds[k].d_node].kind == kind
                     && self.geometry(q).kind == self.geometry(p).kind
                     && (cp <= 0 || cp != class(axis))
                     && cq > 0
                     && class(axis) != cq
-                    && cp == cq
-            });
-            assert!(
-                !pair,
-                "DCM2_g_node::self_symmetric (slot 261) and the rules of self_symmetry_triangle (0xa65070) come with \
-                 task B.4"
-            );
+                    && cp == cq;
+                if !pair || self.self_symmetric(p, axis) {
+                    continue;
+                }
+                panic!(
+                    "the rules of self_symmetry_triangle (0xa65070) for a {kind} to a {} that is not self symmetric \
+                     (a3 {a3}) come with task B.4",
+                    self.geometry(p).kind
+                );
+            }
         }
+        0
     }
 
     /// The guard of the TANGENT rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled lines 340 to 561) for the type
@@ -178,23 +198,39 @@ mod tests {
     }
 
     #[test]
-    fn the_triangle_guard_acts_only_for_two_identical_partners() {
+    fn the_triangle_needs_two_identical_partners_and_two_different_ends() {
         let (mut s, g, d3) = star_with_coincidents();
-        s.guard_self_symmetry_triangle(d3);
+        assert_eq!(s.self_symmetry_triangle(d3, true), 0);
         s.g_nodes[g[0]].identity_class = 1;
         s.g_nodes[g[1]].identity_class = 1;
         s.g_nodes[g[3]].identity_class = 4;
         s.g_nodes[g[4]].identity_class = 4;
-        s.guard_self_symmetry_triangle(d3);
+        assert_eq!(s.self_symmetry_triangle(d3, true), 0);
     }
 
+    /// The measured path of `x2_comsol_mirror`: the two ends have a COINCIDENT to one line (two identical lines here),
+    /// which is perpendicular to the axis. Thus the line is symmetric to itself, and the rules do not occur.
     #[test]
-    #[should_panic(expected = "the rules of self_symmetry_triangle (0xa65070) come with task B.4")]
-    fn the_triangle_guard_stops_at_two_coincidents_to_identical_points() {
+    fn a_partner_perpendicular_to_the_axis_makes_no_constraint() {
         let (mut s, g, d3) = star_with_coincidents();
         s.g_nodes[g[3]].identity_class = 4;
         s.g_nodes[g[4]].identity_class = 4;
-        s.guard_self_symmetry_triangle(d3);
+        s.g_nodes[g[2]].classes[0] = 2;
+        s.g_nodes[g[3]].classes[0] = -2;
+        assert_eq!(s.self_symmetry_triangle(d3, true), 0);
+        assert_eq!(s.self_symmetry_triangle(d3, false), 0);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the rules of self_symmetry_triangle (0xa65070) for a COINCIDENT to a LINE that is not self symmetric \
+                    (a3 true) come with task B.4"
+    )]
+    fn a_partner_that_is_not_self_symmetric_stops_the_triangle() {
+        let (mut s, g, d3) = star_with_coincidents();
+        s.g_nodes[g[3]].identity_class = 4;
+        s.g_nodes[g[4]].identity_class = 4;
+        s.self_symmetry_triangle(d3, true);
     }
 
     #[test]

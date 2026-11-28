@@ -138,7 +138,7 @@
 //! | 0x9e3690 (line 983) | m1 | 2 (one in the tenth and one in the eleventh `re_evaluate`) | 4 | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
 //! | 0xa3ed10 (line 843) | ci | 7 | 14, and 7 in `prune_equivalent` after the start again | the seventh `re_evaluate` (the abort 4550). The rule has a port (the module `graph_rules`) |
 //! | 0x9f1920 through `DCM2_prune_overconstrained_circle_and_ellipse_cases` | m1 | 0 | 2 (one prune in each of the tenth and the eleventh `re_evaluate`) | the tenth `re_evaluate`. The rule has a port (the module `graph_rules`) |
-//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each of the first seven prunes from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has no guard |
+//! | the loop of slot 253, `DCM2_constraints_implied_by_symmetry`, `DCM2_prune_implied_by_symmetry` | mi | 1 in each of the first seven prunes from step 516, 2, 2 | 8, 4, 2 | after the stop. The loop of slot 253 has a port (the module `graph_rules`), `DCM2_constraints_implied_by_symmetry` has a guard, `DCM2_prune_implied_by_symmetry` (site 0x646dde) has a port of its ladders and guards of its other rules (the modules `graph_rules::symmetry_prune` and `graph_rules::symmetry_prune_rules`) |
 //!
 //! The `true` results of `DCM2_strip_zero_triangles` come from 6, 5, 9, 53, 9, 17, 10, and 1 calls of `zero_triangle`
 //! that act. Each such call makes an IDENTICAL (`esi` 8 at 0x5f12d0, measured) and prunes a COINCIDENT with the status
@@ -175,7 +175,9 @@
 //!   calls, and two of them prune a COINCIDENT (status 14) through `prune_simple_constraints`,
 //!   `DCM2_prune_symmetry_ladder`, and `DCM2_symmetry_ladder::propagate_ladder`. `b4_comsol` gives 4 calls with the
 //!   result `false` and no hit. Thus a guard on the SYMMETRIC count (+52) stops a scenario where the rule does not act.
-//!   The measure of task B.4, part y (with `gdb`, by the abort count n at the entry): the calls 1 to 6 (n = 111 to
+//!   The port has the ladders, and each other rule of the function has its measured path and a guard where its body
+//!   can act (task B.4, part v, refer to the module `graph_rules::symmetry_prune_rules`). The measure of task B.4,
+//!   part y (with `gdb`, by the abort count n at the entry): the calls 1 to 6 (n = 111 to
 //!   1601) return at the entry test, because the SYMMETRIC count is 0. In the calls 7 to 12 (n = 2160 to 6074) the
 //!   count is 11, and each call gives 0. `DCM2_prune_symmetry_ladder` runs 14, 15, 17, and 17 times in the calls 7 to
 //!   10 (one time in the loop of the first list, the others in `prune_simple_constraints`), each time with

@@ -15,13 +15,16 @@
 mod artificially_fixed;
 mod circular;
 mod diamonds;
+mod equal_radius;
 mod grid;
 mod identical;
+mod identical_patterns;
 mod implies_coincident;
 pub mod pattern_2d;
 mod pattern_2d_solve;
 mod pattern_2d_star;
 mod pattern_2d_value;
+mod patterned_sets;
 mod pre_resolve_2d;
 mod prune_guards;
 mod simplify_2d;

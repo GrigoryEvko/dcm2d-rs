@@ -291,6 +291,13 @@ impl<F: Application> System<F> {
         self.geometry(g).pattern.map_or(1, |data| data.int_424)
     }
 
+    /// `DCM2_circular_pattern::sense_determined()` (slot 102, 0x5d1a40): the byte +428, which `init_sense` sets.
+    /// `false` for a geometry with no pattern data. O(1).
+    #[must_use]
+    pub(super) fn sense_determined(&self, g: Id<GNode>) -> bool {
+        self.geometry(g).pattern.is_some_and(|data| data.word_428 & 0xFF != 0)
+    }
+
     /// `DCM2_circular_pattern::sense_determined_negative()` (slot 103, 0x5d1a50): the byte +429. O(1).
     #[must_use]
     fn sense_determined_negative(&self, g: Id<GNode>) -> bool {

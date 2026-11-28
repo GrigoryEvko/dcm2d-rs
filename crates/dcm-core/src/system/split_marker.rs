@@ -61,12 +61,16 @@ fn not_ported(function: &str, address: u32) -> ! {
 /// The data of a walk: `DCM2_two_point_data` (constructor 0x26e640) or `DCM2_one_point_data` (constructor 0x26e590).
 /// The two classes have the same hits with the fields at different offsets.
 ///
-/// The constructors also take a node for the equivalence test of `g_hit` (+56 or +64) and the byte +33
-/// (`am_i_translation_only` with the propagation clear). The measured paths give a null node and the byte 0.
+/// The constructors also take the byte +33 (`am_i_translation_only` with the propagation clear). The measured paths
+/// give the byte 0.
 #[derive(Clone, Copy, Debug)]
 struct PointData {
     /// The transform (+72 of the two-point data, +56 of the one-point data)
     t: Transform2d,
+    /// The node of the equivalence test of `g_hit` (+56 of the two-point data, +64 of the one-point data): a node
+    /// that is equivalent to it stops the walk. The one-point marker gives null, and the two-point marker gives the
+    /// node of a side that is not split.
+    node: Option<Id<GNode>>,
     /// The byte +32: the byte +528 of the marker. With it, `propagate_along` (0x9b81d0) does not go through an angle.
     angles: bool,
     /// The t status (+64 of the two-point data, +72 of the one-point data) that `g_hit` gives to each node
@@ -97,27 +101,36 @@ impl<F: Application> System<F> {
     /// `DCM2_two_point_marker::position_subdiagram(a1, a2, null)` (slot 368, 0x9b4000), with `a1` the propagation and
     /// `a2` the incremental byte. O(n + b) in the nodes and the bonds of the walk.
     ///
-    /// 1. The status: the worse t status of the child a, its parent, the child b, and its parent.
-    /// 2. `DCM2_gm_align(T, a, pa, b, pb, +528 != 1)` ([`Self::gm_align`]).
-    /// 3. If T is not the identity (`am_i_identity` with E and Lg): a `DCM2_two_point_data(T, +528, null, !a1, status)`
-    ///    walks from the child a, then from the child b, with one flag (`point_walk`).
-    /// 4. The s statuses of the split d node (+544) and of its partner (slot 162) are both 0 or both not 0. Else a
+    /// 1. The two sides. A split side (+568 for a, +569 for b) gives its child (+552 or +560) and the parent of the
+    ///    child (slot 48). A side that is not split gives the end of the split d node (+544, the first bond for a and
+    ///    the second bond for b) as the child and as the parent.
+    /// 2. The status: the worse t status of the child a and its parent (the status 2 for a side a that is not split),
+    ///    then of the child b, then of the parent b (only for a split side b).
+    /// 3. `DCM2_gm_align(T, a, pa, b, pb, +528 != 1)` ([`Self::gm_align`]).
+    /// 4. If T is not the identity (`am_i_identity` with E and Lg): a `DCM2_two_point_data(T, +528, node, !a1,
+    ///    status)` walks from the child a if a is split, then from the child b if b is split, with one flag
+    ///    (`point_walk`). The node of the data is the child b if b is not split, else the child a if a is not split,
+    ///    else null.
+    /// 5. The s statuses of the split d node (+544) and of its partner (slot 162) are both 0 or both not 0. Else a
     ///    `DCM2_non_algebraic_data` walks.
-    /// 5. The result: the alignment of the second pair, and `check_splitting_equivalents` of a and then of b.
-    /// 6. Slot 186 ([`Self::marker_restore_graph`]).
+    /// 6. The result: the alignment of the second pair, and `check_splitting_equivalents` of a and then of b.
+    /// 7. Slot 186 ([`Self::marker_restore_graph`]).
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 538): each marker has two split children, T is not the
-    /// identity, the two statuses are 11, and the result is 1.
+    /// identity, the two statuses are 11, and the result is 1. Measured with `gdb` in `gen_2915_30`, `gen_9454_30`,
+    /// and `gen_8213_30` (a side b that is not split), and in `gen_11295_30`, `gen_11367_30`, and `gen_18588_30` (a
+    /// side a that is not split): the transforms, the walk hits, and the results agree to the bit. The equivalence
+    /// test of the data stops the walk at the node of the side that is not split.
     ///
     /// # Panics
     ///
-    /// For a side that is not split (+568 or +569 is 0), the incremental mark (`a2`), the translation-only test
-    /// (`a1` clear), the non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
+    /// For two sides that are not split (no scenario measures it), the incremental mark (`a2`), the translation-only
+    /// test (`a1` clear), the non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn two_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.markers[&m];
-        if !marker.split_a || !marker.split_b {
+        if !marker.split_a && !marker.split_b {
             not_ported(
-                "a two-point marker with a side that is not split in position_subdiagram",
+                "a two-point marker with two sides that are not split in position_subdiagram",
                 0x9b_4000,
             );
         }
@@ -125,11 +138,26 @@ impl<F: Application> System<F> {
             s.split_parent(c)
                 .expect("a split child of a marker has its parent (slot 48)")
         };
-        let (a, b) = (marker.a, marker.b);
-        let (pa, pb) = (parent(self, a), parent(self, b));
-        let status = self.t_status(a).worse(self.t_status(pa));
-        let status = self.t_status(b).worse(status);
-        let status = self.t_status(pb).worse(status);
+        let (end_a, end_b) = self.split_d_ends(marker.split);
+        let (a, pa, status) = if marker.split_a {
+            let (a, pa) = (marker.a, parent(self, marker.a));
+            (a, pa, self.t_status(a).worse(self.t_status(pa)))
+        } else {
+            (end_a, end_a, self.t_status(end_a).worse(TStatus::Exact))
+        };
+        let (b, pb, status) = if marker.split_b {
+            let (b, pb) = (marker.b, parent(self, marker.b));
+            (b, pb, self.t_status(pb).worse(self.t_status(b).worse(status)))
+        } else {
+            (end_b, end_b, self.t_status(end_b).worse(status))
+        };
+        let node = if !marker.split_b {
+            Some(b)
+        } else if !marker.split_a {
+            Some(a)
+        } else {
+            None
+        };
         let angles = self.marker_byte_528(marker.kind);
         let (t, aligned) = self.gm_align(a, pa, Some((b, pb)), !angles);
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.linear_accuracy);
@@ -137,10 +165,19 @@ impl<F: Application> System<F> {
             if !a1 {
                 not_ported("am_i_translation_only of DCM2_two_point_data", 0x26_e640);
             }
-            let data = PointData { t, angles, status };
+            let data = PointData {
+                t,
+                node,
+                angles,
+                status,
+            };
             let mut walked = BTreeSet::new();
-            self.point_walk(&data, a, None, &mut walked);
-            self.point_walk(&data, b, None, &mut walked);
+            if marker.split_a {
+                self.point_walk(&data, a, None, &mut walked);
+            }
+            if marker.split_b {
+                self.point_walk(&data, b, None, &mut walked);
+            }
             if a2 {
                 not_ported(
                     "mark_incremental in DCM2_two_point_marker::position_subdiagram",
@@ -211,7 +248,12 @@ impl<F: Application> System<F> {
             not_ported("am_i_translation_only of DCM2_one_point_data", 0x26_e590);
         }
         let angles = self.marker_byte_528(marker.kind);
-        let data = PointData { t, angles, status };
+        let data = PointData {
+            t,
+            node: None,
+            angles,
+            status,
+        };
         self.point_walk(&data, child, None, &mut BTreeSet::new());
         if !identity && a2 {
             not_ported(
@@ -260,13 +302,20 @@ impl<F: Application> System<F> {
     /// - A pair of lines and a pair of points (`lines_and_points`, 0xb207c0 and 0xb1fde0): with `rotate`, a rotation
     ///   about `b` by the angle from the direction of `a` to the direction of `pa`. Then the translation of the base
     ///   point of `a` onto the line `pa` along its normal, and of `b` along the direction of `pa`.
+    /// - A pair of points and a pair of lines (`points_and_lines`, 0xb20290, which does not call 0xb1f830): with
+    ///   `rotate`, a rotation about `a` by the angle from the direction of `b` to the direction of `pb`. Then the
+    ///   translation `pa − a`. The test: T moves the base point of `b` to a distance from the line `pb` (the absolute
+    ///   cross product with the direction of `pb`) that is less than the linear resolution. Measured with `gdb` (the
+    ///   transforms of all calls agree to the bit) in `gen_1961_30`, `cad_17654_30`, and `cad_3348_30`, each time with
+    ///   `rotate`. With no rotation, only the translation: measured with `gdb` in `gen_2915_30`, `gen_9454_30`, and
+    ///   `gen_8213_30` (the markers with the dword +532 = 1 and a side b that is not split).
     /// - One pair of points (`one_pair_points`, 0xb20110): the translation `pa − a`.
     /// - One pair of lines (`one_pair_lines`, 0xb204b0 and 0xb1f900): with `rotate`, a rotation about the base point of
     ///   `a`. Then the translation of that base point onto the line `pa` along its normal.
     ///
     /// # Panics
     ///
-    /// For a circle, a point with a pair of lines, two pairs of lines, and the other types (task B.5).
+    /// For a circle, two pairs of lines, and the other types (task B.5).
     #[must_use]
     pub fn gm_align(
         &self,
@@ -302,6 +351,23 @@ impl<F: Application> System<F> {
                 t.then_translate(q1 - p1);
                 let moved = t.apply_with_tolerance(p2, r.relative);
                 (t, r.linear > (moved - q2).length())
+            }
+            (GeometryKind::POINT, Some(GeometryKind::LINE)) => {
+                let (b, pb) = other.expect("the second pair");
+                let p = self.bond_geometry(a).value(&view);
+                let q = self.bond_geometry(pa).value(&view);
+                let (gb, gpb) = (self.bond_geometry(b), self.bond_geometry(pb));
+                let db = gb.line_direction(&view, true, true);
+                let dpb = gpb.line_direction(&view, true, true);
+                if rotate {
+                    let dot = dpb.dot(db);
+                    let cross = dpb.cross(db);
+                    t.then_rotate_composed(p, cross, dot, r.linear, r.angular, r.relative);
+                }
+                t.then_translate(q - p);
+                let base = t.apply_with_tolerance(gb.line_base_point(&view), r.relative);
+                let offset = (base - gpb.line_base_point(&view)).cross(dpb);
+                (t, r.linear > offset.abs())
             }
             (GeometryKind::LINE, None) => {
                 let (ga, gp) = (self.bond_geometry(a), self.bond_geometry(pa));
@@ -440,13 +506,18 @@ impl<F: Application> System<F> {
     /// `DCM2_two_point_data::g_hit(g)` (0x26b750) and `DCM2_one_point_data::g_hit(g)` (0x26b6b0). The result is `true`
     /// if the walk continues through the node. O(1).
     ///
-    /// A node with the status 11 (the pass did not compute it) and an unmovable node (slot 94) give `false`. Else the
+    /// A node with the status 11 (the pass did not compute it), an unmovable node (slot 94), and a node that is
+    /// equivalent to the node of the data (`DCM2_g_node::equivalent`, [`Self::equivalent`]) give `false`. Else the
     /// node gets T (slot 236, `transform_geometry(T, true)`) and the worse t status of the data, if it is not in a
-    /// set. The node of the equivalence test is null.
+    /// set.
     fn point_g_hit(&mut self, data: &PointData, g: Id<GNode>) -> bool {
         if self.s_status(g) == RESOLVED || self.unmovable(g) {
             return false;
         }
+        if data.node.is_some_and(|n| self.equivalent(g, n)) {
+            return false;
+        }
+
         if self.my_set(g).is_none() {
             self.transform_geometry_rigid(g, &data.t);
             self.set_worst_t_status(g, data.status);
@@ -711,6 +782,80 @@ mod tests {
             (t.c.abs() < 1.0e-12) && (t.s.abs() - 1.0).abs() < 1.0e-12,
             "a quarter turn: {t:?}"
         );
+    }
+
+    #[test]
+    fn points_and_lines_turn_about_the_point_and_test_the_line_pair() {
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 1.0], [1.0, 0.0]),
+            Shape::Line([-1.0, 3.0], [0.0, 1.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        // A quarter turn about the point (1, 0) and the move onto (0, 3) put the line y = 1 onto the line x = -1.
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), true);
+        assert!(aligned, "{t:?}");
+        assert!((t.apply(Vec2::new(1.0, 0.0)) - Vec2::new(0.0, 3.0)).length() < 1.0e-12);
+        assert!((t.c.abs() < 1.0e-12) && (t.s.abs() - 1.0).abs() < 1.0e-12, "{t:?}");
+        // A line pair at a different distance from the points gives no alignment.
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 2.0], [1.0, 0.0]),
+            Shape::Line([-1.0, 3.0], [0.0, 1.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        assert!(!s.gm_align(g[0], g[1], Some((g[2], g[3])), true).1);
+    }
+
+    #[test]
+    fn a_fixed_direction_comes_from_a_parallel_or_a_perpendicular_fixed_line() {
+        let shapes = [
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 1.0], [0.6, 0.8]),
+            Shape::Line([0.0, 2.0], [0.0, 1.0]),
+            Shape::Line([0.0, 3.0], [1.0, 0.0]),
+        ];
+        let (mut s, g) = free_shapes(&shapes);
+        let list = s.partitions[s.main].system_dimensions;
+        s.g_nodes[g[1]].fixed = crate::system::nodes::FixedState::FIXED;
+        s.make_unpruned_constraint(g[0], g[1], crate::model::kinds::ConstraintKind::PARALLEL, list);
+        s.make_unpruned_constraint(g[2], g[1], crate::model::kinds::ConstraintKind::PERPENDICULAR, list);
+        for (node, class) in [(g[0], 7), (g[1], 7), (g[2], -7)] {
+            s.g_nodes[node].classes[0] = class;
+        }
+        // The parallel line gets the direction of the fixed line, the perpendicular line gets it turned by −90°.
+        assert_eq!(s.g_fixed_direction(g[0]), Some(Vec2::new(0.6, 0.8)));
+        assert_eq!(s.g_fixed_direction(g[2]), Some(Vec2::new(0.8, -0.6)));
+        // A line with no angular chain to a fixed node has no fixed direction.
+        assert_eq!(s.g_fixed_direction(g[3]), None);
+        // The two lines have fixed directions with |u × v| = 1, thus `splittable_with` goes to `LABEL_13`.
+        assert!(s.split_splittable_with(g[0], g[2], false, true));
+    }
+
+    #[test]
+    fn points_and_lines_with_no_rotation_translate_the_point() {
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 1.0], [1.0, 0.0]),
+            Shape::Line([5.0, 4.0], [1.0, 0.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        // The translation (−1, 3) puts the line y = 1 onto the line y = 4.
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), false);
+        assert!(aligned, "{t:?}");
+        assert_eq!((t.c, t.s, t.tx, t.ty), (1.0, 0.0, -1.0, 3.0));
+        // The line y = 5 is not at the distance of the translation.
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 1.0], [1.0, 0.0]),
+            Shape::Line([5.0, 5.0], [1.0, 0.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        assert!(!s.gm_align(g[0], g[1], Some((g[2], g[3])), false).1);
     }
 
     #[test]

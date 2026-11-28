@@ -19,6 +19,7 @@ use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::split::{ComponentId, EdgeId, Split, SplitFlags, SplitKind, VertexId};
 use super::split_one_point::OnePointMarker;
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
@@ -311,16 +312,19 @@ impl<F: Application> System<F> {
     /// `resolve_singular_subsystems`, the geometry tests of the decompiled lines 36 to 81 do not occur. Then the types
     /// decide:
     ///
-    /// - Two lines: with `translation` or two parallel lines, `false`. Two lines with two fixed directions that are
-    ///   almost perpendicular (the absolute dot product less than 0.2) also give `false`.
+    /// - Two lines: with `translation` or two parallel lines (+148), `false`. Two lines with two fixed directions
+    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 give `false` (no scenario measures
+    ///   it). Each other pair of lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
+    ///   (0, 1) give |u × v| = 1, thus the result of `LABEL_13`, 1. In `gen_3425_30` the first line has no fixed
+    ///   direction.
     /// - A line with a type that is more than 2 and not 12, or a point or circle with such a type: `false`.
     /// - Each other pair of a line, a point, or a circle (`LABEL_13`): `a3`, or no node of the two classes is
     ///   equivalent to an unsplittable node.
     ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (the geometry tests), and for two lines that are not parallel without `translation`
-    /// (`fixed_direction`, task B.5).
+    /// For the modes 4 and 5 (the geometry tests), and for two lines with fixed directions that are almost parallel
+    /// (task B.5).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
@@ -339,11 +343,46 @@ impl<F: Application> System<F> {
                 if translation || self.g_parallel(a, b) {
                     return false;
                 }
-                not_ported("fixed_direction of two lines in splittable_with", 0x9b_3420)
+                // `comisd 0.2, |u × v|` with `jbe` (0x9b3659, `D3U_vec2::operator*` is the cross product): an
+                // absolute cross product that is not less than 0.2, or a NaN, goes to `LABEL_13`.
+                if let Some(u) = self.g_fixed_direction(a)
+                    && let Some(v) = self.g_fixed_direction(b)
+                    && !jbe(0.2, u.cross(v).abs())
+                {
+                    not_ported(
+                        "splittable_with of two lines with fixed directions that are almost parallel",
+                        0x9b_3420,
+                    );
+                }
+                label_13()
             }
             1 | 0 | 2 | 12 if other_ok(tb) => label_13(),
             _ => false,
         }
+    }
+
+    /// `DCM2_g_node::fixed_direction(&dir)` (0x5ed5a0) of `g`: the direction that an angular chain to a fixed node
+    /// gives to the line `g`, or `None`. O(n + b) for [`Self::angle_to_fixed`].
+    ///
+    /// A node that is not a line, or with no fixed node of `angle_to_fixed(null, false)`, gives `None`. A fixed node
+    /// that is parallel to `g` (+148) gives its direction (slot 172, `direction(true, true)`). A perpendicular fixed
+    /// node (the sum of the two classes +148 is 0) gives its direction turned by −90° (y, −x). Else `None`.
+    #[must_use]
+    pub fn g_fixed_direction(&self, g: Id<GNode>) -> Option<d3u::geom::Vec2> {
+        if self.geometry(g).kind != GeometryKind::LINE {
+            return None;
+        }
+        let fixed = self.angle_to_fixed(g)?;
+        let view = self.bond_globals().view;
+        if self.g_parallel(g, fixed) {
+            return Some(self.bond_geometry(fixed).direction(&view));
+        }
+        let class = self.g_nodes[g].classes[0];
+        if class == 0 || self.g_nodes[fixed].classes[0].wrapping_add(class) != 0 {
+            return None;
+        }
+        let d = self.bond_geometry(fixed).direction(&view);
+        Some(d3u::geom::Vec2::new(d.y, -d.x))
     }
 
     /// `DCM2_split_component::splittable(global, translation, flag)` (0x9beb50) in the slice: the count of the
@@ -401,21 +440,64 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_split_component::direct_type(a, b, &d)` (the part 0x9b50b0 of 0x9b9ca0, which `virtual_bond_type`
+    /// calls after its own test of the split-off type +1116) of the component `c`. O(e) in the edges of `c`.
+    ///
+    /// The walk reads the edges of `c` from the top of the stack (+1088). Each real edge (no virtual partner, +88)
+    /// with a bond (+56) writes the d node of the bond into `d`. The edge counts if the ends of its bond and of the
+    /// other bond of the d node are splitting equivalent to `a` and `b`, in one sequence or in the other. The result is
+    /// `Some(d)` if exactly one edge counts: `d` is then the d node of the last real edge with a bond, which is not
+    /// always the edge that counts.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633) and in the generated models `gen_1961_30`,
+    /// `gen_16455_30`, `cad_3128_30`, `cad_3976_30`, and `cad_17654_30`: one real edge that counts gives the result
+    /// `true`, and two real edges that count (the DISTANCE cn 5 and the COINCIDENT cn 6 of `cad_3128_30`, or two
+    /// DISTANCE d nodes between the same points in `cad_3976_30`) give `false`.
+    #[must_use]
+    pub fn split_direct_type(&self, s: &Split, c: ComponentId, a: Id<GNode>, b: Id<GNode>) -> Option<Id<DNode>> {
+        let mut last = None;
+        let mut count = 0;
+        for &e in s.components[c].edges.iter().rev() {
+            let edge = &s.edges[e];
+            let Some(h) = edge.bond.filter(|_| edge.partner.is_none()) else {
+                continue;
+            };
+            last = Some(self.bonds[h].d_node);
+            let (g1, g2) = (self.bonds[h].g_node, self.bond_partner_g(h));
+            let eq = |x: Id<GNode>, y: Id<GNode>| self.split_splitting_equivalent(x, y);
+            if (eq(g1, a) && eq(g2, b)) || (eq(g1, b) && eq(g2, a)) {
+                count += 1;
+            }
+        }
+        if count == 1 { last } else { None }
+    }
+
     /// `DCM2_split::virtual_bond_type(translation, c, other, a, b)` (0x9beff0): the type of the renormalised bond
-    /// between `a` and `b`. O(b) in the bonds of `a`.
+    /// between `a` and `b`. O(b + e) in the bonds of `a` and the edges of the two components.
     ///
     /// 1. If the two ends are fixed (`split_bond_end_fixed`): with `translation` and two points or circles
     ///    (the types 0, 2, 12), 43. Else a bond of `a` with the bit 2 of +296 (between fixed), with no
     ///    `equivalence`, with a type that is not 12, with no third node (+304), and with `b` at its other end gives the
     ///    type of its d node. The walk covers all bonds of the list.
     /// 2. Else (`LABEL_23`): with `translation` and two points or circles, 43.
-    /// 3. `LABEL_28`: two lines come with task B.5. For each other pair, a component with the split-off type 0 gets
-    ///    `direct_type` (task B.5). Then `position_only_partner` (slot 59) of `a` or `b` gives 3: it is null in the
-    ///    slice (no split child data of a set). The result is 0.
+    /// 3. `LABEL_28`: two lines come with task B.5. For each other pair, `c` and then `other`, if its split-off type
+    ///    (+1116) is 0, gets [`Self::split_direct_type`]. The first d node that the calls find gives the result. If its
+    ///    first bond and its second bond have ends that are splitting equivalent to `a` and `b`, a COINCIDENT gives 6,
+    ///    except between a point and a circle. Each other type gives 0.
+    /// 4. With no d node, `position_only_partner` (slot 59) of `a`, then of `b`, gives 3 if it is not null. Else the
+    ///    result is 0.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, 24 calls): `direct_type` of `other` finds the DISTANCE
+    /// cn 99 between the points cn 2 and cn 3, thus the result is 0. In `gen_1961_30` and `gen_16455_30`, the
+    /// COINCIDENT between a point and a line gives 6, also from `direct_type` of `c`. In `cad_3128_30` and
+    /// `cad_3976_30`, `direct_type` of `c` finds no d node, slot 59 of the two ends is null, and the result is 0. In
+    /// `gen_917_30` (the first two `DCM_re_evaluate` calls), slot 59 of the line `a` (cn 15, then the line cn 59) is
+    /// not null, thus the result is 3 and slot 59 of `b` does not occur.
     ///
     /// # Panics
     ///
-    /// For two lines, and for a component with the split-off type 0 (`direct_type`, 0x9b9ca0).
+    /// For two lines, and for the branches that no scenario measured: a d node of `direct_type` whose ends are not
+    /// equivalent to `a` and `b`, and a COINCIDENT of `direct_type` between a point and a circle.
     #[must_use]
     pub fn split_virtual_bond_type(
         &self,
@@ -450,10 +532,36 @@ impl<F: Application> System<F> {
         if self.geometry(a).kind == GeometryKind::LINE && self.geometry(b).kind == GeometryKind::LINE {
             not_ported("virtual_bond_type of two lines", 0x9b_eff0);
         }
-        if s.components[c].split_off == 0 || s.components[other].split_off == 0 {
-            not_ported("DCM2_split_component::direct_type in virtual_bond_type", 0x9b_9ca0);
+        let direct = [c, other]
+            .into_iter()
+            .filter(|&x| s.components[x].split_off == 0)
+            .find_map(|x| self.split_direct_type(s, x, a, b));
+        let Some(d) = direct else {
+            if self.position_only_partner(a).is_some() || self.position_only_partner(b).is_some() {
+                return NOT_SPLITTABLE_BOND;
+            }
+            return 0;
+        };
+        let (g1, g2) = self.split_d_ends(d);
+        let eq = |x: Id<GNode>, y: Id<GNode>| self.split_splitting_equivalent(x, y);
+        if !((eq(a, g1) && eq(b, g2)) || (eq(a, g2) && eq(b, g1))) {
+            not_ported(
+                "virtual_bond_type with a d node of direct_type whose ends are not equivalent to the pair",
+                0x9b_eff0,
+            );
         }
-        0
+        if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+            return 0;
+        }
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        let circle = |t: i32| matches!(t, 2 | 12);
+        if (circle(t1) && t2 == 0) || (t1 == 0 && circle(t2)) {
+            not_ported(
+                "virtual_bond_type with a COINCIDENT of direct_type between a point and a circle",
+                0x9b_eff0,
+            );
+        }
+        ConstraintKind::COINCIDENT.0
     }
 
     /// `DCM2_split_component::two_point_splittable(translation, flag)` (0x9bf4f0) of the component `c`. O(e + n) in
@@ -1341,7 +1449,7 @@ impl<F: Application> System<F> {
     }
 
     /// The two ends of the d node `d`: the g nodes of its first and second bond. O(1).
-    fn split_d_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+    pub(super) fn split_d_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         (self.bonds[h1].g_node, self.bonds[h2].g_node)
     }
@@ -2237,6 +2345,46 @@ pub(crate) mod tests {
         // has no line, thus the test of the fixed sets permits the split.
         assert_eq!(s.fixed_node_in_set(p[1], None), None);
         assert!(s.split_fixed_sets_permit(&split, 0, p[0], p[3]));
+    }
+
+    #[test]
+    fn direct_type_gives_the_d_node_of_the_last_real_edge_if_one_edge_counts() {
+        let (mut s, p) = square();
+        let mut split = square_split(&s, p, SplitKind::WithAngles);
+        // With no concentric class, no edge counts.
+        for g in p {
+            s.g_nodes[g].classes[1] = 0;
+        }
+        assert_eq!(s.split_direct_type(&split, 0, p[0], p[1]), None);
+        for (i, class) in [5, 6, 7, 8].into_iter().enumerate() {
+            s.g_nodes[p[i]].classes[1] = class;
+        }
+        let d = |s: &System<TestApp>, g: Id<GNode>, app: usize| s.bonds[bond_of(s, g, app)].d_node;
+        let (d10, d11) = (d(&s, p[0], 10), d(&s, p[1], 11));
+        // The walk goes from the top: the virtual edge, then the DISTANCE 11, then the DISTANCE 10. Thus the result is
+        // the DISTANCE 10 also when only the DISTANCE 11 counts.
+        assert_eq!(s.split_direct_type(&split, 0, p[1], p[0]), Some(d10));
+        assert_eq!(s.split_direct_type(&split, 0, p[1], p[3]), Some(d10));
+        assert_ne!(d10, d11);
+        assert_eq!(s.split_direct_type(&split, 0, p[0], p[3]), None);
+        // A component with the split-off type 0 gives its DISTANCE, thus the type 0.
+        split.components[0].split_off = 0;
+        assert_eq!(s.split_virtual_bond_type(&split, false, 0, 1, p[0], p[1]), 0);
+        // A COINCIDENT gives 6.
+        s.d_nodes[d10].kind = ConstraintKind::COINCIDENT;
+        assert_eq!(s.split_virtual_bond_type(&split, false, 0, 1, p[0], p[1]), 6);
+    }
+
+    #[test]
+    #[should_panic(expected = "whose ends are not equivalent to the pair")]
+    fn a_direct_d_node_with_other_ends_is_not_ported() {
+        let (mut s, p) = square();
+        let mut split = square_split(&s, p, SplitKind::WithAngles);
+        for (i, class) in [5, 6, 7, 8].into_iter().enumerate() {
+            s.g_nodes[p[i]].classes[1] = class;
+        }
+        split.components[0].split_off = 0;
+        let _ = s.split_virtual_bond_type(&split, false, 0, 1, p[1], p[3]);
     }
 
     /// The square after `split_off_components` of the object `kind`: the split, its marker, and the flags.

@@ -35,8 +35,6 @@ use crate::system::p_node::PNode;
 const SET_TYPE_BITS: u32 = 0x400_0380;
 /// The bit of d node +296 for a d node between two fixed geometries.
 const D_BETWEEN_FIXED: u32 = 2;
-/// The bit of d node +296 for an identity (a COINCIDENT of two geometries of one class).
-const D_IDENTITY: u32 = 1;
 /// The `DCM_bs_dependence` value of an interpolation spline: slot 52 of the node data
 /// (`an_interp_dependent_spline`) is true for it.
 const INTERP: i32 = 1;
@@ -417,115 +415,6 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// The guard of `DCM2_some_preprocessing::prune_between_parametric_bonds(list)` (0x6332a0), which
-    /// `prune_overconstrained` calls on the dimension list (+104, decompiled line 2071) and on the system dimension list
-    /// (+144, line 2075). The port has no body of the rule: the guard stops where the body can change a node. O(d b) in
-    /// the d nodes of the list and the bonds of their nodes.
-    ///
-    /// The rule walks the list from the head and skips a d node with a passive first bond (+52 is 1). Then:
-    ///
-    /// - An identity (the bit 0 of +296) acts only if its two g nodes are regenerated parametrics
-    ///   ([`Self::a_regenerated_parametric`] with `false`): `valid_parametric_identity` (0x40be10).
-    /// - The types 41, 42 (with a pattern, the types 16 and 17, at the first bond), and 65 act only if a geometry of
-    ///   their star is a regenerated parametric: the symmetry of two splines or two conics, and `prune_parametric_pin`
-    ///   (0x62d8b0).
-    /// - The types 15 and 24 (a DEPENDENCE) go to `p_node_prune_in_parallel_with_dependence` (0x632fa0). It acts on each
-    ///   d node of `DCM2_d_node::parallel_constraints` (0x409190, refer to [`Self::parallel_dependence_constraints`])
-    ///   that is not pruned (the status 14), has no bit 0x20 of +296, and is not an internal equal PARAMETER_VALUE
-    ///   (+288 with the type 46): a satisfied d node is pruned (`prune(14)`, with the COINCIDENT of the p node of a
-    ///   PARAMETER_VALUE), and each other d node gets slot 29 (`set_status(2)`).
-    ///
-    /// `gdb` measured the prune of the `InterpolationCurve` of `x2_comsol_spline` (the first `re_evaluate`):
-    /// `p_node_prune_in_parallel_with_dependence` calls `satisfied` (slot 107) on the PARAMETER_VALUE of the last
-    /// condition, the COINCIDENT nodes of the conditions 2 and 1 (with `DCM2_gm_turning_point` in
-    /// `DCM2_get_dimension_points`), and the PARAMETER_VALUE of the condition 0. Then `passify_unusable_dimensions`
-    /// with `a3` gets only the four DEPENDENCE nodes. Interpretation: the rule pruned the COINCIDENT and
-    /// PARAMETER_VALUE nodes of the conditions.
-    ///
-    /// # Panics
-    ///
-    /// Where the body of the rule can change a node (task B.3).
-    pub(crate) fn guard_prune_between_parametric_bonds(&self, list: Id<NodeList<DNode>>) {
-        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-            let node = &self.d_nodes[d];
-            let [h1, h2] = node.bonds;
-            if self.bonds[h1].passive {
-                continue;
-            }
-            let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
-            if node.flags & D_IDENTITY != 0 {
-                assert!(
-                    !(self.a_regenerated_parametric(g1, false) && self.a_regenerated_parametric(g2, false)),
-                    "valid_parametric_identity (0x40be10) in prune_between_parametric_bonds (0x6332a0) comes with task \
-                     B.3"
-                );
-                continue;
-            }
-            match node.kind.0 {
-                41 | 42 | 65 => {
-                    if node.kind.0 == 42 && !matches!(self.geometry(g1).kind.0, 16 | 17) {
-                        continue;
-                    }
-                    let nodes = self.star_of_d(d).map_or_else(
-                        || vec![g1, g2],
-                        |star| vec![self.gact_node(star), self.goth_node(star), self.star_third_node(star)],
-                    );
-                    assert!(
-                        !nodes.iter().any(|&g| self.a_regenerated_parametric(g, false)),
-                        "the parametric symmetry or pin of the type {} in prune_between_parametric_bonds (0x6332a0) \
-                         comes with task B.3",
-                        node.kind.0
-                    );
-                }
-                15 | 24 => {
-                    let acts = self.parallel_dependence_constraints(d).into_iter().any(|e| {
-                        let other = &self.d_nodes[e];
-                        self.d_status(e) != 14
-                            && other.flags & 0x20 == 0
-                            && !(other.equal.is_some() && other.kind.0 == 46)
-                    });
-                    assert!(
-                        !acts,
-                        "p_node_prune_in_parallel_with_dependence (0x632fa0) of prune_between_parametric_bonds \
-                         (0x6332a0) comes with task B.3"
-                    );
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// The d nodes of `DCM2_d_node::parallel_constraints(stack)` (0x409190) of the DEPENDENCE `d`, in the sequence of the
-    /// pops of the stack. O(b) in the bonds of the dependee.
-    ///
-    /// The active bonds of the dependee (the g node of the second bond, `store_all_active(stack, null)`, 0x5e85d0) whose
-    /// pair is on the dependent (the g node of the first bond) give their d node, unless it is `d`, its type is 15, 24,
-    /// or 55 (the clear bits of the mask 0xFF7FFFFFFEFF7FFF for the types 0 thru 55), or it is a dimension
-    /// (`DCM2_v_node::a_dimension`, 0xb86360). The g node of each such bond is the dependee, thus the test of the
-    /// parameters of the spline (the flag v5 of the decompiled text) has no effect.
-    fn parallel_dependence_constraints(&self, d: Id<DNode>) -> Vec<Id<DNode>> {
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let (dependent, dependee) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let mut bonds = Vec::new();
-        self.store_active_bonds(dependee, None, &mut bonds);
-        bonds
-            .into_iter()
-            .rev()
-            .filter_map(|h| {
-                let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
-                let e = self.bonds[h].d_node;
-                let kind = self.d_nodes[e].kind;
-                let excluded =
-                    u32::try_from(kind.0).is_ok_and(|k| k <= 0x37 && (0xFF7F_FFFF_FEFF_7FFF_u64 >> k) & 1 == 0);
-                let keep = self.bonds[pair].g_node == dependent
-                    && e != d
-                    && !excluded
-                    && !crate::numeric::cache::a_dimension(kind);
-                keep.then_some(e)
-            })
-            .collect()
-    }
-
     /// `DCM2_h_node::fixed_parameter_at(t)` (0x85a250) of the bond `h` with no t node: `true` if the bond has a fixed
     /// p node (+248 is 0) whose parameter is equal to `t`. O(1).
     ///
@@ -560,7 +449,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an end with no help parameter: the original calls slot 4 of a null help object.
-    fn p_node_parameter_value(&self, p: Id<PNode>) -> f64 {
+    pub(crate) fn p_node_parameter_value(&self, p: Id<PNode>) -> f64 {
         let h = self.p_nodes.nodes[p].bond;
         let node = &self.d_nodes[self.bonds[h].d_node];
         let i = usize::from(node.bonds[1] == h);
@@ -581,7 +470,7 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a spline, for a spline with no limits (the branch of `map_to_period`), and for |a −
     /// b| not less than the accuracy (the branch of the evaluation, slot 61): task B.3.
-    fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
+    pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
         assert!(
             kind == GeometryKind::SPLINE,

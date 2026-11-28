@@ -660,7 +660,8 @@ impl<F: Application> System<F> {
     /// a line first goes to LABEL_47 with a type that is not 1. Each other pair of types gives 1. Else the v records
     /// decide (LABEL_6, decompiled lines 118 to 185). An r node record goes to [`Self::r_node_scaling_record`]. Each d
     /// node record with constraints (slot 64, +248) goes into the tests: a record that is not `scale_invariant`
-    /// (0x401b60) gives 1. v57 starts at 1 and
+    /// (0x401b60) gives 1. An internal equal distance whose equal size (slot 77) is not a member, and is not the set of
+    /// a member, gives 1. v57 starts at 1 and
     /// becomes slot 105 (`an_angle`, [`Self::d_an_angle`]) of each record while it is 1. If v57 is 1, or with no
     /// member, the result is 1. Else the result is [`Self::old_fix_scaling_members`]. Three fixed neighbours or more
     /// (+80) give 1 at once. With no fixed neighbour, the original goes to LABEL_6 at once (measured in
@@ -671,8 +672,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a v record with a variable (v node +128) or an internal equal distance (task N.3, part o), and for the
-    /// panics of [`Self::old_fix_scaling_members`].
+    /// For a v record with a variable (v node +128) or an internal equal distance whose equal size is a member (task
+    /// N.3, part o), and for the panics of [`Self::old_fix_scaling_members`].
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
         match s.fixed.len() {
             0 => {}
@@ -727,11 +728,21 @@ impl<F: Application> System<F> {
                 !self.dimension_has_variable(d),
                 "the variable of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
             );
-            assert!(
-                !self.an_internal_equal_distance(d),
-                "the internal equal distance of a v record in old_fix_scaling_freedom (0xaaea60) comes with task N.3 \
-                 (part o)"
-            );
+            // Decompiled lines 145 to 164: the equal size (slot 77) of an internal equal distance must be a member, or
+            // the set of a member. Else the result is 1 (the exit 0xaaede0, measured with `gdb` in `gen_13069_30`).
+            if self.an_internal_equal_distance(d) {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal equal distance has its equal size (slot 77)");
+                let set = self.my_set(size);
+                if !s.g.iter().any(|r| r.node == size || Some(r.node) == set) {
+                    return true;
+                }
+                panic!(
+                    "the internal equal distance of a v record whose equal size is a member in \
+                     old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
+                );
+            }
             if all_angles {
                 all_angles = self.d_an_angle(d);
             }

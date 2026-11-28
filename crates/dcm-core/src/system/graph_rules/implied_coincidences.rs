@@ -347,7 +347,7 @@ impl<F: Application> System<F> {
     /// `DCM2_tc_h_node::erase` (0xb3d520) of each bond item of the bond `h`: the item leaves the item list of its
     /// class (an active item also decreases the active count), the partner item loses its partner link, and the bond
     /// loses its item and its component. O(b) for b items of the class.
-    fn erase_bond_items(&mut self, h: Id<Bond>) {
+    pub(crate) fn erase_bond_items(&mut self, h: Id<Bond>) {
         for tt in 0..3 {
             let Some(item) = self.type_classes.bond_items.remove(&(h, tt)) else {
                 continue;

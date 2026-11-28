@@ -215,7 +215,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
     /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583). After the first of the 34
     ///    tests, [`Self::symmetry_diamond_tests`] (line 1199). After the second, [`Self::self_symmetry_triangles`]
-    ///    with `a3` false (line 1210). After the tenth, [`Self::guard_simplify_2d_patterns`] (line 1267).
+    ///    with `a3` false (line 1210). After the tenth, [`Self::simplify_2d_patterns`] (line 1267).
     /// 6. If the class count is 0, the function goes to its end (line 1585, `jz` at 0x646215).
     /// 7. 23 tests (lines 1588 to 1723), then the class buckets of [`Self::class_buckets`] (lines 1728 to 1785).
     /// 8. 34 tests (lines 1787 to 2056), 1 test only without the byte +19 (line 2058, after
@@ -329,7 +329,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        self.guard_prune_implied_by_symmetry(p, fixed_ne.list);
+        self.prune_implied_by_symmetry(p, fixed_ne.list);
         if self.abort_tests(6) {
             return false;
         }
@@ -359,11 +359,11 @@ impl<F: Application> System<F> {
         if self.abort_tests(4 + usize::from(!best) + 1) {
             return false;
         }
-        self.guard_prune_between_parametric_bonds(self.partitions[p].dimensions);
+        let _ = self.prune_between_parametric_bonds(self.partitions[p].dimensions);
         if self.abort_tests(1) {
             return false;
         }
-        self.guard_prune_between_parametric_bonds(self.partitions[p].system_dimensions);
+        let _ = self.prune_between_parametric_bonds(self.partitions[p].system_dimensions);
         if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
@@ -511,18 +511,18 @@ impl<F: Application> System<F> {
         self.aborts(3)?;
         again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
-        self.guard_imply_identical_patterns(p);
+        again(self.imply_identical_patterns(p))?;
         self.aborts(1)?;
         // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1496, with
         // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
-        self.guard_simplify_2d_patterns(p);
+        again(self.simplify_2d_patterns(p))?;
         self.aborts(1)?;
         self.guard_symmetry_implies_pattern(p);
         // The test of the line 1281, `DCM2_constraints_implied_by_equal_distances` (line 1283), and 13 tests.
         self.aborts(1)?;
         self.guard_imply_ed_constraints_case_1(p);
         self.aborts(13)?;
-        self.guard_imply_equal_radius_pattern_diamonds(p);
+        again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
         // The function gives only `false`.
         self.aborts(5)?;
@@ -553,11 +553,16 @@ impl<F: Application> System<F> {
     /// before each d node, also before a passive one, and an abort stops the function. With `a3`, the caller first
     /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
     ///
-    /// Not ported: the rules of a d node of the type 41 (a symmetry star) with an active first bond,
-    /// `parallel_geometry_symmetry` and `self_symmetry_triangle` (task B.4). After the abort test of such a d node,
-    /// [`Self::guard_parallel_geometry_symmetry`] (the first walk) and [`Self::guard_self_symmetry_triangle`] (the
-    /// second walk) stop where a rule can act. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8
-    /// d nodes of its list, and no change of the rules in the prune.
+    /// After the abort test of a d node of the type 41 (a symmetry star) with an active first bond, the first walk
+    /// runs [`Self::guard_parallel_geometry_symmetry`] (`parallel_geometry_symmetry` is not ported, task B.4), and
+    /// the second walk runs [`Self::self_symmetry_triangle`]. The original adds the results of the second walk, and
+    /// gives `true` (a start again of the rules) if the sum is more than 0. The paths of the port make no constraint,
+    /// thus the sum is 0. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8 d nodes of its list,
+    /// and no change of the rules in the prune.
+    ///
+    /// # Panics
+    ///
+    /// If the sum is more than 0: the start again comes with task B.4. Also as the two rules.
     fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> bool {
         let system = self.partitions[p].system_dimensions;
         let nodes = nodes_of(&self.d_nodes, &self.d_lists, system);
@@ -573,14 +578,19 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        let mut made = 0;
         for &d in &nodes {
             if self.user_abort(false) {
                 return true;
             }
             if star(self, d) {
-                self.guard_self_symmetry_triangle(d);
+                made += self.self_symmetry_triangle(d, a3);
             }
         }
+        assert!(
+            made == 0,
+            "the start again of the rules after self_symmetry_triangles (0xa7c860) made a constraint comes with task B.4"
+        );
         false
     }
 

@@ -1,0 +1,155 @@
+//! Two cases of `DCM2_d_node::satisfied(option, a2, a3)` (slot 107, 0x40f150) for the internal d nodes of a spline:
+//! the PARAMETER_VALUE (46) of a fixed parameter, and the COINCIDENT (6) of a spline and a point.
+//!
+//! `p_node_prune_in_parallel_with_dependence` (0x632fa0) asks `satisfied(0, 0, 0)` of the parallel constraints of a
+//! DEPENDENCE (refer to the module `spline_prune`). `gdb` measured the 32 calls of `x2_comsol_spline`: 16 of the
+//! PARAMETER_VALUE of an end condition and 16 of the COINCIDENT of a middle condition, each with the result 1.
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{DNode, GNode};
+use crate::construct::geometry::BondGeometry;
+use crate::construct::spline_root::{dm_relax_parameter, spline_point_correct_dimension_points};
+use crate::model::arena::Id;
+use crate::model::dimension::DimensionData;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+
+/// The bit 4 of the flag word +36 of a dimension end: `DCM2_dimension_data::is_discon_side_specified` (0x3874d0).
+const DISCON_SIDE_SPECIFIED: u32 = 0x10;
+/// The type CURVE_LENGTH: `relaxed_parameter_value` (0x853940) calls `DCM2_dm_relax_curve_length_parameter` for it.
+const CURVE_LENGTH: i32 = 25;
+/// The flag of the dimension data (byte +122, 0x40) with which `DCM2_dm_distance` (0x395570) takes the readout branch.
+const DATA_HELP_POINTS: u32 = 0x40_0000;
+
+/// `true` if an end of `data` has the bit 4 of its flag word: `DCM2_dimension_data::is_discon_side_specified(g)`
+/// (0x3874d0) of a geometry of the end. O(1).
+fn discon_side_specified(data: &DimensionData) -> bool {
+    let parameters = data
+        .parameters
+        .iter()
+        .flatten()
+        .any(|e| e.mask & DISCON_SIDE_SPECIFIED != 0);
+    let vectors = data
+        .vectors
+        .iter()
+        .flatten()
+        .any(|e| e.mask & DISCON_SIDE_SPECIFIED != 0);
+    parameters || vectors
+}
+
+impl<F: Application> System<F> {
+    /// The bond geometry of a g node with no read log, as `satisfied` reads it: the reads of a part child are in the
+    /// sequence of `satisfied_reads`. O(1).
+    fn satisfied_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
+        BondGeometry {
+            frustum: None,
+            ..self.bond_geometry(g)
+        }
+    }
+
+    /// The case 46 of `DCM2_d_node::satisfied` (0x40f150, decompiled lines 947 thru 998) of the PARAMETER_VALUE `d`
+    /// with no helper object (+288). O(k) in the iterations of the projection.
+    ///
+    /// 1. The p node of `d` is `parameter_node(g1, d)` ([`Self::parameter_node_of_value`]), and c is the d node of its
+    ///    bond (+112): the COINCIDENT of the fixed parameter.
+    /// 2. v is `DCM2_p_node::parameter_value` (0x853440, [`Self::p_node_parameter_value`]): the fixed parameter.
+    /// 3. With the bit 4 of an end of the data of c (`is_discon_side_specified`), the result is slot 107 of c.
+    /// 4. c has no helper object, thus `DCM2_p_node::relaxed_parameter_value(&r)` (0x853940): slot 244 of c
+    ///    (`external_equal_d_node`) and slot 207 (`normal_constraint`) give null, the p node +128 is null (only
+    ///    `add_implied_equal_para`, 0x467500, writes it), and c is not a CURVE_LENGTH. Thus
+    ///    `DCM2_dim_end::dm_relax_parameter(&r, curve, other, null)` (0x392270): [`dm_relax_parameter`] with the data
+    ///    of c, the end of the bond of the p node, the parametric g node of the p node, and the g node of the pair.
+    /// 5. A failed relax gives `true`. Else the result is slot 85 of g1 (`parameter_values_equal(v, r)`,
+    ///    [`Self::parameter_values_equal`]).
+    ///
+    /// `gdb` measured `x2_comsol_spline`: v = r = 1.0 for the last condition and v = r = 0.0 for the first condition.
+    ///
+    /// # Panics
+    ///
+    /// For a helper object (+288), for no p node, for a specified discontinuity side, for a COINCIDENT c with a helper
+    /// object, of the type EQUAL or CURVE_LENGTH, and for a curve that is not a spline: task B.3. Also for the panics
+    /// of the called functions.
+    pub(crate) fn parameter_value_satisfied(&self, d: Id<DNode>) -> bool {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "satisfied (0x40f150) of a PARAMETER_VALUE with a helper object (+288) comes with task B.3"
+        );
+        let Some(p) = self.parameter_node_of_value(d) else {
+            panic!("satisfied (0x40f150) of a PARAMETER_VALUE with no p node comes with task B.3")
+        };
+        let fixed = self.p_node_parameter_value(p);
+        let h = self.p_nodes.nodes[p].bond;
+        let c = self.bonds[h].d_node;
+        let node = &self.d_nodes[c];
+        assert!(
+            !discon_side_specified(&node.data),
+            "satisfied (0x40f150) of a PARAMETER_VALUE with a specified discontinuity side comes with task B.3"
+        );
+        assert!(
+            node.equal.is_none() && node.kind != ConstraintKind::EQUAL && node.kind.0 != CURVE_LENGTH,
+            "DCM2_p_node::relaxed_parameter_value (0x853940) of the d node type {} with the helper object {} comes \
+             with task B.3",
+            node.kind.0,
+            node.equal.is_some()
+        );
+        let first = node.bonds[0] == h;
+        let curve = self.bonds[h].g_node;
+        let other = self.other_node(h);
+        assert!(
+            self.geometry(curve).kind == GeometryKind::SPLINE,
+            "DCM2_p_node::relaxed_parameter_value (0x853940) of the geometry type {} comes with task B.3",
+            self.geometry(curve).kind.0
+        );
+        let globals = self.bond_globals();
+        let (curve_geometry, other_geometry) = (self.satisfied_geometry(curve), self.satisfied_geometry(other));
+        let (relaxed, r) = dm_relax_parameter(&node.data, first, &curve_geometry, &other_geometry, &globals);
+        if !relaxed {
+            return true;
+        }
+        let g1 = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        self.parameter_values_equal(g1, fixed, r)
+    }
+
+    /// The case 6 of `DCM2_d_node::satisfied(0, 0, false)` (0x40f150) of the COINCIDENT `d` of a spline (the first
+    /// bond) and a point, with the value t (slot 95). O(k) in the iterations of the projection.
+    ///
+    /// The bit 0 of +296 is clear, and slot 268 of the spline g node is null, thus the case goes to the default case
+    /// (decompiled line 1287): the effective type is not 0, thus `satisfied` makes no help points. Slot 93
+    /// (`measure_dimension(&m, true, true, false, null, null)`, 0x415ac0) of a COINCIDENT calls `DCM2_dm_distance`
+    /// (0x395570) with the target 0.0 and the correction: [`spline_point_correct_dimension_points`] gives a result
+    /// other than 0, thus m = 0.0. The result is L > ||m| − |t||, and a COINCIDENT has no directed distance.
+    ///
+    /// `gdb` measured the 16 calls of `x2_comsol_spline`: `DCM2_correct_dimension_points` gives 1 after
+    /// `DCM2_get_dimension_points` with the result 3 (the label 42), and the result is 1.
+    ///
+    /// # Panics
+    ///
+    /// For an other type, for other ends, for the readout bit of the data, and for the result 0 of the correction (the
+    /// measure of `DCM2_get_dimension_points`): task B.3. Also for the panics of
+    /// [`spline_point_correct_dimension_points`].
+    pub(crate) fn spline_coincident_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let kinds = [g1, g2].map(|g| self.geometry(g).kind);
+        assert!(
+            node.kind == ConstraintKind::COINCIDENT
+                && kinds == [GeometryKind::SPLINE, GeometryKind::POINT]
+                && node.flags & 1 == 0
+                && node.data.flags & DATA_HELP_POINTS == 0,
+            "satisfied (0x40f150) of the d node type {} of the geometry types {} and {} comes with task B.3",
+            node.kind.0,
+            kinds[0].0,
+            kinds[1].0
+        );
+        let globals = self.bond_globals();
+        let (spline, point) = (self.satisfied_geometry(g1), self.satisfied_geometry(g2));
+        let (corrected, _) = spline_point_correct_dimension_points(&spline, &point, &node.data, 0.0, &globals);
+        assert!(
+            corrected != 0,
+            "DCM2_dm_distance (0x395570) of a spline and a point with no correction comes with task B.3"
+        );
+        let m = 0.0_f64;
+        globals.linear > (m.abs() - t.abs()).abs()
+    }
+}

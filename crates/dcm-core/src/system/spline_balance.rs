@@ -68,12 +68,15 @@ impl<F: Application> System<F> {
     /// 2. A spline: n is the number of control points. A spline with no limits (slot 70, `has_limits`) subtracts the
     ///    degree − 1. Each control point that is null, or that is a system node (slot 55) and not slot 94, adds 2 to
     ///    the freedoms and to the rows. An interpolation spline (slot 52) subtracts 2n from the rows and adds
-    ///    `n_dof` of each interpolation condition.
+    ///    `n_dof` of each interpolation condition (the list of slot 50, [`super::spline_interp::n_dof`]).
+    ///
+    /// `gdb` measured the `InterpolationCurve` of `x2_comsol_spline` in the first `re_evaluate`: 4 dependees (none
+    /// fixed), +140 = 2, the freedoms 3, 4 null control points, and 4 `G_COI` conditions with `n_dof` 2. Thus the rows
+    /// get 3 − 4 + 8 − 8 + 8 = 7, and the freedoms get 8.
     ///
     /// # Panics
     ///
-    /// For a conic (task B.3). For a spline: a periodic spline, a control vector or a control point that is a system
-    /// node, and the dependence `INTERP` (task B.3).
+    /// For a conic (task B.3). For a spline: a periodic spline and a control point that is a system node (task B.3).
     pub(crate) fn regenerated_parametric_balance(&self, g: Id<GNode>, freedoms: i32) -> (i32, i32) {
         let d = self.n_dependees(g);
         let rows = if self.g_nodes[g].fixed == FixedState::FIXED {
@@ -95,18 +98,27 @@ impl<F: Application> System<F> {
             spline.limits.limited,
             "a periodic spline in sum_constraints (0x62f320) comes with task B.3"
         );
+        let n = i32::try_from(spline.control_nodes.len()).expect("the number of control points fits in an i32");
+        let (mut rows, mut more) = (rows, 0_i32);
         for i in 0..spline.control_nodes.len() {
-            let cp = self.control_point(g, i);
-            assert!(
-                cp.is_some_and(|cp| !self.system_node(self.split_original(cp))),
-                "a control vector or a system control point in sum_constraints (0x62f320) comes with task B.3"
-            );
+            match self.control_point(g, i) {
+                None => {
+                    rows = rows.wrapping_add(2);
+                    more = more.wrapping_add(2);
+                }
+                Some(cp) => assert!(
+                    !self.system_node(self.split_original(cp)),
+                    "a system control point in sum_constraints (0x62f320) comes with task B.3"
+                ),
+            }
         }
-        assert!(
-            spline.dependence != 1,
-            "the interpolation conditions (n_dof) of a spline in sum_constraints (0x62f320) come with task B.3"
-        );
-        (rows, 0)
+        if spline.dependence == 1 {
+            rows = rows.wrapping_sub(n.wrapping_mul(2));
+            for c in &spline.conditions {
+                rows = rows.wrapping_add(super::spline_interp::n_dof(c.kind));
+            }
+        }
+        (rows, more)
     }
 }
 
@@ -141,10 +153,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the interpolation conditions (n_dof) of a spline in sum_constraints (0x62f320)")]
-    fn an_interpolation_spline_stops() {
+    fn an_interpolation_spline_counts_its_null_control_points_and_its_conditions() {
+        // The arithmetic of the InterpolationCurve of x2_comsol_spline, measured with gdb: each null control point
+        // adds 2 to the rows and to the freedoms, the rows lose 2n, and each G_COI condition adds n_dof 2.
         let (mut s, g, _) = comsol();
-        s.spline_mut(g).dependence = 1;
-        let _ = s.regenerated_parametric_balance(g, 3);
+        let n = s.spline(g).control_nodes.len();
+        let spline = s.spline_mut(g);
+        spline.dependence = 1;
+        spline.control_nodes = vec![None; n];
+        spline.control_bonds = vec![None; n];
+        spline.conditions = (0..4)
+            .map(|i| crate::system::spline_interp::InterpCondition::new(i, 1))
+            .collect();
+        assert_eq!(n, 4);
+        assert_eq!(s.regenerated_parametric_balance(g, 3), (8, 8));
     }
 }
