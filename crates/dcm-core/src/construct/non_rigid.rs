@@ -18,6 +18,7 @@ use super::circle_three::current_signed_distance;
 use super::dispatch::GeometrySolver;
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::r_2d;
+use super::points_lines::{r_p_l, r_p_p};
 use super::s_index::singular_index;
 use crate::branch::jbe;
 use crate::measure::roots::CircleRoot;
@@ -57,6 +58,102 @@ const fn s_c_ll(_: &BondData, _: &BondData) -> f64 {
     1.0
 }
 
+/// Divide each coordinate of `v` by `d`: `D3U_vec2::operator/=(double)` (0xb5f150, `divpd`).
+fn divided(v: Vec2, d: f64) -> Vec2 {
+    Vec2::new(v.x / d, v.y / d)
+}
+
+/// The value of a variable circle with two partners of the alias 0 (points or circles): `DCM2_s_c_pp(a1, a2)`
+/// (0x2e3810). O(1).
+///
+/// With L and A the linear and angular resolutions of `a1` (manager globals +88 and +96), C the byte "correct s
+/// indices required" (g2 globals +8), c the centre of the circle (`gm_value`), and p1 and p2 the partners
+/// (`gm_value_f`):
+///
+/// 1. u1 = c − p1 and u2 = c − p2 of the two bonds, w = p1 − p2, and x = |w|. The directions are parallel (P) if
+///    |u1| > L and |u2| > L, and then, with u1 and u2 as unit vectors (`divpd`): if x > L, A > |u1 × u2| and
+///    A > |u1 × w|. Else A > |u1 × u2|. A NaN gives no P.
+/// 2. s1 and s2 are the signed distances of the two bonds ([`current_signed_distance`]). The side ki is 1 if
+///    si > L (`setnbe`), else −1.
+/// 3. qi is the dimension point of the bond i minus pi, and mi = |qi|.
+/// 4. With P, |r1| > L, and |r2| > L, for the radii ri of the circles of the two bonds (slot 54 with `true`): e1 and
+///    e2 are (k1·u1, k2·q2 if m2 > L, else k2·u2) for m1 ≤ L. For m1 > L they are (k1·q1, k2·u2) if m2 ≤ L, else the
+///    unit vectors (k1·q1/m1, k2·q2/m2). The result is −1.0 if C is set and e1·e2 > L.
+/// 5. The result is 0.0 if L > |x| and not C.
+/// 6. If k1 = k2 = −1, the result is 1.0. If k1 = k2 = 1, it is |cos(2·atan2(||s2| − |s1||, x))|.
+/// 7. Else, with t = atan2(|s1|, x + |s2|) for k1 = 1, or t = atan2(|s2|, x + |s1|) for k1 = −1, the result is
+///    |sin(4·t)|.
+///
+/// The original also calculates u1 × u2 at the start of the step 6 (0x2e3b80), and does not use it. The comparisons
+/// use `comisd` with `jbe` and `ja`, thus a NaN in L > |x| goes to the step 6.
+///
+/// # Panics
+///
+/// As [`current_signed_distance`], [`BondData::dimension_point`], and [`BondData::radius`].
+fn s_c_pp(a1: &BondData, a2: &BondData) -> f64 {
+    let (linear, angular) = (a1.globals.linear, a1.globals.angular);
+    let correct = a1.globals.correct_s_indices;
+    let (p1, p2) = (a1.gm_value_f(), a2.gm_value_f());
+    let (mut u1, mut u2) = (a1.gm_value() - p1, a2.gm_value() - p2);
+    let w = p1 - p2;
+    let (l1, l2, x) = (u1.length(), u2.length(), w.length());
+    // 0x2e395e thru 0x2e3c9d.
+    let parallel = if jbe(l1.abs(), linear) || jbe(l2.abs(), linear) {
+        false
+    } else {
+        u1 = divided(u1, l1);
+        u2 = divided(u2, l2);
+        let c = u1.cross(u2).abs();
+        if jbe(x, linear) {
+            angular > c
+        } else if jbe(angular, c) {
+            false
+        } else {
+            angular > u1.cross(w).abs()
+        }
+    };
+    let (s1, s2) = (current_signed_distance(a1), current_signed_distance(a2));
+    // `setnbe` and `lea edx, [rcx+rcx-1]` (0x2e39bf thru 0x2e39d3).
+    let side = |s: f64| if s > linear { 1 } else { -1 };
+    let (k1, k2): (i32, i32) = (side(s1), side(s2));
+    let (f1, f2) = (f64::from(k1), f64::from(k2));
+    let (mut q1, mut q2) = (a1.dimension_point() - p1, a2.dimension_point() - p2);
+    let (m1, m2) = (q1.length(), q2.length());
+    // 0x2e3a6b thru 0x2e3ac0: `comisd |r|, L` with `jbe` for each radius.
+    if parallel && a1.radius().abs() > linear && a2.radius().abs() > linear {
+        let (e1, e2) = if jbe(m1, linear) {
+            (u1 * f1, if jbe(m2, linear) { u2 } else { q2 } * f2)
+        } else if m2 > linear {
+            q1 = divided(q1, m1);
+            q2 = divided(q2, m2);
+            (q1 * f1, q2 * f2)
+        } else {
+            (q1 * f1, u2 * f2)
+        };
+        // 0x2e3d38 thru 0x2e3d6f: the value −1.0 needs C. Without C, the test of the step 5 follows.
+        if correct && e1.dot(e2) > linear {
+            return -1.0;
+        }
+    }
+    if linear > x.abs() && !correct {
+        return 0.0;
+    }
+    let (d1, d2) = (s1.abs(), s2.abs());
+    if k1 == k2 {
+        if k1 == -1 {
+            return 1.0;
+        }
+        let t = maths::atan2((d2 - d1).abs(), x);
+        return maths::cos(t + t).abs();
+    }
+    let t = if k1 == 1 {
+        maths::atan2(d1, x + d2)
+    } else {
+        maths::atan2(d2, x + d1)
+    };
+    maths::sin(t * 4.0).abs()
+}
+
 /// The value of a variable circle with a point partner (the bond `a1`) and a line partner (the bond `a2`):
 /// `DCM2_s_c_pl(a1, a2)` (0x2e2920). O(1).
 ///
@@ -68,21 +165,24 @@ const fn s_c_ll(_: &BondData, _: &BondData) -> f64 {
 ///    point to the centre of the circle. If |u| > L (`ja`), u becomes a unit vector (two divisions, `divpd`). The
 ///    original also calculates the cross product of u and the direction, and does not use it (0x2e2c06).
 /// 3. r is the radius of the circle of `a2` (slot 54 with `true`). With k the cross product of (centre − base) and
-///    the direction, and t = r + s·d2: the sign g is −1 if 0 > k and t > 0. If L > |t|, g is 1 if h > 0, else −1
-///    (`cmpnltsd` with `blendvpd`).
+///    the direction, and t = r + s·d2: the sign g is −1 if 0 > k and t > 0, or if 0 > k is false and t > 0 is false.
+///    Else g is 1. If L > |t|, g is 1 if 0 < h, else −1 (`cmpnltsd` with `blendvpd`, thus a NaN gives −1).
 /// 4. If L > d1 is false (`ja` not taken): v = (s·d2 − g·h) / d1. If L − 1 > v (`jbe` not taken), the result is 1.0.
 ///    Else it is `cos(atan(v) + π/4)`.
+/// 5. If L > d1 and L ≤ d2 (`jbe`), with e = g·h: 1 − d2/e for s = 1. Else 1.0 for e > 0, and 1 + e/d2 for e ≤ 0.
+/// 6. If L > d1 and L > d2: |u·direction| if the byte "correct s indices required" (g2 globals +8) is set and
+///    L > |h|. Else 1.0.
 ///
 /// Measured in `x2_comsol_circles` (five calls, all from the row 4 of [`singular_index_ud`]): k < 0 and t > 0 in
-/// each call, thus g = −1. The calls 1 and 2 take the `atan` path, and the calls 3 thru 5 give 1.0.
+/// each call, thus g = −1. The calls 1 and 2 take the `atan` path, and the calls 3 thru 5 give 1.0. The other
+/// branches are from the disassembly.
 ///
 /// # Panics
 ///
-/// For each branch that no scenario reaches (task G.7): the other three cases of k and t, the case L > |t|, and the
-/// case L > d1 (a point on the circle, with the scalar product of u and the direction). As
-/// [`current_signed_distance`].
+/// As [`current_signed_distance`] and [`BondData::radius`].
 fn s_c_pl(a1: &BondData, a2: &BondData) -> f64 {
     let linear = a1.globals.linear;
+    let correct = a1.globals.correct_s_indices;
     let d1 = current_signed_distance(a1).abs();
     let signed2 = current_signed_distance(a2);
     let d2 = signed2.abs();
@@ -93,32 +193,31 @@ fn s_c_pl(a1: &BondData, a2: &BondData) -> f64 {
     let h = (point - base).cross(direction);
     let mut u = a2.gm_value() - point;
     if u.length() > linear {
-        let length = u.length();
-        u = Vec2::new(u.x / length, u.y / length);
+        u = divided(u, u.length());
     }
     let r = a2.radius();
     let k = (a2.gm_value() - base).cross(direction);
     let sd2 = f64::from(side) * d2;
     let t = r + sd2;
-    // `comisd 0, k` and `comisd t, 0`, each with `ja`.
-    if jbe(0.0, k) {
-        not_ported(
-            "DCM2_s_c_pl with the centre not on the negative side of the line",
-            0x2e_2a9f,
-            "G.7",
-        );
-    }
-    if jbe(t, 0.0) {
-        not_ported("DCM2_s_c_pl with r + s·d2 not more than 0", 0x2e_2b8c, "G.7");
-    }
-    let g = -1.0;
+    // `comisd 0, k` with `ja` (0x2e2a95), then `comisd t, 0` with `ja` in each of the two paths.
+    let mut g = if (0.0 > k) == (t > 0.0) { -1.0 } else { 1.0 };
+    // 0x2e2ad5 thru 0x2e2af6: `cmpnltsd` of 0 and h.
     if linear > t.abs() {
-        not_ported("DCM2_s_c_pl with r + s·d2 of about 0 (the sign of h)", 0x2e_2adb, "G.7");
+        g = if 0.0 < h { 1.0 } else { -1.0 };
     }
+    // 0x2e2afb: `comisd L, d1` with `ja`.
     if linear > d1 {
-        // The scalar product of u and the direction (0x2e2bdd) comes in this path.
-        let _ = u;
-        not_ported("DCM2_s_c_pl with the point on the circle", 0x2e_2ba0, "G.7");
+        if jbe(linear, d2) {
+            let e = g * h;
+            if side == 1 {
+                return 1.0 - d2 / e;
+            }
+            return if e > 0.0 { 1.0 } else { 1.0 + e / d2 };
+        }
+        if correct && linear > h.abs() {
+            return u.dot(direction).abs();
+        }
+        return 1.0;
     }
     let v = (sd2 - g * h) / d1;
     if jbe(linear - 1.0, v) {
@@ -166,6 +265,40 @@ fn r_c_pl(a1: &mut BondData, a2: &mut BondData) -> i32 {
     }
     let root = q + 1;
     root + 4 * i32::from(linear > t.abs())
+}
+
+/// The root of a variable circle with two partners of the alias 0 (points or circles): `DCM2_r_c_pp(a1, a2)`
+/// (0x2e3670). O(1).
+///
+/// With L the linear resolution of `a1` (manager globals +88), r the radius of the circle of `a1` (slot 54 with
+/// `true`), and x the distance between the two partners (`gm_value_f`):
+///
+/// 1. vi = |si|·ki for the signed distances si of the two bonds ([`current_signed_distance`]), with ki = 1 if L < si,
+///    else −1 (`cmpnltsd` with `blendvpd`, thus a NaN gives −1).
+/// 2. w = (v1 − v2)² − x². If w ≤ L and w ≤ −L (`comisd` with `ja`, then with `jbe`, thus also for a NaN), the far
+///    bit f is 4 if ((−x − v1) − v2)·0.5 + L > r (`setnbe`). Else f is 0.
+/// 3. The root is f + `DCM2_r_2d(a1, a2, false, null)` ([`r_2d`]).
+///
+/// The original also calls `gm_value_f` of the two bonds a second time, and does not use the values.
+///
+/// # Panics
+///
+/// As [`current_signed_distance`], [`BondData::radius`], and [`r_2d`].
+fn r_c_pp(a1: &mut BondData, a2: &mut BondData) -> i32 {
+    let linear = a1.globals.linear;
+    let r = a1.radius();
+    let x = (a1.gm_value_f() - a2.gm_value_f()).length();
+    let (s1, s2) = (current_signed_distance(a1), current_signed_distance(a2));
+    let signed = |s: f64| s.abs() * if linear < s { 1.0 } else { -1.0 };
+    let (v1, v2) = (signed(s1), signed(s2));
+    let e = v1 - v2;
+    let w = e * e - x * x;
+    let far = if jbe(w, linear) && jbe(w, -linear) {
+        4 * i32::from(((-x - v1) - v2) * 0.5 + linear > r)
+    } else {
+        0
+    };
+    far.wrapping_add(r_2d(a1, a2, false, None))
 }
 
 /// The flag 0x40000 of the dimension data of the line bond. With the order byte (+40) clear, `DCM2_t_c_pl` uses it
@@ -349,9 +482,9 @@ fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Trans
 ///
 /// | Row | (p1, p2) | Result |
 /// |---|---|---|
-/// | 0 | (point, point) | `DCM2_s_c_pp(a1, a2)` |
+/// | 0 | (point, point) | `DCM2_s_c_pp(a1, a2)` (0x2e3810) |
 /// | 1 | (point, line) | `DCM2_s_c_pl(a1, a2)` (0x96e04b) |
-/// | 4 | (line, point) | `DCM2_s_c_pl(a2, a1)` (0x96e08e), which the port has |
+/// | 4 | (line, point) | `DCM2_s_c_pl(a2, a1)` (0x96e08e) |
 /// | 5 | (line, line) | `DCM2_s_c_ll`, which gives 1.0 |
 /// | 3, 7, 12, 13, 15 | a parametric partner (the bits of 0xB088) | [`singular_index`] |
 /// | other, and a row more than 15 | | the case 3 with 0.0 |
@@ -361,9 +494,8 @@ fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Trans
 ///
 /// # Panics
 ///
-/// For the row 0: `DCM2_s_c_pp` (0x2e3810) is not ported (task G.7). For the row 1, which no scenario reaches
-/// (task G.7). As `DCM2_s_c_pl` (0x2e2920) for the row 4: the branches that no scenario reaches. As
-/// [`singular_index`] for a parametric partner (task B.3).
+/// As `DCM2_s_c_pp` (0x2e3810) for the row 0, and as `DCM2_s_c_pl` (0x2e2920) for the rows 1 and 4: the branches
+/// that no scenario reaches. As [`singular_index`] for a parametric partner (task B.3).
 #[must_use]
 pub fn singular_index_ud(a1: &BondData, a2: &BondData) -> SIndex {
     let p1 = a1.gm_alias_f().0;
@@ -371,12 +503,8 @@ pub fn singular_index_ud(a1: &BondData, a2: &BondData) -> SIndex {
     // `lea ecx, [rax+rbx*4]`, then the signed compares with 15 and 2.
     let row = p2.wrapping_add(p1.wrapping_mul(4));
     let value = match row {
-        0 => not_ported("DCM2_s_c_pp of DCM2_singular_index_ud", 0x2e_3810, "G.7"),
-        1 => not_ported(
-            "DCM2_s_c_pl(a1, a2) of DCM2_singular_index_ud (the row 1)",
-            0x96_e04b,
-            "G.7",
-        ),
+        0 => s_c_pp(a1, a2),
+        1 => s_c_pl(a1, a2),
         4 => s_c_pl(a2, a1),
         5 => s_c_ll(a1, a2),
         3 | 7 | 12 | 13 | 15 => return singular_index(a1, a2),
@@ -451,17 +579,23 @@ impl GeometrySolver<'_> {
     /// 2. If the counts of constraints (+124) of the two bonds add to 3, the original tests the types of the bonds
     ///    (0x58cc3d). Else the row is `28·alias(b0) + alias(b1)` of the partners (`gm_alias_f`), plus 1568 if b0 holds
     ///    the centre (+129), plus 3136 if b1 holds the centre.
-    /// 3. The row 28 (a line partner, then a point partner) gives `DCM2_r_c_pl(b1, b0)` (0x2e2810). The root is
-    ///    q + 1 or q + 3, plus 4 if L > |t|: q is the low bit of `DCM2_r_2d` − 1, and t is the signed distance of the
-    ///    line bond plus the radius.
+    /// 3. The rows of the switch at 0x58ccd0:
+    ///    - 0: `DCM2_r_c_pp(b0, b1)` (0x2e3670). 1: `DCM2_r_c_pl(b0, b1)`. 28: `DCM2_r_c_pl(b1, b0)` (0x2e2810). 29:
+    ///      `DCM2_r_c_ll`, which gives 0.
+    ///    - 3 and 31 with 2 constraints in b1, and 84 and 85 with 2 constraints in b0: `DCM2_r_c_gtpa`.
+    ///    - 1568 and 1569: `DCM2_r_p_p(b0)`. 1596 and 1597: `DCM2_r_p_l(b0, null)`. 3136 and 3164: `DCM2_r_p_p(b1)`.
+    ///      3137 and 3165: `DCM2_r_p_l(b1, null)`.
+    ///    - The other rows 3, 31, 84, and 85, and the rows 87, 1571, 1599, 1652, 1653, 1655, 3139, 3167, 3220, 3221,
+    ///      3223, 4704, 4705, 4707, 4732, 4733, 4735, 4788, 4789, and 4791 (the bit test of 0xB0000000000000B):
+    ///      [`GeometrySolver::root_from_two_rigid`] of the bonds 0 and 1.
+    ///    - Each other row: −1.
     ///
     /// Measured in `x2_comsol_circles` (three calls from `DCM2_variable_circle_set_g_g_root`): one row in each bond,
-    /// no bond to the centre, and the row 28.
+    /// no bond to the centre, and the row 28. The other rows are from the disassembly.
     ///
     /// # Panics
     ///
-    /// For the three rows and for each row other than 28 (task G.7). In `DCM2_r_c_pl`: for a centre that is not on
-    /// the negative side of the line, and for t not more than 0 (task G.7).
+    /// For the three rows (task G.7), and for `DCM2_r_c_gtpa` (0x793c30, task B.3). As the root functions of the rows.
     pub fn variable_circle_root_from_two_non_rigid(&mut self) -> i32 {
         self.bonds[0].convert_from_midpoint();
         self.bonds[1].convert_from_midpoint();
@@ -480,16 +614,31 @@ impl GeometrySolver<'_> {
         if b1.to_centre {
             row = row.wrapping_add(3136);
         }
+        let (n0, n1) = (b0.n_constraints, b1.n_constraints);
+        let gtpa = || {
+            not_ported(
+                "DCM2_r_c_gtpa of variable_circle_root_from_two_non_rigid",
+                0x79_3c30,
+                "B.3",
+            )
+        };
+        let (first, second) = self.bonds.split_at_mut(1);
+        let (b0, b1) = (&mut first[0], &mut second[0]);
         match row {
-            28 => {
-                let (first, second) = self.bonds.split_at_mut(1);
-                r_c_pl(&mut second[0], &mut first[0])
-            }
-            _ => not_ported(
-                &format!("the row {row} of variable_circle_root_from_two_non_rigid"),
-                0x58_cc10,
-                "G.7",
-            ),
+            0 => r_c_pp(b0, b1),
+            1 => r_c_pl(b0, b1),
+            28 => r_c_pl(b1, b0),
+            // `DCM2_r_c_ll` (0x2e1fb0) gives 0.
+            29 => 0,
+            3 | 31 if n1 == 2 => gtpa(),
+            84 | 85 if n0 == 2 => gtpa(),
+            1568 | 1569 => r_p_p(b0),
+            1596 | 1597 => r_p_l(b0, None),
+            3136 | 3164 => r_p_p(b1),
+            3137 | 3165 => r_p_l(b1, None),
+            3 | 31 | 84 | 85 | 87 | 1571 | 1599 | 1652 | 1653 | 1655 | 3139 | 3167 | 3220 | 3221 | 3223 | 4704
+            | 4705 | 4707 | 4732 | 4733 | 4735 | 4788 | 4789 | 4791 => self.root_from_two_rigid(0, 1),
+            _ => -1,
         }
     }
 
@@ -617,18 +766,16 @@ mod tests {
         c.fixed_alias = GeometryKind(2);
         assert_eq!(singular_index_ud(&c, &a), index(0.0, 3));
         assert_eq!(singular_index_ud(&a, &c), index(0.0, 3));
-        // A circle partner has the alias 0, as a point.
+        // A circle partner has the alias 0, as a point: the row 0 goes to `DCM2_s_c_pp`.
         let q = bond(circle(5.0, 2.0, 1.0), ConstraintKind::TANGENT, 1, false);
-        let text = |r: std::thread::Result<SIndex>| *r.expect_err("a panic").downcast::<String>().expect("a text");
-        let pp = text(std::panic::catch_unwind(|| {
-            singular_index_ud(&q, &bond(p, ConstraintKind::COINCIDENT, 1, false))
-        }));
-        assert!(pp.contains("DCM2_s_c_pp of DCM2_singular_index_ud (0x2e3810)"), "{pp}");
-        let pl = text(std::panic::catch_unwind(|| singular_index_ud(&q, &a)));
-        assert!(
-            pl.contains("DCM2_s_c_pl(a1, a2) of DCM2_singular_index_ud (the row 1) (0x96e04b)"),
-            "{pl}"
-        );
+        let pp = singular_index_ud(&q, &bond(p, ConstraintKind::COINCIDENT, 1, false));
+        assert!(pp.value.is_finite() && (0.0..=1.0).contains(&pp.value), "{pp:?}");
+        // The row 1 goes to `DCM2_s_c_pl(a1, a2)`, and the row 4 to `DCM2_s_c_pl(a2, a1)`: the two orders of the
+        // bonds give the same value.
+        let mut s = index(0.0, 3);
+        s.define_from_single_double(s_c_pl(&q, &a));
+        assert_eq!(singular_index_ud(&q, &a), s);
+        assert_eq!(singular_index_ud(&a, &q), s);
     }
 
     /// A bond of one row of the circle (x, y, r) to the partner `fixed`, with the root of circles: 70 for a point
@@ -649,6 +796,59 @@ mod tests {
         b.order = false;
         b.to_centre = false;
         b
+    }
+
+    /// `DCM2_r_c_pp` for the circle (0, 0) with the radius 1 and the points (3, 0) and (0, −2) outside: v1 = 2 and
+    /// v2 = 1, thus w = 1 − 13 is less than −L. ((−√13 − 2) − 1)·0.5 + L is not more than 1, thus no far bit, and the
+    /// root is the root of `DCM2_r_2d`.
+    #[test]
+    fn r_c_pp_with_no_far_bit_is_the_root_of_r_2d() {
+        let pair = || {
+            (
+                on_circle(0.0, 0.0, 1.0, point(3.0, 0.0), ConstraintKind::COINCIDENT),
+                on_circle(0.0, 0.0, 1.0, point(0.0, -2.0), ConstraintKind::COINCIDENT),
+            )
+        };
+        let (mut a1, mut a2) = pair();
+        let (mut c1, mut c2) = pair();
+        assert_eq!(r_c_pp(&mut a1, &mut a2), r_2d(&mut c1, &mut c2, false, None));
+    }
+
+    /// `DCM2_s_c_pp` for the circle (0, 0) with the radius 1 and two COINCIDENT points. The root 70 has the signs
+    /// (−1, 1, 1), thus the signed distance of a point at the distance n from the centre is n − 1.
+    #[test]
+    fn the_sides_of_two_points_give_the_value_of_s_c_pp() {
+        let pair = |p1: (f64, f64), p2: (f64, f64)| {
+            let b1 = on_circle(0.0, 0.0, 1.0, point(p1.0, p1.1), ConstraintKind::COINCIDENT);
+            let b2 = on_circle(0.0, 0.0, 1.0, point(p2.0, p2.1), ConstraintKind::COINCIDENT);
+            (b1, b2)
+        };
+        let x = |p1: (f64, f64), p2: (f64, f64)| Vec2::new(p1.0 - p2.0, p1.1 - p2.1).length();
+        // Two points outside: s1 = 2 and s2 = 1, thus |cos(2·atan2(1, x))|.
+        let (p1, p2) = ((3.0, 0.0), (0.0, -2.0));
+        let (b1, b2) = pair(p1, p2);
+        let t = maths::atan2(1.0, x(p1, p2));
+        assert_eq!(s_c_pp(&b1, &b2).to_bits(), maths::cos(t + t).abs().to_bits());
+        // The point 2 inside: s2 = −0.5, thus |sin(4·atan2(|s1|, x + |s2|))|.
+        let (p1, p2) = ((3.0, 0.0), (0.0, -0.5));
+        let (b1, b2) = pair(p1, p2);
+        let t = maths::atan2(2.0, x(p1, p2) + 0.5);
+        assert_eq!(s_c_pp(&b1, &b2).to_bits(), maths::sin(t * 4.0).abs().to_bits());
+        // The point 1 inside: |sin(4·atan2(|s2|, x + |s1|))|.
+        let (b2, b1) = pair(p1, p2);
+        let t = maths::atan2(2.0, x(p1, p2) + 0.5);
+        assert_eq!(s_c_pp(&b1, &b2).to_bits(), maths::sin(t * 4.0).abs().to_bits());
+        // Two points inside: 1.0.
+        let (b1, b2) = pair((0.5, 0.0), (0.0, -0.5));
+        assert_eq!(s_c_pp(&b1, &b2), 1.0);
+        // One position of the two points: the directions are parallel, and the value is 0.0. With the byte "correct
+        // s indices required", the two unit vectors to the centre have the scalar product 1, thus the value is −1.0.
+        let (mut b1, mut b2) = pair((3.0, 0.0), (3.0, 0.0));
+        assert_eq!(s_c_pp(&b1, &b2), 0.0);
+        b1.globals.correct_s_indices = true;
+        b2.globals.correct_s_indices = true;
+        assert_eq!(s_c_pp(&b1, &b2), -1.0);
+        assert_eq!(singular_index_ud(&b1, &b2), index(-1.0, 0));
     }
 
     #[test]
@@ -910,23 +1110,36 @@ mod tests {
     }
 
     #[test]
-    fn the_branches_of_s_c_pl_that_no_scenario_reaches_panic() {
-        let text = |r: std::thread::Result<f64>| *r.expect_err("a panic").downcast::<String>().expect("a text");
+    fn the_branches_of_s_c_pl_that_no_scenario_measures() {
+        // The line y = 0 with the direction (−1, 0): the centre (2.4, 0.6) gives k = 0.6, and the TANGENT gives t =
+        // 0.6. Thus g = 1, h = 0.8, the signed distance of the point is |(2.1, −0.2)| − 0.6, and the `atan` path.
         let below = line((-0.5, 0.0), (-1.0, 0.0));
         let on_line = on_circle(2.4, 0.6, 0.6, below, ConstraintKind::TANGENT);
         let on_point = on_circle(2.4, 0.6, 0.6, point(0.3, 0.8), ConstraintKind::COINCIDENT);
-        let side = text(std::panic::catch_unwind(|| s_c_pl(&on_point, &on_line)));
-        assert!(
-            side.contains("not on the negative side of the line (0x2e2a9f)"),
-            "{side}"
-        );
-        // The point (2.4, 0) is on the circle and on the line.
-        let on_line = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (1.0, 0.0)), ConstraintKind::TANGENT);
-        let on_point = on_circle(2.4, 0.6, 0.6, point(2.4, 0.0), ConstraintKind::COINCIDENT);
-        let on_circle = text(std::panic::catch_unwind(|| s_c_pl(&on_point, &on_line)));
-        assert!(
-            on_circle.contains("DCM2_s_c_pl with the point on the circle (0x2e2ba0)"),
-            "{on_circle}"
-        );
+        let d1 = Vec2::new(2.1, -0.2).length() - 0.6;
+        let v = (-0.0 - 0.8) / d1;
+        let expected = maths::cos(maths::atan(v) + FRAC_PI_4);
+        assert_eq!(s_c_pl(&on_point, &on_line).to_bits(), expected.to_bits());
+        // The point (2.4, 0) is on the circle and on the line: L > d1 and L > d2. Without the byte "correct s indices
+        // required", 1.0. With it, h = 0 and u = (0, 1), thus |u·(1, 0)| = 0.
+        let mut on_line = on_circle(2.4, 0.6, 0.6, line((-0.5, 0.0), (1.0, 0.0)), ConstraintKind::TANGENT);
+        let mut on_point = on_circle(2.4, 0.6, 0.6, point(2.4, 0.0), ConstraintKind::COINCIDENT);
+        assert_eq!(s_c_pl(&on_point, &on_line), 1.0);
+        on_line.globals.correct_s_indices = true;
+        on_point.globals.correct_s_indices = true;
+        assert_eq!(s_c_pl(&on_point, &on_line), 0.0);
+        // The point (1, 0) on the circle (0, 0) with the radius 1, and the line y = −3 at the distance 2 (s = 1):
+        // k = −3, t = 3, thus g = −1, h = −3, e = 3, and the value is 1 − 2/3.
+        let on_line = on_circle(0.0, 0.0, 1.0, line((0.0, -3.0), (1.0, 0.0)), ConstraintKind::DISTANCE);
+        let on_point = on_circle(0.0, 0.0, 1.0, point(1.0, 0.0), ConstraintKind::COINCIDENT);
+        assert_eq!(s_c_pl(&on_point, &on_line), 1.0 - 2.0 / 3.0);
+        // The line y = 0.5 cuts the circle (s = −1, d2 = 0.5, k = 0.5, t = 0.5, g = 1). The point (0, 1) is on the
+        // other side of the line (h = −0.5), thus e = −0.5 and the value is 1 + e/d2 = 0. The point (1, 0) gives
+        // e = 0.5, thus 1.0.
+        let on_line = on_circle(0.0, 0.0, 1.0, line((0.0, 0.5), (1.0, 0.0)), ConstraintKind::DISTANCE);
+        let on_point = on_circle(0.0, 0.0, 1.0, point(0.0, 1.0), ConstraintKind::COINCIDENT);
+        assert_eq!(s_c_pl(&on_point, &on_line), 0.0);
+        let on_point = on_circle(0.0, 0.0, 1.0, point(1.0, 0.0), ConstraintKind::COINCIDENT);
+        assert_eq!(s_c_pl(&on_point, &on_line), 1.0);
     }
 }

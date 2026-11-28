@@ -39,11 +39,6 @@ const CURVE: i32 = 3;
 /// The parts of the code of `DCM2_unresolvable_circle` for each bond to the centre of the circle
 /// (`would_be_to_circle_centre`): 614656 (`stru_96100`), 1229312, and 2458624.
 const TO_CENTRE: [i32; 3] = [614_656, 1_229_312, 2_458_624];
-/// The code of a first bond to the centre with a line, then a line, then a point (0xb6612b).
-const CENTRE_LINE_LINE_POINT: i32 = 614_656 + 784 + 28;
-/// The code of a first bond to the centre with a line, then a partner of the alias 0 (a point or a circle), then a
-/// line (0xb6629a).
-const CENTRE_LINE_POINT_LINE: i32 = 614_656 + 784 + 1;
 
 impl<F: Application> System<F> {
     /// `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0) of the circle `g` with the three bonds `h` of the stack
@@ -55,14 +50,15 @@ impl<F: Application> System<F> {
     /// 3. The code is `784·a1 + 28·a2 + a3`, with a the alias of the partner of each bond (geometry slot 3). Each
     ///    bond with `would_be_to_circle_centre` adds its part of [`TO_CENTRE`].
     /// 4. A d node of the type 12 (`EQUAL_RADIUS`) gives `false`.
-    /// 5. The code 615468: `true` if [`Self::cp_pl_l_unresolvable`] of the bonds 3, 2, and 1 is `true`. Else `true`
-    ///    if [`Self::variable_circle_set_g_g_g_root`] with the test flag gives −1. The code 615441 (0xb662a6) is the
+    /// 5. The switch of the code ([`Self::unresolvable_circle_code`]). For example, the code 615468 gives `true` if
+    ///    [`Self::cp_pl_l_unresolvable`] of the bonds 3, 2, and 1 is `true`. Else `true` if
+    ///    [`Self::variable_circle_set_g_g_g_root`] with the test flag gives −1. The code 615441 (0xb662a6) is the
     ///    same with the bonds 2, 3, and 1 for `cp_pl_l_unresolvable`.
     ///
     /// # Panics
     ///
-    /// For the midpoint stars (task B.4), for an alias parametric partner (task B.3), for the other codes of the
-    /// switch (task K.5), and as the functions of step 5.
+    /// For the midpoint stars (task B.4), for an alias parametric partner (task B.3), and as
+    /// [`Self::unresolvable_circle_code`].
     pub(super) fn unresolvable_circle(&mut self, g: Id<GNode>, h: [Id<Bond>; 3]) -> bool {
         let t = h.map(|x| self.d_nodes[self.bonds[x].d_node].kind.0);
         if t.iter().any(|&k| k == MIDSTAR_END || k == MIDSTAR_CEN) {
@@ -95,19 +91,75 @@ impl<F: Application> System<F> {
         if t.contains(&EQUAL_RADIUS) {
             return false;
         }
-        match code {
-            CENTRE_LINE_LINE_POINT => {
-                self.cp_pl_l_unresolvable([h[2], h[1], h[0]]) || self.variable_circle_set_g_g_g_root(g, h, true) == -1
-            }
-            CENTRE_LINE_POINT_LINE => {
-                self.cp_pl_l_unresolvable([h[1], h[2], h[0]]) || self.variable_circle_set_g_g_g_root(g, h, true) == -1
-            }
-            _ => not_in_slice(
-                &format!("the code {code} of DCM2_unresolvable_circle"),
-                0xb6_5ac0,
-                "K.5",
-            ),
-        }
+        self.unresolvable_circle_code(g, h, code, t, o)
+    }
+
+    /// The switch of `DCM2_unresolvable_circle` (0xb65ac0, the decompiled lines 236 to 453) for the code `code`, the
+    /// d node types `t`, and the partners `o` of the bonds `h` of the circle `g`. O(b) in the bonds of the partners,
+    /// plus the root.
+    ///
+    /// R is `DCM2_variable_circle_set_g_g_g_root(g, h1, h2, h3, null, true, null) == −1`
+    /// ([`Self::variable_circle_set_g_g_g_root`]), and C(a, b) is `DCM2_g_node::concentric(a, b)`. With t1 to t3 the
+    /// types of the three d nodes and o1 to o3 the partners:
+    ///
+    /// - 0: `true` if C(o1, o2), C(o1, o3), or C(o2, o3). Else R. The codes 1, 28, and 784 test only C(o1, o2),
+    ///   C(o1, o3), and C(o2, o3).
+    /// - A code with two bonds that are not to the centre and a bond to the centre: R if the two types agree with the
+    ///   table of the code (for example 614656: t2 = t3 = 6), else `true`.
+    /// - A code with a point, a line, and a line: `cp_pl_l_unresolvable`, `cp_pp_l_unresolvable`, or
+    ///   `cp_ll_l_unresolvable` of the bonds in the sequence of the code. `true` if it is `true`, else R.
+    /// - Each other code: R.
+    ///
+    /// # Panics
+    ///
+    /// For the codes of `cp_pp_l_unresolvable` (0xb64b60) and `cp_ll_l_unresolvable` (0xb64340), which are not
+    /// ported (task K.5). As [`Self::cp_pl_l_unresolvable`] and [`Self::variable_circle_set_g_g_g_root`].
+    fn unresolvable_circle_code(
+        &mut self,
+        g: Id<GNode>,
+        h: [Id<Bond>; 3],
+        code: i32,
+        t: [i32; 3],
+        o: [Id<GNode>; 3],
+    ) -> bool {
+        let [h1, h2, h3] = h;
+        let [t1, t2, t3] = t;
+        let pp_l = |_: [Id<Bond>; 3]| -> bool {
+            not_in_slice("cp_pp_l_unresolvable of DCM2_unresolvable_circle", 0xb6_4b60, "K.5")
+        };
+        let ll_l = |_: [Id<Bond>; 3]| -> bool {
+            not_in_slice("cp_ll_l_unresolvable of DCM2_unresolvable_circle", 0xb6_4340, "K.5")
+        };
+        // `true` without the root, or `false` for the root.
+        let early = match code {
+            0 => self.concentric(o[0], o[1]) || self.concentric(o[0], o[2]) || self.concentric(o[1], o[2]),
+            1 => self.concentric(o[0], o[1]),
+            28 => self.concentric(o[0], o[2]),
+            784 => self.concentric(o[1], o[2]),
+            614_656 => !(t3 == 6 && t2 == 6),
+            614_657 => !(t2 == 6 && t3 == 7),
+            614_684 => !(t3 == 6 && t2 == 7),
+            615_440 => pp_l([h2, h3, h1]),
+            615_441 => self.cp_pl_l_unresolvable([h2, h3, h1]),
+            615_468 => self.cp_pl_l_unresolvable([h3, h2, h1]),
+            615_469 => ll_l([h2, h3, h1]),
+            1_229_312 => !(t1 == 6 && t3 == 6),
+            1_229_313 => !(t1 == 6 && t3 == 7),
+            1_229_340 => pp_l([h1, h3, h2]),
+            1_229_341 => self.cp_pl_l_unresolvable([h1, h3, h2]),
+            1_230_096 => !(t1 == 7 && t3 == 6),
+            1_230_124 => self.cp_pl_l_unresolvable([h3, h1, h2]),
+            1_230_125 => ll_l([h1, h3, h2]),
+            2_458_624 => !(t2 == 6 && t1 == 6),
+            2_458_625 => pp_l([h1, h2, h3]),
+            2_458_652 => !(t1 == 6 && t2 == 7),
+            2_458_653 => self.cp_pl_l_unresolvable([h1, h2, h3]),
+            2_459_408 => !(t2 == 6 && t1 == 7),
+            2_459_409 => self.cp_pl_l_unresolvable([h2, h1, h3]),
+            2_459_437 => ll_l([h1, h2, h3]),
+            _ => false,
+        };
+        early || self.variable_circle_set_g_g_g_root(g, h, true) == -1
     }
 
     /// `cp_pl_l_unresolvable(a1, a2, a3)` (0xb64860, a `constprop` clone with no g node) of the bonds of a point
@@ -374,6 +426,29 @@ mod tests {
             s.d_nodes[d].circle_roots = [0; 2];
         }
         (s, n, h)
+    }
+
+    #[test]
+    fn the_switch_gives_true_before_the_root_or_the_result_of_the_root() {
+        // The root of `crossing([0.5, 0.2])` is not −1, thus R is false.
+        let (mut s, n, h) = crossing([0.5, 0.2]);
+        let o = h.map(|x| s.other_node(x));
+        let code = |s: &mut System<TestApp>, code, t| s.unresolvable_circle_code(n[0], h, code, t, o);
+        // The code 614656 needs t2 = t3 = 6 for the root.
+        assert!(!code(&mut s, 614_656, [6, 6, 6]));
+        assert!(code(&mut s, 614_656, [6, 7, 6]));
+        assert!(code(&mut s, 2_458_624, [7, 6, 6]));
+        // The codes 0 and 1 give `true` for concentric partners, else R.
+        assert!(!code(&mut s, 0, [6, 7, 6]));
+        assert!(!code(&mut s, 1, [6, 7, 6]));
+        for x in [o[0], o[1]] {
+            s.g_nodes[x].classes[1] = 5;
+        }
+        assert!(code(&mut s, 0, [6, 7, 6]));
+        assert!(code(&mut s, 1, [6, 7, 6]));
+        assert!(!code(&mut s, 784, [6, 7, 6]));
+        // A code that the switch does not have gives R.
+        assert!(!code(&mut s, 3, [6, 7, 6]));
     }
 
     #[test]
