@@ -30,19 +30,122 @@ fn not_ported(function: &str, address: u32, task: &str) -> ! {
 }
 
 impl<F: Application> System<F> {
-    /// `ladder_bond(d)` (0x917390): `true` for a d node of the type 40 (`SYMMETRY`). O(1).
+    /// `ladder_bond(d)` (0x917390). O(1).
+    ///
+    /// - The type 40 (`SYMMETRY`) gives `true`.
+    /// - The type 42 (a star d node of a pattern star) gives `false` if the g node of its first bond is a pattern node
+    ///   (the types 16 and 17: `sub 16`, `cmp 1`, and `jbe` at 0x9173c8). Else the result is `true` if the pattern node
+    ///   of `d` is not a circular pattern (17). The pattern node is slot 290 (`DCM2_pattern_d_node::pattern_node`,
+    ///   0x7bd890): the end of the third star d node (+544) of the star of `d` (slot 279), then its slot 135.
+    /// - The type 64 gives `a_localised_solving_mode` of the system of `d`.
+    /// - The other types give `false`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: the 1772 calls of the type 42 each have a point or a line at the
+    /// first end and a linear pattern node, thus each call gives `true`.
     ///
     /// # Panics
     ///
-    /// For the type 42 (the star of a pattern) and the type 64 (`a_localised_solving_mode`): task B.4.
+    /// For the type 42 with a pattern node at the first end or with a circular pattern node, and for the type 64: no
+    /// scenario reaches these paths (task B.4).
     #[must_use]
     pub fn ladder_bond(&self, d: Id<DNode>) -> bool {
         match self.d_nodes[d].kind.0 {
             40 => true,
-            42 => not_ported("ladder_bond of the type 42", 0x91_7390, "B.4"),
+            42 => {
+                let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                if matches!(self.geometry(first).kind.0, 16 | 17) {
+                    not_ported("ladder_bond of the type 42 on a pattern node", 0x91_73ce, "B.4");
+                }
+                if self.geometry(self.pattern_of_pattern_d(d)).kind == GeometryKind::CIRCULAR_PATTERN {
+                    not_ported("ladder_bond of the type 42 with a circular pattern", 0x91_73e4, "B.4");
+                }
+                true
+            }
             64 => not_ported("ladder_bond of the type 64", 0x91_7390, "B.4"),
             _ => false,
         }
+    }
+
+    /// `DCM2_pattern_d_node::pattern_node()` (slot 290, 0x7bd890) of a star d node of a pattern star: the end of the
+    /// third star d node (+544) of the star (slot 279). Slot 135 of that end gives the end itself, because it is a
+    /// pattern node (the type 16 or 17). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `d` is not a star d node of a pattern star, or if the end is not a pattern node: the original reads a null
+    /// pointer there.
+    fn pattern_of_pattern_d(&self, d: Id<DNode>) -> Id<GNode> {
+        let star = self
+            .pattern_star_of_d(d)
+            .expect("slot 290 (0x7bd890) of a d node of the type 42 needs a pattern star");
+        let pattern = self.star_third_node(star);
+        assert!(
+            matches!(self.geometry(pattern).kind.0, 16 | 17),
+            "slot 135 of the third end of a pattern star (0x7bd8cb) gives null for a node that is not a pattern node"
+        );
+        pattern
+    }
+
+    /// The PARALLEL test of `get_ladder_resolved_set_bonds` (0x91e9c0, decompiled lines 243 thru 293): `true` if a
+    /// ladder bond of `local` implies the PARALLEL d node `d`, thus `d` is not an external bond. O(l) in the ladder
+    /// bonds of `local`.
+    ///
+    /// G1 and G2 are the ends of `d`, and c is the identity class (+144). For each ladder bond h of `local`, from the
+    /// top:
+    ///
+    /// 1. The d node of h must be a pattern d node (slot 220, `pattern_d_node`, 0x7bee80), and the pattern node of its
+    ///    star (`DCM2_h_node::pattern_star`, then the end of the third star d node) must be a linear pattern (16).
+    ///    Else the test continues with the next bond. A symmetry star d node (40) gives null in slot 220 (0x2876e0).
+    /// 2. E is the g node of h, and P is its star partner (`DCM2_h_node::star_partner`). c(G1) ≤ 0 skips h.
+    /// 3. If c(G1) = c(E): c(G2) ≤ 0 skips h, c(G2) = c(P) gives `true`, and c(E) ≠ c(P) skips h.
+    /// 4. Else c(G1) ≠ c(P) skips h, and c(G2) ≤ 0 skips h.
+    /// 5. Then c(G2) = c(E) gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a bond of the type 64 in `local`: the original skips the test of step 1 for it, and [`Self::ladder_bond`]
+    /// of the type 64 comes with task B.4.
+    fn parallel_implied_by_ladder(&self, d: Id<DNode>, local: &[Id<Bond>]) -> bool {
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        local.iter().rev().any(|&h| {
+            let ladder = self.bonds[h].d_node;
+            if self.d_nodes[ladder].kind.0 == 64 {
+                not_ported(
+                    "the PARALLEL test of get_ladder_resolved_set_bonds with a bond of the type 64",
+                    0x91_ee84,
+                    "B.4",
+                );
+            }
+            let linear = self.pattern_star_of_d(ladder).is_some()
+                && self.geometry(self.pattern_of_pattern_d(ladder)).kind == GeometryKind::LINEAR_PATTERN;
+            if !linear {
+                return false;
+            }
+            let e = self.bonds[h].g_node;
+            let p = self
+                .star_partner_of(self.ladder_star(h), e)
+                .expect("a ladder bond has a star partner (0x91eed3)");
+            let (c1, ce, cp) = (class(g1), class(e), class(p));
+            if c1 <= 0 {
+                return false;
+            }
+            let c2 = class(g2);
+            if c1 == ce {
+                if c2 <= 0 {
+                    return false;
+                }
+                if c2 == cp {
+                    return true;
+                }
+                if ce != cp {
+                    return false;
+                }
+            } else if c1 != cp || c2 <= 0 {
+                return false;
+            }
+            c2 == ce
+        })
     }
 
     /// `true` if the d node is an along bond of the bond type: bit `along` of the property bits (+284). O(1).
@@ -238,14 +341,11 @@ impl<F: Application> System<F> {
     ///
     /// 1. A ladder bond goes on a local stack. If its star has no star flag, it also goes on the ladder bonds.
     /// 2. A bond of a type other than 12 (`EQUAL_RADIUS`) that is not internal to a set of the kind
-    ///    (`internal_to_resolvable_set`) and is not a ladder bond goes on the external bonds.
+    ///    (`internal_to_resolvable_set`) and is not a ladder bond goes on the external bonds. A PARALLEL (4) bond that
+    ///    a ladder bond of the local stack implies (`parallel_implied_by_ladder`, decompiled lines 243 thru 293) does
+    ///    not.
     /// 3. A ladder bond whose star has no star flag gives its star the star flag. Its star partner goes on the stack of
     ///    the walk, in the opposite sequence.
-    ///
-    /// # Panics
-    ///
-    /// For a PARALLEL (4) bond and a ladder bond on the local stack: the test of the pattern stars (decompiled lines
-    /// 137 to 186) comes with task B.4.
     #[must_use]
     pub fn get_ladder_resolved_set_bonds(&self, g: Id<GNode>, along: u32, kind: i32) -> (Vec<Id<Bond>>, Vec<Id<Bond>>) {
         let mut stars = HashSet::new();
@@ -268,12 +368,8 @@ impl<F: Application> System<F> {
                 if t == 12 {
                     continue;
                 }
-                if t == 4 && !local.is_empty() {
-                    not_ported(
-                        "the pattern stars of a PARALLEL bond in get_ladder_resolved_set_bonds",
-                        0x91_e9c0,
-                        "B.4",
-                    );
+                if t == 4 && self.parallel_implied_by_ladder(d, &local) {
+                    continue;
                 }
                 if self.internal_to_resolvable_set(d, kind) == 0 && !self.ladder_bond(d) {
                     externals.push(h);
@@ -303,6 +399,9 @@ impl<F: Application> System<F> {
     /// 2. [`Self::get_ladder_resolved_set_nodes`] with the maximum 2 must give one node or more.
     /// 3. [`Self::set_flag_on_res_set`] with one new flag must give `true` for each node, from the top.
     /// 4. [`Self::get_ladder_resolved_set_bonds`] must give one ladder bond or more and exactly two external bonds.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: the 451 calls each give 0. 13 calls, each on a line with the kind
+    /// 3 and the bond type 0, get two external bonds and one ladder bond.
     ///
     /// # Panics
     ///

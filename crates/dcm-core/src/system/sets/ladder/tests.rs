@@ -6,7 +6,7 @@ use dcm_types::AppPtr;
 use dcm_types::enums::DType;
 
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::test_app::{Shape, TestApp};
@@ -219,6 +219,107 @@ fn a_line_with_a_ladder_bond_stops_at_its_axes() {
     s.prepare_symmetric_for_resolve(symmetric, true);
     let mut count = 0;
     let _ = s.find_end_and_update_n_external_bonds(g[1], 0, 3, &mut count);
+}
+
+/// The line 1, the points 2 and 3, a linear pattern of the line, and a PATTERNED d node of the points with its pattern
+/// star. The result is the system, the nodes 1 to 3 and the pattern node, and the three star d nodes.
+fn pattern_system() -> (System<TestApp>, Vec<Id<GNode>>, [Id<DNode>; 3]) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+    s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+    s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+    s.app.multipliers.insert(20, 2);
+    let mut g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+    g.push(pattern);
+    let patterned = s
+        .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+        .expect("a patterned dimension");
+    s.prepare_patterned_for_resolve(patterned, true);
+    let h = s
+        .active_bonds(g[1])
+        .into_iter()
+        .find(|&h| s.d_nodes[s.bonds[h].d_node].kind.0 == 42)
+        .expect("the point 2 has a bond of its pattern star");
+    let star = s.pattern_star_of_d(s.bonds[h].d_node).expect("a pattern star");
+    let d = s.star_d_nodes(star);
+    (s, g, d)
+}
+
+#[test]
+fn the_end_bonds_of_a_linear_pattern_star_are_ladder_bonds() {
+    let (s, _, d) = pattern_system();
+    assert!(s.ladder_bond(d[0]));
+    assert!(s.ladder_bond(d[1]));
+}
+
+#[test]
+#[should_panic(expected = "ladder_bond of the type 42 on a pattern node (0x9173ce)")]
+fn the_star_d_node_of_the_pattern_node_stops() {
+    let (s, _, d) = pattern_system();
+    let _ = s.ladder_bond(d[2]);
+}
+
+#[test]
+#[should_panic(expected = "ladder_bond of the type 42 with a circular pattern (0x9173e4)")]
+fn a_bond_of_a_circular_pattern_star_stops() {
+    let (mut s, g, d) = pattern_system();
+    s.geometry_mut(g[3]).kind = GeometryKind::CIRCULAR_PATTERN;
+    let _ = s.ladder_bond(d[0]);
+}
+
+#[test]
+fn a_linear_pattern_star_implies_the_parallel_of_its_two_ends() {
+    // The test reads only the ends of the PARALLEL and the identity classes. The ends of the star are points, thus
+    // the d nodes are DISTANCE nodes with the type PARALLEL.
+    let (mut s, g, d) = pattern_system();
+    s.app.shapes.insert(4, Shape::Point([0.0, 2.0]));
+    let g4 = s.add_g(AppPtr::from_addr(4)).unwrap();
+    let list = s.partitions[s.main].system_dimensions;
+    let parallel = |s: &mut System<TestApp>, a: Id<GNode>, b: Id<GNode>| {
+        let x = s.make_constraint(a, b, ConstraintKind::DISTANCE, list);
+        s.d_nodes[x].kind = ConstraintKind::PARALLEL;
+        x
+    };
+    let ends = parallel(&mut s, g[1], g[2]);
+    let reverse = parallel(&mut s, g[2], g[1]);
+    let other = parallel(&mut s, g[1], g4);
+    let h = s.d_nodes[d[0]].bonds[0];
+    assert!(!s.parallel_implied_by_ladder(ends, &[h]), "no identity class");
+    for (class, x) in (1..).zip([g[1], g[2], g4]) {
+        s.g_nodes[x].identity_class = class;
+    }
+    assert!(
+        s.parallel_implied_by_ladder(ends, &[h]),
+        "c(G1) = c(E) and c(G2) = c(P)"
+    );
+    assert!(
+        s.parallel_implied_by_ladder(reverse, &[h]),
+        "c(G1) = c(P) and c(G2) = c(E)"
+    );
+    assert!(
+        !s.parallel_implied_by_ladder(other, &[h]),
+        "the point 4 is not an end of the star"
+    );
+    assert!(!s.parallel_implied_by_ladder(ends, &[]), "no ladder bond");
+}
+
+#[test]
+fn a_symmetry_star_implies_no_parallel() {
+    let (mut s, g, _) = ladder_system();
+    let list = s.partitions[s.main].system_dimensions;
+    let parallel = s.make_constraint(g[0], g[1], ConstraintKind::DISTANCE, list);
+    s.d_nodes[parallel].kind = ConstraintKind::PARALLEL;
+    for (class, &x) in (1..).zip(&g) {
+        s.g_nodes[x].identity_class = class;
+    }
+    let ladder = s.store_active_along(g[1], 1, true);
+    assert_eq!(kinds(&s, &ladder), [40]);
+    assert!(
+        !s.parallel_implied_by_ladder(parallel, &ladder),
+        "slot 220 of a symmetry star d node is null"
+    );
 }
 
 #[test]
