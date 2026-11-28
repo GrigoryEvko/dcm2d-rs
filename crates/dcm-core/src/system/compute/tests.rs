@@ -755,6 +755,8 @@ fn the_loader_of_a_renormalised_d_node_gives_the_data_and_the_measure_of_its_act
     assert_eq!(b.dimension.map(|data| data.value()), Some(7.0));
     assert_eq!(s.compute_dimension_data(d1), d2);
     assert_eq!(s.compute_dimension_data(d2), d2);
+    // Slot 82 (`renormalised`, 0x3fe3a0) gives 1 for the class.
+    assert!(s.d_directed(d1));
 }
 
 #[test]

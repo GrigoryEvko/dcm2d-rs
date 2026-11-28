@@ -240,12 +240,12 @@ impl<F: Application> System<F> {
     /// 0x3fe240 is `DCM2_d_node::directed() const`, because identical functions share one address: slot 166
     /// (+1328, `directed`) of the d node vtable has the same address. `DCM2_directed_d_node` (vtable 0xdb94e0)
     /// replaces only slot 166, with 0x3fe3a0. Thus slot 82 gives `false` also for a directed d node. The slot 166 test
-    /// is `System::d_is_directed` (module `system::directed`). The port has no renormalised d node, thus the result
-    /// is `false`.
+    /// is `System::d_is_directed` (module `system::directed`). Thus the result is `true` only for a renormalised d
+    /// node (the vtable 0xdbbe90, slot 82 is 0x3fe3a0, read with `gdb` in task B.4, part r). O(log n) in the
+    /// renormalised d nodes.
     #[must_use]
-    pub(crate) const fn d_directed(&self, d: Id<DNode>) -> bool {
-        let _ = d;
-        false
+    pub(crate) fn d_directed(&self, d: Id<DNode>) -> bool {
+        self.split_nodes.renormalised.contains_key(&d)
     }
 
     /// `DCM2_last_chance_subdiag::flag_sympatt_res_sets()` (0x677500): the d nodes of each ladder resolved set
