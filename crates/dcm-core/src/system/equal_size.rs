@@ -444,6 +444,95 @@ impl<F: Application> System<F> {
         );
     }
 
+    /// `DCM2_g_node::resolve_coupled_equal_distances(stack, R, U)` (0x902fd0) with the resolve of the equal sizes, for
+    /// the stack of `resolvable` in the sequence of the pushes. O(s²) in the stack, plus the resolves.
+    ///
+    /// The bonds of the stack from its top whose d nodes are internal equal distances go onto a local stack. With
+    /// one such bond or none, the function does nothing. Else for each item of the local stack from its top, with E
+    /// its equal size (slot 274 of the d node): if E has not the status 11, the count is 1 plus the number of the
+    /// next items whose equal size has the identity class (+144, more than 0) of E. If the count is the number of
+    /// active hes nodes of `DCM2_equal_size_util(E)` (+1064), E gets `i_am_resolved(false)` (0x482bc0, the array
+    /// +536 of the active hes nodes) and slot 174 ([`Self::equal_dist_resolve`]).
+    ///
+    /// # Measured (`gdb` in `x2_comsol_mirror`, n = 5367)
+    ///
+    /// The point cn 16 has the internal distances cn 294 and cn 293 of one equal size, with the status 1 and the
+    /// identity class 5. The count is 2, the util counts 2 active hes nodes, and the equal size resolves. The second
+    /// item then finds the status 11.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::equal_dist_resolve`] panics, and for an equal size with identicals (`DCM2_equal_size_util`, task
+    /// B.4).
+    pub fn resolve_coupled_equal_distances_in(
+        &mut self,
+        p: Id<Partition>,
+        stack: &[Id<super::nodes::Bond>],
+        unknown: Id<NodeList<GNode>>,
+    ) {
+        let sizes: Vec<Id<GNode>> = stack
+            .iter()
+            .map(|&h| self.bonds[h].d_node)
+            .filter(|&d| self.an_internal_equal_distance(d))
+            .map(|d| {
+                self.equal_size_of_d(d)
+                    .expect("an internal equal distance has its equal size (slot 274)")
+            })
+            .collect();
+        if sizes.len() <= 1 {
+            return;
+        }
+        for (i, &e) in sizes.iter().enumerate() {
+            if self.s_status(e) == RESOLVED {
+                continue;
+            }
+            let class = self.g_nodes[e].identity_class;
+            let same = sizes[i + 1..]
+                .iter()
+                .filter(|&&x| {
+                    let c = self.g_nodes[x].identity_class;
+                    c > 0 && c == class
+                })
+                .count();
+            if self.equal_size_util_counts(e).active_hes == 1 + same {
+                let es = self.equal_size(e);
+                let active = es.hes[..es.active].to_vec();
+                self.equal_size_mut_for_resolve(e).defining = Some(active);
+                self.equal_dist_resolve(p, e, unknown);
+            }
+        }
+    }
+
+    /// `DCM2_equal_dist::resolve(R, U, D)` (slot 174, 0x482250) of the equal size `g`: with the resolvable type 26
+    /// and slot 263, else `DCM2_equal_size::resolve(R, U, D)` (0x4820e0). The result of the original is 1. O(b) in the
+    /// bonds of `g`.
+    ///
+    /// 1. `resolve_common(R)` (0x902ef0, `chain_resolve_common`).
+    /// 2. With one active hes node, a new array +536 with the flag 1, `suspend_graph_depths`, the plan sequence
+    ///    counter of the hes node, and the slots 56 and 85 of its d node.
+    /// 3. Slot 181 (`passify_all_active`, 0x904990), slot 173 (`resolve_internal`, 0x8fed20), and slot 176 (the base
+    ///    `move_supports`, 0x287580). The base calls slot 6 of the node data (+120). Measured in `x2_comsol_mirror` (n
+    ///    = 5367): the vtable of the equal size has 0x904990, 0x8fed20, and 0x287580 at these slots, and slot 6 of its
+    ///    node data is `DCM2_g_node_data::move_supports` (0x90e690).
+    ///
+    /// # Panics
+    ///
+    /// For the resolvable type 26 (slot 263) and for one active hes node: task B.4.
+    pub fn equal_dist_resolve(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        assert!(
+            self.g_nodes[g].resolvable_type != 26,
+            "slot 263 in DCM2_equal_dist::resolve (0x482250) of the resolvable type 26 comes with task B.4"
+        );
+        self.chain_resolve_common(p, g);
+        assert!(
+            self.equal_size(g).active != 1,
+            "DCM2_equal_size::resolve (0x4820e0) of an equal size with one active hes node comes with task B.4"
+        );
+        self.passify_all_active(g);
+        self.resolve_internal(g);
+        self.move_supports(p, g, unknown);
+    }
+
     /// The two g nodes of the bonds of `d`: g1 (`graph_node(d +120)`) and g2 (its pair bond). O(1).
     fn equal_ends_of(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
         self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node)

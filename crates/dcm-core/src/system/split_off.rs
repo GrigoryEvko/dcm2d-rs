@@ -896,8 +896,12 @@ impl<F: Application> System<F> {
     /// `kind` between `a` and `b` at the head of the list `list`, with `just_constructed` (slot 39) and `initialise(0,
     /// 1, 0)` (slot 51). The two slots are the functions of `DCM2_d_node` (measured). The partner of the new d node is
     /// the d node. O(1).
+    ///
+    /// The constructor (0x40e380) writes the renormalised data (+312, +320) before slot 51. Thus the
+    /// `DCM2_dynamic_root_update` of `activate` reads slot 170 of the new d node (measured with `gdb` in
+    /// `x2_comsol_polygon` at abort 2650: 22 calls, each with a root write on the first bond of the d node).
     fn add_renormalised_bond(&mut self, a: Id<GNode>, b: Id<GNode>, list: Id<NodeList<DNode>>, kind: i32) -> Id<DNode> {
-        let d = self.make_unpruned_constraint(a, b, ConstraintKind(kind), list);
+        let d = self.construct_plain_d_node(a, b, ConstraintKind(kind), list);
         self.split_nodes.renormalised.insert(
             d,
             Renormalised {
@@ -906,6 +910,8 @@ impl<F: Application> System<F> {
                 active: true,
             },
         );
+        self.just_constructed(d);
+        self.initialise_new_d_node(d);
         d
     }
 
@@ -1931,9 +1937,16 @@ mod tests {
         let second = s.bonds[nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[next].bonds)[0]].d_node;
         assert_eq!(s.split_original(grandchild), p[0]);
         assert_eq!(s.d_original(second), coincident);
-        // The slot 43 of a copy is not measured.
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.set_d_output_status(copy, 1)));
-        assert!(stop.is_err());
+        // Slot 43 of a copy (0x3fe390) gives the status to the original, and the copy does not change.
+        let before = s.d_nodes[copy].status;
+        s.set_d_output_status(copy, 1);
+        let expected = crate::system::statuses::worse_d_node_status(0, 1);
+        s.d_nodes[coincident].status = 0;
+        s.set_d_output_status(copy, 1);
+        assert_eq!(
+            (s.d_nodes[coincident].status, s.d_nodes[copy].status),
+            (expected, before)
+        );
     }
 
     /// Three lines 1, 2, and 3 on the x axis with the application PARALLEL 10 between the lines 1 and 3, and the

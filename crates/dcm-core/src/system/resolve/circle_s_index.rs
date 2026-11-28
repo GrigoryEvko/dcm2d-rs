@@ -11,6 +11,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 use crate::system::System;
+use crate::system::compute::LoaderWrites;
 use crate::system::local_subdiagram::new_local_subdiagram_of_kind;
 use crate::system::nodes::{Bond, DNode, GNode};
 
@@ -87,7 +88,25 @@ impl<F: Application> System<F> {
     /// As [`Self::load_into_bond_of_node`].
     #[must_use]
     pub fn load_into_bond_with_node(&self, h: Id<Bond>, c: Id<GNode>, with_value: bool) -> (BondData<'_>, bool) {
-        let (mut b, ok) = self.load_into_bond(h, with_value);
+        let w = self.loader_reads(h, with_value);
+        self.load_written_into_bond_with_node(h, c, with_value, &w)
+    }
+
+    /// [`Self::load_into_bond_with_node`] after the writes of the loader ([`Self::load_into_bond_writes`]), with
+    /// their result `w`: the steps of [`Self::load_written_into_bond`], then the values of a circle node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::load_written_into_bond`] and [`Self::load_into_bond_of_node`].
+    #[must_use]
+    pub fn load_written_into_bond_with_node(
+        &self,
+        h: Id<Bond>,
+        c: Id<GNode>,
+        with_value: bool,
+        w: &LoaderWrites,
+    ) -> (BondData<'_>, bool) {
+        let (mut b, ok) = self.load_written_into_bond(h, with_value, w);
         if !is_circle(self.geometry(c).kind) {
             return (b, ok);
         }

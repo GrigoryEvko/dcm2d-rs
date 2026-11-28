@@ -771,6 +771,44 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The PARAMETER_VALUE part of `DCM2_d_node::erase` (slot 21, 0x414e70, the decompiled lines 62 thru 87) for the
+    /// d node `d`: a type 46 with no equal derivative handler (+288) releases the p nodes of `find_pnodes` (0x8564b0).
+    /// The result is the released p node. O(n) in the p nodes of the g node of the first bond.
+    ///
+    /// `DCM2_g_node::parameter_node(g, h)` (0x854f50) gives null for the second h node of a type 46, and slot 78
+    /// (`var_para_d_node`) is the base function. Thus only the first h node h1 can give a p node: the first p node of
+    /// the original of its g node (slot 63, the list +184) whose bond +120 ([`PNode::parameter_bond`]) is h1. That p
+    /// node gets +144 = null (no state in the port), then `unset_variable_help_parameter(active_end)` (0x3871c0) on the
+    /// dimension data of the d node of its bond: the bit 3 of the flag word +36 of the end of the bond clears. Then
+    /// +120 becomes null.
+    ///
+    /// Measured with `gdb` in the reset of `b3_comsol_spline`: the p node of each implied COINCIDENT has +120 = null at
+    /// its erase, after the erase of the PARAMETER_VALUE d node before it in the system dimension list.
+    pub(crate) fn release_parameter_value_p_node(&mut self, d: Id<DNode>) -> Option<Id<PNode>> {
+        let node = &self.d_nodes[d];
+        if node.kind.0 != 46 || node.equal.is_some() {
+            return None;
+        }
+        let h1 = node.bonds[0];
+        let owner = self.split_original(self.bonds[h1].g_node);
+        let list = *self.p_nodes.by_g.get(&owner)?;
+        let p = crate::model::list::nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list)
+            .into_iter()
+            .find(|&p| self.p_nodes.nodes[p].parameter_bond == Some(h1))?;
+        let h = self.p_nodes.nodes[p].bond;
+        let pd = self.bonds[h].d_node;
+        let end = usize::from(self.d_nodes[pd].bonds[0] != h);
+        let data = &mut self.d_nodes[pd].data;
+        if let Some(e) = data.parameters[end].as_mut() {
+            e.mask &= !8;
+        }
+        if let Some(e) = data.vectors[end].as_mut() {
+            e.mask &= !8;
+        }
+        self.p_nodes.nodes[p].parameter_bond = None;
+        Some(p)
+    }
+
     /// The stop of `stop_at_override` (refer to `super::derived`) for an EQUAL_PARAMETER d node of `DCM_add_dp`, with
     /// the table [`EQUAL_PARAMETER_D_OVERRIDES`]. `clean_up_d_node` runs slot 37 (`clean_up`) of the class before this
     /// stop, thus only a different caller of slot 37 stops. O(k) in the rows of the table.

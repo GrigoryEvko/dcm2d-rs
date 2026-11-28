@@ -25,6 +25,7 @@
 #![warn(clippy::missing_docs_in_private_items)]
 
 pub mod api;
+pub mod calls;
 pub mod compare;
 pub mod cpp;
 pub mod curves;

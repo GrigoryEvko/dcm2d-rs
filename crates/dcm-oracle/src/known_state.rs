@@ -29,7 +29,8 @@
 //! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
-//! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 |
+//! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4, then 6 (removed) |
+//! | [`SPLIT_MARKER_COMPUTE`] | 4 |
 //! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
 //!
@@ -141,7 +142,18 @@
 //!   (0x414b30, from `initialise` in `make_eqd_and_merge`) measures each d node with a handler (+288) and gives it
 //!   the measure with `DCM2_dimension_data::set_value` (0x3849a0). The port does it
 //!   (`System::activate_internal_distance_value`), and the 8 rows went away.
-//! - 2 rows of [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] in `x2_comsol_polygon` after the step 362.
+//! - 2 rows of `EQUAL_DISTANCE_EFFECTIVE_VALUE` in `x2_comsol_polygon` after the step 362, 2 rows of the same cause
+//!   in `x2_comsol_mirror` after the step 960 (task B.4, part s), and 2 rows in `g1_internal_equal_support_bond`
+//!   after the step 748 (task T.3, part a): the value (+48) of an internal distance (the original the value of the
+//!   equal size, the port the length of `activate`). Measured with a `gdb` watchpoint on the value:
+//!   `DCM2_equal_distance_handler::effective_value` (0x46edb0, slot 156 from `DCM2_d_node::load_into_bond`) gives the
+//!   two internal distances the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0, the return
+//!   address 0x46eea1). In `x2_comsol_mirror` the two writes of 0x3fe8000000000000 come from the two-bond s index of
+//!   the points cn 4 and cn 6 at the abort count 3787. In the eighth solve of `g1_internal_equal_support_bond`,
+//!   `activate` (0x414c78) writes 0x40037b34b610ed0a, and `effective_value` then writes 0x40039b95be081f51. The port of
+//!   0x46edb0 (task B.4, part r) removed the 6 rows: the loader of a bond writes the size into the internal distances
+//!   (`System::load_into_bond_writes` of `dcm-core`). Then `x2_comsol_polygon` goes through the step 538, and the 4
+//!   rows of [`SPLIT_MARKER_COMPUTE`] show (2 for each variant).
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
@@ -158,15 +170,13 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
-/// The value (+48) of the defining internal distance of the EQUAL_DISTANCE 30 of `x2_comsol_polygon` after the step 362:
-/// the original has the mean of the two lengths (the value of the equal size), and the port has the length of its
-/// pair. Measured with a `gdb` watchpoint on the value: after `activate` (0x414b30) gives each internal distance its
-/// length, `DCM2_equal_distance_handler::effective_value` (0x46edb0, from `DCM2_d_node::load_into_bond`) gives the two
-/// the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0). Then `compute_size` (0x4803e0)
-/// writes only the hes node that is not the defining one. The port's `load_into_bond` does not write the dimension
-/// data, thus the defining d node keeps the length of `activate`.
-pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value of the equal size to an internal \
-    distance in DCM2_equal_distance_handler::effective_value, and the port does not write it (task B.4)";
+/// The s status and the under-defined bits of the node at the position 2 of the resolved list of `x2_comsol_polygon`
+/// after the step 538. The port computes the split markers as plain nodes (refer to the rows of `x2_comsol_polygon`
+/// in `dcm_oracle::known`), thus the compute of the step does not move the members of the split. The node is not
+/// measured, thus the cause is probable.
+pub const SPLIT_MARKER_COMPUTE: &str = "the port computes a split marker as a plain node: \
+    DCM2_split_marker_g_node::compute (0x9b0740) and DCM2_two_point_marker::position_subdiagram (0x9b4000) come with \
+    task B.5 (probable)";
 
 /// The value (+48) of the internal distance of the pair (3, 4) of `b4_equal_distance` after the step 3: the original
 /// 4 less one unit in the last place, the port 4. Measured with `gdb` (breakpoints on `DCM2_dimension_data::set_value`,
@@ -185,7 +195,8 @@ pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step wr
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
+    ("x2_comsol_polygon", "s_status after step 538, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", SPLIT_MARKER_COMPUTE),
+    ("x2_comsol_polygon", "underdefined after step 538, partition 0, list resolved, position 2, node 0: original Some(0), port Some(16)", SPLIT_MARKER_COMPUTE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
 ];
 

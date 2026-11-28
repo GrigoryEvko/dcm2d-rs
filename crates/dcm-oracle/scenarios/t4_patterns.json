@@ -1,0 +1,39 @@
+{
+  "name": "t4_patterns",
+  "description": "T.4: the value of a pattern, through the step call. The linear pattern of p4_linear_pattern: a pattern of points along a fixed line, a patterned constraint with the multiplier 2, and the step of the pattern. DCM_pattern_value after the first solve and after the solve with a new step.",
+  "callbacks": ["abort_dcm", "relative_transform_transform", "copy_transform", "pattern_multiplier", "pattern_2d_multipliers", "pattern_value_update", "pattern_2d_value_update", "update_copy_transform"],
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "point": [0.0, 0.0] },
+    { "id": 3, "point": [3.25, 0.5] }
+  ],
+  "patterns": [ { "id": 10, "type": "pattern", "geometry": [1] } ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_PATTERNED", "geometry": [2, 3, 10], "multipliers": [2] },
+    { "id": 21, "type": "DCM_PATTERN_VALUE", "value": 1.5, "geometry": [10] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option", "option": "DCM_OP_ABORT_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 2 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 20 },
+    { "op": "add", "id": 21 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "call", "function": "DCM_pattern_value", "args": [ { "node": 10 } ] },
+    { "op": "set_value", "id": 21, "value": 2.0 },
+    { "op": "reset", "n": 0 },
+    { "op": "re_evaluate" },
+    { "op": "call", "function": "DCM_pattern_value", "args": [ { "node": 10 } ] },
+    { "op": "snapshot" }
+  ]
+}

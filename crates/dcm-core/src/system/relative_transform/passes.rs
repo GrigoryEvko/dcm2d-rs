@@ -6,9 +6,9 @@
 //! `resolved_list` (2), `dimension_list` (4), or `system_dimension_list` (6).
 //!
 //! - `DCM2_imply_constraints_from_fixed_rt_nodes` (0x94f4b0) makes no call: the relative transform node is not fixed.
-//! - `DCM2_constraints_implied_by_pin` (0x84ea50) gives `false`. Its parts `DCM2_self_pattern_triangles`,
-//!   `DCM2_concentric_pins`, `DCM2_tangent_pins`, `DCM2_spline_cp_ip_pin`, `DCM2_conic_cp_pin`, `DCM2_ert_diamonds`,
-//!   and two `imply_simple_constraints` give `false`.
+//! - `DCM2_constraints_implied_by_pin` (0x84ea50, the module `graph_rules::pins`) gives `false`. Its parts
+//!   `DCM2_self_pattern_triangles`, `DCM2_concentric_pins`, `DCM2_tangent_pins`, `DCM2_spline_cp_ip_pin`,
+//!   `DCM2_conic_cp_pin`, `DCM2_ert_diamonds`, and two `imply_simple_constraints` give `false`.
 //! - `DCM2_ert_diamonds` (0x951a40) reads the options 1038100 and 10510, thus the byte +16 of the manager globals is
 //!   0. Then `DCM2_rt_diamond_searcher::find_diamonds` (0x951510) runs one time for the relative transform node. Its
 //!   loop examines the two stars of `unknown_list` with the type classes (`DCM2_rigid_star_node::g_comp`,
@@ -83,45 +83,6 @@ impl<F: Application> System<F> {
         }
         let options = &self.globals.options;
         options.flag(X2D_BEHAVIOUR) || options.get(EQUIVALENCE_PROCESSING) > 0
-    }
-
-    /// `DCM2_constraints_implied_by_pin(global, unknown, dims, sys_dims, d_fixed_ne)` (0x84ea50): a rule of the
-    /// prune. The result is `false`. O(n) in `unknown_list`.
-    ///
-    /// The function returns `false` if the counts +80 (PATTERNED) and +168 (EQUAL_RELATIVE_TRANSFORM) of the global
-    /// data are 0. Else it stacks the pattern nodes (the types 16 and 17) of `unknown_list` and calls
-    /// `DCM2_self_pattern_triangles`, `DCM2_concentric_pins`, `DCM2_tangent_pins`, `DCM2_spline_cp_ip_pin`, and
-    /// `DCM2_conic_cp_pin`. Then [`Self::ert_diamonds`], and `imply_simple_constraints` on `dimension_list`, on
-    /// `system_dimension_list`, and with the byte +19 also on "d_fixed_ne".
-    ///
-    /// The port has [`Self::ert_diamonds`], and for a partition with an EQUAL_RELATIVE_TRANSFORM (+168 not 0) the
-    /// loops of `imply_simple_constraints` on `dimension_list` and on `system_dimension_list`
-    /// ([`Self::imply_simple_constraints`], 0x84ec7b thru 0x84ecd0). The other parts are not ported (silent passes for
-    /// a partition with only PATTERNED d nodes). They give `false` in the measured models, which have no pattern node,
-    /// circle, spline, or conic.
-    ///
-    /// # Panics
-    ///
-    /// Where [`Self::ert_diamonds`] and [`Self::imply_simple_constraints`] panic, and with an EQUAL_RELATIVE_TRANSFORM
-    /// and the manager globals byte +19: `imply_simple_constraints` on "d_fixed_ne" comes with task B.4.
-    pub fn constraints_implied_by_pin(&self, p: Id<Partition>) -> bool {
-        let data = &self.partitions[p].global_data;
-        if data.patterned + data.type_30 == 0 {
-            return false;
-        }
-        let diamonds = self.ert_diamonds(p);
-        if self.partitions[p].global_data.type_30 == 0 {
-            return diamonds;
-        }
-        let partition = &self.partitions[p];
-        let first = self.imply_simple_constraints(partition.dimensions);
-        let second = self.imply_simple_constraints(partition.system_dimensions);
-        assert!(
-            !self.globals.use_best_code,
-            "imply_simple_constraints of DCM2_constraints_implied_by_pin (0x84ea50) on d_fixed_ne with the byte +19 \
-             comes with task B.4"
-        );
-        first || diamonds || second
     }
 
     /// `DCM2_ert_diamonds(unknown, sys_dims, count)` (0x951a40). O(n) in `unknown_list`.

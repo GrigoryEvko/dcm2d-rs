@@ -1,0 +1,605 @@
+{
+  "name": "g1_radius_implied_distance",
+  "description": "T.3 (a): the generated sketch of the seed 79505 (size 30, 11 geometries, 14 dimensions). In the first solve, order_stacks (0x377810) of a zero diamond calls implied_pp_min_dist_core (0x377720), and its radius test radius_implies_pp_distance (0x371fa0) asks circle_allow_zero_radius of the circle 1 (implied_non_zero_radius, 0x368190). The port stops there with a named panic (task G.7).",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "circle": {
+        "center": [
+          2.7,
+          -0.2
+        ],
+        "radius": 0.8500000000000001
+      }
+    },
+    {
+      "id": 2,
+      "point": [
+        2.7092069984070215,
+        0.6499501345257457
+      ]
+    },
+    {
+      "id": 4,
+      "point": [
+        2.5362370446687468,
+        -1.0340753529874709
+      ]
+    },
+    {
+      "id": 6,
+      "point": [
+        2.7,
+        -0.2
+      ]
+    },
+    {
+      "id": 8,
+      "line": {
+        "point": [
+          2.7,
+          -0.2
+        ],
+        "direction": [
+          0.009206998407021327,
+          0.8499501345257456
+        ]
+      }
+    },
+    {
+      "id": 11,
+      "line": {
+        "point": [
+          2.7,
+          -0.2
+        ],
+        "direction": [
+          -0.1637629553312534,
+          -0.8340753529874709
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "point": [
+        2.7,
+        0.65
+      ]
+    },
+    {
+      "id": 15,
+      "line": {
+        "point": [
+          2.7,
+          0.65
+        ],
+        "direction": [
+          0.0,
+          -1.5
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "point": [
+        2.7,
+        -0.8500000000000001
+      ]
+    },
+    {
+      "id": 19,
+      "point": [
+        0.8,
+        2.5
+      ]
+    },
+    {
+      "id": 23,
+      "point": [
+        2.7,
+        0.6500000000000001
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        4
+      ]
+    },
+    {
+      "id": 7,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        1,
+        6
+      ]
+    },
+    {
+      "id": 9,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        6
+      ]
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        8,
+        2
+      ]
+    },
+    {
+      "id": 12,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        6
+      ]
+    },
+    {
+      "id": 13,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        4
+      ]
+    },
+    {
+      "id": 16,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        14,
+        15
+      ]
+    },
+    {
+      "id": 18,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        17,
+        15
+      ]
+    },
+    {
+      "id": 20,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        14
+      ]
+    },
+    {
+      "id": 21,
+      "type": "DCM_DISTANCE",
+      "value": 1.47,
+      "geometry": [
+        14,
+        17
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 22,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        6,
+        15
+      ]
+    },
+    {
+      "id": 24,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        2,
+        23
+      ]
+    },
+    {
+      "id": 25,
+      "type": "DCM_RADIUS",
+      "value": 0.8500000000000001,
+      "geometry": [
+        1
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "add",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "add",
+      "id": 18
+    },
+    {
+      "op": "add",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 20
+    },
+    {
+      "op": "add",
+      "id": 21
+    },
+    {
+      "op": "add",
+      "id": 22
+    },
+    {
+      "op": "add",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "fix",
+      "id": 23
+    },
+    {
+      "op": "add",
+      "id": 24
+    },
+    {
+      "op": "add",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 23
+    }
+  ]
+}

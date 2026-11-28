@@ -12,6 +12,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use dcm_types::ffi;
 
 use crate::api::{DcmApi, Nodes};
+use crate::calls::{self, Arg, CallAddresses};
 use crate::curves::{SplineArrays, add_spline_args, spline_args, spline_values};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
@@ -61,6 +62,10 @@ pub struct Runner<'a> {
     label: String,
     /// The backdoor `DCM2_set_all_numerical(ds, on)` (0x2aeeb0), if the library exports it
     all_numerical: Option<SetAllNumerical>,
+    /// The functions of [`crate::calls::CALLS`] that the library exports, for the step `call`
+    calls: CallAddresses,
+    /// `true` if the step `call` stops before a stub of `dcm-capi` (refer to [`Runner::stop_at_stubs`])
+    stop_at_stubs: bool,
 }
 
 /// The function that [`Runner::run_with_steps`] calls after each step: the index of the step, and the system.
@@ -74,14 +79,27 @@ pub const SET_ALL_NUMERICAL: (&str, &std::ffi::CStr) = ("DCM2_set_all_numerical"
 
 impl<'a> Runner<'a> {
     /// Make a runner for the C functions `api`. The label goes into the header of each log. The runner has no
-    /// backdoor: a scenario with `all_numerical` gives an error.
+    /// backdoor: a scenario with `all_numerical` gives an error. It has no library for the step `call`: each such step
+    /// gives an error entry.
     #[must_use]
     pub fn new(api: &'a DcmApi, label: impl Into<String>) -> Self {
         Self {
             api,
             label: label.into(),
             all_numerical: None,
+            calls: CallAddresses::default(),
+            stop_at_stubs: false,
         }
+    }
+
+    /// Return the runner, changed so that a step `call` of a stub of `dcm-capi` (refer to
+    /// [`crate::calls::capi_stubs`]) stops the run before the call. The log then gets an error entry with the name of
+    /// the function, and the runner deletes the system. Use it for `libdcm_capi.so` and the drop-in `libdcu2d.so`,
+    /// whose stubs stop the process.
+    #[must_use]
+    pub fn stop_at_stubs(mut self) -> Self {
+        self.stop_at_stubs = true;
+        self
     }
 
     /// Make a runner for the original library, with its backdoor `DCM2_set_all_numerical`.
@@ -93,6 +111,7 @@ impl<'a> Runner<'a> {
         });
         Self {
             all_numerical,
+            calls: CallAddresses::load(oracle.library()),
             ..Self::new(oracle.api(), oracle.label())
         }
     }
@@ -108,6 +127,7 @@ impl<'a> Runner<'a> {
         });
         Self {
             all_numerical,
+            calls: CallAddresses::load(library),
             ..Self::new(api, label)
         }
     }
@@ -181,6 +201,9 @@ impl<'a> Runner<'a> {
             ds: std::ptr::null_mut(),
             nodes: HashMap::new(),
             journals: JournalFiles::default(),
+            calls: &self.calls,
+            stop_at_stubs: self.stop_at_stubs,
+            stopped: false,
         };
         play.create(scenario.resolutions)?;
         let ds = play.ds;
@@ -213,6 +236,9 @@ impl<'a> Runner<'a> {
         }
         for (index, step) in scenario.steps.iter().enumerate() {
             play.step(step)?;
+            if play.stopped {
+                break;
+            }
             if let Some(after_step) = after_step.as_mut() {
                 after_step(index, &play.hook());
             }
@@ -476,6 +502,7 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::Satisfied { id: Some(id), .. } => need(*id, Accept::Nodes, "satisfied")?,
             Step::Freeze { id } => need(*id, Accept::Geometry, "freeze")?,
             Step::UnderdefinedStatus { id: Some(id) } => need(*id, Accept::Nodes, "underdefined_status")?,
+            Step::Call { function, args } => crate::calls::validate(function, args, model)?,
             _ => {}
         }
     }
@@ -492,6 +519,12 @@ struct Play<'a> {
     nodes: HashMap<u32, NodePtr>,
     /// The journal files of the run
     journals: JournalFiles,
+    /// The functions of the step `call` in the library
+    calls: &'a CallAddresses,
+    /// `true` if a step `call` of a stub of `dcm-capi` stops the run
+    stop_at_stubs: bool,
+    /// `true` after a step that stops the run
+    stopped: bool,
 }
 
 /// Add an entry to the session of this thread.
@@ -913,8 +946,78 @@ impl Play<'_> {
                     session.entries.extend(entries);
                 });
             }
+            Step::Call { function, args } => self.call_function(function, args),
         }
         Ok(())
+    }
+
+    /// The step `call`: the C function `function` of [`calls::CALLS`] with the arguments `args`. The log gives the
+    /// inputs, the return value, and the values of the outputs. A stub of `dcm-capi` stops the run before the call if
+    /// the runner stops at stubs. O(n) in the arguments.
+    fn call_function(&mut self, function: &str, args: &[Arg]) {
+        const OP: &str = "call";
+        let Some(spec) = calls::find(function) else {
+            not_done(
+                OP,
+                format!("the function {function} is not in the table of the step call"),
+            );
+            return;
+        };
+        if self.stop_at_stubs && calls::is_capi_stub(function) {
+            push(Entry::Error {
+                context: OP.to_owned(),
+                text: format!("{}. The runner stops before the call", calls::stub_cause(function)),
+            });
+            self.stopped = true;
+            return;
+        }
+        let Some(address) = self.calls.get(function) else {
+            not_done(OP, format!("the library of the runner does not export {function}"));
+            return;
+        };
+        let nodes = &self.nodes;
+        let mut node = |id: u32, letter: char| match nodes.get(&id).copied() {
+            Some(node) if node.raw().is_null() => Err(format!("the library gave a null node for {id}")),
+            Some(node) if node_letter(node) == letter || (letter == 'd' && matches!(node, NodePtr::R(_))) => {
+                Ok(node.raw())
+            }
+            Some(node) => Err(format!(
+                "the node {id} is a node of the kind {}, not {letter}",
+                node_letter(node)
+            )),
+            None => Err(format!("the node {id} is not in the system")),
+        };
+        let prepared = match calls::prepare(spec, args, &mut node, &mut |pointer| pointer_value(pointer)) {
+            Ok(prepared) => prepared,
+            Err(cause) => {
+                not_done(OP, cause);
+                return;
+            }
+        };
+        let ds = self.ds;
+        // SAFETY: `address` is the exported function of the row in the library of `ds`, `ds` is active, and each node of
+        // the words is an active node of it (`node` gives only live nodes of the run).
+        let returned = self.call(function, prepared.inputs.clone(), || unsafe {
+            prepared.invoke(spec, address, ds)
+        });
+        let Some(returned) = returned else {
+            not_done(
+                OP,
+                format!("the words of {function} do not agree with its row in CALLS"),
+            );
+            return;
+        };
+        let result = calls::returned_value(returned, &mut |pointer| pointer_value(pointer));
+        match prepared.outputs(function) {
+            Ok(out) => self.finish_return(result, out),
+            Err(cause) => {
+                self.finish_return(result, Vec::new());
+                push(Entry::Error {
+                    context: OP.to_owned(),
+                    text: cause,
+                });
+            }
+        }
     }
 
     /// Add the node `id`: a geometry, or a dimension on one, two, three, or four geometries.

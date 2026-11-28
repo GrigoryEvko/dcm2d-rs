@@ -11,6 +11,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, GNode};
+use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
 use super::type_classes::{GComp, sub_class};
 use super::{Partition, System};
 use crate::branch::jbe;
@@ -234,8 +235,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set of L, for the last command 4 or 7 (`DCM2_temp_move_transforms::apply_to`), and in the functions of
-    /// the steps.
+    /// For a set of L, for the last command 4 or 7 (`DCM2_temp_move_transforms::apply_to`), in the functions of the
+    /// steps, and for an act with types tables that are not complete with a mark other than `DCM2_geo_2d::identical`
+    /// (task B.5, part u).
     fn zero_triangle(&mut self, h: Id<Bond>, system: Id<NodeList<DNode>>) -> i32 {
         let own = self.bonds[h].d_node;
         let point = self.bonds[h].g_node;
@@ -256,7 +258,18 @@ impl<F: Application> System<F> {
         // with the marks of a drag (`a_trans_only_line_bond`, for example in `c8_fillet` after its step 26), of a fixed
         // circle (`k7_lines_and_circle_abort`), of a linear pattern (the type 16), and of `DCM2_geo_2d::identical`
         // (`x2_comsol_points`).
-        let complete = self.type_classes.marks(p, tt).is_empty();
+        //
+        // A class test can only reject a rule, thus the port differs only if it acts. Measured with a local panic at
+        // the act (a lower bound: the run stopped at the first failure, with no `_with_queries` variant):
+        // `x2_comsol_params`, `points`, `circles`, and `pattern` act with tables that are not complete, each with the
+        // mark of `DCM2_geo_2d::identical`. `x2_comsol_pattern` also acts at the step 1219 with the mark of the type
+        // classes of the geometry type 16, which is a stop at its floor. In the generated model of the seed 5068 (the scenario
+        // `g1_zero_triangle_class_test`), the tables have the mark of `DCM2_d_node::exciting` (slot 144), and the original
+        // rejects the d nodes 14, 3, and 2 with the position class of the point (`includes_contradiction` at 0xa2626c
+        // gives 1, measured with `gdb`). Thus an act with another mark is a stop.
+        let marks = self.type_classes.marks(p, tt);
+        let complete = marks.is_empty();
+        let measured_marks = marks.iter().all(|mark| mark == IDENTICAL_GEOMETRIES_MARK);
         if complete && self.contradicted_class(point, GComp::POSITION, tt) {
             return 0;
         }
@@ -286,6 +299,12 @@ impl<F: Application> System<F> {
             if complete && self.causes_identical_contradiction(line, other, tt) {
                 continue;
             }
+            assert!(
+                complete || measured_marks,
+                "zero_triangle (0xa261c0) with types tables that are not complete ({}): the class tests (point_class, \
+                 direction_class, line_class, and causes_tc_contradiction) come with task B.5 (part u)",
+                self.type_classes.marks(p, tt).join(", ")
+            );
             let looped = self.collect_constraint_loops(p, 0);
             let new = self.make_identical(p, line, other, system);
             if self.d_nodes[coincident].flags & D_BETWEEN_FIXED == 0 {
@@ -764,7 +783,11 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use crate::model::arena::Id;
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::NodeList;
     use crate::system::System;
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
     use crate::system::type_classes::GComp;
 
@@ -857,11 +880,58 @@ mod tests {
 
     #[test]
     fn a_zero_triangle_joins_two_parallel_lines_one_time() {
-        use crate::model::kinds::ConstraintKind;
         use crate::model::status::NodeStatus;
-        // A fixed point 1 on a fixed line 2, and a free line 3 through the point, parallel to the line 2. The
-        // between-fixed COINCIDENT of 1 and 2 is in the list "d_fixed_ne", and the COINCIDENT 10 of 1 and 3 is of
-        // the application.
+        let (mut s, [point, fixed_line, line], app_d, [fixed_ne, system]) = fixed_point_on_two_lines();
+        assert!(s.strip_zero_triangles_of(fixed_ne, system), "the rule acts");
+        let new = s.d_lists[system].head().expect("the new d node is at the head");
+        let node = &s.d_nodes[new];
+        assert_eq!(
+            (node.kind, node.flags, node.properties),
+            (ConstraintKind::COINCIDENT, 0x101, 5)
+        );
+        assert_eq!(s.bonds[node.bonds[0]].g_node, fixed_line);
+        assert_eq!(
+            s.g_nodes[fixed_line].identity_class, 2,
+            "prune_identity_class gives the class of the line 3"
+        );
+        assert!(s.d_nodes[app_d].s_status.contains(&(NodeStatus::Pruned as i32)));
+        assert!(s.bonds[s.d_nodes[app_d].bonds[0]].passive);
+        let _ = (point, line);
+        assert!(
+            !s.strip_zero_triangles_of(fixed_ne, system),
+            "the pruned COINCIDENT gives no second result true"
+        );
+    }
+
+    /// The types tables of the partition of the model of [`fixed_point_on_two_lines`] get the mark `mark`. O(1).
+    fn mark_the_tables(s: &mut System<TestApp>, mark: &str) {
+        let main = s.main;
+        let tt = s.active_tt(main);
+        let tables = s.type_classes.tables.entry((main, tt)).or_default();
+        tables.marks.push(mark.to_owned());
+    }
+
+    #[test]
+    fn a_zero_triangle_acts_with_the_measured_mark_of_identical_geometries() {
+        let (mut s, _, _, [fixed_ne, system]) = fixed_point_on_two_lines();
+        mark_the_tables(&mut s, super::IDENTICAL_GEOMETRIES_MARK);
+        assert!(s.strip_zero_triangles_of(fixed_ne, system), "the rule acts");
+    }
+
+    #[test]
+    #[should_panic(expected = "zero_triangle (0xa261c0) with types tables that are not complete (slot 144")]
+    fn a_zero_triangle_with_another_mark_stops_at_the_act() {
+        let (mut s, _, _, [fixed_ne, system]) = fixed_point_on_two_lines();
+        mark_the_tables(&mut s, "slot 144 (DCM2_d_node::exciting, 0x402650)");
+        s.strip_zero_triangles_of(fixed_ne, system);
+    }
+
+    /// A fixed point 1 on a fixed line 2, and a free line 3 through the point, parallel to the line 2. The
+    /// between-fixed COINCIDENT of 1 and 2 is in the list "d_fixed_ne", and the COINCIDENT 10 of 1 and 3 is of the
+    /// application. The result is the system, the three g nodes, the COINCIDENT 10, and the lists "d_fixed_ne" and
+    /// `system_dimension_list`.
+    #[allow(clippy::type_complexity)]
+    fn fixed_point_on_two_lines() -> (System<TestApp>, [Id<GNode>; 3], Id<DNode>, [Id<NodeList<DNode>>; 2]) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Point([1.0, 2.0]));
         app.shapes.insert(2, Shape::Line([0.0, 2.0], [1.0, 0.0]));
@@ -884,24 +954,7 @@ mod tests {
         }
         s.g_nodes[fixed_line].classes[0] = 1;
         s.g_nodes[line].classes[0] = 1;
-        assert!(s.strip_zero_triangles_of(fixed_ne, system), "the rule acts");
-        let new = s.d_lists[system].head().expect("the new d node is at the head");
-        let node = &s.d_nodes[new];
-        assert_eq!(
-            (node.kind, node.flags, node.properties),
-            (ConstraintKind::COINCIDENT, 0x101, 5)
-        );
-        assert_eq!(s.bonds[node.bonds[0]].g_node, fixed_line);
-        assert_eq!(
-            s.g_nodes[fixed_line].identity_class, 2,
-            "prune_identity_class gives the class of the line 3"
-        );
-        assert!(s.d_nodes[app_d].s_status.contains(&(NodeStatus::Pruned as i32)));
-        assert!(s.bonds[s.d_nodes[app_d].bonds[0]].passive);
-        assert!(
-            !s.strip_zero_triangles_of(fixed_ne, system),
-            "the pruned COINCIDENT gives no second result true"
-        );
+        (s, [point, fixed_line, line], app_d, [fixed_ne, system])
     }
 
     #[test]

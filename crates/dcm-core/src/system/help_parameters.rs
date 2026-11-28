@@ -387,7 +387,11 @@ impl<F: Application> System<F> {
     /// `DCM2_dim_end::output()` (0x389650) of the help parameter end `i` of `v` after an evaluation. O(1).
     ///
     /// +32 of the help object = 0, and `set_parametric_end(0)` (slot 14). Unless option 1038200 is on (the manager
-    /// globals byte +32 is 0 in the port), `output_help_point_status` (0x389420) compares the parameter of the
+    /// globals byte +32 is 0 in the port), `output_help_point_status` (0x389420) runs. A help point dimension at the
+    /// data +136 (`DimensionData::help_point_source`) with a help point on the geometry of the end gives the status 0
+    /// at once. `gdb` measured two calls with an object at +136 in the output of each `re_evaluate` of
+    /// `b3_comsol_spline` (the spline ends of the implied COINCIDENT nodes), and the record has no callback there.
+    /// Else the function compares the parameter of the
     /// application (`ellipse_dimension_parameter`) with `parameter(true)` of the help object. The two values go into
     /// the period first, unless the geometry has limits or the parameter is unmapped. A difference more than the
     /// parameter accuracy of the geometry ([`ParametricLimits::accuracy`]) sends `dimension_parameter_update` with
@@ -407,7 +411,10 @@ impl<F: Application> System<F> {
         end.help.dword_32 = 0;
         end.help.parametric_end = 0;
         let help = end.help;
-        if !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
+        // A help point dimension at +136 with a help point on the geometry of the end (slot 20, `dimension_point(null,
+        // g)`, 0x380800) gives the status 0 at once: no callback.
+        let sourced = self.data(v).help_point_source[i].is_some();
+        if !sourced && !self.globals.options.flag(crate::options::keys::VTK_FRUSTUM_MODE) {
             let data = self.data(v);
             assert!(
                 data.internal_source.is_none(),
