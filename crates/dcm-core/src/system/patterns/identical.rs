@@ -139,13 +139,16 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal freedom of P with no internal freedom of Q (the original reads null), for an error of the
-    /// alignment table, and as the called functions (task B.4).
+    /// For types tables that are not complete (`TypeClasses::assert_complete`), for an internal freedom of P with no
+    /// internal freedom of Q (the original reads null), for an error of the alignment table, and as the called
+    /// functions (task B.4).
     pub(crate) fn patterns_can_be_identical(&self, p: Id<Partition>, a: Id<GNode>, b: Id<GNode>) -> bool {
         if a == b {
             return true;
         }
         let tt = self.active_tt(p);
+        self.type_classes
+            .assert_complete(p, tt, "DCM2_patterns_can_be_identical (0x79e120)");
         if let Some(fa) = self.internal_freedom_of(a, PATTERN_VALUE, tt) {
             let fb = self.internal_freedom_of(b, PATTERN_VALUE, tt).unwrap_or_else(|| {
                 panic!(
