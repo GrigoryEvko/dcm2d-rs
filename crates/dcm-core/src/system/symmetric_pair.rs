@@ -270,7 +270,9 @@ impl<F: Application> System<F> {
             counts.rows -= 1;
             counts.angles -= 1;
         }
-        if self.pair_coupled_angles(&stack, d40) {
+        // `load_bonds` (0x922cf0) pushes the bonds from the top of the stack: the util stack has the opposite sequence.
+        let util: Vec<Id<Bond>> = stack.iter().rev().copied().collect();
+        if self.pair_coupled_angles(&util, d40) {
             return 0;
         }
         if counts.angles > 1 {
