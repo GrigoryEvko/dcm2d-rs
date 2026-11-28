@@ -51,22 +51,139 @@
 //!
 //! ## Step 2 (task K.3, open)
 //!
-//! The port skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
+//! The solve skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
 //! `prune_rules`). Thus each d node that step 2 marks does not read its help point in the port, and the prune of step
-//! 2 does not occur: these are the open differences of task K.3.
+//! 2 does not occur: these are the open differences of task K.3. The module `analysis` has the outer loop of step 2
+//! (`prune_redundant_constraints`, `stack_nodes_to_analyse`, the identical walks, and the concentric set pruner),
+//! behind the switch `STEP_2`, which is `false`. `analyse_node` stops by name.
 //!
-//! The measured paths, with `callgrind` (the instructions of the library in the calls of 0x4fc030) on 3051 runs of the
-//! original: the 14 seeds, 2579 generated models that agree (all 579 of the profile `cad`, and the first 2000 of the
-//! profile `comsol`, the seeds 0 thru 4723), and the 229 recorded scenarios (458 runs, with the query runs). Step 2
-//! executes 4911 instructions of 47 functions of `DCM2_constrained_to_fixed` and `DCM2_concentric_set_pruner` that have
-//! no port: 3337 in the seeds, 3284 in the agreeing models, and 4622 in the recorded scenarios. This union is a lower
-//! bound: it does not have the other 6491 agreeing models of the profile `comsol` and the models that stop at
-//! `constrained_to_fixed_reads`. The largest are `analyse_node` (0x4f60c0, 537), `solve_simultaneous_case` (0x4f2480,
-//! 372), `prune_redundant_constraints` (352), `analyse_coincident` (0x4e6da0, 272), `sort_bonds_l_pp` (0x4d1610, 228),
-//! `stack_nodes_to_analyse` (0x4f54b0, 221), and `analyse_symmetry` (0x4ddc00, 191, not in the seeds). Their callees
-//! outside the class come in addition, for example `DCM2_t_c_cp_1d`, `DCM2_t_1d_1a`, `DCM2_rigid_set_g_g_compute`,
-//! `DCM2_d_node::satisfied`, the repeated constraint prunes, and the heap of `sort_bonds_in_importance`. The recorded
-//! scenarios also reach the pattern and set analyses (`analyse_pattern`, `analyse_set`, `jiggle_scalable_set`).
+//! ### The measured paths of step 2
+//!
+//! Measured with `callgrind` on the original (the example `play` of `dcm-oracle`, with `env -u DEBUGINFOD_URLS`):
+//!
+//! ```text
+//! valgrind --tool=callgrind --dump-instr=yes --collect-atstart=no '--toggle-collect=DCM2_prune_constrained_to_fixed*' \
+//!     '--dump-before=DCM2_concentric_set_pruner::run*' '--dump-after=DCM2_constrained_to_fixed::prune_redundant*' \
+//!     play SCENARIO.json [--queries]
+//! ```
+//!
+//! Each dump that starts at the entry of `DCM2_concentric_set_pruner::run` and ends at the exit of
+//! `prune_redundant_constraints` is one step 2. The instructions of `prune_redundant_constraints` before its call of
+//! `run` are in the dump before it. Only the call at the decompiled line 351 of 0x4fc030 calls `run`: the set object
+//! of the line 871 has the byte +24 at 0 (constructor 0x4ef750), and `DCM2_prune_rigid_dimensions` (0x4fad80), the
+//! third caller, runs outside the toggle. The addresses are the link addresses, and the Ir of the first instruction of
+//! a basic block is the number of runs of the block. A whole-rule toggle on `prune_redundant_constraints` would also
+//! count the set object: the counts before this measure were thus an upper bound for the set scenarios.
+//!
+//! The runs (all with no failure, the classes of the generator at 4b8bc09f, size 30, the seeds 0 thru 19999): the 14
+//! seeds (67 calls of step 2), the 587 CAD models that agree (338 with a call, 1709 calls), the 602 CAD models that
+//! stop at `constrained_to_fixed_reads` (602, 16419 calls), the 19 CAD models that differ (14, 271), the 8491 COMSOL
+//! models that agree (5175, 26606), and the 229 recorded scenarios (458 runs with the query runs: 424 with a call,
+//! 1130 calls). Eight recorded runs also have the set object of the line 871. The table gives the class
+//! functions of step 2 (`DCM2_constrained_to_fixed`, `DCM2_concentric_set_pruner`, and `search_concentric_nodes`): the
+//! basic blocks of each function, the blocks that the seeds and that the union of all runs execute, and the number of
+//! runs with a cost in each group (agree is the two profiles).
+//!
+//! | Function | Address | Blocks | Seeds | Union | Runs: seeds, agree, guard, recorded |
+//! |---|---|---|---|---|---|
+//! | `is_centre_component_used` | 0x4cbcb0 | 3 | 0 | 3 | 0, 0, 51, 8 |
+//! | `is_angle_component_used` | 0x4cbce0 | 3 | 0 | 3 | 0, 0, 51, 8 |
+//! | `centre_fixed` | 0x4cbd10 | 1 | 0 | 1 | 0, 0, 386, 8 |
+//! | `appropriate_g_type` | 0x4ccd20 | 21 | 8 | 8 | 14, 5456, 602, 418 |
+//! | `fixed_occ_sort_fn` | 0x4cce30 | 7 | 5 | 5 | 14, 5154, 602, 134 |
+//! | `make_concentric` | 0x4cead0 | 24 | 4 | 4 | 7, 0, 22, 0 |
+//! | `make_radii_equal` | 0x4cec00 | 24 | 4 | 4 | 1, 0, 0, 0 |
+//! | `make_identical` | 0x4cee60 | 24 | 4 | 4 | 14, 3707, 355, 32 |
+//! | `prune_occ_point_case` | 0x4cf400 | 19 | 7 | 7 | 13, 0, 37, 0 |
+//! | `all_components_fixed` | 0x4d0a40 | 12 | 3 | 3 | 14, 5513, 602, 422 |
+//! | `all_rigid_components_fixed` | 0x4d0f50 | 11 | 0 | 3 | 0, 0, 1, 0 |
+//! | `filter_out_unsolvable` | 0x4d1030 | 42 | 13 | 13 | 14, 5513, 602, 422 |
+//! | `rate_constraint` | 0x4d1310 | 45 | 22 | 24 | 14, 5154, 602, 134 |
+//! | `sort_bonds_l_pp` | 0x4d1610 | 83 | 41 | 41 | 14, 5154, 602, 134 |
+//! | `satisfied_with_parameter_constraints` | 0x4d1cf0 | 23 | 7 | 7 | 12, 0, 1, 2 |
+//! | `sort_bonds_in_importance` | 0x4d2080 | 33 | 20 | 20 | 14, 5513, 602, 422 |
+//! | `push_other` | 0x4d2380 | 34 | 4 | 8 | 14, 5183, 602, 184 |
+//! | `transform_stack` | 0x4d2640 | 27 | 7 | 7 | 14, 1789, 75, 30 |
+//! | `mark_single_bond_used` | 0x4d4180 | 25 | 4 | 4 | 14, 3711, 382, 50 |
+//! | `mark_centre_component_used` | 0x4d4320 | 38 | 0 | 4 | 0, 0, 2, 2 |
+//! | `mark_angle_component_used` | 0x4d46b0 | 38 | 0 | 4 | 0, 0, 4, 2 |
+//! | `is_all_used` | 0x4d4b60 | 7 | 2 | 7 | 14, 5228, 602, 234 |
+//! | `transforming` | 0x4d4c20 | 24 | 0 | 4 | 0, 0, 3, 0 |
+//! | `make_angled` | 0x4d4d50 | 22 | 0 | 5 | 0, 0, 3, 0 |
+//! | `analyse_symmetry_ladders` | 0x4d57e0 | 37 | 12 | 15 | 14, 4828, 253, 56 |
+//! | `analyse_parameter_value` | 0x4d7e50 | 20 | 0 | 7 | 0, 5, 47, 12 |
+//! | `analyse_linear_pattern_pat_centre` | 0x4d7fa0 | 69 | 0 | 13 | 0, 0, 2, 0 |
+//! | `analyse_circular_pattern_pat` | 0x4d8510 | 28 | 0 | 3 | 0, 0, 0, 2 |
+//! | `simple_not_resolvable` | 0x4d8820 | 17 | 12 | 13 | 13, 5, 38, 2 |
+//! | `prune` | 0x4d8be0 | 11 | 5 | 5 | 12, 0, 1, 2 |
+//! | `analyse_equal_dist` | 0x4d8c90 | 87 | 8 | 32 | 1, 1193, 175, 20 |
+//! | `alignment_specified` | 0x4d9830 | 14 | 9 | 10 | 14, 5118, 602, 142 |
+//! | `solve_equiv_match` (two clones, the runs of the two) | 0x4da120 | 89 | 36 | 41 | 28, 9163, 960, 450 |
+//! | `solve_equivalences_matching` | 0x4da750 | 21 | 9 | 10 | 14, 5456, 602, 418 |
+//! | `fix_and_solve_identity` | 0x4dab80 | 12 | 7 | 9 | 13, 5, 38, 2 |
+//! | `analyse_axis_symmetry` | 0x4dad80 | 192 | 0 | 36 | 0, 8, 59, 4 |
+//! | `analyse_linear_pattern` | 0x4dbde0 | 60 | 0 | 13 | 0, 0, 386, 8 |
+//! | `analyse_circular_pattern` | 0x4dc370 | 88 | 0 | 3 | 0, 0, 0, 2 |
+//! | `analyse_pattern` | 0x4dcb70 | 16 | 0 | 9 | 0, 0, 386, 10 |
+//! | `analyse_equal_distance` | 0x4dcd20 | 47 | 5 | 9 | 1, 1193, 173, 20 |
+//! | `analyse_symmetry` | 0x4ddc00 | 233 | 0 | 51 | 0, 8, 59, 12 |
+//! | `analyse_linear_pattern_pat_angle` | 0x4df950 | 57 | 0 | 12 | 0, 0, 2, 0 |
+//! | `pruner::identical_to_fixed` | 0x4e0c20 | 19 | 9 | 10 | 2, 340, 38, 12 |
+//! | `solve_linear_pattern_simultaneous` | 0x4e1690 | 184 | 0 | 27 | 0, 0, 386, 8 |
+//! | `search_concentric_nodes` (the clone 0x4e4830) | 0x4e4830 | 36 | 15 | 15 | 14, 1797, 301, 112 |
+//! | `analyse_coincident` | 0x4e6da0 | 161 | 29 | 35 | 14, 5143, 602, 160 |
+//! | `analyse_tangent` | 0x4eaef0 | 159 | 22 | 26 | 2, 350, 129, 52 |
+//! | `analyse_bond` | 0x4efb40 | 51 | 11 | 14 | 14, 5188, 602, 228 |
+//! | `solve_simultaneous_case` | 0x4f2480 | 320 | 68 | 79 | 14, 5513, 602, 422 |
+//! | `analyse_dependence_bonds` | 0x4f4040 | 59 | 0 | 14 | 0, 16, 122, 12 |
+//! | `pruner::prune_stack` | 0x4f48c0 | 49 | 21 | 28 | 14, 1797, 301, 112 |
+//! | `pruner::run` | 0x4f4cb0 | 30 | 18 | 18 | 14, 5513, 602, 424 |
+//! | `stack_nodes_to_analyse` | 0x4f54b0 | 183 | 13 | 18 | 14, 5513, 602, 424 |
+//! | `analyse_node` | 0x4f60c0 | 350 | 93 | 98 | 14, 5513, 602, 422 |
+//! | `analyse_set` | 0x4f8540 | 378 | 0 | 3 | 0, 0, 0, 8 |
+//! | `prune_redundant_constraints` | 0x4fa190 | 166 | 56 | 61 | 14, 5513, 602, 424 |
+//!
+//! Step 2 also runs 537 library functions outside the class. 171 of them have no address in the port. Most of these
+//! are infrastructure (the flags, the heap, the stacks and deques, the copies of geometries, the bond data). The
+//! others are:
+//!
+//! - The circle through three points of `analyse_coincident` and `solve_simultaneous_case`: `DCM2_t_c_ppp`
+//!   (0x2ee990), `DCM2_r_c_ppp` (0x2eeec0), `DCM2_circle_from_three_points` (0x2ed880), and
+//!   `c_ppp_estimate_errors` (0x2ecc50)
+//! - The bond filter of `analyse_node` (`store_all_active<DCM2_filter_for_analyse_node>`, 0x4ff290),
+//!   `store_all_active_radii` (0x5ed4d0), `DCM2_shared_h_node_stack` (0x96acb0), `DCM2_m_1d` (0xb23d60), the help
+//!   points (`DCM2_dm_get_help_points`, 0x38ed30), and `DCM2_equal_size_util::get_next_hes` (0x488c80)
+//! - The repeating constraint walks of `analyse_symmetry_ladders`: `collect_pins` (0x847010) and
+//!   `prune_all_pinned` (0x84e980) in each group, and `prune_pinned` (0x84e870), `prune_pinned_bonds` (0x84db00),
+//!   and `prune_all` (0x8e6f30) in 30 guard models, 1 CAD model that differs, and 2 recorded runs
+//! - The pattern data of the guard models (`DCM2_fixed_pattern_data::stack_pattern_recurse` and `find_components`),
+//!   `DCM2_t_t_pp` (0x7b5ed0), `t_make_axis_angle_sym_ll` (0xadb1a0), and `DCM2_gm_make_perpendicular` (0x5c6a00)
+//! - Two frustum reads: `circle_allow_inversion` (0x542560, from `DCM2_geometry_solver::circle_inverted`) in one
+//!   seed, and the reads of part children (`line_point` and `line_direction`, 0x541610 and 0x541780) in 32 guard
+//!   models.
+//!
+//! The 14 seeds need the 36 functions of the table with a seed run (the smallest group of the class): the outer loop
+//! (`prune_redundant_constraints`, `stack_nodes_to_analyse`, `filter_out_unsolvable`, and the pruner `run`,
+//! `prune_stack`, `search_concentric_nodes`, and `identical_to_fixed`, ported in the module `analysis`), the
+//! equivalence walks (`solve_equivalences_matching` of one node, `solve_equiv_match`, `appropriate_g_type`,
+//! `alignment_specified`, `make_identical`, `make_concentric`, and `make_radii_equal`, ported in part in the module
+//! `equivalences`), and with no port `analyse_node`, `sort_bonds_in_importance`, `rate_constraint`,
+//! `fixed_occ_sort_fn`, `sort_bonds_l_pp`, `analyse_bond`, `analyse_coincident`, `analyse_tangent`,
+//! `analyse_equal_distance`, `analyse_equal_dist`, `solve_simultaneous_case`, `push_other`, `transform_stack`,
+//! `mark_single_bond_used`, `is_all_used`, `all_components_fixed`, `analyse_symmetry_ladders`,
+//! `simple_not_resolvable`, `fix_and_solve_identity`, `prune_occ_point_case`, `satisfied_with_parameter_constraints`,
+//! and `prune`. The agreeing models also need `analyse_symmetry`, `analyse_axis_symmetry` (8 COMSOL runs each),
+//! `analyse_parameter_value`, and `analyse_dependence_bonds`, and they reach `analyse_equal_dist` in 1193 runs (the
+//! nodes with slot 270 `equal_dist`, for example `DCM2_equal_cur`). The guard models also need the 13 functions with
+//! a guard run only: the patterns, the centre and angle components, `transforming`, `make_angled`, and
+//! `all_rigid_components_fixed`. Only the recorded set scenarios reach `analyse_set` and the circular patterns.
+//!
+//! The stack of the analysis (after `stack_nodes_to_analyse`, the order of the points on parametric curves, and the
+//! pruner) agrees with the original in each compared call: measured with `gdb` at 0x4fa4e1 (the top of the stack `src`
+//! at `rsp + 0x498`, its count at `rsp + 0x4a0`) against the port with the switch and a temporary `analyse_node` that
+//! does nothing. In the 587 CAD and 8491 COMSOL models that agree, each call agrees. The port with the switch stops
+//! at `analyse_equal_dist` in 2 CAD and 1191 COMSOL models of them, and the calls before the stop agree. The calls
+//! before the port stops also agree in the 14 seeds, the 602 guard models, and the 458 recorded runs.
 //!
 //! In the agreeing models step 2 has no effect on the callback log. Measured with `gdb` at the entry of
 //! `reset_geometries` in 979 agreeing models (the 579 of the profile `cad` and 400 of the profile `comsol`): no d node
