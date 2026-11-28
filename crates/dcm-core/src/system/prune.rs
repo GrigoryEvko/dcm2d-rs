@@ -329,7 +329,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        self.guard_prune_implied_by_symmetry(p, fixed_ne.list);
+        self.prune_implied_by_symmetry(p, fixed_ne.list);
         if self.abort_tests(6) {
             return false;
         }
@@ -551,11 +551,16 @@ impl<F: Application> System<F> {
     /// before each d node, also before a passive one, and an abort stops the function. With `a3`, the caller first
     /// does the rules of the symmetry stars (lines 291 to 713), which have no abort test.
     ///
-    /// Not ported: the rules of a d node of the type 41 (a symmetry star) with an active first bond,
-    /// `parallel_geometry_symmetry` and `self_symmetry_triangle` (task B.4). After the abort test of such a d node,
-    /// [`Self::guard_parallel_geometry_symmetry`] (the first walk) and [`Self::guard_self_symmetry_triangle`] (the
-    /// second walk) stop where a rule can act. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8
-    /// d nodes of its list, and no change of the rules in the prune.
+    /// After the abort test of a d node of the type 41 (a symmetry star) with an active first bond, the first walk
+    /// runs [`Self::guard_parallel_geometry_symmetry`] (`parallel_geometry_symmetry` is not ported, task B.4), and
+    /// the second walk runs [`Self::self_symmetry_triangle`]. The original adds the results of the second walk, and
+    /// gives `true` (a start again of the rules) if the sum is more than 0. The paths of the port make no constraint,
+    /// thus the sum is 0. The measure of `b4_comsol` with `gdb` sees 8, 8, and 8 tests for the 8 d nodes of its list,
+    /// and no change of the rules in the prune.
+    ///
+    /// # Panics
+    ///
+    /// If the sum is more than 0: the start again comes with task B.4. Also as the two rules.
     fn self_symmetry_triangles(&mut self, p: Id<Partition>, a3: bool) -> bool {
         let system = self.partitions[p].system_dimensions;
         let nodes = nodes_of(&self.d_nodes, &self.d_lists, system);
@@ -571,14 +576,19 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        let mut made = 0;
         for &d in &nodes {
             if self.user_abort(false) {
                 return true;
             }
             if star(self, d) {
-                self.guard_self_symmetry_triangle(d);
+                made += self.self_symmetry_triangle(d, a3);
             }
         }
+        assert!(
+            made == 0,
+            "the start again of the rules after self_symmetry_triangles (0xa7c860) made a constraint comes with task B.4"
+        );
         false
     }
 

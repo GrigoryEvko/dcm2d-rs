@@ -60,20 +60,31 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::self_symmetric(axis, true, null)` (slot 261, 0x270be0) of `g`: the slot 41 of the node data,
-    /// `DCM2_g_node_data::self_symmetric` (0xade9f0). For a point, the result is
-    /// [`Self::centre_on_line`]. O(b) in the bonds of `g`.
+    /// `DCM2_g_node_data::self_symmetric` (0xade9f0). For a point, the result is [`Self::centre_on_line`]. For a line,
+    /// the result is [`Self::line_self_symmetric`]. O(b) in the bonds of `g`.
+    ///
+    /// No g node class has its own slot 261. Thus the two call paths of the callers (the test of the slot address)
+    /// give the same result.
     ///
     /// # Panics
     ///
-    /// For each other type (task B.4): a line, a circle, and the type 12 have their own branches, and the node data
-    /// of a conic (0x308720) and of a spline (0x987f50) have their own slot 41. Also as [`Self::centre_on_line`].
+    /// For each other type (task B.4): a circle and the type 12 use `centre_on_line` with the geometry test, the type
+    /// 3 has its own branch, and the node data of a conic (0x308720) and of a spline (0x987f50) have their own slot
+    /// 41. Also as [`Self::centre_on_line`].
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
-        let kind = self.geometry(g).kind;
-        assert!(
-            kind == GeometryKind::POINT,
-            "self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"
-        );
-        self.centre_on_line(g, axis)
+        match self.geometry(g).kind {
+            GeometryKind::POINT => self.centre_on_line(g, axis),
+            GeometryKind::LINE => self.line_self_symmetric(g, axis),
+            kind => panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"),
+        }
+    }
+
+    /// The line case of `DCM2_g_node_data::self_symmetric` (0xade9f0, the type 1) for the line `g`: `true` if `g` is
+    /// perpendicular to `axis` (`DCM2_g_node::perpendicular`, 0x48d0d0), or if `g` has the identity class (+144) of
+    /// `axis` (more than 0). The flag of the function and its out bond have no effect on a line. O(1).
+    pub(crate) fn line_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
+        let class = self.g_nodes[g].identity_class;
+        self.perpendicular(g, axis) || (class > 0 && self.g_nodes[axis].identity_class == class)
     }
 
     /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`, with the static `is_centre_on_line`
@@ -243,10 +254,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type LINE")]
-    fn a_line_stops_self_symmetric() {
-        let (s, g, ..) = symmetric_points();
-        s.self_symmetric(g[2], g[2]);
+    fn a_line_is_self_symmetric_if_it_is_perpendicular_to_the_axis_or_on_it() {
+        let (mut s, g, ..) = symmetric_points();
+        // The parallel classes (+148) are 0: the line is not perpendicular, and its own identity class is the class
+        // of the axis.
+        assert!(s.self_symmetric(g[2], g[2]));
+        s.g_nodes[g[2]].identity_class = 0;
+        assert!(!s.self_symmetric(g[2], g[2]));
+        s.g_nodes[g[2]].classes[0] = 2;
+        assert!(!s.self_symmetric(g[2], g[2]));
+        // The test reads only the parallel classes: the classes −2 and 2 make the line perpendicular to the node 4.
+        s.g_nodes[g[2]].classes[0] = -2;
+        s.g_nodes[g[3]].classes[0] = 2;
+        assert!(s.self_symmetric(g[2], g[3]));
+    }
+
+    #[test]
+    #[should_panic(expected = "self_symmetric (slot 261, 0xade9f0) of a g node of the type CIRCLE")]
+    fn a_circle_stops_self_symmetric() {
+        let (mut s, g, ..) = symmetric_points();
+        s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CIRCLE;
+        s.self_symmetric(g[3], g[2]);
     }
 
     #[test]
