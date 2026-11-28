@@ -72,7 +72,7 @@ impl<F: Application> System<F> {
                     let other = if self.d_nodes[d].flags & D_IDENTITY != 0 {
                         self.other_node(h)
                     } else if self.d_nodes[d].kind == PATTERN_STAR_D {
-                        let partner = self.grid_partner(h);
+                        let partner = self.pattern_star_partner(h);
                         if flagged.contains(&partner) || !self.grid_star_of_pattern(h, pattern) {
                             continue;
                         }
@@ -108,8 +108,12 @@ impl<F: Application> System<F> {
             .find(|&end| !flagged.contains(&end) && self.geometry(end).kind.0 <= 1)
     }
 
-    /// `DCM2_h_node::star_partner()` (0x61dd70) of a bond of the type 42. O(1).
-    fn grid_partner(&self, h: Id<super::super::nodes::Bond>) -> Id<GNode> {
+    /// `DCM2_h_node::star_partner()` (0x61dd70) of a bond of the type 42 on an end of a pattern star. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the d node of `h` is not a star d node of a pattern star.
+    pub(super) fn pattern_star_partner(&self, h: Id<super::super::nodes::Bond>) -> Id<GNode> {
         let d = self.bonds[h].d_node;
         let star = self
             .pattern_star_of_d(d)
