@@ -1034,12 +1034,13 @@ impl<F: Application> System<F> {
     ///
     /// From reading: a spline with no condition list (+344) adds nothing to the base functions of the node data, and
     /// `re_initialise` calls `spline_update_int` only with option 17701 off. The port does the base functions in
-    /// `g_inter_eq_current` and `re_initialise`.
+    /// `g_inter_eq_current` and `re_initialise`. `g_inter_eq_current` also does `DCM2_ic_node::inter_eq_current` of
+    /// each condition.
     ///
     /// # Panics
     ///
-    /// For a spline with interpolation conditions (`DCM2_ic_node::inter_eq_current` and `update_internal_geometry`),
-    /// and for option 17701 off (`spline_update_int` in `re_initialise`): task B.3.
+    /// For a spline with interpolation conditions (`DCM2_ic_node::update_internal_geometry`, 0x620dd0, in
+    /// `re_initialise`), and for option 17701 off (`spline_update_int` in `re_initialise`): task B.3.
     pub(crate) fn check_incremental_splines(&self, list: Id<NodeList<GNode>>) {
         for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
             let Some(spline) = self.geometry(g).spline.as_deref() else {
@@ -1047,8 +1048,8 @@ impl<F: Application> System<F> {
             };
             assert!(
                 spline.conditions.is_empty(),
-                "inter_eq_current (0x9894e0) and re_initialise (0x999690) of the conditions of a spline in the \
-                 incremental prepare (0x6413f0) come with task B.3"
+                "re_initialise (0x999690) of the conditions of a spline (DCM2_ic_node::update_internal_geometry, \
+                 0x620dd0) in the incremental prepare (0x6413f0) comes with task B.3"
             );
             assert!(
                 self.globals.options.flag(CP_VECTOR_RULES),

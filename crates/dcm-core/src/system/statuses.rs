@@ -796,7 +796,16 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::inter_eq_current()` (slot 49 of the node data, 0x5de6c0): the s node +88 gets the current
     /// internal status (`current_status`, 0x9d6fe0, the slot +72), +500 = +496, and +512 = +508. The slice has no p
     /// nodes.
+    ///
+    /// The node data of a spline has its own slot 49 (`DCM2_spline_g_node_data::inter_eq_current`, 0x9894e0): before
+    /// the base function, each condition of the list +344, from the head, gets `DCM2_ic_node::inter_eq_current`
+    /// (0x6224d0): +208 = +212.
     pub fn g_inter_eq_current(&mut self, g: Id<GNode>) {
+        if let Some(spline) = self.geometry_mut(g).spline.as_deref_mut() {
+            for c in &mut spline.conditions {
+                c.previous_statuses[1] = c.solve_status;
+            }
+        }
         let node = &mut self.g_nodes[g];
         node.stored_status[1] = node.s_status[0];
         node.previous_status[0] = node.status;
@@ -915,8 +924,8 @@ impl<F: Application> System<F> {
     ///    node, which acts only on the internal statuses 14 and 15. Then [`Self::set_loop_statuses`] if the loops of
     ///    the kind 0 or 1 are permitted.
     /// 2. `set_list_output_statuses` on the dimension list (+104), the system dimension list (+144), and the dimension
-    ///    list again. The e lists (+184, +200) are empty. Then [`Self::process_g_node_statuses`].
-    ///    `set_ic_node_statuses` on the unresolved and the resolved list: the slice has no ic node.
+    ///    list again. The e lists (+184, +200) are empty. Then [`Self::process_g_node_statuses`]. Then, because a3 is
+    ///    true, [`Self::set_ic_node_statuses`] on the unresolved and then on the resolved list.
     /// 3. For the angle loops: [`Self::process_overdefined_angle_loops`] if a node of the list +104 or +144 has the
     ///    public status 3 after step 2.
     /// 4. The r lists (+160, +152): `set_list_output_statuses_r`. Then `correct_pruned_output_status` on each d
@@ -954,6 +963,9 @@ impl<F: Application> System<F> {
         }
         self.set_e_output_statuses(p);
         self.process_g_node_statuses(p);
+        let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
+        self.set_ic_node_statuses(p, unresolved);
+        self.set_ic_node_statuses(p, resolved);
         if angle_loops && (self.any_overdefined_d(dimensions) || self.any_overdefined_d(system_dimensions)) {
             self.process_overdefined_angle_loops(p);
         }

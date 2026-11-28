@@ -420,7 +420,18 @@ impl<F: Application> System<F> {
     /// change places with `set_status` (slot 29), only if they are different. Then, for 0, +496 changes places with
     /// +504, and +508 with +516. For 1, the rotation of the qwords +496 and +508 by 32 bits changes +496 with +500,
     /// and +508 with +512. The slice has no p nodes.
+    ///
+    /// The node data of a spline has its own two slots (`DCM2_spline_g_node_data::toggle_status`, 0x989460, and
+    /// `toggle_to_inter_status`, 0x989560): before the base function, each condition of the list +344, from the head,
+    /// gets `DCM2_ic_node::toggle_status` (0x6224b0, +204 changes places with +212) for 0, or
+    /// `toggle_to_inter_status` (0x6224e0, the rotation of the qword +208 by 32 bits: +208 changes places with +212)
+    /// for 1.
     fn g_toggle_status(&mut self, g: Id<GNode>, which: usize) {
+        if let Some(spline) = self.geometry_mut(g).spline.as_deref_mut() {
+            for c in &mut spline.conditions {
+                std::mem::swap(&mut c.previous_statuses[which], &mut c.solve_status);
+            }
+        }
         let k = status_slot(self.globals.apply_state.0);
         let node = &mut self.g_nodes[g];
         if node.s_status[k] != node.stored_status[which] {
