@@ -370,6 +370,18 @@ impl Split {
         (first, second)
     }
 
+    /// `DCM2_split::make_fake_frond(v, w, kind)` (0x9ba4b0): a frond from `v` to `w` with no bond and the type
+    /// `kind`. Slot 6 (`lowpts_on_frond`) comes before the edge. The result is the edge. O(n) for the list.
+    pub fn make_fake_frond(&mut self, v: VertexId, w: VertexId, kind: i32) -> EdgeId {
+        self.vertices[v].degree += 1;
+        self.lowpts_on_frond(v, w);
+        let e = self.new_edge(v, w, None);
+        self.vertices[v].adjacency_count += 1;
+        self.vertices[w].degree += 1;
+        self.edges[e].kind = kind;
+        e
+    }
+
     /// The number (+64) of the vertex `v`. O(1).
     #[must_use]
     pub fn number(&self, v: VertexId) -> i32 {
@@ -1649,14 +1661,16 @@ impl<F: Application> System<F> {
     /// 2. For each active bond of `g` from the head that [`Self::split_propagate_down`] permits: a splitting
     ///    equivalence goes into its node if that node has no flag. Else a permitted d node (slot 3) to a different
     ///    vertex adds 1 to the degree. The bond `from` stops there. A partner with no vertex becomes a child with a
-    ///    tree arc. A partner with a number that is not more than the number of `g` gets a frond.
-    /// 3. `connect_offset_tree` (0x9ba580) and `connect_equation_variables` (0x9bb0e0) do nothing in the port: it has
+    ///    tree arc. A partner with a number that is not more than the number of `g` gets a frond. Before the degree,
+    ///    a bond of `split_dependee_bond` goes on the stack of the parametric dependees.
+    /// 3. Each bond of that stack from the top, with a node of its first bond (+120) that is not `g`, gets
+    ///    `split_connect_parametric_dependees` (0x9bbe40).
+    /// 4. `connect_offset_tree` (0x9ba580) and `connect_equation_variables` (0x9bb0e0) do nothing in the port: it has
     ///    no offset geometry (g +120) and no active equation variable (g +344).
     ///
     /// # Panics
     ///
-    /// When the recursion budget of the system (+2672) becomes negative, for a set, and for a bond that goes on the
-    /// stack of the parametric dependees (`connect_parametric_dependees`, 0x9bbe40). These come with task B.5.
+    /// When the recursion budget of the system (+2672) becomes negative, and for a set. These come with task B.5.
     pub fn split_create_tree(
         &self,
         s: &mut Split,
@@ -1696,6 +1710,9 @@ impl<F: Application> System<F> {
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
             not_ported("create_tree of a set", 0x9b_a830);
         }
+        // The stack of the parametric dependees (+4424). The lock of the original makes the part of this level a
+        // separate stack, thus a local vector is equivalent.
+        let mut dependees = Vec::new();
         for h in self.split_active_bonds(g) {
             if !self.split_propagate_down(h, false) {
                 continue;
@@ -1712,8 +1729,8 @@ impl<F: Application> System<F> {
             if !self.split_d_allowed(s.kind, d) || target == Some(v) {
                 continue;
             }
-            if self.split_dependee_bond(h, partner) {
-                not_ported("connect_parametric_dependees in create_tree", 0x9b_be40);
+            if self.split_dependee_bond(h) {
+                dependees.push(h);
             }
             s.vertices[v].degree += 1;
             if Some(h) == from {
@@ -1736,7 +1753,122 @@ impl<F: Application> System<F> {
                 Some(_) => {}
             }
         }
+        while let Some(h) = dependees.pop() {
+            let d = self.bonds[h].d_node;
+            // The type 15 and 24 bonds on the stack are on the dependee. A shaping constraint gives the node of its
+            // first bond (+120).
+            let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            if dependent != g {
+                self.split_connect_parametric_dependees(s, g, dependent, flags, depth);
+            }
+        }
         v
+    }
+
+    /// `DCM2_split::connect_parametric_dependees(g, dependent, flags)` (0x9bbe40): connect the vertex of `g` to the
+    /// other dependees of `dependent`. `depth` is the level of the `create_tree` of `g`. O(b) in the bonds of
+    /// `dependent`, plus the walks of [`Self::split_connect`].
+    ///
+    /// For each active bond `h` of `dependent` from the head that [`Self::split_propagate_down`] permits:
+    ///
+    /// - A bond of the type 15 or 24 on the dependent (`DCM2_d_node::dependent`, 0x795270) gives the dependee
+    ///   (`DCM2_d_node::dependee`, 0x7952b0).
+    /// - A shaping constraint gives the node of the other bond (+64).
+    /// - Each other bond gives nothing: slot 223 (`ted_star_d_node`) is null, because the port makes no ted star.
+    ///
+    /// A node that is not `dependent` gets [`Self::split_connect`]. A `false` result stops the walk.
+    fn split_connect_parametric_dependees(
+        &self,
+        s: &mut Split,
+        g: Id<GNode>,
+        dependent: Id<GNode>,
+        flags: &mut SplitFlags,
+        depth: i32,
+    ) {
+        let (mut count, mut found) = (0, false);
+        for h in self.split_active_bonds(dependent) {
+            if !self.split_propagate_down(h, false) {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind.0;
+            let other = if matches!(kind, 15 | 24) {
+                if self.bonds[h].g_node != self.bonds[self.d_nodes[d].bonds[0]].g_node {
+                    continue;
+                }
+                self.bonds[self.d_nodes[d].bonds[1]].g_node
+            } else if Self::shaping_constraint(kind) {
+                self.split_partner(h).1
+            } else {
+                continue;
+            };
+            if other != dependent && !self.split_connect(s, g, other, h, (&mut count, &mut found), flags, depth) {
+                return;
+            }
+        }
+    }
+
+    /// `DCM2_split::connect(g, other, h, count, found, flags)` (0x9bbc10): an edge of the type 1 with no bond between
+    /// the vertex of `g` and the vertex of `other`. `state` holds the count of the calls and the flag that `g` was one
+    /// of the first two nodes. O(a) in the adjacency lists, plus the walk of `create_tree`.
+    ///
+    /// 1. After two calls, the result is `false` if no call had `other` equal to `g`.
+    /// 2. An `other` with no vertex gets `create_tree` from `h`, and a tree arc of the type 1 from the vertex of `g`.
+    /// 3. An `other` with a different vertex and no edge between the two vertices gets `make_fake_frond` (0x9ba4b0)
+    ///    of the type 1, from the vertex with the higher number (or the same number).
+    ///
+    /// `DCM2_g_node::graph_node` (0x5e52e0) of `other` is `other`, because the port has no set.
+    #[allow(clippy::too_many_arguments)]
+    fn split_connect(
+        &self,
+        s: &mut Split,
+        g: Id<GNode>,
+        other: Id<GNode>,
+        h: Id<Bond>,
+        state: (&mut i32, &mut bool),
+        flags: &mut SplitFlags,
+        depth: i32,
+    ) -> bool {
+        let (count, found) = state;
+        if g == other {
+            if *count <= 1 {
+                *found = true;
+            } else if !*found {
+                return false;
+            }
+        } else if !*found && *count > 1 {
+            return false;
+        }
+        let v = *s
+            .vertex_of
+            .get(&g)
+            .expect("the node of create_tree has its vertex (+280)");
+        *count += 1;
+        match s.vertex_of.get(&other).copied() {
+            None => {
+                s.vertices[v].degree += 1;
+                let child = self.split_create_tree(s, other, flags, Some(h), depth + 1);
+                s.vertices[v].descendants += s.vertices[child].descendants;
+                s.lowpts_on_tree_arc(v, child);
+                let e = s.new_edge(v, child, None);
+                s.edges[e].kind = 1;
+                s.vertices[v].adjacency_count += 1;
+                s.vertices[child].degree += 1;
+                s.vertices[child].father = Some(e);
+            }
+            Some(w) if w != v => {
+                let joined = |a: VertexId, b: VertexId| s.vertices[a].adjacency.iter().any(|&e| s.edges[e].to == b);
+                if !joined(v, w) && !joined(w, v) {
+                    if s.number(v) >= s.number(w) {
+                        s.make_fake_frond(v, w, 1);
+                    } else {
+                        s.make_fake_frond(w, v, 1);
+                    }
+                }
+            }
+            Some(_) => {}
+        }
+        true
     }
 
     /// `DCM2_split::split_connected_component(g, flags)` (slot 1, 0x9c2310) of the objects 1 and 2: the split of the
@@ -2147,16 +2279,14 @@ impl<F: Application> System<F> {
     }
 
     /// The test of `create_tree` (0x9ba830, decompiled lines 332 to 349) that puts the bond `h` on the stack of the
-    /// parametric dependees. For the types 15 and 24, the node of `h` must be the dependee. Else a shaping constraint,
-    /// or slot 223 (`ted_star_d_node`) with a partner of the types 4 to 6. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For the types 15 and 24, and for slot 223: `dependee` (0x408a60) and the ted stars come with task B.5.
-    fn split_dependee_bond(&self, h: Id<Bond>, _partner: Id<GNode>) -> bool {
-        let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
+    /// parametric dependees. For the types 15 and 24, the node of `h` must be the dependee (`DCM2_d_node::dependee`,
+    /// 0x7952b0: the node of the second bond). Else a shaping constraint, or slot 223 (`ted_star_d_node`) with a
+    /// partner of the types 4 to 6. Slot 223 is null, because the port makes no ted star. O(1).
+    fn split_dependee_bond(&self, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        let kind = self.d_nodes[d].kind.0;
         if matches!(kind, 15 | 24) {
-            not_ported("the dependee test of the types 15 and 24 in create_tree", 0x9b_a830);
+            return self.bonds[h].g_node == self.bonds[self.d_nodes[d].bonds[1]].g_node;
         }
         Self::shaping_constraint(kind)
     }

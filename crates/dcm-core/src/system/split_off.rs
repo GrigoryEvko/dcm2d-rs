@@ -195,20 +195,21 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0): `false` if the global data +120 (the count of the pattern
-    /// loops) is 0. O(1).
+    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0): `false` if the dword +120 of the global data is 0. O(n) in the
+    /// g nodes, for the guard.
+    ///
+    /// The dword +120 is the count of the PGM loop hubs (the g nodes of the type 24, notes section 32, step 7 of
+    /// `resolve_more`). The port makes no PGM loop hub, thus the count is 0 and the function gives `false`.
+    /// `valid_scalable_subdiagram` in `decomposition.rs` uses the same fact. A pattern node does not change the
+    /// count.
     ///
     /// # Panics
     ///
-    /// If the system has a pattern node or a 2D pattern node: the walk over the spokes of a pattern loop comes with
-    /// task B.5.
+    /// If the system has a g node of the type 24: the walk over the rim chain and the spoke d nodes (slot 79) of a
+    /// PGM loop comes with task B.5.
     fn split_pgm_loop_rim_node(&self, _g: Id<GNode>) -> bool {
-        if self
-            .g_nodes
-            .iter()
-            .any(|(_, node)| node.pattern.is_some() || node.pattern_2d.is_some())
-        {
-            not_ported("a_pgm_loop_rim_node with a pattern", 0x5f_56f0);
+        if self.g_nodes.iter().any(|(id, _)| self.geometry(id).kind.0 == 24) {
+            not_ported("a_pgm_loop_rim_node with a PGM loop hub", 0x5f_56f0);
         }
         false
     }
