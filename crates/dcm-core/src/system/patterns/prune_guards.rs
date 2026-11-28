@@ -8,7 +8,8 @@
 //! A guard can stop also where the original does not act, because it does not do the last tests of the rule. Measured
 //! with `gdb`, the seven pattern rules have 223 calls in `x2_comsol_pattern` with the result 0, and no d node or g node
 //! is made, erased, or pruned in them (the calls include the returns at the entry tests). `DCM2_pattern_diamonds`
-//! (0x7e2030) has its port in `diamonds.rs`, and `DCM2_identical_pattern_diamonds` (0x7dfe80) in `identical.rs`.
+//! (0x7e2030) has its port in `diamonds.rs`, `DCM2_identical_pattern_diamonds` (0x7dfe80) in `identical.rs`, and
+//! `DCM2_pattern_implies_coincident` (0x7efb70) in `implies_coincident.rs`.
 
 use dcm_frustum::app::Application;
 
@@ -47,29 +48,6 @@ impl<F: Application> System<F> {
             self.geometry(g).kind,
             GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
         )
-    }
-
-    /// The two ends of the pattern star of a star d node of the type 42: `gact_node` and `goth_node`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// If `d` is not a star d node of a pattern star.
-    fn pattern_star_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
-        let star = self
-            .pattern_star_of_d(d)
-            .expect("a d node of the type 42 is a star d node of a pattern star");
-        (self.gact_node(star), self.goth_node(star))
-    }
-
-    /// The constraint types of the active bonds of `g` (`store_all_active(stack, null)`, 0x5e85d0). O(n + b) in the
-    /// identicals of `g`.
-    fn active_kinds(&self, g: Id<GNode>) -> Vec<i32> {
-        let mut bonds = Vec::new();
-        self.store_active_bonds(g, None, &mut bonds);
-        bonds
-            .into_iter()
-            .map(|h| self.d_nodes[self.bonds[h].d_node].kind.0)
-            .collect()
     }
 
     /// The count of the active bonds of `g` of the type `kind` (`store_all_active(kind, stack, null)`, 0x5ea880).
@@ -114,67 +92,6 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
-    }
-
-    /// The guard of `DCM2_pattern_implies_coincident(unknown_list, list)` (0x7efb70). The decompiled line 1255 of
-    /// `prune_overconstrained` gives `system_dimension_list` as the list, and the line 1931 gives null. O(n + b).
-    ///
-    /// The rule returns 0 at once if the count of the PATTERNED constraints (global data +80, from g node +56) is 0.
-    /// The two branches of the list have these steps that can write:
-    ///
-    /// - A circular pattern node with +540 not 0: the COINCIDENT of two lines, the tree of the circles, and the
-    ///   polygon after `pattern_imply_prune_angle_case_one`.
-    /// - A line with an active bond of the type 42, at a point with two or more COINCIDENT bonds to lines.
-    /// - A pattern star with a line as gact (`concentric_point` and `imply_coincidents`).
-    /// - `process_patterned_rigid_sets` (0x7ccde0) with the list: `generate_trees` (0x805cd0) makes a tree only for two
-    ///   bonds of the type 42 on the circular pattern node, or for ends in the point class of the node.
-    /// - `pattern_imply_prune_angle_case_one` (0x7e4f00) without the list: it acts only if `collect_patterned_set` of
-    ///   a point gact gives more than two nodes.
-    ///
-    /// Interpretation: the guard uses the concentric class (+152) for the point class, and it stops for each end of a
-    /// star with an active bond that is not of the type 42, because such a bond can add nodes to the patterned set.
-    ///
-    /// # Panics
-    ///
-    /// Where one of these steps can act: task B.4.
-    pub(crate) fn guard_pattern_implies_coincident(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        if partition.global_data.patterned == 0 {
-            return;
-        }
-        let acts = nodes_of(&self.g_nodes, &self.g_lists, partition.unknown)
-            .into_iter()
-            .any(|g| self.pattern_implies_coincident_can_act(g));
-        assert!(!acts, "DCM2_pattern_implies_coincident (0x7efb70) comes with task B.4");
-    }
-
-    /// The tests of [`Self::guard_pattern_implies_coincident`] for the node `g` of `unknown_list`. O(b) in the bonds
-    /// of `g` and of the ends of its stars.
-    fn pattern_implies_coincident_can_act(&self, g: Id<GNode>) -> bool {
-        let kind = self.geometry(g).kind;
-        if kind == GeometryKind::LINE {
-            return self.active_count_of_kind(g, PATTERN_STAR_D) > 0;
-        }
-        if kind != GeometryKind::CIRCULAR_PATTERN {
-            return false;
-        }
-        let int_540 = self.g_nodes[g].pattern.as_ref().map_or(0, |data| data.int_540);
-        let stars: Vec<Id<DNode>> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-            .into_iter()
-            .map(|h| self.bonds[h].d_node)
-            .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)
-            .collect();
-        if int_540 != 0 || stars.len() > 1 {
-            return true;
-        }
-        stars.into_iter().any(|d| {
-            let (gact, goth) = self.pattern_star_ends(d);
-            [gact, goth].into_iter().any(|end| {
-                self.geometry(end).kind != GeometryKind::POINT
-                    || self.concentric(end, g)
-                    || self.active_kinds(end).into_iter().any(|k| k != PATTERN_STAR_D.0)
-            })
-        })
     }
 
     /// The guard of `DCM2_imply_identical_patterns(unknown_list, system_dimension_list, patterned)` (0x7ea9a0,
@@ -349,20 +266,12 @@ pub(super) mod tests {
         let (s, _, d) = points();
         let main = s.main;
         assert!(!s.identical_pattern_diamonds(main));
-        s.guard_pattern_implies_coincident(main);
         s.guard_imply_identical_patterns(main);
         s.guard_symmetry_implies_pattern(main);
         s.guard_imply_equal_radius_pattern_diamonds(main);
         for x in star_d_nodes(&s, d) {
             s.guard_pattern_identical(x);
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_pattern_implies_coincident (0x7efb70)")]
-    fn the_pattern_implies_coincident_stops_at_a_line_with_a_pattern_star() {
-        let (s, _, _) = lines();
-        s.guard_pattern_implies_coincident(s.main);
     }
 
     #[test]

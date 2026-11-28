@@ -17,6 +17,7 @@ mod circular;
 mod diamonds;
 mod grid;
 mod identical;
+mod implies_coincident;
 pub mod pattern_2d;
 mod pattern_2d_solve;
 mod pattern_2d_star;
