@@ -23,6 +23,9 @@ use crate::system::nodes::{Bond, DNode, GNode};
 /// The limit of the external bonds of an end of chain (+3208 of `DCM2_end_of_chain`): `star_set_resolvable`
 /// (0x921840) writes 2.
 const END_OF_CHAIN_LIMIT: i32 = 2;
+/// The d node types t of an external bond that stop the count of the supports of `ladder_resolved_set_resolvable`:
+/// bit t − 15 (0x92029e). The types are 15, 24, 41, 42, 47, 48, 55, 66, 71, 73, 75, 76, and 77.
+const LADDER_SUPPORT_STOP_TYPES: u64 = 0x7508_0103_0C00_0201;
 
 /// Panic for a path of the original that no scenario reaches.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -411,6 +414,11 @@ impl<F: Application> System<F> {
     ///    (0x923c00, `pair_coupled_angles`) with the d node of the top ladder bond must be `false`.
     /// 7. The star partner of the top ladder bond and the node of the top external bond must be equivalent for the
     ///    kind (`DCM2_g_node::equivalent_by_bond_type`, 0x48ce60, `equivalent_by_set_kind`). Else the result is 0.
+    /// 8. The node of the bottom ladder bond and the node of the bottom external bond must be equivalent for the kind,
+    ///    and the two external bonds must have different d nodes.
+    /// 9. No ladder bond, from the top, can have a pattern that rejects the set (`ladder_pattern_rejects`, decompiled
+    ///    lines 184 to 293).
+    /// 10. The result is the code of the count of the supports (`ladder_support_code`, decompiled lines 294 to 371).
     ///
     /// Measured with `gdb` in `x2_comsol_pattern`: the 451 calls each give 0. 13 calls, each on a line with the kind
     /// 3 and the bond type 0, get two external bonds and one ladder bond. In each of the 13, `coupled_constraints` and
@@ -418,9 +426,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equivalent star partner in step 7: the second equivalence, the pattern stars, and the count of the
-    /// supports (decompiled lines 171 to 371) come with task B.4. Also for two or more bonds of the util stack with an
-    /// internal equal dimension or with a variable (`coupled_constraints`).
+    /// For the panics of `ladder_pattern_rejects`, and for two or more bonds of the util stack with an internal
+    /// equal dimension or with a variable (`coupled_constraints`).
     #[must_use]
     pub fn ladder_resolved_set_resolvable(&self, g: Id<GNode>, kind: i32, along: u32) -> i32 {
         if self.store_active_along(g, along, true).len() != 1 {
@@ -452,11 +459,202 @@ impl<F: Application> System<F> {
         if !self.equivalent_by_set_kind(partner, self.bonds[top_external].g_node, kind) {
             return 0;
         }
+        // Decompiled lines 171 to 182: the node of the bottom ladder bond and the node of the bottom external bond
+        // must also be equivalent, and the two external bonds must have different d nodes.
+        let (bottom_ladder, bottom_external) = (ladders[0], externals[0]);
+        let equivalent = self.equivalent_by_set_kind(
+            self.bonds[bottom_ladder].g_node,
+            self.bonds[bottom_external].g_node,
+            kind,
+        );
+        if !equivalent || self.bonds[top_external].d_node == self.bonds[bottom_external].d_node {
+            return 0;
+        }
+        if ladders
+            .iter()
+            .rev()
+            .any(|&h| self.ladder_pattern_rejects(h, &externals))
+        {
+            return 0;
+        }
+        self.ladder_support_code(g, &externals, &flagged)
+    }
+
+    /// The loop of the ladder bonds in `ladder_resolved_set_resolvable` (decompiled lines 184 to 293) for the ladder
+    /// bond `h`: `true` if the pattern of `h` makes the set not resolvable. O(n + b) for the walk of
+    /// [`Self::angle_on_path`].
+    ///
+    /// The bond must be of a star d node of a pattern star (`DCM2_h_node::pattern_star`, the type 42) with a linear
+    /// pattern node P (16). The two external bonds X (the top) and Y must start at two points. Let L and M be the
+    /// partners of X and Y.
+    ///
+    /// - If L and M are lines: the result is `true` if L and M are parallel (the class +148) or if a path with an
+    ///   ANGLE goes from the reference of P to L ([`Self::angle_on_path`]). Else the fixed infos decide.
+    /// - Else, if X and Y are DISTANCE bonds: the result is `true` if the two points are patterned by P, L and M are
+    ///   patterned by P, and the two multipliers are equal (`DCM2_g_node::patterned`, 0x7c0470).
+    ///
+    /// # Panics
+    ///
+    /// For two lines that are not parallel and have no angle path: the fixed infos of `DCM2_effectively_fixed`
+    /// (0x63ca60) and the test of their directions (0x9205db) come with task B.4. For the search of
+    /// [`Self::ladder_patterned`].
+    fn ladder_pattern_rejects(&self, h: Id<Bond>, externals: &[Id<Bond>]) -> bool {
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind.0 != 42 {
+            return false;
+        }
+        let Some(star) = self.pattern_star_of_d(d) else {
+            return false;
+        };
+        let pattern = self.star_third_node(star);
+        if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN {
+            return false;
+        }
+        let reference = self.pattern_reference(pattern);
+        let [y, x] = [externals[0], externals[1]];
+        let (gx, gy) = (self.bonds[x].g_node, self.bonds[y].g_node);
+        if self.geometry(gx).kind != GeometryKind::POINT || self.geometry(gy).kind != GeometryKind::POINT {
+            return false;
+        }
+        let (lx, ly) = (self.other_node(x), self.other_node(y));
+        if self.geometry(lx).kind == GeometryKind::LINE && self.geometry(ly).kind == GeometryKind::LINE {
+            // v44: the angle path gives its byte if it is 1, else the parallel test gives it. The fixed infos are
+            // reads only, and each of the two tests gives 0, thus a true v44 needs no fixed info.
+            if self.angle_on_path(reference, lx) || self.g_parallel(lx, ly) {
+                return true;
+            }
+            not_ported(
+                "the fixed infos of DCM2_effectively_fixed in ladder_resolved_set_resolvable",
+                0x92_05db,
+                "B.4",
+            );
+        }
+        let distances =
+            self.d_nodes[self.bonds[x].d_node].kind.0 == 0 && self.d_nodes[self.bonds[y].d_node].kind.0 == 0;
+        if !distances {
+            return false;
+        }
+        let Some(m1) = self.ladder_patterned(gx, gy, pattern) else {
+            return false;
+        };
+        self.ladder_patterned(lx, ly, pattern) == Some(m1)
+    }
+
+    /// `DCM2_g_node::patterned(b, pattern, &m, null, null, false)` (0x7c0470) of `a`: the multiplier m if `pattern`
+    /// takes `a` to `b`, else `None`. O(1) for two identical nodes.
+    ///
+    /// Two nodes with the same identity class (+144, more than 0) give the multiplier 0.
+    ///
+    /// # Panics
+    ///
+    /// For other nodes: the search `DCM2_patterned::find_int` (0x7bf140) comes with task B.4.
+    fn ladder_patterned(&self, a: Id<GNode>, b: Id<GNode>, pattern: Id<GNode>) -> Option<i32> {
+        let _ = pattern;
+        let class = self.g_nodes[a].identity_class;
+        if class > 0 && class == self.g_nodes[b].identity_class {
+            return Some(0);
+        }
         not_ported(
-            "ladder_resolved_set_resolvable with two external bonds and an equivalent star partner",
-            0x92_0002,
+            "DCM2_patterned::find_int of DCM2_g_node::patterned in ladder_resolved_set_resolvable",
+            0x7b_f140,
             "B.4",
         )
+    }
+
+    /// The found byte of `DCM2_angle_on_path(from, to, flags)` (0x918fe0): `true` if a walk from `from` gets to `to`
+    /// through an ANGLE (the type 1). O(n + b) for the nodes of the walk and their active bonds.
+    ///
+    /// The walk flags each node that it visits, and it does not go to a flagged node. From a node, each active bond
+    /// (from the head) to a node with no flag continues the walk (`find_path`) if its d node is an ANGLE.
+    /// If that walk gets to `to`, the byte becomes 1 and the walk stops. Else a d node with the identity bit (bit 0 of
+    /// +296), a PARALLEL, or a PERPENDICULAR continues the walk, and a walk that gets to `to` stops the walk with no
+    /// change of the byte. The start node `from = to` gives 0.
+    #[must_use]
+    pub fn angle_on_path(&self, from: Id<GNode>, to: Id<GNode>) -> bool {
+        let mut flagged = HashSet::from([from]);
+        let mut found = false;
+        if from != to {
+            self.find_angle_path_bonds(from, to, &mut flagged, &mut found);
+        }
+        found
+    }
+
+    /// `DCM2_angle_on_path::find_path(g)` (0x919290): flag `g`, then `true` if `g` is the target or if a bond of
+    /// `g` continues the walk to the target. O(n + b).
+    fn find_angle_path(&self, g: Id<GNode>, to: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, found: &mut bool) -> bool {
+        flagged.insert(g);
+        g == to || self.find_angle_path_bonds(g, to, flagged, found)
+    }
+
+    /// The loop of the active bonds of `g` in the constructor and in `find_path` of `DCM2_angle_on_path`. O(n + b).
+    fn find_angle_path_bonds(
+        &self,
+        g: Id<GNode>,
+        to: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        found: &mut bool,
+    ) -> bool {
+        for h in self.active_bonds(g) {
+            let other = self.other_node(h);
+            if flagged.contains(&other) {
+                continue;
+            }
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            let (kind, identity) = (node.kind.0, node.flags & 1 != 0);
+            if kind == 1 && self.find_angle_path(other, to, flagged, found) {
+                *found = true;
+                return true;
+            }
+            if (identity || matches!(kind, 4 | 5)) && self.find_angle_path(other, to, flagged, found) {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// The count of the supports at the end of `ladder_resolved_set_resolvable` (decompiled lines 294 to 371): the
+    /// code 10 or 0. O(e) for the e external bonds.
+    ///
+    /// Each external bond from the top gives 0 if its d node is a CONCENTRIC or a type of
+    /// [`LADDER_SUPPORT_STOP_TYPES`], if its partner has the flag of the sets (`flagged`), if its d node is a
+    /// `DCM2_directed_d_node` (bit 0 of v node +228), or if its d node has help points and its partner is an alias
+    /// parametric. Else its rows (`n_constraints`) add to the angle rows (slot 204 gives `true`) or to the other rows.
+    ///
+    /// A line gives 0 for more than one angle row, and the code 10 for two rows in sum. A point or a circle (the types
+    /// 0, 2, and 12) gives 10 for two other rows. With no angle row, `solving_for_foa` gives 0: it is false in the
+    /// port.
+    fn ladder_support_code(&self, g: Id<GNode>, externals: &[Id<Bond>], flagged: &HashSet<Id<GNode>>) -> i32 {
+        let (mut angle_rows, mut rows) = (0, 0);
+        for &h in externals.iter().rev() {
+            let d = self.bonds[h].d_node;
+            let t = self.d_nodes[d].kind.0;
+            let stop_type = u32::try_from(t - 15).is_ok_and(|b| b <= 62 && LADDER_SUPPORT_STOP_TYPES >> b & 1 != 0);
+            if t == 2 || stop_type {
+                return 0;
+            }
+            let partner = self.other_node(h);
+            let directed = matches!(
+                self.d_nodes[d].directed_class,
+                Some(crate::system::directed::DirectedClass::Directed { .. })
+            );
+            if flagged.contains(&partner)
+                || directed
+                || (self.n_help_points(d) > 0 && self.an_alias_parametric(partner))
+            {
+                return 0;
+            }
+            if self.d_angle(d) {
+                angle_rows += self.d_rows(d);
+            } else {
+                rows += self.d_rows(d);
+            }
+        }
+        match self.geometry(g).kind.0 {
+            1 if angle_rows > 1 => 0,
+            1 if angle_rows + rows == 2 => 10,
+            0 | 2 | 12 if rows == 2 => 10,
+            _ => 0,
+        }
     }
 
     /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0) of the util stack `bonds` (the top is the last item).
