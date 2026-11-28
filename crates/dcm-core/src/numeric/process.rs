@@ -359,7 +359,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
+    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
     /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, e records (task B.2), and the panics of the
     /// steps.
     pub fn process_for_compute(
@@ -384,10 +384,7 @@ impl<F: Application> System<F> {
         self.remove_equivalences(s);
         let _ = self.prune_equivalences(s);
         self.initialise_rigid_centres(s);
-        assert!(
-            !limited,
-            "limit_dofs (process_for_compute, 0xac8e20) is not in the slice"
-        );
+        let limit = limited && self.attempt_limited_dof_pass(s) && self.limit_dofs(s);
         let mut angle_scales = vec![1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         for j in 0..s.fixed.len() {
@@ -461,7 +458,108 @@ impl<F: Application> System<F> {
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
         }
         s.side = s.m.max(s.n);
-        (true, false)
+        (true, limit)
+    }
+
+    /// `DCM2_subdiagram::limit_dofs(g)` (0xab3e10) for the single member g of `s` (`attempt_limited_dof_pass`): fix
+    /// the freedoms of g that its constraints leave free, with the fixed type 2. The result is `true` if the
+    /// function limited the freedoms. O(m) in the v records.
+    ///
+    /// With k the components of the record (+48):
+    ///
+    /// 1. A circle (type 2) with no radial constraint and two constraints or less gets the fixed component 2. The
+    ///    types 8 and 9 with fewer constraints (`n_constraints(true)`) than k have their own cases. A geometry that is
+    ///    not an alias parametric (`an_alias_parametric`) gives `false`.
+    /// 2. The count c starts with the fixed components from 2 to k − 1, and each component i of them marks f\[i\].
+    ///    Each v record adds: an r node 1 (f\[3\] for the type 10, MAJOR_RADIUS, else f\[4\]), an angle d node 1
+    ///    (f\[2\]), and each other d node its rows (+248). A d node with the bit 4 of +296 collects its ends.
+    /// 3. With c ≥ k (no rigid copy and no other member), the result is `false`.
+    /// 4. For k > 3: if c < k and f\[2\] is clear, the angle component gets the fixed type 2 and c increases by 1. If c
+    ///    plus the number of the clear flags f\[3\] and f\[4\] is not more than k, each radius with a clear flag gets the
+    ///    fixed type 2 (first the component 3) and the result is `true`. Else the result is `true` only if the angle
+    ///    got the fixed type. This is the data flow of the decompiled lines 177 to 247 (the labels 39, 41, 60, and 61)
+    ///    with the variables v31, v32, and v34 resolved.
+    ///
+    /// # Panics
+    ///
+    /// For a circle (`n_radial_constraints`), for the types 8 and 9, for more than one member, for a d node with the
+    /// bit 4 of +296 (the other members of the step 5), and for a record with k ≤ 3 (task N.3).
+    pub fn limit_dofs(&self, s: &mut Subdiagram) -> bool {
+        assert!(
+            s.g.len() == 1,
+            "limit_dofs (0xab3e10) of more than one member comes with task N.3"
+        );
+        let g = s.g[0].node;
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            kind != 2,
+            "n_radial_constraints of limit_dofs (0xab3e10) of a circle comes with task N.3"
+        );
+        let k = s.g[0].columns.len();
+        let constraints = usize::try_from(self.n_constraints(g, true)).unwrap_or(0);
+        assert!(
+            !(constraints < k && matches!(kind, 8 | 9)),
+            "limit_dofs (0xab3e10) of the type {kind} comes with task N.3"
+        );
+        if !self.an_alias_parametric(g) {
+            return false;
+        }
+        assert!(
+            k > 3,
+            "limit_dofs (0xab3e10) of a record with {k} components comes with task N.3"
+        );
+        // The flags f[2..5] and the count c of the fixed components and of the constraints.
+        let mut fixed = [false; 6];
+        let mut count = 0_usize;
+        for (c, flag) in fixed.iter_mut().enumerate().take(k).skip(2) {
+            *flag = s.g[0].fixed[c] != 0;
+            count += usize::from(*flag);
+        }
+        for v in &s.v {
+            match v.node {
+                VNode::R(n) => {
+                    fixed[if self.r_nodes[n].kind.0 == 10 { 3 } else { 4 }] = true;
+                    count += 1;
+                }
+                VNode::D(d) => {
+                    let node = &self.d_nodes[d];
+                    if matches!(node.kind.0, 1 | 4 | 5 | 63) {
+                        fixed[2] = true;
+                        count += 1;
+                        continue;
+                    }
+                    count += usize::try_from(node.rows).unwrap_or(0);
+                    assert!(
+                        node.flags & 4 == 0,
+                        "the bit 4 of +296 in limit_dofs (0xab3e10) comes with task N.3"
+                    );
+                }
+            }
+        }
+        // No rigid copy (slot 304) and no other member: the limit is k.
+        if count >= k {
+            return false;
+        }
+        let angle_free = count < k && !fixed[2];
+        let angle = angle_component(self.geometry(g).kind);
+        let record = &mut s.g[0];
+        if angle_free {
+            super::freedoms::set_fixed(record, angle, 2);
+            count += 1;
+        }
+        // LABEL_39, LABEL_60, and LABEL_61: the free radii fit if c plus their number is not more than k.
+        let free = usize::from(!fixed[3]) + usize::from(!fixed[4]);
+        if count + free > k {
+            // LABEL_41.
+            return angle_free;
+        }
+        if !fixed[3] {
+            super::freedoms::set_fixed(record, 3, 2);
+        }
+        if !fixed[4] {
+            super::freedoms::set_fixed(record, 4, 2);
+        }
+        true
     }
 
     /// The loop of `process_for_compute` (0xac8e20) that writes +256: the largest absolute value of the dimensions

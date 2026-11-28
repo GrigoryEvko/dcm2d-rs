@@ -925,6 +925,22 @@ mod tests {
         assert!(r[a].is_finite() && r[b].is_finite());
     }
 
+    /// `limit_dofs` of a free ellipse with one COINCIDENT: the angle and the two radii get the fixed type 2. With the
+    /// angle and the two radii fixed before, nothing changes, and the result stays `true` (LABEL_61). With one more
+    /// fixed centre component, the count reaches k and the result is `false`.
+    #[test]
+    fn limit_dofs_fixes_the_free_shape_of_an_ellipse() {
+        let (s, mut sub, _) = point_on_ellipse();
+        s.init_numerics(&mut sub);
+        assert!(s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 2, 2, 2]);
+        sub.g[0].fixed = vec![0, 0, 1, 1, 1];
+        assert!(s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 1, 1, 1]);
+        sub.v.push(sub.v[0].clone());
+        assert!(!s.limit_dofs(&mut sub));
+    }
+
     /// The side of a dimension end follows the bits 0x10 and 0x20 of its flag word.
     #[test]
     fn the_discontinuity_side_of_an_end() {

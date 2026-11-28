@@ -714,9 +714,10 @@ fn activate_passive_and_passify_active_change_the_same_bonds() {
 }
 
 /// The subdiagram of the last chance has the slots of the last chance: slot 6 (`lc_modify_transforms`) runs. The
-/// subdiagram has one member, thus the limited-dof pass applies, and the port stops at `limit_dofs`.
+/// subdiagram has one member, thus the limited-dof pass applies. `limit_dofs` of a member that is not an alias
+/// parametric gives `false`, and the port stops at the pass switch of `compute` after `process_for_compute`.
 #[test]
-#[should_panic(expected = "limit_dofs (process_for_compute, 0xac8e20)")]
+#[should_panic(expected = "the pass 1 of compute (0x762f50) after process_for_compute")]
 fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
     let (mut s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
