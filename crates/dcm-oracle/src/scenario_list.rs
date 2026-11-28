@@ -50,6 +50,7 @@ macro_rules! for_each_scenario {
             e2_variable_distance,
             g1_internal_equal_support_bond,
             g1_radius_implied_distance,
+            g1_zero_triangle_class_test,
             g7_comsol_arc,
             g7_two_points_directed_mode,
             g7_two_points_statuses_mode,

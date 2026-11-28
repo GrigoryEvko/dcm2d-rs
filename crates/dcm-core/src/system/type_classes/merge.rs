@@ -931,6 +931,11 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The mark of the types tables for the states (2, 2) and (3, 3) of [`geometries_can_be_merged`]
+/// (`DCM2_geo_2d::identical`, which compares the geometries).
+pub(crate) const IDENTICAL_GEOMETRIES_MARK: &str =
+    "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)";
+
 /// `DCM2_constrained_freedom::can_be_merged` (0x304c00) of two geometry freedoms:
 /// `DCM2_constrained_geometry::can_be_merged` (0x3033e0). The merge of the states must not be 5. O(1).
 ///
@@ -942,10 +947,7 @@ pub fn geometries_can_be_merged(a: FcState, b: FcState) -> Result<bool, String> 
         (a, b),
         (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
     ) {
-        return Err(
-            "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"
-                .to_owned(),
-        );
+        return Err(IDENTICAL_GEOMETRIES_MARK.to_owned());
     }
     Ok(a.merge(b) != FcState::Contradicted)
 }
