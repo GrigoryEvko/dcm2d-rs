@@ -102,7 +102,9 @@ use crate::loader::Error;
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
-use crate::scenario::{OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
+use crate::scenario::{
+    OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, TaskOrder, VERSION_BUFFER, WALK_BUFFER,
+};
 
 mod parametric;
 
@@ -781,6 +783,61 @@ impl Resolution for PortApp {
             },
         )
     }
+
+    fn equal_derivative_alignment(&self, d: AppPtr) -> ffi::DCM_ed_alignment {
+        let current = ffi::DCM_ed_alignment::DCM_ED_ALIGNMENT_CURRENT.0;
+        ffi::DCM_ed_alignment(self.query("equal_derivative_alignment", "DCM_ed_alignment", current, d))
+    }
+
+    fn equal_distance_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let zero = (ffi::DCM_half_space(0), ffi::DCM_half_space(0));
+        // As `dimension_half_space`: the C callback records the 0 of the library, or null for an output with no pointer.
+        self.callback(
+            "equal_distance_half_space",
+            || zero,
+            zero,
+            |state| {
+                let args = vec![state.pointer(d), state.pointer(g1), state.pointer(g2)];
+                let out = |wanted: bool| if wanted { Value::Int(0) } else { Value::Null };
+                Ok(((args, vec![out(want.0), out(want.1)], None), zero))
+            },
+        )
+    }
+
+    fn resolve_zero_diamond(
+        &self,
+        g1: AppPtr,
+        g2: AppPtr,
+        g3: AppPtr,
+        g4: AppPtr,
+        diamond: ffi::DCM_diamond_type,
+    ) -> ffi::DCM_diamond_type {
+        let default = ffi::DCM_diamond_type::DCM_ZD_DEFAULT;
+        self.callback(
+            "resolve_zero_diamond",
+            || default,
+            default,
+            |state| {
+                let mut args: Vec<Value> = [g1, g2, g3, g4].iter().map(|&g| state.pointer(g)).collect();
+                args.push(Value::Int(diamond.0.into()));
+                let answer = match app_id(g1.as_raw()).and_then(|id| state.model.answer(id, "resolve_zero_diamond")) {
+                    Some(answer) => ffi::DCM_diamond_type(
+                        answer
+                            .resolve_int("DCM_diamond_type")
+                            .map_err(|error| error.to_string())?,
+                    ),
+                    None => default,
+                };
+                Ok(((args, Vec::new(), Some(Value::Int(answer.0.into()))), answer))
+            },
+        )
+    }
 }
 
 impl GeometryOutput for PortApp {
@@ -842,6 +899,70 @@ impl GeometryOutput for PortApp {
 
     fn spline_changed(&self, g: AppPtr) {
         self.pointer_only("spline_changed", g);
+    }
+
+    fn spline_update(&self, g: AppPtr, mask: u32) {
+        self.pointer_and_mask("spline_update", g, mask);
+    }
+
+    fn conic_update(&self, g: AppPtr, mask: u32) {
+        self.pointer_and_mask("conic_update", g, mask);
+    }
+
+    fn conic_changed(&self, g: AppPtr) {
+        self.pointer_only("conic_changed", g);
+    }
+
+    fn scale_transform(&self, value: f64, g: AppPtr) {
+        self.callback(
+            "scale_transform",
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(g);
+                Ok(((vec![Value::F64(value.into()), node], Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn bi_scale_transform(&self, value1: f64, value2: f64, g: AppPtr) {
+        self.callback(
+            "bi_scale_transform",
+            || (),
+            (),
+            |state| {
+                let args = vec![Value::F64(value1.into()), Value::F64(value2.into()), state.pointer(g)];
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+
+    fn size_transform(&self, g: AppPtr, value: f64) {
+        self.callback(
+            "size_transform",
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(g);
+                Ok(((vec![node, Value::F64(value.into())], Vec::new(), None), ()))
+            },
+        );
+    }
+}
+
+impl PortApp {
+    /// The body of the callbacks with an application pointer and a mask: `spline_update` and `conic_update`, as
+    /// `misc::spline_update` of the test application records them.
+    fn pointer_and_mask(&self, name: &'static str, g: AppPtr, mask: u32) {
+        self.callback(
+            name,
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(g);
+                Ok(((vec![node, Value::Int(mask.into())], Vec::new(), None), ()))
+            },
+        );
     }
 }
 
@@ -994,6 +1115,18 @@ impl ValueOutput for PortApp {
             "equal_distance_dimension_parameter_update",
             Value::F64(value.into()),
             &[d, g1, g2],
+        );
+    }
+
+    fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
+        self.callback(
+            "winding_angle_new_value",
+            || (),
+            (),
+            |state| {
+                let node = state.pointer(d);
+                Ok(((vec![Value::F64(value.into()), node], Vec::new(), None), ()))
+            },
         );
     }
 }
@@ -1193,6 +1326,87 @@ impl Equations for PortApp {
             },
         )
     }
+
+    fn variable_dist_start_sign(&self, v: AppPtr) -> ffi::DCM_var_dist_sign {
+        let keep = ffi::DCM_var_dist_sign::DCM_VDIST_KEEP.0;
+        ffi::DCM_var_dist_sign(self.query("variable_dist_start_sign", "DCM_var_dist_sign", keep, v))
+    }
+
+    fn variable_angle_value(&self, v: AppPtr) -> (ffi::DCM_variable_angle_return, f64) {
+        let keep = (ffi::DCM_variable_angle_return::DCM_VARIABLE_ANGLE_KEEP, 0.0);
+        self.callback(
+            "variable_angle_value",
+            || keep,
+            keep,
+            |state| {
+                let node = state.pointer(v);
+                match app_id(v.as_raw()).and_then(|id| state.model.values(id, "variable_angle_value")) {
+                    Some(&[angle]) => {
+                        let answer = ffi::DCM_variable_angle_return::DCM_VARIABLE_ANGLE_VALUE;
+                        let result = Some(Value::Int(answer.0.into()));
+                        Ok(((vec![node], vec![Value::doubles(&[angle])], result), (answer, angle)))
+                    }
+                    Some(other) => Err(format!(
+                        "variable_angle_value needs one value, and the scenario gives {other:?}"
+                    )),
+                    None => Ok(((vec![node], Vec::new(), Some(Value::Int(keep.0.0.into()))), keep)),
+                }
+            },
+        )
+    }
+
+    fn equation_p_node_derivative_value(&self, e: AppPtr, p: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let fail = (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0);
+        self.callback(
+            "equation_p_node_derivative_value",
+            || fail,
+            fail,
+            |state| {
+                let args = vec![state.pointer(e), state.pointer(p), state.pointer(c)];
+                let value = coefficient(&state.model, [e, p, c])?;
+                let ok = ffi::DCM_equation_status::DCM_EQUATION_OK;
+                Ok((
+                    (args, vec![Value::doubles(&[value])], Some(Value::Int(ok.0.into()))),
+                    (ok, value),
+                ))
+            },
+        )
+    }
+
+    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+        self.bound("inequality_minimum", e)
+    }
+
+    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+        self.bound("inequality_maximum", e)
+    }
+}
+
+impl PortApp {
+    /// The body of `inequality_minimum` and `inequality_maximum`, as `misc::bound` of the test application: the bound
+    /// of the scenario, or `None` (the C result `DCM_FALSE`).
+    ///
+    /// # Panics
+    ///
+    /// If the scenario does not register the callback, because the original has no default and calls the null field.
+    fn bound(&self, name: &'static str, e: AppPtr) -> Option<f64> {
+        let unregistered = || -> Option<f64> { panic!("the scenario does not register {name}, which has no default") };
+        self.callback(name, unregistered, None, |state| {
+            let id = app(e)?;
+            match state.model.values(id, name) {
+                Some(&[value]) => Ok((
+                    (
+                        vec![Value::App(id)],
+                        vec![Value::doubles(&[value])],
+                        Some(Value::Int(1)),
+                    ),
+                    Some(value),
+                )),
+                Some(other) => Err(format!("{name} needs one value, and the scenario gives {other:?}")),
+                None => Ok(((vec![Value::App(id)], Vec::new(), Some(Value::Int(0))), None)),
+            }
+        })
+    }
 }
 
 /// Return the `N` multipliers of the patterned dimension `d` between `g1` and `g2`, as `multipliers` of [`frustum`]
@@ -1359,10 +1573,47 @@ impl Control for PortApp {
         );
     }
 
+    /// As `misc::run_multiple_tasks` of the test application: the entry first, then an entry `Call` and an entry
+    /// `Return` of `DCM_run_single_task` around each task, in the order of the scenario. Without the registration, the
+    /// default `singlethread_run_multiple_tasks` (0x5410e0) runs no task.
     fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
-        // The C runner does not register this field: the original uses its default, which runs no task.
-        let _ = (ds, tasks);
-        FOutcome::NotRegistered
+        let not_registered = || (FOutcome::NotRegistered, TaskOrder::NotImplemented);
+        let count = tasks.count();
+        let (outcome, order) = self.callback(
+            "run_multiple_tasks",
+            not_registered,
+            (FOutcome::Error, TaskOrder::NotImplemented),
+            |state| {
+                let order = state.model.task_order();
+                let outcome = match order {
+                    TaskOrder::Forward | TaskOrder::Reverse => FOutcome::Ok,
+                    TaskOrder::NotImplemented => FOutcome::NotImplemented,
+                };
+                let args = vec![state.pointer(ds), Value::Int(i64::try_from(count).unwrap_or(i64::MAX))];
+                Ok((
+                    (args, Vec::new(), Some(Value::Int((outcome as i32).into()))),
+                    (outcome, order),
+                ))
+            },
+        );
+        let indices: Vec<usize> = match order {
+            TaskOrder::Forward => (0..count).collect(),
+            TaskOrder::Reverse => (0..count).rev().collect(),
+            TaskOrder::NotImplemented => Vec::new(),
+        };
+        for index in indices {
+            self.push(Entry::Call {
+                name: "DCM_run_single_task".to_owned(),
+                args: vec![Value::Int(i64::try_from(index).unwrap_or(i64::MAX))],
+            });
+            let result = tasks.run(index);
+            self.push(Entry::Return {
+                name: "DCM_run_single_task".to_owned(),
+                out: Vec::new(),
+                result: Some(Value::Int((result as i32).into())),
+            });
+        }
+        outcome
     }
 
     fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {

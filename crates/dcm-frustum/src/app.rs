@@ -152,6 +152,20 @@ pub trait DimensionRead {
         let _ = (d, g);
         (ffi::DCM_ellipse_parameter(1), 0.0)
     }
+
+    // The dimension callbacks of task CB.X3.
+
+    /// Return the type of the value of an equal value dimension (`DCM_EQUAL`, 38). Field `equal_value_dimension_type`
+    /// (22), method 0x542d30. The original has no default: the core asks [`Control::registered_function`] before the
+    /// call, as `equal_value_dimension_type_fn_registered` (0x540e30) does.
+    ///
+    /// # Panics
+    ///
+    /// The default panics, because the original calls the null field.
+    fn equal_value_dimension_type(&self, d: AppPtr) -> ffi::DCM_d_type {
+        let _ = d;
+        panic!("the application did not register DCM_equal_value_dimension_type, which has no default")
+    }
 }
 
 /// The library asks how to resolve an ambiguous constraint: group
@@ -216,6 +230,43 @@ pub trait Resolution {
         let _ = (d, g1, g2, want);
         (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
     }
+
+    // The resolution callbacks of tasks CB.X1 thru CB.X5.
+
+    /// Return the alignment of an equal derivative. Field `equal_derivative_alignment` (33), method 0x547ff0, default
+    /// `default_equal_derivative_alignment` (0x5412b0: 2, `DCM_ED_ALIGNMENT_CURRENT`).
+    fn equal_derivative_alignment(&self, d: AppPtr) -> ffi::DCM_ed_alignment {
+        let _ = d;
+        ffi::DCM_ed_alignment::DCM_ED_ALIGNMENT_CURRENT
+    }
+
+    /// The half spaces of an equal distance. Field `equal_distance_half_space` (41), method 0x549520, default
+    /// `default_half_space` (0x541050, no effect). The outputs have the rules of [`Self::dimension_half_space`].
+    fn equal_distance_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let _ = (d, g1, g2, want);
+        (ffi::DCM_half_space(0), ffi::DCM_half_space(0))
+    }
+
+    /// Return the resolution of a zero diamond of four geometries. `diamond` is the resolution that the library
+    /// proposes. Field `resolve_zero_diamond` (32), method 0x547d90, default `default_resolve_zero_diamond` (0x541160:
+    /// 0, `DCM_ZD_DEFAULT`, with no read of `diamond`).
+    fn resolve_zero_diamond(
+        &self,
+        g1: AppPtr,
+        g2: AppPtr,
+        g3: AppPtr,
+        g4: AppPtr,
+        diamond: ffi::DCM_diamond_type,
+    ) -> ffi::DCM_diamond_type {
+        let _ = (g1, g2, g3, g4, diamond);
+        ffi::DCM_diamond_type::DCM_ZD_DEFAULT
+    }
 }
 
 /// The library asks for a property of a geometry: group [`crate::groups::Group::GeometryProperty`].
@@ -267,6 +318,39 @@ pub trait GeometryProperty {
         let _ = (copy, original);
         IDENTITY
     }
+
+    // The scaling callbacks of tasks CB.S1 thru CB.S5.
+
+    /// Return the centre of a scalable set, and the code 0 (origin), 1 (default), or 2 (specified with the geometry).
+    /// Field `scaling_centre` (14), method `get_scaling_centre` (0x550940), default `default_scaling_centre`
+    /// (0x540df0: 1, `DCM_SCALING_CENTRE_DEFAULT`, with no write). The default gives the null geometry.
+    fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
+        let _ = set;
+        (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL)
+    }
+
+    /// Return the scale direction of a set with one scale direction. Field `scale_direction` (15), method 0x5421c0,
+    /// default `default_scale_direction` (0x540e20: it writes the zero vector and gives 0,
+    /// `DCM_SCALING_DIRECTION_SPECIFIED`).
+    fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
+        let _ = set;
+        (
+            ffi::DCM_scaling_direction_return::DCM_SCALING_DIRECTION_SPECIFIED,
+            [0.0; 2],
+        )
+    }
+
+    /// Return the start value of a `DCM_DISTANCE_SIZE` geometry. Field `size_start_value` (20), method 0x549810. The
+    /// original has no default: with no function, `add_g` sends "missing frustum function" (notes section 97.5). The
+    /// core asks [`Control::registered_function`] before the call.
+    ///
+    /// # Panics
+    ///
+    /// The default panics, because the original calls the null field.
+    fn size_start_value(&self, g: AppPtr) -> f64 {
+        let _ = g;
+        panic!("the application did not register DCM_size_start_value, which has no default")
+    }
 }
 
 /// The identity 3 by 3 transform, which `default_copy_transform` (0x540eb0) writes.
@@ -302,6 +386,38 @@ pub trait GeometryOutput {
     /// method 0x545960, default 0x540f60 (no effect).
     fn spline_update(&self, g: AppPtr, mask: u32) {
         let _ = (g, mask);
+    }
+
+    // The output callbacks of tasks CB.C1, CB.C2, and CB.S3 thru CB.S5.
+
+    /// Ask the application for the new data of a conic. `mask` gives the fields of the conic data. Field
+    /// `conic_update` (85), method 0x545b10, default `default_conic_update` (0x541140, no effect).
+    fn conic_update(&self, g: AppPtr, mask: u32) {
+        let _ = (g, mask);
+    }
+
+    /// Tell the application that the library changed a conic. Field `conic_changed` (86), method 0x54dfe0, default
+    /// `default_conic_changed` (no effect).
+    fn conic_changed(&self, g: AppPtr) {
+        let _ = g;
+    }
+
+    /// Give the scale of a scalable set (the types 7 and 8). Field `scale_transform` (45), method 0x54cf70, default
+    /// `default_scale_transform` (no effect). `DCM2_gm_apply_transform` (0x5c1e40) calls it if the scale is not 1.
+    fn scale_transform(&self, value: f64, g: AppPtr) {
+        let _ = (value, g);
+    }
+
+    /// Give the two scales of a set with two scales (the type 9). Field `bi_scale_transform` (46), method 0x54cd30,
+    /// default `default_bi_scale_transform` (no effect).
+    fn bi_scale_transform(&self, value1: f64, value2: f64, g: AppPtr) {
+        let _ = (value1, value2, g);
+    }
+
+    /// Give the new value of a `DCM_DISTANCE_SIZE` geometry. Field `size_transform` (57), method 0x550770. The library
+    /// does not read the C result.
+    fn size_transform(&self, g: AppPtr, value: f64) {
+        let _ = (g, value);
     }
 }
 
@@ -526,6 +642,12 @@ pub trait ValueOutput {
     /// `equal_distance_dimension_parameter_update` (79), default 0x540fa0 (no effect).
     fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
         let _ = (value, d, g1, g2);
+    }
+
+    /// Give the solved value of a winding angle (task CB.X1). Field `winding_angle_new_value` (43), method 0x550130,
+    /// default `default_winding_angle_new_value` (0x5411a0, no effect). The library does not read the C result.
+    fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
+        let _ = (value, d);
     }
 }
 
@@ -777,6 +899,49 @@ pub trait Equations {
         let _ = (e, v, c);
         (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0)
     }
+
+    // The variable and inequality callbacks of tasks CB.V2 thru CB.V5.
+
+    /// Return the start value of the variable of an angle, and the code 0 (`DCM_VARIABLE_ANGLE_KEEP`) or 1
+    /// (`DCM_VARIABLE_ANGLE_VALUE`). Field `variable_angle_value` (offset 736), method 0x5467d0, default
+    /// `default_variable_angle_value` (0x540fc0: 0 with no write). The library writes 0.0 into the value before the
+    /// call and reads it only for the code 1 (`DCM2_variable::update_angle_start_value`, 0xb7b790).
+    fn variable_angle_value(&self, v: AppPtr) -> (ffi::DCM_variable_angle_return, f64) {
+        let _ = v;
+        (ffi::DCM_variable_angle_return::DCM_VARIABLE_ANGLE_KEEP, 0.0)
+    }
+
+    /// Return the `DCM_equation_status` and the derivative of a non-linear equation for a p node term. Field
+    /// `equation_p_node_derivative_value` (offset 792), method 0x547140, default
+    /// `default_equation_p_node_derivative_value` (`DCM_EQUATION_FAIL` with no write). The three pointers have the
+    /// sequence of [`Self::equation_derivative_value`].
+    fn equation_p_node_derivative_value(&self, e: AppPtr, p: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let _ = (e, p, c);
+        (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0)
+    }
+
+    /// Return the minimum of an inequality, or `None` if it has no minimum (the C result `DCM_FALSE`). Field
+    /// `inequality_minimum` (offset 800), method 0x5475a0. `DCM2_inequality::update_cache` (0x45cb70) calls it. The
+    /// original has no default.
+    ///
+    /// # Panics
+    ///
+    /// The default panics, because the original calls the null field.
+    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+        let _ = e;
+        panic!("the application did not register DCM_inequality_minimum, which has no default")
+    }
+
+    /// Return the maximum of an inequality, or `None` if it has no maximum. Field `inequality_maximum` (offset 808),
+    /// method 0x547780. The original has no default.
+    ///
+    /// # Panics
+    ///
+    /// The default panics, because the original calls the null field.
+    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+        let _ = e;
+        panic!("the application did not register DCM_inequality_maximum, which has no default")
+    }
 }
 
 /// The values that `DCM_value` gives during a callback of the solve.
@@ -942,6 +1107,27 @@ mod tests {
         }
         assert_eq!(q.run_multiple_tasks(AppPtr::NULL, &NoTasks), FOutcome::NotRegistered);
         q.g_status(GNodeStatus::Unknown, GNodeStatus::WellDefined, AppPtr::NULL);
+    }
+
+    impl Resolution for Quiet {}
+    impl GeometryProperty for Quiet {}
+    impl ValueOutput for Quiet {}
+
+    #[test]
+    fn the_defaults_of_the_misc_callbacks_agree_with_the_original() {
+        let (q, p) = (Quiet, AppPtr::NULL);
+        assert_eq!(q.equal_derivative_alignment(p).0, 2);
+        assert_eq!(q.equal_distance_half_space(p, p, p, (true, true)).0.0, 0);
+        assert_eq!(
+            q.resolve_zero_diamond(p, p, p, p, ffi::DCM_diamond_type::DCM_ZD_POINTS)
+                .0,
+            0
+        );
+        assert_eq!(q.scaling_centre(p), (ffi::DCM_scaling_centre_return(1), AppPtr::NULL));
+        assert_eq!(q.scale_direction(p), (ffi::DCM_scaling_direction_return(0), [0.0; 2]));
+        q.winding_angle_new_value(1.0, p);
+        let size = std::panic::catch_unwind(|| Quiet.size_start_value(AppPtr::NULL));
+        assert!(size.is_err());
     }
 
     #[test]

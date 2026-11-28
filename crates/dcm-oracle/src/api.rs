@@ -379,6 +379,10 @@ api_table! {
     /// `DCM_debug_xmit_opts2(ds, name, n, flush)` (`dimension_system::debug_xmit`, 0x3b0c20): write the debug
     /// transmit file `name`
     debug_xmit_opts2 = c"DCM_debug_xmit_opts2": fn(*mut ffi::dimension_system, *const c_char, c_int, c_int) -> c_int;
+    /// `DCM_run_single_task(ds, tasks, n)` (`dimension_system::run_single_task`, 0x3abc20): run the task `n` of the set
+    /// of tasks that the library gives to `run_multiple_tasks`
+    run_single_task = c"DCM_run_single_task":
+        fn(*mut ffi::dimension_system, *mut c_void, c_int) -> ffi::DCM_task_outcome;
 }
 
 /// The type of an array argument of the walks `DCM_get_X_of_Y` in [`DcmApi`]: an array of node pointers or of

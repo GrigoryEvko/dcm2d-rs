@@ -116,7 +116,7 @@ use crate::loader::Error;
 use crate::model::transform_shape;
 use crate::scenario::{
     DimensionSpec, EnumValue, EquationSpec, GeometrySpec, InterpolationSpec, PatternKind, PatternSpec, Profile,
-    Scenario, Shape, SplineSpec, Step, TermSpec, VariableSpec,
+    Scenario, Shape, SplineSpec, Step, TaskOrder, TermSpec, VariableSpec,
 };
 use crate::spec;
 
@@ -1145,6 +1145,8 @@ impl Importer {
             id,
             dimension,
             value: 0.0,
+            answers: BTreeMap::new(),
+            values: BTreeMap::new(),
         });
         self.variable_values.insert(id, None);
         self.callbacks(entries, children, None)?;
@@ -1161,6 +1163,7 @@ impl Importer {
             e_type: EnumValue::Name("DCM_LINEAR_EQUATION".to_owned()),
             constant: 0.0,
             terms: Vec::new(),
+            values: BTreeMap::new(),
         });
         self.callbacks(entries, children, None)?;
         self.register_node(entry, id)?;
@@ -1828,6 +1831,7 @@ pub fn import(text: &str, name: &str, description: &str) -> Result<Import, Error
             equations: importer.equations,
             steps: importer.steps,
             all_numerical: false,
+            task_order: TaskOrder::default(),
         },
         api_steps,
         edits,
@@ -2157,11 +2161,15 @@ mod tests {
                     id: 4,
                     dimension: None,
                     value: 1.5,
+                    answers: BTreeMap::new(),
+                    values: BTreeMap::new(),
                 },
                 VariableSpec {
                     id: 5,
                     dimension: Some(3),
                     value: 0.0,
+                    answers: BTreeMap::new(),
+                    values: BTreeMap::new(),
                 },
             ]
         );
@@ -2186,6 +2194,7 @@ mod tests {
                 e_type: EnumValue::Name("DCM_RIGID_LINEAR_EQUATION".to_owned()),
                 constant: 0.25,
                 terms,
+                values: BTreeMap::new(),
             }]
         );
         let last = [4, 5, 6, 7, 8].map(|id| Step::Add { id }).into_iter().chain([

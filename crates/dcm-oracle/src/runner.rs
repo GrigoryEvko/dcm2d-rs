@@ -215,6 +215,10 @@ impl<'a> Runner<'a> {
                 nodes: HashMap::new(),
             });
         });
+        let _tasks = frustum::misc::start_tasks(frustum::misc::TaskRunner {
+            run: self.api.run_single_task,
+            ds,
+        });
         let register = self.api.register_frustum_functions;
         let result = play.call("DCM_register_frustum_functions", Vec::new(), || {
             // SAFETY: `ds` is an active system, and `table` is a table of 976 bytes. The library copies it.
@@ -571,11 +575,21 @@ impl Play<'_> {
         run()
     }
 
-    /// Record the return of the last call.
+    /// Record the return of the last call that has no return. A callback can make a call with its return inside the
+    /// call, for example `DCM_run_single_task` in `run_multiple_tasks`. O(n) in the entries after the call.
     fn finish_return(&self, result: Option<Value>, out: Vec<Value>) {
         let name = with_session(|session| {
+            let mut returns = 0_usize;
             session.entries.iter().rev().find_map(|entry| match entry {
-                Entry::Call { name, .. } => Some(name.clone()),
+                Entry::Return { .. } => {
+                    returns += 1;
+                    None
+                }
+                Entry::Call { name, .. } if returns == 0 => Some(name.clone()),
+                Entry::Call { .. } => {
+                    returns -= 1;
+                    None
+                }
                 _ => None,
             })
         })

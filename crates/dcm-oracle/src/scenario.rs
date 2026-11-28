@@ -389,6 +389,14 @@ pub struct VariableSpec {
     /// The value that `variable_start_value` gives. `variable_new_value` changes it
     #[serde(default)]
     pub value: f64,
+    /// The answers of the optional query callbacks for this node, by callback name, for example
+    /// `variable_dist_start_sign`
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub answers: BTreeMap<String, EnumValue>,
+    /// The values that the callbacks with a `double` output write for this node, by callback name. With the value of
+    /// `variable_angle_value`, the callback writes it and gives `DCM_VARIABLE_ANGLE_VALUE`
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Vec<f64>>,
 }
 
 /// One parameter node (a p node) of the model.
@@ -441,6 +449,11 @@ pub struct EquationSpec {
     /// The terms. A step `add` with the id of a term adds it to the equation
     #[serde(default)]
     pub terms: Vec<TermSpec>,
+    /// The values that the callbacks with a `double` output write for this node, by callback name. With the value of
+    /// `inequality_minimum` or `inequality_maximum`, the callback writes the bound and gives `DCM_TRUE`. Without it,
+    /// the callback writes nothing and gives `DCM_FALSE`
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Vec<f64>>,
 }
 
 /// The default of [`EquationSpec::e_type`].
@@ -969,6 +982,31 @@ pub struct Scenario {
     /// the callbacks. Then `resolve_more` gives each unknown node to the numeric solver (`seek_numerical`)
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub all_numerical: bool,
+    /// What the callback `run_multiple_tasks` does with the tasks of the library, if the scenario registers it. The
+    /// default is [`TaskOrder::Forward`]
+    #[serde(default, skip_serializing_if = "TaskOrder::is_forward")]
+    pub task_order: TaskOrder,
+}
+
+/// What the callback `run_multiple_tasks` of the test application does with a set of tasks.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TaskOrder {
+    /// Run each task with `DCM_run_single_task`, from the index 0 to the last index, and give `DCM_F_OUTCOME_OK`
+    #[default]
+    Forward,
+    /// Run each task with `DCM_run_single_task`, from the last index to the index 0, and give `DCM_F_OUTCOME_OK`
+    Reverse,
+    /// Run no task and give `DCM_F_OUTCOME_NOT_IMPLEMENTED`. Then the library runs the tasks itself
+    NotImplemented,
+}
+
+impl TaskOrder {
+    /// Return `true` for the default [`TaskOrder::Forward`].
+    #[must_use]
+    pub const fn is_forward(&self) -> bool {
+        matches!(self, Self::Forward)
+    }
 }
 
 impl Scenario {

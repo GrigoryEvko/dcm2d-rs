@@ -1,0 +1,25 @@
+{
+  "name": "cb_tasks",
+  "description": "CB.X6: two partitions with the parallel mode of option 10400 (FMULTITHREAD_PARTS_MODE = 1). run_multiple_tasks runs the tasks with DCM_run_single_task from the index 0 to the last index. Points 1 and 3 are fixed.",
+  "callbacks": ["run_multiple_tasks"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 3, "point": [10.0, 0.0] },
+    { "id": 4, "point": [11.0, 0.0] }
+  ],
+  "dimensions": [
+    { "id": 5, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [1, 2] },
+    { "id": 6, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [3, 4] }
+  ],
+  "steps": [
+    { "op": "set_option2", "key": 10400, "value": 1 },
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 3 },
+    { "op": "evaluate" },
+    { "op": "set_value", "id": 5, "value": 7.0 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

@@ -41,6 +41,8 @@ unsafe extern "C" {
     fn _exit(status: c_int) -> !;
 }
 
+pub(crate) mod misc;
+
 /// The exit status of the process when the library calls an unregistered callback.
 const EXIT_UNREGISTERED: c_int = 70;
 
@@ -1560,7 +1562,8 @@ impl std::fmt::Debug for CallbackInfo {
     }
 }
 
-/// The callbacks of the application, in the sequence of the fields of `DCM_frustum_functions`.
+/// The callbacks of the application, in the sequence of the fields of `DCM_frustum_functions`, then the optional
+/// callbacks of the module `misc` (tasks CB.C1 thru CB.X6) in the sequence of their tasks.
 ///
 /// The base set (`optional: false`) holds the geometry and dimension inputs, `dimension_point`, all
 /// outputs and statuses, `erased_node`, and `integration_debug_message`. The optional queries answer with
@@ -2097,6 +2100,78 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "debug_message",
         optional: true,
         install: |t| t.debug_message = Some(debug_message),
+    },
+    // The callbacks of the conics, the splines, the variables, the inequalities, the scaling, and the others (tasks
+    // CB.C1 thru CB.X6). Refer to the module `misc`.
+    CallbackInfo {
+        name: "conic_update",
+        optional: true,
+        install: |t| t.conic_update = Some(misc::conic_update),
+    },
+    CallbackInfo {
+        name: "conic_changed",
+        optional: true,
+        install: |t| t.conic_changed = Some(misc::conic_changed),
+    },
+    CallbackInfo {
+        name: "spline_update",
+        optional: true,
+        install: |t| t.spline_update = Some(misc::spline_update),
+    },
+    CallbackInfo {
+        name: "spline_status",
+        optional: true,
+        install: |t| t.spline_status = Some(misc::spline_status),
+    },
+    CallbackInfo {
+        name: "variable_dist_start_sign",
+        optional: true,
+        install: |t| t.variable_dist_start_sign = Some(misc::variable_dist_start_sign),
+    },
+    CallbackInfo {
+        name: "variable_angle_value",
+        optional: true,
+        install: |t| t.variable_angle_value = Some(misc::variable_angle_value),
+    },
+    CallbackInfo {
+        name: "inequality_minimum",
+        optional: true,
+        install: |t| t.inequality_minimum = Some(misc::inequality_minimum),
+    },
+    CallbackInfo {
+        name: "inequality_maximum",
+        optional: true,
+        install: |t| t.inequality_maximum = Some(misc::inequality_maximum),
+    },
+    CallbackInfo {
+        name: "winding_angle_new_value",
+        optional: true,
+        install: |t| t.winding_angle_new_value = Some(misc::winding_angle_new_value),
+    },
+    CallbackInfo {
+        name: "equal_derivative_alignment",
+        optional: true,
+        install: |t| t.equal_derivative_alignment = Some(misc::equal_derivative_alignment),
+    },
+    CallbackInfo {
+        name: "equal_value_dimension_type",
+        optional: true,
+        install: |t| t.equal_value_dimension_type = Some(misc::equal_value_dimension_type),
+    },
+    CallbackInfo {
+        name: "equal_distance_half_space",
+        optional: true,
+        install: |t| t.equal_distance_half_space = Some(misc::equal_distance_half_space),
+    },
+    CallbackInfo {
+        name: "resolve_zero_diamond",
+        optional: true,
+        install: |t| t.resolve_zero_diamond = Some(misc::resolve_zero_diamond),
+    },
+    CallbackInfo {
+        name: "run_multiple_tasks",
+        optional: true,
+        install: |t| t.run_multiple_tasks = Some(misc::run_multiple_tasks),
     },
 ];
 

@@ -2451,6 +2451,7 @@ fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         equations: Vec::new(),
         steps: sketch.steps,
         all_numerical: false,
+        task_order: Default::default(),
     }
 }
 

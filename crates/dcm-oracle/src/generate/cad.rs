@@ -744,6 +744,8 @@ impl Sketch {
             id,
             dimension: Some(dimension),
             value,
+            answers: BTreeMap::new(),
+            values: BTreeMap::new(),
         });
         self.steps.push(Step::Add { id });
         id
@@ -769,6 +771,7 @@ impl Sketch {
             e_type: name("DCM_LINEAR_EQUATION"),
             constant,
             terms,
+            values: BTreeMap::new(),
         });
         id
     }
@@ -1283,6 +1286,7 @@ pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         equations: sketch.cad.equations,
         steps: sketch.steps,
         all_numerical: false,
+        task_order: Default::default(),
     }
 }
 

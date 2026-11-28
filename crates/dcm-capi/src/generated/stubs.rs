@@ -1029,22 +1029,6 @@ pub unsafe extern "C" fn DCM_register_maths_frustum_functions(
 pub unsafe extern "C" fn DCM_register_thread() {
     crate::not_implemented("DCM_register_thread")
 }
-/// `DCM_run_single_task` calls `dimension_system::run_single_task(void *, int)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_run_single_task(
-    ds: *mut ffi::dimension_system,
-    app_ptr: *mut core::ffi::c_void,
-    n: core::ffi::c_int,
-) -> ffi::DCM_task_outcome {
-    crate::not_implemented("DCM_run_single_task")
-}
 /// `DCM_set_non_algebraic` calls `dimension_system::set_non_algebraic(int)`.
 ///
 /// - Return type: the wrapper returns no value
