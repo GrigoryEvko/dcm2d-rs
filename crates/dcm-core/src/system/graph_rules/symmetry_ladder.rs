@@ -406,14 +406,35 @@ impl<F: Application> System<F> {
             next = Some(self.d_nodes[d].bonds[0]);
             result = true;
         }
-        if a3.is_some() {
+        if let Some(h3) = a3 {
             let d3 = self.bonds[ladder.first].d_node;
             assert!(
                 self.d_nodes[d3].kind != ConstraintKind::TANGENT,
                 "DCM2_imply_symmetry_tangent_ladder_alignments (0x267e90) of a TANGENT comes with task B.4"
             );
-            // `imply_parameter_relationship` (0xa98b90) gives 0 for a bond with no t node (+80), and the bonds of the
-            // port have no t node.
+            // `imply_parameter_relationship` (0xa98b90) gives 0 for a bond with no t node (+80). Only a bond on a
+            // parametric curve has a t node, and the port keeps a help parameter in the dimension data. Thus this
+            // test is wider than the test of the original: it stops if one of these nodes is a parametric curve.
+            let parametric = |g: Id<GNode>| {
+                matches!(
+                    self.geometry(g).kind,
+                    GeometryKind::ELLIPSE | GeometryKind::PARAMETRIC | GeometryKind::SPLINE | GeometryKind::CONIC
+                )
+            };
+            let pair = self.bonds[h3].pair.map(|h| self.bonds[h].g_node);
+            let ends = [
+                Some(self.bonds[h3].g_node),
+                pair,
+                Some(a1),
+                Some(a2),
+                Some(s1),
+                Some(s2),
+            ];
+            assert!(
+                !ends.into_iter().flatten().any(parametric),
+                "imply_parameter_relationship (0xa98b90) of a symmetry ladder with a parametric curve (a bond with a \
+                 t node) comes with task B.3"
+            );
         }
         if let Some(d) = rung_d {
             hits.insert(d);
