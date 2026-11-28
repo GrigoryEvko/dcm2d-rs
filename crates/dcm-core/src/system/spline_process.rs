@@ -706,7 +706,9 @@ impl<F: Application> System<F> {
     /// nodes of the CubicBezier, then of two such nodes of the second spline (interpretation from the addresses: the
     /// `InterpolationCurve`). The state 4 of `update_parametric_help_data` of the `InterpolationCurve` calls it with
     /// `a2` true for the two COINCIDENT nodes of the interior conditions (the help parameters are not locked): slot 28
-    /// is 0x61aac0, the source keeps its base and the slots 0.0, and +72 goes from 3 to 2.
+    /// is 0x61aac0, the source keeps its base and the slots 0.0, and +72 goes from 3 to 2. The output of the d node
+    /// (`DCM2_dimension_data::output`, 0x380020) also calls slot 21 for each end with a help object
+    /// (`System::output_help_points`).
     pub(crate) fn help_point_source_update(&mut self, v: super::nodes::VNode, i: usize, a2: bool) -> bool {
         let state = self.globals.apply_state;
         let data = self.data_mut(v);
