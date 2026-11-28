@@ -325,11 +325,21 @@ impl<F: Application> System<F> {
     /// Thus [`Self::two_furthest_points`] gets the flag `true`, and [`Self::transform_from_two_points`] makes T. A
     /// transform that [`Self::check_transform_consistent`] rejects gives 0.
     ///
+    /// A consistent T (0xb63f90) that is the identity (`am_i_identity(a, d)`) gives 0. Else the rotation of T
+    /// (`DCM2_transform_2d::rotation(a)`, 0xb1a6d0: `atan2(s, c)`, or 0.0 if a is more than |s| and |c|) is a rotation
+    /// if a is not more than its absolute value (`comisd` with `jbe`, thus a NaN is a rotation). A rotation with the
+    /// scale kind 0 gives 0x18000 if [`Self::check_if_has_translation`] with `a2` false gives `true`, else 0x8000
+    /// (0x18000 plus the word 0xFFFF0000, `-!v22` with `LOWORD` 0, at the decompiled label 54).
+    ///
+    /// `gdb` measured the generated CAD model of the seed 11651 (the second `re_evaluate`): four consistent transforms
+    /// with the scale kind 0 and the rotations −0.00039468386621347416 and 0.0010615600983615661, with the results
+    /// 0x18000 and 0x8000.
+    ///
     /// # Panics
     ///
     /// For a geometry that is not a point, for fewer than two points far apart (0xb64140), for a transform from two
-    /// points that fails (0xb64109), and for a consistent transform (`am_i_identity`, the rotation, and the
-    /// translation tests from 0xb63f90): task B.3.
+    /// points that fails (0xb64109), and for a consistent transform with no rotation or with a scale kind that is not
+    /// 0 (the scale tests of 0xb63fd1 and 0xb64188): task B.3.
     pub fn calculate_regenerated(&mut self, calc: &RegeneratedCalc) -> i32 {
         for &g in &calc.dependees {
             assert!(
@@ -346,10 +356,63 @@ impl<F: Application> System<F> {
             self.transform_from_two_points(&mut t, first, second, calc),
             "calculate_regenerated (0xb64109) of two points that give no transform comes with task B.3"
         );
-        if !self.check_transform_consistent(&t, calc) {
+        if !self.check_transform_consistent(&t, calc) || t.am_i_identity(calc.a, calc.d) {
             return 0;
         }
-        panic!("calculate_regenerated (0xb63f90) of a consistent transform comes with task B.3")
+        let rotation = if calc.a > t.s.abs() && calc.a > t.c.abs() {
+            0.0
+        } else {
+            d3u::maths::atan2(t.s, t.c)
+        };
+        assert!(
+            crate::branch::jbe(calc.a, rotation.abs()),
+            "calculate_regenerated (0xb63fd1) of a consistent transform with no rotation comes with task B.3"
+        );
+        assert!(
+            t.scale.kind() == 0,
+            "calculate_regenerated (0xb64188) of a consistent transform with the scale kind {} comes with task B.3",
+            t.scale.kind()
+        );
+        if self.check_if_has_translation(&t, calc) {
+            0x1_8000
+        } else {
+            0x8000
+        }
+    }
+
+    /// `DCM2_underdef_g_status_calc::check_if_has_translation(T, false, true)` (0xb635d0) of a geometry vector of
+    /// points: `true` if no point is the centre of the rotation of T. O(n) in the n points.
+    ///
+    /// 1. d becomes `maxsd(L, d)` with the linear resolution L (manager globals +88). The original writes it into the
+    ///    calculator (+40), and the caller reads no d after the call.
+    /// 2. v = −((0, 0) + (tx, ty)).
+    /// 3. With E (manager globals +104) not more than |s|: x = 1.0 if s is more than 1.0, else `maxsd(−1.0, s)`. Then
+    ///    t = `tan(asin(x) × 0.5)`, and the centre is ((−v.x) × 0.5 − v.y / (t + t), v.x / (t + t) − v.y × 0.5).
+    /// 4. Each point from index 0 (slot 50, `value(true)`, in the present state): `false` if d is more than |length(p
+    ///    − centre)| (`comisd` with `ja`). Else the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For E more than |s| (the result |v| > L, 0xb63a38, task B.3).
+    pub fn check_if_has_translation(&self, t: &Transform2d, calc: &RegeneratedCalc) -> bool {
+        let linear = self.globals.resolutions.linear;
+        let d = if linear > calc.d { linear } else { calc.d };
+        let v = (Vec2::new(0.0, 0.0) + Vec2::new(t.tx, t.ty)) * -1.0;
+        assert!(
+            crate::branch::jbe(self.globals.resolutions.relative, t.s.abs()),
+            "check_if_has_translation (0xb63a38) of a transform with no sine comes with task B.3"
+        );
+        let x = if t.s > 1.0 {
+            1.0
+        } else {
+            crate::system::prepare::maxsd(-1.0, t.s)
+        };
+        let half = d3u::maths::tan(d3u::maths::asin(x) * 0.5);
+        let two = half + half;
+        let centre = Vec2::new((-v.x) * 0.5 - v.y / two, v.x / two - v.y * 0.5);
+        calc.dependees
+            .iter()
+            .all(|&g| crate::branch::jbe(d, (self.dependee_point(g) - centre).length().abs()))
     }
 
     /// `DCM2_underdef_g_status_calc::get_two_furthest_points(&A, &B, null, true)` (0xb63ab0) of a geometry vector of
@@ -698,13 +761,66 @@ mod tests {
         assert_eq!(s.globals.apply_state, ApplyState(0), "the reads put the state back");
     }
 
+    /// Give each point the jiggled value of a rotation by the angle `theta` about `centre` (slot 2).
+    fn rotate_about(s: &mut System<TestApp>, points: &[Id<GNode>], theta: f64, centre: Vec2) {
+        let (c, sn) = (d3u::maths::cos(theta), d3u::maths::sin(theta));
+        let moved = Vec2::new(c * centre.x - sn * centre.y, sn * centre.x + c * centre.y);
+        for &g in points {
+            let geometry = s.g_nodes[g].geometry;
+            s.geometries[geometry].slots.slots[2] = Transform2d {
+                c,
+                s: sn,
+                tx: centre.x - moved.x,
+                ty: centre.y - moved.y,
+                ..Transform2d::IDENTITY
+            };
+        }
+    }
+
     #[test]
-    #[should_panic(expected = "calculate_regenerated (0xb63f90) of a consistent transform")]
-    fn a_consistent_transform_stops() {
+    fn a_consistent_transform_with_no_move_gives_no_bit() {
         let (mut s, _, g, points) = processed();
         s.set_node_status(points[1], UNDER_DEF);
         s.g_nodes[points[1]].underdefined = 16;
-        let _ = s.regenerated_underdefined_statuses(g, AT, false, D, D);
+        assert_eq!(
+            s.regenerated_underdefined_statuses(g, AT, false, D, D),
+            UNDERDEFINED_DEPENDEE
+        );
+    }
+
+    #[test]
+    fn a_rotation_gives_the_bits_of_its_centre() {
+        // The centre of the rotation is the first control point: the label 54 gives 0x8000. Else 0x18000.
+        let (mut s, _, g, points) = processed();
+        s.set_node_status(points[1], UNDER_DEF);
+        s.g_nodes[points[1]].underdefined = 16;
+        rotate_about(&mut s, &points, 0.001, Vec2::new(0.0, 0.0));
+        assert_eq!(
+            s.regenerated_underdefined_statuses(g, AT, false, D, D),
+            UNDERDEFINED_DEPENDEE | 0x8000
+        );
+        rotate_about(&mut s, &points, 0.001, Vec2::new(10.0, 10.0));
+        assert_eq!(
+            s.regenerated_underdefined_statuses(g, AT, false, D, D),
+            UNDERDEFINED_DEPENDEE | 0x1_8000
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "check_if_has_translation (0xb63a38) of a transform with no sine")]
+    fn a_translation_with_no_sine_stops() {
+        let (s, _, _, points) = processed();
+        let calc = RegeneratedCalc {
+            d: D,
+            a: D,
+            at: AT,
+            dependees: points,
+        };
+        let t = Transform2d {
+            tx: 1.0,
+            ..Transform2d::IDENTITY
+        };
+        let _ = s.check_if_has_translation(&t, &calc);
     }
 
     #[test]

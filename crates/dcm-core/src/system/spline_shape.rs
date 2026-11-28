@@ -71,10 +71,12 @@ impl<F: Application> System<F> {
     /// Only `compute_in_steps_inner` (0x64c450) writes a step count that is not 0, and the port has no such function.
     /// Thus +2756 is 0.
     ///
+    /// `gdb` measured the generated CAD model of the seed 11651: the calls from `compute_root` in the states 4 and 2
+    /// call `update_parametric_help_data`, and the calls in the state 12 do not.
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline (a conic, task B.3), for the apply states 12 and 13, and for the stops of
-    /// the called functions.
+    /// For a geometry that is not a spline (a conic, task B.3), and for the stops of the called functions.
     pub(crate) fn regenerate_during_compute(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
         if self.geometry(g).kind != GeometryKind::SPLINE {
             not_ported("regenerate_during_compute of a conic", 0x8f_d980);
@@ -84,13 +86,7 @@ impl<F: Application> System<F> {
             return false;
         }
         self.zero_transform(g);
-        if a1 {
-            if matches!(self.globals.apply_state.0, 12 | 13) {
-                not_ported(
-                    "regenerate_during_compute in the apply state 12 or 13 (no update_parametric_help_data)",
-                    0x8f_dc0e,
-                );
-            }
+        if a1 && !matches!(self.globals.apply_state.0, 12 | 13) {
             self.update_parametric_help_data(g);
         }
         true
@@ -275,7 +271,8 @@ impl<F: Application> System<F> {
     /// Each bond of `g` (the list +168), in the sequence of the list, with a d node that has a help point
     /// (`n_help_points`, 0x386750: an end with a help object):
     ///
-    /// 1. With the byte "use best code" (manager globals +19) or option 17703: slot 201 of the d node.
+    /// 1. With the byte "use best code" (manager globals +19) or option 17703: slot 201 of the d node with the bond, if
+    ///    the bond has no t node (+80): refer to [`Self::d_update_parametric_help_data`].
     /// 2. Else, in the states 2, 5, 6, 7, 8, 9, 12, and 13: [`Self::dimension_update_parameters`]`(true, false)`, then
     ///    [`Self::restrict_help_point_to_limits`] with `true` and with `false`.
     /// 3. Else: [`Self::dimension_update_parameters`]`(true, true)`.
@@ -289,7 +286,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the step 1 and for a split child (no scenario reaches them), and for the stops of the called functions.
+    /// For a split child (no scenario reaches it), and for the stops of the called functions.
     pub(crate) fn update_parametric_help_data(&mut self, g: Id<GNode>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
@@ -297,11 +294,8 @@ impl<F: Application> System<F> {
                 continue;
             }
             if self.globals.use_best_code || self.globals.options.flag(STATUSES_MODE) {
-                not_ported(
-                    "slot 201 of the d node (DCM2_d_node::update_parametric_help_data, 0x4021c0) in \
-                     update_parametric_help_data",
-                    0x8f_d80d,
-                );
+                self.d_update_parametric_help_data(d, h);
+                continue;
             }
             let v = VNode::D(d);
             if jiggled_parameter_state(self.globals.apply_state) {
@@ -314,6 +308,37 @@ impl<F: Application> System<F> {
         }
         if self.split_nodes.parent.values().any(|&parent| parent == g) {
             not_ported("update_parametric_help_data of the split children", 0x8f_d916);
+        }
+    }
+
+    /// `DCM2_d_node::update_parametric_help_data(h)` (slot 201, 0x4021c0) of the d node `d` with its bond `h`. O(1).
+    ///
+    /// An angle (slot 105, [`Self::d_an_angle`]) does nothing. Else the end of `h` (the end 0 for the first bond +120,
+    /// else the end 1) with a help object gets `DCM2_dim_end::update_my_hp_cache(true)` (0x389af0): with no bit 3 of
+    /// +36 and a help object that is not locked (+28 and +32 are not 1), slot 1 of the dimension data
+    /// ([`Self::update_hp_cache`]) with `true`.
+    ///
+    /// `gdb` measured the generated CAD model of the seed 11651 (the clamped spline of four control g nodes, the state
+    /// 4 of the `evaluate` and of the `re_evaluate`): the two implied COINCIDENT nodes of the spline, each with the
+    /// bond of the end 0, and a locked help parameter (+28 is 1). Thus `update_my_hp_cache` makes no call.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::update_hp_cache`].
+    pub(crate) fn d_update_parametric_help_data(&mut self, d: Id<DNode>, h: Id<Bond>) {
+        if self.d_an_angle(d) {
+            return;
+        }
+        let i = usize::from(self.d_nodes[d].bonds[0] != h);
+        let v = VNode::D(d);
+        let data = self.data(v);
+        let (mask, locked) = match (data.parameters[i], &data.vectors[i]) {
+            (Some(end), _) => (end.mask, end.help.locked()),
+            (None, Some(end)) => (end.mask, end.locked()),
+            (None, None) => return,
+        };
+        if mask & 8 == 0 && !locked {
+            self.update_hp_cache(v, i, true);
         }
     }
 
@@ -625,11 +650,27 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "slot 201 of the d node")]
-    fn the_help_data_with_the_best_code_stops() {
+    fn the_help_data_with_the_best_code_keeps_a_locked_end() {
+        // Slot 201 refreshes only an end that is not locked: the locked ends of the implied COINCIDENT nodes of a
+        // clamped spline do not change (measured in the CAD model of the seed 11651).
         let (mut s, g, _, _) = processed();
         s.globals.use_best_code = true;
+        let coincidents: Vec<_> = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .filter(|&d| s.d_nodes[d].kind == crate::model::kinds::ConstraintKind::COINCIDENT)
+            .collect();
+        assert_eq!(coincidents.len(), 2);
+        let locked: Vec<_> = coincidents.iter().map(|&d| s.d_nodes[d].data).collect();
+        assert!(
+            locked
+                .iter()
+                .all(|data| data.parameters[0].is_some_and(|end| end.help.locked()))
+        );
         s.update_parametric_help_data(g);
+        let after: Vec<_> = coincidents.iter().map(|&d| s.d_nodes[d].data).collect();
+        assert_eq!(after, locked);
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
