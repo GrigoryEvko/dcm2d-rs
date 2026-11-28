@@ -463,23 +463,6 @@ pub unsafe extern "C" fn DCM_equal_distance_help_point(
 ) {
     crate::not_implemented("DCM_equal_distance_help_point")
 }
-/// `DCM_help_point` calls `dimension_system::help_point(g_node *, d_node *, double *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_help_point(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    dn: *mut ffi::d_node,
-    values: *mut f64,
-) {
-    crate::not_implemented("DCM_help_point")
-}
 /// `DCM_move_to_set` calls `dimension_system::move_to_set(g_node *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL

@@ -846,8 +846,9 @@ pub struct Prepared {
     outputs: Vec<Output>,
 }
 
-/// The double that each output buffer holds at the start.
-const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
+/// The double that each output buffer holds at the start. A value that the function does not write shows in the log as
+/// this value.
+pub const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
 
 /// Make the arguments of a call of `spec` with the arguments `args` of a valid step (refer to [`validate`]).
 /// `node(id, letter)` gives the node pointer of a scenario id, and `value(pointer)` gives the log value of a pointer.
