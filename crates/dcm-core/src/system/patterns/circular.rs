@@ -270,6 +270,7 @@ impl<F: Application> System<F> {
     /// of its dimension data, with `fabs` for a type t whose bit t − 27 of 0x14001E0001007 is clear. O(1).
     #[must_use]
     pub(crate) fn r_solved_value(&self, r: Id<RNode>) -> f64 {
+        self.stop_at_directed_r_override(r, 95);
         let node = &self.r_nodes[r];
         let value = node.data.value();
         let signed = u32::try_from(node.kind.0 - 27).is_ok_and(|bit| bit <= 0x30 && SIGNED_R_TYPES >> bit & 1 != 0);

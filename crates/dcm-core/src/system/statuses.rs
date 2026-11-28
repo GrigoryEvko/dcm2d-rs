@@ -281,7 +281,8 @@ impl<F: Application> System<F> {
     ///
     /// t0 is the t status at +216, and tA is 2 for `at` = 0, else the t status of the slot S(at). The thresholds
     /// come from [`dist_ang_thresholds`] with (a3, f). Slot 126 (`regenerated_anywhere`) and the offset path of
-    /// slot 12 of the node data give false for a point, a line, and a circle.
+    /// slot 12 of the node data give false for a point, a line, and a circle. A regenerated curve takes the supports
+    /// path ([`Self::regenerated_underdefined_statuses`]) with a4 = `false`, the value of slot 102.
     #[must_use]
     pub fn calculate_underdefined_statuses(
         &mut self,
@@ -302,12 +303,9 @@ impl<F: Application> System<F> {
             node.t_status[at.slot()]
         };
         let (d, a) = dist_ang_thresholds(self.globals.linear_accuracy, &self.globals.resolutions, t0, t_at, a3, f);
-        // Slot 126 (`regenerated_anywhere`, 0x5df430 of the node data) is `true` for a regenerated parametric.
-        assert!(
-            !self.a_regenerated_parametric(g, false),
-            "the supports path of calculate_underdefined_statuses (0xb4c490) of a regenerated parametric \
-             (get_supports_basic_underdef_status and calculate_regenerated) comes with task B.3"
-        );
+        if self.regenerated_anywhere(g) {
+            return self.regenerated_underdefined_statuses(g, at, false, d, a);
+        }
         self.underdefined_calculate(g, d, a, at, a5)
     }
 

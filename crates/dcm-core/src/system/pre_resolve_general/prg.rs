@@ -1,6 +1,8 @@
 //! The helper functions of `DCM2_pre_resolve_general` (0x861a20, task B.4, part x): the `prg_*` functions, the store
 //! of the active bonds of three types, and the pre-resolve of a star.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use super::{D_IDENTITY, PATTERN_STAR_BOND};
@@ -210,21 +212,35 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0) in the pre-resolve: `g` and its identicals
-    /// (`DCM2_g_node_util::stack_identicals`, 0x606310). O(b).
+    /// `DCM2_g_node::stack_all_identicals(stack)` (0x5fc4c0) in the pre-resolve: `g` and its identicals, in the
+    /// sequence of the pushes. O(k·b) for k identicals with b bonds each.
     ///
-    /// # Panics
-    ///
-    /// If a bond of `g` has an identity d node (bit 0 of +296): the walk of the identicals comes with task B.4.
+    /// The function makes a new `DCM2_auto_reset_flag` (on the flag controller of the global data) and calls
+    /// `DCM2_g_node_util::stack_identicals(g, flag, stack, null, true, true, false, false)` (0x606310): the node goes
+    /// onto the stack and gets the flag. Then each bond of its bond list (+168), from the head and also a passive bond
+    /// (a6 is true), with an identity d node (bit 0 of +296) continues on the other node of the bond if that node
+    /// does not have the flag. The arguments a7 and a8 are false, thus no `system` test and no child nodes.
     pub fn prg_stack_all_identicals(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
-        let identity = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-            .into_iter()
-            .any(|h| self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0);
-        assert!(
-            !identity,
-            "stack_identicals (0x606310) of a node with an identity bond in DCM2_pre_resolve_general comes with task B.4"
-        );
-        vec![g]
+        let mut stack = Vec::new();
+        let mut flagged = HashSet::new();
+        self.prg_stack_identicals(g, &mut flagged, &mut stack);
+        stack
+    }
+
+    /// The recursion of `DCM2_g_node_util::stack_identicals` (0x606310) for [`Self::prg_stack_all_identicals`]. The
+    /// set `flagged` is the flag of the call. O(k·b).
+    fn prg_stack_identicals(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, stack: &mut Vec<Id<GNode>>) {
+        stack.push(g);
+        flagged.insert(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.other_node(h);
+            if !flagged.contains(&other) {
+                self.prg_stack_identicals(other, flagged, stack);
+            }
+        }
     }
 
     /// `prg_propagate_keep(g, stack, from)` (0x860590). The result is `false` only when the recursion budget becomes
@@ -354,8 +370,9 @@ impl<F: Application> System<F> {
     /// 2. With n the active count of the bond list (+168, then +16) and k the number of bonds of the type 42 in the
     ///    first n bonds from the head: if n − k differs, the result is `true` if n − k of `b` is larger. Then k = 1 for
     ///    `a` and k = 2 for `b` gives `false`, and k = 2 for `a` and k = 1 for `b` gives `true`.
-    /// 3. The bonds of the type 42 with slot 107 (`satisfied(1, 0, 0)`): if their numbers differ, the result is `true`
-    ///    if the number of `b` is larger.
+    /// 3. The bonds of the type 42 of the same first n bonds with slot 107 (`satisfied(1, 0, 0)`,
+    ///    [`Self::star_satisfied`]), for `a` and then for `b`: if their numbers differ, the result is `true` if the
+    ///    number of `b` is larger (decompiled lines 158 thru 206).
     /// 4. With p = slot 169 (`value(true)`) of the geometry, read for `a` and then `b` (once for x and once for y):
     ///    `a.x > b.x` gives `true`, then `b.x > a.x` gives `false`, and the same for y (`comisd` with `ja`, thus a NaN
     ///    goes to the next test).
@@ -363,8 +380,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a bond of the type 42 (step 3, task B.4), and as `creation_number` for a geometry with a type bit of
-    /// 0xA703800 (task B.5).
+    /// As [`Self::star_satisfied`], and as `creation_number` for a geometry with a type bit of 0xA703800 (task B.5).
     #[must_use]
     pub fn prg_order(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let (int_a, int_b) = (self.g_nodes[a].number, self.g_nodes[b].number);
@@ -391,10 +407,17 @@ impl<F: Application> System<F> {
         if k_b == 1 && k_a == 2 {
             return true;
         }
-        assert!(
-            k_a == 0 && k_b == 0,
-            "the satisfied pattern stars (slot 107 of the type 42) of prg_order_fn (0x85fe20) come with task B.4"
-        );
+        let satisfied = |bonds: &[Id<Bond>]| -> usize {
+            bonds
+                .iter()
+                .map(|&h| self.bonds[h].d_node)
+                .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_BOND && self.star_satisfied(d))
+                .count()
+        };
+        let (s_a, s_b) = (satisfied(&bonds_a), satisfied(&bonds_b));
+        if s_a != s_b {
+            return s_b > s_a;
+        }
         let view = self.bond_globals().view;
         let value = |g: Id<GNode>| self.bond_geometry(g).value(&view);
         let (xa, xb) = (value(a).x, value(b).x);

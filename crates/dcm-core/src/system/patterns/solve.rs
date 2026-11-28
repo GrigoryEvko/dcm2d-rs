@@ -288,6 +288,7 @@ impl<F: Application> System<F> {
         if self.r_nodes[r].s_status[k] != crate::system::resolve::RESOLVED {
             return TStatus::Exact;
         }
+        self.stop_at_directed_r_override(r, 158);
         let value = self.r_nodes[r].data.value();
         let delta = value - self.pattern_value(g, true);
         self.then_offset_1(g, delta);

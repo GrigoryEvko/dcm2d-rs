@@ -602,6 +602,7 @@ impl<F: Application> System<F> {
             node.kind.0 == PATTERN_VALUE,
             "the r node {n:?} is not the step of a pattern"
         );
+        self.stop_at_directed_r_override(n, 158);
         let view = self.bond_globals().view;
         let value = self.bond_geometry(node.g_node).pattern_value(&view);
         let residual = r_node_residual(

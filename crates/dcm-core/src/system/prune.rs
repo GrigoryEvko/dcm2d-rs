@@ -594,15 +594,17 @@ impl<F: Application> System<F> {
         self.strip_all_zero_triangles(p, fixed_ne)
     }
 
-    /// The abort test of `DCM2_strip_zero_diamonds(unknown_list, system_dimension_list, a3)` (0x37d230) for the
-    /// slice. O(n + d).
+    /// The search and the abort tests of `DCM2_strip_zero_diamonds(unknown_list, system_dimension_list, a3)` (0x37d230)
+    /// for the slice. O(n·b² + d), plus the search.
     ///
     /// If `unknown_list` is not empty, the function calls `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0,
     /// decompiled lines 31 to 113). That function counts the lines (type 1), the points (type 0), and the circles
-    /// (type 2) of `unknown_list`. It returns with no abort test if the list has no line, or no point and no circle.
-    /// If the list has points and no circle, it also returns if
-    /// `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) is false. Else it orders the zero diamonds
-    /// (`order_stacks`, 0x377810) and does one abort test at its end.
+    /// (type 2) of `unknown_list`. The type 12 is not counted: the block at 0x37d210 compares it with 2 again, and
+    /// goes to the next node. It returns with no abort test if the list has no line, or no point and no circle. If
+    /// the list has points and no circle, it also returns if `DCM2_any_po_li_coincidents_between_unfixed::any_found`
+    /// (0x419490) is false. Else the search of the module `graph_rules/zero_diamonds.rs`
+    /// ([`Self::find_all_diamonds`]) finds the zero diamonds, `order_stacks` (0x377810) does one abort test for each
+    /// zero diamond, and the function does one abort test at its end.
     ///
     /// Interpretation: `any_found` is true if a COINCIDENT d node of `dimension_list` or `system_dimension_list`
     /// connects a point and a line. Its search `do_search` (0x419030) uses the type classes, which the port does not
@@ -611,20 +613,21 @@ impl<F: Application> System<F> {
     /// three distances, and no COINCIDENT, does not get it. A model with a line, a fixed circle, a point, and no
     /// COINCIDENT gets it (the circle branch). The last two models were temporary probes, not scenario files.
     ///
-    /// Not ported: the abort tests of `order_stacks` (decompiled line 415), one for each zero diamond that
-    /// `match_triples` (0x36b930) finds. A node with a sub-list (slot 26, a set) adds its middles and ends
-    /// (`count_middles_and_ends`). The port counts it by its type, because the slice has no set. The rules that the
-    /// function does after the search are not ported, and their result is `false`.
+    /// A node with a sub-list (slot 26, a set) adds its middles and ends (`count_middles_and_ends`). The port counts it
+    /// by its type, because the slice has no set. The rules that the function does after the search are not ported,
+    /// and their result is `false`.
     ///
-    /// Measured with `gdb` in `x2_comsol_circles` (a known difference of `dcm_oracle::known`, task G.7): in the solves
-    /// at the aborts 8825 and 9620, the TANGENT triples (`find_triples`, 0x369b50) are two lines with the identity
-    /// classes 3 and 24, each tangent to the circles of the classes 28 and 29. `match_triples` gives one zero diamond.
-    /// In `order_stacks`, the fod path (`fod_calc`, 0x366210) and `possibly_fixed_or_distanced` (0x369000) put it on
-    /// the stacks of LABEL_17, then the abort test occurs. `impose_coincidents_from_stacks` (0x37bbf0) gets one entry
-    /// and gives 0 with no new d node. In that scenario, the circle loop after the search (0x37d673) sees four
-    /// COINCIDENT bonds of a circle at each of approximately 30 calls, and its third `store_all_active` (0x37d8a3)
-    /// occurs in the solves at the aborts 4113, 4790, 5625, 6398, 7180, 7955, 8827, and 9622. No `make_constraint`
-    /// (0x5f0ff0, 0x5f12d0, 0x6003f0) occurs in these solves between the search and the end of the function.
+    /// Measured with `gdb` in `x2_comsol_circles`: in the solves at the aborts 8825 and 9620, the search finds one zero
+    /// diamond of two lines tangent to two circles, `order_stacks` does its abort test, and
+    /// `impose_coincidents_from_stacks` (0x37bbf0) gives 0 with no new d node. In that scenario, the circle loop after
+    /// the search (0x37d673) sees four COINCIDENT bonds of a circle at each of approximately 30 calls, and its third
+    /// `store_all_active` (0x37d8a3) occurs in the solves at the aborts 4113, 4790, 5625, 6398, 7180, 7955, 8827, and
+    /// 9622. No `make_constraint` (0x5f0ff0, 0x5f12d0, 0x6003f0) occurs in these solves between the search and the
+    /// end of the function.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::find_all_diamonds`].
     fn strip_zero_diamonds(&mut self, p: Id<Partition>) {
         let q = &self.partitions[p];
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
@@ -643,7 +646,7 @@ impl<F: Application> System<F> {
         if circles == 0 && !self.point_line_coincident(p) {
             return;
         }
-        self.user_abort(false);
+        let _impose = self.find_all_diamonds(p, &nodes);
     }
 
     /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in

@@ -71,6 +71,7 @@ impl<F: Application> System<F> {
             Some(DirectedClass::Directed {
                 original,
                 supports: [Some(s1), Some(s2)],
+                ..
             }) => (original, [s1, s2]),
             other => panic!("a directed d node with two supports, not {other:?}"),
         }
