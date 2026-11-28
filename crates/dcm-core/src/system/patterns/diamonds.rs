@@ -1,11 +1,11 @@
 //! `DCM2_pattern_diamonds(unknown_list, dimension_list, system_dimension_list, patterned)` (0x7e2030, decompiled line
 //! 1219 of `prune_overconstrained`): the implied PATTERNED constraints of the pattern diamonds (task B.4).
 //!
-//! The port has the paths that `gdb` measured in `x2_comsol_pattern` (87 calls, each with the result 0, no d node, and no
+//! The port has the paths that `gdb` measured in `x2_comsol_pattern` (29 calls, each with the result 0, no d node, and no
 //! abort callback):
 //!
-//! - 62 calls with the count 0 of the PATTERNED constraints return at once.
-//! - In 25 calls, each pattern node gets its tree and grid. Each d node of the type 42 of a pattern node gets slot 253
+//! - 20 calls with the count 0 of the PATTERNED constraints return at once.
+//! - In 9 calls, each pattern node gets its tree and grid. Each d node of the type 42 of a pattern node gets slot 253
 //!   (`add_implied_parallel`, always 0). Most patterns are directed distance patterns, which have no diamond search.
 //! - In 5 calls (the aborts 4327, 5959, 8023, 10226, and 12316 of the record), one linear pattern goes into the diamond
 //!   search. Four pairs (X, Y) pass the first tests. For each pair, `grid_number(X)` is −1, `mult(X, Y)` is false, X is
@@ -16,6 +16,13 @@
 //!
 //! Each branch that the scenario does not reach is a named panic. The rule makes no constraint in the port, thus its
 //! result is always `false`.
+//!
+//! Open item (task B.4, part p): the port stops before the rule, at the zero triangle of the abort 3926 (types tables
+//! with the mark of the geometry type 16). With a local pass of that stop, the call at the abort 4327 differs from the
+//! original: the first pattern node of the port has 8 star d nodes and no directed distance pattern, but in the
+//! original it has 1 star d node, and the two pattern nodes after it are directed distance patterns with 1 star d node
+//! each. The port then stops at the PARALLEL of slot 253. A probable cause is the teardown of the internal pattern
+//! nodes and their stars between the solves, which the port does not have.
 
 use dcm_frustum::app::Application;
 
@@ -53,13 +60,19 @@ impl<F: Application> System<F> {
     /// 3. The d nodes of the type 42 of the full bond list of the pattern node go to a stack. For each one, if the
     ///    pattern of the star is not a directed distance pattern ([`Self::directed_distance_pattern`]) and its gact is
     ///    a point or a line, the diamond search ([`Self::pattern_diamond_search`]). Then slot 253
-    ///    ([`Self::pattern_add_implied_parallel`]), whose result the rule does not read.
+    ///    (`DCM2_pattern_d_node::add_implied_parallel(system_dimension_list, false, null, true, 0, false)`, 0x7be2d0,
+    ///    the call at 0x7e241c), whose result the rule does not read. Slot 253 gives 0 in each measured call, thus the
+    ///    port does its tests ([`Self::pattern_implied_parallel_ends`]), and a PARALLEL is a named panic.
     /// 4. The tail ([`Self::pattern_diamond_circles`]).
-    pub(crate) fn pattern_diamonds(&mut self, p: Id<Partition>) -> bool {
+    ///
+    /// # Panics
+    ///
+    /// For a PARALLEL of slot 253, and in the branches of the search and the tail that no scenario reaches (task B.4).
+    pub(crate) fn pattern_diamonds(&self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.patterned == 0 {
             return false;
         }
-        let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let unknown = self.partitions[p].unknown;
         let patterns: Vec<Id<GNode>> = nodes_of(&self.g_nodes, &self.g_lists, unknown)
             .into_iter()
             .filter(|&g| {
@@ -82,7 +95,11 @@ impl<F: Application> System<F> {
                 if !self.directed_distance_pattern(ends.pattern) && self.geometry(ends.gact).kind.0 <= 1 {
                     self.pattern_diamond_search(ends, &tree, &grid);
                 }
-                self.pattern_add_implied_parallel(d, system);
+                assert!(
+                    self.pattern_implied_parallel_ends(d).is_none(),
+                    "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds \
+                     (0x7e2030) comes with task B.4"
+                );
             }
             self.pattern_diamond_circles(&tree);
         }
@@ -366,21 +383,18 @@ mod tests {
 
     #[test]
     fn the_rule_with_two_points_makes_no_parallel_and_gives_false() {
-        let (mut s, _, _) = points();
+        let (s, _, _) = points();
         let before = count(&s, ConstraintKind::PARALLEL);
         assert!(!s.pattern_diamonds(s.main));
         assert_eq!(count(&s, ConstraintKind::PARALLEL), before);
     }
 
-    /// The ends of the star of [`lines`] are lines, thus slot 253 makes the PARALLEL. The make reads the direction of
-    /// the first line, which the model does not have (the geometries of the ends stay points).
     #[test]
-    #[should_panic(expected = "line_direction (slot 52) of a geometry that is not a line")]
-    fn the_rule_makes_the_implied_parallel_of_two_lines() {
-        let (mut s, _, d) = lines();
-        let star = s.d_nodes[d].star.expect("the PATTERNED d node has its star");
-        let third = s.star_d_nodes(star)[2];
-        assert!(s.pattern_implied_parallel_ends(third).is_some());
+    #[should_panic(
+        expected = "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds"
+    )]
+    fn the_pattern_diamonds_stop_at_the_implied_parallel_of_two_lines() {
+        let (s, _, _) = lines();
         s.pattern_diamonds(s.main);
     }
 
@@ -396,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_distance_with_no_class_number_is_not_a_pattern_diamond() {
-        let (mut s, _, _) = distance_lines();
+        let (s, _, _) = distance_lines();
         let before = s.d_nodes.len();
         assert!(!s.pattern_diamonds(s.main));
         assert_eq!(s.d_nodes.len(), before);
