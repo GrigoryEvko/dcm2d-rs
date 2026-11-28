@@ -725,6 +725,8 @@ mod tests {
         let (mut s, p) = square();
         let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
         let main = s.main;
+        // Slot 50 (`split_marker`) of the last chance sees the marker.
+        assert!(s.lc_split_marker(marker) && !s.lc_split_marker(p[1]));
         s.erase_system_dimensions(main);
         assert!(s.clean_up_split_node(marker));
         assert!(!s.g_nodes.contains(marker));
