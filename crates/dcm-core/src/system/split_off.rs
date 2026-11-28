@@ -451,13 +451,14 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633, 22 calls): `direct_type` of `other` finds the DISTANCE
     /// cn 99 between the points cn 2 and cn 3, thus the result is 0. In `gen_1961_30` and `gen_16455_30`, the
     /// COINCIDENT between a point and a line gives 6, also from `direct_type` of `c`. In `cad_3128_30` and
-    /// `cad_3976_30`, `direct_type` of `c` finds no d node, slot 59 of the two ends is null, and the result is 0.
+    /// `cad_3976_30`, `direct_type` of `c` finds no d node, slot 59 of the two ends is null, and the result is 0. In
+    /// `gen_917_30` (the first two `DCM_re_evaluate` calls), slot 59 of the line `a` (cn 15, then the line cn 59) is
+    /// not null, thus the result is 3 and slot 59 of `b` does not occur.
     ///
     /// # Panics
     ///
     /// For two lines, and for the branches that no scenario measured: a d node of `direct_type` whose ends are not
-    /// equivalent to `a` and `b`, a COINCIDENT of `direct_type` between a point and a circle, and a slot 59 that is
-    /// not null.
+    /// equivalent to `a` and `b`, and a COINCIDENT of `direct_type` between a point and a circle.
     #[must_use]
     pub fn split_virtual_bond_type(
         &self,
@@ -498,7 +499,7 @@ impl<F: Application> System<F> {
             .find_map(|x| self.split_direct_type(s, x, a, b));
         let Some(d) = direct else {
             if self.position_only_partner(a).is_some() || self.position_only_partner(b).is_some() {
-                not_ported("virtual_bond_type with a position_only_partner (slot 59)", 0x9b_eff0);
+                return NOT_SPLITTABLE_BOND;
             }
             return 0;
         };
