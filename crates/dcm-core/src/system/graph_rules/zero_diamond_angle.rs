@@ -163,6 +163,7 @@ impl<F: Application> System<F> {
             || node.star.is_some()
             || node.rigid_star.is_some()
             || node.symmetric_pair.is_some()
+            || node.ladder_set.is_some()
             || node.chain.is_some()
             || node.part_parent.is_some()
             || node.original.is_some()

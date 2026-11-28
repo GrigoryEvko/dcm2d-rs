@@ -23,6 +23,7 @@ use super::nodes::{Bond, DNode, GNode, Geometry};
 use super::resolve::RESOLVED;
 use super::{Partition, System};
 use crate::construct::bond::BondData;
+use crate::construct::geometry::BondGeometry;
 use crate::construct::points_lines::{r_p_l, t_p_l};
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
@@ -127,6 +128,7 @@ impl<F: Application> System<F> {
     ///
     /// If `g` is a symmetric pair and the class overrides `slot`: task B.4.
     pub fn stop_at_pair_slot(&self, g: Id<GNode>, slot: u16) {
+        self.stop_at_ladder_set_slot(g, slot);
         if self.g_nodes[g].symmetric_pair.is_none() {
             return;
         }
@@ -1112,22 +1114,37 @@ impl<F: Application> System<F> {
     /// For a circle (`DCM2_t_make_radii_equal`) and an ellipse (`t_make_ee_symmetric`): task B.4. The type 12 reads
     /// the position of a circle, which is the same read.
     pub fn t_make_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>, root: i32, t: &mut Transform2d) {
-        match self.geometry(a).kind.0 {
+        self.t_make_symmetric_geometry(
+            &self.bond_geometry(a),
+            &self.bond_geometry(b),
+            &self.bond_geometry(axis),
+            root,
+            t,
+        );
+    }
+
+    /// [`Self::t_make_symmetric`] (0xadccd0) of three geometries: the geometry of a node, or a copy. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::t_make_symmetric`].
+    pub fn t_make_symmetric_geometry(
+        &self,
+        a: &BondGeometry<'_>,
+        b: &BondGeometry<'_>,
+        axis: &BondGeometry<'_>,
+        root: i32,
+        t: &mut Transform2d,
+    ) {
+        match a.kind.0 {
             0 | 12 => {
                 let view = self.bond_globals().view;
-                let p = self.bond_geometry(b).value(&view);
-                let reflected = super::rigid_star::gm_reflect(p, &self.bond_geometry(axis), &view);
-                let q = self.bond_geometry(a).value(&view);
+                let p = b.value(&view);
+                let reflected = super::rigid_star::gm_reflect(p, axis, &view);
+                let q = a.value(&view);
                 t.then_translate(reflected - q);
             }
-            1 => crate::construct::three_ended::t_make_ll_symmetric(
-                &self.bond_geometry(a),
-                &self.bond_geometry(b),
-                &self.bond_geometry(axis),
-                root,
-                t,
-                &self.bond_globals(),
-            ),
+            1 => crate::construct::three_ended::t_make_ll_symmetric(a, b, axis, root, t, &self.bond_globals()),
             2 => not_ported("DCM2_t_make_radii_equal of DCM2_t_make_symmetric", 0xad_ccd0, "B.4"),
             3 => not_ported("t_make_ee_symmetric", 0xad_ccd0, "B.4"),
             _ => {}

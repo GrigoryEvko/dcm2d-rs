@@ -888,6 +888,9 @@ impl<F: Application> System<F> {
             } else if node.symmetric_pair.is_some() {
                 // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
                 self.erase_symmetric_pair(g);
+            } else if node.ladder_set.is_some() {
+                // Slot 55 of a ladder resolved set (0xae4d80) gives 1, thus slot 37 erases it (0xae7100).
+                self.erase_ladder_set(g);
             } else if system && self.geometry(g).app.is_null() && self.g_nodes[g].pattern.is_some() {
                 // The internal linear pattern node of a directed distance with a dd alignment
                 // (`add_pattern_constraints`, 0x3bdbb0).

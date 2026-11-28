@@ -316,6 +316,10 @@ impl<F: Application> System<F> {
             self.pair_restore_graph(g);
             return;
         }
+        if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_restore_graph(g);
+            return;
+        }
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, UNDER_DEF);
             self.set_p_node_compute_statuses(g, UNDER_DEF, false);
@@ -863,6 +867,11 @@ impl<F: Application> System<F> {
                 self.g_nodes[o].symmetric_pair.is_none(),
                 "the computing object type 6 of a symmetric pair in support_propagation_transform (0x2f94e8) comes \
                  with task B.4"
+            );
+            assert!(
+                self.g_nodes[o].ladder_set.is_none(),
+                "the computing object type 7 of a ladder resolved set in support_propagation_transform (0x2f94e8) \
+                 comes with task B.4"
             );
         }
         let state = self.globals.apply_state;
@@ -1427,6 +1436,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a `DCM2_symmetric_pair` is its own compute (0xae4080).
         if self.g_nodes[g].symmetric_pair.is_some() {
             return self.symmetric_pair_compute(g, args);
+        }
+        // Slot 185 of a `DCM2_ladder_resolved_set` is its own compute (0xae5290).
+        if self.g_nodes[g].ladder_set.is_some() {
+            return self.ladder_set_compute(g, args);
         }
         // Slot 185 of a pattern node is `DCM2_pattern_node::compute` (0x79def0).
         if self.g_nodes[g].pattern.is_some() {

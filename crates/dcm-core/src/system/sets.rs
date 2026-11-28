@@ -19,6 +19,7 @@
 mod external_bonds;
 pub mod ladder;
 pub mod ladder_level;
+pub mod ladder_set;
 pub mod resolved;
 mod variable_radius;
 

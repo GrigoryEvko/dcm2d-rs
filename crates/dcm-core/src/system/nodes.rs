@@ -428,6 +428,9 @@ pub struct GNode {
     /// The data of a `DCM2_radius_freedom` (0x228 bytes, constructor 0x940fb0, vtable 0xe10570, +528 thru +549), or
     /// `None` for each other node. Refer to [`super::radius_freedom`].
     pub radius_freedom: Option<Box<super::radius_freedom::RadiusFreedomData>>,
+    /// The data of a ladder resolved set (`DCM2_ladder_resolved_set`, +528 thru +559), or `None` for each other node.
+    /// Refer to [`super::sets::ladder_set`].
+    pub ladder_set: Option<Box<super::sets::ladder_set::LadderSetData>>,
 }
 
 impl GNode {
@@ -498,6 +501,7 @@ impl GNode {
             dir_dist_line: None,
             pp_class: 0,
             radius_freedom: None,
+            ladder_set: None,
         }
     }
 }
