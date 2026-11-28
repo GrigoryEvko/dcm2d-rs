@@ -797,6 +797,61 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_spline_g_node_data::is_an_interpolation_point(point, null)` (slot 60, 0x989cd0) of the spline `g`: `true`
+    /// if `point` is a point (the type 0) and `compute_gnode` (0x6203d0) of a condition `ic_node(i)`, from 0, is the
+    /// point. `compute_gnode` gives null with no g node (+104), else `depg` with a DEPENDENCE (+152), else the g node.
+    /// O(m) in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For a split spline (`DCM2_split_child_data::ic_node`, task B.3).
+    pub(crate) fn is_an_interpolation_point(&self, g: Id<GNode>, point: Id<GNode>) -> bool {
+        if self.geometry(point).kind != crate::model::kinds::GeometryKind::POINT {
+            return false;
+        }
+        self.assert_no_split_conditions(g, "is_an_interpolation_point (0x989cd0)");
+        (0..self.spline(g).conditions.len()).any(|i| {
+            let c = self.ic_node(g, i);
+            c.g_node.map(|ic| c.dependence.map_or(ic, |h| self.other_node(h))) == Some(point)
+        })
+    }
+
+    /// `DCM2_spline_g_node_data::mark_interpolation_points_incremental()` (0x990530) of the spline `g`: if
+    /// `external_interpolation_points` (0x9903f0) gives `true` (a condition `ic_node(i)` with a g node that is not a
+    /// system node, slot 55), the g node of each condition `ic_node(i)`, from 0, gets [`Self::mark_incremental`]. O(m)
+    /// in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For a split spline (`DCM2_split_child_data::ic_node`, task B.3), and for the stops of
+    /// [`Self::mark_incremental`].
+    pub(crate) fn mark_interpolation_points_incremental(&mut self, g: Id<GNode>) {
+        self.assert_no_split_conditions(g, "mark_interpolation_points_incremental (0x990530)");
+        let m = self.spline(g).conditions.len();
+        let external = (0..m).any(|i| self.ic_node(g, i).g_node.is_some_and(|ic| !self.system_node(ic)));
+        if !external {
+            return;
+        }
+        for i in 0..m {
+            if let Some(ic) = self.ic_node(g, i).g_node {
+                self.mark_incremental(ic);
+            }
+        }
+    }
+
+    /// Stop at the conditions of a split child: slot 14 (+112) of the g node gives a `DCM2_split_child_data`, and
+    /// `n_interp_conditions` and `ic_node` read its parent (task B.3). O(n) in the split nodes.
+    ///
+    /// # Panics
+    ///
+    /// For a spline that is a split child.
+    fn assert_no_split_conditions(&self, g: Id<GNode>, function: &str) {
+        assert!(
+            !self.split_nodes.parent.contains_key(&g),
+            "DCM2_split_child_data::ic_node in {function} of a split spline comes with task B.3"
+        );
+    }
+
     /// `DCM2_spline_g_node_data::ic_node(i)` (0x9897b0) of the spline `g`: the condition with the index i (the array
     /// +352). O(m) in the m conditions.
     ///
@@ -1823,6 +1878,38 @@ mod tests {
         let (mut s, g) = processed();
         assert!(s.spline(g).fast_solver.is_some());
         let _ = s.apply_shape_change(g, true, 0, true, true);
+    }
+
+    #[test]
+    fn the_points_of_the_conditions_are_interpolation_points_and_get_the_incremental_mark() {
+        use crate::system::drag_compute::G_INCREMENTAL;
+        let (mut s, g) = processed();
+        let points: Vec<_> = s.spline(g).conditions.iter().filter_map(|c| c.g_node).collect();
+        assert!(points.iter().all(|&point| s.is_an_interpolation_point(g, point)));
+        assert!(!s.is_an_interpolation_point(g, g));
+        s.mark_interpolation_points_incremental(g);
+        assert!(points.iter().all(|&point| s.g_nodes[point].flags & G_INCREMENTAL != 0));
+        assert_eq!(s.g_nodes[g].flags & G_INCREMENTAL, 0);
+    }
+
+    #[test]
+    fn the_incremental_mark_of_a_spline_marks_the_resolved_list() {
+        use crate::system::drag_compute::G_INCREMENTAL;
+        let (mut s, g) = processed();
+        let p = s.partition_of(g);
+        let points: Vec<_> = s.spline(g).conditions.iter().filter_map(|c| c.g_node).collect();
+        let resolved = s.partitions[p].resolved;
+        for &point in &points[1..] {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, point, Some(resolved), None);
+        }
+        s.mark_incremental(g);
+        assert_ne!(s.g_nodes[g].flags & G_INCREMENTAL, 0);
+        assert_eq!(s.g_nodes[points[0]].flags & G_INCREMENTAL, 0);
+        assert!(
+            points[1..]
+                .iter()
+                .all(|&point| s.g_nodes[point].flags & G_INCREMENTAL != 0)
+        );
     }
 
     #[test]

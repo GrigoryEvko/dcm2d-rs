@@ -22,6 +22,7 @@ use dcm_frustum::app::Application;
 use dcm_types::enums::HalfSpace;
 
 pub use self::renormalised::LoaderWrites;
+use super::drag_compute::G_INCREMENTAL;
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, GNode};
 use super::{Partition, System};
@@ -1455,34 +1456,44 @@ impl<F: Application> System<F> {
     }
 
     /// The incremental marks of `DCM2_g_node::compute` (0x8fdd60, the decompiled lines 343 thru 448) after a
-    /// successful compute with the incremental argument. O(b) in the bonds of the node.
+    /// successful compute with the incremental argument. O(b) in the bonds of the node, plus the conditions of the
+    /// splines of a point.
     ///
-    /// A point with a COINCIDENT bond to a spline marks the interpolation points of the spline. The node gets
-    /// [`Self::mark_incremental`] unless the transforms before and after the compute are the identity with offsets
-    /// (`am_i_offset_identity` with E and the incremental accuracy, g2 globals +96) and the geometry is not internal
-    /// (slot 55, `system(false)`). In that case, only a bond of the type 15 or 24 to a dependee with the incremental
-    /// bit marks the node.
+    /// 1. The types 4 to 6: slot 28 (`idim_sys`) gives the partition, and `DCM2_idimension_system::
+    ///    invalidate_incremental` (0x659c40) writes 4 into its incremental status (+2816).
+    /// 2. A point (the type 0): `store_all_active(COINCIDENT)` puts the active COINCIDENT bonds onto a stack. Each
+    ///    bond to a spline (the type 5) gives slot 58 of the node data of the spline, then slot 60
+    ///    ([`Self::is_an_interpolation_point`]) with the point. A result of `true` gives
+    ///    [`Self::mark_interpolation_points_incremental`] of the spline.
+    /// 3. The node gets [`Self::mark_incremental`] unless the transforms before and after the compute are the
+    ///    identity with offsets (`am_i_offset_identity` with E and the incremental accuracy, g2 globals +96) and the
+    ///    geometry is not internal (slot 55, `system(false)`). In that case, the walk of the bond count (+16 of the
+    ///    list +168) from the head: a bond of the type 15 or 24 with the other g node as the dependee of its d node
+    ///    (`DCM2_d_node::dependee`, 0x7952b0), and the bit 0 of +488 of that dependee, marks the node.
+    ///
+    /// `gdb` measured `b3_comsol_spline` (the step 30) and the CAD model of the seed 100: `invalidate_incremental` of
+    /// the spline (+2816 goes from 0 to 4), then `mark_incremental` of the spline, and no
+    /// `mark_interpolation_points_incremental` (0x990530).
     ///
     /// # Panics
     ///
-    /// For the types 4 to 6 (`invalidate_incremental`), a point on a spline, and a bond of the type 15 or 24 (task
-    /// K.5).
+    /// For the stops of [`Self::is_an_interpolation_point`] and [`Self::mark_incremental`].
     fn compute_incremental_mark(&mut self, g: Id<GNode>, before: &Transform2d) {
         let kind = self.geometry(g).kind.0;
-        assert!(
-            !(4..=6).contains(&kind),
-            "invalidate_incremental of the geometry type {kind} in DCM2_g_node::compute (0x8fdd60) comes with task K.5"
-        );
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-        for &h in &bonds {
-            let d = self.bonds[h].d_node;
-            let partner = self.partner(h);
-            assert!(
-                !(kind == 0
-                    && self.d_nodes[d].kind == ConstraintKind::COINCIDENT
-                    && self.geometry(partner).kind.0 == 5),
-                "mark_interpolation_points_incremental in DCM2_g_node::compute (0x8fdd60) comes with task K.5"
-            );
+        if (4..=6).contains(&kind) {
+            let p = self.partition_of(g);
+            self.partitions[p].incremental_status = 4;
+        } else if kind == 0 {
+            for h in self.active_bonds(g) {
+                let d = self.bonds[h].d_node;
+                let partner = self.other_node(h);
+                if self.d_nodes[d].kind == ConstraintKind::COINCIDENT
+                    && self.geometry(partner).kind == GeometryKind::SPLINE
+                    && self.is_an_interpolation_point(partner, g)
+                {
+                    self.mark_interpolation_points_incremental(partner);
+                }
+            }
         }
         let after = self.geometry_transform(g);
         let (epsilon, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
@@ -1493,12 +1504,17 @@ impl<F: Application> System<F> {
             self.mark_incremental(g);
             return;
         }
-        for &h in &bonds {
-            let d = self.bonds[h].d_node;
-            assert!(
-                !matches!(self.d_nodes[d].kind.0, 15 | 24),
-                "the dependee bonds of the incremental marks in DCM2_g_node::compute (0x8fdd60) come with task K.5"
-            );
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let marked_dependee = bonds.iter().any(|&h| {
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            if !matches!(node.kind.0, 15 | 24) {
+                return false;
+            }
+            let other = self.other_node(h);
+            other == self.other_node(node.bonds[0]) && self.g_nodes[other].flags & G_INCREMENTAL != 0
+        });
+        if marked_dependee {
+            self.mark_incremental(g);
         }
     }
 
