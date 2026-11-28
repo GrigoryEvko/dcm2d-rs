@@ -157,6 +157,11 @@ impl<F: Application> System<F> {
             self.reset(p, true);
             let unknown = self.partitions[p].unknown;
             self.invert_transforms(unknown);
+            assert!(
+                !self.has_help_objects(p),
+                "the undo of the help points in the first case of DCM2_idimension_system::undo (0x641830, after \
+                 reset) is not measured: task K.4"
+            );
             self.undo_partition_help_points(p, false);
             self.toggle_status(p);
             return;
@@ -204,6 +209,18 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// Return `true` if a d node of the dimension list or of the system dimension list of `p` has a help vector or a
+    /// help parameter at an end. O(d).
+    fn has_help_objects(&self, p: Id<Partition>) -> bool {
+        let q = &self.partitions[p];
+        [q.dimensions, q.system_dimensions].into_iter().any(|list| {
+            nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {
+                let data = &self.d_nodes[d].data;
+                data.vectors.iter().any(Option::is_some) || data.parameters.iter().any(Option::is_some)
+            })
+        })
+    }
+
     /// [`Self::undo_help_points`] on the dimension list (+104) and then on the system dimension list (+144) of `p`.
     /// O(d).
     fn undo_partition_help_points(&mut self, p: Id<Partition>, last_step: bool) {
@@ -223,9 +240,16 @@ impl<F: Application> System<F> {
     /// (or the `undo_to_last_step` forms) in the apply-transforms state. An end with no help object does not change.
     /// The flag of the list (`DCM2_auto_reset_flag`) has no reader in the base slot.
     ///
+    /// Measured: the 13 CAD models of the generator (size 30) that a help vector undo makes agree (the seeds 1981,
+    /// 3126, 3702, 5411, 5850, 7773, 9234, 11488, 11556, 14474, 14687, 16345, and 17216) give bit-equal logs after
+    /// help vector undos in the state 1 of [`Self::undo_to_initial`] (its second case) and in the state 4 of
+    /// [`Self::undo_to_last_step`]. These models have no help parameter.
+    ///
     /// # Panics
     ///
-    /// For an end with a help point that is not a help vector or a help parameter (task K.4).
+    /// - For an end with a help parameter: [`crate::model::help_parameter::ParameterEnd::undo`] and
+    ///   `undo_to_last_step` are ported, but not measured (task K.4).
+    /// - For an end with a help point that is not a help vector or a help parameter (task K.4).
     pub fn undo_help_points(&mut self, list: Id<NodeList<DNode>>, last_step: bool) {
         let state = self.globals.apply_state;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
@@ -237,12 +261,11 @@ impl<F: Application> System<F> {
                     } else {
                         vector.undo(state);
                     }
-                } else if let Some(parameter) = data.parameters[end].as_mut() {
-                    if last_step {
-                        parameter.undo_to_last_step(state);
-                    } else {
-                        parameter.undo(state);
-                    }
+                } else if data.parameters[end].is_some() {
+                    panic!(
+                        "the undo of a help parameter (0x61a6f0, 0x61acb0) in DCM2_dimension_data::undo (0x386190) is \
+                         not measured: task K.4"
+                    );
                 } else {
                     assert!(
                         !data.help_points[end],
