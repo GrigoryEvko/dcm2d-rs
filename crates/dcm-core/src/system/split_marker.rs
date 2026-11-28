@@ -111,6 +111,8 @@ impl<F: Application> System<F> {
     ///    status)` walks from the child a if a is split, then from the child b if b is split, with one flag
     ///    (`point_walk`). The node of the data is the child b if b is not split, else the child a if a is not split,
     ///    else null.
+    ///    After the walks, with `a2` and T not the identity to E and the incremental accuracy (the g2 globals +96), the
+    ///    marker gets [`Self::mark_incremental`].
     /// 5. The s statuses of the split d node (+544) and of its partner (slot 162) are both 0 or both not 0. Else a
     ///    `DCM2_non_algebraic_data` walks.
     /// 6. The result: the alignment of the second pair, and `check_splitting_equivalents` of a and then of b.
@@ -124,8 +126,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two sides that are not split (no scenario measures it), the incremental mark (`a2`), the translation-only
-    /// test (`a1` clear), the non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
+    /// For two sides that are not split (no scenario measures it), the translation-only test (`a1` clear), the
+    /// non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn two_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.markers[&m];
         if !marker.split_a && !marker.split_b {
@@ -178,11 +180,8 @@ impl<F: Application> System<F> {
             if marker.split_b {
                 self.point_walk(&data, b, None, &mut walked);
             }
-            if a2 {
-                not_ported(
-                    "mark_incremental in DCM2_two_point_marker::position_subdiagram",
-                    0x9b_4960,
-                );
+            if a2 && !t.am_i_identity(relative, self.globals.incremental_accuracy) {
+                self.mark_incremental(m);
             }
         }
         let partner = self.split_nodes.renormalised[&marker.split].partner;
@@ -208,15 +207,17 @@ impl<F: Application> System<F> {
     ///    (`one_point_line_base_shift`).
     /// 4. A `DCM2_one_point_data(T, +528, null, !a1, status)` walks from the child (`point_walk`), also for the
     ///    identity.
-    /// 5. The result: `check_splitting_equivalents` of the child. Then slot 186 ([`Self::marker_restore_graph`]).
+    /// 5. With `a2` and T not the identity to E and the incremental accuracy, the marker gets
+    ///    [`Self::mark_incremental`].
+    /// 6. The result: `check_splitting_equivalents` of the child. Then slot 186 ([`Self::marker_restore_graph`]).
     ///
     /// Measured with `gdb`: a line child in `x2_comsol_polygon` (step 538, the abort count 2825) and a point child in
     /// `c8_over_defined_rectangle` (580 and 591).
     ///
     /// # Panics
     ///
-    /// For the pattern path, the incremental mark (`a2` with T not the identity to E and the incremental accuracy), the
-    /// translation-only test (`a1` clear), and where [`Self::gm_align`] and the walk panic (task B.5).
+    /// For the pattern path, the translation-only test (`a1` clear), and where [`Self::gm_align`] and the walk panic
+    /// (task B.5).
     pub fn one_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.one_point_markers[&m];
         let child = marker.child;
@@ -253,10 +254,7 @@ impl<F: Application> System<F> {
         };
         self.point_walk(&data, child, None, &mut BTreeSet::new());
         if !identity && a2 {
-            not_ported(
-                "mark_incremental in DCM2_one_point_marker::position_subdiagram",
-                0x9b_3bf2,
-            );
+            self.mark_incremental(m);
         }
         let result = self.check_splitting_equivalents(child, parent);
         self.marker_restore_graph(m);

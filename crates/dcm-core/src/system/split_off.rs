@@ -461,11 +461,7 @@ impl<F: Application> System<F> {
         }
         let mut regenerated = false;
         for &g in &nodes {
-            if self.geometry(g).kind.0 == 5 && self.split_nodes.parent.contains_key(&g) {
-                not_ported("a_locally_solved_spline of the node data of a split child", 0x9b_eb50);
-            }
-            let locally_solved = self.geometry(g).kind.0 == 5 && self.spline(g).solving_mode == 1;
-            if !locally_solved || !self.a_regenerated_parametric(g, false) {
+            if !self.split_locally_solved_spline(g) || !self.a_regenerated_parametric(g, false) {
                 continue;
             }
             if self.being_dragged_directly(g, false) && self.g_nodes[g].flags & 0x100 == 0 {
@@ -489,14 +485,17 @@ impl<F: Application> System<F> {
     /// type 3 gives `true` if the length of its vector (`DCM2_ic_node::vector`, 0x620000) is more than the relative
     /// tolerance (the manager globals +104). A spline with no condition gives `false`.
     ///
+    /// A split child gives `DCM2_split_child_data::directional_conditions` (0x9af2c0): the original (slot 62) of its
+    /// parent, if its node data is the node data of a spline (slot 58, `cast_spline_g_node_data`), else `false`.
+    ///
     /// # Panics
     ///
-    /// For a split child (`DCM2_split_child_data::directional_conditions`, 0x9af2c0, reads the parent), and for a
-    /// condition of the type 3 with a g node (+104): the vector then comes from the geometry (task B.5).
+    /// For a condition of the type 3 with a g node (+104): the vector then comes from the geometry (task B.5).
     #[must_use]
     pub fn split_directional_conditions(&self, g: Id<GNode>) -> bool {
-        if self.split_nodes.parent.contains_key(&g) {
-            not_ported("directional_conditions of a split child", 0x9a_f2c0);
+        if let Some(&parent) = self.split_nodes.parent.get(&g) {
+            let original = self.split_original(parent);
+            return self.geometry(original).kind.0 == 5 && self.split_directional_conditions(original);
         }
         let spline = self.spline(g);
         let interp = spline.dependence == 1;
@@ -521,22 +520,60 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// Slot 53 of the node data of `g` (`a_locally_solved_spline`): `DCM2_spline_g_node_data` (0x987ee0) gives `true`
+    /// for the solving mode +44 of 1. The base `DCM2_g_node_data` (0x3125c0), also the slot of a conic, gives `false`.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a split child of a spline: the port makes no node data for such a child (`make_split_child`).
+    #[must_use]
+    pub fn split_locally_solved_spline(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind.0 != 5 {
+            return false;
+        }
+        if self.split_nodes.parent.contains_key(&g) {
+            not_ported("a_locally_solved_spline of the node data of a split child", 0x98_7ee0);
+        }
+        self.spline(g).solving_mode == 1
+    }
+
     /// `DCM2_g_node::splittable_geometry(translation)` (0x9b2ed0). O(1).
     ///
     /// The types 0, 2, and 12 give `true`. The types 1, 3, and 10 (`LABEL_8`) give `false` with `translation`, and
     /// `true` without it: the port has no offset tree (slot 26), thus `unresolved_offsets` of a dragged node gives
     /// `false`. Each other type that is not 4 to 6 or 18 to 21 gives `false`.
     ///
+    /// A spline or a conic (the types 5 and 6), with `solving_for_foa` (0x535d80, the g2 globals byte +104) false and
+    /// no offset node (slot 12 of the node data):
+    ///
+    /// 1. A direct drag (`being_dragged_directly(false)`) of the drag type 1 gives `true`, because
+    ///    `unresolved_offsets` gives `false`.
+    /// 2. A locally solved spline ([`Self::split_locally_solved_spline`]) that `a_regenerated_parametric(false)`
+    ///    accepts gives `false`.
+    /// 3. Else `LABEL_8`: `false` with `translation`, and `true` without it.
+    ///
     /// # Panics
     ///
-    /// For the types 4 to 6 and 18 to 21 (`a_regenerated_parametric` and the spline tests, task B.5).
+    /// For the types 4 and 18 to 21 (task B.5), and where `a_regenerated_parametric` (a conic) and
+    /// [`Self::split_locally_solved_spline`] panic.
     #[must_use]
     pub fn split_splittable_geometry(&self, g: Id<GNode>, translation: bool) -> bool {
         match self.geometry(g).kind.0 {
             0 | 2 | 12 => true,
             1 | 3 | 10 => !translation,
             4 | 18 | 20 | 21 => not_ported("splittable_geometry of the types 4, 18, 20, and 21", 0x9b_2ed0),
-            5 | 6 => not_ported("splittable_geometry of the types 5 and 6", 0x9b_2ed0),
+            5 | 6 => {
+                let regenerated = self.a_regenerated_parametric(g, false);
+                let drag_type = self.g_nodes[g].drag.map_or(7, |d| d.kind);
+                if self.being_dragged_directly(g, false) && drag_type == 1 {
+                    return true;
+                }
+                if self.split_locally_solved_spline(g) && regenerated {
+                    return false;
+                }
+                !translation
+            }
             _ => false,
         }
     }
