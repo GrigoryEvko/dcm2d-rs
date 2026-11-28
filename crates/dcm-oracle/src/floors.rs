@@ -39,8 +39,8 @@ use crate::known::REGISTRATION_ENTRIES;
 pub const FLOORS: &[(&str, usize)] = &[
     ("b3_comsol_replace_spline", 400),
     ("b3_comsol_replace_spline_with_queries", 400),
-    ("b3_comsol_spline", 313),
-    ("b3_comsol_spline_with_queries", 313),
+    ("b3_comsol_spline", 440),
+    ("b3_comsol_spline_with_queries", 440),
     ("b3_ellipse_point_radii", 409),
     ("b3_ellipse_point_radii_with_queries", 409),
     ("b3_point_ellipse_distance", 388),
