@@ -1410,7 +1410,7 @@ impl<F: Application> System<F> {
     }
 
     /// The two ends of the d node `d`: the g nodes of its first and second bond. O(1).
-    fn split_d_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+    pub(super) fn split_d_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         (self.bonds[h1].g_node, self.bonds[h2].g_node)
     }
