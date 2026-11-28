@@ -1260,14 +1260,17 @@ mod tests {
     use dcm_types::enums::DType;
 
     use crate::model::arena::Id;
+    use crate::model::view::ApplyState;
     use crate::system::System;
     use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// The zero diamond of the generated model of the seed 3638: the points 1 and 2 are each on the two lines 3 and 4,
-    /// which are not parallel. Each node has its own identity class.
+    /// which are not parallel. Each node has its own identity class. The apply state is 1, the state of a new
+    /// partition of the original (`set_apply_transforms(1)` of the partition constructor).
     fn points() -> (System<TestApp>, Vec<Id<GNode>>) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.globals.apply_state = ApplyState(1);
         let shapes = [
             Shape::Point([0.3, 0.7]),
             Shape::Point([0.24, 1.21]),
@@ -1345,6 +1348,24 @@ mod tests {
         let mut stack = Vec::new();
         assert_eq!(s.get_angle_path(g[3], g[0], &mut stack, None), (false, false));
         assert!(stack.is_empty());
+    }
+
+    #[test]
+    fn a_distance_of_the_start_to_the_end_is_an_implied_distance() {
+        let (mut s, g) = points();
+        for (line, class) in [(g[2], 3), (g[3], 4)] {
+            s.g_nodes[line].classes[0] = class;
+        }
+        assert_eq!(s.implied_pp_min_dist_static(g[0], g[1], g[2], g[3], None), 0);
+        s.app.dimensions.insert(15, (DType::Distance, 0.5));
+        let d = s.add_d(AppPtr::from_addr(15), g[0], g[1]).expect("a distance");
+        s.activate(d);
+        let mut stack = Vec::new();
+        assert_eq!(
+            s.implied_pp_min_dist_static(g[0], g[1], g[2], g[3], Some(&mut stack)),
+            1
+        );
+        assert_eq!(stack, [s.d_nodes[d].bonds[0]]);
     }
 
     #[test]
