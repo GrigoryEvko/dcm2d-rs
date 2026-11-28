@@ -597,8 +597,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::equal_equal_scalar(a, b, &sign)` (0xabee50): `false` if the identity class (+144) of `a` is
     /// 0 or less, or is not the class of `b`. O(1).
     ///
-    /// `prune_identity` (0x632cd0) gives an identity class only to the points, the lines, and the circles of main,
-    /// thus an equal size has the class 0, and the result is `false`.
+    /// In the last chance of `x2_comsol_polygon` (step 633), the two equal sizes of the records have the identity
+    /// classes 4 and 3 in the port, thus the result is `false`.
     ///
     /// # Panics
     ///

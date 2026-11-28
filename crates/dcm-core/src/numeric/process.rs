@@ -1109,6 +1109,12 @@ impl<F: Application> System<F> {
             self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
             "d_node_compute_row (0xac5630) of a circle comes with task N.3"
         );
+        let node = &self.d_nodes[d];
+        // Case 6 (decompiled lines 93 thru 96): the bit values 1 and 4 of +296 make an equivalence bond, which differs
+        // from `d_node_overdef_row` (0xac5090).
+        if node.kind == ConstraintKind::COINCIDENT && node.flags & 5 != 0 {
+            return self.allocate_equivalence_bond(s, d);
+        }
         self.d_node_overdef_row(s, d, state)
     }
 
