@@ -132,6 +132,105 @@ impl<F: Application> System<F> {
         (kind == StarKind::Pattern).then_some(star)
     }
 
+    /// `DCM2_pattern_d_node::add_implied_parallel(list, false, null, true, NOT_SPECIFIED, false)` (slot 253, 0x7be2d0)
+    /// of the star d node `d`, as the loop of slot 253 of `prune_overconstrained` (0x644410) calls it. The result is
+    /// `true` if the function makes a PARALLEL. O(b) in the bonds of the first end of `d`.
+    ///
+    /// 1. The pattern node P (slot 290, `pattern_node`: the g node of the first bond of the star d node +544) must be
+    ///    a linear pattern (the type 16), and it must be the g node of the first bond of `d`.
+    /// 2. A = `star_orig_gact` (slot 282) must be an angular geometry (`an_angular_geometry(true)`, which is
+    ///    [`Self::an_angular_geometry`] for a geometry that is not a regenerated parametric and has no offset node, as
+    ///    each geometry of the slice).
+    /// 3. With a2 false: `parallel_as_well(d)` ([`Self::parallel_as_well`]) must be null, B = `star_orig_goth`
+    ///    (slot 283) must be an angular geometry, and A and B must not be in one parallel class
+    ///    ([`Self::same_parallel_class`]).
+    /// 4. `make_constraint(A, B, PARALLEL, list, null, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0) with
+    ///    slot 210 of its initialise ([`Self::update_type_classes_of_new_d`]), then `set_circle_root`.
+    /// 5. a6 is false: `collect_constraint_loops(2)` would add the PARALLEL to a new `DCM2_constraint_loop`.
+    ///
+    /// # Panics
+    ///
+    /// If `collect_constraint_loops(2)` is true (the loop "pattern_d_node::add_implied_parallel", task K.5).
+    pub fn pattern_add_implied_parallel(&mut self, d: Id<DNode>, list: Id<NodeList<DNode>>) -> bool {
+        let Some(star) = self.pattern_star_of_d(d) else {
+            return false;
+        };
+        let pattern = self.star_third_node(star);
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN || pattern != first {
+            return false;
+        }
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        if !self.an_angular_geometry(a)
+            || self.parallel_as_well(d).is_some()
+            || !self.an_angular_geometry(b)
+            || self.same_parallel_class(a, b)
+        {
+            return false;
+        }
+        let parallel = self.make_constraint(a, b, ConstraintKind::PARALLEL, list);
+        let p = self.partition_of_d(parallel);
+        self.update_type_classes_of_new_d(p, parallel);
+        self.set_circle_root(parallel);
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "the constraint loop of pattern_d_node::add_implied_parallel (0x7be2d0) comes with task K.5"
+        );
+        true
+    }
+
+    /// `DCM2_rigid_star_node::prune_angle_component()` (0x931c70) of the rigid star `star`, which slot 268 of its star
+    /// d nodes (`DCM2_rigid_star_d_node::prune_angle_component`, 0x9cb610) calls. The result is `true` if the angle
+    /// component goes. O(1).
+    ///
+    /// The query `an_angular_geometry(false)` of the star has no effect. The component +552 goes from 3 to 1. With
+    /// the component 2, `prune_whole(PRUNED)` (slot 367) would follow. With the component 0 or 1, the result is
+    /// `false`. Else the rows (+248, slot 64 `n_constraints`) of the three star d nodes decrease by 1.
+    ///
+    /// # Panics
+    ///
+    /// If `star` is not a rigid star, and for the component 2 (`prune_whole`): task B.4.
+    pub fn prune_rigid_star_angle_component(&mut self, star: Id<GNode>) -> bool {
+        let data = self.g_nodes[star]
+            .rigid_star
+            .as_mut()
+            .expect("prune_angle_component (0x931c70) of a rigid star");
+        match data.component {
+            3 => data.component = 1,
+            2 => panic!("prune_whole (slot 367) of prune_angle_component (0x931c70) comes with task B.4"),
+            _ => return false,
+        }
+        for d in self.star_d_nodes(star) {
+            self.d_nodes[d].rows -= 1;
+        }
+        true
+    }
+
+    /// `DCM2_h_node::pattern_node()` (0x61ddd0) of the bond `h`: `None` if the d node of `h` is not of the type 42.
+    /// Else the g node of `h` if it is a pattern node (the types 16 and 17), or the pattern node of the star at the
+    /// other end: slot 134 of the star (`pattern_star`, 0x7a5a50, the star itself), its star d node +544, and the g
+    /// node of the first bond of that d node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the other end of a bond of the type 42 that is not on a pattern node is not a pattern star.
+    #[must_use]
+    pub fn bond_pattern_node(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+        let d = self.bonds[h].d_node;
+        if self.d_nodes[d].kind != PATTERN_STAR_D {
+            return None;
+        }
+        let g = self.bonds[h].g_node;
+        if matches!(self.geometry(g).kind.0, 16 | 17) {
+            return Some(g);
+        }
+        let star = self
+            .pattern_star_of_d(d)
+            .unwrap_or_else(|| panic!("pattern_node (0x61ddd0) of a bond of the type 42 with no pattern star"));
+        let third = self.star_d_nodes(star)[2];
+        Some(self.bonds[self.d_nodes[third].bonds[0]].g_node)
+    }
+
     /// The PATTERNED d node of a star d node of a pattern star: slot 368 of the star (`originating`, 0x7a5750), which
     /// is +560. `None` for another d node. O(1).
     #[must_use]
@@ -424,10 +523,13 @@ impl<F: Application> System<F> {
     ///    the result is `true`.
     /// 3. If the centre test is false: the angle test runs for its side effect, and the result is `false`.
     ///
+    /// The ends can be two points, or two lines of a linear pattern (the PATTERNED d node of a directed distance with
+    /// a dd alignment, refer to `add_pattern_constraints`).
+    ///
     /// # Panics
     ///
     /// For an end of the types 4 to 6 or an offset node (the parametric path, `parametric_pattern_satisfied`), for
-    /// ends that are not points, and for the alignment flag 0x40 of the data of the star d node
+    /// other ends, and for the alignment flag 0x40 of the data of the star d node
     /// (`DCM2_check_alignment_against_bit_1_of_root`): task B.4.
     #[must_use]
     pub fn pattern_star_satisfied(&self, d: Id<DNode>) -> bool {
@@ -436,10 +538,13 @@ impl<F: Application> System<F> {
             .expect("satisfied (0x40f150) of the type 42 needs a pattern star");
         let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
         let (a, b, p) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
-        let points = [a, b].map(|g| self.geometry(g).kind == GeometryKind::POINT);
+        let kinds = [a, b].map(|g| self.geometry(g).kind);
+        let lines = kinds == [GeometryKind::LINE; 2] && self.geometry(p).kind == GeometryKind::LINEAR_PATTERN;
         assert!(
-            points == [true, true],
-            "satisfied (0x40f150) of a pattern star of two geometries that are not points comes with task B.4"
+            kinds == [GeometryKind::POINT; 2] || lines,
+            "satisfied (0x40f150) of a pattern star of the geometry types {} and {} comes with task B.4",
+            kinds[0].0,
+            kinds[1].0
         );
         let m = self.patterned_d(origin).map_or(0, |data| data.multiplier);
         let rigid = self.g_nodes[star].rigid_star.expect("a pattern star is a rigid star");
@@ -460,11 +565,13 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Slot 180 of a pattern geometry for two points `a` and `b` and the multiplier `m`: `centre_patterned(a, b, m,
-    /// L, A)`. O(1).
+    /// Slot 180 of a pattern geometry for two points or two lines `a` and `b` and the multiplier `m`:
+    /// `centre_patterned(a, b, m, L, A)`. O(1).
     ///
-    /// - A linear pattern (0x5c3080 and `positions_centre_patterned`, 0x5be240): `L > |((b − a) % u) − m·v|`, with v
-    ///   = `pattern_value(true)` and u the normalised direction of the present view.
+    /// - A linear pattern (0x5c3080 and `positions_centre_patterned`, 0x5be240) of two points: `L > |((b − a) % u) −
+    ///   m·v|`, with v = `pattern_value(true)` and u the normalised direction of the present view.
+    /// - A linear pattern of two lines (the type 1, decompiled lines 94 thru 114): `L > DCM2_gm_distance_to_point(q,
+    ///   b)` with q = value(a) + u·(m·v). The value of a line (slot 169) is its base point.
     /// - A circular pattern (0x5c4d60): `L > ||a − c| − |b − c||`, with c = `pattern_centre(true)` (0x5b77e0).
     ///
     /// The values of the points are slot 169 (`value(true)`). Each compare is `>`, thus a NaN gives `false`.
@@ -472,6 +579,12 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let l = self.globals.resolutions.linear;
         let pattern = self.bond_geometry(p);
+        if pattern.kind == GeometryKind::LINEAR_PATTERN && self.geometry(a).kind == GeometryKind::LINE {
+            let v = self.pattern_value(p, true);
+            let u = pattern.pattern_direction(&view, true, true);
+            let q = self.bond_geometry(a).value(&view) + u * (f64::from(m) * v);
+            return l > super::star::gm_distance_to_point(q, &self.bond_geometry(b), &view);
+        }
         let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
             let v = self.pattern_value(p, true);
@@ -482,17 +595,30 @@ impl<F: Application> System<F> {
         l > ((pa - c).length() - (pb - c).length()).abs()
     }
 
-    /// Slot 179 of a pattern geometry for two points `a` and `b` and the multiplier `m`: `angle_patterned(a, b, m, L,
-    /// A, flag)`. The flag gets 1 first, and the caller does not read it for points. O(1).
+    /// Slot 179 of a pattern geometry for two points or two lines `a` and `b` and the multiplier `m`:
+    /// `angle_patterned(a, b, m, L, A, flag)`. The flag gets 1 first. The caller reads it only with the alignment flag
+    /// 0x40, which [`Self::pattern_star_satisfied`] does not port. O(1).
     ///
-    /// - A linear pattern (0x5bdf60 and `positions_angle_patterned`, 0x5bde40): `L > |(a − b) % n|`, with n = (u.y,
-    ///   −u.x) and u the normalised direction of the present view.
+    /// - A linear pattern (0x5bdf60 and `positions_angle_patterned`, 0x5bde40) of two points: `L > |(a − b) % n|`,
+    ///   with n = (u.y, −u.x) and u the normalised direction of the present view.
+    /// - A linear pattern of two lines (the mask 0xA, decompiled lines 92 thru 106): `A > |d(a) × d(b)|` with d the
+    ///   direction (slot 172, `direction(true, true)`), read for `b` and then `a`. With the flag, the directions are
+    ///   read again, and the flag becomes `normalised(d(a)) % d(b) > A`.
     /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
     ///   [`circular_positions_angle_patterned`].
     fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> bool {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let pattern = self.bond_geometry(p);
+        if pattern.kind == GeometryKind::LINEAR_PATTERN && self.geometry(a).kind == GeometryKind::LINE {
+            let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+            let db = gb.direction(&view);
+            let da = ga.direction(&view);
+            let result = r.angular > da.cross(db).abs();
+            // The reads of the flag: the caller does not use it on the ported path.
+            let _ = (ga.direction(&view), gb.direction(&view));
+            return result;
+        }
         let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
             let u = pattern.pattern_direction(&view, true, true);
@@ -1133,5 +1259,104 @@ mod tests {
             status_only: false,
         };
         assert!(s.pattern_node_compute(g[3], &args), "a node that is not resolved");
+    }
+
+    #[test]
+    fn the_pattern_node_of_each_star_bond_is_the_third_node_of_the_star() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        for x in s.star_d_nodes(star) {
+            let [h1, h2] = s.d_nodes[x].bonds;
+            assert_eq!(s.bond_pattern_node(h1), Some(g[3]));
+            assert_eq!(s.bond_pattern_node(h2), Some(g[3]), "the bond on the star");
+        }
+        let [h, _] = s.d_nodes[d].bonds;
+        assert_eq!(s.bond_pattern_node(h), None, "a bond of the PATTERNED d node");
+    }
+
+    #[test]
+    fn the_angle_component_goes_one_time_with_one_row_of_each_star_d_node() {
+        let (mut s, _, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let ds = s.star_d_nodes(star);
+        assert!(s.prune_rigid_star_angle_component(star));
+        assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(1));
+        assert_eq!(ds.map(|x| s.d_nodes[x].rows), [1, 1, 1]);
+        assert!(!s.prune_rigid_star_angle_component(star), "the component 1");
+        assert_eq!(ds.map(|x| s.d_nodes[x].rows), [1, 1, 1]);
+    }
+
+    #[test]
+    fn the_multiplier_of_the_prune_follows_the_identity_classes_of_the_two_ends() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let [d1, ..] = s.star_d_nodes(star);
+        assert_eq!(s.prg_multiplier(d1, g[1], g[2]), 666, "no identity class");
+        s.g_nodes[g[1]].identity_class = 5;
+        s.g_nodes[g[2]].identity_class = 6;
+        assert_eq!(s.prg_multiplier(d1, g[1], g[2]), 2);
+        assert_eq!(s.prg_multiplier(d1, g[2], g[1]), -2);
+        s.g_nodes[g[2]].identity_class = 5;
+        assert_eq!(s.prg_multiplier(d1, g[1], g[3]), 666, "a partner with no class");
+    }
+
+    /// A system with the line 1 of the direction (1, 0), the two parallel lines 2 and 3 at the distance 1.5 along
+    /// that direction, a linear pattern of the line 1 with the value `value`, and the pattern star of a PATTERNED d
+    /// node of the lines 2 and 3 with the multiplier 1. The result is the system and the star d node on the line 2.
+    fn line_star(value: f64) -> (System<TestApp>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(3, Shape::Line([1.5, 0.0], [0.0, 1.0]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 1);
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        s.prepare_patterned_for_resolve(d, true);
+        s.geometry_mut(pattern).pattern.as_mut().expect("a pattern").value = value;
+        let star = s.d_nodes[d].star.expect("the star");
+        let d1 = s.star_d_nodes(star)[0];
+        (s, d1)
+    }
+
+    #[test]
+    fn a_star_of_two_lines_is_satisfied_when_the_step_moves_the_first_line_onto_the_second() {
+        let (s, d1) = line_star(1.5);
+        assert!(s.pattern_star_satisfied(d1));
+        let (s, d1) = line_star(1.0);
+        assert!(!s.pattern_star_satisfied(d1), "the distance 0.5 to the second line");
+    }
+
+    #[test]
+    fn the_s_index_of_one_pattern_star_bond_of_a_moving_point_is_the_start_value() {
+        let (mut s, _, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let [d1, ..] = s.star_d_nodes(star);
+        let (b, _) = s.load_pattern_star_into_bond(s.d_nodes[d1].bonds[0], false);
+        let mut solver = crate::construct::dispatch::GeometrySolver::new(vec![b]);
+        let index = solver.s_index_from_one(0);
+        assert_eq!(
+            (index.value, index.case),
+            (2.0, crate::resolve::s_index::SIndexCase::LARGE)
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_s_t and DCM2_s_o of s_index_from_one of the type 42 with the moving type 16")]
+    fn the_s_index_of_one_pattern_star_bond_of_a_moving_pattern_node_stops() {
+        let (mut s, _, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star");
+        let [.., d3] = s.star_d_nodes(star);
+        let (b, _) = s.load_pattern_star_into_bond(s.d_nodes[d3].bonds[0], false);
+        let mut solver = crate::construct::dispatch::GeometrySolver::new(vec![b]);
+        let _ = solver.s_index_from_one(0);
     }
 }

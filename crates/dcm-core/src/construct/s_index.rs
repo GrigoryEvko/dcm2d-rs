@@ -397,14 +397,33 @@ impl<'a> GeometrySolver<'a> {
     /// points, and the pattern stars. Each other type, for example a star d node of an equal relative transform (64
     /// and 65), gives the start value.
     ///
+    /// The type 42 (a star d node of a pattern star, decompiled lines 35 thru 70) selects by the type of the geometry
+    /// that moves (+140): 16 gives `DCM2_s_t` and 17 gives `DCM2_s_o`. The types 0, 2, and 3 with a circular pattern
+    /// as the third end (+48) need the g2 globals byte +104, which the port keeps as 0 (refer to
+    /// `DerivativeContext::g2_byte_104`), thus they give the start value as each other type.
+    ///
     /// # Panics
     ///
-    /// For the types 0, 6, 7, 41, and 42 (task L.6), and if `i` is not a bond of the solver.
+    /// For the types 0, 6, 7, and 41 (task L.6), for the type 42 with a pattern node that moves (`DCM2_s_t` and
+    /// `DCM2_s_o`, task B.4), and if `i` is not a bond of the solver.
     pub fn s_index_from_one(&mut self, i: usize) -> SIndex {
         let result = SIndex::new(SIndexCase::LARGE);
         let b = &mut self.bonds[i];
         b.convert_from_midpoint();
-        if matches!(b.kind.0, 0 | 6 | 7 | 41 | 42) {
+        if b.kind.0 == 42 {
+            if matches!(b.moving_kind.0, 16 | 17) {
+                not_ported(
+                    &format!(
+                        "DCM2_s_t and DCM2_s_o of s_index_from_one of the type 42 with the moving type {}",
+                        b.moving_kind.0
+                    ),
+                    0x58_aab0,
+                    "B.4",
+                );
+            }
+            return result;
+        }
+        if matches!(b.kind.0, 0 | 6 | 7 | 41) {
             not_ported(
                 &format!("DCM2_geometry_solver::s_index_from_one of the type {}", b.kind.0),
                 0x58_aab0,
