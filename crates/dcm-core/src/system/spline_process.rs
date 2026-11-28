@@ -115,6 +115,29 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_spline_g_node_data::null_system_pointers()` (0x9899e0) of the spline `g`, slot 315 of the g node in the
+    /// clean up of `clean_up_nodes`. O(n) in the control points.
+    ///
+    /// Each control point info (+320, 24 bytes each) loses its bond (+8). Then [`Self::control_point`] gives the g node
+    /// at +0. That g node becomes its original (slot 62) if the original is not a system node (slot 55), else null.
+    ///
+    /// The DEPENDENCE d nodes of the infos are system d nodes, which the erase of the system dimension list removes
+    /// before the clean up of the g nodes. Measured in the reset of `b3_comsol_spline` (the four DEPENDENCE erases).
+    pub(crate) fn spline_null_system_pointers(&mut self, g: Id<GNode>) {
+        let n = self.spline(g).control_nodes.len();
+        for i in 0..n {
+            if let Some(bond) = self.spline_mut(g).control_bonds.get_mut(i) {
+                *bond = None;
+            }
+            let Some(cp) = self.control_point(g, i) else {
+                continue;
+            };
+            let original = self.split_original(cp);
+            let keep = !self.system_node(original);
+            self.spline_mut(g).control_nodes[i] = keep.then_some(original);
+        }
+    }
+
     /// `DCM2_spline_g_node_data::process_spline(a1, D)` (0x9a07a0) of the spline `g`. O(n²) in the n control points
     /// (the search for a repeated control point), plus the bonds of the control points.
     ///

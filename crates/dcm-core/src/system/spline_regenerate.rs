@@ -497,6 +497,54 @@ mod tests {
     }
 
     #[test]
+    fn the_erase_of_the_system_dimensions_releases_and_erases_the_p_nodes_of_the_spline() {
+        // The reset of b3_comsol_spline: the PARAMETER_VALUE d node releases the p node (+120 = null), and the second
+        // bond of the implied COINCIDENT erases it. Then the clean up of the spline loses the DEPENDENCE bonds.
+        let (mut s, g, points, coincidents) = processed();
+        let p = s.partition_of(g);
+        let list = s.partitions[p].system_dimensions;
+        let values: Vec<_> = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .filter(|&d| s.d_nodes[d].kind.0 == 46)
+            .collect();
+        assert_eq!(values.len(), 2);
+        let released = s
+            .release_parameter_value_p_node(values[0])
+            .expect("a p node with the bond +120");
+        assert_eq!(s.p_nodes.nodes[released].parameter_bond, None);
+        assert_eq!(s.release_parameter_value_p_node(values[0]), None);
+        assert!(
+            s.p_nodes
+                .by_bond
+                .keys()
+                .any(|&h| coincidents.contains(&s.bonds[h].d_node))
+        );
+        s.erase_system_dimensions(p);
+        assert!(s.p_nodes.by_bond.is_empty());
+        assert!(s.spline(g).control_bonds.iter().any(Option::is_some));
+        s.spline_null_system_pointers(g);
+        assert!(s.spline(g).control_bonds.iter().all(Option::is_none));
+        assert_eq!(
+            (0..4).map(|i| s.control_point(g, i)).collect::<Vec<_>>(),
+            points.iter().copied().map(Some).collect::<Vec<_>>()
+        );
+    }
+
+    #[test]
+    fn the_output_of_an_end_with_a_help_point_source_makes_no_callback() {
+        let (mut s, _, _, coincidents) = processed();
+        let state = s.globals.apply_state;
+        for &d in &coincidents {
+            let v = crate::system::nodes::VNode::D(d);
+            let before = s.d_nodes[d].data.parameters[0].expect("a help parameter");
+            s.output_parameter_end(v, 0);
+            let after = s.d_nodes[d].data.parameters[0].expect("a help parameter");
+            assert_eq!(after.help.base, before.help.parameter(state, true));
+        }
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
     fn the_help_points_of_the_locked_ends_of_the_spline_do_not_change() {
         // The two implied COINCIDENT nodes of b3_comsol_spline at the abort count 246: the result 1, and the locked
         // help parameter does not change.

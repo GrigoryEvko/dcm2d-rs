@@ -1,0 +1,149 @@
+//! The count of a regenerated spline in the constraint balance (task B.3, part n): the branch of `sum_constraints`
+//! (0x62f320, the decompiled lines 119 thru 238) for a node that `a_regenerated_parametric(false)` accepts.
+//!
+//! `gdb` measured `b3_comsol_spline` at the abort count 207 (the `count_constraints` of the first `re_evaluate`): the
+//! spline has 4 dependees (2 of them fixed, the first a point), +140 = 2, and the freedoms 3. Thus the rows get 3 − 4
+//! = −1, and the constraint count of the record is 4.
+
+use dcm_frustum::app::Application;
+
+use super::System;
+use super::nodes::{FixedState, GNode};
+use crate::model::arena::Id;
+use crate::model::list::nodes_of;
+
+/// The dependees of a parametric g node: the result of `DCM2_g_node::n_dependees(true, &fixed, &first)` (0x795940).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct Dependees {
+    /// The number of dependees (the result)
+    pub count: i32,
+    /// The number of fixed dependees (+140 is 0): the first output
+    pub fixed: i32,
+    /// The first dependee: the second output
+    pub first: Option<Id<GNode>>,
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_g_node::n_dependees(true, &fixed, &first)` (0x795940) of `g`. O(b) in the bonds of `g`.
+    ///
+    /// A type outside 4 to 6 gives no dependee. Else the bonds of `g` (the list +168), from the head, until the first
+    /// passive bond (+52 is 1): each bond with a d node of the type 15 or 24 whose first bond (+120) is on `g` (the
+    /// dependent) counts its other bond. The first such dependee is the second output, and a fixed dependee (+140 is
+    /// 0) also counts in the first output.
+    #[must_use]
+    pub fn n_dependees(&self, g: Id<GNode>) -> Dependees {
+        let mut result = Dependees {
+            count: 0,
+            fixed: 0,
+            first: None,
+        };
+        if !(4..=6).contains(&self.geometry(g).kind.0) {
+            return result;
+        }
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.bonds[h].passive {
+                break;
+            }
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            if !matches!(node.kind.0, 15 | 24) || self.bonds[node.bonds[0]].g_node != g {
+                continue;
+            }
+            let dependee = self.bonds[node.bonds[1]].g_node;
+            result.count += 1;
+            result.first.get_or_insert(dependee);
+            if self.g_nodes[dependee].fixed == FixedState::FIXED {
+                result.fixed += 1;
+            }
+        }
+        result
+    }
+
+    /// The branch of `sum_constraints` (0x62f320, the decompiled lines 126 thru 238) for a regenerated parametric `g`
+    /// with the freedoms `freedoms` (v50, the output of slot 88). The result is the rows and the freedoms to add.
+    /// O(b + n) in the bonds and the control points of `g`.
+    ///
+    /// 1. v23 = [`Self::n_dependees`]. A fixed `g` (+140 is 0) gives 0. One dependee that is not fixed and not of the
+    ///    type 4 gives 1. Else no dependee gives 0, and k dependees give `freedoms` − k. The rows get v23.
+    /// 2. A spline: n is the number of control points. A spline with no limits (slot 70, `has_limits`) subtracts the
+    ///    degree − 1. Each control point that is null, or that is a system node (slot 55) and not slot 94, adds 2 to
+    ///    the freedoms and to the rows. An interpolation spline (slot 52) subtracts 2n from the rows and adds
+    ///    `n_dof` of each interpolation condition.
+    ///
+    /// # Panics
+    ///
+    /// For a conic (task B.3). For a spline: a periodic spline, a control vector or a control point that is a system
+    /// node, and the dependence `INTERP` (task B.3).
+    pub(crate) fn regenerated_parametric_balance(&self, g: Id<GNode>, freedoms: i32) -> (i32, i32) {
+        let d = self.n_dependees(g);
+        let rows = if self.g_nodes[g].fixed == FixedState::FIXED {
+            0
+        } else if d.count == 1 && d.fixed == 0 && d.first.is_some_and(|first| self.geometry(first).kind.0 != 4) {
+            1
+        } else if d.count <= 0 {
+            0
+        } else {
+            freedoms.wrapping_sub(d.count)
+        };
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            kind == 5,
+            "the regenerated parametric of the type {kind} in sum_constraints (0x62f320) comes with task B.3"
+        );
+        let spline = self.spline(g);
+        assert!(
+            spline.limits.limited,
+            "a periodic spline in sum_constraints (0x62f320) comes with task B.3"
+        );
+        for i in 0..spline.control_nodes.len() {
+            let cp = self.control_point(g, i);
+            assert!(
+                cp.is_some_and(|cp| !self.system_node(self.split_original(cp))),
+                "a control vector or a system control point in sum_constraints (0x62f320) comes with task B.3"
+            );
+        }
+        assert!(
+            spline.dependence != 1,
+            "the interpolation conditions (n_dof) of a spline in sum_constraints (0x62f320) come with task B.3"
+        );
+        (rows, 0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use crate::system::spline_shape::tests::{comsol, processed};
+
+    #[test]
+    fn the_spline_of_b3_comsol_spline_has_four_dependees_and_takes_one_row() {
+        // Measured with gdb at 0x62f527: 4 dependees, 2 of them fixed, the first a point, and the rows 3 − 4 = −1.
+        let (s, g, points, _) = processed();
+        let d = s.n_dependees(g);
+        assert_eq!((d.count, d.fixed), (4, 2));
+        assert!(d.first.is_some_and(|first| points.contains(&first)));
+        assert_eq!(s.regenerated_parametric_balance(g, 3), (-1, 0));
+        // A point has no dependee.
+        assert_eq!(s.n_dependees(points[1]).count, 0);
+    }
+
+    #[test]
+    fn a_fixed_spline_takes_no_row() {
+        let (mut s, g, _, _) = processed();
+        s.fix(g);
+        assert_eq!(s.regenerated_parametric_balance(g, 3), (0, 0));
+    }
+
+    #[test]
+    fn a_spline_with_no_dependee_takes_no_row() {
+        let (s, g, _) = comsol();
+        assert_eq!(s.n_dependees(g).count, 0);
+        assert_eq!(s.regenerated_parametric_balance(g, 3), (0, 0));
+    }
+
+    #[test]
+    #[should_panic(expected = "the interpolation conditions (n_dof) of a spline in sum_constraints (0x62f320)")]
+    fn an_interpolation_spline_stops() {
+        let (mut s, g, _) = comsol();
+        s.spline_mut(g).dependence = 1;
+        let _ = s.regenerated_parametric_balance(g, 3);
+    }
+}
