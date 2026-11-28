@@ -1,0 +1,29 @@
+{
+  "name": "cb_equal_derivative_alignment_opposite",
+  "description": "CB.X2: the model of cb_equal_derivative_alignment, with the answer DCM_ED_ALIGNMENT_OPPOSITE of equal_derivative_alignment for the dimension 10. The solve turns the line 2 to the opposite sense of the tangent of the spline.",
+  "profile": "comsol",
+  "callbacks": [
+    "equal_derivative_alignment"
+  ],
+  "geometry": [
+    { "id": 1, "spline": { "degree": 2, "knots": [0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0], "control_points": [[0.0, 0.0], [1.0, 2.0], [3.0, 2.0], [4.0, 0.0]] } },
+    { "id": 2, "line": { "point": [0.0, -1.0], "direction": [1.0, 0.3] } },
+    { "id": 3, "point": [2.0, -2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_EQUAL_DIRECTION", "geometry": [2, 1], "help_parameters": { "1": 0.25 }, "answers": { "equal_derivative_alignment": "DCM_ED_ALIGNMENT_OPPOSITE" } },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [3, 2] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 3 }, { "op": "fix", "id": 3 },
+    { "op": "add", "id": 10 }, { "op": "add", "id": 11 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

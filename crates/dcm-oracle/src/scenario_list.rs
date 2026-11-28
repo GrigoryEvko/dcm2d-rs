@@ -40,6 +40,8 @@ macro_rules! for_each_scenario {
             cb_autocon,
             cb_autodim,
             cb_deduce,
+            cb_equal_derivative_alignment,
+            cb_equal_derivative_alignment_opposite,
             cb_equal_distance_half_space,
             cb_inequalities,
             cb_offset_ellipse,
