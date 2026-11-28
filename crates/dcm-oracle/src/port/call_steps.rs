@@ -10,6 +10,7 @@ use std::ffi::c_void;
 use dcm_core::journal;
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::dof::DofWrite;
 use dcm_core::system::drag::Drag;
 use dcm_core::system::nodes::{DNode, GNode};
 use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
@@ -23,10 +24,11 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 28] = [
+pub const BOUND: [&str; 29] = [
     "DCM_change_chirality",
     "DCM_change_chirality_ex",
     "DCM_help_point",
+    "DCM_underdefined_dof",
     "DCM_pattern_value",
     "DCM_pattern_2d_value",
     "DCM_enquire_transform",
@@ -470,6 +472,44 @@ impl PortPlay {
                 Box::new(move |s| {
                     let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
                     Ok((Vec::new(), Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_underdefined_dof" => {
+                let g = typed.optional_node(0)?;
+                Box::new(move |s| {
+                    // The C runner gives a buffer for each output, thus the second type and values have a pointer.
+                    let (status, outputs) = s.underdefined_dof_outputs(g, true);
+                    let int = |v: i32| Value::Int(v.into());
+                    let pair = |v: d3u::geom::Vec2| Value::doubles(&[v.x, v.y]);
+                    let none = int(crate::scenario::OUT_SENTINEL);
+                    let out = match outputs {
+                        DofWrite::Nothing => vec![
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            unwritten(2),
+                            none,
+                            unwritten(2),
+                        ],
+                        DofWrite::Cleared => {
+                            let zero = pair(d3u::geom::Vec2::ZERO);
+                            vec![int(0), int(0), int(0), int(0), int(0), zero, int(0), unwritten(2)]
+                        }
+                        DofWrite::Info(info) => vec![
+                            int(info.rotations),
+                            int(info.translations),
+                            int(info.internal[0].into()),
+                            int(info.internal[1].into()),
+                            int(info.types[0]),
+                            pair(info.values[0]),
+                            int(info.types[1]),
+                            pair(info.values[1]),
+                        ],
+                    };
+                    let status = ffi::DCM_dof_result_status::from(status).0;
+                    Ok((out, Some(Value::Int(status.into()))))
                 })
             }
             "DCM_help_point" => {

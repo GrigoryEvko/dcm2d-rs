@@ -5,12 +5,14 @@
 //! writes each output only on the paths that the core describes, thus the C function writes only the outputs that the
 //! core gives.
 
+use core::ffi::c_int;
 use core::ptr::null_mut;
 
 use dcm_core::model::arena::Id;
 use dcm_core::system::System;
+use dcm_core::system::dof::DofWrite;
 use dcm_core::system::nodes::GNode;
-use dcm_types::enums::ChiralityStatus;
+use dcm_types::enums::{ChiralityStatus, DofResultStatus};
 use dcm_types::ffi;
 
 use crate::edit::g_node;
@@ -19,6 +21,102 @@ use crate::frustum::CApp;
 use crate::handles::NodeId;
 use crate::query::node;
 use crate::system::with_system;
+
+/// Write one value through a pointer, or stop the process if it is null: the original writes it with no check.
+///
+/// # Safety
+///
+/// `pointer` must be null or writable.
+unsafe fn write<T>(name: &str, pointer: *mut T, value: T) {
+    // SAFETY: the caller guarantees that a pointer that is not null is writable.
+    match unsafe { pointer.as_mut() } {
+        Some(out) => *out = value,
+        None => fatal(
+            name,
+            "an output pointer is null, and the original writes it with no check",
+        ),
+    }
+}
+
+/// Write two doubles at `pointer`, or stop the process if it is null.
+///
+/// # Safety
+///
+/// `pointer` must be null or point to two writable values.
+unsafe fn write_vector(name: &str, pointer: *mut f64, v: [f64; 2]) {
+    if pointer.is_null() {
+        fatal(
+            name,
+            "an output pointer is null, and the original writes it with no check",
+        );
+    }
+    // SAFETY: the caller guarantees two writable values at `pointer`.
+    unsafe { pointer.cast::<[f64; 2]>().write_unaligned(v) };
+}
+
+/// `DCM_underdefined_dof(ds, gn, &rot, &trans, &int1, &int2, &type1, values1, &type2, values2)` (0x39aa90):
+/// `dimension_system::underdefined_dof` (0x3a46b0). Refer to `System::underdefined_dof_outputs` of the core for the
+/// writes of each path. The second type and the second values are written only if their pointers are not null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library, and `gn` null or a live g node of it. The four counts, the first type,
+/// and the first two values must be writable. The second type and the two second values must be null or writable.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_underdefined_dof(
+    ds: *mut ffi::dimension_system,
+    gn: *mut ffi::g_node,
+    counts1: *mut c_int,
+    counts2: *mut c_int,
+    counts3: *mut c_int,
+    counts4: *mut c_int,
+    dof_info_type1: *mut ffi::DCM_dof_info_type,
+    values1: *mut f64,
+    dof_info_type2: *mut ffi::DCM_dof_info_type,
+    values2: *mut f64,
+) -> ffi::DCM_dof_result_status {
+    const NAME: &str = "DCM_underdefined_dof";
+    let work = |system: &mut System<CApp>| {
+        let g = optional_g(system, NAME, gn);
+        let second = !dof_info_type2.is_null() && !values2.is_null();
+        let (status, outputs) = system.underdefined_dof_outputs(g, second);
+        // SAFETY: the caller guarantees the output pointers of the contract.
+        unsafe {
+            match outputs {
+                DofWrite::Nothing => {}
+                DofWrite::Cleared => {
+                    for count in [counts1, counts2, counts4, counts3] {
+                        write(NAME, count, 0);
+                    }
+                    write(NAME, dof_info_type1, ffi::DCM_dof_info_type(0));
+                    if !dof_info_type2.is_null() {
+                        write(NAME, dof_info_type2, ffi::DCM_dof_info_type(0));
+                    }
+                    write_vector(NAME, values1, [0.0, 0.0]);
+                }
+                DofWrite::Info(info) => {
+                    write(NAME, counts1, info.rotations);
+                    write(NAME, counts2, info.translations);
+                    write(NAME, dof_info_type1, ffi::DCM_dof_info_type(info.types[0]));
+                    if !dof_info_type2.is_null() {
+                        write(NAME, dof_info_type2, ffi::DCM_dof_info_type(info.types[1]));
+                    }
+                    let [v1, v2] = info.values;
+                    write_vector(NAME, values1, [v1.x, v1.y]);
+                    if !values2.is_null() {
+                        write_vector(NAME, values2, [v2.x, v2.y]);
+                    }
+                    write(NAME, counts3, c_int::from(info.internal[0]));
+                    write(NAME, counts4, c_int::from(info.internal[1]));
+                }
+            }
+        }
+        ffi::DCM_dof_result_status::from(status)
+    };
+    let failed = ffi::DCM_dof_result_status::from(DofResultStatus::Unknown);
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, failed, work) }
+}
 
 /// Return the core node of a g node pointer that can be null. O(1).
 fn optional_g(system: &System<CApp>, name: &str, pointer: *mut ffi::g_node) -> Option<Id<GNode>> {

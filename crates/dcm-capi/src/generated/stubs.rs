@@ -526,29 +526,6 @@ pub unsafe extern "C" fn DCM_transform_spline(
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_transform_spline")
 }
-/// `DCM_underdefined_dof` calls `dimension_system::underdefined_dof(g_node *, int *, int *, int *, int *, DCM_dof_info_type *, double *, DCM_dof_info_type *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_underdefined_dof(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    counts1: *mut core::ffi::c_int,
-    counts2: *mut core::ffi::c_int,
-    counts3: *mut core::ffi::c_int,
-    counts4: *mut core::ffi::c_int,
-    dof_info_type1: *mut ffi::DCM_dof_info_type,
-    values1: *mut f64,
-    dof_info_type2: *mut ffi::DCM_dof_info_type,
-    values2: *mut f64,
-) -> ffi::DCM_dof_result_status {
-    crate::not_implemented("DCM_underdefined_dof")
-}
 /// `DCM_update_conic` calls `dimension_system::update_conic(g_node *, DCM_conic_data *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
