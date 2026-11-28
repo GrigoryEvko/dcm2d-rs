@@ -56,6 +56,8 @@ macro_rules! for_each_scenario {
             cb_variables,
             cb_variables_angle,
             cb_winding_angle,
+            cb_zero_diamond,
+            cb_zero_diamond_points,
             comsol_drag,
             comsol_drag_failed,
             comsol_drag_long_move,
