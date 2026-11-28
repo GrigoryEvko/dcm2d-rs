@@ -59,14 +59,15 @@
 //! (`analyse_bond`, `analyse_coincident`, `analyse_tangent`, `analyse_equal_distance`, `analyse_parameter_value`,
 //! `prune`, and `analyse_symmetry_ladders`), `symmetry` (`analyse_symmetry`, `analyse_axis_symmetry`, and the
 //! component prunes), `pattern` (`analyse_pattern` and `analyse_linear_pattern`), `simultaneous`
-//! (`solve_simultaneous_case`), and `equal_dist` (`analyse_equal_dist`) have the analyses, and `node` also has
-//! `analyse_dependence_bonds`. With the switch on (a release build of the generator, the seeds 0 thru 19999, size 30):
-//! the 14 seeds pass step 2 and stop later at the help points of `DCM2_get_dimension_points` (task G.7). No COMSOL
-//! model that agrees stops, and the nine real COMSOL scenarios agree in full. 14 CAD models that agree stop at
-//! `solve_linear_pattern_simultaneous` (0x4e1690, which needs `DCM2_fixed_pattern_data`). Of the recorded scenarios,
-//! `p4_linear_pattern`, `p4_linear_pattern_numeric`, `t4_patterns`, and `x2_comsol_pattern` stop at
-//! `solve_linear_pattern_simultaneous`, `p4_circular_pattern` at `analyse_circular_pattern_pat`, and
-//! `b3_ellipse_point_radii` at `p_defines_ellipse_radius`, before their floors. Thus the switch stays off.
+//! (`solve_simultaneous_case`), `fixed_pattern` (`solve_linear_pattern_simultaneous` with `DCM2_fixed_pattern_data`),
+//! and `equal_dist` (`analyse_equal_dist`) have the analyses, and `node` also has `analyse_dependence_bonds`. With the
+//! switch on (a release build of the generator, the seeds 0 thru 19999, size 30, before the port of
+//! `solve_linear_pattern_simultaneous`): the 14 seeds pass step 2 and stop later at the help points of
+//! `DCM2_get_dimension_points` (task G.7). No COMSOL model that agrees stops, and the nine real COMSOL scenarios agree
+//! in full. With the port of `solve_linear_pattern_simultaneous`, `p4_linear_pattern`, `p4_linear_pattern_numeric`,
+//! `t4_patterns`, and `x2_comsol_pattern` pass step 2. Of the recorded scenarios, `p4_circular_pattern` stops at
+//! `analyse_circular_pattern_pat` and `b3_ellipse_point_radii` at `p_defines_ellipse_radius`, before their floors.
+//! Thus the switch stays off.
 //!
 //! ### The measured paths of step 2
 //!
@@ -244,6 +245,7 @@ mod analysis;
 mod bond;
 mod equal_dist;
 mod equivalences;
+mod fixed_pattern;
 mod node;
 mod pattern;
 mod simultaneous;
