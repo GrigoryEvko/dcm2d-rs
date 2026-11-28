@@ -351,8 +351,9 @@ impl<F: Application> System<F> {
         let _ = self.pattern_implies_coincident(p, false);
         // The test of the line 1935, then `DCM2_prune_part_pins` (line 1937, the module `graph_rules::part_pins`),
         // whose result the caller does not read. Then the 12 tests of the lines 1941 to 2019,
-        // `DCM2_prune_constrained_to_fixed` (line 2026): the analysis ([`Self::prune_constrained_to_fixed`]), whose
-        // geometry reads record the reads of the part children, then the tests of the lines 2028 to 2191.
+        // `DCM2_prune_constrained_to_fixed` (line 2026): the guard of the reads of the part children
+        // ([`Self::constrained_to_fixed_reads`]) and the analysis ([`Self::prune_constrained_to_fixed`]), then the
+        // tests of the lines 2028 to 2191.
         if self.abort_tests(1) {
             return false;
         }
@@ -360,6 +361,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(12) {
             return false;
         }
+        self.constrained_to_fixed_reads(p);
         self.prune_constrained_to_fixed(p, [fixed_eq.list, fixed_ne.list]);
         // `DCM2_some_preprocessing::prune_between_parametric_bonds` on the dimension list (line 2071) comes after the
         // test of the line 2064, and on the system dimension list (line 2075) after the test of the line 2073.

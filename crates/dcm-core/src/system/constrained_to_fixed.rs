@@ -62,17 +62,29 @@
 //! the analyses, and `node` also has `analyse_dependence_bonds`.
 //!
 //! The switch is on since the generator run of 2026-11-28 (a release build, the seeds 0 thru 19999, size 30, the two
-//! profiles): no model that agrees with the switch off leaves "agree", and each test passes. The 16 COMSOL models that
+//! profiles, with the guard `constrained_to_fixed_reads`): no model that agrees with the switch off leaves "agree",
+//! and each test passes. The 16 COMSOL models that
 //! differed at a `dimension_point` callback (among them the 14 seeds) pass step 2 and stop later in other tasks. The
 //! recorded scenarios `p4_linear_pattern`, `p4_linear_pattern_numeric`, `t4_patterns`, `x2_comsol_pattern`,
 //! `p4_circular_pattern`, and `b3_ellipse_point_radii` pass step 2.
 //!
 //! The geometry reads of the analysis record the reads of the part children (refer to the module `no_cache`). The
-//! guard of these reads before the switch (`constrained_to_fixed_reads`, which stopped 843 CAD models) is removed: of
-//! these models, 840 stop later and 3 differ at a read of a part child. In `cad_3419_30` (entry 305) the original
-//! reads the base point of the line 2 where the port reads its direction. In `cad_17004_30` (entry 246) and
-//! `cad_19428_30` (entry 1087) the original reads the direction of the line 2 before the help point reads of the
-//! destructor, and the port does not (not measured, task K.3).
+//! guard of these reads (`constrained_to_fixed_reads`, which stops 843 CAD models) stays: refer to it for a preview
+//! without the guard.
+//!
+//! ### The present stops of step 2
+//!
+//! - `DCM2_equal_scalar::set_size` in `analyse_equal_dist` (0x4d8e1c, the COMSOL seed 17620) and in
+//!   `solve_equiv_match` (0x4da4c5)
+//! - `DCM2_dimension_data::reset_given` (the result −1 of `solve_simultaneous_case` with two bonds), and the circle of
+//!   three bonds (`DCM2_variable_circle_set_g_g_g_root`)
+//! - `DCM2_t_make_centre_cpatterned` and `DCM2_t_make_angle_cpatterned` in `analyse_circular_pattern`, and the tests
+//!   of two lines of a circular pattern (slots 179 and 180 of `DCM2_circular_pattern`)
+//! - `DCM2_t_make_centre_lpatterned` of a line in `analyse_linear_pattern` (`t_lpos_l_lpattern`)
+//! - A PATTERNED d node of the pattern in `stack_pattern_recurse`, and the end of its recursion budget
+//! - `make_major_radii_equal` and `make_minor_radii_equal` in the walks of the equal ellipse radii
+//! - `in_parallel_with_dependence`, the point at a fixed parameter of a symmetric parametric curve (0x4de7b1), and
+//!   `DCM2_geometries_symmetric` of two ellipses
 //!
 //! ### The measured paths of step 2
 //!

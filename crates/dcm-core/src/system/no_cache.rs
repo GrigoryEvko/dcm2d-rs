@@ -22,7 +22,7 @@ use super::{Partition, System};
 use crate::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
 /// One value read of a line in a reader of the system.
@@ -210,6 +210,55 @@ impl<F: Application> System<F> {
                 return;
             }
         }
+    }
+
+    /// The guard of the reads of `DCM2_prune_constrained_to_fixed(unknown_list, D, system_dimension_list, false)`
+    /// (0x4fc030, decompiled line 2026 of `prune_overconstrained`) for the part children of `p`. O(n).
+    ///
+    /// With a fixed g node (the global data +0 is not 0), the function makes a `DCM2_constrained_to_fixed`
+    /// (0x4ef610) on the unknown list. Its `solve_equivalences` (0x4ef4e0) walks the identical, concentric, angled,
+    /// and radius bonds of each node (`solve_equivalences_matching`, 0x4e03a0), and reads the geometries of these
+    /// bonds. Measured with `gdb` in `cad_4945_30`: `DCM2_constrained_to_fixed::alignment_specified`
+    /// (`DCM2_geometries_perpendicular`) and `solve_equiv_match` (`DCM2_gm_make_parallel`) read the direction of the
+    /// part child of the fixed line 2, which has a PARALLEL to a free line. The records give no read here for these
+    /// part children: a DISTANCE (`k3b_shared_fixed_line`), and an ANGLE to a line and a COINCIDENT with a point
+    /// (`k2c_shared_fixed_line`).
+    ///
+    /// The analysis of the rule is in the module [`super::constrained_to_fixed`], with step 2 on. Its geometry reads
+    /// record the reads of the part children, but two parts of the rule are not ported for them: some reads of step
+    /// 2, and the part after the destructor (the `fixed_occ_case_*` functions read the geometries). A preview without
+    /// this guard (the generator, the seeds 0 thru 19999, size 30) shows the reads of step 2 that are open. Of the 843
+    /// CAD models that stop here, 840 stop later (829 at [`Self::satisfied_reads`]) and 3 differ at a read of a part
+    /// child: in `cad_3419_30` (entry 305) the original reads the base point of the line 2 where the port reads its
+    /// direction, and in `cad_17004_30` (entry 246) and `cad_19428_30` (entry 1087) the original reads the direction
+    /// of the line 2 before the help point reads of the destructor, and the port does not (not measured, task K.3).
+    ///
+    /// # Panics
+    ///
+    /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active bond of
+    /// a shape that is not measured: each bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a
+    /// point. The reads of `DCM2_constrained_to_fixed` for such a bond are not ported (task K.3).
+    pub fn constrained_to_fixed_reads(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.fixed == 0 {
+            return;
+        }
+        let not_measured = self.no_cache_nodes(p).into_iter().any(|g| {
+            self.active_bonds(g).iter().any(|&h| {
+                let partner = self.geometry(self.other_node(h)).kind;
+                !match self.d_nodes[self.bonds[h].d_node].kind {
+                    ConstraintKind::DISTANCE => true,
+                    ConstraintKind::ANGLE => partner == GeometryKind::LINE,
+                    ConstraintKind::COINCIDENT => partner == GeometryKind::POINT,
+                    _ => false,
+                }
+            })
+        });
+        assert!(
+            !not_measured,
+            "the reads of DCM2_constrained_to_fixed (0x4ef610) in DCM2_prune_constrained_to_fixed (0x4fc030) of a part \
+             child with no cache and a bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point \
+             are not ported: task K.3"
+        );
     }
 
     /// The reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) in `post_solve_satisfied` (0x63b640) for the d nodes
