@@ -180,28 +180,51 @@ impl<F: Application> System<F> {
     /// bond restorer call. O(n·b).
     ///
     /// For each circle (the types 2 and 12) of `unknown_list` with no flag, the identicals get the flag, and
-    /// `case_1` (0x7e18b0) runs. `case_1` needs a concentric point of the circle (`concentric_point(false)`) and an
-    /// active TANGENT bond of the circle to a line. Then it takes the intersection point of the circle and the line,
-    /// and a second line through that point that is perpendicular to the first. If all are coincident to the centre,
-    /// the constructor makes the bond of such a COINCIDENT active, and the destructor prunes it again.
+    /// `case_1` (0x7e18b0) runs. `case_1` needs a concentric point C of the circle (`concentric_point(false)`) and
+    /// an active TANGENT bond of the circle to a line L1. For each such line, it takes the intersection point P of the
+    /// circle and L1 (`intersection_point`), which must have more than two active COINCIDENT bonds. A line L2 of these
+    /// bonds that is perpendicular to L1, with a COINCIDENT to C (`all_coincident_to(C, L2)`), is the act: the
+    /// constructor makes the passive bond of that COINCIDENT active, and the destructor prunes it again. The flag of
+    /// the identicals does not change these tests, thus the guard tests each circle. O(n·b²).
     ///
     /// # Panics
     ///
-    /// For a circle with a concentric point and an active TANGENT bond to a line: task B.4.
+    /// At the act (0x7e1a78): task B.4.
     fn guard_bond_restorer(&self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            if !matches!(self.geometry(g).kind.0, 2 | 12) || self.concentric_point(g, false).is_none() {
+            if !matches!(self.geometry(g).kind.0, 2 | 12) {
                 continue;
             }
+            let Some(centre) = self.concentric_point(g, false) else {
+                continue;
+            };
             let mut tangents = Vec::new();
             self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
-            assert!(
-                !tangents
-                    .iter()
-                    .any(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE),
-                "DCM2_bond_restorer::case_1 (0x7e18b0) of a circle with a concentric point and a TANGENT to a line in \
-                 DCM2_prune_implied_by_pin (0x847600) comes with task B.4"
-            );
+            for h in tangents {
+                let line = self.other_node(h);
+                if self.geometry(line).kind != GeometryKind::LINE {
+                    continue;
+                }
+                let Some((point, _, _)) = self.intersection_point(g, line) else {
+                    continue;
+                };
+                let mut coincidents = Vec::new();
+                self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut coincidents);
+                if coincidents.len() <= 2 {
+                    continue;
+                }
+                let act = coincidents.iter().any(|&c| {
+                    let other = self.other_node(c);
+                    self.geometry(other).kind == GeometryKind::LINE
+                        && self.perpendicular(other, line)
+                        && self.all_coincident_to(centre, other)
+                });
+                assert!(
+                    !act,
+                    "DCM2_bond_restorer::case_1 (0x7e18b0) of a circle with a tangent line and a perpendicular line \
+                     through the centre in DCM2_prune_implied_by_pin (0x847600) comes with task B.4"
+                );
+            }
         }
     }
 
