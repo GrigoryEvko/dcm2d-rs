@@ -342,7 +342,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_pattern_implies_coincident(p);
-        if self.abort_tests(17 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
+        // The 13 tests of the lines 1935 to 2019, then `DCM2_prune_constrained_to_fixed` (line 2026) and its reads of
+        // the part children ([`Self::constrained_to_fixed_reads`]), then the tests of the lines 2028 to 2191.
+        if self.abort_tests(13) {
+            return false;
+        }
+        self.constrained_to_fixed_reads(p);
+        if self.abort_tests(4 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);
@@ -492,7 +498,10 @@ impl<F: Application> System<F> {
         self.guard_simplify_2d_patterns(p);
         self.aborts(1)?;
         self.guard_symmetry_implies_pattern(p);
-        self.aborts(14)?;
+        // The test of the line 1281, `DCM2_constraints_implied_by_equal_distances` (line 1283), and 13 tests.
+        self.aborts(1)?;
+        self.guard_imply_ed_constraints_case_1(p);
+        self.aborts(13)?;
         self.guard_imply_equal_radius_pattern_diamonds(p);
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
         // The function gives only `false`.

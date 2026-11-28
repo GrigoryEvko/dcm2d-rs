@@ -17,12 +17,14 @@ use d3u::journal::{Call, Journaller};
 use dcm_frustum::FIELDS;
 use dcm_frustum::app::{
     Application, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
-    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, VariableValues,
+    GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
 use dcm_frustum::app::{CurveValues, Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::handles::AnyNode;
 use dcm_types::{AppPtr, ffi, texts};
+
+use crate::construct::geometry::{FrustumRead, take_frustum_reads};
 
 mod automatic;
 
@@ -142,9 +144,37 @@ impl<F> AppFrustum<F> {
 }
 
 impl<F: Application> AppFrustum<F> {
-    /// Start the journal call of the callback `name`.
+    /// Start the journal call of the callback `name`. Before it, the reads of the geometries with no cache
+    /// ([`Self::send_frustum_reads`]) go to the application: thus each read comes before the next callback, as in
+    /// the original, which calls the application at the read.
     pub(crate) fn frustum(&self, name: &'static str) -> Call {
+        self.send_frustum_reads();
         self.journal.frustum_call(name)
+    }
+
+    /// Send the callbacks of the read log of this thread, in their order: `line_point` for each read of a base point,
+    /// and `line_direction` for each read of a direction. O(r) in the reads.
+    ///
+    /// The readers of a part child with no cache (`System::read_value`) record each read in the log, because they
+    /// have no access to the application. An empty log sends nothing. The callbacks of the reads call this function
+    /// again with an empty log.
+    ///
+    /// # Panics
+    ///
+    /// If an answer of the application is not bit for bit the value that the read used. The port reads the answers of
+    /// the last refresh, thus the application must not change a geometry during a solve.
+    pub(crate) fn send_frustum_reads(&self) {
+        for read in take_frustum_reads() {
+            let (name, used, answer) = match read {
+                FrustumRead::LinePoint(app, used) => ("line_point", used, self.line_point(app)),
+                FrustumRead::LineDirection(app, used) => ("line_direction", used, self.line_direction(app)),
+            };
+            assert!(
+                answer[0].to_bits() == used.x.to_bits() && answer[1].to_bits() == used.y.to_bits(),
+                "{name} gave {answer:?}, but the port used {used:?} for a geometry with no cache (0x5b4110). The \
+                 application must not change a geometry during a solve: task K.3"
+            );
+        }
     }
 
     /// Write the comment of a default function, if the call writes lines, the application registered no function for
@@ -1056,6 +1086,32 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
+/// The callbacks of [`ValueOutput`]. The core calls none of them yet: the arc length d node (type 31) stops by name in
+/// `add_d3`, before the original calls `winding_angle_start_value`.
+impl<F: Application> AppFrustum<F> {
+    pub(crate) fn equal_distance_dimension_point_update(&self, d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]) {
+        self.unported("DCM_equal_distance_dimension_point_update");
+        self.app.equal_distance_dimension_point_update(d, g1, g2, point);
+    }
+
+    pub(crate) fn dimension_parameters_update(&self, d: AppPtr, values: [f64; 2]) {
+        self.unported("DCM_dimension_parameters_update");
+        self.app.dimension_parameters_update(d, values);
+    }
+
+    pub(crate) fn equal_distance_dimension_parameter_update(&self, value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr) {
+        self.unported("DCM_equal_distance_dimension_parameter_update");
+        self.app.equal_distance_dimension_parameter_update(value, d, g1, g2);
+    }
+
+    /// `DCM2_application_frustum::winding_angle_new_value(value, ad)` (0x550130, frustum slot 98). The original calls
+    /// it in `DCM2_arc_length_d_node::output_winding_angle` (0x283c30) after a solve, if the winding angle changed.
+    pub(crate) fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
+        self.unported("DCM_winding_angle_new_value");
+        self.app.winding_angle_new_value(value, d);
+    }
+}
+
 /// Implement each callback trait for the adapter: each trait method calls the method of the adapter with the same name.
 macro_rules! forward {
     ($($trait:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* })*) => {$(
@@ -1126,6 +1182,12 @@ forward! {
         fn scale_transform(value: f64, g: AppPtr);
         fn bi_scale_transform(value1: f64, value2: f64, g: AppPtr);
         fn size_transform(g: AppPtr, value: f64);
+    }
+    ValueOutput {
+        fn equal_distance_dimension_point_update(d: AppPtr, g1: AppPtr, g2: AppPtr, point: [f64; 2]);
+        fn dimension_parameters_update(d: AppPtr, values: [f64; 2]);
+        fn equal_distance_dimension_parameter_update(value: f64, d: AppPtr, g1: AppPtr, g2: AppPtr);
+        fn winding_angle_new_value(value: f64, d: AppPtr);
     }
     Ellipses {
         fn ellipse_center(g: AppPtr) -> [f64; 2];
@@ -1213,7 +1275,7 @@ forward! {
 #[cfg(test)]
 mod tests {
     /// The callback traits that `Application` holds.
-    const TRAITS: [&str; 13] = [
+    const TRAITS: [&str; 14] = [
         "Parametrics",
         "Offsets",
         "GeometryRead",
@@ -1221,6 +1283,7 @@ mod tests {
         "DimensionRead",
         "Resolution",
         "GeometryOutput",
+        "ValueOutput",
         "StatusOutput",
         "Control",
         "Equations",

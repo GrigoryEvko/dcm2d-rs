@@ -1,0 +1,185 @@
+{
+  "name": "b3_cad_centre_defined_ellipse",
+  "description": "B.3: the set bond of a CONCENTRIC with a centre-defined ellipse (DCM2_g_node::a_centre_defined_ellipse, 0x8ff510), from the generated CAD model of seed 11243 (dcm_oracle::generate::cad, size 30). The point 1 is concentric with the ellipse 2, the point 4 is at a distance from the point 1, and the ellipse gets MINOR_RADIUS 0.45 and MAJOR_RADIUS 1.5. The steps of the seed: re_evaluate and evaluate after each add, then the fix of the point 1, and a snapshot at the end.",
+  "callbacks": [
+    "ellipse_center",
+    "ellipse_direction",
+    "ellipse_major_radius",
+    "ellipse_minor_radius",
+    "dimension_point_update",
+    "equal_distance_dimension_point",
+    "equal_distance_dimension_point_update",
+    "pattern_multiplier",
+    "pattern_value_update",
+    "dimension_parameter",
+    "dimension_parameters",
+    "dimension_parameter_update",
+    "dimension_parameters_update",
+    "ellipse_dimension_parameter",
+    "spline_changed",
+    "variable_start_value",
+    "variable_new_value",
+    "equation_type",
+    "equation_constant_value",
+    "equation_coefficient_value"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        -0.683785072365444,
+        0.5128101806127585
+      ]
+    },
+    {
+      "id": 2,
+      "ellipse": {
+        "center": [
+          -0.683785072365444,
+          0.5128101806127585
+        ],
+        "direction": [
+          -0.5311296736356738,
+          0.8472905462612353
+        ],
+        "major_radius": 1.505614942584957,
+        "minor_radius": 0.44974893184898246
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        -0.5885937740765541,
+        2.418850520764665
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_DISTANCE",
+      "value": 1.8900000000000001,
+      "geometry": [
+        1,
+        4
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 6,
+      "type": "DCM_MINOR_RADIUS",
+      "value": 0.45,
+      "geometry": [
+        2
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 7,
+      "type": "DCM_MAJOR_RADIUS",
+      "value": 1.5,
+      "geometry": [
+        2
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 0
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "evaluate"
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "evaluate"
+    },
+    {
+      "op": "fix",
+      "id": 1
+    },
+    {
+      "op": "evaluate"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "snapshot"
+    }
+  ]
+}

@@ -87,12 +87,23 @@ impl<F: Application> System<F> {
     /// translation). Then the callback `set_radius` with the transformed radius, if offset 1 is not zero to the
     /// tolerance and the type bit has a bit of 0x404 (a circle or a fixed-radius circle). An ellipse gets its radii
     /// from `System::output_ellipse_radii`.
+    ///
+    /// `DCM2_g_node_data::apply_transform` (0x5deb90, slot 207 of the g node) calls `DCM2_gm_apply_transform` only if
+    /// these four conditions are true:
+    ///
+    /// - Slot 55 (`system(false)`) is false. An internal geometry, as a drag partner, gives true.
+    /// - The type bits (+28) have no bit of 0xA703800 ([`super::nodes::Geometry::is_not_geometry`]).
+    /// - Slot 316 (`part_parent`) gives the node itself. Thus a part child sends no transform.
+    /// - The type (+24) is not 16 or 17 (the linear and the circular pattern, the test at 0x5dec04). Thus a pattern
+    ///   node sends no transform, also if the solve turned it (`cad_7895_30`, measured with `gdb`: the original calls
+    ///   `DCM2_gm_apply_transform` for the types 0 and 1 only).
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
-        // `DCM2_g_node_data::apply_transform` (0x5deb90, slot 207 of the g node) calls `DCM2_gm_apply_transform` only
-        // if slot 55 (`system(false)`) is false. An internal geometry, as a drag partner, gives true.
+        let kind = self.geometries[g.geometry].kind;
         if self.geometries[g.geometry].internal
             || self.geometries[g.geometry].is_not_geometry()
+            || g.part_parent.is_some()
+            || matches!(kind, GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN)
             || self.globals.options.flag(VTK_FRUSTUM_MODE)
         {
             return;
@@ -145,6 +156,14 @@ impl<F: Application> System<F> {
     /// 55 (`system(false)`) is false and slot 316 (`part_parent`) gives the node itself: thus a part child sends none.
     /// The p node list of the node sends its callbacks between the two callbacks of the node
     /// ([`Self::p_node_list_output_status`]).
+    ///
+    /// A spline has its own node data function (`DCM2_spline_g_node_data::output_status`, 0x989300): after the base
+    /// function, it calls `spline_status(ag)` (frustum slot 53, 0x54de00) if the status of one of its interpolation
+    /// conditions changed. Measured in `cb_spline_status`.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with interpolation conditions: the status of a condition comes with task B.3.
     fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
@@ -166,6 +185,12 @@ impl<F: Application> System<F> {
                 if old_under != under {
                     self.change_underdefined_status(old_under, under, ag);
                 }
+                let geometry = &self.geometries[self.g_nodes[node].geometry];
+                assert!(
+                    geometry.spline.as_ref().is_none_or(|s| s.conditions.is_empty()),
+                    "DCM2_spline_g_node_data::output_status (0x989300) of a spline with interpolation conditions \
+                     (DCM2_ic_node::status_changed and the callback spline_status) comes with task B.3"
+                );
             }
         }
     }

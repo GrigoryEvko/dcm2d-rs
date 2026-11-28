@@ -223,21 +223,22 @@ impl<F: Application> System<F> {
     ///    [`Self::constrained_by`]) or an ANGLE (`non_rigidly_constrained(a1, 1, true)`,
     ///    [`Self::non_rigidly_constrained`]) gives `false`.
     /// 4. `common_set` (0xb3b510) is null: a set marks the tables in the make.
-    /// 5. If `this` is fixed (the state 3), the walk of the active items of `a1` from the head: an ANGLE with slot 145
-    ///    ([`Self::non_rigid_value`]) `true`, whose other end is in a fixed class, gives `false`. Then the same walk
-    ///    of the items of `this` if `a1` is fixed. The result is `true`.
+    /// 5. If `this` is fixed (the state 3), the walk of the active items of `a1` from the head (up to the first item
+    ///    with +52 equal to 1, a passive item). An item of an ANGLE d node with slot 145 `true`
+    ///    ([`Self::non_rigid_value`]) whose partner (+80 → +8 → +24) is in a fixed class gives `false`. Then the same
+    ///    walk of the items of `this` if `a1` is fixed (0xb3c008 thru 0xb3c12c). The result is `true`.
     ///
-    /// Measured with `gdb` in the generated models of the seeds 19053 (the profile `cad`, four calls with a fixed
-    /// `a1`) and 19491 (the profile `comsol`, one call): slot 145 of the ANGLE is 0x400ac0 and gives 1, and the class at
-    /// the other end has the state 0. In the 40000 generated models of the two profiles, each ANGLE of step 5 takes this
-    /// path.
+    /// Measured with `gdb` in `cad_2088_30` and in the generated models of the seeds 19053 (the profile `cad`, four
+    /// calls with a fixed `a1`) and 19491 (the profile `comsol`, one call): slot 145 of each ANGLE d node is
+    /// `DCM2_d_node::non_rigid_value` (0x400ac0) and gives 1. Each partner class has the state 0, thus the result is
+    /// `true` and the include calls `satisfied` ([`Self::satisfied`]), which reads the direction of the fixed line.
     ///
     /// # Errors
     ///
     /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For a scalar class:
-    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an ANGLE of step 5 that is rigid, that
-    /// goes to a fixed class (the result `false`), or that has no partner (the original reads the null pointer +80):
-    /// no model reaches these paths. For the errors of the steps.
+    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an ANGLE item of step 5 that is rigid
+    /// (slot 145 `false`), that goes to a fixed class (the result `false`), or that has no partner (the original
+    /// reads a null pointer): no measured model reaches these paths. For the errors of the steps.
     pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
@@ -271,12 +272,24 @@ impl<F: Application> System<F> {
                 if self.d_nodes[d].kind.0 != ANGLE {
                     continue;
                 }
-                let end = self.other_end_class(t);
-                let free_end = end.is_some_and(|c| classes[c].state != FcState::Fixed);
-                if !self.non_rigid_value(d) || !free_end {
+                if !self.non_rigid_value(d) {
                     return Err(
-                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with a rigid ANGLE, an ANGLE to a fixed \
-                         class, or an ANGLE item with no partner is not measured (task B.5, part u)"
+                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with a rigid ANGLE is not measured \
+                         (task B.5, part u)"
+                            .to_owned(),
+                    );
+                }
+                let Some(partner) = self.other_end_class(t) else {
+                    return Err(
+                        "an ANGLE item with no partner in DCM2_dir_type_class::can_be_merged (0xb3bec0) (task B.5, \
+                         part u)"
+                            .to_owned(),
+                    );
+                };
+                if classes[partner].state == FcState::Fixed {
+                    return Err(
+                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with an ANGLE to a fixed class (the \
+                         result false) is not measured (task B.5, part u)"
                             .to_owned(),
                     );
                 }
@@ -514,23 +527,6 @@ impl<F: Application> System<F> {
             }
         }
         Ok(None)
-    }
-
-    /// Slot 145 of a d node: `DCM2_d_node::non_rigid_value()` (0x400ac0). Read with `gdb` on the file: slot 145 (the
-    /// vtable offset 0x488) of each of the 50 vtables of the d node classes is 0x400ac0. O(n) in the g nodes (the
-    /// variable test).
-    ///
-    /// A helper object (+288, [`Self::an_internal_equal_dimension`]) gives `false`. A dimension (`a_dimension`) with no
-    /// variable (+128) gives `true` if it is not rigid (+232 bit 0). Each other d node gives `false`, for example a
-    /// PERPENDICULAR.
-    #[must_use]
-    pub(crate) fn non_rigid_value(&self, d: Id<crate::system::nodes::DNode>) -> bool {
-        if self.an_internal_equal_dimension(d) {
-            return false;
-        }
-        crate::numeric::cache::a_dimension(self.d_nodes[d].kind)
-            && !self.dimension_has_variable(d)
-            && !self.d_nodes[d].rigid
     }
 
     /// Slot 43 (`satisfied(true)`) of a class: `DCM2_dir_type_class::satisfied` (0xb30e40). O(m) for m members.
@@ -904,6 +900,25 @@ impl<F: Application> System<F> {
             result = true;
         }
         Ok(result)
+    }
+
+    /// Slot 145 of a d node: `DCM2_d_node::non_rigid_value()` (0x400ac0). O(n) in the g nodes (the variable test).
+    ///
+    /// A d node with a helper object (+288, the equal distance handler of an internal distance) gives `false`. Else
+    /// the result is `true` only for a dimension (`DCM2_v_node::a_dimension`, 0xb86360) with no variable (+128) and
+    /// no rigid bit (+232 bit 0). Thus a PERPENDICULAR gives `false`, and a non-rigid ANGLE gives `true`.
+    ///
+    /// The other implementations of slot 145 are for the e nodes, the r nodes, and the v nodes (0x45beb0, 0x287d30,
+    /// 0xb866e0). Read with `gdb` on the file: slot 145 (the vtable offset 0x488) of each of the 50 vtables of the d
+    /// node classes is 0x400ac0. Measured with `gdb` in `cad_2088_30`: the slot 145 of each ANGLE d node in
+    /// `DCM2_dir_type_class::can_be_merged` is 0x400ac0, and it gives 1.
+    pub(crate) fn non_rigid_value(&self, d: Id<crate::system::nodes::DNode>) -> bool {
+        if self.an_internal_equal_dimension(d) {
+            return false;
+        }
+        crate::numeric::cache::a_dimension(self.d_nodes[d].kind)
+            && !self.dimension_has_variable(d)
+            && !self.d_nodes[d].rigid
     }
 
     /// The byte +52 of the table of `class`: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) wrote 1 into the table
@@ -1353,7 +1368,7 @@ mod tests {
         );
         assert_eq!(s.detect_contradicted_directions(main, 0), Ok(()));
         assert_eq!(s.type_classes.class(f).state, FcState::Fixed);
-        assert!(!s.non_rigid_value(d));
+        assert!(!s.non_rigid_value(d), "a PERPENDICULAR is not a dimension");
         s.d_nodes[d].kind = ConstraintKind(1);
         s.d_nodes[d].rigid = true;
         assert!(!s.non_rigid_value(d), "a rigid ANGLE");
