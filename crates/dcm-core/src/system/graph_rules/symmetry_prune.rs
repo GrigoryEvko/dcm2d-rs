@@ -20,6 +20,8 @@
 //! the opposite sequence. Each of these ladders gives 0. The heap of the port gives the d nodes of the call 13 in the
 //! measured sequence, with the measured keys. The port does not get to the call 14.
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use crate::model::arena::{Arena, Id};
@@ -141,7 +143,7 @@ impl<F: Application> System<F> {
             if active(self, d) && (a_dimension(self.d_nodes[d].kind) || self.d_nodes[d].help_point_class == 1) {
                 found = true;
                 let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-                self.set_depth_from_dimensions(g, 1);
+                self.set_depth_from_dimensions(g, 1, None);
             }
         }
         if !found && lists.iter().any(|list| !list.is_empty()) {
@@ -277,7 +279,11 @@ impl<F: Application> System<F> {
     /// 3. Each active bond (from the head) goes to the other node with the same depth for the types 0 and 1 and for
     ///    an identity COINCIDENT, and with the depth plus 1 for the other types. The types of [`NO_DEPTH_TYPES`] do
     ///    not go on.
-    fn set_depth_from_dimensions(&mut self, g: Id<GNode>, depth: i32) {
+    ///
+    /// With a flag (`DCM2_g_node::set_depth_from_dimensions(depth, flag)`, the pin prune of the module `pin_prune`),
+    /// an identity COINCIDENT from a node with the flag also adds 1, and the recursion keeps the flag. The symmetry
+    /// prune gives `None` (a null flag).
+    pub(super) fn set_depth_from_dimensions(&mut self, g: Id<GNode>, depth: i32, flag: Option<&HashSet<Id<GNode>>>) {
         let current = self.g_nodes[g].number;
         if current != 0 && depth >= current {
             return;
@@ -301,16 +307,17 @@ impl<F: Application> System<F> {
             }
         }
         self.g_nodes[g].number = own;
+        let flagged = flag.is_some_and(|f| f.contains(&g));
         for h in bonds {
             let d = &self.d_nodes[self.bonds[h].d_node];
             let next = match u32::try_from(d.kind.0) {
                 Ok(0 | 1) => own,
                 Ok(k @ 4..=63) if (NO_DEPTH_TYPES >> k) & 1 != 0 => continue,
-                Ok(6) if d.flags & D_IDENTITY != 0 => own,
+                Ok(6) if d.flags & D_IDENTITY != 0 => own + i32::from(flagged),
                 _ => own + 1,
             };
             let other = self.other_node(h);
-            self.set_depth_from_dimensions(other, next);
+            self.set_depth_from_dimensions(other, next, flag);
         }
     }
 }
@@ -346,12 +353,12 @@ mod tests {
             let d = s.add_d(AppPtr::from_addr(a), x, y).expect("a d node");
             s.activate(d);
         }
-        s.set_depth_from_dimensions(g[0], 1);
+        s.set_depth_from_dimensions(g[0], 1, None);
         let depths: Vec<_> = g.iter().map(|&x| s.g_nodes[x].number).collect();
         // The DISTANCE keeps the depth, the COINCIDENT adds 1, and the PARALLEL (type 4) does not go on.
         assert_eq!(depths, [1, 1, 2, 0]);
         // A second walk with a larger depth changes nothing.
-        s.set_depth_from_dimensions(g[2], 5);
+        s.set_depth_from_dimensions(g[2], 5, None);
         assert_eq!(s.g_nodes[g[2]].number, 2);
     }
 

@@ -435,7 +435,7 @@ impl<F: Application> System<F> {
     /// not change. Else slot 58 (`DCM2_d_node::prune`, 0x4145f0) with +288 null: `prune_without_t_nodes` (0x4144f0).
     /// `in_parallel_with_dependence` (0x408ab0) is false for the types of the slice and has no side effect. O(b)
     /// for the moves of the two bonds.
-    fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) {
+    pub(crate) fn prune_with_t_nodes(&mut self, d: Id<DNode>, status: NodeStatus) {
         if self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
             return;
         }

@@ -324,6 +324,9 @@ impl<F: Application> System<F> {
             return false;
         }
         self.rt_spider(p);
+        // `DCM2_prune_implied_by_pin` (line 1852, the module `graph_rules::pin_prune`) comes before the test of the line
+        // 1858, and the caller does not read its result.
+        self.prune_implied_by_pin(p, fixed_ne.list);
         // `DCM2_prune_implied_by_symmetry` (line 1863) comes after the first of the eight tests, and
         // `DCM2_prune_part_symmetries` (line 1915) after the seventh.
         if self.abort_tests(1) {
@@ -694,7 +697,7 @@ impl<F: Application> System<F> {
     /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in
     /// [`Self::strip_zero_diamonds`]: a COINCIDENT d node of `dimension_list` or `system_dimension_list` connects a
     /// point and a line. O(d).
-    fn point_line_coincident(&self, p: Id<Partition>) -> bool {
+    pub(in crate::system) fn point_line_coincident(&self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         [q.dimensions, q.system_dimensions].into_iter().any(|list| {
             nodes_of(&self.d_nodes, &self.d_lists, list).into_iter().any(|d| {

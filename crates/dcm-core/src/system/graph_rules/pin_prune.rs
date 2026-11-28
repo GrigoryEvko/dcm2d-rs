@@ -1,0 +1,989 @@
+//! The pin prune `DCM2_prune_implied_by_pin(unknown_list, "d_fixed_ne", dimension_list, system_dimension_list)`
+//! (0x847600, decompiled line 1852 of `prune_overconstrained`, task B.4). The rule prunes a constraint that a pin of a
+//! pattern repeats: the pin rule of the line 1038 (the module `pins`) makes such constraints, and this rule makes them
+//! passive again in the same prune.
+//!
+//! The rule returns at once if the PATTERNED count (global data +80) plus the count of the type 30 (+168) is 0. Else:
+//!
+//! 1. The constructor of a `DCM2_bond_restorer` (0x7ef3b0): `process(false)`. Refer to
+//!    [`System::guard_bond_restorer`].
+//! 2. `DCM2_prune_pattern_misc(unknown_list, true)` (0x7f51d0): not ported (refer to the end of this doc).
+//! 3. `system_dimension_list` goes into a local list, which then has the opposite sequence. The port reads the list
+//!    from its tail.
+//! 4. `DCM2_prune_simple_constraints("d_fixed_ne", global)` (0x7e9970, [`System::pin_prune_fixed_ne`]) and
+//!    `DCM2_prune_simple_constraints(unknown_list, dimension_list, local, global)` (0x7e9c80,
+//!    [`System::pin_prune_simple_constraints`]).
+//! 5. Only if the PATTERNED count or the relative transform count (+164) is not 0: `DCM2_prune_pattern_loops`
+//!    (0x7dbd20, not ported), `DCM2_spline_cp_ip_pin(unknown_list, true)` (0x7d7be0, the guard of the module `pins`),
+//!    `DCM2_prune_patt_spline_deriv` (0x7d8650, [`System::guard_patt_spline_deriv`]), and
+//!    `DCM2_prune_pattern_misc(unknown_list, false)`. The result of `DCM2_spline_cp_ip_pin` is the result of the
+//!    rule, and the caller does not read it.
+//! 6. The local list goes back to `system_dimension_list` (the sequence of the entry), and the destructor of the
+//!    bond restorer does `process(true)`.
+//!
+//! # The measured path (`gdb` in `x2_comsol_pattern`)
+//!
+//! The function runs 20 times. In the calls 1 to 9, 11, and 14 the two counts are 0. The calls 10, 12, and 15 (the
+//! PATTERNED count 10) give the same path, with the creation numbers of their prune:
+//!
+//! - "d_fixed_ne" is empty. `dimension_list` has 37 d nodes and the local list 30. Each depth is 0 (no depth start
+//!   and no dragged node), thus a key is 10 for a COINCIDENT with a line with the flag of
+//!   [`System::self_patterned_flags`] and 0 for the others. The transform bias and the pattern master are 0.
+//! - The heap gives 14 COINCIDENT d nodes: c10, c21, c151, c16, c12, c13, c17, c15, c19, c18, c14, c276, c277, and
+//!   c267 (the last three come from the local list).
+//! - For c151 (the point n51 and the line n52, with the pin hub n54), the line is self-pinned. Thus the pinned set of
+//!   the point gives the point n53 at the multiplier 1, and `repeat_exists` gives the COINCIDENT c294 of n53 and n52
+//!   (which the pin rule made). c294 has no p node, and it gets `prune_with_t_nodes(4, PRUNED)` (the status 14) and
+//!   the bit 0x40000 of +296. Then `prune_all(n53, n52)` finds no other hub. The calls 12 and 15 prune c425 and c582
+//!   in the same way.
+//! - The other ladders find no repeat. `prune_symmetric` finds no symmetry star bond, and `prune_equal_distance`
+//!   returns at its type test.
+//!
+//! In the calls 18 and 20 (the PATTERNED count 12 and one 2D pattern, +84), "d_fixed_ne" has two between-fixed
+//! COINCIDENT d nodes, which get the ladder of 0x7e9970 with a second level (`prune_all`), the depths are not 0, and
+//! one d node has the pattern master 3. The port stops before these calls, and the pattern master stops by name.
+//!
+//! # Not ported
+//!
+//! `DCM2_prune_pattern_misc` (0x7f51d0, with its cases) and `DCM2_prune_pattern_loops` (0x7dbd20, with
+//! `DCM2_prune_pattern_loop::prune_loops` and `DCM2_2d_pattern_loop`) have no port and no guard. Measured with `gdb`,
+//! `prune_pattern_misc` runs 18 times and `prune_pattern_loops` 9 times in `x2_comsol_pattern`, and the two bodies also
+//! run in `p4_circular_pattern`, `p4_linear_pattern`, `p4_linear_pattern_numeric`, and `t4_patterns`. In each of these
+//! calls they make no constraint, prune nothing, and change no bond. A guard at their entry stops these scenarios
+//! where the rules do not act, and a guard at their act sites needs most of their tests.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use dcm_frustum::app::Application;
+
+use crate::model::NodeStatus;
+use crate::model::arena::{Arena, Id};
+use crate::model::heap::{Heap, HeapItem};
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, nodes_of};
+use crate::numeric::cache::a_dimension;
+use crate::system::nodes::{DNode, GNode};
+use crate::system::{Partition, System};
+
+/// Bit 0 of the d node flag word (+296): an identity d node
+const D_IDENTITY: u32 = 1;
+/// The bit 0x20 of +296 (a fixed parameter)
+const D_FIXED_PARAMETER: u32 = 0x20;
+/// The bit 0x40000 of +296 that `prune_pinned_bonds` writes into a pruned repeat (0x84e23b)
+const D_PIN_PRUNED: u32 = 0x4_0000;
+/// The key that the flag of a self-patterned end adds in the heap of 0x7e9c80
+const SELF_PATTERNED_KEY: i32 = 10;
+/// The key that an alias parametric end tangent to the line takes from a point-line COINCIDENT (0x7ea04b)
+const ALIAS_TANGENT_KEY: i32 = 20;
+/// The type bits of the first end that let a d node of the local list go to the tests of its t node d nodes
+const TED_TYPE_BITS: u32 = 0xF_047F;
+/// The internal type 15, the second type of the store of the point-line test of 0x7e9c80
+const TYPE_15: ConstraintKind = ConstraintKind(15);
+/// The internal type 40: a star d node of a symmetry star
+const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
+
+/// One `DCM2_patt_con_d_heap_object` of the heaps of 0x7e9c80: the d node (+16), its key (+24), and the count of its
+/// pattern masters (+48). The transform bias (+40) is 0 in the port (refer to
+/// [`System::guard_transform_bias_weight`]), and the byte +32 is not read.
+#[derive(Debug)]
+struct PattConItem {
+    /// The d node
+    d: Id<DNode>,
+    /// The key. The original keeps it as a double and rounds it with `floor(key + 0.5)`, which gives the integer.
+    key: i32,
+    /// The count of the pattern masters (`n_pattern_master`)
+    master: i32,
+    /// The index in the heap
+    index: i32,
+}
+
+impl HeapItem for PattConItem {
+    fn heap_index(&self) -> i32 {
+        self.index
+    }
+
+    fn set_heap_index(&mut self, index: i32) {
+        self.index = index;
+    }
+}
+
+/// The fields of one `DCM2_repeating_constraint` (0x8e3090) that the port reads: the ladder of one d node.
+#[derive(Debug)]
+struct Repeating {
+    /// The partition of the d node
+    p: Id<Partition>,
+    /// The d node of the ladder (+32)
+    d: Id<DNode>,
+    /// Its constraint type (+40)
+    kind: ConstraintKind,
+    /// Its class number (+44)
+    class: i32,
+    /// The hit d nodes (`hit_dnodes`, +2160). The constructor puts the d node of the ladder into them.
+    hits: HashSet<Id<DNode>>,
+    /// The visited pairs of identity classes (+3272), each pair with the lower class first
+    visited: BTreeSet<(i32, i32)>,
+    /// The byte +3289 (the argument a4 of `DCM2_prune_repeated_constraint`): `equal_distance_could_imply_equal_radius`
+    /// tests the equal radii
+    equal_radius_test: bool,
+    /// The byte +3290 (the argument a5): `prune_all` calls `prune_equal_distance`
+    equal_distance: bool,
+    /// The d nodes that `prune_pinned_bonds` pruned, which get the flag of the caller (the argument a3)
+    pruned: Vec<Id<DNode>>,
+}
+
+/// The pair of two identity classes with the lower class first. O(1).
+fn class_pair(a: i32, b: i32) -> (i32, i32) {
+    if a <= b { (a, b) } else { (b, a) }
+}
+
+/// The help point test of the loops of 0x7e9970 and 0x7e9c80: the combination (compared as an unsigned value) is 1
+/// or less, or 2 thru 4 with the help point class (+280) 0. The bonds of the port have no t node (+80), which also
+/// pass the test. O(1).
+fn help_points_pass(combination: i32, class: i32) -> bool {
+    match u32::try_from(combination) {
+        Ok(0 | 1) => true,
+        Ok(2..=4) => class == 0,
+        _ => false,
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_prune_implied_by_pin(unknown_list, fixed_ne, dimension_list, system_dimension_list)` (0x847600) for the
+    /// partition `p`. Refer to the module doc. O(d log d + d·L) for d d nodes and L the cost of a ladder.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::guard_bond_restorer`], [`Self::pin_prune_fixed_ne`], [`Self::pin_prune_simple_constraints`],
+    /// [`Self::guard_patt_spline_deriv`], and the guard of `DCM2_spline_cp_ip_pin` of the module `pins`.
+    pub(in crate::system) fn prune_implied_by_pin(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
+        let data = self.partitions[p].global_data;
+        if self.g_lists[self.partitions[p].unknown].is_empty() || data.patterned + data.type_30 == 0 {
+            return;
+        }
+        self.guard_bond_restorer(p);
+        let mut local = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].system_dimensions);
+        local.reverse();
+        self.pin_prune_fixed_ne(p, fixed_ne);
+        self.pin_prune_simple_constraints(p, &local);
+        if data.patterned != 0 || data.relative_transforms != 0 {
+            // `DCM2_spline_cp_ip_pin(unknown_list, true)` returns at once with t nodes, and else acts only where the
+            // guard of the module `pins` stops.
+            if !self.use_t_nodes(p) {
+                self.guard_spline_and_conic_pins(p);
+            }
+            self.guard_patt_spline_deriv(p);
+        }
+        self.guard_bond_restorer(p);
+    }
+
+    /// The guard of `DCM2_bond_restorer::process(a1)` (0x7ef2d0), which the constructor and the destructor of the
+    /// bond restorer call. O(n·b).
+    ///
+    /// For each circle (the types 2 and 12) of `unknown_list` with no flag, the identicals get the flag, and
+    /// `case_1` (0x7e18b0) runs. `case_1` needs a concentric point of the circle (`concentric_point(false)`) and an
+    /// active TANGENT bond of the circle to a line. Then it takes the intersection point of the circle and the line,
+    /// and a second line through that point that is perpendicular to the first. If all are coincident to the centre,
+    /// the constructor makes the bond of such a COINCIDENT active, and the destructor prunes it again.
+    ///
+    /// # Panics
+    ///
+    /// For a circle with a concentric point and an active TANGENT bond to a line: task B.4.
+    fn guard_bond_restorer(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !matches!(self.geometry(g).kind.0, 2 | 12) || self.concentric_point(g, false).is_none() {
+                continue;
+            }
+            let mut tangents = Vec::new();
+            self.store_active_bonds_of_kind(g, ConstraintKind::TANGENT, None, &mut tangents);
+            assert!(
+                !tangents
+                    .iter()
+                    .any(|&h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE),
+                "DCM2_bond_restorer::case_1 (0x7e18b0) of a circle with a concentric point and a TANGENT to a line in \
+                 DCM2_prune_implied_by_pin (0x847600) comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_prune_patt_spline_deriv(unknown_list, global)` (0x7d8650). O(n·b).
+    ///
+    /// The function walks the bonds of the type 42 of each pattern node of `unknown_list`, and acts only on a star
+    /// whose first end (slot 282) is a spline (the type 5).
+    ///
+    /// # Panics
+    ///
+    /// For such a star: task B.4.
+    fn guard_patt_spline_deriv(&self, p: Id<Partition>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
+            if !self.is_pattern_hub(g) {
+                continue;
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                let Some(star) = self.pattern_star_of_d(d).filter(|_| self.d_nodes[d].kind.0 == 42) else {
+                    continue;
+                };
+                assert!(
+                    self.geometry(self.gact_node(star)).kind != GeometryKind::SPLINE,
+                    "DCM2_prune_patt_spline_deriv (0x7d8650) of a pattern star of a spline comes with task B.4"
+                );
+            }
+        }
+    }
+
+    /// `DCM2_prune_simple_constraints(fixed_ne, global)` (0x7e9970) on "d_fixed_ne". O(d·L).
+    ///
+    /// For each d node of the list from the head with an active first bond: a COINCIDENT with no bit 0 of +296 and a
+    /// CONCENTRIC (the type 7) pass the help point test. A COINCIDENT between a point and a line also needs
+    /// `DCM2_any_po_li_coincidents_between_unfixed::any_found` on the unknown list of the system (one value for the
+    /// call, [`Self::point_line_coincident`]); the other COINCIDENT d nodes and the CONCENTRIC d nodes do not. Then a d
+    /// node with no flag of this call gets `DCM2_prune_repeated_constraint(d, d, flag, false, true)`, which gives the
+    /// flag to the d nodes that it prunes, and each such d node gets `DCM2_prune_repeated_equal_distance(d, d, false)`.
+    ///
+    /// Measured with `gdb` in the calls 18 and 20 of `x2_comsol_pattern` (refer to the module doc), where the two
+    /// between-fixed COINCIDENT d nodes of a point and a line get the ladder.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_repeated_constraint`].
+    fn pin_prune_fixed_ne(&mut self, p: Id<Partition>, fixed_ne: Id<NodeList<DNode>>) {
+        let mut any_found: Option<bool> = None;
+        let mut flagged = HashSet::new();
+        for d in nodes_of(&self.d_nodes, &self.d_lists, fixed_ne) {
+            let node = &self.d_nodes[d];
+            let [h1, h2] = node.bonds;
+            if self.bonds[h1].passive {
+                continue;
+            }
+            let candidate = match node.kind.0 {
+                6 if node.flags & D_IDENTITY != 0 => false,
+                6 | 7 => help_points_pass(self.help_point_combination(d), node.help_point_class),
+                _ => false,
+            };
+            if !candidate {
+                continue;
+            }
+            if node.kind == ConstraintKind::COINCIDENT {
+                let types = (
+                    self.geometry(self.bonds[h1].g_node).kind.0,
+                    self.geometry(self.bonds[h2].g_node).kind.0,
+                );
+                if matches!(types, (0, 1) | (1, 0)) && !*any_found.get_or_insert_with(|| self.point_line_coincident(p))
+                {
+                    continue;
+                }
+            }
+            if !flagged.contains(&d) {
+                flagged.extend(self.prune_repeated_constraint(d, false, true));
+            }
+            self.guard_prune_repeated_equal_distance(d);
+        }
+    }
+
+    /// The flag of the self-patterned nodes of 0x7e9c80 (decompiled lines 123 to 253): each point, line, and circle
+    /// (the types 0 thru 2) of `unknown_list` that is self-patterned ([`Self::self_patterned`]) to a pattern node
+    /// (the types 16 and 17) of the list gets the flag, with its active identicals (`set_flag_on_identicals`). O(n·k +
+    /// b) for k pattern nodes.
+    fn self_patterned_flags(&self, unknown: Id<NodeList<GNode>>) -> HashSet<Id<GNode>> {
+        let nodes = nodes_of(&self.g_nodes, &self.g_lists, unknown);
+        let patterns: Vec<_> = nodes.iter().copied().filter(|&g| self.is_pattern_hub(g)).collect();
+        let mut flagged = HashSet::new();
+        for &g in nodes.iter().rev() {
+            if !(0..=2).contains(&self.geometry(g).kind.0) || flagged.contains(&g) {
+                continue;
+            }
+            if patterns.iter().any(|&pattern| self.self_patterned(g, pattern)) {
+                self.flag_active_identicals(g, &mut flagged);
+            }
+        }
+        flagged
+    }
+
+    /// `DCM2_prune_simple_constraints(unknown_list, dimension_list, local, global)` (0x7e9c80). O(d log d + d·L +
+    /// n·b).
+    ///
+    /// 1. The flag of [`Self::self_patterned_flags`].
+    /// 2. For each d node of `dimension_list`, then of `local`, with an active first bond: if its type is a dimension
+    ///    or its help point class (+280) is 1, the depth walk ([`Self::set_depth_from_dimensions`] with the flag) from
+    ///    the g node of the first bond with the depth 1. If no d node starts a walk, each dragged node of
+    ///    `unknown_list` (`being_dragged_directly(false)`) starts one.
+    /// 3. The heaps on `patt_con_sort_fn` ([`Self::patt_con_greater`]). From `dimension_list`: the CONCENTRIC (7) and
+    ///    the COINCIDENT d nodes with no bit 0 of +296 and an active first bond. The key is the depth of the first end,
+    ///    or of the second end if it is less and not 0, with 10 more for an end with the flag. A COINCIDENT of a point
+    ///    and a line takes 20 from the key if an active COINCIDENT or type 15 bond of the point goes to an alias
+    ///    parametric that is tangent to the line. From `local`: the same types and the internal equal distances, which
+    ///    go into a second heap, with the key of the depths with no flag.
+    /// 4. `reset_int(unknown_list)`.
+    /// 5. Each d node from the first heap, then from the second, with an active first bond and the help point test:
+    ///    `DCM2_prune_repeated_constraint(d, d, null, true, false)` and `DCM2_prune_repeated_equal_distance(d, d,
+    ///    true)`.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the local list with t node d nodes (the types 73 and 75 thru 77), as
+    /// [`Self::guard_transform_bias_weight`] and [`Self::guard_n_pattern_master`], and as
+    /// [`Self::prune_repeated_constraint`].
+    fn pin_prune_simple_constraints(&mut self, p: Id<Partition>, local: &[Id<DNode>]) {
+        let (unknown, dimensions) = (self.partitions[p].unknown, self.partitions[p].dimensions);
+        let flagged = self.self_patterned_flags(unknown);
+        let first = nodes_of(&self.d_nodes, &self.d_lists, dimensions);
+        let active = |s: &Self, d: Id<DNode>| !s.bonds[s.d_nodes[d].bonds[0]].passive;
+        let mut started = false;
+        for &d in first.iter().chain(local) {
+            if active(self, d) && (a_dimension(self.d_nodes[d].kind) || self.d_nodes[d].help_point_class == 1) {
+                let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                self.set_depth_from_dimensions(g, 1, Some(&flagged));
+                started = true;
+            }
+        }
+        if !started {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, unknown) {
+                if self.being_dragged_directly(g, false) {
+                    self.set_depth_from_dimensions(g, 1, Some(&flagged));
+                }
+            }
+        }
+        let simple = |s: &Self, d: Id<DNode>| match s.d_nodes[d].kind.0 {
+            7 => true,
+            6 => s.d_nodes[d].flags & D_IDENTITY == 0,
+            _ => false,
+        };
+        let mut items = Arena::new();
+        let (mut heap, mut second) = (Heap::new(), Heap::new());
+        for &d in &first {
+            if !active(self, d) || !simple(self, d) {
+                continue;
+            }
+            let key = self.patt_con_key(d, &flagged);
+            let id = items.insert(self.patt_con_item(p, d, key));
+            heap.insert(&mut items, id, |a, b| self.patt_con_greater(a, b));
+        }
+        for &d in local {
+            if !active(self, d) {
+                continue;
+            }
+            let internal = !simple(self, d) && self.an_internal_equal_distance(d);
+            if !simple(self, d) && !internal {
+                let g = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                assert!(
+                    self.geometry(g).type_bit & TED_TYPE_BITS == 0 || !matches!(self.d_nodes[d].kind.0, 73 | 75..=77),
+                    "the t node d nodes (slots 223 and 238) of a d node of the type {} in DCM2_prune_simple_constraints \
+                     (0x7e9c80) come with task B.4",
+                    self.d_nodes[d].kind
+                );
+                continue;
+            }
+            let h = self.d_nodes[d].bonds[0];
+            let (k1, k2) = (
+                self.g_nodes[self.bonds[h].g_node].number,
+                self.g_nodes[self.other_node(h)].number,
+            );
+            let key = if k2 == 0 || k2 >= k1 { k1 } else { k2 };
+            let id = items.insert(self.patt_con_item(p, d, key));
+            let target = if internal { &mut second } else { &mut heap };
+            target.insert(&mut items, id, |a, b| self.patt_con_greater(a, b));
+        }
+        self.reset_int(unknown);
+        for target in [&mut heap, &mut second] {
+            while let Some(id) = target.remove_root(&mut items, |a, b| self.patt_con_greater(a, b)) {
+                let d = items[id].d;
+                let node = &self.d_nodes[d];
+                if active(self, d) && help_points_pass(self.help_point_combination(d), node.help_point_class) {
+                    self.prune_repeated_constraint(d, true, false);
+                    self.guard_prune_repeated_equal_distance(d);
+                }
+            }
+        }
+    }
+
+    /// The key of a d node of `dimension_list` in 0x7e9c80 (decompiled lines 376 to 455). O(n + b) in the
+    /// identicals of the point of a point-line COINCIDENT.
+    fn patt_con_key(&self, d: Id<DNode>, flagged: &HashSet<Id<GNode>>) -> i32 {
+        let h = self.d_nodes[d].bonds[0];
+        let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
+        let depth = |g: Id<GNode>| self.g_nodes[g].number + if flagged.contains(&g) { SELF_PATTERNED_KEY } else { 0 };
+        let (k1, k2) = (depth(g1), depth(g2));
+        let mut key = if k2 == 0 || k1 <= k2 { k1 } else { k2 };
+        if self.d_nodes[d].kind == ConstraintKind::COINCIDENT {
+            let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+            let pair = match (t1, t2) {
+                (0, 1) => Some((g1, g2)),
+                (1, 0) => Some((g2, g1)),
+                _ => None,
+            };
+            if let Some((point, line)) = pair {
+                let mut bonds = Vec::new();
+                self.store_active_of_two_kinds(point, [ConstraintKind::COINCIDENT, TYPE_15], None, &mut bonds);
+                let tangent = bonds.iter().rev().any(|&b| {
+                    let other = self.other_node(b);
+                    self.an_alias_parametric(other) && self.tangent_to(other, line)
+                });
+                if tangent {
+                    key -= ALIAS_TANGENT_KEY;
+                }
+            }
+        }
+        key
+    }
+
+    /// A heap object of 0x7e9c80 for `d` with `key`: the transform bias (refer to
+    /// [`Self::guard_transform_bias_weight`]) and the pattern master ([`Self::guard_n_pattern_master`]). O(1).
+    fn patt_con_item(&self, p: Id<Partition>, d: Id<DNode>, key: i32) -> PattConItem {
+        self.guard_transform_bias_weight(p);
+        PattConItem {
+            d,
+            key,
+            master: self.guard_n_pattern_master(p),
+            index: -1,
+        }
+    }
+
+    /// The static `transform_bias_weight(d)` (0x7c4a40): 0 if the count of the biased nodes (global data +160) is 0.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the count is not 0 (the resolving biases of the identicals of the ends): task B.4.
+    fn guard_transform_bias_weight(&self, p: Id<Partition>) {
+        assert!(
+            self.partitions[p].global_data.biased == 0,
+            "transform_bias_weight (0x7c4a40) with a resolving bias in DCM2_prune_simple_constraints (0x7e9c80) comes \
+             with task B.4"
+        );
+    }
+
+    /// The static `n_pattern_master(d)` (0x7c31f0): 0 if the count of the 2D patterns (global data +84) is 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the count is not 0 (the bonds of the type 62 of the ends): task B.4. Measured: the calls 18 and 20 of
+    /// `x2_comsol_pattern` give a d node with the count 3.
+    fn guard_n_pattern_master(&self, p: Id<Partition>) -> i32 {
+        assert!(
+            self.partitions[p].global_data.patterns == 0,
+            "n_pattern_master (0x7c31f0) with a 2D pattern in DCM2_prune_simple_constraints (0x7e9c80) comes with task \
+             B.4"
+        );
+        0
+    }
+
+    /// `patt_con_sort_fn(a, b)` (0x7cc6e0), the comparison of the heaps (`a_greater_than_b`): `true` if `b` must stay
+    /// nearer to the root. O(1).
+    ///
+    /// 1. The transform biases are 0 (refer to [`Self::guard_transform_bias_weight`]), thus the test of their
+    ///    difference gives no result.
+    /// 2. If the bit 0x20 of +296 of the two d nodes is different, the result is the bit of `b`.
+    /// 3. If the help point classes (+280) are different and only one of them is 1 or 2: `true` if that is the class
+    ///    of `b`.
+    /// 4. Slot 304 of the ends (`rigid_copy_base`) is null for each node of the port, thus its test gives no result.
+    /// 5. If the keys are different: `true` if the key of `a` is 0, else `false` if the key of `b` is 0, and else `true`
+    ///    if the key of `a` is more.
+    /// 6. If one d node is in `system_dimension_list` (slot 129) and the other is not, `true` for `a` in that list.
+    /// 7. If a pattern master count is not 0: `true` if the count of `b` is more.
+    /// 8. The object of the partition +3280 is null in the port: slot 141 (`relative_rank`) of the first ends gives 1.
+    fn patt_con_greater(&self, a: &PattConItem, b: &PattConItem) -> bool {
+        let (da, db) = (&self.d_nodes[a.d], &self.d_nodes[b.d]);
+        if (da.flags & D_FIXED_PARAMETER == 0) != (db.flags & D_FIXED_PARAMETER == 0) {
+            return db.flags & D_FIXED_PARAMETER != 0;
+        }
+        let help = |c: i32| matches!(c, 1 | 2);
+        let (ca, cb) = (da.help_point_class, db.help_point_class);
+        if ca != cb && help(ca) != help(cb) {
+            return help(cb);
+        }
+        if a.key != b.key {
+            return a.key == 0 || (b.key != 0 && a.key > b.key);
+        }
+        let (sa, sb) = (self.d_system(a.d), self.d_system(b.d));
+        if sa != sb {
+            return sa;
+        }
+        if a.master != 0 || b.master != 0 {
+            return b.master > a.master;
+        }
+        let (ga, gb) = (self.bonds[da.bonds[0]].g_node, self.bonds[db.bonds[0]].g_node);
+        self.g_relative_rank(ga, gb) == 1
+    }
+
+    /// `DCM2_prune_repeated_constraint(d, d, flag, a4, a5)` (0x8e70d0): the ladder of the pins of `d`. The result is the
+    /// d nodes that the ladder pruned (the flag `flag` of the caller). O(L).
+    ///
+    /// An EQUAL_DISTANCE (13) gives no ladder. Else a `DCM2_repeating_constraint` with `d` in its hit d nodes, and the
+    /// pair of the classes of the two ends in the visited pairs. Then `prune_symmetric` (refer to
+    /// [`Self::guard_prune_symmetric`]), `prune_equal_distance` if `a5` ([`Self::guard_prune_equal_distance`]), and
+    /// `prune_all_pinned` ([`Self::rc_prune_all_pinned`]).
+    ///
+    /// # Panics
+    ///
+    /// For the types 73 and 75 thru 77 (`DCM2_ladder_base::propagate_teqd`), and as the parts: task B.4.
+    fn prune_repeated_constraint(
+        &mut self,
+        d: Id<DNode>,
+        equal_radius_test: bool,
+        equal_distance: bool,
+    ) -> Vec<Id<DNode>> {
+        let kind = self.d_nodes[d].kind;
+        if kind.0 == 13 {
+            return Vec::new();
+        }
+        assert!(
+            !matches!(kind.0, 73 | 75..=77),
+            "DCM2_ladder_base::propagate_teqd (0xb2ec80) of DCM2_prune_repeated_constraint (0x8e70d0) comes with task B.4"
+        );
+        let mut rc = Repeating {
+            p: self.partition_of_d(d),
+            d,
+            kind,
+            class: self.class_number(d),
+            hits: HashSet::from([d]),
+            visited: BTreeSet::new(),
+            equal_radius_test,
+            equal_distance,
+            pruned: Vec::new(),
+        };
+        let h = self.d_nodes[d].bonds[0];
+        let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
+        rc.visited.insert(self.rc_pair(g1, g2));
+        self.guard_prune_symmetric(g1, g2);
+        if rc.equal_distance {
+            self.guard_prune_equal_distance(g1, g2);
+        }
+        self.rc_prune_all_pinned(&mut rc, g1, g2, None);
+        rc.pruned
+    }
+
+    /// The pair of the identity classes (+144) of two nodes, with the lower class first. O(1).
+    fn rc_pair(&self, a: Id<GNode>, b: Id<GNode>) -> (i32, i32) {
+        class_pair(self.g_nodes[a].identity_class, self.g_nodes[b].identity_class)
+    }
+
+    /// The guard of `DCM2_prune_repeated_equal_distance(d, d, a3)` (0x8e63f0): a new ladder of `d` and
+    /// `prune_equal_distance` on its two ends ([`Self::guard_prune_equal_distance`]). O(n + b).
+    fn guard_prune_repeated_equal_distance(&self, d: Id<DNode>) {
+        let h = self.d_nodes[d].bonds[0];
+        self.guard_prune_equal_distance(self.bonds[h].g_node, self.other_node(h));
+    }
+
+    /// The guard of `DCM2_repeating_constraint::prune_symmetric(a1, a2)` (0x8e6530). O(n + b).
+    ///
+    /// The function walks the active symmetry star bonds (the type 40) of the two ends. With no such bond, it does
+    /// nothing.
+    ///
+    /// # Panics
+    ///
+    /// For an active symmetry star bond of an end: task B.4.
+    fn guard_prune_symmetric(&self, a1: Id<GNode>, a2: Id<GNode>) {
+        for g in [a1, a2] {
+            let mut stars = Vec::new();
+            self.store_active_bonds_of_kind(g, SYMMETRY_STAR_D, None, &mut stars);
+            assert!(
+                stars.is_empty(),
+                "DCM2_repeating_constraint::prune_symmetric (0x8e6530) with a symmetry star comes with task B.4"
+            );
+        }
+    }
+
+    /// The guard of `DCM2_repeating_constraint::prune_equal_distance(a1, a2)` (0x8e5dc0). O(n + b).
+    ///
+    /// The function returns unless `a1` is a line and `a2` is a line or a circle (the types 1, 2, and 12), or `a1` is a
+    /// circle and `a2` is a line. Then it puts the pair of their classes into the visited pairs (the caller has the pair
+    /// already), and returns if `a1` has no active DISTANCE bond.
+    ///
+    /// # Panics
+    ///
+    /// For an active DISTANCE bond of `a1` after the type test: task B.4.
+    fn guard_prune_equal_distance(&self, a1: Id<GNode>, a2: Id<GNode>) {
+        let (t1, t2) = (self.geometry(a1).kind.0, self.geometry(a2).kind.0);
+        let types = (t1 == 1 && matches!(t2, 1 | 2 | 12)) || (matches!(t1, 2 | 12) && t2 == 1);
+        if !types {
+            return;
+        }
+        let mut distances = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::DISTANCE, None, &mut distances);
+        assert!(
+            distances.is_empty(),
+            "DCM2_repeating_constraint::prune_equal_distance (0x8e5dc0) of a line with a DISTANCE comes with task B.4"
+        );
+    }
+
+    /// `DCM2_repeating_constraint::prune_all_pinned(a1, a2, exclude, flag)` (0x84e980): `prune_pinned` for each hub of
+    /// `collect_pins` (0x847010). O(L).
+    ///
+    /// `collect_pins` takes the pins of `a1` and then of `a2` (`store_all_active(42, 64)`), and from the last pin the
+    /// hub of each (slot 289) that is not `exclude` and that it did not see. The result is the hubs from the last.
+    fn rc_prune_all_pinned(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>, exclude: Option<Id<GNode>>) {
+        let mut pins = Vec::new();
+        self.pin_bonds(a1, None, &mut pins);
+        self.pin_bonds(a2, None, &mut pins);
+        let mut seen = HashSet::new();
+        let mut hubs = Vec::new();
+        for &h in pins.iter().rev() {
+            let hub = self.pin_hub_of_d(self.bonds[h].d_node);
+            if hub != exclude
+                && let Some(hub) = hub
+                && seen.insert(hub)
+            {
+                hubs.push(hub);
+            }
+        }
+        for &hub in hubs.iter().rev() {
+            self.rc_prune_pinned(rc, a1, a2, hub);
+        }
+    }
+
+    /// `DCM2_repeating_constraint::prune_pinned(a1, a2, hub, flag)` (0x84e870): for each pair of
+    /// [`Self::rc_prune_pinned_bonds`] whose classes are not a visited pair, `prune_all` on the pair
+    /// ([`Self::rc_prune_all`]). O(L).
+    fn rc_prune_pinned(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>, hub: Id<GNode>) {
+        for (x, y) in self.rc_prune_pinned_bonds(rc, a1, a2, hub) {
+            if !rc.visited.contains(&self.rc_pair(x, y)) {
+                self.rc_prune_all(rc, x, y, hub);
+            }
+        }
+    }
+
+    /// `DCM2_repeating_constraint::prune_all(a1, a2, hub, flag)` (0x8e6f30): the next level of the ladder. The pair
+    /// goes into the visited pairs, then `prune_symmetric`, `prune_equal_distance` with the byte +3290, and
+    /// `prune_all_pinned` with the hub `hub` excluded. O(L).
+    fn rc_prune_all(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>, hub: Id<GNode>) {
+        rc.visited.insert(self.rc_pair(a1, a2));
+        self.guard_prune_symmetric(a1, a2);
+        if rc.equal_distance {
+            self.guard_prune_equal_distance(a1, a2);
+        }
+        self.rc_prune_all_pinned(rc, a1, a2, Some(hub));
+    }
+
+    /// `DCM2_repeating_constraint::prune_pinned_bonds(a1, a2, hub, ...)` (0x84db00). The result is the pairs of the
+    /// next level, from the last push. O(c·b) for c corresponding pairs.
+    ///
+    /// For each pair (x, y) of `find_corresponding_members` from the last ([`Self::rc_find_corresponding_members`]),
+    /// with classes that are not one positive class: if the pair is not visited, the pair goes to the result, and
+    /// before that the repeat of the ladder constraint between x and y (`repeat_exists`, which is
+    /// `constrained_by_type(x, type, y, class)`) can get a prune. A repeat that is not a hit d node, with the same help
+    /// points as the ladder d node (`DCM2_d_node_util::same_help_points`), no bit 0x20 of +296, a type that is not 17
+    /// or 72, no p node, and consistent t nodes (no t node in the port) gets `prune_with_t_nodes(4, PRUNED)` and the
+    /// bit 0x40000. Each repeat goes into the hit d nodes.
+    ///
+    /// `equal_distance_could_imply_equal_radius` (0x8e2ff0) is `false` for a ladder d node that is not an internal
+    /// equal distance.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance with the byte +3289 (the equal radius test), for a repeat with p nodes
+    /// (`find_pnodes`), for a repeat with a helper object (+288), and with t nodes: task B.4.
+    fn rc_prune_pinned_bonds(
+        &mut self,
+        rc: &mut Repeating,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        hub: Id<GNode>,
+    ) -> Vec<(Id<GNode>, Id<GNode>)> {
+        let (mut xs, mut ys) = self.rc_find_corresponding_members(a1, a2, hub);
+        let mut next = Vec::new();
+        while let Some(x) = xs.pop() {
+            let Some(y) = ys.pop() else {
+                break;
+            };
+            let (cx, cy) = (self.g_nodes[x].identity_class, self.g_nodes[y].identity_class);
+            if (cx > 0 && cx == cy) || rc.visited.contains(&class_pair(cx, cy)) {
+                continue;
+            }
+            self.guard_equal_radius(rc, a2, y);
+            self.guard_equal_radius(rc, a1, x);
+            if let Some(h) = self.constrained_by_type(x, rc.kind, y, rc.class) {
+                let repeat = self.bonds[h].d_node;
+                if !rc.hits.contains(&repeat) {
+                    self.rc_prune_repeat(rc, repeat);
+                }
+                rc.hits.insert(repeat);
+            }
+            next.push((x, y));
+        }
+        next.reverse();
+        next
+    }
+
+    /// The guard of `DCM2_repeating_constraint::equal_distance_could_imply_equal_radius(a, b)` (0x8e2ff0). O(1).
+    ///
+    /// The result is `false` without the byte +3289 (the equal radius test), for a ladder d node that is not an
+    /// internal equal distance, and unless `a` and `b` are circles (the types 2 and 12) with classes that are not one
+    /// positive class.
+    ///
+    /// # Panics
+    ///
+    /// For two such circles (`constrained_directly_to(a, EQUAL_RADIUS, b)`): task B.4.
+    fn guard_equal_radius(&self, rc: &Repeating, a: Id<GNode>, b: Id<GNode>) {
+        if !rc.equal_radius_test || !self.an_internal_equal_distance(rc.d) {
+            return;
+        }
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let (ca, cb) = (self.g_nodes[a].identity_class, self.g_nodes[b].identity_class);
+        assert!(
+            !(circle(a) && circle(b) && (ca <= 0 || ca != cb)),
+            "equal_distance_could_imply_equal_radius (0x8e2ff0) of two circles comes with task B.4"
+        );
+    }
+
+    /// The prune of a repeat that is not a hit d node in `prune_pinned_bonds` (0x84dd80 thru 0x84e23b). O(1).
+    fn rc_prune_repeat(&mut self, rc: &mut Repeating, repeat: Id<DNode>) {
+        if !self.same_help_points(rc.d, repeat)
+            || self.d_nodes[repeat].flags & D_FIXED_PARAMETER != 0
+            || matches!(self.d_nodes[repeat].kind.0, 17 | 72)
+        {
+            return;
+        }
+        assert!(
+            self.find_pnodes(repeat).iter().all(Option::is_none),
+            "the p nodes of a repeat in DCM2_repeating_constraint::prune_pinned_bonds (0x84db00) come with task B.4"
+        );
+        assert!(
+            !self.use_t_nodes(rc.p),
+            "t_nodes_consistent (0x846f70) of DCM2_repeating_constraint::prune_pinned_bonds comes with task B.4"
+        );
+        assert!(
+            self.d_nodes[repeat].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a repeat with a helper object (+288) comes with task B.4"
+        );
+        rc.pruned.push(repeat);
+        self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
+        self.d_nodes[repeat].flags |= D_PIN_PRUNED;
+    }
+
+    /// `DCM2_repeating_constraint::find_corresponding_members(a1, a2, hub, s1, s2)` (0x84cfb0): the two stacks of the
+    /// pairs of corresponding members, in the sequence of the pushes. O(c log c + n·b).
+    ///
+    /// - If `a1` is self-pinned to the hub ([`Self::self_pinned`]): `a1` with each pinned node of `a2`
+    ///   ([`Self::rc_collect_pinned_nodes`], from the last).
+    /// - Else, if `a2` is self-pinned: each pinned node of `a1` (from the last) with `a2`.
+    /// - Else, for a linear pattern hub: the pinned nodes of `a2` (from the last) go into a map by their multiplier,
+    ///   and a later node replaces an earlier one. Each pinned node of `a1` (from the last) whose multiplier is in the
+    ///   map gives a pair with the node of the map.
+    ///
+    /// # Panics
+    ///
+    /// For the third case with a hub that is not a linear pattern (slot 367, `equal_multipliers`): task B.4.
+    fn rc_find_corresponding_members(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        hub: Id<GNode>,
+    ) -> (Vec<Id<GNode>>, Vec<Id<GNode>>) {
+        let (mut xs, mut ys) = (Vec::new(), Vec::new());
+        if self.self_pinned(a1, hub) {
+            for &(n, _) in self.rc_collect_pinned_nodes(a2, hub).iter().rev() {
+                xs.push(a1);
+                ys.push(n);
+            }
+        } else if self.self_pinned(a2, hub) {
+            for &(n, _) in self.rc_collect_pinned_nodes(a1, hub).iter().rev() {
+                xs.push(n);
+                ys.push(a2);
+            }
+        } else {
+            let first = self.rc_collect_pinned_nodes(a1, hub);
+            let second = self.rc_collect_pinned_nodes(a2, hub);
+            assert!(
+                self.geometry(hub).kind == GeometryKind::LINEAR_PATTERN,
+                "find_corresponding_members (0x84cfb0) with a hub that is not a linear pattern comes with task B.4"
+            );
+            let mut map = BTreeMap::new();
+            for &(n, m) in second.iter().rev() {
+                map.insert(m, n);
+            }
+            for &(n, m) in first.iter().rev() {
+                if let Some(&y) = map.get(&m) {
+                    xs.push(n);
+                    ys.push(y);
+                }
+            }
+        }
+        (xs, ys)
+    }
+
+    /// `DCM2_repeating_constraint::collect_pinned_nodes(g, hub, nodes, multipliers)` (0x84cde0): with a new flag, the
+    /// nodes of [`Self::rc_collect_pinned_set`] from the last, with their multipliers, except a multiplier that is
+    /// equal to 0 (slot 367, `equal_multipliers(m, 0, false)`). The result is in the sequence of the pushes. O(n·b).
+    fn rc_collect_pinned_nodes(&self, g: Id<GNode>, hub: Id<GNode>) -> Vec<(Id<GNode>, i32)> {
+        let mut flag = HashSet::new();
+        let set = self.rc_collect_pinned_set(g, hub, &mut flag);
+        set.into_iter()
+            .rev()
+            .filter(|&(_, m)| !self.equal_multipliers(hub, m, 0))
+            .collect()
+    }
+
+    /// `DCM2_repeating_constraint::collect_pinned_set(g, hub, flag, nodes, multipliers)` (0x848fc0): the nodes that
+    /// the pins of the hub and the identity d nodes connect to `g`, with their multipliers relative to `g`, in the
+    /// sequence of the pushes. O(n·b).
+    ///
+    /// `g` gets the flag, and a stack of (node, multiplier, base) starts with (`g`, 0, 0). For each node from the top
+    /// of the stack: a node with a multiplier that is not its base goes to the result, and
+    /// [`Self::rc_collect_pin_neighbours`] gives the next nodes, which go onto the stack in the opposite sequence (thus
+    /// the first neighbour comes next).
+    ///
+    /// # Panics
+    ///
+    /// For a circular pattern hub (the half count of +540 and the lines through the centre): task B.4.
+    fn rc_collect_pinned_set(
+        &self,
+        g: Id<GNode>,
+        hub: Id<GNode>,
+        flag: &mut HashSet<Id<GNode>>,
+    ) -> Vec<(Id<GNode>, i32)> {
+        if !flag.insert(g) {
+            return Vec::new();
+        }
+        assert!(
+            self.geometry(hub).kind != GeometryKind::CIRCULAR_PATTERN,
+            "collect_pinned_set (0x848fc0) of a circular pattern hub comes with task B.4"
+        );
+        let mut stack = vec![(g, 0, 0)];
+        let mut out = Vec::new();
+        while let Some((x, m, base)) = stack.pop() {
+            if base != m {
+                out.push((x, m));
+            }
+            let neighbours = self.rc_collect_pin_neighbours(x, hub, m, flag);
+            stack.extend(neighbours.into_iter().rev());
+        }
+        out
+    }
+
+    /// `DCM2_repeating_constraint::collect_pin_neighbours(g, hub, m, -1, flag, ...)` (0x848710) for a hub that is not
+    /// circular: the next nodes of `g`, each with its multiplier and the base `m`, in the sequence of the pushes. O(b)
+    /// in the bonds of `g`.
+    ///
+    /// For each bond of the full bond list of `g` (also a passive one), from the head:
+    ///
+    /// - An identity d node to a node with no flag: if `g` is self-pinned to the hub, nothing. Else the other node gets
+    ///   the flag, with the multiplier `m`.
+    /// - Else a pin (the types 42, 64, and 65) of the hub (slot 289) whose partner (`star_partner`) has no flag: the
+    ///   partner gets the flag, with the multiplier `m` plus the pin multiplier (slot 294) of `g` and the partner.
+    fn rc_collect_pin_neighbours(
+        &self,
+        g: Id<GNode>,
+        hub: Id<GNode>,
+        m: i32,
+        flag: &mut HashSet<Id<GNode>>,
+    ) -> Vec<(Id<GNode>, i32, i32)> {
+        let mut out = Vec::new();
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            if self.d_nodes[d].flags & D_IDENTITY != 0 && !flag.contains(&other) {
+                if !self.self_pinned(g, hub) {
+                    flag.insert(other);
+                    out.push((other, m, m));
+                }
+                continue;
+            }
+            if !matches!(self.d_nodes[d].kind.0, 42 | 64 | 65) || self.pin_hub_of_d(d) != Some(hub) {
+                continue;
+            }
+            let Some(partner) = self.pin_partner(h).filter(|x| !flag.contains(x)) else {
+                continue;
+            };
+            let step = self.pin_multiplier(d, g, partner);
+            flag.insert(partner);
+            out.push((partner, m.wrapping_add(step), m));
+        }
+        out
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::model::list::move_to_list;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// The model of the pin ladder of the module `pins`: the line 1 with a linear pattern, the points 2 and 3, the
+    /// line 4 parallel to the pattern, the PATTERNED d node 20 of the points 2 and 3 with the multiplier 2, and the
+    /// COINCIDENT 30 of the point 2 and the line 4. The result is the system, the g nodes (the pattern last), and
+    /// the COINCIDENT.
+    fn ladder_model() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([0.0, 1.0]));
+        s.app.shapes.insert(3, Shape::Point([2.0, 1.0]));
+        s.app.shapes.insert(4, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.dimensions.insert(30, (DType::Coincident, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let mut g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        g.push(pattern);
+        let patterned = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        let coincident = s.add_d(AppPtr::from_addr(30), g[1], g[3]).expect("a COINCIDENT");
+        s.prepare_patterned_for_resolve(patterned, true);
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        s.g_nodes[g[3]].classes[0] = 7;
+        s.g_nodes[pattern].classes[0] = 7;
+        s.partitions[s.main].global_data.patterned = 1;
+        let unknown = s.partitions[s.main].unknown;
+        for &x in &g {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, x, Some(unknown), None);
+        }
+        (s, g, coincident)
+    }
+
+    /// The pin rule makes the COINCIDENT of the patterned point and the line, as c294 of `x2_comsol_pattern`. Then the
+    /// ladder of the first COINCIDENT in the pin prune finds that repeat, and prunes it with the bit 0x40000.
+    #[test]
+    fn the_pin_prune_makes_the_implied_coincident_passive() {
+        let (mut s, g, coincident) = ladder_model();
+        let p = s.main;
+        let (dimensions, system) = (s.partitions[p].dimensions, s.partitions[p].system_dimensions);
+        let mut flagged = HashSet::new();
+        assert!(s.imply_simple_constraints(p, dimensions, &mut flagged));
+        let repeat = nodes_of(&s.d_nodes, &s.d_lists, system)[0];
+        assert_eq!(s.d_nodes[repeat].bonds.map(|h| s.bonds[h].g_node), [g[2], g[3]]);
+        let fixed_ne = s.temporary_d_list(p);
+        s.prune_implied_by_pin(p, fixed_ne);
+        let node = &s.d_nodes[repeat];
+        assert!(node.s_status.contains(&(NodeStatus::Pruned as i32)), "the status 14");
+        assert_eq!(node.flags, D_PIN_PRUNED);
+        assert!(node.bonds.iter().all(|&h| s.bonds[h].passive));
+        assert!(
+            s.d_nodes[coincident].bonds.iter().all(|&h| !s.bonds[h].passive),
+            "the d node of the ladder is a hit d node, and stays active"
+        );
+    }
+
+    /// With the PATTERNED count 0 and no relative transform, the rule returns at once.
+    #[test]
+    fn the_pin_prune_returns_with_no_pattern_count() {
+        let (mut s, _, _) = ladder_model();
+        let p = s.main;
+        let (dimensions, system) = (s.partitions[p].dimensions, s.partitions[p].system_dimensions);
+        let mut flagged = HashSet::new();
+        assert!(s.imply_simple_constraints(p, dimensions, &mut flagged));
+        s.partitions[p].global_data.patterned = 0;
+        let fixed_ne = s.temporary_d_list(p);
+        s.prune_implied_by_pin(p, fixed_ne);
+        let repeat = nodes_of(&s.d_nodes, &s.d_lists, system)[0];
+        assert!(s.d_nodes[repeat].bonds.iter().all(|&h| !s.bonds[h].passive));
+    }
+
+    /// The pinned set of the point 2 is the point 3 at the multiplier 2, and the pinned set of the line 4 (which is
+    /// self-pinned) is empty.
+    #[test]
+    fn the_pinned_set_follows_the_pins_of_the_hub() {
+        let (s, g, _) = ladder_model();
+        let hub = g[4];
+        assert_eq!(s.rc_collect_pinned_nodes(g[1], hub), [(g[2], 2)]);
+        assert_eq!(s.rc_collect_pinned_nodes(g[2], hub), [(g[1], -2)]);
+        assert!(s.self_pinned(g[3], hub));
+        let (xs, ys) = s.rc_find_corresponding_members(g[1], g[3], hub);
+        assert_eq!((xs, ys), (vec![g[2]], vec![g[3]]));
+    }
+}
