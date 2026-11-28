@@ -511,8 +511,9 @@ impl<F: Application> System<F> {
     /// 2. With one active hes node, a new array +536 with the flag 1, `suspend_graph_depths`, the plan sequence
     ///    counter of the hes node, and the slots 56 and 85 of its d node.
     /// 3. Slot 181 (`passify_all_active`, 0x904990), slot 173 (`resolve_internal`, 0x8fed20), and slot 176 (the base
-    ///    `move_supports`, 0x287580). Measured in `x2_comsol_mirror` (n = 5367): these three are the functions of
-    ///    `DCM2_g_node`.
+    ///    `move_supports`, 0x287580). The base calls slot 6 of the node data (+120). Measured in `x2_comsol_mirror` (n
+    ///    = 5367): the vtable of the equal size has 0x904990, 0x8fed20, and 0x287580 at these slots, and slot 6 of its
+    ///    node data is `DCM2_g_node_data::move_supports` (0x90e690).
     ///
     /// # Panics
     ///
