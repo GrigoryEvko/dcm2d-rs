@@ -19,6 +19,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use crate::measure::correct_points::{PointTolerances, dm_distance};
+use crate::measure::m_1d::{dm_distance_m_1d, takes_m_1d};
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -42,6 +43,11 @@ const READOUT: u32 = 0x0040_0000;
 /// The result of `default_variable_dist_start_sign` (0x5412f0). The application interface of the port has no
 /// `variable_dist_start_sign`, thus the frustum of the library calls the default.
 const DEFAULT_START_SIGN: i32 = 2;
+
+/// Stop at the entry of a callee of `DCM2_d_node::measured_value` (slot 92, 0x409f90) that the port does not have.
+fn not_ported_measure(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) of DCM2_d_node::measured_value (0x409f90) comes with task K.6")
+}
 
 /// The data of a `DCM2_variable_g_node` (+528 thru +567) and of its `DCM2_variable` (+208).
 #[derive(Clone, Debug, PartialEq)]
@@ -199,29 +205,46 @@ impl<F: Application> System<F> {
         result
     }
 
-    /// `DCM2_d_node::measured_value(&m, null, null)` (slot 92, 0x409f90) in the present apply state: the steps 1 and 2
-    /// of [`Self::d_measured_value`]. The function itself does not change the view model mode. Its caller
-    /// `initialise_value` (0xb7d8d0) sets the mode 0, and `DCM2_v_node::required_value` (0xb85640) does not. O(1).
+    /// `DCM2_d_node::measured_value(&m, null, null)` (slot 92, 0x409f90) of the base class in the present apply
+    /// state: the steps 1 and 2 of [`Self::d_measured_value`]. The function itself does not change the view model
+    /// mode. Its caller `initialise_value` (0xb7d8d0) sets the mode 0, and `DCM2_v_node::required_value` (0xb85640)
+    /// does not. O(1).
+    ///
+    /// g1 and g2 are the geometries of the first and the second bond (+120, then its +64), the data is slot 40, and
+    /// the root is the circle root +244. The steps:
+    ///
+    /// 1. An offset tree (+296 bit 2) gives `measure_offset_dimension` (0x409e80).
+    /// 2. The type 46 gives `relaxed_parameter_value` of the p node of the first end (0x853940), or 0.0.
+    /// 3. The effective type ANGLE (slot 155) gives `DCM2_dm_measured_angle(g1, g2)` (0x38d830).
+    /// 4. An ic node (slot 254) gives `DCM2_ic_node::measured_vector`. The port makes no ic node.
+    /// 5. A type other than 0 and 38, or a directed d node (slot 166, [`Self::d_is_directed`]), goes to step 7.
+    /// 6. `directed_distance` (0x408630, [`Self::d_directed_distance`]): the directed types 1, 2, and 3 give
+    ///    `DCM2_dm_measured_directed_distance` (0x391320). Each other result goes to step 7.
+    /// 7. `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0, null, null, null, false)` (0x395570): the path of
+    ///    `DCM2_m_1d` ([`takes_m_1d`], then [`dm_distance_m_1d`]), else [`dm_distance`].
+    ///
+    /// The classes `DCM2_normal_d_node` (type 18), `DCM2_curve_length_d_node` (25), `DCM2_arc_length_d_node` (31),
+    /// and the t star d nodes have their own slot 92. The callers of this function measure the base class only.
     ///
     /// # Panics
     ///
-    /// For an offset tree (`measure_offset_dimension`, 0x409f90), the type 46 (`relaxed_parameter_value`), an
-    /// effective type ANGLE (`DCM2_dm_measured_angle`), and a directed record (`DCM2_dm_measured_directed_distance`):
-    /// these come with task K.6. Also for the panics of [`dm_distance`].
-    pub fn d_measured_value_in_present_state(&mut self, d: Id<DNode>) -> (bool, f64) {
+    /// For the steps 1, 2, 3, and 6 (task K.6), and for the panics of [`d_directed_distance`](Self::d_directed_distance),
+    /// [`dm_distance_m_1d`], and [`dm_distance`].
+    #[must_use]
+    pub fn d_measured_value_in_present_state(&self, d: Id<DNode>) -> (bool, f64) {
         let node = &self.d_nodes[d];
         let kind = node.kind;
-        let directed = matches!(kind.0, 0 | TYPE_38) && node.data.directed.is_some();
-        if node.flags & OFFSET_TREE != 0
-            || kind.0 == TYPE_46
-            || effective_type(node.data.kind) == ConstraintKind::ANGLE
-            || directed
-        {
-            panic!(
-                "measured_value (0x409f90) of a d node of the type {} with an offset, an angle, or a directed record \
-                 comes with task K.6",
-                kind.0
-            );
+        if node.flags & OFFSET_TREE != 0 {
+            not_ported_measure("DCM2_d_node::measure_offset_dimension", 0x40_9e80);
+        }
+        if kind.0 == TYPE_46 {
+            not_ported_measure("DCM2_p_node::relaxed_parameter_value of the type 46", 0x85_3940);
+        }
+        if effective_type(node.data.kind) == ConstraintKind::ANGLE {
+            not_ported_measure("DCM2_dm_measured_angle", 0x38_d830);
+        }
+        if matches!(kind.0, 0 | TYPE_38) && !self.d_is_directed(d) && matches!(self.d_directed_distance(d).0, 1..=3) {
+            not_ported_measure("DCM2_dm_measured_directed_distance", 0x39_1320);
         }
         let [h1, h2] = node.bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -229,19 +252,17 @@ impl<F: Application> System<F> {
         let globals = self.bond_globals();
         let view = globals.view;
         let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        let data = &self.d_nodes[d].data;
-        let points = a.kind == GeometryKind::POINT && b.kind == GeometryKind::POINT;
-        if points && root == 0 && !data.help_points[0] && !data.help_points[1] {
-            (true, (a.value(&view) - b.value(&view)).length())
-        } else {
-            let tol = PointTolerances {
-                linear: globals.linear,
-                accuracy: globals.accuracy,
-                prepare_undone: self.globals.prepare_undone,
-                circle_help_points: globals.circle_help_points,
-            };
-            dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
+        let data = &node.data;
+        if takes_m_1d(&a, &b, data, root) {
+            return dm_distance_m_1d(&a, &b, data, root, globals);
         }
+        let tol = PointTolerances {
+            linear: globals.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
+        dm_distance(&a, &b, data, root, false, 0.0, &view, tol)
     }
 
     /// `DCM2_variable_g_node::resolve(R, U, D)` (slot 174, 0xb7cbf0). The result is `true`. O(b) in the bonds of the

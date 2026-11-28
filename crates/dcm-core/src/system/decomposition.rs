@@ -46,10 +46,10 @@ use dcm_frustum::app::Application;
 use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::branch::jbe;
-use crate::measure::residual::{dm_measured_value, r_node_an_angle};
+use crate::measure::residual::r_node_an_angle;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::numeric::cache::a_dimension;
 use crate::numeric::params::SubResolvabilityParameters;
@@ -455,20 +455,28 @@ impl<F: Application> System<F> {
     /// with the other bond as its caller bond. Then each radius bond of the node gets `r_hit`. The partners go on the
     /// stack in the opposite sequence, thus the walk takes the first partner first.
     ///
+    /// A star g node (the type 15) has the node data walk of a geometry: the star classes keep the base `parent`
+    /// (slot 48, 0x269a90) and `position_only_partner` (slot 59, 0x5e53b0), which read the split data (+112, null in
+    /// the port), and their star d nodes keep the base slot 82 (`prune_angle_component`, 0x3fe240, which gives 0).
+    /// Measured in the relocations of the vtables of the five star classes and of three star d node classes.
+    ///
     /// # Panics
     ///
-    /// For a node that is not a geometry or a set (task B.5), and for a curve length d node with its two ends on one
-    /// node (task B.3). An other d node with its two ends on one node gives no next node.
+    /// For a set or a node that is not a geometry and not a star node (task B.5), and for a curve length d node with
+    /// its two ends on one node (task B.3). An other d node with its two ends on one node gives no next node.
     fn search_walk(&self, start: Id<GNode>, search: &mut Search, marked: &mut BTreeSet<Id<GNode>>) {
         let mut stack = vec![(start, None)];
         while let Some((g, caller)) = stack.pop() {
             if !marked.insert(g) {
                 continue;
             }
+            let geometry = self.geometry(g);
             assert!(
-                self.geometry(g).type_bit & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
-                "DCM2_g_node_data::all_connected (0x5df9b0) of a set or a node that is not a geometry comes with task \
-                 B.5"
+                geometry.kind == GeometryKind::STAR_NODE
+                    || geometry.type_bit & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
+                "DCM2_g_node_data::all_connected (0x5df9b0) of a set or a node of the type {} that is not a geometry \
+                 comes with task B.5",
+                geometry.kind.0
             );
             self.search_g_hit(g, search);
             let mut next = Vec::new();
@@ -564,20 +572,20 @@ impl<F: Application> System<F> {
     /// `d_hit` of the two searches: `DCM2_scalable_search::d_hit` (0x26c070) and `DCM2_affine_search::d_hit`
     /// (0x26ae90). The result `true` lets the walk go to the partner. O(1).
     ///
-    /// A passive bond gives `false`. The scalable search also gives `false` for a d node that blocks a scale
-    /// (`scale_blocking`, 0x408350). A bond of a search that is not valid gives `true`. Refer to
-    /// [`Self::scalable_d_hit`] and [`Self::affine_d_hit`] for a valid search.
+    /// The scalable search first reads the pattern node of a d node of the type 42
+    /// ([`Self::scalable_pattern_hit`]). A passive bond gives `false`. The scalable search also gives `false` for a d
+    /// node that blocks a scale (`scale_blocking`, 0x408350). A bond of a search that is not valid gives `true`. Refer
+    /// to [`Self::scalable_d_hit`] and [`Self::affine_d_hit`] for a valid search.
     ///
     /// # Panics
     ///
-    /// For a d node of the type 42 in the scalable search (task B.4), and where the two hits of a valid search panic.
+    /// Where [`Self::scalable_pattern_hit`] and the two hits of a valid search panic.
     fn search_d_hit(&self, h: Id<super::nodes::Bond>, search: &mut Search) -> bool {
         let d = self.bonds[h].d_node;
         if search.kind == SearchKind::Scalable {
-            assert!(
-                self.d_nodes[d].kind.0 != PATTERN,
-                "the pattern d node of DCM2_scalable_search::d_hit (0x26c070) comes with task B.4"
-            );
+            if self.d_nodes[d].kind.0 == PATTERN {
+                self.scalable_pattern_hit(d);
+            }
             if self.bonds[h].passive || self.scale_blocking(d) {
                 return false;
             }
@@ -594,6 +602,36 @@ impl<F: Application> System<F> {
         }
         self.affine_d_hit(d, search);
         true
+    }
+
+    /// The block of the type 42 of `DCM2_scalable_search::d_hit` (0x26c070, the decompiled lines 31 to 49) for the
+    /// star d node `d` of a pattern star. O(1).
+    ///
+    /// P is the pattern node of the star: the g node of the first bond of the third star d node (+544) of the pattern
+    /// star (slot 291, `pattern_star`, 0x7bd8e0). Slot 137 of P is the base `DCM2_g_node::linear_pattern_node`
+    /// (0x270bc0) for each node other than a linear pattern node, and then the block does nothing. For a linear
+    /// pattern node, a 2D pattern node at P +544 goes into the search +120. Only `perform` (0x95b360) reads +120, for
+    /// its `DCM2_d_scalable_g_node`. A d node of the type 42 is not a dimension (`a_dimension`), thus it is scale
+    /// invariant (slot 108, 0x401b60), and the rest of `d_hit` reads only its status.
+    ///
+    /// # Panics
+    ///
+    /// For a linear pattern node with a 2D pattern node (+544 is not null): no function of the port writes +544 of
+    /// a linear pattern node (task B.4).
+    fn scalable_pattern_hit(&self, d: Id<DNode>) {
+        let star = self
+            .pattern_star_of_d(d)
+            .expect("DCM2_scalable_search::d_hit (0x26c070): a d node of the type 42 has a pattern star (slot 291)");
+        let pattern = self.star_third_node(star);
+        if self.geometry(pattern).kind != GeometryKind::LINEAR_PATTERN {
+            return;
+        }
+        let object = self.g_nodes[pattern].pattern.as_ref().map_or(0, |data| data.word_544);
+        assert!(
+            object == 0,
+            "the 2D pattern node (+544) of a linear pattern node in DCM2_scalable_search::d_hit (0x26c070) comes with \
+             task B.4"
+        );
     }
 
     /// The part of `DCM2_scalable_search::d_hit` (0x26c070) for a valid search and a d node that does not block a
@@ -807,51 +845,28 @@ impl<F: Application> System<F> {
             || self.d_rows(d) == 0
     }
 
-    /// The measured value of `DCM2_d_node::measured_value(&v, null, null)` (slot 92, 0x409f90) that the scalable
-    /// search compares with L. O(1).
+    /// The measured value v of `DCM2_d_node::measured_value(&v, null, null)` (slot 92) that the scalable search
+    /// compares with L, or `None` if slot 92 gives `false`. O(1).
     ///
-    /// A DISTANCE with no help point and the circle root 0 at +244 goes to `DCM2_dm_distance` (0x395570), which
-    /// measures with `DCM2_m_1d`. The port does not have `DCM2_m_1d`: it uses [`dm_measured_value`] of the two ends in
-    /// the present view. For two points this is the length of the difference, and for a point and a line it is the
-    /// absolute distance. The search reads only `L > |v|`. A renormalised d node of the type 43 between two points
-    /// measures as a DISTANCE ([`Self::measured_kind`]). A DISTANCE between two lines goes to `DCM2_m_1d` with each
-    /// help point and each circle root ([`Self::two_lines`]).
+    /// The base class is [`Self::d_measured_value_in_present_state`] (0x409f90). A renormalised d node of the type 43
+    /// has the base slot 92 ([`Self::measured_kind`] stops for its circles). Measured in `c8_polygon` (step 87): a
+    /// DISTANCE between two lines with the circle root 1 gives the value 2 (the path of `DCM2_m_1d`).
     ///
     /// # Panics
     ///
-    /// For a value with |v| in [L/2, 2L]: the last bits of `DCM2_m_1d` can change the test there (task N.3). For an
-    /// offset tree (+296 bit 2), the types other than DISTANCE, a help point or a circle root that is not 0 for ends
-    /// that are not two lines, and the ends that are not points or lines (task N.3).
+    /// For the classes with their own slot 92: `DCM2_normal_d_node::measured_value` (type 18, 0x7405a0),
+    /// `DCM2_curve_length_d_node::measured_value` (type 25, 0x2f4150), and `DCM2_arc_length_d_node::measured_value`
+    /// (type 31, 0x284ab0). Also where [`Self::measured_kind`] and the base slot 92 panic.
     fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
-        let node = &self.d_nodes[d];
-        let kind = self.measured_kind(d);
-        let [h1, h2] = node.bonds;
-        assert!(
-            node.flags & 4 == 0
-                && kind == ConstraintKind::DISTANCE
-                && (self.two_lines(d) || (node.data.help_points == [false, false] && node.circle_roots[1] == 0)),
-            "the measured value (0x409f90) of the d node type {} in DCM2_scalable_search::d_hit comes with task N.3",
-            node.kind.0
-        );
-        let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
-        let v = dm_measured_value(kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
-        let linear = self.globals.resolutions.linear;
-        assert!(
-            !(v.abs() >= 0.5 * linear && v.abs() <= 2.0 * linear),
-            "the exact measured value of DCM2_m_1d near the linear resolution in DCM2_scalable_search::d_hit \
-             (0x26c070) comes with task N.3"
-        );
-        Some(v)
-    }
-
-    /// The test of `DCM2_dm_distance` (0x395570, decompiled line 30) for the path of `DCM2_m_1d`: the two geometries
-    /// of `d` are lines (the type +24 is 1). Then the help points and the circle root +244 do not change the path.
-    /// O(1).
-    ///
-    /// Measured in `c8_polygon` (step 87): a DISTANCE between two lines with the circle root 1 gives the value 2.
-    fn two_lines(&self, d: Id<DNode>) -> bool {
-        let line = |h: Id<super::nodes::Bond>| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE;
-        self.d_nodes[d].bonds.into_iter().all(line)
+        match self.d_nodes[d].kind.0 {
+            18 => not_in_slice("DCM2_normal_d_node::measured_value in d_hit", 0x74_05a0, "N.3"),
+            CURVE_LENGTH => not_in_slice("DCM2_curve_length_d_node::measured_value in d_hit", 0x2f_4150, "B.3"),
+            31 => not_in_slice("DCM2_arc_length_d_node::measured_value in d_hit", 0x28_4ab0, "N.3"),
+            _ => {}
+        }
+        let _ = self.measured_kind(d);
+        let (measured, v) = self.d_measured_value_in_present_state(d);
+        measured.then_some(v)
     }
 
     /// The value of a point or a line in the present view: slot 169, and for a line slot 51 and slot 52 with `(true,
@@ -912,7 +927,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the byte +40 with rows (the localised modes, task K.5), and where
-    /// [`Self::r_n_constraints`] and [`Self::removed_measured_value`] panic.
+    /// [`Self::r_n_constraints`] and [`Self::r_hit_measured_value`] panic.
     fn search_r_hit(&self, r: Id<RNode>, passive: bool, search: &mut Search) -> bool {
         if passive {
             return false;
@@ -925,7 +940,7 @@ impl<F: Application> System<F> {
         if rows > 0 {
             search.last_r = Some(r);
         }
-        if let Some(v) = self.removed_measured_value(VNode::R(r)) {
+        if let Some(v) = self.r_hit_measured_value(r) {
             let resolutions = &self.globals.resolutions;
             let resolution = if self.r_an_angle(r) {
                 resolutions.angular
@@ -942,6 +957,34 @@ impl<F: Application> System<F> {
             "the rows of DCM2_scalable_search::r_hit (0x26be10) in a localised mode come with task K.5"
         );
         true
+    }
+
+    /// The measured value v of `DCM2_r_node::measured_value(&v, null, null)` (slot 92, 0x93e1f0) that
+    /// `DCM2_scalable_search::r_hit` compares with its resolution. O(1).
+    ///
+    /// The type 27 (PATTERN_VALUE) gives `pattern_sense · pattern_value(true)` of the pattern node (slot 135 of the g
+    /// node of the r node, which is the node itself): slot 96 (the integer +424 of a circular pattern, 1 for a linear
+    /// pattern) as a double, times slot 86. The type 61 gives 1.0. Each other type goes to
+    /// [`Self::removed_measured_value`], which measures the radius of a circle.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::removed_measured_value`] panics: the types other than 3, 27, and 61.
+    fn r_hit_measured_value(&self, r: Id<RNode>) -> Option<f64> {
+        let node = &self.r_nodes[r];
+        match node.kind.0 {
+            27 => {
+                let g = node.g_node;
+                let sense = if self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN {
+                    self.circular_sense(g)
+                } else {
+                    1
+                };
+                Some(f64::from(sense) * self.pattern_value(g, true))
+            }
+            61 => Some(1.0),
+            _ => self.removed_measured_value(VNode::R(r)),
+        }
     }
 
     /// `DCM2_r_node::an_angle()` (slot 105, 0x93e9f0): the types 34 and 73, and the type 27 on a geometry of the type
@@ -1094,11 +1137,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_angle_of_the_two_lines_is_between_two_lines() {
+    fn the_distances_measure_with_dm_m_1d_in_the_search() {
         let (s, _) = angle_lines(&[2, 1, 3, 4]);
-        let ids = d_ids(&s, &[10, 11, 12, 14]);
-        let lines: Vec<bool> = ids.iter().map(|&d| s.two_lines(d)).collect();
-        assert_eq!(lines, [true, false, false, false]);
+        let ids = d_ids(&s, &[12, 14]);
+        // The DISTANCE 12 of the point (1, 1) and the line 1 on the x axis, and the DISTANCE 14 of two points.
+        let values: Vec<Option<f64>> = ids.iter().map(|&d| s.d_hit_measured_value(d)).collect();
+        assert_eq!(values[0].map(f64::abs), Some(1.0));
+        assert_eq!(values[1], Some(d3u::geom::Vec2::new(1.0, 1.0).length()));
     }
 
     #[test]
@@ -1307,6 +1352,63 @@ mod tests {
         let mut search = Search::new(SearchKind::Scalable, false);
         assert!(s.search_r_hit(r, false, &mut search));
         assert_eq!((search.valid, search.r_count, search.last_r), (true, 0, None));
+    }
+
+    /// The fixed line 1, the points 2 and 3, a linear pattern of the line, and a PATTERNED d node of the two points
+    /// and the pattern, after `prepare_for_resolve`: the three star d nodes of the type 42 and the pattern node.
+    fn pattern_star_d_nodes() -> (System<TestApp>, Vec<Id<DNode>>, Id<GNode>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let g: Vec<_> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        s.prepare_patterned_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the PATTERNED d node has its star");
+        let ds = s.star_d_nodes(star).to_vec();
+        (s, ds, pattern)
+    }
+
+    #[test]
+    fn a_pattern_star_d_node_is_scale_invariant_and_keeps_the_search_valid() {
+        let (s, ds, _) = pattern_star_d_nodes();
+        for &d in &ds {
+            assert_eq!(s.d_nodes[d].kind.0, super::PATTERN);
+            s.scalable_pattern_hit(d);
+            assert!(s.d_scale_invariant(d) && !s.scale_blocking(d));
+            let mut search = Search::new(SearchKind::Scalable, false);
+            s.scalable_d_hit(d, &mut search);
+            assert_eq!((search.valid, search.d_count), (true, 0));
+        }
+    }
+
+    #[test]
+    fn the_pattern_value_of_a_linear_pattern_is_its_value_with_the_sense_1() {
+        let (mut s, _, pattern) = pattern_star_d_nodes();
+        s.app.dimensions.insert(30, (DType::PatternValue, 2.5));
+        let r = s.add_r(AppPtr::from_addr(30), pattern).expect("a pattern value");
+        s.geometry_mut(pattern)
+            .pattern
+            .as_mut()
+            .expect("a pattern geometry")
+            .value = 2.5;
+        assert!(!s.r_scale_invariant(r));
+        assert_eq!(s.r_hit_measured_value(r), Some(2.5));
+    }
+
+    #[test]
+    #[should_panic(expected = "the 2D pattern node (+544) of a linear pattern node in DCM2_scalable_search::d_hit")]
+    fn a_linear_pattern_with_a_2d_pattern_node_stops() {
+        let (mut s, ds, pattern) = pattern_star_d_nodes();
+        s.g_nodes[pattern].pattern.as_mut().expect("a pattern node").word_544 = 1;
+        s.scalable_pattern_hit(ds[0]);
     }
 
     #[test]

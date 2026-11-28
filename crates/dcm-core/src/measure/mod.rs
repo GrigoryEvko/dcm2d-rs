@@ -10,6 +10,7 @@
 //! - [`derivative`]: the analytic derivatives of the constraint rows
 //! - [`dimension_points`]: the help vectors, the near points, and the dimension points of each pair of ends
 //! - [`correct_points`]: the correction of the dimension points and `DCM2_dm_distance`
+//! - [`m_1d`]: the one-dimensional measure `DCM2_m_1d` of `DCM2_dm_distance`
 //! - [`help_root`]: the measured circle root of a constraint with a help point
 //! - [`geometries`]: the distance of a point to a geometry and the midpoint test.
 
@@ -19,5 +20,6 @@ pub mod derivative;
 pub mod dimension_points;
 pub mod geometries;
 pub mod help_root;
+pub mod m_1d;
 pub mod residual;
 pub mod roots;
