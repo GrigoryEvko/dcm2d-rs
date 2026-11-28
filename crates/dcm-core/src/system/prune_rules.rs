@@ -102,6 +102,14 @@
 //! | 0x4fc030 (line 2026) | 2 | 2 | 10 | 8 | 1 | 11 | 17 | 17 | 14 | 16 | 1 |
 //! | 0x267a60 (calls, part y) | 0 | 0 | 8 | 5 | 0 | 9 | 20 | 8 | 19 | 10 | 1 |
 //!
+//! The row of 0x4fc030 gives the calls of `DCM2_prune_constrained_to_fixed`. The constructor and the destructor of
+//! its analysis have a port (the module `constrained_to_fixed`). Its `prune_redundant_constraints` (0x4fa190) stays
+//! skipped, although it changes the graph: measured with `callgrind`, `DCM2_constrained_to_fixed::prune` (0x4d8be0)
+//! prunes a d node in 12 COMSOL models and 1 CAD model of the generator (size 30) that differ, in 2 CAD models that
+//! stop at `constrained_to_fixed_reads`, and in no agreeing generated model (task K.3). The part of the rule after the
+//! destructor (the set analyses and the `fixed_occ_case_*` functions) also has no port. In the measured agreeing models
+//! and the 14 seeds it calls no graph function. Refer to the module doc of `constrained_to_fixed`.
+//!
 //! The row of 0x267a60 (`DCM2_tan_tan_par_alignments`) gives its calls (one in each pass after a start again). Its
 //! result at 0x6468d1 is `false` in each call, and the graph functions get no hit in it. `x2_comsol_pattern` gives 26
 //! calls with the same result, and `x2_comsol_erase` and `x2_comsol_spline` give no call.

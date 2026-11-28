@@ -14,6 +14,7 @@ pub mod chain;
 pub mod changes;
 pub mod circle_root;
 pub mod compute;
+pub mod constrained_to_fixed;
 pub mod copy;
 pub mod curves;
 pub mod decomposition;
