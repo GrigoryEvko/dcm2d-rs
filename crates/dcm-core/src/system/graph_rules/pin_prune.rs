@@ -16,8 +16,8 @@
 //! 5. Only if the PATTERNED count or the relative transform count (+164) is not 0: `DCM2_prune_pattern_loops`
 //!    (0x7dbd20, not ported), `DCM2_spline_cp_ip_pin(unknown_list, true)` (0x7d7be0, the guard of the module `pins`),
 //!    `DCM2_prune_patt_spline_deriv` (0x7d8650, [`System::guard_patt_spline_deriv`]), and
-//!    `DCM2_prune_pattern_misc(unknown_list, false)`. The result of `DCM2_spline_cp_ip_pin` is the result of the
-//!    rule, and the caller does not read it.
+//!    `DCM2_prune_pattern_misc(unknown_list, false)` (its linear pattern branch in the module `pattern_misc`). The
+//!    result of `DCM2_spline_cp_ip_pin` is the result of the rule, and the caller does not read it.
 //! 6. The local list goes back to `system_dimension_list` (the sequence of the entry), and the destructor of the
 //!    bond restorer does `process(true)`.
 //!
@@ -45,7 +45,8 @@
 //!
 //! # Not ported
 //!
-//! `DCM2_prune_pattern_misc` (0x7f51d0, with its cases) and `DCM2_prune_pattern_loops` (0x7dbd20, with
+//! `DCM2_prune_pattern_misc` (0x7f51d0, with its cases, but for the linear pattern branch of the call with `false` in
+//! the module `pattern_misc`) and `DCM2_prune_pattern_loops` (0x7dbd20, with
 //! `DCM2_prune_pattern_loop::prune_loops` and `DCM2_2d_pattern_loop`) have no port and no guard. Measured with `gdb`,
 //! `prune_pattern_misc` runs 18 times and `prune_pattern_loops` 9 times in `x2_comsol_pattern`, and the two bodies also
 //! run in `p4_circular_pattern`, `p4_linear_pattern`, `p4_linear_pattern_numeric`, and `t4_patterns`. In each of these
@@ -179,6 +180,7 @@ impl<F: Application> System<F> {
                 self.guard_spline_and_conic_pins(p);
             }
             self.guard_patt_spline_deriv(p);
+            self.prune_pattern_misc_linear(p);
         }
         self.guard_bond_restorer(p);
     }
