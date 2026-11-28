@@ -392,12 +392,15 @@ impl<F: Application> System<F> {
     /// `t`: slot 93 gives m through [`Self::measure_directed_distance`], and the result is L > ||m| − |t|| for the
     /// linear resolution L. Two point ends have no half space and no minimum distance root. O(1).
     ///
+    /// The signed test (the decompiled lines 481 thru 490): if the type of the data (+8) is DISTANCE and the dd
+    /// alignment state (+56) is 1 or 2, t' is t with the flag [`flags::NOT_NEGATIVE`](crate::model::dimension::flags)
+    /// (bit 0x20 of the byte +123), else −t. Then the result also needs L > |m − t'|.
+    ///
     /// Measured with `gdb` in `x2_fixed_direction`: slot 93 gives `true` and m = 1.0, and `satisfied` gives `true`.
     ///
     /// # Panics
     ///
-    /// For a measure that gives `false`, for a dd alignment state 1 or 2 (the signed test of the decompiled lines 485
-    /// thru 490), and for an end that is not a point: task B.4 (part p).
+    /// For a measure that gives `false`, and for an end that is not a point: task B.4 (part p).
     pub fn directed_distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
         if self
             .ends_of(d)
@@ -418,13 +421,17 @@ impl<F: Application> System<F> {
                 "B.4 (part p)",
             );
         }
-        if matches!(self.d_nodes[d].data.dd_alignment_state, 1 | 2) {
-            not_ported(
-                "the signed test of a directed distance in satisfied",
-                0x40_f150,
-                "B.4 (part p)",
-            );
+        let linear = self.globals.resolutions.linear;
+        let unsigned = linear > (m.abs() - t.abs()).abs();
+        let data = &self.d_nodes[d].data;
+        if data.kind != ConstraintKind::DISTANCE || !matches!(data.dd_alignment_state, 1 | 2) {
+            return unsigned;
         }
-        self.globals.resolutions.linear > (m.abs() - t.abs()).abs()
+        let target = if data.flags & crate::model::dimension::flags::NOT_NEGATIVE != 0 {
+            t
+        } else {
+            -t
+        };
+        linear > (m - target).abs() && unsigned
     }
 }

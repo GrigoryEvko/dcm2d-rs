@@ -494,6 +494,8 @@ impl<F: Application> System<F> {
                 .expect("an end of a pattern star has a partner")
         };
         b.pattern_multiplier = self.signed_pattern_multiplier(origin, partner, mine);
+        let end = if third == mine { second } else { third };
+        b.ends_multiplier = self.signed_pattern_multiplier(origin, partner, end);
         let int_540 = self.g_nodes[mine].pattern.as_ref().map_or(0, |data| data.int_540);
         assert!(
             !(self.geometry(mine).kind == GeometryKind::CIRCULAR_PATTERN && int_540 != 0),

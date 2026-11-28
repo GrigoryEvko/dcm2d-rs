@@ -105,7 +105,7 @@ pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d, apply: bool) -> T
 /// `DCM2_t_t_pp(bond, T)` (0x7b5ed0): turn the linear pattern (+0) parallel to the two ends (+8 and +48), and give the
 /// pattern the value of one step between them. O(1).
 ///
-/// 1. m = slot 22 of the dimension data with `(partner, third end)` ([`BondData::pattern_multiplier`]). The result is
+/// 1. m = slot 22 of the dimension data with `(partner, third end)` ([`BondData::ends_multiplier`]). The result is
 ///    [`TStatus::Failed`] if m is 0.
 /// 2. v = `pattern_value(true)` of the pattern, u = `gm_direction`, and w = `third − partner` (slot 169 of the third
 ///    end, `gm_value_f`). The sign σ is 1.0 if `0 < v·m` (`cmpnltsd` and `blendvpd`, thus −1.0 for a NaN), else −1.0.
@@ -120,7 +120,7 @@ pub fn compute_pattern_star(b: &BondData, t: &mut Transform2d, apply: bool) -> T
 pub fn t_t_pp(b: &BondData, t: &mut Transform2d) -> TStatus {
     let g = b.globals;
     let view = g.view;
-    let m = b.pattern_multiplier;
+    let m = b.ends_multiplier;
     if m == 0 {
         return TStatus::Failed;
     }
@@ -151,8 +151,8 @@ pub fn t_t_pp(b: &BondData, t: &mut Transform2d) -> TStatus {
 /// star (+8 and +48) are m steps apart along the pattern. O(1).
 ///
 /// 1. c = `(partner + third)·0.5`, with `gm_value_f` and slot 169 of the third end. u = slot 94 of the pattern
-///    (`pattern_direction(true, true)`). m = slot 22 of the dimension data with `(partner, third end)`. The result is
-///    [`TStatus::Failed`] if m is 0.
+///    (`pattern_direction(true, true)`). m = slot 22 of the dimension data with `(partner, third end)`
+///    ([`BondData::ends_multiplier`]). The result is [`TStatus::Failed`] if m is 0.
 /// 2. The ray is the new line through c with the direction u. If it intersects the partner at x1 and the third end at
 ///    x2 (`DCM2_lines_intersect`, 0x5caa30), go to step 5.
 /// 3. Else, if the partner and the third end are identical (`DCM2_geometry::identical` with the accuracy, E, and
@@ -176,7 +176,7 @@ pub fn t_t_ll(b: &BondData, t: &mut Transform2d) -> TStatus {
     let centre = Vec2::new(sum.x * HALF, sum.y * HALF);
     let pattern = b.moving();
     let mut u = pattern.pattern_direction(&view, true, true);
-    let m = b.pattern_multiplier;
+    let m = b.ends_multiplier;
     if m == 0 {
         return TStatus::Failed;
     }
@@ -526,6 +526,7 @@ mod tests {
         );
         b.kind = ConstraintKind(42);
         b.pattern_multiplier = m;
+        b.ends_multiplier = m;
         b
     }
 
