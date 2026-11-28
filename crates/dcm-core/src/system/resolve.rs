@@ -1656,20 +1656,31 @@ impl<F: Application> System<F> {
             if let Some(pair) = self.bonds[h].pair {
                 self.passify_bond(pair);
             }
-            // Slot 61 of a star d node (0x9cad50) frees the star.
-            if let Some(star) = self.star_of_d(d) {
-                self.star_free_subgraph(star);
-            }
-            // Slot 61 of an internal distance (0x400cc0) calls `equal_d_resolved` of its equal size.
-            if self.an_internal_equal_distance(d) {
-                self.equal_d_resolved(d);
-            }
-            // Slot 61 of a d node with a public variable (0x400cc0) makes the cf node of the variable passive.
-            self.free_subgraph_variable(d);
-            // Slot 61 of a renormalised d node (0x3fe470) clears its byte +320 and can prune its partner.
-            if self.split_nodes.renormalised.contains_key(&d) {
-                self.renormalised_free_subgraph(d);
-            }
+            self.d_free_subgraph(d);
+        }
+    }
+
+    /// Slot 61 of the d node `d` (`free_subgraph()`): the implementations of the d node classes that the port has.
+    /// O(r) in the ring of a renormalised d node, plus the star and the equal size.
+    ///
+    /// - A star d node (0x9cad50) frees the star ([`Self::star_free_subgraph`]).
+    /// - An internal distance (0x400cc0) calls `equal_d_resolved` of its equal size ([`Self::equal_d_resolved`]).
+    /// - A d node with a public variable (0x400cc0) makes the cf node of the variable passive
+    ///   (`free_subgraph_variable`).
+    /// - A renormalised d node (0x3fe470) clears its byte +320 and can prune its partner
+    ///   ([`Self::renormalised_free_subgraph`]).
+    ///
+    /// Each other d node does nothing (`DCM2_d_node::free_subgraph` with no variable).
+    pub fn d_free_subgraph(&mut self, d: Id<DNode>) {
+        if let Some(star) = self.star_of_d(d) {
+            self.star_free_subgraph(star);
+        }
+        if self.an_internal_equal_distance(d) {
+            self.equal_d_resolved(d);
+        }
+        self.free_subgraph_variable(d);
+        if self.split_nodes.renormalised.contains_key(&d) {
+            self.renormalised_free_subgraph(d);
         }
     }
 
@@ -1697,26 +1708,37 @@ impl<F: Application> System<F> {
             if self.d_nodes[d].kind.0 == 46 {
                 not_in_slice("move_supports of the type 46", 0x90_e690, "B.3");
             }
-            // Slot 63 of a star d node (0x9cada0) resolves the star and moves its ends.
-            if let Some(star) = self.star_of_d(d) {
-                self.star_move_dependent(p, star, unknown);
-            }
-            // Slot 63 of an internal distance (0x400c20) calls `move_equal_v_dependent` of its equal size.
-            if self.an_internal_equal_distance(d) {
-                self.move_equal_v_dependent(p, d, unknown);
-            }
-            // Slot 63 of a d node with a public variable (0x400c20) moves the variable.
-            self.move_dependent_variable(p, d, unknown);
-            // Slot 63 of a renormalised d node (0x3fe920) moves the ends of the last active member of its ring.
-            if self.split_nodes.renormalised.contains_key(&d) {
-                self.renormalised_move_dependent(p, d, unknown);
-            }
+            self.d_move_dependent(p, d, unknown);
             let partner = self.other_node(cur);
             if self.move_now_resolvable_to_unknown_list(p, partner, unknown).is_some() {
                 self.move_concentric_point(p, partner, unknown);
             }
             n = self.g_nodes[g].bond_counts.0[0];
             i += 1;
+        }
+    }
+
+    /// Slot 63 of the d node `d` (`move_dependent(U)`): the implementations of the d node classes that the port has.
+    /// O(n) in the nodes that the slot moves, with a `resolvable` call for each.
+    ///
+    /// - A star d node (0x9cada0) resolves the star and moves its ends ([`Self::star_move_dependent`]).
+    /// - An internal distance (0x400c20) calls `move_equal_v_dependent` of its equal size
+    ///   ([`Self::move_equal_v_dependent`]).
+    /// - A d node with a public variable (0x400c20) moves the variable (`move_dependent_variable`).
+    /// - A renormalised d node (0x3fe920) moves the ends of the last active member of its ring
+    ///   ([`Self::renormalised_move_dependent`]).
+    ///
+    /// Each other d node does nothing (`DCM2_d_node::move_dependent` with no variable).
+    pub fn d_move_dependent(&mut self, p: Id<Partition>, d: Id<DNode>, unknown: Id<NodeList<GNode>>) {
+        if let Some(star) = self.star_of_d(d) {
+            self.star_move_dependent(p, star, unknown);
+        }
+        if self.an_internal_equal_distance(d) {
+            self.move_equal_v_dependent(p, d, unknown);
+        }
+        self.move_dependent_variable(p, d, unknown);
+        if self.split_nodes.renormalised.contains_key(&d) {
+            self.renormalised_move_dependent(p, d, unknown);
         }
     }
 
