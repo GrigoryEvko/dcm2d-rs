@@ -235,6 +235,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
+        self.initialise_rigid_centres(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         s.non_rigid = 0;
@@ -358,7 +359,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `limited` (`limit_dofs`), `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
+    /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
     /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, e records (task B.2), and the panics of the
     /// steps.
     pub fn process_for_compute(
@@ -382,10 +383,8 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.remove_equivalences(s);
         let _ = self.prune_equivalences(s);
-        assert!(
-            !limited,
-            "limit_dofs (process_for_compute, 0xac8e20) is not in the slice"
-        );
+        self.initialise_rigid_centres(s);
+        let limit = limited && self.attempt_limited_dof_pass(s) && self.limit_dofs(s);
         let mut angle_scales = vec![1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
         for j in 0..s.fixed.len() {
@@ -459,7 +458,108 @@ impl<F: Application> System<F> {
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
         }
         s.side = s.m.max(s.n);
-        (true, false)
+        (true, limit)
+    }
+
+    /// `DCM2_subdiagram::limit_dofs(g)` (0xab3e10) for the single member g of `s` (`attempt_limited_dof_pass`): fix
+    /// the freedoms of g that its constraints leave free, with the fixed type 2. The result is `true` if the
+    /// function limited the freedoms. O(m) in the v records.
+    ///
+    /// With k the components of the record (+48):
+    ///
+    /// 1. A circle (type 2) with no radial constraint and two constraints or less gets the fixed component 2. The
+    ///    types 8 and 9 with fewer constraints (`n_constraints(true)`) than k have their own cases. A geometry that is
+    ///    not an alias parametric (`an_alias_parametric`) gives `false`.
+    /// 2. The count c starts with the fixed components from 2 to k − 1, and each component i of them marks f\[i\].
+    ///    Each v record adds: an r node 1 (f\[3\] for the type 10, MAJOR_RADIUS, else f\[4\]), an angle d node 1
+    ///    (f\[2\]), and each other d node its rows (+248). A d node with the bit 4 of +296 collects its ends.
+    /// 3. With c ≥ k (no rigid copy and no other member), the result is `false`.
+    /// 4. For k > 3: if c < k and f\[2\] is clear, the angle component gets the fixed type 2 and c increases by 1. If c
+    ///    plus the number of the clear flags f\[3\] and f\[4\] is not more than k, each radius with a clear flag gets the
+    ///    fixed type 2 (first the component 3) and the result is `true`. Else the result is `true` only if the angle
+    ///    got the fixed type. This is the data flow of the decompiled lines 177 to 247 (the labels 39, 41, 60, and 61)
+    ///    with the variables v31, v32, and v34 resolved.
+    ///
+    /// # Panics
+    ///
+    /// For a circle (`n_radial_constraints`), for the types 8 and 9, for more than one member, for a d node with the
+    /// bit 4 of +296 (the other members of the step 5), and for a record with k ≤ 3 (task N.3).
+    pub fn limit_dofs(&self, s: &mut Subdiagram) -> bool {
+        assert!(
+            s.g.len() == 1,
+            "limit_dofs (0xab3e10) of more than one member comes with task N.3"
+        );
+        let g = s.g[0].node;
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            kind != 2,
+            "n_radial_constraints of limit_dofs (0xab3e10) of a circle comes with task N.3"
+        );
+        let k = s.g[0].columns.len();
+        let constraints = usize::try_from(self.n_constraints(g, true)).unwrap_or(0);
+        assert!(
+            !(constraints < k && matches!(kind, 8 | 9)),
+            "limit_dofs (0xab3e10) of the type {kind} comes with task N.3"
+        );
+        if !self.an_alias_parametric(g) {
+            return false;
+        }
+        assert!(
+            k > 3,
+            "limit_dofs (0xab3e10) of a record with {k} components comes with task N.3"
+        );
+        // The flags f[2..5] and the count c of the fixed components and of the constraints.
+        let mut fixed = [false; 6];
+        let mut count = 0_usize;
+        for (c, flag) in fixed.iter_mut().enumerate().take(k).skip(2) {
+            *flag = s.g[0].fixed[c] != 0;
+            count += usize::from(*flag);
+        }
+        for v in &s.v {
+            match v.node {
+                VNode::R(n) => {
+                    fixed[if self.r_nodes[n].kind.0 == 10 { 3 } else { 4 }] = true;
+                    count += 1;
+                }
+                VNode::D(d) => {
+                    let node = &self.d_nodes[d];
+                    if matches!(node.kind.0, 1 | 4 | 5 | 63) {
+                        fixed[2] = true;
+                        count += 1;
+                        continue;
+                    }
+                    count += usize::try_from(node.rows).unwrap_or(0);
+                    assert!(
+                        node.flags & 4 == 0,
+                        "the bit 4 of +296 in limit_dofs (0xab3e10) comes with task N.3"
+                    );
+                }
+            }
+        }
+        // No rigid copy (slot 304) and no other member: the limit is k.
+        if count >= k {
+            return false;
+        }
+        let angle_free = count < k && !fixed[2];
+        let angle = angle_component(self.geometry(g).kind);
+        let record = &mut s.g[0];
+        if angle_free {
+            super::freedoms::set_fixed(record, angle, 2);
+            count += 1;
+        }
+        // LABEL_39, LABEL_60, and LABEL_61: the free radii fit if c plus their number is not more than k.
+        let free = usize::from(!fixed[3]) + usize::from(!fixed[4]);
+        if count + free > k {
+            // LABEL_41.
+            return angle_free;
+        }
+        if !fixed[3] {
+            super::freedoms::set_fixed(record, 3, 2);
+        }
+        if !fixed[4] {
+            super::freedoms::set_fixed(record, 4, 2);
+        }
+        true
     }
 
     /// The loop of `process_for_compute` (0xac8e20) that writes +256: the largest absolute value of the dimensions
@@ -728,6 +828,45 @@ impl<F: Application> System<F> {
                         || self.geometry(other).kind.0 != 1,
                     "solve_rigid_distances_with (0xab5420) of two lines is not in the slice"
                 );
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::initialise_rigid_centres()` (0xab0710): the reference point (+8) of the numeric geometries
+    /// that turn around a centre. O(n + m) in the records and the v records.
+    ///
+    /// 1. `initialise_rigid_centre(record, null)` (0xaaf3e0) of each member record: an ellipse (the type 3) gets its
+    ///    centre (slot 55 with `true`) as the reference point. The other types of the port go to the default of the
+    ///    switch, which changes nothing.
+    /// 2. The ends of each required v record of a d node whose record is a set (the type bits 0x4000380) get
+    ///    `initialise_rigid_centre` with the graph node of the bond. The slice has no set record.
+    /// 3. A member with an offset node (slot 96 of +120) gets the reference point of the record of its set. The port
+    ///    has no offset node.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 11949: the record of the ellipse 2 has the reference
+    /// (1.75, 2.45), the centre of the ellipse, at `dm_parametric_derivatives` (0x3e3cc0). The reference point is the
+    /// centre of the turn of the angle component (`modify_geometries`).
+    ///
+    /// # Panics
+    ///
+    /// For a member of the types 4 to 10, 18 to 21, and 26 (the parametric limits, the average of a set, and the
+    /// relative transform), and for an offset ellipse (type 19).
+    pub fn initialise_rigid_centres(&self, s: &mut Subdiagram) {
+        assert!(
+            s.g.iter()
+                .chain(&s.fixed)
+                .all(|r| self.geometry(r.node).type_bit & 0x0400_0380 == 0),
+            "the set records of initialise_rigid_centres (0xab0710) are not in the slice"
+        );
+        let view = self.bond_globals().view;
+        for r in &mut s.g {
+            let kind = self.geometry(r.node).kind.0;
+            assert!(
+                !matches!(kind, 4..=10 | 18..=21 | 26),
+                "initialise_rigid_centre (0xaaf3e0) of the type {kind} comes with task N.3"
+            );
+            if kind == 3 {
+                r.reference = self.bond_geometry(r.node).ellipse_centre(&view, true);
             }
         }
     }

@@ -487,7 +487,8 @@ impl<F: Application> System<F> {
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
     ///
     /// A singular tangent row goes to its own slot 304 (0x71ad40, [`Self::write_singular_residual`]), a pattern row to
-    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), and a radius row to
+    /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a parametric row to its slot 304 (0x71b0d0,
+    /// [`Self::parametric_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
     /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
@@ -509,11 +510,10 @@ impl<F: Application> System<F> {
             self.write_radius_residual(s, row, n, r);
             return;
         }
-        assert!(
-            row.parametric.is_none(),
-            "DCM2_parametric_row::write_residual (slot 304, 0x71b0d0) with DCM2_derivatives::dm_parametric_residual \
-             (0x3ec750) comes with task N.3"
-        );
+        if row.parametric.is_some() {
+            self.parametric_write_residual(s, row, r);
+            return;
+        }
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
@@ -663,7 +663,8 @@ impl<F: Application> System<F> {
     /// The tolerances are the resolutions (L, A·S/(2π)) with `strict`, and (a_lin, a_ang) without it. Each row
     /// with an active row number must be solved (slot 384, [`Self::row_solved`], [`Self::singular_row_solved`] for
     /// a singular tangent row, or [`Self::pattern_row_solved`] for a pattern row). The slice has no inequality row,
-    /// and slot 480 (`check_parameters`, 0x6cf260) of the two row classes gives 1. With `strict`, each row of a
+    /// and slot 480 (`check_parameters`) gives 1 for the other row classes (0x6cf260) and
+    /// [`Self::parametric_check_parameters`] for a parametric row (0x6d0470). With `strict`, each row of a
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
     /// A minimum (+356) also selects the resolutions, but only with a row in the list +344 of the dependence rows
@@ -695,10 +696,13 @@ impl<F: Application> System<F> {
             }
         }
         // Slot 480 of a parametric row (`check_parameters`, 0x6d0470) asks `in_arc` (0xacfb40) of its help parameters.
-        Self::assert_no_parametric_slot(
-            s,
-            "check_parameters (0x6d0470) with DCM2_mr_util::check_para (0x71ec40)",
-        );
+        for row in s.rows.iter().rev() {
+            if let Some(p) = &row.parametric
+                && !self.parametric_check_parameters(p)
+            {
+                return false;
+            }
+        }
         // The equation rows are in the same list. The test has no side effect, thus the order does not change the
         // result.
         for (index, &e) in s.equations.iter().enumerate() {
@@ -810,23 +814,23 @@ impl<F: Application> System<F> {
     /// The factor starts at 2.0. A member with no children and no t parametric (slot 2352) can give a factor at a
     /// bound of a variable. A free component with a negative step and a minimum (`variable_has_minimum`) gives
     /// `minsd(variable_restriction, f)` ([`Self::variable_restriction`]). A positive step with a maximum
-    /// (`variable_has_maximum`) is not in the slice: a point, a line, and a circle have no maximum. Each row gives its
-    /// limit 2.0 (slot 344, the same function 0x6cf2d0 for a dimension row and a radius row). If the factor is less
-    /// than 1, δ gets the factor.
+    /// (`variable_has_maximum`) is not in the slice: a point, a line, a circle, and an ellipse have no maximum. Each
+    /// row from the head gives its limit (slot 344): 2.0 for a dimension row and a radius row (0x6cf2d0), and
+    /// [`Self::parametric_check_step`] for a parametric row. If the factor is less than 1, δ gets the factor.
     ///
     /// # Panics
     ///
     /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
-        Self::assert_no_parametric_slot(s, "check_step (slot 344, 0x6d0ac0)");
         let mut scale = 2.0;
         for r in &s.g {
             if r.children != 0 {
                 continue;
             }
-            // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line.
+            // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line. The radii of
+            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse.
             assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=2 | 15 | 16),
+                matches!(self.geometry(r.node).kind.0, 0..=3 | 15 | 16),
                 "the variable bounds of check_step (0x75deb0) are not in the slice"
             );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
@@ -844,8 +848,12 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        for _ in &s.rows {
-            scale = minsd(ROW_STEP_LIMIT, scale);
+        for row in s.rows.iter().rev() {
+            let limit = match &row.parametric {
+                Some(p) => self.parametric_check_step(s, p),
+                None => ROW_STEP_LIMIT,
+            };
+            scale = minsd(limit, scale);
         }
         // `comisd 10ε, f` with `ja` (0x75e077): a NaN factor does not fail.
         if self.globals.resolutions.relative > scale {
@@ -899,31 +907,70 @@ impl<F: Application> System<F> {
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
     /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
     /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
-    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. Then, in the two modes, slot
-    /// 328 of each row runs: a singular tangent row gives `singular_post_iteration_check` (0x6e30a0).
+    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. An ellipse goes to
+    /// `ellipse_radius_bounds`. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of a type with a bound.
+    /// Without `skip`, for a member of a type with a bound other than an ellipse, and for an ellipse radius at its
+    /// bound (`set_fixed(c, 4)` and `removed_components`, task N.3).
     #[must_use]
-    pub fn post_iteration_check(&self, s: &Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
+    pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         let _ = (delta, flag);
-        Self::assert_no_parametric_slot(s, "post_iteration_check (slot 328, 0x6d03f0)");
         assert!(
             skip || s
                 .g
                 .iter()
-                .all(|r| !matches!(self.geometry(r.node).kind.0, 2 | 3 | 7 | 8 | 9 | 11 | 13 | 27)),
+                .all(|r| !matches!(self.geometry(r.node).kind.0, 2 | 7 | 8 | 9 | 11 | 13 | 27)),
             "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
         );
-        // Slot 328 of each row, from the head (LABEL_26): a singular tangent row can ask for new residuals.
+        if !skip {
+            self.ellipse_radius_bounds(s);
+        }
+        // Slot 328 of each row, from the head (LABEL_26): a singular tangent row and a parametric row can ask for new
+        // residuals.
         let mut again = false;
-        for row in s.rows.iter().rev() {
-            if row.singular.is_some() && self.singular_post_iteration_check(row) {
-                again = true;
-            }
+        for index in (0..s.rows.len()).rev() {
+            let asks = if s.rows[index].parametric.is_some() {
+                self.parametric_post_iteration_check(s, index)
+            } else {
+                s.rows[index].singular.is_some() && self.singular_post_iteration_check(&s.rows[index])
+            };
+            again |= asks;
         }
         again
+    }
+
+    /// The bound tests of `post_iteration_check` (0x75d8a0) for the ellipse members. O(n) in the members.
+    ///
+    /// The radii (the components 3 and 4) have a minimum with the flag set (`variable_has_minimum`). A free radius
+    /// less than (L + L)·1.1 gets the fixed type 4 (`set_fixed`), and the last chance object of slot 3 records it.
+    /// The other components have no bound.
+    ///
+    /// # Panics
+    ///
+    /// For a free ellipse radius less than (L + L)·1.1 (task N.3).
+    fn ellipse_radius_bounds(&self, s: &Subdiagram) {
+        let l = self.globals.resolutions.linear;
+        let bound = (l + l) * 1.1;
+        for r in &s.g {
+            if r.children != 0 || self.geometry(r.node).kind.0 != 3 {
+                continue;
+            }
+            for c in 3..self.n_freedoms(r.node).min(r.fixed.len()) {
+                if r.fixed[c] != 0 {
+                    continue;
+                }
+                if let Some((value, _)) = self.variable_has_minimum(r.node, c) {
+                    // `comisd` of the bound with the value: the radius is fixed if the bound is more.
+                    assert!(
+                        branch::jbe(bound, value),
+                        "set_fixed (4) of an ellipse radius in post_iteration_check (0x75d8a0) comes with task N.3"
+                    );
+                }
+            }
+        }
     }
 
     /// `DCM2_subdiagram::numerical_occs_solved(null, null, false)` (0x760670): `true` if each overconstrained
@@ -952,12 +999,18 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::unfix_parameters()` (0x75e760). The result is `true` if a component became free. O(m + n).
     ///
-    /// Slot 512 of each row (`new_parameter_equation`, 0x6cf240) gives 0. The members change only with t nodes
-    /// (`use_t_nodes`), which the port does not have.
+    /// Slot 512 of each row from the head (0x6cf240 for the other rows) gives 0, except for a parametric row
+    /// ([`Self::parametric_unfix_parameters`]). The members change only with t nodes (`use_t_nodes`), which the port
+    /// does not have.
     #[must_use]
-    pub fn unfix_parameters(&self, s: &Subdiagram) -> bool {
-        Self::assert_no_parametric_slot(s, "unfix_parameters (slot 512, 0x6d05e0)");
-        false
+    pub fn unfix_parameters(&self, s: &mut Subdiagram) -> bool {
+        let mut unfixed = false;
+        for row in s.rows.iter_mut().rev() {
+            if let Some(p) = row.parametric.as_deref_mut() {
+                unfixed |= Self::parametric_unfix_parameters(p);
+            }
+        }
+        unfixed
     }
     /// The inline accuracies at the start of `solve_constraints` (0x76587b). O(n) in the members.
     ///
@@ -1080,8 +1133,8 @@ mod tests {
         let mut delta = vec![0.5, -0.25, 0.0, 3.0];
         assert!(s.check_step(&sub, &mut delta, true));
         assert_eq!(delta, [0.5, -0.25, 0.0, 3.0]);
-        assert!(!s.post_iteration_check(&sub, &delta, true, true));
-        assert!(!s.unfix_parameters(&sub));
+        assert!(!s.post_iteration_check(&mut sub, &delta, true, true));
+        assert!(!s.unfix_parameters(&mut sub));
         assert!(s.numerical_occs_solved(&sub));
         sub.diagnostic = true;
         assert!(s.numerical_occs_solved(&sub));

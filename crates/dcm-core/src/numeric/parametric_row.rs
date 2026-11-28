@@ -618,17 +618,106 @@ impl<F: Application> System<F> {
         p.count == 2 || within(row.numbers[2], tol2)
     }
 
-    /// Stop by name at a slot of a parametric row that the port does not have: `slots` names the slots and their
-    /// addresses. O(m) in the rows.
+    /// `DCM2_parametric_row::check_step(δ)` (slot 344, 0x6d0ac0): `minsd` of `DCM2_subdiagram_parameter::
+    /// check_step(δ)` (0xad0180) of the first and of the second help parameter. O(1).
+    ///
+    /// A help parameter with no column, with the fixed status 1 or 2, or that is locked (+24) gives 2.0. Else (with
+    /// no t node, +48):
+    ///
+    /// 1. `peg_step` (0xad0060): slot 69 (`effective_limits`) of an ellipse gives no limits, thus δ does not change.
+    /// 2. `DCM2_parameter_bounds(g, parameter)` (0x794790) and `step_factor(δ/S, globals)` (0x7949a0): the bound
+    ///    handler of an ellipse (slot 199, `bounds_handler`, +456) is null, thus the factor is 2.0.
+    /// 3. The test of the limits after `allow_fixed` needs slot 69 of the geometry, which gives `false` for an
+    ///    ellipse. Thus the factor stays.
     ///
     /// # Panics
     ///
-    /// If a row of `s` is a parametric row (task N.3).
-    pub fn assert_no_parametric_slot(s: &Subdiagram, slots: &str) {
-        assert!(
-            s.rows.iter().all(|row| row.parametric.is_none()),
-            "{slots} of DCM2_parametric_row (vtable 0xdeb0a0) comes with task N.3"
-        );
+    /// For a help parameter on a geometry other than an ellipse.
+    #[must_use]
+    pub fn parametric_check_step(&self, s: &Subdiagram, row: &ParametricRow) -> f64 {
+        let [first, second] = row.parameters.map(|p| {
+            if p.numeric.column < 0 || p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
+                return 2.0;
+            }
+            self.assert_ellipse_parameter(s.record(p.record).node, "check_step (0xad0180)");
+            2.0
+        });
+        // `minsd xmm1, xmm0` with the first factor in xmm1.
+        if first < second { first } else { second }
+    }
+
+    /// `DCM2_parametric_row::post_iteration_check(δ, flag)` (slot 328, 0x6d03f0): `DCM2_subdiagram_parameter::
+    /// post_iteration_check(δ, flag)` (0xacf8f0) of the first, then of the second help parameter of the row `index`.
+    /// The result is the OR of the two results. O(1).
+    ///
+    /// A help parameter with the fixed status 1 or 2, or that is locked, gives 0. Else (with no t node), slot 69
+    /// (`effective_limits`) of an ellipse gives `false`, and its slot 66 (`parametric_limits`, 0x43c250) writes 2π and
+    /// 0.0 as the two limits. Thus a parameter that is not locked, not fixed during the solve, and not unmapped (+16)
+    /// gets `map_to_period(t, 10ε, 2π, 0.0)`, and the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a help parameter on a geometry other than an ellipse.
+    pub fn parametric_post_iteration_check(&self, s: &mut Subdiagram, index: usize) -> bool {
+        let zero = self.globals.resolutions.relative;
+        for i in 0..2 {
+            let p = s.rows[index]
+                .parametric
+                .as_deref()
+                .expect("a parametric row")
+                .parameters[i];
+            if p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
+                continue;
+            }
+            self.assert_ellipse_parameter(s.record(p.record).node, "post_iteration_check (0xacf8f0)");
+            if p.numeric.unmapped {
+                continue;
+            }
+            let value = crate::model::help_parameter::map_to_period(p.numeric.value, zero, core::f64::consts::TAU, 0.0);
+            s.rows[index]
+                .parametric
+                .as_deref_mut()
+                .expect("a parametric row")
+                .parameters[i]
+                .numeric
+                .value = value;
+        }
+        false
+    }
+
+    /// `DCM2_parametric_row::check_parameters(flag)` (slot 480, 0x6d0470): `in_arc` (0xacfb40) of the first help
+    /// parameter, then of the second if the first gives `true`. O(1).
+    ///
+    /// `in_arc` calls `DCM2_mr_util::check_para` (0x71ec40), which gives 1 if the end of the partner parameter is not
+    /// a geometry (none of the type bits 0xF047F) or if the parameter is not locked (+24).
+    ///
+    /// # Panics
+    ///
+    /// For a locked help parameter with a partner geometry (the sides of the discontinuity, task N.3).
+    #[must_use]
+    pub fn parametric_check_parameters(&self, row: &ParametricRow) -> bool {
+        for (i, p) in row.parameters.iter().enumerate() {
+            let partner = row.parameters[1 - i].g;
+            assert!(
+                !p.numeric.locked || self.geometry(partner).type_bit & 0xF_047F == 0,
+                "check_para (0x71ec40) of a locked help parameter comes with task N.3"
+            );
+        }
+        true
+    }
+
+    /// `DCM2_parametric_row::unfix_parameters()` (slot 512, 0x6d05e0): `unfix_parameter` (0xacfcd0) of the first and
+    /// of the second help parameter. A parameter with the fixed status 2 gets the status 0 (`set_unfixed`) and gives
+    /// 1. The result is the OR of the two results. O(1).
+    pub fn parametric_unfix_parameters(row: &mut ParametricRow) -> bool {
+        let mut unfixed = false;
+        for p in &mut row.parameters {
+            if p.numeric.fixed == PARAMETER_FIXED_DURING_SOLVE {
+                p.numeric.fixed = 0;
+                unfixed = true;
+            }
+        }
+        unfixed
     }
 
     /// The type of a g node (+24 of its geometry). O(1).
@@ -774,6 +863,82 @@ mod tests {
         r[b] = 0.2;
         assert!(s.parametric_row_solved(&row, p, &r, 0.3, 0.1));
         assert!(!s.parametric_row_solved(&row, p, &r, 0.1, 0.3));
+    }
+
+    /// The slots of the Newton loop: `check_step` gives 2.0, `post_iteration_check` puts the value of the ellipse
+    /// parameter into the period, `check_parameters` gives `true`, and `unfix_parameters` frees a parameter that is
+    /// fixed during the solve.
+    #[test]
+    fn the_newton_slots_of_a_parametric_row() {
+        let (mut s, mut sub, _) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let index = sub
+            .rows
+            .iter()
+            .position(|r| r.parametric.is_some())
+            .expect("a parametric row");
+        let p = sub.rows[index].parametric.as_deref().expect("a parametric row").clone();
+        assert_eq!(s.parametric_check_step(&sub, &p).to_bits(), 2.0_f64.to_bits());
+        assert!(s.parametric_check_parameters(&p));
+        fn parameter(sub: &mut Subdiagram, index: usize) -> &mut NumericParameter {
+            &mut sub.rows[index]
+                .parametric
+                .as_deref_mut()
+                .expect("a parametric row")
+                .parameters[1]
+                .numeric
+        }
+        parameter(&mut sub, index).value = 7.0;
+        assert!(!s.parametric_post_iteration_check(&mut sub, index));
+        let zero = s.globals.resolutions.relative;
+        let expected = crate::model::help_parameter::map_to_period(7.0, zero, core::f64::consts::TAU, 0.0);
+        assert_eq!(parameter(&mut sub, index).value.to_bits(), expected.to_bits());
+        parameter(&mut sub, index).fixed = PARAMETER_FIXED_DURING_SOLVE;
+        let row = sub.rows[index].parametric.as_deref_mut().expect("a parametric row");
+        assert!(System::<TestApp>::parametric_unfix_parameters(row));
+        assert_eq!(row.parameters[1].numeric.fixed, 0);
+    }
+
+    /// The derivative row and the parameter row of a point on an ellipse: the derivatives of the point are the
+    /// normal and the unit tangent of the ellipse at the help parameter, and the residuals are finite.
+    #[test]
+    fn the_jacobian_and_the_residuals_of_a_point_on_an_ellipse() {
+        let (mut s, mut sub, _) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let side = usize::try_from(sub.side).expect("a side");
+        let mut j = dcm_matrix::Matrix::zeros(side, side);
+        let mut limits = vec![0.0; usize::try_from(sub.n).expect("n")];
+        let row = sub
+            .rows
+            .iter()
+            .find(|r| r.parametric.is_some())
+            .expect("a parametric row")
+            .clone();
+        s.parametric_write_derivative(&sub, &row, &mut j, &mut limits);
+        let [a, b] = [row.numbers[0], row.numbers[1]].map(|k| usize::try_from(k).expect("an active row"));
+        let p = row.parametric.as_deref().expect("a parametric row");
+        let c = usize::try_from(p.parameters[1].numeric.column).expect("a column");
+        assert!(j.get(a, c).expect("in J") != 0.0);
+        assert!(j.get(b, c).expect("in J") != 0.0);
+        let mut r = vec![f64::NAN; side];
+        s.parametric_write_residual(&sub, &row, &mut r);
+        assert!(r[a].is_finite() && r[b].is_finite());
+    }
+
+    /// `limit_dofs` of a free ellipse with one COINCIDENT: the angle and the two radii get the fixed type 2. With the
+    /// angle and the two radii fixed before, nothing changes, and the result stays `true` (LABEL_61). With one more
+    /// fixed centre component, the count reaches k and the result is `false`.
+    #[test]
+    fn limit_dofs_fixes_the_free_shape_of_an_ellipse() {
+        let (s, mut sub, _) = point_on_ellipse();
+        s.init_numerics(&mut sub);
+        assert!(s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 2, 2, 2]);
+        sub.g[0].fixed = vec![0, 0, 1, 1, 1];
+        assert!(s.limit_dofs(&mut sub));
+        assert_eq!(sub.g[0].fixed, [0, 0, 1, 1, 1]);
+        sub.v.push(sub.v[0].clone());
+        assert!(!s.limit_dofs(&mut sub));
     }
 
     /// The side of a dimension end follows the bits 0x10 and 0x20 of its flag word.
