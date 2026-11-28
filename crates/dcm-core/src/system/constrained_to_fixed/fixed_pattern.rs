@@ -289,7 +289,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a star d node of a pattern star.
-    fn ctf_pattern_d_multiplier(&self, d: Id<DNode>) -> i32 {
+    pub(super) fn ctf_pattern_d_multiplier(&self, d: Id<DNode>) -> i32 {
         let origin = self
             .pattern_star_origin(d)
             .expect("DCM2_pattern_d_node::multiplier (0x7bec30) of a star d node of a pattern star");

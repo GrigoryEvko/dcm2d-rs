@@ -65,9 +65,9 @@
 //! `solve_linear_pattern_simultaneous`): the 14 seeds pass step 2 and stop later at the help points of
 //! `DCM2_get_dimension_points` (task G.7). No COMSOL model that agrees stops, and the nine real COMSOL scenarios agree
 //! in full. With the port of `solve_linear_pattern_simultaneous`, `p4_linear_pattern`, `p4_linear_pattern_numeric`,
-//! `t4_patterns`, and `x2_comsol_pattern` pass step 2. Of the recorded scenarios, `p4_circular_pattern` stops at
-//! `analyse_circular_pattern_pat` and `b3_ellipse_point_radii` at `p_defines_ellipse_radius`, before their floors.
-//! Thus the switch stays off.
+//! `t4_patterns`, and `x2_comsol_pattern` pass step 2, and with the ports of `analyse_circular_pattern_pat`,
+//! `analyse_circular_pattern`, and `p_defines_ellipse_radius` so do `p4_circular_pattern` and
+//! `b3_ellipse_point_radii`: each test passes with the switch on.
 //!
 //! ### The measured paths of step 2
 //!
