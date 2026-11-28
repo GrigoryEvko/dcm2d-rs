@@ -267,7 +267,7 @@ impl<F: Application> System<F> {
     /// Return the active bonds of `g` with the constraint type `kind` from the top of the stack (the last push first):
     /// `DCM2_g_node::store_all_active(kind, stack, null)` (0x5ea880). The callers read the stack from the index 0,
     /// which is the top. O(n + b) in the identicals of `g`.
-    fn active_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<Bond>> {
+    pub(super) fn active_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<Bond>> {
         let mut out = Vec::new();
         self.store_active_bonds_of_kind(g, kind, None, &mut out);
         out.reverse();
@@ -492,39 +492,11 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_g_node::find_equal_para(g2, p, true)` (0x4693c0) on g1, with g1 and g2 the two geometries of the d node of
-    /// the bond of the p node `p` (the reads `p +112 +56 +120` of the callers). O(b) in the bonds of g1.
-    ///
-    /// The function walks the bond list of g1 (+168) from the head, for the count +16 of the list. A bond of an
-    /// internal equal dimension (the d node +288 is not null) to g2 whose [`Self::equal_para_pnode`] is `p` gives
-    /// slot 275 of its d node. Else the result is null. The port has only the equal distance handler, thus the result
-    /// is always `None`.
-    ///
-    /// # Panics
-    ///
-    /// For a bond whose handler gives `p`: slot 275 has no port.
-    fn equal_para_of_p_node(&self, p: Id<PNode>) -> Option<Id<DNode>> {
-        let d = self.bonds[self.p_nodes.nodes[p].bond].d_node;
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g1].bonds) {
-            let other = self.bonds[bond].d_node;
-            let pair = self.bonds[bond].pair.map(|pair| self.bonds[pair].g_node);
-            if self.an_internal_equal_dimension(other) && pair == Some(g2) && self.equal_para_pnode(other) == Some(p) {
-                not_ported(
-                    "slot 275 of an internal equal parameter d node in DCM2_g_node::find_equal_para",
-                    0x46_93c0,
-                );
-            }
-        }
-        None
-    }
-
     /// `DCM2_d_node::equal_para_pnode()` (0x40b7c0) of `d`: null if the handler +288 is null, else the field +40 of
     /// slot 8 of the handler (`equal_parameter_handler`). Slot 8 of the equal distance handler (0x471360 in the vtable
     /// 0xdc26f8) gives null. The port has no equal parameter handler (slot 8 at 0x471430), thus the result is always
     /// `None`. O(1).
-    fn equal_para_pnode(&self, d: Id<DNode>) -> Option<Id<PNode>> {
+    pub(super) fn equal_para_pnode(&self, d: Id<DNode>) -> Option<Id<PNode>> {
         match self.d_nodes[d].equal {
             Some(EqualLink::Handler { .. } | EqualLink::Owner { .. }) | None => None,
         }
@@ -544,12 +516,10 @@ impl<F: Application> System<F> {
     ///    two points (`make_constraint(8)`). `gdb` measured the fifth `re_evaluate` of `x2_comsol_spline`
     ///    (step 302): four `enquire_help_parameter` calls of walk 1, one `tangent_to` of the spline and the line 2 with
     ///    the result 0, and no `make_constraint`.
-    /// 2. Each node whose offset base has the alias 3 gets `add_implied_equal_para` (0x467500). For an ellipse, it
-    ///    first needs two active TANGENT bonds. Then each COINCIDENT bond of the bond list (+168, also the passive
-    ///    bonds) to a point walks the active TANGENT bonds of the node. A set walks its members.
+    /// 2. Each node whose offset base has the alias 3 gets [`Self::add_implied_equal_para`] (0x467500, module
+    ///    `p_node_implied`). Else a set walks its members (slot 26).
     /// 3. Each alias parametric walks the COINCIDENT bonds of its bond list (+168) to points with the bit 0x40 of d
-    ///    +296 (the equal parameter bonds). A bond with an active side, or to a dependee, gets `parameter_node` and
-    ///    `equal_parameter`.
+    ///    +296 (the equal parameter bonds), refer to `equal_parameters_walk_3`.
     /// 4. Each node with no flag and with slot 272 (`DCM2_g_node::equal_para`, 0x277550) goes onto a stack. Only
     ///    `DCM2_equal_para` (the vtable 0xdc7e70) has an override of slot 272 (0x47f780, which gives the node itself):
     ///    the other equal size classes (0xdc6670, 0xdc4ea0, 0xdc7270, 0xdc5a70) have the base function, which gives 0.
@@ -571,57 +541,86 @@ impl<F: Application> System<F> {
     ///
     /// For a table of turning points in walk 1 (`DCM2_create_turning_points_table` and `DCM2_newtraph_1D` have no
     /// port), and for the dependees of a conic in walk 1 (`DCM2_conic_g_node_data::set_flag_on_dependees`, 0x309b30).
-    /// Also where a walk can act: an ellipse with two active
-    /// TANGENT bonds, a node with an active TANGENT and a COINCIDENT to a point in walk 2 (`add_implied_equal_para`,
-    /// which makes a `DCM2_equal_para` node with `make_equal_para`), a set in walk 2, and an equal parameter bond in
-    /// walk 3 (also a passive one, because the port does not test for a dependee).
-    pub fn process_equal_parameters(&self, p: Id<Partition>) {
+    /// Also for a set in walk 2, for the panics of [`Self::add_implied_equal_para`], and for the panics of
+    /// `equal_parameters_walk_3` (an equal parameter class in walk 3).
+    pub fn process_equal_parameters(&mut self, p: Id<Partition>) {
         let data = &self.partitions[p].global_data;
         if data.ellipses == 0 && data.parametrics == 0 && data.splines + data.conics == 0 {
             return;
         }
         let nodes = self.unknown_nodes(p);
-        let point = |s: &Self, h: Id<Bond>| s.geometry(s.other_node(h)).kind == GeometryKind::POINT;
-        // The COINCIDENT bonds of the bond list (+168) of a node to points, also the passive bonds.
-        let on_points = |s: &Self, g: Id<GNode>| {
-            nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g].bonds)
-                .into_iter()
-                .filter(|&h| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT && point(s, h))
-                .collect::<Vec<_>>()
-        };
         for &g in &nodes {
             if matches!(self.geometry(g).kind.0, 4..=6) {
                 self.equal_parameters_walk_1(g);
             }
         }
+        // Walk 2 makes a new flag (manager +140) and gives it to no node, thus each node gets the walk.
         for &g in &nodes {
-            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+            if self.geometry(self.offset_base(g)).kind.class_alias() == GeometryKind::ELLIPSE {
+                let _ = self.add_implied_equal_para(g);
+            } else if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
                 not_ported("the members of a set in DCM2_process_equal_parameters", 0x46_c5d0);
-            }
-            if self.geometry(self.offset_base(g)).kind.class_alias() != GeometryKind::ELLIPSE {
-                continue;
-            }
-            let tangents = self.active_of_kind(g, ConstraintKind::TANGENT);
-            let ellipse = self.geometry(g).kind == GeometryKind::ELLIPSE;
-            if (ellipse && tangents.len() > 1) || (!tangents.is_empty() && !on_points(self, g).is_empty()) {
-                not_ported(
-                    "add_implied_equal_para of a node with a TANGENT in DCM2_process_equal_parameters",
-                    0x46_7500,
-                );
             }
         }
         for &g in &nodes {
-            if !self.an_alias_parametric(g) {
+            if self.an_alias_parametric(g) {
+                self.equal_parameters_walk_3(g);
+            }
+        }
+    }
+
+    /// Walk 3 of [`Self::process_equal_parameters`] (the `an_alias_parametric` call at 0x46cc6b thru the
+    /// `reset_flag_on_dependees` at 0x46ce47) for the alias parametric `g`. O(c b) in the bonds of `g`.
+    ///
+    /// 1. The dependees of `g` get a flag (slot 128, [`Self::curve_dependees`]).
+    /// 2. Each COINCIDENT bond h of the bond list of `g` (+168, from the head, also the passive bonds) to a point P,
+    ///    with the bit 0x40 of its d node +296, and with an active side or a flagged P, gets its p node
+    ///    (`DCM2_g_node::parameter_node(h)`, [`Self::parameter_node_of_bond`]).
+    /// 3. With a p node, each of the first active bonds of `g` (the count +16) that is a TANGENT to a line, a circle,
+    ///    or the type 12, with the bit 0x40 of +296 and a p node of the same equal parameter class
+    ///    (`DCM2_p_node_util::equal_parameter`, [`Self::equal_parameter`]), gets the walk of the active TANGENT bonds
+    ///    of its partner. That walk can make a TANGENT d node (`DCM2_help_point_dimension` at 0x46db0d) and an
+    ///    EQUAL_PARAMETER d node (`DCM2_equal_parameter_d_node::construct` at 0x46dd45).
+    ///
+    /// # Panics
+    ///
+    /// At step 3 with an equal parameter class: the class `DCM2_equal_para` has no port. Also for the panics of
+    /// [`Self::parameter_node_of_bond`].
+    fn equal_parameters_walk_3(&self, g: Id<GNode>) {
+        let dependees = self.curve_dependees(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            let point = self.other_node(h);
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
+            let side = !self.bonds[h].passive || !self.bonds[pair].passive || dependees.contains(&point);
+            if self.d_nodes[d].kind != ConstraintKind::COINCIDENT
+                || self.geometry(point).kind != GeometryKind::POINT
+                || self.d_nodes[d].flags & EQUAL_PARAMETER_BOND == 0
+                || !side
+            {
                 continue;
             }
-            let equal = on_points(self, g)
-                .into_iter()
-                .any(|h| self.d_nodes[self.bonds[h].d_node].flags & EQUAL_PARAMETER_BOND != 0);
-            if equal {
-                not_ported(
-                    "the equal parameter bonds in walk 3 of DCM2_process_equal_parameters",
-                    0x46_c5d0,
-                );
+            let Some(on_point) = self.parameter_node_of_bond(g, h) else {
+                continue;
+            };
+            for k in self.active_bonds(g) {
+                let tangent = self.bonds[k].d_node;
+                let line = self.other_node(k);
+                if self.d_nodes[tangent].kind != ConstraintKind::TANGENT
+                    || !matches!(self.geometry(line).kind.0, 1 | 2 | 12)
+                    || self.d_nodes[tangent].flags & EQUAL_PARAMETER_BOND == 0
+                {
+                    continue;
+                }
+                let equal = self
+                    .parameter_node_of_bond(g, k)
+                    .is_some_and(|on_tangent| self.equal_parameter(on_tangent, on_point));
+                if equal {
+                    not_ported(
+                        "the TANGENT walk of walk 3 of DCM2_process_equal_parameters (an equal parameter class)",
+                        0x46_c5d0,
+                    );
+                }
             }
         }
     }
@@ -699,17 +698,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::tangent_to(g, &h, null)` (0x5f2d20) of `a`: the first active TANGENT bond of `a`
-    /// (`store_all_active(7)`, from the top) to a node with an identity class (+144) more than 0 that is the class of
-    /// `g`, or `None`. O(b) in the bonds of `a` and its identicals.
-    fn tangent_bond_to(&self, a: Id<GNode>, g: Id<GNode>) -> Option<Id<Bond>> {
-        let class = self.g_nodes[g].identity_class;
-        self.active_of_kind(a, ConstraintKind::TANGENT).into_iter().find(|&h| {
-            let other = self.g_nodes[self.other_node(h)].identity_class;
-            other > 0 && other == class
-        })
-    }
-
     /// The nodes that `set_flag_on_dependees(flag, true)` (slot 128 of the g node of `g`) flags. O(n + b) in the bonds
     /// of `g` and the identicals.
     ///
@@ -722,7 +710,7 @@ impl<F: Application> System<F> {
     ///
     /// For a conic (the type 6): `DCM2_conic_g_node_data::set_flag_on_dependees` (0x309b30) flags the control points,
     /// and the port has no conic node data.
-    fn curve_dependees(&self, g: Id<GNode>) -> HashSet<Id<GNode>> {
+    pub(super) fn curve_dependees(&self, g: Id<GNode>) -> HashSet<Id<GNode>> {
         if self.geometry(g).kind.0 == 6 {
             not_ported(
                 "DCM2_conic_g_node_data::set_flag_on_dependees (the control points of a conic) in \
@@ -962,22 +950,62 @@ mod tests {
         }
     }
 
+    /// The point 4 of [`tangent_system`] is not on the line 2: `implied_coincident` gives null, and walk 2 makes no p
+    /// node.
     #[test]
-    #[should_panic(expected = "add_implied_equal_para of a node with a TANGENT in DCM2_process_equal_parameters")]
-    fn a_tangent_and_a_coincident_stop_the_implied_equal_parameters() {
-        let (s, p) = tangent_system(false);
+    fn a_tangent_with_no_implied_coincident_makes_no_equal_parameter_class() {
+        let (mut s, p) = tangent_system(false);
+        let count = s.p_nodes.nodes.len();
+        s.process_equal_parameters(p);
+        assert_eq!(s.p_nodes.nodes.len(), count);
+    }
+
+    /// The system of [`tangent_system`] with the point 4 also on the line 2 (an internal COINCIDENT, because the
+    /// shape of the line 2 is a point), and one identity class for the line and the point 4.
+    fn implied_system() -> (System<TestApp>, Id<Partition>) {
+        let (mut s, p) = tangent_system(false);
+        let ids: Vec<_> = s.g_nodes.iter().map(|(g, _)| g).collect();
+        let (line, point) = (ids[1], ids[2]);
+        let list = s.partitions[p].system_dimensions;
+        let _ = s.construct_plain_d_node(point, line, ConstraintKind::COINCIDENT, list);
+        s.g_nodes[line].identity_class = 7;
+        s.g_nodes[point].identity_class = 3;
+        unknown(&mut s, p);
+        (s, p)
+    }
+
+    #[test]
+    fn implied_coincident_takes_the_active_coincident_to_the_class_of_the_line() {
+        let (s, _) = implied_system();
+        let ids: Vec<_> = s.g_nodes.iter().map(|(g, _)| g).collect();
+        let (ellipse, line, point) = (ids[0], ids[1], ids[2]);
+        let implied = s.implied_coincident(point, line).expect("the internal coincident");
+        assert_eq!(s.d_nodes[implied.d].kind, ConstraintKind::COINCIDENT);
+        assert_eq!((implied.star, implied.component), (None, 0));
+        assert_eq!(
+            s.implied_coincident(point, ellipse),
+            None,
+            "the ellipse has the class 0"
+        );
+        assert_eq!(s.separated_spline_point(ellipse, point), None, "no set");
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_st_same_point_tangent (DCM2_parametric_turning_bounds and parameter_values_equal)")]
+    fn an_implied_coincident_point_on_a_tangent_line_stops_at_the_same_point_tangent() {
+        let (mut s, p) = implied_system();
         s.process_equal_parameters(p);
     }
 
     #[test]
-    #[should_panic(expected = "the equal parameter bonds in walk 3 of DCM2_process_equal_parameters")]
-    fn an_equal_parameter_bond_stops_walk_3_of_the_equal_parameters() {
+    fn walk_3_with_an_equal_parameter_bond_and_no_class_changes_nothing() {
         let (mut s, p) = system();
         unknown(&mut s, p);
-        s.process_equal_parameters(p);
         let d = s.d_nodes.iter().map(|(d, _)| d).next().expect("the coincident");
         s.d_nodes[d].flags |= super::EQUAL_PARAMETER_BOND;
+        let flags: Vec<u32> = s.p_nodes.nodes.iter().map(|(_, q)| q.flags).collect();
         s.process_equal_parameters(p);
+        assert_eq!(flags, s.p_nodes.nodes.iter().map(|(_, q)| q.flags).collect::<Vec<_>>());
     }
 
     #[test]

@@ -15,6 +15,7 @@
 // The code keeps the operand order of the original, for example `theta + TAU`.
 #![allow(clippy::assign_op_pattern)]
 
+pub mod pp_ppa;
 pub mod two_bonds;
 
 use core::f64::consts::TAU;

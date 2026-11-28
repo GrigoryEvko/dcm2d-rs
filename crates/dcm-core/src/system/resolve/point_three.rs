@@ -492,8 +492,8 @@ impl<F: Application> System<F> {
             "a result false of slot 156 in DCM2_2_equal_d_plus_1_bond_data (0x614420) of DCM2_2_equal_d_plus_1_compute \
              (the result 0) comes with task G.7"
         );
-        let (b1, b2) = self.two_equal_d_plus_one_bonds(&parts, value);
-        t_2d(&b1, &b2, root, t, false, None)
+        let (mut b1, mut b2) = self.two_equal_d_plus_one_bonds(&parts, value);
+        t_2d(&mut b1, &mut b2, root, t, false, None)
     }
 
     /// The position of the point `g` in the present apply-transforms state: geometry slot 50
