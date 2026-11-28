@@ -340,6 +340,25 @@ impl<F: Application> System<F> {
         a2: bool,
         a4: bool,
     ) -> Option<Id<DNode>> {
+        self.add_implied_parallel_slot(d, list, a2, a4, false)
+    }
+
+    /// `DCM2_d_node::add_implied_parallel(D, a2, &out, a4, NOT_SPECIFIED, a6)` (slot 253, 0x408890): the steps of
+    /// [`Self::add_implied_parallel_with`]. With `a6`, the function returns after `set_circle_root` (decompiled line
+    /// 59), thus no `collect_constraint_loops(2)` and no constraint loop occur. O(b) in the bonds of the first line,
+    /// plus the type classes.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::add_implied_parallel_with`], except the constraint loop with `a6`.
+    pub fn add_implied_parallel_slot(
+        &mut self,
+        d: Id<DNode>,
+        list: Id<NodeList<DNode>>,
+        a2: bool,
+        a4: bool,
+        a6: bool,
+    ) -> Option<Id<DNode>> {
         if self.d_effective_type(d) != ConstraintKind::DISTANCE {
             return None;
         }
@@ -368,6 +387,9 @@ impl<F: Application> System<F> {
             "initialise_pp_alignment of add_implied_parallel (0x408890) for two half spaces comes with task B.4 (part p)"
         );
         self.set_circle_root(parallel);
+        if a6 {
+            return Some(parallel);
+        }
         let p = self.partition_of_d(d);
         assert!(
             !self.collect_constraint_loops(p, 2),

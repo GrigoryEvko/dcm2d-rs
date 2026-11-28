@@ -202,28 +202,73 @@ impl Split {
     }
 
     /// `DCM2_split_line_set::split_articulation_pairs(v, w)` (slot 14, 0x9bd1e0) for the tree arc from `v` to `w`.
-    /// O(log n) for the tests.
+    /// O(e) in the edges that the pair takes from ESTACK.
     ///
-    /// The function stops if the geometry node of `v` is not splittable. If the number of `v` is 1, or the father
-    /// vertex of `v` blocks, it stops when +104 of `v` is `w`. Then it stops if the number of `v` is more than the
-    /// number of +72 of `w`, or if +80 of `w` is `w`.
-    ///
-    /// # Panics
-    ///
-    /// After these tests: the components of the pair (the rest of 0x9bd1e0, with [`Split::make_virtual_pair`]) come
-    /// with task B.5.
+    /// 1. The tests: the function stops if the geometry node of `v` is not splittable. If the number of `v` is 1, or
+    ///    the father vertex of `v` blocks, it stops when +104 of `v` is `w`. Then it stops if the number of `v` is
+    ///    more than the number of +72 of `w`, or if +80 of `w` (the blocking vertex b) is `w`.
+    /// 2. A new polygon (type 1, split-off 1) gets the edges on the top of ESTACK whose start is in the subtree of
+    ///    `w` or whose end is `w`, then the virtual edge from `v` to b (`make_virtual_pair(v, b, false)`). The degrees
+    ///    do not change.
+    /// 3. If the father of `v` blocks, has the number 1, and `v` has the number 2: +104 of `v` becomes `v`, and the
+    ///    partner P of the virtual edge goes onto ESTACK. The same occurs for `v` with the number 1 and +104 at `v`.
+    /// 4. An edge on the top of ESTACK from `v` to a blocking vertex goes into a new bond (type 1, split-off 0) with
+    ///    P and a new virtual edge from `v` to b. P becomes the partner of the new edge.
+    /// 5. If the father of `v` blocks, the tree arc of `v` becomes virtual in a new bond with P in the middle
+    ///    ([`Split::virtual_tree_arc`]). Else P goes onto ESTACK.
     pub fn line_set_split_articulation_pairs(&mut self, v: VertexId, w: VertexId) {
         if !self.line_set_splittable_geometry(self.vertices[v].g) {
             return;
         }
         let father = self.father_vertex(v);
-        if (self.number(v) == 1 || self.line_set_blocking(father)) && self.vertices[v].last_child == w {
+        let father_blocks = self.line_set_blocking(father);
+        if (self.number(v) == 1 || father_blocks) && self.vertices[v].last_child == w {
             return;
         }
         if self.number(v) > self.number(self.vertices[w].lowpt1) || self.vertices[w].lowpt2 == w {
             return;
         }
-        not_ported("the component of a pair in split_articulation_pairs", 0x9b_d1e0);
+        let polygon = self.new_pair_component(1);
+        let (nw, size) = (self.number(w), self.vertices[w].descendants);
+        while let Some(&e) = self.edge_stack.last() {
+            let n = self.number(self.edges[e].from);
+            if (n < nw || n >= nw + size) && self.edges[e].to != w {
+                break;
+            }
+            self.edge_stack.pop();
+            self.add_edge(polygon, e);
+        }
+        let block = self.vertices[w].lowpt2;
+        let (first, mut partner) = self.make_virtual_pair(v, block, false);
+        self.add_edge(polygon, first);
+        let nv = self.number(v);
+        if father_blocks && self.number(father) == 1 && nv == 2 {
+            self.vertices[v].last_child = v;
+            self.edge_stack.push(partner);
+            return;
+        }
+        if nv == 1 && self.vertices[v].last_child == v {
+            self.edge_stack.push(partner);
+            return;
+        }
+        if let Some(&top) = self.edge_stack.last()
+            && self.edges[top].from == v
+            && self.line_set_blocking(self.edges[top].to)
+        {
+            self.edge_stack.pop();
+            let bond = self.new_pair_component(0);
+            self.add_edge(bond, top);
+            self.add_edge(bond, partner);
+            let (first, second) = self.make_virtual_pair(v, block, false);
+            self.add_edge(bond, first);
+            partner = second;
+        }
+        if father_blocks {
+            let bond = self.new_pair_component(0);
+            self.virtual_tree_arc(bond, v, Some(partner));
+            return;
+        }
+        self.edge_stack.push(partner);
     }
 }
 
@@ -303,6 +348,9 @@ impl<F: Application> System<F> {
             }
             s.class = k;
             for &g in starts.iter().rev() {
+                // The slots read the fields of the g nodes when they run: an earlier walk can make split children,
+                // thus the map gets the nodes of the system again before each walk.
+                s.line_set_nodes = self.line_set_nodes();
                 let node = s.line_set_nodes[&g];
                 if (node.class == k && node.kind == LINE) || class_flags.contains(g) {
                     continue;
@@ -467,11 +515,54 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "0x9bd1e0")]
-    fn a_pair_of_the_line_set_object_stops() {
+    fn a_pair_of_the_line_set_object_makes_a_polygon_and_pushes_the_partner() {
         let mut s = drag_line_split();
         s.vertices[2].lowpt1 = 2;
         s.vertices[2].lowpt2 = 0;
+        // The frond P → A, on ESTACK, starts in the subtree of P: it goes into the polygon.
+        let frond = s.vertices[2].adjacency[1];
+        assert_eq!((s.edges[frond].from, s.edges[frond].to), (2, 0));
+        s.edge_stack = vec![frond];
+        let before = s.components.len();
         s.line_set_split_articulation_pairs(1, 2);
+        assert_eq!(s.components.len(), before + 1);
+        let polygon = s.component_list[0];
+        let c = &s.components[polygon];
+        assert_eq!((c.kind, c.split_off), (1, 1));
+        assert_eq!(c.edges.len(), 2);
+        assert_eq!(c.edges[0], frond);
+        // The virtual edge goes from B to the blocking vertex A of P, and its partner goes onto ESTACK.
+        let first = c.edges[1];
+        let partner = s.edges[first].partner.expect("a virtual edge");
+        assert_eq!((s.edges[first].from, s.edges[first].to), (1, 0));
+        assert_eq!((s.edges[partner].from, s.edges[partner].to), (1, 0));
+        assert_eq!(s.edge_stack, [partner]);
+    }
+
+    #[test]
+    fn the_tree_arc_of_a_vertex_with_a_blocking_father_becomes_virtual() {
+        let mut s = drag_line_split();
+        // The tree arcs L → Q → R from the line L (blocking) to two new point vertices. R has the blocking vertex A.
+        let point = s.vertices[2].g;
+        let q = s.new_vertex(point);
+        let arc = s.new_edge(3, q, None);
+        s.vertices[q].father = Some(arc);
+        let r = s.new_vertex(point);
+        let child = s.new_edge(q, r, None);
+        s.vertices[r].father = Some(child);
+        s.vertices[r].lowpt2 = 0;
+        // The pair at the tree arc from Q to R: the father L of Q blocks, and it does not have the number 1.
+        s.line_set_split_articulation_pairs(q, r);
+        let bond = s.component_list[0];
+        let c = s.components[bond].clone();
+        assert_eq!((c.kind, c.split_off), (1, 0));
+        // The bond has the copy of the tree arc, the partner of the virtual edge, and the reverse edge of the arc.
+        assert_eq!(c.edges.len(), 3);
+        let (copy, reverse) = (c.edges[0], c.edges[2]);
+        assert_eq!((s.edges[copy].from, s.edges[copy].to), (3, q));
+        assert_eq!(s.edges[arc].copy, Some(copy));
+        assert_eq!(s.edges[arc].partner, Some(reverse));
+        assert_eq!((s.edges[reverse].from, s.edges[reverse].to), (q, 3));
+        assert!(s.edge_stack.is_empty());
     }
 }

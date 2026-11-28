@@ -577,7 +577,7 @@ impl Split {
     /// The inline constructor of a component of the type 1 (two points) in `split_articulation_pairs` (0x9bc4c0):
     /// the dword pair +1116 is 0x100000001 for a polygon (split-off 1) and 0x100000000 for a bond (split-off 0).
     /// O(n) for the list.
-    fn new_pair_component(&mut self, split_off: i32) -> ComponentId {
+    pub(super) fn new_pair_component(&mut self, split_off: i32) -> ComponentId {
         let c = self.new_component(1);
         self.components[c].split_off = split_off;
         c

@@ -1064,8 +1064,15 @@ impl<F: Application> System<F> {
     ///    implied copy ([`super::plan::PlanState::copy_bond_loops`]).
     /// 6. A `DCM2_temp_view_model_mode(3, true)` for the steps 7 and 8.
     /// 7. `collection_of_partial_resolving_allowed` (0x798520) gives `false` (measured): no d node seed.
-    /// 8. `parallel_as_well(o, true)` ([`Self::split_parallel_as_well`]) gives `None` (measured), thus no copy of a
-    ///    PARALLEL.
+    /// 8. `parallel_as_well(o, true)` ([`Self::split_parallel_as_well`]). With no such PARALLEL, nothing more occurs.
+    /// 9. Else (decompiled lines 104 thru 198), if `d` itself has no PARALLEL as well: the second end of `d` gets a
+    ///    new flag, and `flood_equivalence_angles(flag, false, null)` (0x5edbc0) floods from the first end. A flood
+    ///    that gets to a node with the flag (a chain of angles between the two ends) stops the function.
+    /// 10. `collect_constraint_loops(2)`, then slot 253 of the copy (`add_implied_parallel(D, true, &out, false,
+    ///     NOT_SPECIFIED, true)`, [`Self::add_implied_parallel_slot`]). A new PARALLEL gets the loop "copy_parallel"
+    ///     with the PARALLEL of o if the loops of the kind 2 are permitted (the port keeps it with the loops of
+    ///     `copy_bond`), and the bit 3 of +296 (the bit of `add_required_parallels`). `collection_of_partial_resolving_allowed`
+    ///     gives `false`, thus no d node seed.
     ///
     /// Measured in `x2_comsol_polygon` (step 538, abort 2650): the COINCIDENT cn 11 and cn 12 between two points (the
     /// copies cn 67 and cn 68 with 2 rows, the property bits 7, and the flag word 0x101), the copy cn 68 of a copy
@@ -1074,8 +1081,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the steps that no scenario of the port measured: an original with the drag construction bit, and an
-    /// original with a PARALLEL as well (the copy of the PARALLEL and the loop "copy_parallel").
+    /// For an original with the drag construction bit (no scenario of the port measured it), and where
+    /// [`Self::add_implied_parallel_slot`] panics.
     fn copy_bond(&mut self, p: Id<Partition>, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> Id<DNode> {
         let original = self.d_original(d);
         let kind = self.d_nodes[original].kind;
@@ -1090,11 +1097,26 @@ impl<F: Application> System<F> {
         if self.collect_constraint_loops(p, 0) {
             self.partitions[p].plan.copy_bond_loops.push([d, copy]);
         }
-        if self.split_parallel_as_well(original).is_some() {
-            not_ported(
-                "copy_bond of a d node with a PARALLEL as well (copy_parallel)",
-                0x9b_52f0,
-            );
+        let Some(parallel) = self.split_parallel_as_well(original) else {
+            return copy;
+        };
+        if self.split_parallel_as_well(d).is_none() {
+            let (g1, g2) = self.split_d_ends(d);
+            let mut flagged = vec![g2];
+            let looped = flagged.contains(&g1) || {
+                flagged.push(g1);
+                self.flood_equivalence_angles_from(g1, &mut flagged, None)
+            };
+            if looped {
+                return copy;
+            }
+        }
+        let loops = self.collect_constraint_loops(p, 2);
+        if let Some(implied) = self.add_implied_parallel_slot(copy, list, true, false, true) {
+            if loops {
+                self.partitions[p].plan.copy_bond_loops.push([parallel, implied]);
+            }
+            self.d_nodes[implied].flags |= D_REQUIRED_PARALLEL;
         }
         copy
     }
@@ -1276,12 +1298,12 @@ impl<F: Application> System<F> {
     /// The walk reads all bonds of `g` from the head, other than the bond `from`. A passive bond (+52) of a d node with
     /// no bit 2 of +296 goes to the next bond. A d node with a type that is not 4 or 5 also goes. A partner with the
     /// flag gives the result `true` (a loop of angles), which `add_required_parallels` does not read. A partner with
-    /// no flag gets it, and the flood continues from it with the other bond of the d node as `from`.
+    /// no flag gets it, and the flood continues from it with the other bond of the d node as `from`. A renormalised d
+    /// node (slot 82) goes on only if slot 270 gives `true` ([`Self::renormalise_implies_perpendicular`]).
     ///
     /// # Panics
     ///
-    /// For a renormalised d node of the type 4 or 5 (slot 82 is 1, and slot 270 of `DCM2_renormalise_d_node` is not
-    /// measured).
+    /// Where [`Self::renormalise_implies_perpendicular`] panics.
     fn flood_equivalence_angles_from(
         &self,
         g: Id<GNode>,
@@ -1300,11 +1322,8 @@ impl<F: Application> System<F> {
             if !matches!(self.d_nodes[d].kind.0, 4 | 5) {
                 continue;
             }
-            if self.split_nodes.renormalised.contains_key(&d) {
-                not_ported(
-                    "flood_equivalence_angles over a renormalised d node of the type 4 or 5",
-                    0x5e_09f0,
-                );
+            if self.split_nodes.renormalised.contains_key(&d) && !self.renormalise_implies_perpendicular(d) {
+                continue;
             }
             let pair = self.bonds[h]
                 .pair
@@ -1925,6 +1944,124 @@ impl<F: Application> System<F> {
     fn flood_equivalence_angles(&self, g: Id<GNode>) -> bool {
         let mut flagged = vec![g];
         self.flood_equivalence_angles_from(g, &mut flagged, None)
+    }
+
+    /// `DCM2_renormalise_d_node::implies_perpendicular()` (slot 270, 0x416b00) of the renormalised d node `d`. O(n + b)
+    /// in the nodes and the bonds of the walk.
+    ///
+    /// 1. Ends g1 and g2 that are not two lines, or a type that is not 5 (PERPENDICULAR), give `false`.
+    /// 2. Two fixed lines (+140 is 0) that are not dragged directly (`being_dragged_directly(false)`) give `true`.
+    /// 3. Else a `DCM2_find_perpendicular_data` with the second end of the partner of `d` (+312) as its target. g1
+    ///    and g2 get the flag of the data, and the walk `all_connected(start, data, null, true, false)` starts from the
+    ///    first end of the partner ([`Self::find_perpendicular_walk`]). The result is the byte +40: the walk got to
+    ///    the target.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::find_perpendicular_walk`] panics.
+    fn renormalise_implies_perpendicular(&self, d: Id<DNode>) -> bool {
+        let (g1, g2) = self.split_d_ends(d);
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(g1) || !line(g2) || self.d_nodes[d].kind != ConstraintKind::PERPENDICULAR {
+            return false;
+        }
+        let fixed = |g: Id<GNode>| self.g_nodes[g].fixed == FixedState::FIXED && !self.being_dragged_directly(g, false);
+        if fixed(g1) && fixed(g2) {
+            return true;
+        }
+        let partner = self.split_nodes.renormalised[&d].partner;
+        let (start, target) = self.split_d_ends(partner);
+        let mut walked = BTreeSet::from([g1, g2]);
+        let mut found = false;
+        self.find_perpendicular_walk(start, target, None, &mut walked, &mut found);
+        found
+    }
+
+    /// The walk of `DCM2_g_node_util::all_connected` (0x60cc00, `DCM2_g_node_data::all_connected`, 0x5df9b0) with a
+    /// `DCM2_find_perpendicular_data` (vtable 0xd8c398). `walked` holds the nodes with the flag of the data. O(n + b)
+    /// in the nodes and the bonds of the walk.
+    ///
+    /// A node with the flag stops the walk. Else the node gets the flag and `g_hit` (0x26b850): the target sets
+    /// `found` and stops, and each other node goes on (`my_set` is null in the port). Then:
+    ///
+    /// 1. `all_con_hn` (0x5df770): each bond from the head other than `arriving`. `d_hit` (0x26a1a0) needs a d node
+    ///    with the bit 2 of +296 or two active bonds, that is not renormalised (slot 82), of the type 4 or 5. A hit
+    ///    walks to the node of the other bond, with that bond as the arriving bond.
+    /// 2. The children, the parent, the position-only partner, the computing object, the set, the renormalise r
+    ///    nodes, and the cf nodes: the slots of the data give 0. The radius bonds have no variable and no equal size.
+    ///    The offset list (+192) is null in the port.
+    /// 3. Each bond of the list from the head with a renormalised d node: `renormalised_bond_hit` (0x26a1f0) of a
+    ///    type 5 gives the end of the partner (slot 162) on the same side (the second end for the second bond), and
+    ///    the walk goes to it with no arriving bond.
+    ///
+    /// # Panics
+    ///
+    /// For a d node in a set (slot 262), a d node with a variable, and a curve length with its two ends on one node
+    /// (task B.5).
+    fn find_perpendicular_walk(
+        &self,
+        g: Id<GNode>,
+        target: Id<GNode>,
+        arriving: Option<Id<Bond>>,
+        walked: &mut BTreeSet<Id<GNode>>,
+        found: &mut bool,
+    ) {
+        if !walked.insert(g) {
+            return;
+        }
+        if g == target {
+            *found = true;
+            return;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        for &h in &bonds {
+            if Some(h) == arriving {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            if self.internal_to_set(d) {
+                not_ported(
+                    "all_con_hn of a d node in a set (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+            if self.v_variable_g(super::nodes::VNode::D(d)).is_some() {
+                not_ported(
+                    "all_con_hn of a d node with a variable (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let node = &self.d_nodes[d];
+            let active = !self.bonds[h].passive && !self.bonds[pair].passive;
+            let hit = (node.flags & D_BETWEEN_FIXED != 0 || active)
+                && !self.split_nodes.renormalised.contains_key(&d)
+                && matches!(node.kind.0, 4 | 5);
+            if !hit {
+                continue;
+            }
+            let partner = self.bonds[pair].g_node;
+            if partner != g {
+                self.find_perpendicular_walk(partner, target, Some(pair), walked, found);
+            } else if node.kind.0 == 25 {
+                not_ported(
+                    "all_con_hn of a curve length on one node (DCM2_find_perpendicular_data)",
+                    0x5d_f770,
+                );
+            }
+        }
+        for &h in &bonds {
+            let d = self.bonds[h].d_node;
+            let Some(r) = self.split_nodes.renormalised.get(&d) else {
+                continue;
+            };
+            if self.d_nodes[d].kind != ConstraintKind::PERPENDICULAR {
+                continue;
+            }
+            let (first, second) = self.split_d_ends(r.partner);
+            let next = if self.d_nodes[d].bonds[1] == h { second } else { first };
+            self.find_perpendicular_walk(next, target, None, walked, found);
+        }
     }
 
     /// `DCM2_g_node::erase()` (slot 21, 0x5fb5b0) of a split child or a marker with no bond: the node leaves its
