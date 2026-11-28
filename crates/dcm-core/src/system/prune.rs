@@ -329,7 +329,7 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
-        self.guard_prune_implied_by_symmetry(p, fixed_ne.list);
+        self.prune_implied_by_symmetry(p, fixed_ne.list);
         if self.abort_tests(6) {
             return false;
         }

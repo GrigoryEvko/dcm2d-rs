@@ -244,6 +244,13 @@ impl RankNode for RankFacts<'_> {
 }
 
 impl<F: Application> System<F> {
+    /// Slot 141 of the g node `a` with the node `b`: `DCM2_g_node::relative_rank` (0x591450) and the overrides of
+    /// the variable g node, with the rank facts of the level-1 order. O(k) in the copies.
+    pub(crate) fn g_relative_rank(&self, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        let r = &self.globals.resolutions;
+        relative_rank(&RankFacts::of(self, a), &RankFacts::of(self, b), r.linear, r.angular)
+    }
+
     /// The level-1 list (+64) and the unresolvable list (+88) of a partition. The port makes them at the first
     /// call, and the owner map gets them.
     fn plan_lists(&mut self, p: Id<Partition>) -> (Id<NodeList<GNode>>, Id<NodeList<GNode>>) {
