@@ -666,8 +666,9 @@ impl<F: Application> System<F> {
     /// The walk needs a COINCIDENT item to a line class in the position class of a circle. The port reads the classes
     /// only if [`Self::centre_point_on_line`] finds such a COINCIDENT in the graph. Else the result is `false`. The
     /// reads of the classes have no side effect. With types tables that are not complete (a mark of the make), the
-    /// result is `false` with no walk. Measured with a local panic at this test in the port scenarios: only
-    /// `x2_comsol_points` (the mark of `DCM2_geo_2d::identical`) needs it.
+    /// result is `false` after the guard [`Self::guard_circle_line_points_of_graph`], with no walk. Measured with a
+    /// local panic at this test in the port scenarios: only `x2_comsol_points` (the mark of `DCM2_geo_2d::identical`)
+    /// needs it.
     ///
     /// # Panics
     ///
@@ -678,6 +679,7 @@ impl<F: Application> System<F> {
         }
         let tt = self.active_tt(p);
         if !self.type_classes.marks(p, tt).is_empty() {
+            self.guard_circle_line_points_of_graph(p);
             return false;
         }
         let classes = &self.type_classes;
@@ -770,6 +772,85 @@ impl<F: Application> System<F> {
              in strip_zero_circle_line_point_triangle (0xa3d260) comes with task B.5, part t"
         );
         sides
+    }
+
+    /// The guard of [`Self::strip_zero_circle_line_point_triangle`] with types tables that are not complete: the port
+    /// cannot read the classes, thus it counts the points of the graph. O(c·b²) for c circles and b bonds.
+    ///
+    /// For each circle C of the unknown list of `p`, the centre group is C and the nodes that the walk of
+    /// [`Self::centre_point_on_line`] joins to its centre. For each active COINCIDENT of a point of the group to a line
+    /// L, the points of the unknown list with an active COINCIDENT to C (or to a node of its identity class) and an
+    /// active COINCIDENT to L (or to a node of its identity class) go to the side of the centre on L
+    /// ([`intersection_side`]). The classes of the original can only join more points, thus two points on one side of
+    /// the graph are two points on one side of the classes. O(c·n·b) for c circles, n points, and b bonds.
+    ///
+    /// Measured with `gdb` in the COMSOL model of the seed 1496 (size 30), whose tables are not complete: in the second
+    /// pass of the rules (the abort 4201), the stack of `prune_excess_intersection_points` (0xa24080) holds the points
+    /// 21 and 3 on the circle 18, which are COINCIDENT to the lines 19 and 2 of the identity class 26 of the line 25 of
+    /// the centre point 17. The function makes an IDENTICAL of the two points (0x5f12d0 with `esi` 8). The seed 11320
+    /// makes it at the abort 3325. The port gave `false` with no walk, and each model differed later at a run of
+    /// `abort_dcm` (the indices 6436 and 5382).
+    ///
+    /// # Panics
+    ///
+    /// For two points or more on one side: `prune_excess_intersection_points` (0xa24080) can then make an IDENTICAL
+    /// (task B.5, part t).
+    fn guard_circle_line_points_of_graph(&self, p: Id<Partition>) {
+        let kind = |s: &Self, g: Id<GNode>| s.geometry(g).kind.0;
+        let coincident = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind == ConstraintKind::COINCIDENT;
+        let unknown = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
+        let circles = unknown.iter().filter(|&&g| matches!(kind(self, g), 2 | 12));
+        let points: Vec<Id<GNode>> = unknown.iter().copied().filter(|&g| kind(self, g) == 0).collect();
+        for &c in circles {
+            let mut group = vec![c];
+            let mut seen = std::collections::HashSet::from([c]);
+            let mut next = 0;
+            while let Some(&g) = group.get(next) {
+                next += 1;
+                let point = kind(self, g) == 0;
+                for h in self.active_bonds(g) {
+                    let other = self.other_node(h);
+                    let node = &self.d_nodes[self.bonds[h].d_node];
+                    let joins = node.kind == ConstraintKind::CONCENTRIC
+                        || node.flags & D_IDENTITY != 0
+                        || (point && coincident(self, h) && kind(self, other) == 0);
+                    if matches!(kind(self, other), 0 | 2 | 12) && joins && seen.insert(other) {
+                        group.push(other);
+                    }
+                }
+            }
+            let lines: Vec<Id<GNode>> = (group.iter())
+                .filter(|&&g| kind(self, g) == 0)
+                .flat_map(|&g| self.active_bonds(g))
+                .filter(|&h| coincident(self, h) && kind(self, self.other_node(h)) == 1)
+                .map(|h| self.other_node(h))
+                .collect();
+            let same = |x: Id<GNode>, y: Id<GNode>| {
+                let class = self.g_nodes[x].identity_class;
+                x == y || (class > 0 && class == self.g_nodes[y].identity_class)
+            };
+            let on = |x: Id<GNode>, y: Id<GNode>| {
+                (self.active_bonds(x).into_iter()).any(|h| coincident(self, h) && same(self.other_node(h), y))
+            };
+            for line in lines {
+                let GeometryValue::Line { direction, .. } = self.zero_triangle_value(line) else {
+                    continue;
+                };
+                let centre = self.position_value(c);
+                let mut sides = [0; 2];
+                for &x in &points {
+                    if on(x, c) && on(x, line) {
+                        sides[intersection_side(centre, self.position_value(x), direction)] += 1;
+                    }
+                }
+                assert!(
+                    sides.iter().all(|&n| n < 2),
+                    "prune_excess_intersection_points (0xa24080) of two points or more on one side of the centre of \
+                     a circle in strip_zero_circle_line_point_triangle (0xa3d260) with types tables that are not \
+                     complete comes with task B.5, part t"
+                );
+            }
+        }
     }
 
     /// Slot 169 (`value`) of a point or of a circle (its centre). O(1).
@@ -1008,6 +1089,52 @@ mod tests {
         s.g_nodes[fixed_line].classes[0] = 1;
         s.g_nodes[line].classes[0] = 1;
         (s, [point, fixed_line, line], app_d, [fixed_ne, system])
+    }
+
+    /// The circle 1 at the origin (radius 1) with its centre point 2 (a CONCENTRIC), the line 3 through the centre
+    /// point (a COINCIDENT), and the points 4 at (1, 0) and 5 at `other`, each COINCIDENT to the circle and to the line.
+    fn two_points_on_a_circle_and_a_line_of_its_centre(other: [f64; 2]) -> System<TestApp> {
+        let mut app = TestApp::default();
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Point([0.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([1.0, 0.0]),
+            Shape::Point(other),
+        ];
+        for (a, shape) in (1..).zip(shapes) {
+            app.shapes.insert(a, shape);
+        }
+        let pairs = [(2, 1, DType::Concentric), (2, 3, DType::Coincident)]
+            .into_iter()
+            .chain(
+                [4, 5]
+                    .into_iter()
+                    .flat_map(|q| [(q, 1, DType::Coincident), (q, 3, DType::Coincident)]),
+            );
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for (ad, (a, b, kind)) in (10..).zip(pairs) {
+            s.app.dimensions.insert(ad, (kind, 0.0));
+            s.add_d(AppPtr::from_addr(ad), g[a - 1], g[b - 1])
+                .expect("a constraint");
+        }
+        s
+    }
+
+    #[test]
+    fn two_points_on_the_two_sides_of_the_centre_pass_the_guard_of_the_graph() {
+        let s = two_points_on_a_circle_and_a_line_of_its_centre([-1.0, 0.0]);
+        s.guard_circle_line_points_of_graph(s.main);
+    }
+
+    #[test]
+    #[should_panic(expected = "prune_excess_intersection_points (0xa24080) of two points or more on one side")]
+    fn two_points_on_one_side_of_the_centre_stop_the_guard_of_the_graph() {
+        let s = two_points_on_a_circle_and_a_line_of_its_centre([1.0, 0.0]);
+        s.guard_circle_line_points_of_graph(s.main);
     }
 
     #[test]
