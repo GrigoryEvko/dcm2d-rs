@@ -504,22 +504,29 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::equivalent_by_bond_type(other, kind)` (0x48ce60) with a `DCM2_resolvable_set_bond_type`: the two
     /// nodes have the same class of the kind. O(1).
     ///
-    /// - The kinds 0 and 2: the concentric class (+152), which must not be 0.
-    /// - The kind 1: the identity class (+144), which must be more than 0.
-    /// - The kind 3: the distance class (+160), which must not be 0.
-    /// - The other kinds give `false`.
+    /// - The kind 0: the concentric class (+152, `partition_concentrics`), which must not be 0.
+    /// - The kind 3: the distance class (+160, `partition_distances`), which must not be 0.
+    ///
+    /// Measured with `gdb` (the kind at 0x91fff5 and the result at 0x91fffa): the kind 3 gives 0 in the 13 calls of
+    /// `x2_comsol_pattern`. The kind 0 gives 0 in the 51 calls of the seven CAD models that agree after this port
+    /// (`cad_4563_30`, `cad_7865_30`, `cad_8367_30`, `cad_9929_30`, `cad_17844_30`, `cad_18432_30`, and
+    /// `cad_18817_30`), and 1 in the calls of `cad_18048_30` and `cad_17990_30`, which stop after it.
     ///
     /// # Panics
     ///
-    /// For the kind 4: the identity class or `shares_offset_tree` (0x76a180) comes with task B.4.
+    /// For the other kinds, which [`Self::ladder_types`] does not give: the kinds 1 and 2 (the identity class and the
+    /// concentric class), the kind 4 (`shares_offset_tree`, 0x76a180), and the result `false` of the others come with
+    /// task B.4.
     fn equivalent_by_set_kind(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
         let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
         match kind {
-            0 | 2 => x.classes[1] != 0 && x.classes[1] == y.classes[1],
-            1 => x.identity_class > 0 && x.identity_class == y.identity_class,
+            0 => x.classes[1] != 0 && x.classes[1] == y.classes[1],
             3 => x.classes[3] != 0 && x.classes[3] == y.classes[3],
-            4 => not_ported("equivalent_by_bond_type of the kind 4", 0x48_ce60, "B.4"),
-            _ => false,
+            other => not_ported(
+                &format!("equivalent_by_bond_type of the kind {other} in ladder_resolved_set_resolvable"),
+                0x48_ce60,
+                "B.4",
+            ),
         }
     }
 
