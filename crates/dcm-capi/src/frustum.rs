@@ -999,4 +999,94 @@ mod tests {
         });
         assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(2));
     }
+
+    /// Write 1 thru 6 into the three outputs of an evaluator that are not null, and t into the first value.
+    ///
+    /// # Safety
+    ///
+    /// Each pointer must be null or point to two writable values.
+    unsafe fn write_curve(a: *mut f64, b: *mut f64, c: *mut f64, t: f64) {
+        for (pointer, first) in [(a, 1.0), (b, 3.0), (c, 5.0)] {
+            if !pointer.is_null() {
+                // SAFETY: the caller guarantees room for two values.
+                unsafe { pointer.cast::<[f64; 2]>().write([first + t, first + 1.0]) };
+            }
+        }
+    }
+
+    /// A `parametric_evaluator` that writes the values of [`write_curve`].
+    unsafe extern "C" fn evaluator(a: *mut f64, b: *mut f64, c: *mut f64, _: *mut c_void, t: f64) {
+        // SAFETY: the adapter gives null or room for two values.
+        unsafe { write_curve(a, b, c, t) };
+    }
+
+    /// A `parametric_discon_data` that writes the parameter 0.5 + n and the values of [`write_curve`].
+    unsafe extern "C" fn discon_data(
+        t: *mut f64,
+        a: *mut f64,
+        b: *mut f64,
+        c: *mut f64,
+        _: *mut c_void,
+        n: core::ffi::c_int,
+        _: ffi::DCM_discontinuity_side,
+    ) {
+        if !t.is_null() {
+            // SAFETY: the adapter gives null or room for one value.
+            unsafe { t.write(0.5 + f64::from(n)) };
+        }
+        // SAFETY: the adapter gives null or room for two values.
+        unsafe { write_curve(a, b, c, 0.0) };
+    }
+
+    /// A `parametric_limits` that gives `DCM_FALSE` and writes nothing.
+    unsafe extern "C" fn no_limits(_: *mut f64, _: *mut f64, _: *mut c_void) -> core::ffi::c_int {
+        0
+    }
+
+    #[test]
+    fn the_curve_callbacks_give_null_for_an_output_that_is_not_requested() {
+        let mut app = CApp::default();
+        let g = AppPtr::NULL;
+        let end = ffi::DCM_para_ext_end::DCM_PARA_EXT_END_MAX;
+        assert_eq!(app.parametric_n_discons(g), 0);
+        assert_eq!(app.p_node_discon_side(g), ffi::DCM_pn_discon_side::DCM_PN_DEFAULT);
+        assert_eq!(
+            app.parametric_extension_data(g, end).0,
+            ffi::DCM_para_ext::DCM_PARA_EXT_NONE
+        );
+        assert!(!app.parametric_undo_regenerate(g));
+        app.register(DCM_frustum_functions {
+            parametric_evaluator: Some(evaluator),
+            parametric_discon_data: Some(discon_data),
+            parametric_limits: Some(no_limits),
+            ..DCM_frustum_functions::default()
+        });
+        assert_eq!(
+            app.parametric_evaluator(g, 0.25, [true, true, false]),
+            [[1.25, 2.0], [3.25, 4.0], [0.0, 0.0]]
+        );
+        assert_eq!(
+            app.parametric_evaluator(g, 0.0, [true, false, true]),
+            [[1.0, 2.0], [0.0, 0.0], [5.0, 6.0]]
+        );
+        assert_eq!(
+            app.parametric_discon_data(
+                g,
+                2,
+                ffi::DCM_discontinuity_side::DCM_DS_LOWER,
+                [true, false, false, false]
+            ),
+            (2.5, [[0.0; 2]; 3])
+        );
+        assert_eq!(
+            app.parametric_discon_data(
+                g,
+                2,
+                ffi::DCM_discontinuity_side::DCM_DS_UPPER,
+                [false, true, true, true]
+            ),
+            (0.0, [[1.0, 2.0], [3.0, 4.0], [5.0, 6.0]])
+        );
+        assert_eq!(app.parametric_limits(g), None);
+    }
 }

@@ -350,4 +350,105 @@ mod tests {
             [Value::doubles(&[1.0, 2.0]), Value::Null, Value::doubles(&[5.0, 6.0])]
         );
     }
+
+    /// The 15 callbacks of this module.
+    const NAMES: [&str; 15] = [
+        "parametric_limits",
+        "parametric_period",
+        "parametric_direction",
+        "parametric_evaluator",
+        "parametric_n_discons",
+        "parametric_discon_data",
+        "p_node_discon_side",
+        "parametric_extension_data",
+        "parametric_extension_parameters",
+        "parametric_extension_evaluator",
+        "parametric_regenerate",
+        "parametric_undo_regenerate",
+        "offset_orientation",
+        "offset_distance",
+        "update_offset_data",
+    ];
+
+    /// The model of the test: a curve 1 that follows the point 2, an ellipse 4, and an offset 3 of the ellipse.
+    fn model() -> crate::model::Model {
+        let scenario = crate::scenario::Scenario::from_json(
+            r#"{ "name": "t", "geometry": [
+                 { "id": 1, "parametric": { "x": [0.0, 1.0], "y": [0.0, 0.0, 0.5], "limits": [-1.0, 1.0],
+                   "discontinuities": [0.25], "follow": 2, "extension_max": { "parameters": [1.0, 3.0] } } },
+                 { "id": 2, "point": [3.0, 4.0] },
+                 { "id": 4, "ellipse": { "center": [0.0, 0.0], "direction": [1.0, 0.0], "major_radius": 3.0,
+                   "minor_radius": 2.0 } },
+                 { "id": 3, "offset": { "parent": 4, "distance": 0.5 } } ], "steps": [] }"#,
+        )
+        .unwrap();
+        crate::model::Model::from_scenario(&scenario).unwrap()
+    }
+
+    #[test]
+    fn the_port_runner_records_the_entries_of_the_frustum_of_the_original() {
+        use crate::frustum::{ActiveSession, Session};
+        use crate::model::app_pointer;
+        let names: Vec<String> = NAMES.iter().map(|&name| name.to_owned()).collect();
+        let (table, _) = crate::frustum::table(crate::scenario::Profile::Oracle, &names).unwrap();
+        let active = ActiveSession::start(Session::new(model())).unwrap();
+        let (g, offset, parent) = (app_pointer(1), app_pointer(3), app_pointer(4));
+        let max = ffi::DCM_para_ext_end::DCM_PARA_EXT_END_MAX;
+        let side = ffi::DCM_discontinuity_side::DCM_DS_UPPER;
+        let null = std::ptr::null_mut();
+        let (mut a, mut b, mut c) = ([0.0; 2], [0.0; 2], [0.0; 2]);
+        let (mut t, mut low, mut high) = (0.0, 0.0, 0.0);
+        let (mut kind, mut start, mut stop) = (
+            ffi::DCM_para_ext_type(0),
+            ffi::DCM_para_ext_start_type(0),
+            ffi::DCM_para_ext_end_type(0),
+        );
+        // SAFETY: each field holds the callback of the oracle, and each output is null or has room for its values.
+        unsafe {
+            table.parametric_limits.unwrap()(&raw mut low, &raw mut high, g);
+            table.parametric_period.unwrap()(g);
+            table.parametric_direction.unwrap()(a.as_mut_ptr(), g);
+            table.parametric_evaluator.unwrap()(a.as_mut_ptr(), null, c.as_mut_ptr(), g, 0.5);
+            table.parametric_n_discons.unwrap()(g);
+            table.parametric_discon_data.unwrap()(null, a.as_mut_ptr(), b.as_mut_ptr(), c.as_mut_ptr(), g, 1, side);
+            table.p_node_discon_side.unwrap()(g);
+            table.parametric_extension_data.unwrap()(&raw mut kind, &raw mut start, &raw mut stop, g, max);
+            table.parametric_extension_parameters.unwrap()(&raw mut low, &raw mut high, g, max);
+            table.parametric_extension_evaluator.unwrap()(a.as_mut_ptr(), b.as_mut_ptr(), null, g, 2.0, max);
+            table.parametric_regenerate.unwrap()(g);
+            table.parametric_undo_regenerate.unwrap()(g);
+            table.offset_orientation.unwrap()(offset, parent);
+            table.offset_distance.unwrap()(offset, parent);
+            table.update_offset_data.unwrap()(offset, parent, ffi::DCM_offset_side(1), 0.75, 2);
+            table.parametric_discon_data.unwrap()(&raw mut t, null, null, null, g, 1, side);
+        }
+        let original = active.finish().unwrap().entries;
+        let port = PortApp::new(model(), &names);
+        let p = |id| AppPtr::from_raw(app_pointer(id));
+        let (g, offset, parent) = (p(1), p(3), p(4));
+        port.parametric_limits(g);
+        port.parametric_period(g);
+        port.parametric_direction(g);
+        port.parametric_evaluator(g, 0.5, [true, false, true]);
+        port.parametric_n_discons(g);
+        port.parametric_discon_data(g, 1, side, [false, true, true, true]);
+        port.p_node_discon_side(g);
+        port.parametric_extension_data(g, max);
+        port.parametric_extension_parameters(g, max);
+        port.parametric_extension_evaluator(g, 2.0, max, [true, true, false]);
+        port.parametric_regenerate(g);
+        port.parametric_undo_regenerate(g);
+        port.offset_orientation(offset, parent);
+        port.offset_distance(offset, parent);
+        port.update_offset_data(offset, parent, ffi::DCM_offset_side(1), 0.75, 2);
+        port.parametric_discon_data(g, 1, side, [true, false, false, false]);
+        let entries = port.state.borrow_mut().take_entries();
+        assert_eq!(original.len(), 16);
+        assert!(
+            !original
+                .iter()
+                .any(|entry| matches!(entry, crate::log::Entry::Error { .. }))
+        );
+        assert_eq!(entries, original);
+    }
 }
