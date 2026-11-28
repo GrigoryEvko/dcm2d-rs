@@ -306,46 +306,207 @@ impl Nr1Interface for ParaPointData<'_> {
         })
     }
 
-    /// `DCM2_newtraph_1D::improve_solution()` (0x747980). O(p²) in the degree.
-    ///
-    /// 1. An x nearer to a bound than the parametric accuracy (`comisd` with `ja`, thus a NaN continues) gives no
-    ///    change.
-    /// 2. `DCM2_parametric_derivatives(g, x, null, &P′, null, &T, &T′, null, DCM_PN_DEFAULT)` (0x77cdb0).
-    /// 3. m = `minsd(A, 1000·ε₁₀)`, with A the angular resolution (manager +96).
-    /// 4. c = |T × ((Lg/|P′|)·T′)| if |P′| > Lg (`D3U_vec2::length`, `comisd` with `ja`), else 0.
-    /// 5. If c ≤ m (`comisd` with `jbe`, thus a NaN gives no change), the function gives no change.
+    /// `DCM2_newtraph_1D::improve_solution()` (0x747980): [`improve_curve_solution`]. O(p²) in the degree.
     ///
     /// Measured in `b3_comsol_spline` (the step 1 at the two limits) and in `b3_spline_point` (the step 5).
-    ///
-    /// # Panics
-    ///
-    /// For c > m: the search for a bracket of the minimum (the decompiled loop with the factor 1.6) comes with task
-    /// B.3.
     fn improve_solution(&mut self, solver: &mut Newton1d) {
-        let x = solver.x;
-        let accuracy = self.curve.spline_limits().accuracy(self.globals.epsilon);
-        if accuracy > (x - solver.lower).abs() || accuracy > (x - solver.upper).abs() {
-            return;
-        }
-        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
-        let scaled = 1000.0 * self.globals.epsilon;
-        let m = if self.globals.angular < scaled {
-            self.globals.angular
-        } else {
-            scaled
-        };
-        let lg = self.globals.accuracy;
-        let len = e.first.length();
-        let c = if len > lg {
-            e.tangent.cross(e.tangent_derivative * (lg / len)).abs()
-        } else {
-            0.0
-        };
-        assert!(
-            crate::branch::jbe(c, m),
-            "the bracket search of DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3"
-        );
+        improve_curve_solution(&self.curve, &self.globals, solver);
     }
+}
+
+/// `DCM2_newtraph_1D::improve_solution()` (0x747980) of a solve with the spline `curve` as the geometry of the
+/// interface (`DCM2_parasolve_NR1D::geom`). The function reads only the curve and the solver, until the bracket search.
+/// O(p²) in the degree.
+///
+/// 1. An x nearer to a bound than the parametric accuracy (`comisd` with `ja`, thus a NaN continues) gives no change.
+/// 2. `DCM2_parametric_derivatives(g, x, null, &P′, null, &T, &T′, null, DCM_PN_DEFAULT)` (0x77cdb0).
+/// 3. m = `minsd(A, 1000·ε₁₀)`, with A the angular resolution (manager +96).
+/// 4. c = |T × ((Lg/|P′|)·T′)| if |P′| > Lg (`D3U_vec2::length`, `comisd` with `ja`), else 0.
+/// 5. If c ≤ m (`comisd` with `jbe`, thus a NaN gives no change), the function gives no change.
+///
+/// # Panics
+///
+/// For c > m: the search for a bracket of the minimum (the decompiled loop with the factor 1.6) comes with task B.3.
+pub fn improve_curve_solution(curve: &BondGeometry, globals: &BondGlobals, solver: &Newton1d) {
+    let x = solver.x;
+    let accuracy = curve.spline_limits().accuracy(globals.epsilon);
+    if accuracy > (x - solver.lower).abs() || accuracy > (x - solver.upper).abs() {
+        return;
+    }
+    let e = parametric_derivatives(curve, x, PN_DEFAULT, globals);
+    let scaled = 1000.0 * globals.epsilon;
+    let m = if globals.angular < scaled {
+        globals.angular
+    } else {
+        scaled
+    };
+    let lg = globals.accuracy;
+    let len = e.first.length();
+    let c = if len > lg {
+        e.tangent.cross(e.tangent_derivative * (lg / len)).abs()
+    } else {
+        0.0
+    };
+    assert!(
+        crate::branch::jbe(c, m),
+        "the bracket search of DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3"
+    );
+}
+
+/// The data of the tangent point of a spline in a direction: `DCM2_para_line_data` (vtable 0xd97980, a
+/// `DCM2_parasolve_NR1D`), the interface of the 1-D Newton solve of [`parametric_projected_line`].
+///
+/// The slots 0, 1, 4, 6, 8 thru 12 are the same as in [`ParaPointData`]. The slots 2, 3, 7, and 13 are different, and
+/// slot 5 (`NR1_solved_at_g1_dcon`, 0x76ed10) is for a discontinuity, which a spline does not have in the port.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct ParaLineData<'a> {
+    /// The curve (+8)
+    pub curve: BondGeometry<'a>,
+    /// The direction D of the line (+40). The point of the line (+24) is not read on the path of the port.
+    pub direction: Vec2,
+    /// The globals of the curve: A (manager +96), ε₁₀ (manager +104), and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl Nr1Interface for ParaLineData<'_> {
+    /// `DCM2_parasolve_NR1D::NR1_data(r, d, x)` (0x76e870) and `DCM2_para_line_data::get_data` (0x76f730) with the
+    /// curve data at x and the side `DCM_PN_DEFAULT`: r = D × T and d = D × T′ (`D3U_vec2::operator*`), with T and T′ of
+    /// [`parametric_derivatives`]. The clone 0x76f260 writes T′ through its last pointer. The result is `true`.
+    /// O(p²) in the degree.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
+        *r = self.direction.cross(e.tangent);
+        *d = self.direction.cross(e.tangent_derivative);
+        true
+    }
+
+    /// `DCM2_para_line_data::NR1_solved(r)` (0x784a50): ε₁₀ > |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.globals.epsilon > r.abs()
+    }
+
+    /// `DCM2_para_line_data::NR1_solved_low(r)` (0x784a70): A > |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.angular > r.abs()
+    }
+
+    /// `DCM2_parasolve_NR1D::NR1_max_step` (0x76d3d0): π/2 only for the type 3, thus no maximum for a spline.
+    fn max_step(&self) -> Option<f64> {
+        None
+    }
+
+    /// `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0): slot 199 of the curve, the bounds of its parametric limits.
+    fn limits(&self) -> Nr1Limits {
+        let limits = self.curve.spline_limits();
+        Nr1Limits::Curve {
+            lo: limits.lo.to_bits(),
+            hi: limits.hi.to_bits(),
+        }
+    }
+
+    /// `DCM2_parasolve_NR1D::geom` (0x2e1430): the curve, with the parametric accuracy of its limits.
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(Nr1Geometry {
+            kind: self.curve.kind,
+            accuracy: self.curve.spline_limits().accuracy(self.globals.epsilon),
+        })
+    }
+
+    /// `DCM2_para_line_data::NR1_zero_deriv_tolerance(&tol)` (0x784a90): ε₁₀ (manager +104), and the result 1.
+    fn zero_deriv_tolerance(&self) -> Option<f64> {
+        Some(self.globals.epsilon)
+    }
+
+    /// `DCM2_newtraph_1D::improve_solution()` (0x747980): [`improve_curve_solution`]. O(p²) in the degree.
+    ///
+    /// Measured in step 357 of `x2_comsol_spline`: the step 1 at the lower limit, and no bracket search at x =
+    /// 0.13118174322832354.
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        improve_curve_solution(&self.curve, &self.globals, solver);
+    }
+}
+
+/// `DCM2_parametric_projected_line(q, D, t, g, &P, &t′, nr_info)` (0x77da90) of a spline: the parameter of the point of
+/// the curve where the tangent is parallel to the direction D, from the start parameter t. The result is the success,
+/// the point, and the parameter. O(k) in the iterations of the solve, a maximum of 40.
+///
+/// The 1-D Newton solve (`run_solver` with the option 10120 and the mode +64 of the `nr_info`) of [`ParaLineData`]. A
+/// success gives P at the result (slot 61 with `true` and the side 2), with no read of a discontinuity. A failure gives
+/// the point q of the line and the snapped parameter (slot 227) of t, which is t.
+///
+/// `gdb` measured the mode 0 of the `nr_info` in step 357 of `x2_comsol_spline`, and the bits of each residual and
+/// each derivative of the solve.
+///
+/// # Panics
+///
+/// For the panics of [`Newton1d::run_solver`] and of the evaluator.
+#[must_use]
+pub fn parametric_projected_line(
+    q: Vec2,
+    direction: Vec2,
+    t: f64,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+) -> (bool, Vec2, f64) {
+    let mut data = ParaLineData {
+        curve: *curve,
+        direction,
+        globals: *globals,
+    };
+    let mut solver = Newton1d::default();
+    let (ok, value) = solver.run_solver(
+        &mut data,
+        t,
+        globals.minimize_help_parameter_change,
+        0,
+        globals.angular,
+        globals.epsilon,
+    );
+    if !ok {
+        return (false, q, t);
+    }
+    let t = value.unwrap_or(t);
+    (true, parametric_point(curve, &globals.view, t, PN_DEFAULT).0, t)
+}
+
+/// The case of a line (the type 1) of `DCM2_parametric_turning_point(g, hg, line, hl, hg′, hl′, nr_info)` (0x781de0)
+/// for a spline g. The result is the success and the new help parameter hg′. O(k) in the iterations of the solve.
+///
+/// 1. D = slot 52 of the line with `(true, true)`, then q = slot 51 with `true`.
+/// 2. [`parametric_projected_line`] from `parameter(true)` of hg. A failure gives the result 0, and hg′ and hl′ get
+///    no value.
+/// 3. hg′ gets `new_parameter(t)`. Then hl′ gets `new_vector` of `DCM2_ln_projected_point` (0x5c2d40) of
+///    `vector(true)` of hg′. No caller of the port reads hl′, but the projection reads the line again (slots 51 and
+///    52), which a line with no cache logs.
+///
+/// # Panics
+///
+/// For a failed solve (the stops of `DCM2_dm_relax_parameter`, task B.3), and for the panics of
+/// [`parametric_projected_line`] and [`help_parameter_point`].
+#[must_use]
+pub fn parametric_line_turning_point(
+    curve: &BondGeometry,
+    hg: &HelpParameter,
+    line: &BondGeometry,
+    globals: &BondGlobals,
+) -> HelpParameter {
+    let ctx = &globals.view;
+    let direction = line.line_direction(ctx, true, true);
+    let q = line.line_base_point(ctx);
+    let (ok, _, t) = parametric_projected_line(q, direction, hg.parameter(ctx.state, true), curve, globals);
+    assert!(
+        ok,
+        "the failed turning point of a spline and a line in DCM2_dm_relax_parameter (0x391ac0) comes with task B.3"
+    );
+    let mut hg_out = HelpParameter::new(hg.unmapped);
+    hg_out.new_parameter(t, curve.spline_limits(), globals.epsilon);
+    let mut hl_out = HelpVector::default();
+    hl_out.new_vector(crate::system::compute::ln_projected_point(
+        help_parameter_point(curve, &hg_out, ctx),
+        line,
+        ctx,
+    ));
+    hg_out
 }
 
 /// `BH_bracket_parameter` of the limits of a spline in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
@@ -430,23 +591,24 @@ fn spline_end_help_point(
 }
 
 /// `DCM2_dm_relax_parameter(&t, first, curve, data, other, nr)` (0x391ac0) for a spline curve with a help parameter
-/// at the end `first` and a point at the other end with no help object. The result is the success and t. O(k) in the
-/// iterations of the projection.
+/// at the end `first` and a point or a line at the other end with no help object. The result is the success and t.
+/// O(k) in the iterations of the projection.
 ///
 /// 1. The two ends write the help points (`dm_help_point`).
 /// 2. The type bit 0x20 of a spline is in the mask 0xD0070, thus `DCM2_parametric_turning_point` (0x781de0) runs with
 ///    a new `nr_info`. Its case of a point: the help vector of the point gets the point (slot 50 with `true`), then
 ///    [`parametric_projected_point`] from `parameter(true)` of the help point of the curve writes the new help
-///    parameter with `new_parameter`.
+///    parameter with `new_parameter`. Its case of a line: [`parametric_line_turning_point`].
 /// 3. A success gives `parameter(true)` of the new help parameter. The `nr_info` of the solve has +4 = 1 and +8 = 2
-///    (measured in the state 11), and the decompiled exit `LABEL_44` follows for each state, because the solve has
-///    no status 5 (the bounds of a spline do not accept an action).
+///    (measured in the state 11 for a point, and in the 9 calls of `DCM2_r_l_pa` of `x2_comsol_spline` for a line),
+///    and the decompiled exit `LABEL_44` follows for each state, because the solve has no status 5 (the bounds of a
+///    spline do not accept an action).
 ///
 /// # Panics
 ///
 /// For an end of the curve with no help point (the near point paths, task G.7), for the type 18
-/// (`DCM2_parametric_normal_tp`, task B.3), for an other end that is not a point, and for a failed projection (the
-/// exits `LABEL_66` and the limit statuses 7 and 8 of the `nr_info`, task B.3).
+/// (`DCM2_parametric_normal_tp`, task B.3), for an other end that is not a point or a line, and for a failed
+/// projection (the exits `LABEL_66` and the limit statuses 7 and 8 of the `nr_info`, task B.3).
 #[must_use]
 pub fn dm_relax_parameter(
     data: &DimensionData,
@@ -470,6 +632,10 @@ pub fn dm_relax_parameter(
         data.kind.0 != 18,
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
     );
+    if other.kind == GeometryKind::LINE {
+        let he_out = parametric_line_turning_point(curve, &he, other, globals);
+        return (true, he_out.parameter(state, true));
+    }
     assert!(
         other.kind == GeometryKind::POINT,
         "DCM2_parametric_turning_point (0x781de0) of a spline and the geometry type {} comes with task B.3",

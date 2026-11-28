@@ -9,7 +9,7 @@
 //! them as two separate functions, as the original does.
 //!
 //! The cases that do not move points and lines panic with the task that ports them: the circle and curve cases
-//! ("pa") with task G.7, the offsets, the conics, and the ellipses with task B.3, and the midpoint, star, and
+//! ("pa") with task G.7 (except the root of a line with a curve partner, [`super::line_curve`]), the offsets, the conics, and the ellipses with task B.3, and the midpoint, star, and
 //! pattern cases with task B.4. The two-bond classes 2 to 12 (symmetries, patterns, relative transforms, and
 //! minimum distances) also panic with task B.4.
 
@@ -201,7 +201,8 @@ impl<'a> GeometrySolver<'a> {
     /// | 29, 44 (L, L) | `DCM2_r_l_l_a` for an angle. Else `DCM2_r_l_l_d`, and the result −1 |
     /// | 449, 451, 473, 701, 703 | `DCM2_r_l_l_a` |
     /// | 3, 84 | 0 for CONIC_CONSTRAINT (78) and CONCENTRIC (2). Else the flag clears, then the curve root (task G.7) |
-    /// | 31, 85, 87 | the line and curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
+    /// | 31 | `DCM2_r_l_pa` ([`super::line_curve::r_l_pa`]) for a bond that is not an angle, else `DCM2_r_l_pa_a` (task G.7) |
+    /// | 85, 87 | the curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
     /// | 464 (16, 16) | the root of two linear patterns (task B.4) |
     /// | other | −1 |
     ///
@@ -251,7 +252,7 @@ impl<'a> GeometrySolver<'a> {
                 }
             }
             31 if b.angle() => not_ported("DCM2_r_l_pa_a", 0x78_ab60, "G.7"),
-            31 => not_ported("DCM2_r_l_pa", 0x78_a6e0, "G.7"),
+            31 => super::line_curve::r_l_pa(b),
             85 if b.angle() => not_ported("DCM2_r_pa_l_a", 0x78_b490, "G.7"),
             85 => {
                 self.clear_flag();
@@ -825,9 +826,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task G.7")]
-    fn a_curve_root_panics_with_its_task() {
-        // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`).
+    #[should_panic(expected = "dm_help_point (0x38c340) of an ellipse end with no help parameter comes with task G.7")]
+    fn a_line_with_an_ellipse_partner_and_no_help_parameter_stops() {
+        // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`), then `dm_get_parameter` of the ellipse end.
         let ellipse = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
         let mut s = solver(line((0.0, 0.0), (1.0, 0.0)), ellipse, ConstraintKind::DISTANCE, 1.0);
         s.flag = Some(true);
