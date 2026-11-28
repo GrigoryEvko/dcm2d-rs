@@ -62,6 +62,8 @@ use dcm_types::handles::AnyNode;
 
 use crate::curves::{add_spline_args, choices, condition_enums, spline_args, spline_values};
 
+mod auto;
+
 /// The control g nodes of the data of a spline, in their sequence.
 type ControlNodes = Vec<Option<Id<GNode>>>;
 

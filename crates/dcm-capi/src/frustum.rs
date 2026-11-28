@@ -33,6 +33,8 @@ use dcm_types::handles::AnyNode;
 use crate::fatal;
 use crate::handles::{Handles, NodeId};
 
+mod automatic;
+
 /// The first text of the message for a field with no function and no default (notes section 12.3).
 const UNREGISTERED: &CStr = c"unregistered frustum function";
 

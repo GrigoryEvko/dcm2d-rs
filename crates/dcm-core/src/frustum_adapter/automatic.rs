@@ -1,0 +1,341 @@
+//! The adapter of the callbacks of auto-constrain, auto-dimension, and deduce (tasks CB.A1 to CB.A12).
+//!
+//! Each method takes the journal line number of its callback, as each other callback of the adapter does (refer to
+//! [`AppFrustum::unported`]): the port has no form of their journal lines yet. A field with no default and no function
+//! of the application stops the process with a named panic, because the original then calls the null field after the
+//! message "unregistered frustum function" (notes, section 12.3). The core has no caller yet: `dcm-capi` gives
+//! `DCM_autoconstrain`, `DCM_autodimension`, and the deduce functions as stubs.
+
+use dcm_frustum::app::Application;
+use dcm_frustum::automatic::{Automatic, Unregistered, Vector};
+use dcm_types::enums::DType;
+use dcm_types::handles::GNode;
+use dcm_types::{AppPtr, ffi};
+
+use super::AppFrustum;
+
+/// Stop the process for the field `name` with no function, at the point where the original calls the null field.
+///
+/// # Panics
+///
+/// Always.
+fn unregistered(name: &str) -> ! {
+    panic!(
+        "the application has no function for {name}, which has no default: the original sends \"unregistered frustum \
+         function\" and then calls the null field (notes, section 12.3)"
+    )
+}
+
+/// The journal wrappers of [`Automatic`]. The trait implementation of the adapter calls them.
+impl<F: Application + Automatic> AppFrustum<F> {
+    pub(crate) fn autodim_weight(
+        &self,
+        d_type: DType,
+        value: f64,
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        self.unported("DCM_autodim_weight");
+        self.app.autodim_weight(d_type, value, apps, points, values)
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the arguments of the C field")]
+    pub(crate) fn autodim_dir_weight(
+        &self,
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        apps: [AppPtr; 2],
+        direction: Vector,
+        line: AppPtr,
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        self.unported("DCM_autodim_dir_weight");
+        self.app
+            .autodim_dir_weight(kind, value, apps, direction, line, points, values)
+    }
+
+    pub(crate) fn automatic_dimension(
+        &self,
+        d_type: DType,
+        value: f64,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) {
+        self.unported("DCM_automatic_dimension");
+        self.app
+            .automatic_dimension(d_type, value, nodes, apps, points, values)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dimension"));
+    }
+
+    #[expect(clippy::too_many_arguments, reason = "the arguments of the C field")]
+    pub(crate) fn automatic_dir_dimension(
+        &self,
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        direction: Vector,
+        line: (Option<GNode>, AppPtr),
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) {
+        self.unported("DCM_automatic_dir_dimension");
+        self.app
+            .automatic_dir_dimension(kind, value, nodes, apps, direction, line, points, values)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_dir_dimension"));
+    }
+
+    pub(crate) fn autocon_weight(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        self.unported("DCM_autocon_weight");
+        self.app.autocon_weight(d_type, nodes, apps, points, values)
+    }
+
+    pub(crate) fn autocon_weight3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) -> f64 {
+        self.unported("DCM_autocon_weight3");
+        self.app.autocon_weight3(d_type, nodes, apps)
+    }
+
+    pub(crate) fn automatic_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) {
+        self.unported("DCM_automatic_class");
+        self.app
+            .automatic_class(d_type, nodes, apps)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_class"));
+    }
+
+    pub(crate) fn automatic_constraint(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) {
+        self.unported("DCM_automatic_constraint");
+        self.app
+            .automatic_constraint(d_type, nodes, apps, points, values)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint"));
+    }
+
+    pub(crate) fn automatic_constraint3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) {
+        self.unported("DCM_automatic_constraint3");
+        self.app
+            .automatic_constraint3(d_type, nodes, apps)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_automatic_constraint3"));
+    }
+
+    pub(crate) fn deduced_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) {
+        self.unported("DCM_deduced_class");
+        self.app
+            .deduced_class(d_type, nodes, apps)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_class"));
+    }
+
+    pub(crate) fn deduced_constraint(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 3],
+        apps: [AppPtr; 3],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) {
+        self.unported("DCM_deduced_constraint");
+        self.app
+            .deduced_constraint(d_type, nodes, apps, points, values)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint"));
+    }
+
+    pub(crate) fn deduced_constraint4(&self, d_type: DType, nodes: [Option<GNode>; 4], apps: [AppPtr; 4]) {
+        self.unported("DCM_deduced_constraint4");
+        self.app
+            .deduced_constraint4(d_type, nodes, apps)
+            .unwrap_or_else(|Unregistered| unregistered("DCM_deduced_constraint4"));
+    }
+}
+
+/// Each method calls the journal wrapper of the adapter with the same name. A method of a type has priority over a
+/// trait method, thus the core calls the wrapper also with only [`Automatic`] in scope.
+impl<F: Application + Automatic> Automatic for AppFrustum<F> {
+    fn autodim_weight(
+        &self,
+        d_type: DType,
+        value: f64,
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        Self::autodim_weight(self, d_type, value, apps, points, values)
+    }
+
+    fn autodim_dir_weight(
+        &self,
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        apps: [AppPtr; 2],
+        direction: Vector,
+        line: AppPtr,
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        Self::autodim_dir_weight(self, kind, value, apps, direction, line, points, values)
+    }
+
+    fn automatic_dimension(
+        &self,
+        d_type: DType,
+        value: f64,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> Result<(), Unregistered> {
+        Self::automatic_dimension(self, d_type, value, nodes, apps, points, values);
+        Ok(())
+    }
+
+    fn automatic_dir_dimension(
+        &self,
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        direction: Vector,
+        line: (Option<GNode>, AppPtr),
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> Result<(), Unregistered> {
+        Self::automatic_dir_dimension(self, kind, value, nodes, apps, direction, line, points, values);
+        Ok(())
+    }
+
+    fn autocon_weight(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> f64 {
+        Self::autocon_weight(self, d_type, nodes, apps, points, values)
+    }
+
+    fn autocon_weight3(&self, d_type: DType, nodes: [Option<GNode>; 3], apps: [AppPtr; 3]) -> f64 {
+        Self::autocon_weight3(self, d_type, nodes, apps)
+    }
+
+    fn automatic_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) -> Result<(), Unregistered> {
+        Self::automatic_class(self, d_type, nodes, apps);
+        Ok(())
+    }
+
+    fn automatic_constraint(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 2],
+        apps: [AppPtr; 2],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> Result<(), Unregistered> {
+        Self::automatic_constraint(self, d_type, nodes, apps, points, values);
+        Ok(())
+    }
+
+    fn automatic_constraint3(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 3],
+        apps: [AppPtr; 3],
+    ) -> Result<(), Unregistered> {
+        Self::automatic_constraint3(self, d_type, nodes, apps);
+        Ok(())
+    }
+
+    fn deduced_class(&self, d_type: DType, nodes: &[GNode], apps: &[AppPtr]) -> Result<(), Unregistered> {
+        Self::deduced_class(self, d_type, nodes, apps);
+        Ok(())
+    }
+
+    fn deduced_constraint(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 3],
+        apps: [AppPtr; 3],
+        points: [Vector; 2],
+        values: [f64; 2],
+    ) -> Result<(), Unregistered> {
+        Self::deduced_constraint(self, d_type, nodes, apps, points, values);
+        Ok(())
+    }
+
+    fn deduced_constraint4(
+        &self,
+        d_type: DType,
+        nodes: [Option<GNode>; 4],
+        apps: [AppPtr; 4],
+    ) -> Result<(), Unregistered> {
+        Self::deduced_constraint4(self, d_type, nodes, apps);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::TestApp;
+
+    /// The application of the tests has no function for the twelve fields.
+    impl Automatic for TestApp {}
+
+    #[test]
+    fn each_method_of_the_trait_has_a_wrapper_of_the_adapter() {
+        let trait_text = include_str!("../../../dcm-frustum/src/automatic.rs");
+        let adapter = include_str!("automatic.rs");
+        let body = trait_text.split("#[cfg(test)]").next().unwrap_or(trait_text);
+        let names: Vec<&str> = body
+            .lines()
+            .filter_map(|line| line.strip_prefix("    fn "))
+            .map(|rest| rest.split(['(', '<']).next().unwrap_or(rest))
+            .collect();
+        assert_eq!(names.len(), 12, "{names:?}");
+        let missing: Vec<&&str> = names
+            .iter()
+            .filter(|name| {
+                !adapter.contains(&format!("    pub(crate) fn {name}("))
+                    || !adapter.contains(&format!("\n    fn {name}("))
+            })
+            .collect();
+        assert!(
+            missing.is_empty(),
+            "the adapter has no wrapper or no trait method for {missing:?}"
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "has no function for DCM_deduced_class")]
+    fn a_field_with_no_default_and_no_function_stops_by_name() {
+        let adapter = AppFrustum::new(TestApp::default());
+        adapter.deduced_class(DType::Parallel, &[], &[]);
+    }
+
+    #[test]
+    fn the_weights_with_no_function_give_the_default_of_the_original() {
+        let adapter = AppFrustum::new(TestApp::default());
+        let weight = adapter.autocon_weight(DType::Coincident, [None; 2], [AppPtr::NULL; 2], [None; 2], [0.0; 2]);
+        assert_eq!(weight.to_bits(), 0);
+        let directed = ffi::DCM_directed_type(1);
+        let null = [AppPtr::NULL; 2];
+        let weight =
+            Automatic::autodim_dir_weight(&adapter, directed, 2.0, null, None, AppPtr::NULL, [None; 2], [0.0; 2]);
+        assert_eq!(weight.to_bits(), 0);
+    }
+}
