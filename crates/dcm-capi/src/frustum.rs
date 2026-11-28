@@ -32,6 +32,7 @@ use dcm_types::handles::AnyNode;
 
 use crate::fatal;
 use crate::handles::{Handles, NodeId};
+use crate::tasks::CTasks;
 
 /// The first text of the message for a field with no function and no default (notes section 12.3).
 const UNREGISTERED: &CStr = c"unregistered frustum function";
@@ -240,6 +241,36 @@ impl GeometryProperty for CApp {
         }
         matrix
     }
+
+    fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
+        let Some(f) = self.table.scaling_centre else {
+            return (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL);
+        };
+        let mut centre: *mut c_void = core::ptr::null_mut();
+        // SAFETY: the application registered `f` with the C signature of the field. `centre` is one writable pointer.
+        let code = unsafe { f(set.as_raw(), &raw mut centre) };
+        (code, AppPtr::from_raw(centre))
+    }
+
+    fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
+        let mut direction = [0.0; 2];
+        let Some(f) = self.table.scale_direction else {
+            return (
+                ffi::DCM_scaling_direction_return::DCM_SCALING_DIRECTION_SPECIFIED,
+                direction,
+            );
+        };
+        // SAFETY: the application registered `f` with the C signature of the field. `direction` has room for two
+        // values.
+        let code = unsafe { f(set.as_raw(), direction.as_mut_ptr()) };
+        (code, direction)
+    }
+
+    fn size_start_value(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.size_start_value, c"DCM_size_start_value");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
 }
 
 impl DimensionRead for CApp {
@@ -334,6 +365,12 @@ impl DimensionRead for CApp {
         let code = unsafe { f(d.as_raw(), g.as_raw(), &raw mut value) };
         (code, value)
     }
+
+    fn equal_value_dimension_type(&self, d: AppPtr) -> ffi::DCM_d_type {
+        let f = self.required(self.table.equal_value_dimension_type, c"DCM_equal_value_dimension_type");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(d.as_raw()) }
+    }
 }
 
 impl Resolution for CApp {
@@ -401,6 +438,51 @@ impl Resolution for CApp {
         }
         (first, second)
     }
+
+    fn equal_derivative_alignment(&self, d: AppPtr) -> ffi::DCM_ed_alignment {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .equal_derivative_alignment
+            .map_or(ffi::DCM_ed_alignment::DCM_ED_ALIGNMENT_CURRENT, |f| unsafe {
+                f(d.as_raw())
+            })
+    }
+
+    fn equal_distance_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        let mut first = ffi::DCM_half_space(0);
+        let mut second = ffi::DCM_half_space(0);
+        if let Some(f) = self.table.equal_distance_half_space {
+            // The outputs have the rules of `dimension_half_space`.
+            let first_out = if want.0 { &raw mut first } else { core::ptr::null_mut() };
+            let second_out = if want.1 { &raw mut second } else { core::ptr::null_mut() };
+            // SAFETY: the application registered `f` with the C signature of the field. Each output is null or one
+            // writable value.
+            unsafe { f(d.as_raw(), g1.as_raw(), g2.as_raw(), first_out, second_out) };
+        }
+        (first, second)
+    }
+
+    fn resolve_zero_diamond(
+        &self,
+        g1: AppPtr,
+        g2: AppPtr,
+        g3: AppPtr,
+        g4: AppPtr,
+        diamond: ffi::DCM_diamond_type,
+    ) -> ffi::DCM_diamond_type {
+        // SAFETY: the application registered the function with the C signature of the field.
+        self.table
+            .resolve_zero_diamond
+            .map_or(ffi::DCM_diamond_type::DCM_ZD_DEFAULT, |f| unsafe {
+                f(g1.as_raw(), g2.as_raw(), g3.as_raw(), g4.as_raw(), diamond)
+            })
+    }
 }
 
 impl GeometryOutput for CApp {
@@ -438,6 +520,41 @@ impl GeometryOutput for CApp {
         if let Some(f) = self.table.spline_update {
             // SAFETY: the application registered `f` with the C signature of the field.
             unsafe { f(g.as_raw(), mask) };
+        }
+    }
+
+    fn conic_update(&self, g: AppPtr, mask: u32) {
+        if let Some(f) = self.table.conic_update {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw(), mask) };
+        }
+    }
+
+    fn conic_changed(&self, g: AppPtr) {
+        if let Some(f) = self.table.conic_changed {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw()) };
+        }
+    }
+
+    fn scale_transform(&self, value: f64, g: AppPtr) {
+        if let Some(f) = self.table.scale_transform {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(value, g.as_raw()) };
+        }
+    }
+
+    fn bi_scale_transform(&self, value1: f64, value2: f64, g: AppPtr) {
+        if let Some(f) = self.table.bi_scale_transform {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(value1, value2, g.as_raw()) };
+        }
+    }
+
+    fn size_transform(&self, g: AppPtr, value: f64) {
+        if let Some(f) = self.table.size_transform {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw(), value) };
         }
     }
 }
@@ -518,6 +635,13 @@ impl ValueOutput for CApp {
         if let Some(f) = self.table.equal_distance_dimension_parameter_update {
             // SAFETY: the application registered `f` with the C signature of the field.
             unsafe { f(value, d.as_raw(), g1.as_raw(), g2.as_raw()) };
+        }
+    }
+
+    fn winding_angle_new_value(&self, value: f64, d: AppPtr) {
+        if let Some(f) = self.table.winding_angle_new_value {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(value, d.as_raw()) };
         }
     }
 }
@@ -666,6 +790,43 @@ impl Equations for CApp {
         let status = unsafe { f(e.as_raw(), v.as_raw(), c.as_raw(), &raw mut d) };
         (status, d)
     }
+
+    fn variable_angle_value(&self, v: AppPtr) -> (ffi::DCM_variable_angle_return, f64) {
+        // The library writes 0.0 into the value before the call (0xb7b790).
+        let mut value = 0.0;
+        let Some(f) = self.table.variable_angle_value else {
+            return (ffi::DCM_variable_angle_return::DCM_VARIABLE_ANGLE_KEEP, value);
+        };
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let code = unsafe { f(v.as_raw(), &raw mut value) };
+        (code, value)
+    }
+
+    fn equation_p_node_derivative_value(&self, e: AppPtr, p: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64) {
+        let Some(f) = self.table.equation_p_node_derivative_value else {
+            return (ffi::DCM_equation_status::DCM_EQUATION_FAIL, 0.0);
+        };
+        let mut d = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. The derivative is writable.
+        let status = unsafe { f(e.as_raw(), p.as_raw(), c.as_raw(), &raw mut d) };
+        (status, d)
+    }
+
+    fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+        let f = self.required(self.table.inequality_minimum, c"DCM_inequality_minimum");
+        let mut value = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let found = unsafe { f(&raw mut value, e.as_raw()) };
+        (found != 0).then_some(value)
+    }
+
+    fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+        let f = self.required(self.table.inequality_maximum, c"DCM_inequality_maximum");
+        let mut value = 0.0;
+        // SAFETY: the application registered `f` with the C signature of the field. `value` is one writable value.
+        let found = unsafe { f(&raw mut value, e.as_raw()) };
+        (found != 0).then_some(value)
+    }
 }
 
 impl Patterns for CApp {
@@ -759,16 +920,33 @@ impl Control for CApp {
         }
     }
 
+    /// The core calls this method only in the parallel mode of option 10400. With no function, the default
+    /// `singlethread_run_multiple_tasks` (0x5410e0) runs no task and gives `DCM_F_OUTCOME_NOT_REGISTERED`.
+    ///
+    /// The method gives the registered function a [`CTasks`] as the task set. `DCM_run_single_task` runs no task
+    /// (refer to [`crate::tasks`]). `DCM2_task_manager::call_frustum` (0xaeb470) changes a result of 4 or more (an
+    /// unsigned compare) to 2, `DCM_F_OUTCOME_NOT_IMPLEMENTED`.
+    ///
+    /// # Panics
+    ///
+    /// After the call, if the application asked for a task: the port has no parallel solve (task B.8). The C function
+    /// of the system catches the panic.
     fn run_multiple_tasks(&self, ds: AppPtr, tasks: &dyn TaskSet) -> FOutcome {
-        let _ = (ds, tasks);
-        if self.table.run_multiple_tasks.is_some() {
-            fatal(
-                "DCM_run_multiple_tasks",
-                "the port has no DCM_run_single_task, which the application needs to run the tasks",
+        let Some(f) = self.table.run_multiple_tasks else {
+            return FOutcome::NotRegistered;
+        };
+        let set = CTasks::new(tasks);
+        // SAFETY: the application registered `f` with the C signature of the field. `set` stays on this stack until
+        // the call returns, thus `DCM_run_single_task` can read it during the call.
+        let result = unsafe { f(ds.as_raw(), set.count(), set.as_ptr()) };
+        if let Some(index) = set.requested() {
+            panic!(
+                "DCM_run_single_task: the application asked for the task {index}, and the parallel solve of the \
+                 partitions comes with task B.8"
             );
         }
-        // The default `singlethread_run_multiple_tasks` (0x5410e0) runs no task.
-        FOutcome::NotRegistered
+        let value = if (0..4).contains(&result.0) { result.0 } else { 2 };
+        FOutcome::try_from(ffi::DCM_f_outcome(value)).unwrap_or_else(|_| unknown_value("DCM_run_multiple_tasks", value))
     }
 
     fn integration_debug_message(&self, ds: AppPtr, kind: DebugMessageType, text1: &CStr, text2: &CStr) {
@@ -824,5 +1002,53 @@ mod tests {
             ..DCM_frustum_functions::default()
         });
         assert_eq!(app.symmetry_alignment(AppPtr::NULL), ffi::DCM_sym_alignment(2));
+    }
+
+    /// A set of two tasks that must not run.
+    struct TwoTasks;
+
+    impl TaskSet for TwoTasks {
+        fn count(&self) -> usize {
+            2
+        }
+
+        fn run(&self, _: usize) -> dcm_types::enums::TaskOutcome {
+            unreachable!("the adapter runs no task")
+        }
+    }
+
+    /// A `run_multiple_tasks` that runs no task and gives 7, which `call_frustum` changes to 2.
+    unsafe extern "C" fn tasks_seven(_: *mut c_void, n: core::ffi::c_int, _: *mut c_void) -> ffi::DCM_f_outcome {
+        ffi::DCM_f_outcome(5 + n)
+    }
+
+    /// A `run_multiple_tasks` that asks for the last task.
+    unsafe extern "C" fn tasks_last(_: *mut c_void, n: core::ffi::c_int, tasks: *mut c_void) -> ffi::DCM_f_outcome {
+        // SAFETY: `tasks` is the task set of the call in progress.
+        unsafe { crate::tasks::DCM_run_single_task(core::ptr::null_mut(), tasks, n - 1) };
+        ffi::DCM_f_outcome::DCM_F_OUTCOME_OK
+    }
+
+    #[test]
+    fn run_multiple_tasks_continues_in_series_or_stops_at_a_task() {
+        let mut app = CApp::default();
+        assert_eq!(app.run_multiple_tasks(AppPtr::NULL, &TwoTasks), FOutcome::NotRegistered);
+        app.register(DCM_frustum_functions {
+            run_multiple_tasks: Some(tasks_seven),
+            ..DCM_frustum_functions::default()
+        });
+        assert_eq!(
+            app.run_multiple_tasks(AppPtr::NULL, &TwoTasks),
+            FOutcome::NotImplemented
+        );
+        app.register(DCM_frustum_functions {
+            run_multiple_tasks: Some(tasks_last),
+            ..DCM_frustum_functions::default()
+        });
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            app.run_multiple_tasks(AppPtr::NULL, &TwoTasks)
+        }));
+        let text = stop.expect_err("the adapter stops at the task");
+        assert!(text.downcast_ref::<String>().is_some_and(|t| t.contains("task 1")));
     }
 }

@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::ffi::c_void;
 
 use crate::loader::Error;
-use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape, SplineSpec};
+use crate::scenario::{EnumValue, PatternKind, Profile, Scenario, Shape, SplineSpec, TaskOrder};
 
 /// The application pointer of the id 0.
 const APP_BASE: usize = 0x0dc0_0000;
@@ -158,6 +158,10 @@ pub struct Model {
     equation_order: Vec<u32>,
     /// The profile of the scenario
     profile: Profile,
+    /// The values that the callbacks with a `double` output write, by node id and callback name
+    values: BTreeMap<(u32, String), Vec<f64>>,
+    /// What the callback `run_multiple_tasks` does
+    task_order: TaskOrder,
 }
 
 impl Model {
@@ -170,6 +174,7 @@ impl Model {
     pub fn from_scenario(scenario: &Scenario) -> Result<Self, Error> {
         let mut model = Self {
             profile: scenario.profile,
+            task_order: scenario.task_order,
             ..Self::default()
         };
         for spec in &scenario.geometry {
@@ -401,6 +406,7 @@ impl Model {
             };
             self.insert(spec.id, Node::Variable(variable))?;
             self.equation_order.push(spec.id);
+            self.add_answers(spec.id, &spec.answers, &spec.values);
         }
         for spec in &scenario.parameters {
             dimension(self, spec.dimension, spec.id)?;
@@ -431,6 +437,7 @@ impl Model {
             };
             self.insert(spec.id, Node::Equation(equation))?;
             self.equation_order.push(spec.id);
+            self.add_answers(spec.id, &BTreeMap::new(), &spec.values);
             terms.extend(spec.terms.iter().map(|term| (spec.id, term)));
         }
         for (equation, spec) in terms {
@@ -636,6 +643,29 @@ impl Model {
     #[must_use]
     pub const fn profile(&self) -> Profile {
         self.profile
+    }
+
+    /// Keep the answers and the `double` values of the callbacks for the node `id`. O(n log m) in the n answers and
+    /// the m answers of the model.
+    fn add_answers(&mut self, id: u32, answers: &BTreeMap<String, EnumValue>, values: &BTreeMap<String, Vec<f64>>) {
+        for (name, answer) in answers {
+            self.answers.insert((id, name.clone()), answer.clone());
+        }
+        for (name, value) in values {
+            self.values.insert((id, name.clone()), value.clone());
+        }
+    }
+
+    /// Return the `double` values that the callback `callback` writes for the node `id`, if the scenario gives them.
+    #[must_use]
+    pub fn values(&self, id: u32, callback: &str) -> Option<&[f64]> {
+        self.values.get(&(id, callback.to_owned())).map(Vec::as_slice)
+    }
+
+    /// Return what the callback `run_multiple_tasks` does.
+    #[must_use]
+    pub const fn task_order(&self) -> TaskOrder {
+        self.task_order
     }
 
     /// Move the geometry `id` with a transform of `DCM_transform`: 9 values in row order.

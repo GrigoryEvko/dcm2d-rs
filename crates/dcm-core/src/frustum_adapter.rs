@@ -844,6 +844,108 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
+/// The callbacks of the conics, the splines, the variables, the inequalities, the scaling, and the others (tasks CB.C1
+/// thru CB.X6). Each one takes its journal line number, and none has a port of its lines.
+impl<F: Application> AppFrustum<F> {
+    pub(crate) fn equal_derivative_alignment(&self, d: AppPtr) -> ffi::DCM_ed_alignment {
+        self.unported("DCM_equal_derivative_alignment");
+        self.app.equal_derivative_alignment(d)
+    }
+
+    pub(crate) fn equal_distance_half_space(
+        &self,
+        d: AppPtr,
+        g1: AppPtr,
+        g2: AppPtr,
+        want: (bool, bool),
+    ) -> (ffi::DCM_half_space, ffi::DCM_half_space) {
+        self.unported("DCM_equal_distance_half_space");
+        self.app.equal_distance_half_space(d, g1, g2, want)
+    }
+
+    pub(crate) fn resolve_zero_diamond(
+        &self,
+        g1: AppPtr,
+        g2: AppPtr,
+        g3: AppPtr,
+        g4: AppPtr,
+        diamond: ffi::DCM_diamond_type,
+    ) -> ffi::DCM_diamond_type {
+        self.unported("DCM_resolve_zero_diamond");
+        self.app.resolve_zero_diamond(g1, g2, g3, g4, diamond)
+    }
+
+    pub(crate) fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
+        self.unported("DCM_scaling_centre");
+        self.app.scaling_centre(set)
+    }
+
+    pub(crate) fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
+        self.unported("DCM_scale_direction");
+        self.app.scale_direction(set)
+    }
+
+    pub(crate) fn size_start_value(&self, g: AppPtr) -> f64 {
+        self.unported("DCM_size_start_value");
+        self.app.size_start_value(g)
+    }
+
+    pub(crate) fn equal_value_dimension_type(&self, d: AppPtr) -> ffi::DCM_d_type {
+        self.unported("DCM_equal_value_dimension_type");
+        self.app.equal_value_dimension_type(d)
+    }
+
+    pub(crate) fn conic_update(&self, g: AppPtr, mask: u32) {
+        self.unported("DCM_conic_update");
+        self.app.conic_update(g, mask);
+    }
+
+    pub(crate) fn conic_changed(&self, g: AppPtr) {
+        self.unported("DCM_conic_changed");
+        self.app.conic_changed(g);
+    }
+
+    pub(crate) fn scale_transform(&self, value: f64, g: AppPtr) {
+        self.unported("DCM_scale_transform");
+        self.app.scale_transform(value, g);
+    }
+
+    pub(crate) fn bi_scale_transform(&self, value1: f64, value2: f64, g: AppPtr) {
+        self.unported("DCM_bi_scale_transform");
+        self.app.bi_scale_transform(value1, value2, g);
+    }
+
+    pub(crate) fn size_transform(&self, g: AppPtr, value: f64) {
+        self.unported("DCM_size_transform");
+        self.app.size_transform(g, value);
+    }
+
+    pub(crate) fn variable_angle_value(&self, v: AppPtr) -> (ffi::DCM_variable_angle_return, f64) {
+        self.unported("DCM_variable_angle_value");
+        self.app.variable_angle_value(v)
+    }
+
+    pub(crate) fn equation_p_node_derivative_value(
+        &self,
+        e: AppPtr,
+        p: AppPtr,
+        c: AppPtr,
+    ) -> (ffi::DCM_equation_status, f64) {
+        self.unported("DCM_equation_p_node_derivative_value");
+        self.app.equation_p_node_derivative_value(e, p, c)
+    }
+
+    pub(crate) fn inequality_minimum(&self, e: AppPtr) -> Option<f64> {
+        self.unported("DCM_inequality_minimum");
+        self.app.inequality_minimum(e)
+    }
+
+    pub(crate) fn inequality_maximum(&self, e: AppPtr) -> Option<f64> {
+        self.unported("DCM_inequality_maximum");
+        self.app.inequality_maximum(e)
+    }
+}
+
 /// Implement each callback trait for the adapter: each trait method calls the method of the adapter with the same name.
 macro_rules! forward {
     ($($trait:ident { $(fn $name:ident($($arg:ident: $ty:ty),*) $(-> $ret:ty)?;)* })*) => {$(
@@ -875,6 +977,7 @@ forward! {
         fn equal_distance_dimension_parameter(d: AppPtr, g1: AppPtr, g2: AppPtr)
             -> (ffi::DCM_equal_distance_parameter, f64);
         fn ellipse_dimension_parameter(d: AppPtr, g: AppPtr) -> (ffi::DCM_ellipse_parameter, f64);
+        fn equal_value_dimension_type(d: AppPtr) -> ffi::DCM_d_type;
     }
     Resolution {
         fn dd_alignment(d: AppPtr) -> ffi::DCM_alignment;
@@ -885,6 +988,11 @@ forward! {
         fn dimension_rigid(d: AppPtr) -> ffi::DCM_d_rigidity;
         fn dimension_half_space(d: AppPtr, g1: AppPtr, g2: AppPtr, want: (bool, bool))
             -> (ffi::DCM_half_space, ffi::DCM_half_space);
+        fn equal_derivative_alignment(d: AppPtr) -> ffi::DCM_ed_alignment;
+        fn equal_distance_half_space(d: AppPtr, g1: AppPtr, g2: AppPtr, want: (bool, bool))
+            -> (ffi::DCM_half_space, ffi::DCM_half_space);
+        fn resolve_zero_diamond(g1: AppPtr, g2: AppPtr, g3: AppPtr, g4: AppPtr, diamond: ffi::DCM_diamond_type)
+            -> ffi::DCM_diamond_type;
     }
     GeometryProperty {
         fn g_transform_bias(g: AppPtr) -> (ffi::DCM_transform_bias, f64);
@@ -893,6 +1001,9 @@ forward! {
         fn v_transform_bias(v: AppPtr) -> (ffi::DCM_transform_bias, f64);
         fn relative_transform_transform(r: AppPtr) -> (ffi::DCM_relative_transform_transform_return, [[f64; 3]; 3]);
         fn copy_transform(copy: AppPtr, original: AppPtr) -> [[f64; 3]; 3];
+        fn scaling_centre(set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr);
+        fn scale_direction(set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]);
+        fn size_start_value(g: AppPtr) -> f64;
     }
     GeometryOutput {
         fn transform(g: AppPtr, matrix: &[[f64; 3]; 3]);
@@ -900,6 +1011,11 @@ forward! {
         fn update_copy_transform(copy: AppPtr, original: AppPtr, matrix: &[[f64; 3]; 3]);
         fn spline_changed(g: AppPtr);
         fn spline_update(g: AppPtr, mask: u32);
+        fn conic_update(g: AppPtr, mask: u32);
+        fn conic_changed(g: AppPtr);
+        fn scale_transform(value: f64, g: AppPtr);
+        fn bi_scale_transform(value1: f64, value2: f64, g: AppPtr);
+        fn size_transform(g: AppPtr, value: f64);
     }
     Ellipses {
         fn ellipse_center(g: AppPtr) -> [f64; 2];
@@ -947,6 +1063,10 @@ forward! {
         fn equation_coefficient_value(e: AppPtr, v: AppPtr, c: AppPtr) -> f64;
         fn equation_residual(e: AppPtr, values: &dyn VariableValues) -> (ffi::DCM_equation_status, f64);
         fn equation_derivative_value(e: AppPtr, v: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64);
+        fn variable_angle_value(v: AppPtr) -> (ffi::DCM_variable_angle_return, f64);
+        fn equation_p_node_derivative_value(e: AppPtr, p: AppPtr, c: AppPtr) -> (ffi::DCM_equation_status, f64);
+        fn inequality_minimum(e: AppPtr) -> Option<f64>;
+        fn inequality_maximum(e: AppPtr) -> Option<f64>;
     }
     Patterns {
         fn pattern_multiplier(d: AppPtr, g1: AppPtr, g2: AppPtr) -> i32;

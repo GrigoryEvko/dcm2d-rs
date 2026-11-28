@@ -18,7 +18,7 @@ use d3u::maths;
 use dcm_frustum::app::Application;
 
 use super::failure::{FlaggedNodes, SeekFixed};
-use super::nodes::GNode;
+use super::nodes::{GNode, VNode};
 use super::prepare::maxsd;
 use super::{Globals, Partition, System};
 use crate::model::arena::Id;
@@ -739,14 +739,39 @@ impl<F: Application> System<F> {
     /// The steps that have no effect in the slice: the conic and spline positions (the counts of the global data +28 and
     /// +32 are 0), `set_stored_inverted` and `restore_stored_inverted` of the circles (the port does not keep the
     /// inversion flags at geometry +376), the stack of the variable values (slot 270 `equal_dist` and slot 271
-    /// `equal_angle` are the base functions), `regenerate_parametrics_to_normal_compute`, and
-    /// `restore_variable_dimensions`.
+    /// `equal_angle` are the base functions), and `regenerate_parametrics_to_normal_compute`. Then
+    /// `restore_variable_dimensions` (0x8210e0) in the old state.
     pub fn compute_jiggled_from_solved(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let old = self.globals.apply_state;
         self.globals.apply_state = ApplyState(12 + i32::from(a1));
         let result = self.jiggle_and_recompute(p, false, false, true, true);
         self.globals.apply_state = old;
+        self.restore_variable_dimensions(p);
         result
+    }
+
+    /// `DCM2_g_node_list::restore_variable_dimensions` (0x8210e0) of the lists +56, +72, and +80 of `p`, at the end of
+    /// `compute_jiggled_from_solved` (0x64b630). O(n) in the g nodes of the lists.
+    ///
+    /// Each public variable of a d node writes its value in the present state into the dimension data of the d node
+    /// (slot 936 of `variable_v`, `set_dimension_value(value, false)`). The value has no start sign. Thus a distance
+    /// variable with the start sign 1 gets the positive value, which `set_value` (0xb7d820) wrote as the negative
+    /// value (measured in `cb_variables` with a `gdb` break on `DCM2_dimension_data::set_value`, 0x3849a0). The port
+    /// has no write of a variable into an r node (refer to [`Self::public_variable_set_value`]), thus a variable of an
+    /// r node writes nothing.
+    pub(crate) fn restore_variable_dimensions(&mut self, p: Id<Partition>) {
+        let partition = &self.partitions[p];
+        for list in [partition.unknown, partition.resolved, partition.unresolved] {
+            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let Some(public) = &self.g_nodes[g].public_variable else {
+                    continue;
+                };
+                if let Some(VNode::D(d)) = public.dimension {
+                    let value = self.variable_g_value_in(g, self.globals.apply_state);
+                    self.d_nodes[d].data.set_value(value);
+                }
+            }
+        }
     }
 }
 

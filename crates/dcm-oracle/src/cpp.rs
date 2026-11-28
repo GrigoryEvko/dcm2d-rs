@@ -447,6 +447,9 @@ impl DcmApi {
             erase_all: method!(library, c"_ZN16dimension_system9erase_allEv"),
             journal_by_name: method!(library, c"_ZN16dimension_system15journal_by_nameEPKcji"),
             debug_xmit_opts2: method!(library, c"_ZN16dimension_system10debug_xmitEPKcii"),
+            // The application calls the C function in a callback, as COMSOL calls `DCM_value`. The C function and
+            // the C++ methods use the same object.
+            run_single_task: method!(library, c"DCM_run_single_task"),
         })
     }
 }
