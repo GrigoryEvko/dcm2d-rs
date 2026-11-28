@@ -112,6 +112,7 @@ pub mod split_line_set;
 pub mod split_marker;
 pub mod split_off;
 pub mod split_one_point;
+pub mod split_shaping;
 pub mod star;
 pub mod statuses;
 pub mod symmetric;

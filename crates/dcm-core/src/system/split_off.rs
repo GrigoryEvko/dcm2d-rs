@@ -1245,9 +1245,12 @@ impl<F: Application> System<F> {
     /// `replace_cf_nodes` (0x9bef60) moves no node: the port has no constraint frame. `replace_ref` writes the
     /// geometry into the help point object of the dimension data, which the port does not keep.
     ///
+    /// A bond of the type 15 or 24 gets [`Self::split_dependent_bond`] before its move. After the two ends, each
+    /// dependent spline gets [`Self::split_move_dependents`].
+    ///
     /// # Panics
     ///
-    /// For the types 15 and 24 (the dependent of a spline): task B.5.
+    /// Where the called functions panic.
     fn replace_edge(&mut self, s: &Split, e: EdgeId, a: Option<VertexId>, b: Option<VertexId>) {
         let Some(h) = s.edges[e].bond else {
             return;
@@ -1256,22 +1259,21 @@ impl<F: Application> System<F> {
         let pair = self.bonds[h]
             .pair
             .expect("a bond of a d node has the other bond of the d node (+64)");
+        let mut pending = Vec::new();
         for (end, bond) in ends.into_iter().zip([h, pair]) {
             if end != a && end != b {
                 continue;
             }
             // A renormalised d node that is not an angle gets `split_marker` (0x40e530) and slot 377 of its marker
             // (`split_d_node() const`). The original ignores the result, thus the two calls have no effect.
-            let d = self.bonds[bond].d_node;
-            if matches!(self.d_nodes[d].kind.0, 15 | 24) {
-                not_ported("replace_edge of the types 15 and 24", 0x9c_00c0);
-            }
+            self.split_dependent_bond(bond, &mut pending);
             let g = self.bonds[bond].g_node;
             let child = self
                 .split_child(g)
                 .expect("the node of the end has a split child (replace_edge, 0x9c00c0)");
             self.move_bond_to_g_node(bond, child);
         }
+        self.split_move_dependents(pending);
     }
 
     /// `DCM2_g_node::add_renormalised_bond(b, D, kind)` (0x6001a0) of `a`: a new `DCM2_renormalise_d_node` of the type
@@ -2029,7 +2031,7 @@ impl<F: Application> System<F> {
                 continue;
             }
             if matches!(self.d_nodes[d].kind.0, 15 | 24) {
-                not_ported("DCM2_split_child_data::unsplit of the types 15 and 24", 0x9a_f9e0);
+                self.split_set_control_point(h);
             }
             self.move_bond_to_g_node(h, p);
         }
