@@ -109,6 +109,10 @@ pub struct PlanState {
     /// from the top. `fix_g_nodes` (0xb42a30) writes it, `unfix_and_resolve` (0xb41720) releases each node and takes
     /// the counted nodes off the top, and `is_this_AF` (0xb41a50) reads it. Refer to [`System::fix_g_nodes`].
     pub artificially_fixed: Vec<Id<GNode>>,
+    /// The `DCM2_constraint_loop` objects ("imply_identical_ellipses_one") that `DCM2_imply_identical_ellipses`
+    /// (0xa36ab0) puts into the loop list of the partition (+256): the calls on each loop before the make and the new
+    /// IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
+    pub identical_ellipse_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

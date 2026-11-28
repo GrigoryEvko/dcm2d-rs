@@ -35,6 +35,7 @@
 mod circle_on_curve;
 mod concentric_points;
 mod identical_circles;
+mod identical_ellipses;
 mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
