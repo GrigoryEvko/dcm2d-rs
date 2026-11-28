@@ -314,14 +314,10 @@ impl<F: Application> System<F> {
     /// 3. The node E is `g` with no alt. With an alt, E is the end of the chain of `g` ([`Self::end_of_chain`]), which
     ///    goes into the alt.
     /// 4. [`Self::ladder_resolved_set_resolvable`] of E with the kind and the bond type of [`Self::ladder_types`]. A
-    ///    code that is not 0 is the result.
+    ///    code that is not 0 is the result, and E gets the set kind in its set bond type (+292). E of a type other than
+    ///    0, 1, 2, and 12 gets no test.
     /// 5. Else [`Self::rigid_star_rearrangement_resolvable`].
-    ///
-    /// # Panics
-    ///
-    /// For a ladder code that is not 0 (the write of +292 of E): task B.4.
-    #[must_use]
-    pub fn star_set_resolvable(&self, g: Id<GNode>, alt: Option<&mut Id<GNode>>) -> i32 {
+    pub fn star_set_resolvable(&mut self, g: Id<GNode>, alt: Option<&mut Id<GNode>>) -> i32 {
         let kind = self.geometry(g).kind.0;
         if self.unmovable(g) || (kind > 2 && kind != 12) {
             return 0;
@@ -344,10 +340,15 @@ impl<F: Application> System<F> {
                 end
             }
         };
+        // Decompiled lines 125 to 144 and 409 to 448: E of a type other than 0, 1, 2, and 12 gets no ladder test. A
+        // ladder code writes the set kind into +292 of E (0x921ec4 with no alt, 0x92201f with an alt).
+        let end = end.filter(|&e| matches!(self.geometry(e).kind.0, 0..=2 | 12));
         if let Some(e) = end {
             let (along, set_kind) = self.ladder_types(e);
-            if self.ladder_resolved_set_resolvable(e, set_kind, along) != 0 {
-                not_ported("the write of +292 in star_set_resolvable", 0x92_1840, "B.4");
+            let code = self.ladder_resolved_set_resolvable(e, set_kind, along);
+            if code != 0 {
+                self.g_nodes[e].set_bond_type = set_kind;
+                return code;
             }
         }
         self.rigid_star_rearrangement_resolvable(g)

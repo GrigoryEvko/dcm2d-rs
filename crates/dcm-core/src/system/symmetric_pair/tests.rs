@@ -55,7 +55,7 @@ fn resolved_pair(s: &mut System<TestApp>, g: &[Id<GNode>], symmetric: Id<DNode>)
 
 #[test]
 fn the_pair_test_gives_8_for_two_points_with_one_distance() {
-    let (s, g, _, _) = pair_system();
+    let (mut s, g, _, _) = pair_system();
     assert_eq!(s.symmetric_pair_resolvable(g[1]), 8);
     assert_eq!(s.symmetric_pair_resolvable(g[0]), 8);
     assert_eq!(s.star_set_resolvable(g[1], None), 8);
@@ -80,7 +80,7 @@ fn three_row_system() -> (System<TestApp>, Vec<Id<GNode>>) {
 
 #[test]
 fn too_many_rows_give_no_ladder_and_no_rearrangement() {
-    let (s, g) = three_row_system();
+    let (mut s, g) = three_row_system();
     assert_eq!(
         s.symmetric_pair_resolvable(g[1]),
         0,
@@ -92,7 +92,7 @@ fn too_many_rows_give_no_ladder_and_no_rearrangement() {
 
 #[test]
 fn the_alt_walk_gives_the_point_as_the_end_of_its_chain() {
-    let (s, g) = three_row_system();
+    let (mut s, g) = three_row_system();
     let mut alt = g[0];
     // Two external bonds and one ladder bond: the point 2 is the end, and its ladder has four external bonds.
     assert_eq!(s.star_set_resolvable(g[1], Some(&mut alt)), 0);
