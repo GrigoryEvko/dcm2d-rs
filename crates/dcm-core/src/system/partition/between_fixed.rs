@@ -525,9 +525,9 @@ impl<F: Application> System<F> {
     /// just after g. At the end L is [the other nodes] ++ [the angular geometries]. O(f²).
     ///
     /// The test of the angular geometries is `DCM2_g_node::an_angular_geometry(false)` (0x5913e0, the call at
-    /// 0x25a0d5): a line, and also an ellipse or a spline ([`Self::an_angular_geometry`]). Measured in `cb_splines`: L
-    /// is [the spline, the point] at the call, and [the point, the spline] after it. Thus the spline comes before
-    /// the fixed point in the unknown list, and the refresh reads the spline first.
+    /// 0x25a2c5): a line, and also an ellipse or a spline ([`Self::an_angular_geometry`]). Measured in `cb_splines`
+    /// with gdb: L is [the spline, the point] at the call, and the unknown list of main is [the spline, the point, the
+    /// free point] at the next step (`add_equivalents_to_sets`). Thus the refresh reads the spline first.
     ///
     /// The tests that the port does not do, because L holds only fixed nodes and no set: the move of a node that is
     /// not fixed and has no active bond (decompiled lines 128 to 158), the frozen state of `global_fixed_state`, and
