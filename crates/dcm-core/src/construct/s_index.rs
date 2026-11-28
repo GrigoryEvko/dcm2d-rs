@@ -15,9 +15,12 @@ use d3u::geom::Vec2;
 
 use super::bond::BondData;
 use super::dispatch::{GeometrySolver, SolverGeometry};
-use super::geometry::BondGeometry;
+use super::ellipse::dm_get_parameter;
+use super::geometry::{BondGeometry, ViewContext};
+use super::spline_root::PN_DEFAULT;
 use crate::branch;
 use crate::measure::geometries::gm_distance_to_point;
+use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
@@ -67,33 +70,68 @@ fn value_case(value: f64) -> SIndex {
 /// | 1 (a line) | all | `(d.y, −d.x)`, with d the direction of the line (`gm_direction`) |
 /// | 0 (a point or a circle) | a line | `(d.y, −d.x)`, with d the direction of the partner (`gm_direction_f`) |
 /// | 0 | a point or a circle | `gm_value − gm_value_f`, divided by its length. If L > the length, (0, 0) |
-/// | 0 | the aliases 2 and more than 6 | (0, 0) |
+/// | 0 | the aliases 3 thru 6 | `(P′.y, −P′.x)` of the partner at t, divided by its length. If L > the length, (0, 0) |
+/// | 0 | the alias 2 and more than 6 | (0, 0) |
+/// | 3 (a parametric curve) | all | `!normalised(P′)` at t for a DISTANCE, else (0, 0) |
 /// | other than 0, 1, and 3 | all | (0, 0) |
 ///
 /// The code does not normalize the two directions again. The division is `D3U_vec2::operator/=` (0xb5f150), which divides
 /// each coordinate. The test of L is `comisd L, len` with `ja`, thus a NaN length gives the division.
 ///
+/// The parametric paths read t with `DCM2_dim_end::dm_get_parameter` ([`dm_get_parameter`]) and P′ and P″ with slot
+/// 61 of the curve (`transformed` and the side 2, the ellipse evaluator or the spline evaluator):
+///
+/// - A line with a parametric partner, with the correct s indices (the globals seed +8, byte +8) and the effective type
+///   DISTANCE: t is on the end of the partner (`other_dim_end` of +24), with no `nr_info`. If `dm_get_parameter`
+///   succeeds and L > |P″| (`comisd` with `jbe`, thus a NaN keeps the normal), the result is (0, 0).
+/// - A point with a parametric partner: t is on the end of the partner, with the `nr_info` of the function. The
+///   original then reads the discontinuity of the `nr_info` (`DCM2_nr_info::discontinuity`, 0x96d326). The
+///   discontinuity maps of the port hold no discontinuity, thus the `DCM2_discontinuity_checker` path (0x96d348) does
+///   not occur. The original does not read the result of `dm_get_parameter`.
+/// - A parametric curve that moves, with the effective type DISTANCE: t is on its own end (+24), with no `nr_info`. If
+///   `dm_get_parameter` succeeds, L ≤ |P′| (`comisd` with `jbe`, thus a NaN continues), and |P″| > L (`comisd` with
+///   `jbe`), the result is `!normalised(P′)` = (u.y, −u.x) (`D3U_vec2::operator!`, 0xb5f1e0). Else (0, 0).
+///   `D3U_vec2::normalised` (0xb5f7f0) agrees with [`Vec2::normalised`] for each length that is not a NaN.
+///
 /// # Panics
 ///
-/// For the alias 3 (a parametric curve, task B.3), for a parametric partner of a point (task B.3), and for a
-/// parametric partner of a line with the correct s indices (task B.3).
+/// For a bond with no dimension data on a parametric path (the original reads a null dimension end), and for the
+/// panics of [`dm_get_parameter`] and of the evaluators. A partner that is not an ellipse or a spline has no evaluator
+/// (task G.7).
 #[must_use]
 pub fn singular_vector(b: &BondData) -> Vec2 {
+    let globals = b.globals;
+    let l = globals.linear;
     match b.moving_alias.0 {
         1 => {
             let d = b.gm_direction();
             let normal = Vec2::new(d.y, -d.x);
             let curve = b.gm_alias_f() == GeometryKind::ELLIPSE;
-            if curve && b.globals.correct_s_indices && b.effective_type() == ConstraintKind::DISTANCE {
-                not_ported(
-                    "the parametric partner of a line in DCM2_singular_vector",
-                    0x96_d0c0,
-                    "B.3",
-                );
+            if curve && globals.correct_s_indices && b.effective_type() == ConstraintKind::DISTANCE {
+                let partner = *b.fixed();
+                let (ok, t) = dm_get_parameter(&dimension_of(b), !b.order, &partner, b.moving(), &globals);
+                if ok && l > parametric_derivatives(&partner, &globals.view, t).1.length() {
+                    return Vec2::ZERO;
+                }
             }
             normal
         }
-        3 => not_ported("DCM2_singular_vector of a parametric curve", 0x96_d0c0, "B.3"),
+        3 => {
+            if b.effective_type() != ConstraintKind::DISTANCE {
+                return Vec2::ZERO;
+            }
+            let curve = *b.moving();
+            let (ok, t) = dm_get_parameter(&dimension_of(b), b.order, &curve, b.fixed(), &globals);
+            if !ok {
+                return Vec2::ZERO;
+            }
+            let (first, second) = parametric_derivatives(&curve, &globals.view, t);
+            if branch::jbe(l, first.length()) && !branch::jbe(second.length(), l) {
+                let u = first.normalised();
+                return Vec2::new(u.y, -u.x);
+            }
+            Vec2::ZERO
+        }
         0 => {
             let r = match b.gm_alias_f().0 {
                 1 => {
@@ -101,11 +139,12 @@ pub fn singular_vector(b: &BondData) -> Vec2 {
                     return Vec2::new(d.y, -d.x);
                 }
                 0 => b.gm_value() - b.gm_value_f(),
-                3..=6 => not_ported(
-                    "the parametric partner of a point in DCM2_singular_vector",
-                    0x96_d0c0,
-                    "B.3",
-                ),
+                3..=6 => {
+                    let partner = *b.fixed();
+                    let (_, t) = dm_get_parameter(&dimension_of(b), !b.order, &partner, b.moving(), &globals);
+                    let first = parametric_derivatives(&partner, &globals.view, t).0;
+                    Vec2::new(first.y, -first.x)
+                }
                 _ => return Vec2::ZERO,
             };
             let length = r.length();
@@ -116,6 +155,44 @@ pub fn singular_vector(b: &BondData) -> Vec2 {
             }
         }
         _ => Vec2::ZERO,
+    }
+}
+
+/// The dimension data of a bond on a parametric path of [`singular_vector`]. O(1).
+///
+/// # Panics
+///
+/// For a bond with no dimension data: the original reads a null dimension end (+24).
+fn dimension_of(b: &BondData) -> DimensionData {
+    b.dimension.expect(
+        "DCM2_singular_vector (0x96d0c0) of a parametric bond with no dimension data reads a null dimension end",
+    )
+}
+
+/// P′ and P″ of the parametric curve `curve` at `t`: slot 61 with `transformed` and the side 2 (`DCM_PN_DEFAULT`). An
+/// ellipse has no discontinuity, thus the side has no effect. O(p²) in the degree of a spline.
+///
+/// # Panics
+///
+/// For a curve that is not an ellipse or a spline (task G.7), and for the panics of the two evaluators.
+fn parametric_derivatives(curve: &BondGeometry, ctx: &ViewContext, t: f64) -> (Vec2, Vec2) {
+    match curve.kind {
+        GeometryKind::ELLIPSE => {
+            let e = curve.ellipse_evaluator(ctx, t, true);
+            (e.first, e.second)
+        }
+        GeometryKind::SPLINE => {
+            let e = curve.spline_evaluator(ctx, t, true, PN_DEFAULT);
+            (e.first, e.second)
+        }
+        other => not_ported(
+            &format!(
+                "the evaluator (slot 61) of the parametric type {} in DCM2_singular_vector",
+                other.0
+            ),
+            0x96_d0c0,
+            "G.7",
+        ),
     }
 }
 
