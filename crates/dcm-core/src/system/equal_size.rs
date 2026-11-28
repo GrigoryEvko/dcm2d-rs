@@ -903,22 +903,32 @@ pub(crate) mod tests {
             .expect("the equal size is resolved");
         // The measured resolve sequence of the original: 4, the equal size, 2, 3, 1. Each goes to the head.
         assert_eq!(resolved, vec![g[0], g[2], g[1], size, g[3]]);
+        // The second `compute_size` (0x4803e0) of the solve measures the defining pair (1, 2) again, after the jiggle
+        // of the point 2 in the equal size branch of `DCM2_jiggle_misc` (0x664f50). The original writes
+        // 0x400fffffffffffff (measured with `gdb` on `DCM2_dimension_data::set_value`, 0x3849a0).
         let es = s.equal_size(size);
-        assert_eq!(es.size, 4.0, "the measured size of the original after the compute");
+        assert_eq!(
+            es.size.to_bits(),
+            0x400f_ffff_ffff_ffff,
+            "the measured size of the original after the compute"
+        );
         let Some(&first) = es.defining.as_ref().and_then(|v| v.first()) else {
             panic!("the equal size has its defining hes node");
         };
-        assert_eq!(s.equal_distance_handler_size(first), 4.0);
-        assert_eq!(s.solved_value(first), 4.0, "solved_value reads the handler");
+        assert_eq!(s.equal_distance_handler_size(first).to_bits(), 0x400f_ffff_ffff_ffff);
+        assert_eq!(
+            s.solved_value(first).to_bits(),
+            0x400f_ffff_ffff_ffff,
+            "solved_value reads the handler"
+        );
     }
 
     /// The transforms of the scalar freedom and the status of the equal size after the first solve of
     /// `b4_equal_distance`, measured with `gdb` at `DCM2_equal_scalar::set_solved_status` (0xb4be10): the start value,
     /// slot 0 of the compute in the state 4, and slot 1 of the reset of the state 4. The value of the state 13 (slot 2,
-    /// the compute in the state 12) is 3.9999999999999996 (0x400fffffffffffff) in the original. The port measures 4.0
-    /// in that state. The cause is not measured: the port measures the distance with `dm_measured_value` and not with
-    /// `DCM2_m_1d` (refer to `equal_dist_sensible_value_with`), or the jiggled point 2 is different. The two
-    /// differences are less than the threshold, thus the status is 12 and +508 is 0.
+    /// the compute in the state 12) is 3.9999999999999996 (0x400fffffffffffff) in the original, after the jiggle of the
+    /// point 2 in the equal size branch of `DCM2_jiggle_misc` (0x664f50). The two differences are less than the
+    /// threshold, thus the status is 12 and +508 is 0.
     ///
     /// Also measured, but not in this test: in the second solve of the scenario (the distance 5.0), the original and
     /// the port give the transforms [2.9384471871911693, −0.96922359359558463, 2.9384471871911693, 0, 0]. The slot 239
@@ -939,7 +949,7 @@ pub(crate) mod tests {
         assert_eq!(es.transforms[1].to_bits(), (-0.0_f64).to_bits());
         let (state_4, state_13) = (ApplyState(4), ApplyState(13));
         assert_eq!(es.value_in(state_4), 4.0);
-        assert!((es.value_in(state_13) - 4.0).abs() <= 4.5e-16);
+        assert_eq!(es.value_in(state_13).to_bits(), 0x400f_ffff_ffff_ffff);
         assert_eq!(s.g_nodes[size].s_status, [12, 13, 11]);
         assert_eq!(s.g_nodes[size].underdefined, 0);
         // A difference of the two values more than the threshold, or a NaN, gives 13 and the bits 0x400000.
@@ -965,9 +975,9 @@ pub(crate) mod tests {
         s.resolve_coupled_equal_distances(&stack);
     }
 
+    /// The measured family of the guard of the prune takes a pair with no fixed end.
     #[test]
-    #[should_panic(expected = "a configuration that is not measured")]
-    fn the_prune_stops_at_a_pair_with_no_fixed_end() {
+    fn the_prune_takes_a_pair_with_no_fixed_end() {
         let (mut s, _, _, _) = model(B4, &[0]);
         let main = s.main;
         s.process_equal_distance_constraints(main);
