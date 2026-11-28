@@ -325,21 +325,19 @@ fn census(file: &str) -> Vec<String> {
 /// The pruned PARALLEL of `DCM2_pre_resolve_general` with an aligned parallel (`search_for_pp_aligned`, 0x8606d0, task
 /// B.4, part s) moved the stop of `x2_comsol_mirror` from step 1198 to step 1441. A step from step 1198 to the stop has
 /// the same merge case as `x2_comsol_circles`. The first step with the mark is not measured.
+///
+/// The compare of two fixed direction classes (`DCM2_geo_2d::identical` of two `DCM2_dir_2d`, task B.5, part u) removed
+/// the mark of `x2_comsol_mirror` and `x2_comsol_points`. `x2_comsol_circles` and `x2_comsol_pattern` also merge two
+/// fixed line classes (a `DCM2_ray_2d`), which keep the mark.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
     ("x2_comsol_fillet", &[]),
-    (
-        "x2_comsol_mirror",
-        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
-    ),
+    ("x2_comsol_mirror", &[]),
     (
         "x2_comsol_circles",
         &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
     ),
-    (
-        "x2_comsol_points",
-        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
-    ),
+    ("x2_comsol_points", &[]),
     (
         "x2_comsol_pattern",
         &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],

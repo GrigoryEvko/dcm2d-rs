@@ -6,6 +6,7 @@
 //! pointers (`tidy_perpendiculars`, `add_perpendicular`) uses [`next_in`], because an include can put items before
 //! the head of the list that the walk reads.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::{ClassFlavour, FcState, GComp, TcItem, TypeClass};
@@ -164,18 +165,26 @@ impl<F: Application> System<F> {
 
     /// `DCM2_constrained_geometry::merge(a1)` (0x303020) of the freedoms of the two classes. O(1).
     ///
-    /// The states 2 and 3 with a different state of `a1`, and the state 4, merge the states (`DCM2_merge_fcs`). The
-    /// states 0, 1, and 5 merge the states, and a result of 2 thru 4 copies the freedom of `a1` (its geometry).
+    /// 1. The states (3, 3) compare the first copies of the two geometries ([`Self::copies_identical`]): the same
+    ///    geometry keeps the state, and a different geometry gives the state 5.
+    /// 2. The states 2 and 3 with a different state of `a1`, and the state 4, merge the states (`DCM2_merge_fcs`).
+    /// 3. The states 0, 1, and 5 merge the states, and a result of 2 thru 4 copies the freedom of `a1` (its geometry).
     ///
     /// # Errors
     ///
-    /// For the states (2, 2) and (3, 3) ([`Self::merge_states`]).
+    /// As [`Self::merge_states`]. Then the classes do not change.
     pub(crate) fn merge_constrained_geometry(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
         self.merge_states(this, a1)?;
         let (a, b) = (
             self.type_classes.classes[this].state,
             self.type_classes.classes[a1].state,
         );
+        if (a, b) == (FcState::Fixed, FcState::Fixed) {
+            if !self.copies_identical(this, a1)? {
+                self.type_classes.classes[this].state = FcState::Contradicted;
+            }
+            return Ok(());
+        }
         let merged = a.merge(b);
         let copy = matches!(a, FcState::Free | FcState::PartiallyDefined | FcState::Contradicted)
             && matches!(merged, FcState::Defined | FcState::Fixed | FcState::Frozen);
@@ -192,23 +201,127 @@ impl<F: Application> System<F> {
     ///
     /// # Errors
     ///
-    /// For the states (2, 2) and (3, 3): `DCM2_geo_2d::identical` compares the two geometries, which the port does
-    /// not have.
+    /// For the states (3, 3), as [`Self::copies_identical`].
+    ///
+    /// # Panics
+    ///
+    /// For the states (2, 2): refer to [`Self::freedoms_can_be_merged`].
     pub(crate) fn merge_states(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<(), String> {
+        let states = (
+            self.type_classes.classes[this].state,
+            self.type_classes.classes[a1].state,
+        );
+        match states {
+            (FcState::Defined, FcState::Defined) => panic!("{TWO_DEFINED_CLASSES}"),
+            (FcState::Fixed, FcState::Fixed) => self.copies_identical(this, a1).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+
+    /// `DCM2_constrained_freedom::can_be_merged(a1)` (0x304c00) of the geometry freedoms of two classes:
+    /// `DCM2_constrained_geometry::can_be_merged(a1)` (0x3033e0). O(1).
+    ///
+    /// The states (3, 3) compare the first copies of the two geometries at +72 ([`Self::copies_identical`]). The
+    /// states (2, 2) compare the three copies at +72, +88, and +104, with a stop at the first difference. The other
+    /// states give `true` if the merge of the states (`DCM2_merge_fcs`) is not 5. The `DCM2_apply_transforms` of the
+    /// function (the status 1) changes no value that the port reads.
+    ///
+    /// # Errors
+    ///
+    /// For the states (3, 3), as [`Self::copies_identical`].
+    ///
+    /// # Panics
+    ///
+    /// For the states (2, 2): the port does not write the state 2 (only `DCM2_merge_fcs` of a state 2 gives it), thus
+    /// no scenario reaches the compare of the three copies.
+    pub(crate) fn freedoms_can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let (a, b) = (
             self.type_classes.classes[this].state,
             self.type_classes.classes[a1].state,
         );
-        if matches!(
-            (a, b),
-            (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
-        ) {
-            return Err(format!(
-                "DCM2_geo_2d::identical of DCM2_constrained_geometry::merge (0x303020) of two classes with the state \
-                 {a:?} (task B.5, part u)"
-            ));
+        match (a, b) {
+            (FcState::Defined, FcState::Defined) => panic!("{TWO_DEFINED_CLASSES}"),
+            (FcState::Fixed, FcState::Fixed) => self.copies_identical(this, a1),
+            _ => Ok(a.merge(b) != FcState::Contradicted),
         }
-        Ok(())
+    }
+
+    /// `DCM2_geo_2d::identical(mg, other)` (0x56a5a0, then 0x569d50) of the first copies (+72) of the constrained
+    /// geometries of two fixed classes. O(1).
+    ///
+    /// The copies of two classes of different kinds (slot 4, `g_comp`) are not identical. The kind of the class
+    /// selects the compare. A direction class (1) holds a `DCM2_dir_2d` (vtable 0xd92c00): with u and v the
+    /// directions of the copies ([`Self::copy_direction`]), the result is `A > |u × normalise(v)|`
+    /// (`DCM2_vec_2d::parallel`, 0xb7fe90, `comisd` with `setnbe`), and A is the angular resolution (manager globals
+    /// +96). The `DCM2_dir_2d` constructor of v normalises it again (`D3U_vec2::normalise`, 0xb5f710).
+    ///
+    /// Measured with `gdb` at 0x3033e0 and 0x303491: in `x2_comsol_mirror` (the solves 7 thru 11), in
+    /// `x2_comsol_circles` (26 calls), and in 55 generated models (290 calls, the seeds that stopped at this compare),
+    /// each copy of a direction class is (1.0, 0.0) and the result is 1. The g2 globals status is 1 at each call.
+    ///
+    /// # Errors
+    ///
+    /// For a class that is not a direction class: the position class (512, a `DCM2_pos_2d`) and the line class
+    /// (1025, a `DCM2_ray_2d`, vtable 0xd93090) are not ported ([`IDENTICAL_GEOMETRIES_MARK`]).
+    ///
+    /// # Panics
+    ///
+    /// For two copies that are not identical: no measured call gives `false`. For the reasons of
+    /// [`Self::copy_direction`].
+    pub(crate) fn copies_identical(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+        let classes = &self.type_classes.classes;
+        let kind = classes[this].kind();
+        if classes[a1].kind() != kind {
+            return Ok(false);
+        }
+        if kind != GComp::DIRECTION {
+            return Err(IDENTICAL_GEOMETRIES_MARK.to_owned());
+        }
+        let u = self.copy_direction(this);
+        let v = self.copy_direction(a1).normalised();
+        let identical = self.globals.resolutions.angular > u.cross(v).abs();
+        assert!(
+            identical,
+            "DCM2_geo_2d::identical (0x569d50) of two fixed direction classes that are not parallel is not measured \
+             (task B.5, part u)"
+        );
+        Ok(identical)
+    }
+
+    /// The direction of the first copy (+72) of the constrained geometry of `class`: the `DCM2_dir_2d` of
+    /// `DCM2_geo_2d::make_from` (0x56b4c0, the component 1) in the `DCM2_constrained_geometry` constructor (0x302ca0).
+    /// O(1).
+    ///
+    /// The constructor copies the geometry of the g node (`DCM2_copy_geometry`), and with the g2 globals status 0 or 1
+    /// it reads the copy in the status 1. Slot 172 (`direction(true, true)`, [`Self::line_direction`]) gives the
+    /// direction, and the `DCM2_dir_2d` constructor (0x566340) normalises it again (`D3U_vec2::normalise`, 0xb5f710).
+    ///
+    /// The original keeps the value of the time of `set_fixed_excitation`. The port reads the geometry of the g node
+    /// again, with no callback (the original reads the copy). Assumption: the geometry of a fixed class does not move
+    /// between the make of the classes and the merge, because the two occur in one `prune_overconstrained`.
+    ///
+    /// # Panics
+    ///
+    /// For a class with no constrained geometry, for an apply state that is not 1 (the copy in a status above 1 uses
+    /// the transform of that status), and for a geometry that is not a line with a value (slot 172 of an ellipse or a
+    /// spline).
+    fn copy_direction(&self, class: Id<TypeClass>) -> Vec2 {
+        let g = self.type_classes.classes[class]
+            .constrained_geometry
+            .expect("a fixed class has the geometry of its set_fixed_excitation");
+        assert!(
+            self.globals.apply_state.0 == 1,
+            "the copy of DCM2_constrained_geometry (0x302ca0) in the apply state {} is not measured (task B.5, part u)",
+            self.globals.apply_state.0
+        );
+        match self.read_value(g) {
+            Some(GeometryValue::Line { direction, .. }) => self.line_direction(g, direction).normalised(),
+            _ => panic!(
+                "slot 172 of the geometry type {} in DCM2_geo_2d::make_from (0x56b4c0) of a direction class is not \
+                 measured (task B.5, part u)",
+                self.geometry(g).kind.0
+            ),
+        }
     }
 
     /// Slot 36 (`can_be_merged(a1)`) of `this`. O(b) for b items.
@@ -217,7 +330,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. The same class gives `true`. A kind that is not 1 gives `false`.
     /// 2. `trust_drag_excitations` (0x27f220) is `true`, because the object at the system +3280 is null in the port.
-    ///    Thus the merge of the freedoms ([`geometries_can_be_merged`]) and `between_fixed_consistent`
+    ///    Thus the merge of the freedoms ([`Self::freedoms_can_be_merged`]) and `between_fixed_consistent`
     ///    ([`Self::between_fixed_consistent`]) must be `true`.
     /// 3. A PERPENDICULAR between the two classes (`constrained(a1, 5, false, false, true)`,
     ///    [`Self::constrained_by`]) or an ANGLE (`non_rigidly_constrained(a1, 1, true)`,
@@ -253,7 +366,7 @@ impl<F: Application> System<F> {
         if classes[a1].kind() != GComp::DIRECTION || classes[this].kind() != GComp::DIRECTION {
             return Ok(false);
         }
-        if !geometries_can_be_merged(classes[this].state, classes[a1].state)?
+        if !self.freedoms_can_be_merged(this, a1)?
             || !self.between_fixed_consistent(this, a1)?
             || self.constrained_by(this, a1, PERPENDICULAR)?.is_some()
             || self.non_rigidly_constrained(this, a1, ANGLE)?.is_some()
@@ -302,7 +415,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. The same class gives `true`. Two different kinds (the mask of the table +44) give `false`.
     /// 2. `trust_drag_excitations` is `true` (refer to [`Self::can_be_merged`]), thus the merge of the freedoms
-    ///    ([`geometries_can_be_merged`]) and [`Self::between_fixed_consistent`] must be `true`.
+    ///    ([`Self::freedoms_can_be_merged`]) and [`Self::between_fixed_consistent`] must be `true`.
     /// 3. If the tt of the table (+24) is not 2: `DCM2_type_class::type_class(1)` (0xb340a0) of the two classes, the
     ///    direction class of the first member of each class for a mask with the direction bit. With a direction
     ///    class of `this`, slot 36 of the two direction classes must be `true`.
@@ -323,9 +436,7 @@ impl<F: Application> System<F> {
         if classes[a1].kind() != kind {
             return Ok(false);
         }
-        if !geometries_can_be_merged(classes[this].state, classes[a1].state)?
-            || !self.between_fixed_consistent(this, a1)?
-        {
+        if !self.freedoms_can_be_merged(this, a1)? || !self.between_fixed_consistent(this, a1)? {
             return Ok(false);
         }
         if classes[this].tt != 2 {
@@ -974,37 +1085,26 @@ impl<F: Application> System<F> {
     }
 }
 
-/// The mark of the types tables for the states (2, 2) and (3, 3) of [`geometries_can_be_merged`]
-/// (`DCM2_geo_2d::identical`, which compares the geometries).
+/// The mark of the types tables for the states (3, 3) of two classes that are not direction classes
+/// ([`System::copies_identical`]: `DCM2_geo_2d::identical` of a `DCM2_pos_2d` or a `DCM2_ray_2d`).
 pub(crate) const IDENTICAL_GEOMETRIES_MARK: &str =
     "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)";
 
-/// `DCM2_constrained_freedom::can_be_merged` (0x304c00) of two geometry freedoms:
-/// `DCM2_constrained_geometry::can_be_merged` (0x3033e0). The merge of the states must not be 5. O(1).
-///
-/// # Errors
-///
-/// For the states (2, 2) and (3, 3): `DCM2_geo_2d::identical` compares the geometries, which the port does not have.
-pub fn geometries_can_be_merged(a: FcState, b: FcState) -> Result<bool, String> {
-    if matches!(
-        (a, b),
-        (FcState::Defined, FcState::Defined) | (FcState::Fixed, FcState::Fixed)
-    ) {
-        return Err(IDENTICAL_GEOMETRIES_MARK.to_owned());
-    }
-    Ok(a.merge(b) != FcState::Contradicted)
-}
+/// The stop of [`System::freedoms_can_be_merged`] and [`System::merge_states`] for two classes with the state 2
+const TWO_DEFINED_CLASSES: &str = "DCM2_constrained_geometry::can_be_merged (0x3033e0) and merge (0x303020) of two \
+                                   defined classes (the three copies) come with task B.5, part u";
 
 #[cfg(test)]
 mod tests {
     use super::super::{ClassFlavour, FcState, GComp, TypeClass};
     use d3u::geom::Vec2;
 
-    use super::{geometries_can_be_merged, next_in};
+    use super::{IDENTICAL_GEOMETRIES_MARK, next_in};
     use crate::model::arena::Id;
     use crate::model::geometry::GeometryValue;
     use crate::model::kinds::{ConstraintKind, GeometryKind};
     use crate::model::list::nodes_of;
+    use crate::model::view::ApplyState;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::TestApp;
@@ -1340,11 +1440,74 @@ mod tests {
         assert_eq!(s.merge_constrained_geometry(a, b), Ok(()));
         let c = s.type_classes.class(a);
         assert_eq!((c.state, c.constrained_geometry), (FcState::Fixed, Some(g[0])));
-        assert!(s.merge_states(a, b).is_err(), "two fixed classes");
-        assert_eq!(geometries_can_be_merged(FcState::Free, FcState::Fixed), Ok(true));
-        assert_eq!(geometries_can_be_merged(FcState::Defined, FcState::Fixed), Ok(false));
-        assert_eq!(geometries_can_be_merged(FcState::Frozen, FcState::Frozen), Ok(false));
-        assert!(geometries_can_be_merged(FcState::Fixed, FcState::Fixed).is_err());
+        s.type_classes.classes[a].state = FcState::Free;
+        assert_eq!(s.freedoms_can_be_merged(a, b), Ok(true));
+        s.type_classes.classes[a].state = FcState::Defined;
+        assert_eq!(s.freedoms_can_be_merged(a, b), Ok(false));
+        s.type_classes.classes[a].state = FcState::Frozen;
+        s.type_classes.classes[b].state = FcState::Frozen;
+        assert_eq!(s.freedoms_can_be_merged(a, b), Ok(false));
+    }
+
+    /// Make `class` a fixed class whose constrained geometry is `g`, a line with the direction `direction`.
+    fn fixed_line(s: &mut System<TestApp>, class: Id<TypeClass>, g: Id<GNode>, direction: Vec2) {
+        let geometry = s.geometry_mut(g);
+        geometry.kind = GeometryKind::LINE;
+        geometry.cached = Some(GeometryValue::Line {
+            point: Vec2::new(0.0, 0.0),
+            direction,
+        });
+        fix(s, class, g);
+    }
+
+    #[test]
+    fn two_fixed_parallel_direction_classes_can_be_merged_and_keep_the_state() {
+        let (mut s, g, [a, b, c], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(1);
+        fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
+        fixed_line(&mut s, b, g[1], Vec2::new(-2.0, 0.0));
+        assert_eq!(s.freedoms_can_be_merged(a, b), Ok(true), "the measured case");
+        assert_eq!(s.merge_constrained_geometry(a, b), Ok(()));
+        let class = s.type_classes.class(a);
+        assert_eq!((class.state, class.constrained_geometry), (FcState::Fixed, Some(g[0])));
+        fix(&mut s, c, g[2]);
+        s.type_classes.classes[c].index = 1;
+        assert_eq!(s.freedoms_can_be_merged(a, c), Ok(false), "two kinds are not identical");
+        s.type_classes.classes[a].index = 1;
+        assert_eq!(
+            s.freedoms_can_be_merged(a, c),
+            Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
+            "two position classes"
+        );
+        assert!(s.merge_states(a, c).is_err());
+    }
+
+    #[test]
+    #[should_panic(expected = "two fixed direction classes that are not parallel is not measured")]
+    fn two_fixed_direction_classes_that_are_not_parallel_stop() {
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(1);
+        fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
+        fixed_line(&mut s, b, g[1], Vec2::new(1.0, 1.0));
+        let _ = s.freedoms_can_be_merged(a, b);
+    }
+
+    #[test]
+    #[should_panic(expected = "in the apply state 0 is not measured")]
+    fn the_copy_of_a_direction_needs_the_apply_state_1() {
+        let (mut s, g, [a, b, _], _) = with_dir_classes();
+        fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
+        fixed_line(&mut s, b, g[1], Vec2::new(1.0, 0.0));
+        let _ = s.freedoms_can_be_merged(a, b);
+    }
+
+    #[test]
+    #[should_panic(expected = "of two defined classes (the three copies)")]
+    fn two_defined_classes_stop() {
+        let (mut s, _, [a, b, _], _) = with_dir_classes();
+        s.type_classes.classes[a].state = FcState::Defined;
+        s.type_classes.classes[b].state = FcState::Defined;
+        let _ = s.freedoms_can_be_merged(a, b);
     }
 
     #[test]

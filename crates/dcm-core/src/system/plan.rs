@@ -92,6 +92,11 @@ pub struct PlanState {
     /// partition (+256): the splitting equivalence and its copy (the implied d node). `clean_up_nodes` (0x640850)
     /// empties the loop list.
     pub copy_bond_loops: Vec<[Id<super::nodes::DNode>; 2]>,
+    /// The `DCM2_constraint_loop` objects ("DCM2_symmetry_ladder::propagate_ladder") that the imply mode of
+    /// `propagate_ladder` (0xa9e600) puts into the loop list of the partition (+256): the d node of the ladder (the
+    /// ladder +32) and the new d node of the rung (the implied d node). `clean_up_nodes` (0x640850) empties the loop
+    /// list.
+    pub symmetry_ladder_loops: Vec<[Id<super::nodes::DNode>; 2]>,
     /// The stack of g nodes of `DCM2_artificially_fixed` (the object at +3216, its stack at +1024), in its read order
     /// from the top. `fix_g_nodes` (0xb42a30) writes it, `unfix_and_resolve` (0xb41720) releases each node and takes
     /// the counted nodes off the top, and `is_this_AF` (0xb41a50) reads it. Refer to [`System::fix_g_nodes`].
