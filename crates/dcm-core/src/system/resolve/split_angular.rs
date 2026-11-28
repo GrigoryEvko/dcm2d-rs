@@ -292,7 +292,10 @@ impl<F: Application> System<F> {
     /// that bit does the result of `DCM2_ud_wd::local_total_constraints` have an effect: for the result 1,
     /// `make_under_defined(this, 16)`, `check_support_statuses`, and `check_solved_status` of the p nodes of each bond.
     ///
-    /// Measured in `x2_comsol_model3`: +508 is 0x10, and `local_total_constraints` gives 1.
+    /// Measured in `x2_comsol_model3`: +508 is 0x10, and `local_total_constraints` gives 1. Measured with `gdb` in
+    /// `x2_comsol_polygon`: each of the nine calls (the aborts 1093 thru 5407) is for the child cn 23, with +508 =
+    /// 0x10 and the result 1 of `local_total_constraints`. The bit 3 in the port at step 538 (abort 2920) came from
+    /// the jiggle of the lines that are parallel to a split child of a fixed line (refer to `par_or_perp.rs`).
     ///
     /// # Panics
     ///
