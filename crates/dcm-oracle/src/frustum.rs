@@ -32,6 +32,7 @@ use crate::log::{Entry, Value};
 use crate::model::{Model, app_id};
 use crate::scenario::{Profile, Shape};
 
+pub(crate) mod auto;
 mod offset;
 mod parametric;
 
@@ -2010,6 +2011,67 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "e_status",
         optional: false,
         install: |t| t.e_status = Some(e_status),
+    },
+    // The fields of auto-constrain, auto-dimension, and deduce (refer to [`auto`]), in the sequence of the table.
+    CallbackInfo {
+        name: "autodim_weight",
+        optional: true,
+        install: |t| t.autodim_weight = Some(auto::autodim_weight),
+    },
+    CallbackInfo {
+        name: "autodim_dir_weight",
+        optional: true,
+        install: |t| t.autodim_dir_weight = Some(auto::autodim_dir_weight),
+    },
+    CallbackInfo {
+        name: "automatic_dimension",
+        optional: true,
+        install: |t| t.automatic_dimension = Some(auto::automatic_dimension),
+    },
+    CallbackInfo {
+        name: "automatic_dir_dimension",
+        optional: true,
+        install: |t| t.automatic_dir_dimension = Some(auto::automatic_dir_dimension),
+    },
+    CallbackInfo {
+        name: "autocon_weight",
+        optional: true,
+        install: |t| t.autocon_weight = Some(auto::autocon_weight),
+    },
+    CallbackInfo {
+        name: "autocon_weight3",
+        optional: true,
+        install: |t| t.autocon_weight3 = Some(auto::autocon_weight3),
+    },
+    CallbackInfo {
+        name: "automatic_class",
+        optional: true,
+        install: |t| t.automatic_class = Some(auto::automatic_class),
+    },
+    CallbackInfo {
+        name: "automatic_constraint",
+        optional: true,
+        install: |t| t.automatic_constraint = Some(auto::automatic_constraint),
+    },
+    CallbackInfo {
+        name: "automatic_constraint3",
+        optional: true,
+        install: |t| t.automatic_constraint3 = Some(auto::automatic_constraint3),
+    },
+    CallbackInfo {
+        name: "deduced_class",
+        optional: true,
+        install: |t| t.deduced_class = Some(auto::deduced_class),
+    },
+    CallbackInfo {
+        name: "deduced_constraint",
+        optional: true,
+        install: |t| t.deduced_constraint = Some(auto::deduced_constraint),
+    },
+    CallbackInfo {
+        name: "deduced_constraint4",
+        optional: true,
+        install: |t| t.deduced_constraint4 = Some(auto::deduced_constraint4),
     },
     CallbackInfo {
         name: "abort_dcm",

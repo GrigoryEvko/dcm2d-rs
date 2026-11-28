@@ -8,7 +8,8 @@
 //!
 //! - An input takes the next [`Arg`] of the step: a node id, the null node, an application pointer, an integer, a
 //!   double, an enum value, or a list.
-//! - A count ([`Param::Count`]) takes no argument. Its value is the length of the list of the next argument.
+//! - A count ([`Param::Count`]) takes no argument. Its value is the length of the list of the next argument. A count
+//!   after its list ([`Param::CountAfter`]) is the length of the list of the previous argument.
 //! - An output takes no argument. The runner gives a buffer that holds [`OUT_SENTINEL`] at the start, and the return
 //!   entry of the log gives the values of each output, in the sequence of the parameters.
 //!
@@ -132,6 +133,12 @@ pub enum Param {
     OutInt,
     /// An output array of this number of doubles. It takes no argument
     OutDoubles(usize),
+    /// The length of the list of the previous argument, for a function that gives each list before its count. It takes
+    /// no argument
+    CountAfter,
+    /// One vector of two doubles, `double *`: [`Arg::Doubles`] with two values, or with no value for a null array. A
+    /// count does not apply to it
+    Vector,
 }
 
 impl Param {
@@ -139,7 +146,7 @@ impl Param {
     #[must_use]
     pub const fn class(self) -> Class {
         match self {
-            Self::Int | Self::Enum(_) | Self::Count => Class::Int,
+            Self::Int | Self::Enum(_) | Self::Count | Self::CountAfter => Class::Int,
             Self::Double => Class::Double,
             _ => Class::Pointer,
         }
@@ -148,7 +155,10 @@ impl Param {
     /// Return `true` if the parameter takes an argument of the step.
     #[must_use]
     pub const fn takes_argument(self) -> bool {
-        !matches!(self, Self::Count | Self::OutInt | Self::OutDoubles(_))
+        !matches!(
+            self,
+            Self::Count | Self::CountAfter | Self::OutInt | Self::OutDoubles(_)
+        )
     }
 }
 
@@ -438,14 +448,28 @@ calls! {
     /// `DCM_deduce_constraints4(ds, linear, angular, type, g1, g2, g3, g4)`: on four geometries
     DCM_deduce_constraints4(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type"), g1: p = N('g'),
         g2: p = N('g'), g3: p = N('g'), g4: p = N('g')) -> Int;
-    /// `DCM_autoconstrain(ds, linear, angular, n1, gns1, ..., n6, gns6, n7)`: the autoconstraining of six lists of
-    /// geometries with two tolerances and a last integer (a `DCM_autocon_result`)
-    DCM_autoconstrain(linear: d = Double, angular: d = Double, n1: i = Param::Count, gns1: p = Param::Nodes('g'),
-        n2: i = Param::Count, gns2: p = Param::Nodes('g'), n3: i = Param::Count, gns3: p = Param::Nodes('g'),
-        n4: i = Param::Count, gns4: p = Param::Nodes('g'), n5: i = Param::Count, gns5: p = Param::Nodes('g'),
-        n6: i = Param::Count, gns6: p = Param::Nodes('g'), n7: i = Param::Int) -> Int;
-    /// `DCM_autodimension(ds)`: the autodimensioning of the model (a `DCM_autodim_status`)
+    /// `DCM_autoconstrain(ds, linear, angular, mask, gns1, n1, ..., gns6, n6)`: the auto-constrain of six lists of
+    /// geometries with two tolerances (a `DCM_autocon_result`). Each count comes after its list: the journal writer of
+    /// `dimension_system::autoconstrain` (0x3b4360) writes the mask, then each list and its count, and
+    /// `DCM2_idimension_system::autoconstrain` (0x2a22d0) keeps each list with the count after it. The bits 1 thru 512
+    /// of the mask select the types of the table at 0xb883a0: `IDENTICAL`, `SYMMETRIC`, `COINCIDENT`, `CONCENTRIC`,
+    /// `PARALLEL`, `PERPENDICULAR`, `TANGENT`, `EQUAL_RADIUS`, `NORMAL`, and `EQUAL_DISTANCE`. The function tries each
+    /// selected type that the geometries of the first list can have. `SYMMETRIC` needs a fourth list, and
+    /// `EQUAL_DISTANCE` a sixth list
+    DCM_autoconstrain(linear: d = Double, angular: d = Double, mask: i = Param::Int, gns1: p = Param::Nodes('g'),
+        n1: i = Param::CountAfter, gns2: p = Param::Nodes('g'), n2: i = Param::CountAfter, gns3: p = Param::Nodes('g'),
+        n3: i = Param::CountAfter, gns4: p = Param::Nodes('g'), n4: i = Param::CountAfter, gns5: p = Param::Nodes('g'),
+        n5: i = Param::CountAfter, gns6: p = Param::Nodes('g'), n6: i = Param::CountAfter) -> Int;
+    /// `DCM_autodimension(ds)`: the autodimensioning of the model (a `DCM_autodim_status`). With no mask of
+    /// `DCM_add_autodimension_mask`, the result is `DCM_AUTODIM_NOT_EVALUATED` with no callback (measured)
     DCM_autodimension() -> Int;
+    /// `DCM_add_autodimension_mask(ds, g_type1, g_type2, d_type, option, n, gns1, gns2, values, gn)`: add a mask that
+    /// tells the auto-dimension which dimensions to propose. The journal writer of
+    /// `dimension_system::add_autodimension_mask` (0x3b33d0) writes the `n` entries of each list, two values of
+    /// `values` (`vector2`), and the g node
+    DCM_add_autodimension_mask(g_type1: i = Enum("DCM_autodim_g_type"), g_type2: i = Enum("DCM_autodim_g_type"),
+        d_type: i = Enum("DCM_autodim_d_type"), option: i = Enum("DCM_autodim_mask_option"), n: i = Param::Count,
+        gns1: p = Param::Nodes('g'), gns2: p = Param::Nodes('g'), values: p = Param::Vector, gn: p = N('g')) -> Void;
     /// `DCM_change_chirality(ds, d, g)` (`change_chirality(d, g, NULL)`): change the side of the dimension on the
     /// geometry (a `DCM_chirality_status`)
     DCM_change_chirality(d: p = N('d'), g: p = N('g')) -> Int;
@@ -491,17 +515,57 @@ calls! {
 }
 
 /// The rows of [`CALLS`] that call a frustum function with no default, which the recording application of
-/// [`crate::frustum`] does not have. Without that function, the original stops the process at the call. Measured on
-/// the original with a model of points and a line: each function calls the frustum function at its first call.
-pub const MISSING_CALLBACKS: &[(&str, &str)] = &[
-    ("DCM_autoconstrain", "automatic_class"),
-    ("DCM_autodimension", "automatic_dimension"),
-    ("DCM_deduce_constraints0", "deduced_constraint"),
-    ("DCM_deduce_constraints1", "deduced_constraint"),
-    ("DCM_deduce_constraints2", "deduced_constraint"),
-    ("DCM_deduce_constraints3", "deduced_constraint"),
-    ("DCM_deduce_constraints4", "deduced_constraint"),
+/// [`crate::frustum`] does not have. Without that function, the original stops the process at the call.
+///
+/// The test host has the fields of auto-constrain, auto-dimension, and deduce (tasks CB.A1 to CB.A12). A scenario
+/// registers them in its `callbacks`, and [`validate_callbacks`] makes sure that it does.
+pub const MISSING_CALLBACKS: &[(&str, &str)] = &[];
+
+/// The fields with no default of auto-constrain: `DCM2_autocon_output_equiv_class` (0x298ee0) calls `automatic_class`,
+/// and `DCM2_dimension::output_auto_constraint` (0x380d40, 0x387bf0) calls the other two.
+const AUTOCON_OUTPUTS: &[&str] = &["automatic_class", "automatic_constraint", "automatic_constraint3"];
+
+/// The fields with no default of auto-dimension: `DCM2_dimension::output_auto_dimension` (0x380ba0) and the directed
+/// form (0x381720).
+const AUTODIM_OUTPUTS: &[&str] = &["automatic_dimension", "automatic_dir_dimension"];
+
+/// The fields with no default of deduce: `DCM2_deduce::output_equivalence_classes` (0x34d660) and
+/// `DCM2_deduce::output_deduced_constraint` (0x34d970).
+const DEDUCE_OUTPUTS: &[&str] = &["deduced_class", "deduced_constraint", "deduced_constraint4"];
+
+/// The rows of [`CALLS`] that can call a frustum function with no default, and these functions. A scenario with a
+/// step `call` of such a row must register each of the functions, because the original stops the process at a call of
+/// a function with no registration (notes, section 12.3). Measured on the original with a model of points and a line:
+/// each row calls one of its functions at its first call.
+pub const NEEDED_CALLBACKS: &[(&str, &[&str])] = &[
+    ("DCM_autoconstrain", AUTOCON_OUTPUTS),
+    ("DCM_autodimension", AUTODIM_OUTPUTS),
+    ("DCM_deduce_constraints0", DEDUCE_OUTPUTS),
+    ("DCM_deduce_constraints1", DEDUCE_OUTPUTS),
+    ("DCM_deduce_constraints2", DEDUCE_OUTPUTS),
+    ("DCM_deduce_constraints3", DEDUCE_OUTPUTS),
+    ("DCM_deduce_constraints4", DEDUCE_OUTPUTS),
 ];
+
+/// Make sure that a scenario with a step `call` of `function` registers each frustum function of [`NEEDED_CALLBACKS`]
+/// for it. `registers(name)` tells if the scenario registers the field `name`. O(n) in the rows.
+///
+/// # Errors
+///
+/// If the scenario does not register a function of the row. The error names the functions to add to `callbacks`.
+pub fn validate_callbacks(function: &str, registers: impl Fn(&str) -> bool) -> Result<(), Error> {
+    let Some((_, needed)) = NEEDED_CALLBACKS.iter().find(|(name, _)| *name == function) else {
+        return Ok(());
+    };
+    let missing: Vec<&str> = needed.iter().copied().filter(|name| !registers(name)).collect();
+    if missing.is_empty() {
+        return Ok(());
+    }
+    Err(Error::new(format!(
+        "the step call of {function} needs the frustum functions {missing:?}, which have no default: the original \
+         stops the process at a call of one of them. Add them to the \"callbacks\" of the scenario"
+    )))
+}
 
 /// Return the frustum function with no default that a call of `function` needs and that [`crate::frustum`] does not
 /// have, or `None`. Refer to [`MISSING_CALLBACKS`]. O(n) in the list.
@@ -597,6 +661,7 @@ pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error
             (Param::Doubles, Arg::Doubles(_))
             | (Param::Matrix, Arg::Matrix(_))
             | (Param::Matrices, Arg::Matrices(_)) => true,
+            (Param::Vector, Arg::Doubles(values)) => matches!(values.len(), 0 | 2),
             _ => false,
         };
         if !agrees {
@@ -608,26 +673,46 @@ pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error
     validate_lengths(spec, args)
 }
 
-/// Make sure that each count of the row `spec` is before a list, and that each list with no count before it has the
-/// length of the list of the last count: the function reads that number of entries from it. O(n) in the parameters.
+/// Make sure that each count of the row `spec` is before a list, that each count after its list ([`Param::CountAfter`])
+/// is after a list, and that each other list with no count before it has the length of the list of the last count: the
+/// function reads that number of entries from it. O(n) in the parameters.
 fn validate_lengths(spec: &CallSpec, args: &[Arg]) -> Result<(), Error> {
     let mut args = args.iter();
     let mut counted: Option<usize> = None;
     let mut after_count = false;
-    for param in spec.params {
+    let mut after_list = false;
+    for (index, param) in spec.params.iter().enumerate() {
         if *param == Param::Count {
             after_count = true;
             continue;
         }
-        let Some(arg) = param.takes_argument().then(|| args.next()).flatten() else {
+        if *param == Param::CountAfter {
+            if !after_list || after_count {
+                return Err(Error::new(format!(
+                    "the row of {} in CALLS has a count after its list that is not after a list. Correct the row",
+                    spec.name
+                )));
+            }
+            after_list = false;
+            continue;
+        }
+        let taken = param.takes_argument().then(|| args.next()).flatten();
+        let Some(arg) = taken.filter(|_| *param != Param::Vector) else {
             if after_count {
                 return Err(Error::new(format!(
                     "the row of {} in CALLS has a count that is not before a list. Correct the row",
                     spec.name
                 )));
             }
+            after_list = false;
             continue;
         };
+        after_list = arg.list_length().is_some();
+        if after_list && spec.params.get(index + 1) == Some(&Param::CountAfter) {
+            // The count after the list is the length of this list.
+            after_count = false;
+            continue;
+        }
         match (arg.list_length(), after_count) {
             (Some(length), true) => counted = Some(length),
             (Some(length), false) if counted.is_some_and(|count| count != length) => {
@@ -751,9 +836,15 @@ pub fn prepare(
         outputs: Vec::new(),
     };
     let mut next = args.iter().peekable();
+    let mut previous: Option<&Arg> = None;
     for param in spec.params {
-        if *param == Param::Count {
-            let count = next.peek().and_then(|arg| arg.list_length()).unwrap_or(0);
+        if matches!(param, Param::Count | Param::CountAfter) {
+            let list = if *param == Param::Count {
+                next.peek().copied()
+            } else {
+                previous
+            };
+            let count = list.and_then(Arg::list_length).unwrap_or(0);
             let count = c_int::try_from(count).map_err(|_| format!("the list of {count} entries is too long"))?;
             prepared.words.push(Word::I(count));
             prepared.inputs.push(Value::Int(count.into()));
@@ -767,6 +858,7 @@ pub fn prepare(
             .next()
             .ok_or_else(|| format!("{} has too few arguments", spec.name))?;
         prepared.input(*param, arg, node, value)?;
+        previous = Some(arg);
     }
     Ok(prepared)
 }
@@ -819,7 +911,7 @@ impl Prepared {
                 self.inputs.extend(ids.iter().map(|id| Value::App(*id)));
                 self.pointers(ids.iter().map(|id| app_pointer(*id)).collect());
             }
-            (Param::Doubles, Arg::Doubles(values)) => {
+            (Param::Doubles | Param::Vector, Arg::Doubles(values)) => {
                 self.inputs.push(Value::doubles(values));
                 self.doubles(values.clone());
             }
@@ -1076,11 +1168,34 @@ mod tests {
         assert!(validate("DCM_check_type", &check("DCM_DISTANCE"), &model).is_ok());
         assert!(validate("DCM_check_type", &check("NO_SUCH_TYPE"), &model).is_err());
         let deduce = [Arg::F64(1e-6), Arg::Int(0), Arg::Enum(EnumValue::Int(0))];
-        let error = validate("DCM_deduce_constraints0", &deduce, &model).unwrap_err();
-        assert!(error.to_string().contains("deduced_constraint"), "{error}");
-        assert_eq!(missing_callback("DCM_autodimension"), Some("automatic_dimension"));
+        assert!(validate("DCM_deduce_constraints0", &deduce, &model).is_ok());
+        assert_eq!(missing_callback("DCM_autodimension"), None);
         assert_eq!(missing_callback("DCM_help_point"), None);
         assert!(MISSING_CALLBACKS.iter().all(|(name, _)| find(name).is_some()));
+    }
+
+    #[test]
+    fn a_call_needs_the_registration_of_its_frustum_functions_with_no_default() {
+        let error = validate_callbacks("DCM_deduce_constraints0", |name| name == "deduced_class").unwrap_err();
+        let text = error.to_string();
+        assert!(
+            text.contains("deduced_constraint")
+                && text.contains("deduced_constraint4")
+                && !text.contains("\"deduced_class\""),
+            "{text}"
+        );
+        assert!(validate_callbacks("DCM_deduce_constraints4", |name| DEDUCE_OUTPUTS.contains(&name)).is_ok());
+        assert!(validate_callbacks("DCM_autodimension", |_| false).is_err());
+        assert!(validate_callbacks("DCM_help_point", |_| false).is_ok());
+        for (function, needed) in NEEDED_CALLBACKS {
+            assert!(find(function).is_some(), "{function} has no row");
+            assert!(
+                needed.iter().all(|name| crate::frustum::CALLBACKS
+                    .iter()
+                    .any(|info| info.name == *name && info.optional)),
+                "the test host has no optional callback for each of {needed:?}"
+            );
+        }
     }
 
     #[test]
@@ -1246,5 +1361,45 @@ mod tests {
         assert_eq!(prepared.buffer_count(), 3);
         assert_eq!(returned_value(Returned::Int(4), &mut value), Some(Value::Int(4)));
         assert_eq!(returned_value(Returned::Void, &mut value), None);
+    }
+
+    #[test]
+    fn a_count_after_its_list_is_the_length_of_the_previous_list() {
+        let spec = find("DCM_autoconstrain").unwrap();
+        let mut node = |id: u32, _: char| Ok(app_pointer(id));
+        let mut value = |pointer: *const c_void| Value::App(crate::model::app_id(pointer).unwrap_or(0));
+        let lists = [vec![1, 2, 3], vec![], vec![4], vec![], vec![], vec![]];
+        let mut args = vec![Arg::F64(1e-3), Arg::F64(1e-3), Arg::Int(1023)];
+        args.extend(lists.iter().map(|ids| Arg::Nodes(ids.clone())));
+        let prepared = prepare(spec, &args, &mut node, &mut value).unwrap();
+        let words: Vec<String> = prepared
+            .words()
+            .iter()
+            .map(|word| match word {
+                Word::I(count) => count.to_string(),
+                Word::D(_) => "d".to_owned(),
+                Word::P(pointer) if pointer.is_null() => "null".to_owned(),
+                Word::P(_) => "list".to_owned(),
+            })
+            .collect();
+        assert_eq!(
+            words,
+            [
+                "d", "d", "1023", "list", "3", "null", "0", "list", "1", "null", "0", "null", "0", "null", "0"
+            ]
+        );
+        assert_eq!(
+            prepared.inputs[3..7],
+            [Value::App(1), Value::App(2), Value::App(3), Value::Int(3)]
+        );
+        const WRONG: CallSpec = CallSpec {
+            name: "wrong",
+            params: &[Param::Int, Param::CountAfter],
+            classes: &[Class::Int, Class::Int],
+            ret: Ret::Void,
+            invoke: no_call,
+        };
+        let error = validate_lengths(&WRONG, &[Arg::Int(1)]).unwrap_err();
+        assert!(error.to_string().contains("not after a list"), "{error}");
     }
 }

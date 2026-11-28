@@ -26,6 +26,7 @@
 pub use dcm_types::ffi::{DCM_frustum_functions, DCM_maths_frustum_functions};
 
 pub mod app;
+pub mod automatic;
 pub mod groups;
 
 #[path = "generated/fields.rs"]

@@ -1,0 +1,29 @@
+{
+  "name": "cb_autodim",
+  "description": "CB.A1 to CB.A4: the auto-dimension, through the step call. DCM_autodimension needs a solved model, thus the first solve moves the point 6. Two masks of DCM_add_autodimension_mask ask for the distances from the points and for the directed distances between points with the direction (1, 0). The point 2 gives -1 to autodim_weight, thus the original proposes no distance of the point 2. The point 2 gives 2 to autodim_dir_weight, thus its directed distances come first. automatic_dimension and automatic_dir_dimension give the proposed dimensions, and DCM_autodimension gives DCM_AUTODIM_COMPLETED.",
+  "callbacks": ["autodim_weight", "autodim_dir_weight", "automatic_dimension", "automatic_dir_dimension"],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0], "answers": { "autodim_weight": -1, "autodim_dir_weight": 2 } },
+    { "id": 3, "line": { "point": [0.0, 6.0], "direction": [1.0, 0.0] } },
+    { "id": 5, "point": [20.0, 0.0] },
+    { "id": 6, "point": [24.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 7, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [5, 6] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 1 },
+    { "op": "fix", "id": 5 },
+    { "op": "re_evaluate" },
+    { "op": "call", "function": "DCM_add_autodimension_mask", "args": [ { "enum": "DCM_ADG_POINT" }, { "enum": "DCM_ADG_ALL" },
+      { "enum": "DCM_ADD_DISTANCE" }, { "enum": "DCM_ADM_ALL" }, { "nodes": [] }, { "nodes": [] }, { "doubles": [] }, "null" ] },
+    { "op": "call", "function": "DCM_add_autodimension_mask", "args": [ { "enum": "DCM_ADG_POINT" }, { "enum": "DCM_ADG_POINT" },
+      { "enum": "DCM_ADD_DIRECTED_PARALLEL" }, { "enum": "DCM_ADM_ALL" }, { "nodes": [] }, { "nodes": [] },
+      { "doubles": [1.0, 0.0] }, "null" ] },
+    { "op": "call", "function": "DCM_autodimension", "args": [] },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

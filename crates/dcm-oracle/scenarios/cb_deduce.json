@@ -1,0 +1,33 @@
+{
+  "name": "cb_deduce",
+  "description": "CB.A10 to CB.A12: the deduce of constraints, through the step call, with the tolerances 0.001. DCM_deduce_constraints0 with DCM_PARALLEL gives the class of the three lines 1, 2, and 3 to deduced_class. With DCM_COINCIDENT, it gives the fixed point 6 on the line 1 to deduced_constraint. DCM_deduce_constraints1 and 2 give the parallel pairs of the line 1. DCM_deduce_constraints3 gives the points 4 and 5 symmetric about the line 1 (the axis is the first geometry). DCM_deduce_constraints4 gives the equal distances 9-10 and 11-12 to deduced_constraint4. The solve then moves the point 7.",
+  "callbacks": ["deduced_class", "deduced_constraint", "deduced_constraint4"],
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 2.0], "direction": [1.0, 0.0001] } },
+    { "id": 3, "line": { "point": [0.0, 5.0], "direction": [1.0, 0.0] } },
+    { "id": 4, "point": [1.0, 1.0] },
+    { "id": 5, "point": [1.0, -1.00001] },
+    { "id": 6, "point": [4.0, 0.0] },
+    { "id": 7, "point": [8.0, 3.0] },
+    { "id": 9, "point": [0.0, 10.0] },
+    { "id": 10, "point": [3.0, 10.0] },
+    { "id": 11, "point": [0.0, 12.0] },
+    { "id": 12, "point": [3.00001, 12.0] }
+  ],
+  "dimensions": [
+    { "id": 8, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [6, 7] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 6 },
+    { "op": "call", "function": "DCM_deduce_constraints0", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_PARALLEL" } ] },
+    { "op": "call", "function": "DCM_deduce_constraints0", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_COINCIDENT" } ] },
+    { "op": "call", "function": "DCM_deduce_constraints1", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_PARALLEL" }, { "node": 1 } ] },
+    { "op": "call", "function": "DCM_deduce_constraints2", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_PARALLEL" }, { "node": 1 }, { "node": 3 } ] },
+    { "op": "call", "function": "DCM_deduce_constraints3", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_SYMMETRIC" }, { "node": 1 }, { "node": 4 }, { "node": 5 } ] },
+    { "op": "call", "function": "DCM_deduce_constraints4", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "enum": "DCM_EQUAL_DISTANCE" }, { "node": 9 }, { "node": 10 }, { "node": 11 }, { "node": 12 } ] },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

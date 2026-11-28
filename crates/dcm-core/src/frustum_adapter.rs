@@ -24,6 +24,8 @@ use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStat
 use dcm_types::handles::AnyNode;
 use dcm_types::{AppPtr, ffi, texts};
 
+mod automatic;
+
 /// The comment of a call of a default function (69 functions of `frus_app.cpp` hold the text).
 pub const DEFAULT_COMMENT: &str = "No function registered - using default.";
 
