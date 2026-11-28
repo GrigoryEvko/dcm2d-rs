@@ -32,6 +32,25 @@ fn satisfied(a: Shape, b: Shape, kind: DType, value: f64) -> bool {
     s.d_node_satisfied(d)
 }
 
+/// The test of the angle step handler (0x9d4f60): a stepper needs a help object in the partition and an ANGLE whose
+/// value is π/4 or more from its measure (`map_into_range` of the measure into the range of the value ± π).
+#[test]
+fn an_angle_far_from_its_value_needs_the_angle_steps_only_with_a_help_object() {
+    let x = Shape::Line([0.0, 0.0], [1.0, 0.0]);
+    let (mut s, d) = model(x, Shape::Line([0.0, 0.0], [0.0, 1.0]), DType::Angle, 0.0);
+    s.globals.apply_state = ApplyState(0);
+    let p = s.partition_of_d(d);
+    assert!(!s.angle_steps_needed(p), "no help object");
+    s.d_nodes[d].data.vectors[0] = crate::model::help_vector::VectorEnd::new(crate::model::kinds::GeometryKind::LINE);
+    assert!(s.d_nodes[d].data.vectors[0].is_some());
+    assert!(s.angle_steps_needed(p), "π/2 from the value 0");
+    let (mut s, d) = model(x, Shape::Line([0.0, 0.0], [1.0, 0.3]), DType::Angle, 0.0);
+    s.globals.apply_state = ApplyState(0);
+    s.d_nodes[d].data.vectors[0] = crate::model::help_vector::VectorEnd::new(crate::model::kinds::GeometryKind::LINE);
+    let p = s.partition_of_d(d);
+    assert!(!s.angle_steps_needed(p), "0.29 from the value 0");
+}
+
 #[test]
 fn a_distance_of_two_points_compares_the_magnitudes_with_l() {
     let (p, q) = (Shape::Point([0.0, 0.0]), Shape::Point([3.0, 4.0]));
