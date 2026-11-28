@@ -16,6 +16,9 @@
 //! `symmetry_bond` runs one time (no walk through an identity). Each result is 0. A probe of each branch in the port
 //! (all scenarios of `tests/port.rs`) sees only these branches and the handler branch of `class_number` (two times in
 //! `b4_comsol` and in `j1_b4_journal`, from reading, with the agreement of each callback).
+//!
+//! In the calls of `sym_sym_ladder` (the module `symmetry_sym_sym`), `is_centre_on_line` also walks through the
+//! bonds with the CONCENTRIC property: in `x2_comsol_mirror` from a point to two other points of its identity class.
 
 use std::collections::HashSet;
 

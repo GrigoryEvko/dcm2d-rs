@@ -15,9 +15,11 @@
 //!   symmetry: the star itself. The ends are two points or two lines, and the axis is a line.
 //! - 2367 generated models with a SYMMETRIC constraint (both profiles, 2101 with a call of `sym_sym_ladder` and 2032
 //!   with a call of `prune_centre_part_symmetries`): the COMSOL models and most CAD models give the same calls, and
-//!   no act. A sample of 40 models (the 8 COMSOL models of the class "agree" that reach the
-//!   rules, `cad` 132, `comsol` 13512, and 30 random models) gives the same branches. Only `comsol` 13512 has a point
-//!   with two symmetries, and its second symmetry gives no rung.
+//!   no act. A sample of 39 models (the 8 COMSOL models of the class "agree" that reach the rules, `cad` 132,
+//!   `comsol` 13512, and 29 random models) gives the same branches. Only `comsol` 13512 has a point with two
+//!   symmetries, and its second symmetry gives no rung.
+//! - The 67 COMSOL models of the class "agree" with a SYMMETRIC constraint stay in the class "agree" with the port of
+//!   this module.
 //! - Nine CAD models (3141, 4878, 593, 5905, 7913, 12245, 12348, 12848, and 15946) have rungs that pass the class
 //!   tests of `sym_sym_ladder` (the call of `concentric` at 0xa940e5). The first pass (`self_symmetric` of gact
 //!   gives 1), the self symmetry of goth, and a second axis of goth with the class of the axis of gact select these
@@ -119,9 +121,9 @@ impl<F: Application> System<F> {
     /// step 5, and the second branch with the axis of a second symmetry give rungs whose class tests give no next
     /// bond.
     ///
-    /// Measured with `gdb` (the 6 recorded scenarios and 40 generated models, 554 calls): the identity classes of
-    /// gact and goth are different (for example 7 and 6, the axis 2, in `b4_comsol`). Each end has one active
-    /// symmetry (the star itself), except in `comsol` 13512 (A of 2 bonds and B of 1, or A of 1 and B of 2).
+    /// Measured with `gdb` (554 calls in the 39 models of the sample, and the 6 recorded scenarios): the identity
+    /// classes of gact and goth are different (for example 7 and 6, the axis 2, in `b4_comsol`). Each end has one
+    /// active symmetry (the star itself), except in `comsol` 13512 (A of 2 bonds and B of 1, or A of 1 and B of 2).
     /// `self_symmetric` gives 0 in each call of the step 4 and of the step 5. The bond of B with the class of X is
     /// the bond of the star itself, thus X is the axis, and the first class test gives the next bond. In `comsol`
     /// 13512, the second symmetry of gact finds no bond of B, and `symmetric_with` gives 0. In `x2_comsol_mirror`,
@@ -294,10 +296,10 @@ impl<F: Application> System<F> {
     /// 0x5e5290, not negative) of the two ends divided by 2n + 1 (n from the system +2696, +36), plus 50, 40, or 28
     /// minus the geometry type, thus more than −1. Thus the step 4 does nothing.
     ///
-    /// Measured with `gdb` (the 6 recorded scenarios and 40 generated models, 399 calls with `a4` true): gact and
-    /// goth are points, and the step 2 gives one candidate, the star itself (the rates 28.19 thru 50.43). In 22 CAD
-    /// models (for example 132), gact has a CONCENTRIC bond to an ellipse, and the ellipse has no SYMMETRY bond (the
-    /// call at 0xa921a5 and no call at 0xa921cb).
+    /// Measured with `gdb` (399 calls with `a4` true in the 39 models of the sample, and the 6 recorded scenarios):
+    /// gact and goth are points, and the step 2 gives one candidate, the star itself (the rates 28.19 thru 50.43). In
+    /// 22 CAD models (for example 132), gact has a CONCENTRIC bond to an ellipse, and the ellipse has no SYMMETRY bond
+    /// (the call at 0xa921a5 and no call at 0xa921cb).
     ///
     /// # Panics
     ///
