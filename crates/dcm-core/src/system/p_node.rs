@@ -92,6 +92,9 @@ pub const APPLICATION: u32 = 0x1;
 /// Bit 1 of the flag word +184: `initialise` (0x856fd0) clears it. `last_evaluation_type` (0x6971d0) gives it for a
 /// partially incremental evaluation.
 pub const INCREMENTAL: u32 = 0x2;
+/// Bit 2 of the flag word +184: `mark_effectively_fixed_p_nodes` (0x855c00) sets it on two p nodes of a curve with the
+/// same equal parameter, if a perpendicular line with a fixed set holds them.
+pub const EFFECTIVELY_FIXED: u32 = 0x4;
 /// Bit 3 of the flag word +184: `parameter_node` (0x8577a0) sets it at its end.
 pub const ASKED: u32 = 0x8;
 /// Bit 4 of the flag word +184: `fix` (0x854840) of a node with no application bit sets it for the fixed state 0.
