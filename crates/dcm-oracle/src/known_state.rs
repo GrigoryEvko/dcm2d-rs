@@ -29,7 +29,7 @@
 //! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
-//! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4 (removed) |
+//! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4, then 6 (removed) |
 //! | [`SPLIT_MARKER_COMPUTE`] | 4 |
 //! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
@@ -142,16 +142,18 @@
 //!   (0x414b30, from `initialise` in `make_eqd_and_merge`) measures each d node with a handler (+288) and gives it
 //!   the measure with `DCM2_dimension_data::set_value` (0x3849a0). The port does it
 //!   (`System::activate_internal_distance_value`), and the 8 rows went away.
-//! - 2 rows of `EQUAL_DISTANCE_EFFECTIVE_VALUE` in `x2_comsol_polygon` after the step 362, and 2 rows of the same
-//!   cause in `x2_comsol_mirror` after the step 960 (task B.4, part s): the value (+48) of an internal distance (the
-//!   original the value of the equal size, the port the length of `activate`). Measured with a `gdb` watchpoint on the
-//!   value: `DCM2_equal_distance_handler::effective_value` (0x46edb0, slot 156 from `DCM2_d_node::load_into_bond`)
-//!   gives the two internal distances the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0, the
-//!   return address 0x46eea1). In `x2_comsol_mirror` the two writes of 0x3fe8000000000000 come from the two-bond s
-//!   index of the points cn 4 and cn 6 at the abort count 3787. The port of 0x46edb0 (task B.4, part r) removed the 4
-//!   rows: the loader of a bond writes the size into the internal distances (`System::load_into_bond_writes` of
-//!   `dcm-core`). Then `x2_comsol_polygon` goes through the step 538, and the 4 rows of [`SPLIT_MARKER_COMPUTE`] show
-//!   (2 for each variant).
+//! - 2 rows of `EQUAL_DISTANCE_EFFECTIVE_VALUE` in `x2_comsol_polygon` after the step 362, 2 rows of the same cause
+//!   in `x2_comsol_mirror` after the step 960 (task B.4, part s), and 2 rows in `g1_internal_equal_support_bond`
+//!   after the step 748 (task T.3, part a): the value (+48) of an internal distance (the original the value of the
+//!   equal size, the port the length of `activate`). Measured with a `gdb` watchpoint on the value:
+//!   `DCM2_equal_distance_handler::effective_value` (0x46edb0, slot 156 from `DCM2_d_node::load_into_bond`) gives the
+//!   two internal distances the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0, the return
+//!   address 0x46eea1). In `x2_comsol_mirror` the two writes of 0x3fe8000000000000 come from the two-bond s index of
+//!   the points cn 4 and cn 6 at the abort count 3787. In the eighth solve of `g1_internal_equal_support_bond`,
+//!   `activate` (0x414c78) writes 0x40037b34b610ed0a, and `effective_value` then writes 0x40039b95be081f51. The port of
+//!   0x46edb0 (task B.4, part r) removed the 6 rows: the loader of a bond writes the size into the internal distances
+//!   (`System::load_into_bond_writes` of `dcm-core`). Then `x2_comsol_polygon` goes through the step 538, and the 4
+//!   rows of [`SPLIT_MARKER_COMPUTE`] show (2 for each variant).
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and

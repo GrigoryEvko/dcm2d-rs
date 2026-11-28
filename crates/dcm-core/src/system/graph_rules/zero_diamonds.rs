@@ -44,6 +44,10 @@ const SET_BITS: u32 = 0x0400_0380;
 const RADIUS_TYPE_BITS: u32 = 0x404;
 /// The readout bit of the dimension data flags (byte +122, bit 0x40) of `DCM2_dm_best_dimension_points` (0x390540)
 const DATA_READOUT: u32 = 0x40_0000;
+/// The type bits (+28) of a node that `radius_implies_pp_distance` (0x371fa0) does not take as a radial node
+const PARAMETRIC_TYPE_BITS: u32 = 0x000D_0070;
+/// The depth of the identity walk of `radius_implies_pp_distance` (0x371fa0): the node and three identicals
+const RADIAL_WALK_DEPTH: usize = 4;
 
 /// A triple of `DCM2_zero_diamonds` (`DCM2_g_triple`, 16 bytes): two bonds of one middle line. `g_start` (0x368c80) is
 /// the node at the other end of `first`, `g_middle` (0x368cb0) is the node of `first`, and `g_end` (0x368c90) is the
@@ -478,6 +482,7 @@ impl<F: Application> System<F> {
     /// - For a diamond on the good stacks (step 3): task G.7.
     /// - For `implied_pp_min_dist_core` with two diamonds or more: task G.7. Its result decides only the order of the
     ///   diamonds on the stacks, thus with one diamond the port does not calculate it and takes `LABEL_17`, as measured.
+    ///   But its radius tests can ask a callback: refer to [`Self::radius_tests_of_the_core`].
     fn order_stacks(&mut self, zd: &mut ZeroDiamonds) {
         let total = zd.stacks[0].len();
         let mut later: [Vec<Id<Bond>>; 4] = Default::default();
@@ -528,6 +533,99 @@ impl<F: Application> System<F> {
                 "implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) of two zero diamonds or more comes with \
                  task G.7"
             );
+            self.radius_tests_of_the_core(s, e);
+        }
+    }
+
+    /// The two radius tests of `implied_pp_distance(S, E, M1, M2, null)` (0x3768e0), which
+    /// `implied_pp_min_dist_core(S, E, M1, M2, null)` (0x377720, from order_stacks at 0x377c39) calls if the two fixed
+    /// sets do not decide the result. The first test is `radius_implies_pp_distance(S, E)`, and the sixth test is
+    /// `radius_implies_pp_distance(E, S)` (0x371fa0). O(b⁴) in the bonds of the identity walk.
+    ///
+    /// A test with no node ([`Self::radius_implied_node`]) gives 0 with no callback. With the node c, the result is
+    /// `2 − implied_non_zero_radius(c)` (0x368190), which is not 0, thus `implied_pp_distance` stops. For c of the type 3,
+    /// `implied_non_zero_radius` gives 1 with no callback. For a circle (the type 2 or 12), it asks geometry slot 472
+    /// (`allow_zero_radius`, 0x5b16d0), and thus the frustum function `circle_allow_zero_radius`.
+    ///
+    /// Measured with `gdb` in the generated model of the seed 79505 (the scenario `g1_radius_implied_distance`): after
+    /// 250 aborts, `order_stacks` calls `implied_pp_distance` (0x377c39 and 0x37690a), and `implied_non_zero_radius`
+    /// of the circle 1 asks `circle_allow_zero_radius` (0x55d2a0). In the model, the point 2 is on the circle 1, and
+    /// the point 6 is its centre (a CONCENTRIC). The port stops at the same entry of the log.
+    ///
+    /// # Panics
+    ///
+    /// For a circle c: `implied_non_zero_radius` and the other tests of the core (`fixed_set`,
+    /// `implied_pp_min_dist_test1` at 0x371800, `fixed_path_implies_pp_distance` at 0x370cd0,
+    /// `zero_diamond_misc_case_11` at 0x372720, and `effectively_distanced_via_coi_lines` at 0x374980) come with task
+    /// G.7. The port does not know if the original gets to the radius test, thus each such c is a stop.
+    fn radius_tests_of_the_core(&self, s: Id<GNode>, e: Id<GNode>) {
+        for (a1, a2) in [(s, e), (e, s)] {
+            let Some(c) = self.radius_implied_node(a1, a2) else {
+                continue;
+            };
+            assert!(
+                !matches!(self.geometry(c).kind.0, 2 | 12),
+                "implied_non_zero_radius (0x368190) of a circle in radius_implies_pp_distance (0x371fa0) of \
+                 implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) comes with task G.7"
+            );
+            return;
+        }
+    }
+
+    /// The node c of `DCM2_pp_distanced_checker::radius_implies_pp_distance(a1, a2, null)` (0x371fa0): the other node
+    /// of the first radial bond of `a1` from the top of the stack ([`Self::radial_bonds`]) that is concentric to `a2`
+    /// (`DCM2_g_node::concentric`, 0x48d0f0). `None` gives the result 0. O(b⁴) in the bonds of the identity walk.
+    ///
+    /// The checker keeps the stack of each identity class (+1168). The port makes the stack again for each test. The
+    /// two can differ only if two nodes of one class have tests in the same checker, and one diamond (the only case of
+    /// [`Self::order_stacks`] with the core) has no such pair.
+    pub(crate) fn radius_implied_node(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<GNode>> {
+        let mut stack = Vec::new();
+        self.radial_bonds(a1, None, 1, &mut stack);
+        stack
+            .into_iter()
+            .rev()
+            .map(|h| self.other_node(h))
+            .find(|&c| self.concentric(a2, c))
+    }
+
+    /// The radial bonds of the stack of `radius_implies_pp_distance` (0x371fa0), in the push order: the walk of the
+    /// active bonds of `g` in the sequence of the list. `from` is the identity d node of the walk to `g`, and
+    /// `depth` is 1 for the node of the test. O(b⁴) in the bonds.
+    ///
+    /// The walk skips the d node `from`. It goes on through each other identity d node (bit 0 of d +296,
+    /// `identity_dnode` at 0x5ead40) to the other node. It pushes each other bond of a COINCIDENT (+236 is 6) to a node
+    /// of the type 2, 3, or 12 with no type bit of 0xD0070 (+28), if the identity class (+144) of `g` is not more than 0
+    /// or is not the class of that node.
+    ///
+    /// # Panics
+    ///
+    /// For an identity d node of the fourth node of the walk: `store_all_active<DCM2_pp_coi_to_radial>` comes with task
+    /// G.7.
+    fn radial_bonds(&self, g: Id<GNode>, from: Option<Id<DNode>>, depth: usize, stack: &mut Vec<Id<Bond>>) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                assert!(
+                    depth < RADIAL_WALK_DEPTH,
+                    "store_all_active<DCM2_pp_coi_to_radial> of radius_implies_pp_distance (0x371fa0) comes with task \
+                     G.7"
+                );
+                self.radial_bonds(other, Some(d), depth + 1, stack);
+                continue;
+            }
+            let kind = self.geometry(other).kind;
+            let radial = self.d_nodes[d].kind == ConstraintKind::COINCIDENT
+                && kind.type_bit() & PARAMETRIC_TYPE_BITS == 0
+                && matches!(kind.0, 2 | 3 | 12);
+            if radial && (class <= 0 || class != self.g_nodes[other].identity_class) {
+                stack.push(h);
+            }
         }
     }
 
@@ -954,6 +1052,62 @@ mod tests {
         s.g_nodes[g[3]].identity_class = 3;
         let zd = s.find_zero_diamonds(&g);
         assert!(zd.stacks.iter().all(Vec::is_empty));
+    }
+
+    /// The radial shape of the seed 79505: the circle 1, the point 2 on the circle, the point 3 at its centre (a
+    /// CONCENTRIC, with the same concentric class +152), and the point 4 with an identity COINCIDENT to the point 2.
+    fn radial() -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        let shapes = [
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([1.0, 0.0]),
+        ];
+        for (a, shape) in (1..).zip(shapes) {
+            s.app.shapes.insert(a, shape);
+        }
+        let g: Vec<_> = (1..=4).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pairs = [
+            (10, DType::Coincident, g[1], g[0]),
+            (11, DType::Concentric, g[2], g[0]),
+            (12, DType::Coincident, g[3], g[1]),
+        ];
+        let mut d = Vec::new();
+        for (a, kind, x, y) in pairs {
+            s.app.dimensions.insert(a, (kind, 0.0));
+            d.push(s.add_d(AppPtr::from_addr(a), x, y).expect("a constraint"));
+            s.activate(d[d.len() - 1]);
+        }
+        s.d_nodes[d[2]].flags |= super::D_IDENTITY;
+        for (&x, class) in g.iter().zip([1, 2, 3, 2]) {
+            s.g_nodes[x].identity_class = class;
+        }
+        for &x in &[g[0], g[2]] {
+            s.g_nodes[x].classes[1] = 4;
+        }
+        (s, g)
+    }
+
+    #[test]
+    fn the_radius_test_finds_the_circle_of_a_radial_coincident() {
+        let (mut s, g) = radial();
+        assert_eq!(s.radius_implied_node(g[1], g[2]), Some(g[0]));
+        assert_eq!(s.radius_implied_node(g[2], g[1]), None, "a CONCENTRIC is not radial");
+        assert_eq!(
+            s.radius_implied_node(g[3], g[2]),
+            Some(g[0]),
+            "through the identity d node"
+        );
+        s.g_nodes[g[1]].identity_class = 1;
+        assert_eq!(s.radius_implied_node(g[1], g[2]), None, "the same identity class");
+    }
+
+    #[test]
+    #[should_panic(expected = "implied_non_zero_radius (0x368190) of a circle in radius_implies_pp_distance")]
+    fn the_radius_test_of_a_circle_asks_the_callback() {
+        let (s, g) = radial();
+        s.radius_tests_of_the_core(g[2], g[1]);
     }
 
     #[test]
