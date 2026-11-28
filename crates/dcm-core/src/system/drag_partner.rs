@@ -109,11 +109,14 @@ impl<F: Application> System<F> {
         self.d_nodes[d].flags |= D_DRAG_CONSTRUCTION;
     }
 
-    /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line with a line partner (the type 1) and for a
-    /// circle with a point partner (the type 0), with `a2`. The result is the partner. O(b) in the bonds of the node.
+    /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line with a line partner (the type 1), and for a
+    /// line or a circle with a point partner (the type 0), with `a2`. The result is the partner. O(b) in the bonds of
+    /// the node.
     ///
     /// 1. The partner: a new `DCM2_line` (0x5c9c10) with slot 169 (`value(true)`) and slot 172 (`direction(true,
-    ///    true)`) of the line, or a new `DCM2_point` with slot 169 (the centre) of the circle, in the present view. Its
+    ///    true)`) of the line, a new `DCM2_point` at slot 51 plus slot 52 (`line_base_point(true)` plus
+    ///    `line_direction(true, true)`) of a line, or a new `DCM2_point` with slot 169 (the centre) of the circle, in
+    ///    the present view. Its
     ///    geometry is internal (+32 is 0) and has no application pointer. The g node constructor (0x5e4ee0, a6 = 1)
     ///    puts the partner at the head of the unknown list (+56), and `make_geometry_data` takes the geometry with the
     ///    next creation number.
@@ -130,7 +133,8 @@ impl<F: Application> System<F> {
     /// 1. `make_constraint(line, partner, COINCIDENT, +144, null, 0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), then
     ///    slot 253 of the COINCIDENT ([`Self::add_implied_parallel`]). The PARALLEL gets the drag construction bit and
     ///    slot 125.
-    /// 2. The splittable state 2, and the identity class (+144) and the parallel class (+148) of the line.
+    /// 2. For a line partner: the splittable state 2, and the identity class (+144) and the parallel class (+148) of
+    ///    the line. For a point partner: the identity class +2508 + 1 and the concentric class (+152) +2512 + 1.
     /// 3. The COINCIDENT gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
     ///
     /// Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the satisfied cache and the exciting cache
@@ -149,7 +153,8 @@ impl<F: Application> System<F> {
         let own = self.geometry(g).kind;
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
-            line || (kind == GeometryKind::POINT && matches!(own, GeometryKind::CIRCLE | GeometryKind::POINT)),
+            line || (kind == GeometryKind::POINT
+                && matches!(own, GeometryKind::CIRCLE | GeometryKind::POINT | GeometryKind::LINE)),
             "make_drag_partner (0x432c20) of the geometry type {} with the partner type {} comes with task K.5",
             own.0,
             kind.0
@@ -172,6 +177,13 @@ impl<F: Application> System<F> {
                 point,
                 direction: source.direction(&view),
             }
+        } else if own == GeometryKind::LINE {
+            // The point partner of a line: slot 52 (`line_direction(true, true)`), then slot 51
+            // (`line_base_point(true)`), and the sum of the two.
+            let direction = source.line_direction(&view, true, true);
+            GeometryValue::Point {
+                position: source.line_base_point(&view) + direction,
+            }
         } else {
             GeometryValue::Point {
                 position: source.value(&view),
@@ -192,7 +204,7 @@ impl<F: Application> System<F> {
         if !a2 {
             return partner;
         }
-        if !line {
+        if own != GeometryKind::LINE {
             self.concentric_drag_partner(g, partner, list);
             return partner;
         }
@@ -200,10 +212,19 @@ impl<F: Application> System<F> {
         if let Some(parallel) = self.add_implied_parallel(coincident, list) {
             self.set_drag_construction(parallel);
         }
-        self.set_splittable_state(partner, SPLITTABLE_2);
-        let (identity, parallel_class) = (self.g_nodes[g].identity_class, self.g_nodes[g].classes[0]);
-        self.g_nodes[partner].identity_class = identity;
-        self.g_nodes[partner].classes[0] = parallel_class;
+        if line {
+            self.set_splittable_state(partner, SPLITTABLE_2);
+            let (identity, parallel_class) = (self.g_nodes[g].identity_class, self.g_nodes[g].classes[0]);
+            self.g_nodes[partner].identity_class = identity;
+            self.g_nodes[partner].classes[0] = parallel_class;
+        } else {
+            let plan = &mut self.partitions[p].plan;
+            plan.identity_count += 1;
+            plan.class_counts.0 += 1;
+            let (identity, concentric) = (plan.identity_count, plan.class_counts.0);
+            self.g_nodes[partner].identity_class = identity;
+            self.g_nodes[partner].classes[1] = concentric;
+        }
         self.set_drag_construction(coincident);
         self.d_nodes[coincident].flags |= D_PARTNER_BIT_19 | D_PARTNER_BIT_20;
         partner
@@ -497,8 +518,9 @@ impl<F: Application> System<F> {
     /// `clean_up_nodes` erased the PARALLEL and the COINCIDENT of the system dimension list already). Then the
     /// partner leaves its list, and the erase frees the bond list, the geometry, and the node.
     ///
-    /// The original keeps the pointer to the erased partner in the drag data of the line until `initialise` deletes
-    /// the data. The port removes that link, because an arena can give the id to a new node.
+    /// The same function erases a translation-only line (`make_trans_only_line`, 0x4325c0). The original keeps the
+    /// pointer to the erased partner or line in the drag data of the dragged node until `initialise` deletes the
+    /// data. The port removes that link, because an arena can give the id to a new node.
     ///
     /// # Panics
     ///
@@ -520,12 +542,21 @@ impl<F: Application> System<F> {
         let linked: Vec<Id<GNode>> = self
             .g_nodes
             .iter()
-            .filter(|(_, other)| other.drag.is_some_and(|d| d.partner == Some(g)))
+            .filter(|(_, other)| {
+                other
+                    .drag
+                    .is_some_and(|d| d.partner == Some(g) || d.trans_only == Some(g))
+            })
             .map(|(x, _)| x)
             .collect();
         for x in linked {
             if let Some(data) = &mut self.g_nodes[x].drag {
-                data.partner = None;
+                if data.partner == Some(g) {
+                    data.partner = None;
+                }
+                if data.trans_only == Some(g) {
+                    data.trans_only = None;
+                }
             }
         }
     }
@@ -602,35 +633,82 @@ impl<F: Application> System<F> {
     ///   the partner or the drag type.
     /// - A line with a line partner (the case 1): `DCM2_gm_make_identical(partner, line, 1, false)` (0x5c75b0,
     ///   [`Self::gm_make_identical_aligned`]). The drag type has no effect.
+    /// - A line with a point partner: v = (b + u) − q, with q the position of the partner (slot 50), u slot 52
+    ///   (`line_direction(true, true)`), and b slot 51 (`line_base_point(true)`), read in this order. For the drag
+    ///   type 1, u is read again, and v becomes (v · n)·n with n = (u.y, −u.x). Then
+    ///   `DCM2_geometry::then_translate(v, false)` (0x5ba830) moves the slot of the state of the partner. A line with
+    ///   a partner of another type does not change.
+    /// - A circle, an ellipse, and a fixed-radius circle (the cases 2, 3, and 12): `DCM2_gm_make_concentric(partner,
+    ///   node)` (0x5c6d10). `DCM2_t_make_concentric` (0xb1f370) translates by slot 169 of the node minus slot 169 of
+    ///   the partner, then geometry slot 38 applies the transform.
+    /// - The other types do nothing.
+    ///
+    /// Then a translation-only line (refer to `drag_trans_only`) gets `DCM2_gm_make_parallel(line, node, 1)`
+    /// (0x5c6800): `DCM2_t_make_parallel` with the root 1, then geometry slot 38. This step also runs for a node with
+    /// no partner, and the result stays `false`.
     ///
     /// `my_partial_resolve_node` of the partner is the g node +464, which is null in the port (the partial resolve
-    /// is not permitted). The port has no translation-only line and no rotating line (refer to [`DragData`]), thus
-    /// the two steps of `DCM2_gm_make_parallel` after the switch do not run.
+    /// is not permitted). The port has no rotating line (refer to [`DragData`]), thus the last step of
+    /// `DCM2_gm_make_parallel` does not run.
     ///
     /// Measured in `c8_arc` (the drag of a point on a circle): the first drag calls the function two times, first
     /// with the jiggle transform and then with the target. The node and the partner are points each time.
     ///
     /// # Panics
     ///
-    /// For the other cases of the switch, which no scenario of the slice reaches (task K.5): a line with a point
-    /// partner (the translation of the partner, with the normal component for the drag type 1), a circle
-    /// (`DCM2_gm_make_concentric`, 0x5c6d10), the types 4 to 6 (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0),
-    /// and the other types, which do nothing in the original.
+    /// For the types 4 to 6 (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, task B.3).
     pub fn set_drag_partner_transform(&mut self, g: Id<GNode>, kind: i32) -> bool {
-        let Some(partner) = self.drag_partner(g) else {
-            return false;
-        };
-        let (own, other) = (self.geometry(g).kind, self.geometry(partner).kind);
-        match (own.0, other.0) {
-            (0, _) => self.gm_make_identical(partner, g),
-            (1, 1) => self.gm_make_identical_aligned(partner, g, 1),
-            _ => panic!(
-                "set_drag_partner_transform (0x430220) of the types {} and {} with the drag type {kind} comes with \
-                 task K.5",
-                own.0, other.0
-            ),
+        let mut result = false;
+        if let Some(partner) = self.drag_partner(g) {
+            let (own, other) = (self.geometry(g).kind, self.geometry(partner).kind);
+            match (own.0, other.0) {
+                (0, _) => self.gm_make_identical(partner, g),
+                (1, 1) => self.gm_make_identical_aligned(partner, g, 1),
+                (1, 0) => self.translate_point_partner_of_line(g, partner, kind),
+                (2 | 3 | 12, _) => self.gm_make_concentric(partner, g),
+                (4..=6, _) => panic!(
+                    "set_transform_for_drag (0x5b66c0) of the partner of a parametric curve in \
+                     set_drag_partner_transform (0x430220) comes with task B.3"
+                ),
+                _ => {}
+            }
+            result = true;
         }
-        true
+        if let Some(line) = self.drag_trans_only_line(g) {
+            let mut t = crate::model::transform::Transform2d::IDENTITY;
+            self.t_make_parallel(line, g, crate::numeric::identity::ParallelMode::Root(1), &mut t);
+            self.gm_transform(line, &t);
+        }
+        result
+    }
+
+    /// The case of a line `g` with a point partner in `set_drag_partner_transform` (0x430220). O(1).
+    fn translate_point_partner_of_line(&mut self, g: Id<GNode>, partner: Id<GNode>, kind: i32) {
+        let view = self.bond_globals().view;
+        let q = self.bond_geometry(partner).value(&view);
+        let line = self.bond_geometry(g);
+        let u = line.line_direction(&view, true, true);
+        let b = line.line_base_point(&view);
+        let mut v = (b + u) - q;
+        if kind == super::drag_plan::DRAG_TRANSLATION {
+            let u = line.line_direction(&view, true, true);
+            let n = d3u::geom::Vec2::new(u.y, -u.x);
+            v = n * v.dot(n);
+        }
+        let k = self.globals.apply_state.slot();
+        self.geometry_mut(partner).slots.slots[k].then_translate(v);
+    }
+
+    /// `DCM2_gm_make_concentric(a, b)` (0x5c6d10): `DCM2_t_make_concentric(a, b, T)` (0xb1f370) from the identity,
+    /// that is the translation by slot 169 of `b` minus slot 169 of `a` (read in the order a, b), then geometry slot
+    /// 38 of `a`. O(1).
+    pub fn gm_make_concentric(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        let view = self.bond_globals().view;
+        let pa = self.bond_geometry(a).value(&view);
+        let pb = self.bond_geometry(b).value(&view);
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        t.then_translate(pb - pa);
+        self.gm_transform(a, &t);
     }
 
     /// `DCM2_gm_make_identical(a, b, root, false)` (0x5c75b0) for a line `a` (the case 1): `DCM2_gm_make_parallel(a,
@@ -934,12 +1012,40 @@ mod tests {
         assert_eq!((moved.x, moved.y), (target.x, target.y));
     }
 
+    /// The point partner of a translated line moves only along the normal of the line, onto the line.
     #[test]
-    #[should_panic(expected = "set_drag_partner_transform (0x430220) of the types 1 and 0 with the drag type 1")]
-    fn the_point_partner_of_a_line_stops() {
-        let (mut s, [point, line, _]) = drag_line();
-        s.set_partner(line, Some(point));
-        s.set_drag_partner_transform(line, 1);
+    fn the_point_partner_of_a_line_moves_along_the_normal() {
+        let (mut s, [_, line, _]) = drag_line();
+        s.init_drag(line, 1);
+        let partner = s.make_drag_partner(line, GeometryKind::POINT, true);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(partner).value(&view), d3u::geom::Vec2::new(1.0, 2.5));
+        s.geometry_mut(line).cached = Some(GeometryValue::Line {
+            point: d3u::geom::Vec2::new(3.0, 3.0),
+            direction: d3u::geom::Vec2::new(1.0, 0.0),
+        });
+        assert!(s.set_drag_partner_transform(line, 1));
+        assert_eq!(s.bond_geometry(partner).value(&view), d3u::geom::Vec2::new(1.0, 3.0));
+        // The type 0 moves the partner to the base point plus the direction.
+        assert!(s.set_drag_partner_transform(line, 0));
+        assert_eq!(s.bond_geometry(partner).value(&view), d3u::geom::Vec2::new(4.0, 3.0));
+    }
+
+    /// The point partner of a circle goes onto the centre (`DCM2_gm_make_concentric`, 0x5c6d10).
+    #[test]
+    fn the_point_partner_of_a_circle_goes_onto_the_centre() {
+        let (mut s, [_, circle]) = drag_circle();
+        let partner = s.make_drag_partner(circle, GeometryKind::POINT, true);
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        let view = s.bond_globals().view;
+        let target = d3u::geom::Vec2::new(2.5, 1.5);
+        s.geometry_mut(circle).cached = Some(GeometryValue::Circle {
+            centre: target,
+            radius: 0.8,
+        });
+        assert!(s.set_drag_partner_transform(circle, 1));
+        assert_eq!(s.bond_geometry(partner).value(&view), target);
     }
 
     #[test]

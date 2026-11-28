@@ -327,7 +327,7 @@ impl<F: Application> System<F> {
     /// point ([`Self::a_alias_point`]), or `DCM2_d_node::to_circle_centre` (slot 209, 0x400d40) of the d node gives
     /// `true`. That function gives `true` for a CONCENTRIC bond to a circle. The types 40 to 64 use a table (task
     /// B.4).
-    fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
+    pub(crate) fn would_be_to_circle_centre(&self, h: Id<Bond>, a1: Id<GNode>) -> bool {
         if !is_circle(self.geometry(a1).kind) {
             return false;
         }

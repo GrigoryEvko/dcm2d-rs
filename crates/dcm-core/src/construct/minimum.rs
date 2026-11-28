@@ -25,15 +25,17 @@ use crate::model::transform::Transform2d;
 /// The root is an argument only of `DCM2_t_pp_pap_minimum`, thus the port does not take it. The call
 /// `globals_seed` of the original has no side effect.
 ///
+/// - The alias 1 (a line): [`t_pp_lp_minimum`].
+///
 /// # Panics
 ///
-/// For the alias 1 (a line, `t_pp_lp_minimum`, 0xb1d690) and the alias 3 (a parametric curve,
-/// `DCM2_t_pp_pap_minimum`, 0x78beb0): no scenario of the slice reaches them (task K.5).
+/// For the alias 3 (a parametric curve, `DCM2_t_pp_pap_minimum`, 0x78beb0): no scenario of the slice reaches it
+/// (task K.5).
 #[must_use]
 pub fn t_1d_1mind(a: &BondData, m: &BondData, t: &mut Transform2d) -> TStatus {
     match a.gm_alias_f() {
         GeometryKind::POINT => t_pp_pp_minimum(a, m, t),
-        GeometryKind::LINE => panic!("t_pp_lp_minimum (0xb1d690) of DCM2_t_1d_1mind comes with task K.5"),
+        GeometryKind::LINE => t_pp_lp_minimum(a, m, t),
         GeometryKind::ELLIPSE => {
             panic!("DCM2_t_pp_pap_minimum (0x78beb0) of DCM2_t_1d_1mind comes with task K.5")
         }
@@ -63,6 +65,33 @@ pub fn t_pp_pp_minimum(a: &BondData, m: &BondData, t: &mut Transform2d) -> TStat
     let near = (q1 - f).length();
     let chosen = if branch::jbe(near, (q2 - f).length()) { q1 } else { q2 };
     t.then_translate(chosen - m.gm_value());
+    TStatus::Exact
+}
+
+/// `t_pp_lp_minimum(A, M, T)` (0xb1d690, a constprop): a point at the distance r (+64 of `a`) from the line of the
+/// partner of `a`, at the foot of the point f of the partner of `m` on the offset line. The status is 2. O(1).
+///
+/// With u the direction of the line (`gm_direction_f`), c its base point (`gm_value_f`), and p1 and p2 the position
+/// of the point through `a` and `m` (`gm_value`), the steps of the disassembly are:
+///
+/// 1. The side s is −1 for the root 2 and 1 for the other roots. The root is `root(1)` of the dimension data
+///    (+16), or the local root (+56) with no dimension data.
+/// 2. n = (u.y, −u.x), and v = ((c + (s·r)·n) + p2) − p1. `cvtsi2sd` of s, then `mulsd` by r.
+/// 3. q = ((f − v) · u)·u + v.
+/// 4. T translates by q minus `gm_value(m)`, which the function reads again.
+#[must_use]
+pub fn t_pp_lp_minimum(a: &BondData, m: &BondData, t: &mut Transform2d) -> TStatus {
+    let u = a.gm_direction_f();
+    let c = a.gm_value_f();
+    let f = m.gm_value_f();
+    let root = a.dimension.map_or(a.local_root, |d| d.root(1));
+    let side = if root == 2 { -1.0 } else { 1.0 };
+    let p1 = a.gm_value();
+    let p2 = m.gm_value();
+    let n = d3u::geom::Vec2::new(u.y, -u.x);
+    let v = ((c + n * (side * a.value)) + p2) - p1;
+    let q = u * (f - v).dot(u) + v;
+    t.then_translate(q - m.gm_value());
     TStatus::Exact
 }
 
@@ -126,13 +155,17 @@ mod tests {
         assert_eq!(t, Transform2d::IDENTITY);
     }
 
+    /// The point goes onto the line at the distance 1 from the x axis, below the target (3, 0.5).
     #[test]
-    #[should_panic(expected = "t_pp_lp_minimum (0xb1d690)")]
-    fn the_distance_to_a_line_stops() {
+    fn the_distance_to_a_line_gives_the_foot_of_the_target_on_the_offset_line() {
         let p = Vec2::new(0.0, 1.0);
         let a = bond(p, line((0.0, 0.0), (1.0, 0.0)), ConstraintKind::DISTANCE, 1.0);
-        let m = bond(p, point(3.0, 0.0), ConstraintKind::DISTANCE, 0.0);
+        let m = bond(p, point(3.0, 0.5), ConstraintKind::DISTANCE, 0.0);
         let mut t = Transform2d::IDENTITY;
-        let _ = t_1d_1mind(&a, &m, &mut t);
+        assert_eq!(t_1d_1mind(&a, &m, &mut t), TStatus::Exact);
+        let root = a.dimension.map_or(a.local_root, |d| d.root(1));
+        // The root 2 gives the side −1 of the normal (0, −1), thus the line y = 1. The other roots give y = −1.
+        let y = if root == 2 { 1.0 } else { -1.0 };
+        assert_eq!((t.tx, t.ty), (3.0, y - 1.0));
     }
 }
