@@ -16,7 +16,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
 use super::split::{ComponentId, Split, SplitFlags, SplitKind};
 use super::split_off::ParametricTest;
 use super::{Partition, System};
@@ -69,7 +69,8 @@ impl<F: Application> System<F> {
             return false;
         }
         let point_drag = |x: Id<GNode>| (self.geometry(x).kind.0 == 0).then(|| self.drag_status(x) != 0);
-        if s.dragged_parametric_point(c, point_drag) {
+        let regenerated = |x: Id<GNode>| self.a_regenerated_parametric(x, false);
+        if s.dragged_parametric_point(c, point_drag, regenerated) {
             return false;
         }
         let other = if s.components[c].kind == 1 {
@@ -78,7 +79,7 @@ impl<F: Application> System<F> {
             s.components[c].father.and_then(|e| s.edges[e].component)
         };
         let other = other.expect("the component of a one-point split has its other component (0x9becd0)");
-        !s.dragged_parametric_point(other, point_drag)
+        !s.dragged_parametric_point(other, point_drag, regenerated)
     }
 
     /// `DCM2_g_node::splittable_node(translation)` (0x9b33a0): [`Self::split_splittable_geometry`], no node of the
@@ -103,14 +104,15 @@ impl<F: Application> System<F> {
     /// 4. Each edge of `c` goes off the stack from the top. An edge of the type 0 with a bond at v (the bond +56 if v
     ///    is the end +72, else the other bond +64 if v is the end +80) moves that bond to the split child of the node
     ///    that holds it (`DCM2_h_node::move_to_g_node`). `replace_cf_nodes` and `replace_ref` change nothing in the
-    ///    port (refer to [`Self::split_off_two_point`]).
-    /// 5. `check_split_equivalents` of g, then a [`OnePointMarker`] for the child of g goes to the head of the
+    ///    port (refer to [`Self::split_off_two_point`]). A bond of the type 15 or 24 gets
+    ///    [`Self::split_dependent_bond`] before its move.
+    /// 5. Each dependent spline of step 4 gets [`Self::split_move_dependents`].
+    /// 6. `check_split_equivalents` of g, then a [`OnePointMarker`] for the child of g goes to the head of the
     ///    resolved list and to the top of the marker stack.
     ///
     /// # Panics
     ///
-    /// For a set (`reconnect_offset_tree`), for a bond of a d node of the type 15 or 24 (the dependents of a spline),
-    /// and where the called functions panic.
+    /// For a set (`reconnect_offset_tree`), and where the called functions panic.
     pub fn split_off_one_point(&mut self, p: Id<Partition>, s: &mut Split, c: ComponentId, flags: &mut SplitFlags) {
         let translation = s.kind != SplitKind::WithAngles;
         if !self.split_one_point_splittable(s, c, translation) {
@@ -124,6 +126,7 @@ impl<F: Application> System<F> {
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
             not_ported("reconnect_offset_tree of a set", 0x9b_fb50);
         }
+        let mut pending = Vec::new();
         while let Some(e) = s.components[c].edges.pop() {
             let edge = &s.edges[e];
             let Some(h) = edge.bond.filter(|_| edge.kind == 0) else {
@@ -138,14 +141,13 @@ impl<F: Application> System<F> {
             } else {
                 continue;
             };
-            if matches!(self.d_nodes[self.bonds[bond].d_node].kind.0, 15 | 24) {
-                not_ported("split_off_one_point of the types 15 and 24", 0x9c_16c0);
-            }
+            self.split_dependent_bond(bond, &mut pending);
             let child = self
                 .split_child(self.bonds[bond].g_node)
                 .expect("the node of the cut vertex has a split child (split_off_one_point, 0x9c16c0)");
             self.move_bond_to_g_node(bond, child);
         }
+        self.split_move_dependents(pending);
         self.check_split_equivalents(g);
         let child = self
             .split_child(g)
@@ -164,14 +166,15 @@ impl<F: Application> System<F> {
     /// `DCM2_one_point_marker::verify(list, sets)` (slot 369, 0x9b1f80) of `marker`. The sets are not used. O(n) for
     /// the resolve tests and the classes.
     ///
-    /// The child c (+544) and its parent (slot 48) decide. `a_regenerated_parametric` gives `false` for a type that is
-    /// not 4 to 6, thus the result r is `resolvable_at_split(c, parent)`. With a list and r, the splitting equivalence
-    /// classes of c and of its parent move to the list (`move_splitting_equivalent`, 0x9b1120). Slot 13 of the node
-    /// data of c gives c, thus no more class moves.
+    /// The child c (+544) and its parent (slot 48) decide. If `a_regenerated_parametric(false)` of c or of its parent
+    /// is `true` and one of the two is fixed (+140 is 0), the result is `false`. Else the result r is
+    /// `resolvable_at_split(c, parent)`. With a list and r, the splitting equivalence classes of c and of its parent
+    /// move to the list (`move_splitting_equivalent`, 0x9b1120). Slot 13 of the node data of c gives c, thus no more
+    /// class moves.
     ///
     /// # Panics
     ///
-    /// For the types 4 to 6 (`a_regenerated_parametric`, task B.3), and where `resolvable_at_split` panics.
+    /// Where `a_regenerated_parametric` and `resolvable_at_split` panic.
     pub fn verify_one_point(&mut self, p: Id<Partition>, marker: Id<GNode>, list: Option<Id<NodeList<GNode>>>) -> bool {
         let child = self.split_nodes.one_point_markers[&marker].child;
         let parent = *self
@@ -179,10 +182,10 @@ impl<F: Application> System<F> {
             .parent
             .get(&child)
             .expect("the child of a one-point marker has its parent (slot 48)");
-        for g in [child, parent] {
-            if matches!(self.geometry(g).kind.0, 4..=6) {
-                not_ported("a_regenerated_parametric in DCM2_one_point_marker::verify", 0x9b_1f80);
-            }
+        let regenerated = self.a_regenerated_parametric(child, false) || self.a_regenerated_parametric(parent, false);
+        let not_fixed = |g: Id<GNode>| self.g_nodes[g].fixed != FixedState::FIXED;
+        if regenerated && !(not_fixed(child) && not_fixed(parent)) {
+            return false;
         }
         let found = self.resolvable_at_split(p, child, parent);
         let Some(list) = list.filter(|_| found) else {

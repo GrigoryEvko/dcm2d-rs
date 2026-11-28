@@ -49,12 +49,14 @@ const LINE: i32 = 1;
 
 /// The data of a geometry node that the slots of the line set object read: the geometry type (+208, +24) and the
 /// parallel class (+148).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct LineSetNode {
     /// The geometry type
     pub kind: i32,
     /// The parallel class
     pub class: i32,
+    /// For a spline (type 5): `DCM2_g_node::splittable_geometry(true)` ([`System::split_splittable_geometry`])
+    pub splittable_spline: bool,
 }
 
 /// Panic for a branch of the line set object that the scenarios of task B.5 do not take.
@@ -187,16 +189,19 @@ impl Split {
     /// argument (slot 2 is `DCM2_split::translation_only`, 0x9b4b30). O(log n).
     ///
     /// The types 0, 2, and 12 give `true`. With the argument `true`, the types 1, 3, 4, 10, 18, 20, and 21 get to the
-    /// test of the argument and give `false`. Each other type gives `false`.
+    /// test of the argument and give `false`. A spline gives the result of [`System::split_splittable_geometry`],
+    /// which [`System::line_set_nodes`] keeps. Each other type gives `false`.
     ///
     /// # Panics
     ///
-    /// For the types 5 and 6: the drag tests of a spline come with task B.5.
+    /// For a conic (type 6): `a_regenerated_parametric` of a conic comes with task B.3.
     #[must_use]
     pub fn line_set_splittable_geometry(&self, g: Id<GNode>) -> bool {
-        match self.line_set_node(g).kind {
+        let node = self.line_set_node(g);
+        match node.kind {
             0 | 2 | 12 => true,
-            5 | 6 => not_ported("splittable_geometry of the types 5 and 6", 0x9b_2ed0),
+            5 => node.splittable_spline,
+            6 => not_ported("splittable_geometry of a conic", 0x9b_2ed0),
             _ => false,
         }
     }
@@ -285,6 +290,7 @@ impl<F: Application> System<F> {
                     LineSetNode {
                         kind,
                         class: node.classes[0],
+                        splittable_spline: kind == 5 && self.split_splittable_geometry(g, true),
                     },
                 )
             })
@@ -389,8 +395,15 @@ mod tests {
         let (_, point, line) = point_and_line();
         let mut s = Split::new(SplitKind::LineSet);
         s.class = 1;
-        s.line_set_nodes.insert(point, LineSetNode { kind: 0, class: 0 });
-        s.line_set_nodes.insert(line, LineSetNode { kind: LINE, class: 1 });
+        s.line_set_nodes.insert(point, LineSetNode::default());
+        s.line_set_nodes.insert(
+            line,
+            LineSetNode {
+                kind: LINE,
+                class: 1,
+                ..LineSetNode::default()
+            },
+        );
         let a = s.new_vertex(point);
         let b = s.new_vertex(point);
         s.fake = [Some(a), Some(b)];
@@ -463,8 +476,15 @@ mod tests {
         let (mut sys, point, line) = point_and_line();
         sys.g_nodes[line].classes[0] = 4;
         let nodes = sys.line_set_nodes();
-        assert_eq!(nodes[&point], LineSetNode { kind: 0, class: 0 });
-        assert_eq!(nodes[&line], LineSetNode { kind: LINE, class: 4 });
+        assert_eq!(nodes[&point], LineSetNode::default());
+        assert_eq!(
+            nodes[&line],
+            LineSetNode {
+                kind: LINE,
+                class: 4,
+                ..LineSetNode::default()
+            }
+        );
     }
 
     #[test]
