@@ -8,7 +8,7 @@
 
 use super::bond_type;
 use super::equivalences::Make;
-use super::node::{BondResult, SIMULTANEOUS_STOP};
+use super::node::{BondResult, Prunes, SIMULTANEOUS_STOP};
 use super::not_ported;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -22,7 +22,7 @@ use dcm_frustum::app::Application;
 const SIMULTANEOUS_STATUS: i32 = 11;
 
 impl<F: Application> System<F> {
-    /// `DCM2_constrained_to_fixed::solve_simultaneous_case(g, bonds, identicals, used, prune, ., ., solved)`
+    /// `DCM2_constrained_to_fixed::solve_simultaneous_case(g, bonds, identicals, used, P, A, C, solved)`
     /// (0x4f2480): solve `g` with the bonds that `analyse_bond` gave 6. The result is 1 (solved), 0 (nothing), or −1
     /// (the analysis of the node stops). O(b log b + n).
     ///
@@ -39,8 +39,9 @@ impl<F: Application> System<F> {
     ///    gives 0. f 3: `DCM2_variable_circle_set_g_g_g_root`. Each other f gives −1.
     /// 5. With a failure: −1. Else `transform_stack(identicals, T)`, `fix_and_solve_identity(g, X)`, each node of X,
     ///    from the top, that is not of the identity class of `g` goes onto `solved`, and each bond from the top gets
-    ///    `mark_single_bond_used` and goes onto `used`. Each bond of R, from the top, goes to `analyse_bond`: 2 pushes
-    ///    the d node onto `prune`, and 5 writes 0 into the integer +48 of the identicals and gives −1. The result is 1.
+    ///    `mark_single_bond_used` and goes onto `used`. Each bond of R, from the top, goes to `analyse_bond`: 2, 3,
+    ///    and 4 push the d node onto P, A, and C, and 5 writes 0 into the integer +48 of the identicals and gives −1.
+    ///    The result is 1.
     ///
     /// # Panics
     ///
@@ -53,7 +54,7 @@ impl<F: Application> System<F> {
         bonds: &mut Vec<Id<Bond>>,
         identicals: &[Id<GNode>],
         used: &mut Vec<Id<DNode>>,
-        prune: &mut Vec<Id<DNode>>,
+        prunes: &mut Prunes,
         solved: &mut Vec<Id<GNode>>,
     ) -> i32 {
         let n = i32::try_from(bonds.len()).unwrap_or(i32::MAX);
@@ -135,7 +136,7 @@ impl<F: Application> System<F> {
                 let point = GeometryKind::POINT;
                 if self.geometry(g).kind == point
                     && self.geometry(self.bonds[h1].g_node).kind == point
-                    && self.ctf_prune_occ_point_case(h1, h2, prune)
+                    && self.ctf_prune_occ_point_case(h1, h2, &mut prunes.whole)
                 {
                     self.ctf_restore_sizes(&statuses);
                     return 0;
@@ -170,7 +171,9 @@ impl<F: Application> System<F> {
         }
         while let Some(h) = rest.pop() {
             match self.ctf_analyse_bond(h, identicals) {
-                BondResult::Prune => prune.push(self.bonds[h].d_node),
+                result @ (BondResult::Prune | BondResult::AngleComponent | BondResult::CentreComponent) => {
+                    prunes.push(result, self.bonds[h].d_node);
+                }
                 BondResult::Inconsistent => {
                     for &x in identicals {
                         self.g_nodes[x].number = 0;
