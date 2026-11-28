@@ -24,7 +24,8 @@ use dcm_frustum::app::Application;
 
 use super::{D_IDENTITY, STAR_KINDS};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
 use crate::model::status::NodeStatus;
 use crate::numeric::equivalence::a_concentric_type;
 use crate::system::System;
@@ -32,6 +33,15 @@ use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 
 /// Bit 1 of the d node flags (+296): a d node between fixed geometries
 const D_BETWEEN_FIXED: u32 = 2;
+
+/// The result of the loop of the pruned bonds of a candidate: refer to [`System::prg_pruned_bonds_with`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrgPruned {
+    /// The stack of the d nodes to prune (+v342), in the sequence of the pushes
+    pub stack: Vec<Id<DNode>>,
+    /// The second d node of the candidate (`constraint`)
+    pub constraint: Option<Id<DNode>>,
+}
 
 impl<F: Application> System<F> {
     /// The loop of the pruned bonds of a candidate in `DCM2_pre_resolve_general` (0x863d0e thru 0x8641c8, decompiled
@@ -48,24 +58,91 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a PARALLEL (`prg_between_same` at 0x864282 and `prg_od_case_1` at 0x864aef), and where
-    /// [`Self::prg_pruned_bond_has_mirror`] panics: task B.4.
+    /// For a PARALLEL, and where [`Self::prg_pruned_bond_has_mirror`] panics: task B.4. Refer to
+    /// [`Self::prg_pruned_bonds_with`].
     #[must_use]
     pub fn prg_pruned_bonds(&self, kept: Id<DNode>, pruned: &[Id<Bond>]) -> Option<Vec<Id<DNode>>> {
+        assert!(
+            pruned
+                .iter()
+                .all(|&h| self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::PARALLEL),
+            "a pruned PARALLEL in DCM2_pre_resolve_general (prg_between_same at 0x864282, decompiled lines 1686 thru \
+             1711) needs the level, the second d node, and the flags: use prg_pruned_bonds_with"
+        );
+        self.prg_pruned_bonds_with(kept, None, pruned, 0, &mut HashSet::new())
+            .map(|result| result.stack)
+    }
+
+    /// The loop of the pruned bonds of a candidate in `DCM2_pre_resolve_general` (0x863d0e thru 0x8641c8, decompiled
+    /// lines 1661 thru 1915), with the second d node `constraint` of the kept bonds, the converted `level`, and the d
+    /// nodes with the flag `v363` (`pp_aligned`, refer to [`Self::prg_pruned_bond_has_mirror_with`]). The result is
+    /// the stack of the d nodes to prune and the second d node, or `None` if a pruned bond has no mirror. O(p·(s²·b +
+    /// n + e)) for p pruned bonds, s star bonds of an end, b bonds of a node, and the n nodes and e bonds of the search
+    /// for an aligned parallel.
+    ///
+    /// For a PARALLEL D (decompiled lines 1683 thru 1711), with no second d node yet and
+    /// [`Self::prg_between_same`] of the kept d node and D: if the kept d node is a COINCIDENT, D becomes the second
+    /// d node and does not go onto the stack. Each other PARALLEL goes onto the stack and gets the tests of
+    /// [`Self::prg_pruned_bond_has_mirror_with`].
+    ///
+    /// # Measured (`gdb` in `x2_comsol_mirror`, n = 4172, 4972, 5776, 6588, and 7556)
+    ///
+    /// The kept d node is the COINCIDENT cn 202 of the lines g 5 and g 49. The first pruned bond is the PARALLEL cn
+    /// 203 of the same lines: `prg_between_same` gives 1, and it becomes the second d node. The second is the
+    /// PARALLEL cn 239 of g 49 and g 51: `prg_between_same` gives 0, and the aligned search gives 1. Thus the
+    /// candidate gets no pre-resolve.
+    ///
+    /// # Panics
+    ///
+    /// For a kept pattern star d node of a linear pattern (`prg_od_case_1` at 0x864aef), and for a PARALLEL that
+    /// becomes the second d node of a candidate whose pruned bonds all have a mirror (slot 185 of that PARALLEL at
+    /// decompiled line 2057). Also where [`Self::prg_pruned_bond_has_mirror_with`] panics: task B.4.
+    #[must_use]
+    pub fn prg_pruned_bonds_with(
+        &self,
+        kept: Id<DNode>,
+        constraint: Option<Id<DNode>>,
+        pruned: &[Id<Bond>],
+        level: i32,
+        pp_aligned: &mut HashSet<Id<DNode>>,
+    ) -> Option<PrgPruned> {
         let mut stack = Vec::with_capacity(pruned.len());
+        let mut second = constraint;
         for &h in pruned.iter().rev() {
             let d = self.bonds[h].d_node;
-            assert!(
-                self.d_nodes[d].kind != ConstraintKind::PARALLEL,
-                "a pruned PARALLEL in DCM2_pre_resolve_general (prg_between_same at 0x864282, decompiled lines 1686 \
-                 thru 1711) comes with task B.4"
-            );
+            if self.d_nodes[d].kind == ConstraintKind::PARALLEL
+                && second.is_none()
+                && self.prg_between_same(kept, d, level)
+            {
+                let kept_kind = self.d_nodes[kept].kind;
+                let linear = kept_kind == ConstraintKind(42)
+                    && self.star_of_d(kept).is_some_and(|star| {
+                        self.geometry(self.star_third_node(star)).kind == GeometryKind::LINEAR_PATTERN
+                    });
+                assert!(
+                    !linear,
+                    "prg_od_case_1 (0x864aef) of a pruned PARALLEL of a linear pattern star in \
+                     DCM2_pre_resolve_general comes with task B.4"
+                );
+                if kept_kind == ConstraintKind::COINCIDENT {
+                    second = Some(d);
+                    continue;
+                }
+            }
             stack.push(d);
-            if !self.prg_pruned_bond_has_mirror(h, kept) {
+            if !self.prg_pruned_bond_has_mirror_with(h, kept, pp_aligned) {
                 return None;
             }
         }
-        Some(stack)
+        assert!(
+            second == constraint,
+            "a pruned PARALLEL as the second d node of DCM2_pre_resolve_general (decompiled lines 1702 and 2057) comes \
+             with task B.4"
+        );
+        Some(PrgPruned {
+            stack,
+            constraint: second,
+        })
     }
 
     /// The tests of one pruned bond `h` with the d node D in `DCM2_pre_resolve_general` (0x863d98 thru 0x8641b2,
@@ -90,7 +167,31 @@ impl<F: Application> System<F> {
     /// For a PERPENDICULAR (the flags and `search_for_pp_aligned` at 0x864a35), and where [`Self::prg_multiplier`] and
     /// [`Self::are_constrained`] panic: task B.4.
     #[must_use]
-    pub fn prg_pruned_bond_has_mirror(&self, h: Id<Bond>, _kept: Id<DNode>) -> bool {
+    pub fn prg_pruned_bond_has_mirror(&self, h: Id<Bond>, kept: Id<DNode>) -> bool {
+        self.prg_pruned_bond_has_mirror_with(h, kept, &mut HashSet::new())
+    }
+
+    /// The tests of one pruned bond `h` with the d node D (refer to [`Self::prg_pruned_bond_has_mirror`]), with the d
+    /// nodes of the flag `v363` (`pp_aligned`) of this call of `DCM2_pre_resolve_general`. O(s²·b + n + e) for s star
+    /// bonds of an end, b bonds of a node, and the n nodes and e bonds of [`Self::search_for_pp_aligned`].
+    ///
+    /// For a PARALLEL D, after the tests of step 1 (decompiled lines 1767 thru 1779 and 1867 thru 1915): slot 220 of
+    /// the kept d node (`pattern_d_node`, null except for a pattern star d node) must be null. Then
+    /// [`Self::search_for_pp_aligned`] from the first end of D. If it gives `true`, each d node of the search gets the
+    /// flag `v363`, and D has no mirror.
+    ///
+    /// # Panics
+    ///
+    /// For a PARALLEL D: with a kept pattern star d node (slot 5 of the data of its PATTERNED d node at 0x863e4f), with
+    /// the flag `v363` or `v365` (0x863e89 and 0x863e95), and for a search that gives `false` (the flag `v365` at
+    /// 0x864a83 and the star search). Also where [`Self::prg_pruned_bond_has_mirror`] panics: task B.4.
+    #[must_use]
+    pub fn prg_pruned_bond_has_mirror_with(
+        &self,
+        h: Id<Bond>,
+        kept: Id<DNode>,
+        pp_aligned: &mut HashSet<Id<DNode>>,
+    ) -> bool {
         let d = self.bonds[h].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
         if self.bonds[h1].passive || self.bonds[h2].passive || self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
@@ -104,13 +205,33 @@ impl<F: Application> System<F> {
         }
         // Slot 220 of the kept d node (`pattern_d_node`, 0x7bee80 for a pattern d node) and then slot 5 of the data of
         // its PATTERNED d node (slot 300) select the path only for a D of the types 4 and 5 (decompiled lines 1767
-        // thru 1776). The port stops before for these types, thus the result of slot 5 does not change the path.
+        // thru 1776).
         let kind = self.d_nodes[d].kind;
         assert!(
             kind != ConstraintKind::PERPENDICULAR,
             "a pruned PERPENDICULAR in DCM2_pre_resolve_general (search_for_pp_aligned at 0x864a35, decompiled lines \
              1774 thru 1915) comes with task B.4"
         );
+        if kind == ConstraintKind::PARALLEL {
+            assert!(
+                self.pattern_star_of_d(kept).is_none(),
+                "slot 5 of the data of the PATTERNED d node of a kept pattern star d node for a pruned PARALLEL in \
+                 DCM2_pre_resolve_general (0x863e4f) comes with task B.4"
+            );
+            assert!(
+                !pp_aligned.contains(&d),
+                "a pruned PARALLEL with the flag v363 in DCM2_pre_resolve_general (0x863e89) comes with task B.4"
+            );
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            let (aligned, flagged) = self.search_for_pp_aligned(first);
+            assert!(
+                aligned,
+                "a pruned PARALLEL with no aligned parallel in DCM2_pre_resolve_general (the flag v365 at 0x864a83 and \
+                 the star search) comes with task B.4"
+            );
+            pp_aligned.extend(flagged);
+            return false;
+        }
         let mut first = Vec::new();
         self.store_all_active_of_kinds(a, STAR_KINDS, None, &mut first);
         let mut second = Vec::new();
@@ -285,6 +406,57 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// `search_for_pp_aligned(g, a2, a3)` (0x8606d0) with two new flags: a2 on the g nodes and a3 on the d nodes. The
+    /// result is `true` if a d node of the search has the bit `ALIGNMENT_SPECIFIED` (0x40 of the dimension data
+    /// +120, slot 40), and the d nodes with the flag a3. O(n + e) for the n nodes and the e bonds of the search.
+    ///
+    /// `g` gets a2. Then for each bond of the full bond list of `g` (+168, the count +20) with a PARALLEL or a
+    /// PERPENDICULAR d node: the d node gets a3, its bit makes the result `true`, and the other end with no a2 gets
+    /// the same search. The function goes through all the bonds: a `true` does not stop it. The calls go to a depth
+    /// of n at most.
+    #[must_use]
+    pub fn search_for_pp_aligned(&self, g: Id<GNode>) -> (bool, HashSet<Id<DNode>>) {
+        let mut nodes = HashSet::new();
+        let mut flagged = HashSet::new();
+        let aligned = self.search_for_pp_aligned_from(g, &mut nodes, &mut flagged);
+        (aligned, flagged)
+    }
+
+    /// One call of `search_for_pp_aligned` (0x8606d0) on `g`, with the g nodes of the flag a2 (`nodes`) and the d
+    /// nodes of the flag a3 (`flagged`). O(n + e) in the nodes and the bonds of the search.
+    fn search_for_pp_aligned_from(
+        &self,
+        g: Id<GNode>,
+        nodes: &mut HashSet<Id<GNode>>,
+        flagged: &mut HashSet<Id<DNode>>,
+    ) -> bool {
+        use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+        nodes.insert(g);
+        let count = usize::try_from(self.g_nodes[g].bond_counts.0[1]).unwrap_or(0);
+        let mut aligned = false;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .take(count)
+        {
+            let d = self.bonds[h].d_node;
+            if !matches!(
+                self.d_nodes[d].kind,
+                ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR
+            ) {
+                continue;
+            }
+            flagged.insert(d);
+            if self.d_nodes[d].data.flags & ALIGNMENT_SPECIFIED != 0 {
+                aligned = true;
+            }
+            let other = self.other_node(h);
+            if !nodes.contains(&other) {
+                aligned |= self.search_for_pp_aligned_from(other, nodes, flagged);
+            }
+        }
+        aligned
+    }
+
     /// `DCM2_d_node::am_i_of_type(1)` (0x406300) with the bond type 1: a CONCENTRIC, or an identity (bit 0 of +296)
     /// whose first end is of a concentric type (`a_concentric_geometry`, 0x5913b0). O(1).
     #[must_use]
@@ -378,6 +550,8 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::collections::HashSet;
+
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -491,6 +665,109 @@ pub(crate) mod tests {
         let pruned = bond_of(&m.s, m.coincident[0], a);
         m.s.d_nodes[m.coincident[0]].kind = ConstraintKind::PARALLEL;
         let _ = m.s.prg_pruned_bonds(kept, &[pruned]);
+    }
+
+    /// The nodes of [`parallels`]
+    struct Parallels {
+        /// The system
+        s: System<TestApp>,
+        /// The lines 41, 42, 43, and 44
+        g: [Id<GNode>; 4],
+        /// The COINCIDENT (41, 42)
+        coincident: Id<DNode>,
+        /// The PARALLELs (41, 42), (42, 43), and (44, 41)
+        parallel: [Id<DNode>; 3],
+    }
+
+    /// The lines 41, 42, and 43 with a COINCIDENT (41, 42), the PARALLELs (41, 42) and (42, 43), and the free line 44
+    /// with a PARALLEL (44, 41) that is not active. Each line has its own identity class.
+    fn parallels() -> Parallels {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for (a, y) in [(41, 0.0), (42, 0.0), (43, 1.0), (44, 2.0)] {
+            s.app.shapes.insert(a, Shape::Line([0.0, y], [1.0, y]));
+        }
+        let g = [41, 42, 43, 44].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        s.app.dimensions.insert(50, (DType::Coincident, 0.0));
+        let coincident = s.add_d(AppPtr::from_addr(50), g[0], g[1]).expect("a coincident");
+        s.activate(coincident);
+        let parallel = [(51, (0, 1)), (52, (1, 2)), (53, (3, 0))].map(|(a, (x, y))| {
+            s.app.dimensions.insert(a, (DType::Parallel, 0.0));
+            s.add_d(AppPtr::from_addr(a), g[x], g[y]).expect("a parallel")
+        });
+        s.activate(parallel[0]);
+        s.activate(parallel[1]);
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        Parallels {
+            s,
+            g,
+            coincident,
+            parallel,
+        }
+    }
+
+    #[test]
+    fn the_aligned_search_goes_along_all_the_parallel_bonds() {
+        use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+        let Parallels {
+            mut s,
+            g: [l1, _, l3, _],
+            parallel: [first, second, passive],
+            ..
+        } = parallels();
+        let (aligned, flagged) = s.search_for_pp_aligned(l3);
+        assert!(!aligned);
+        assert_eq!(flagged, [first, second, passive].into_iter().collect());
+        s.d_nodes[passive].data.flags |= ALIGNMENT_SPECIFIED;
+        assert!(s.search_for_pp_aligned(l1).0);
+        assert!(s.search_for_pp_aligned(l3).0);
+    }
+
+    #[test]
+    fn a_pruned_parallel_of_the_kept_coincident_is_the_second_d_node_and_an_aligned_parallel_has_no_mirror() {
+        use crate::model::dimension::flags::ALIGNMENT_SPECIFIED;
+        let Parallels {
+            mut s,
+            g: [l1, l2, ..],
+            coincident,
+            parallel: [first, second, _],
+        } = parallels();
+        s.d_nodes[second].data.flags |= ALIGNMENT_SPECIFIED;
+        let pruned = [bond_of(&s, second, l2), bond_of(&s, first, l1)];
+        let mut flags = HashSet::new();
+        assert_eq!(s.prg_pruned_bonds_with(coincident, None, &pruned, 3, &mut flags), None);
+        assert_eq!(flags.len(), 3);
+        assert!(flags.contains(&first) && flags.contains(&second));
+        assert!(!s.prg_pruned_bond_has_mirror_with(pruned[0], coincident, &mut HashSet::new()));
+    }
+
+    #[test]
+    #[should_panic(expected = "a pruned PARALLEL with the flag v363")]
+    fn a_pruned_parallel_with_the_aligned_flag_stops() {
+        let p = parallels();
+        let second = p.parallel[1];
+        let mut flags = HashSet::from([second]);
+        let _ =
+            p.s.prg_pruned_bond_has_mirror_with(bond_of(&p.s, second, p.g[1]), p.coincident, &mut flags);
+    }
+
+    #[test]
+    #[should_panic(expected = "a pruned PARALLEL with no aligned parallel")]
+    fn a_pruned_parallel_with_no_aligned_parallel_stops() {
+        let p = parallels();
+        let h = bond_of(&p.s, p.parallel[1], p.g[1]);
+        let _ =
+            p.s.prg_pruned_bond_has_mirror_with(h, p.coincident, &mut HashSet::new());
+    }
+
+    #[test]
+    #[should_panic(expected = "a pruned PARALLEL as the second d node")]
+    fn a_pruned_parallel_as_the_second_d_node_of_a_full_candidate_stops() {
+        let p = parallels();
+        let pruned = [bond_of(&p.s, p.parallel[0], p.g[0])];
+        let _ =
+            p.s.prg_pruned_bonds_with(p.coincident, None, &pruned, 3, &mut HashSet::new());
     }
 
     #[test]
