@@ -8,7 +8,8 @@
 //! - `b3_comsol_spline`: the spline of the control g nodes 1 thru 4. The state 4 writes the control point 2 = (3.5,
 //!   2.0) into the curve.
 //! - `x2_comsol_spline`: the `CubicBezier` (the dependence CP) takes the same path. The `InterpolationCurve` (the
-//!   dependence `INTERP`) takes the path of the interpolation conditions, which has no port yet.
+//!   dependence `INTERP`) takes the path of the interpolation conditions: `new_parameterisation` (0x99b050) and
+//!   `solve_interp_conditions` (0x990e80), the decompiled label 59 of `apply_shape_change`.
 //!
 //! Each measured call gives the result 1, then `zero_transform(false)`, then `update_parametric_help_data(original,
 //! null)`.
@@ -20,6 +21,7 @@ use super::System;
 use super::compute::NOT_GEOMETRY_BITS;
 use super::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use super::p_node::PNode;
+use super::spline_solver;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
@@ -125,7 +127,8 @@ impl<F: Application> System<F> {
     /// 2. `my_set(false)` (refer to [`Self::my_set`]) gives no set in the port, thus the transform path of a spline in
     ///    a set does not occur.
     /// 3. Slot 52 (`an_interp_dependent_spline`) is the base function: the dependence `INTERP` (+40 is 1) takes the
-    ///    path of the interpolation conditions.
+    ///    path of the interpolation conditions (the decompiled label 59, [`Self::interp_shape_change`]). Its result
+    ///    `false` is the result.
     /// 4. Else, each control point (slot 33, [`Self::control_point`]) that is not null gives its position: slot 169
     ///    (`DCM2_point::value(true)`, 0x5b7a20) is the cached point with the transform of the apply state
     ///    ([`Self::transformed_position`]). [`Self::spline_update_control_point`] (slot 145) writes it into the curve.
@@ -136,8 +139,8 @@ impl<F: Application> System<F> {
     ///    Each fixed p node (+248 is 0) of the p node list of `g` (slot 216, +184), from the head, gets
     ///    [`Self::update_locked_hp`]. The p node +160 is null: no function of the port makes such a p node.
     ///
-    /// The result is `true`. The arguments `a1` and `apply_type` are not read in the measured path, and `a4` is
-    /// read only in the path of the interpolation conditions.
+    /// The result is `true`, or `false` from the step 3. The arguments `a1` and `apply_type` are not read in the
+    /// measured path, and `a4` is read only in the path of the interpolation conditions.
     ///
     /// `gdb` measured the step 4 in `b3_comsol_spline`: slot 169 is `DCM2_point::value(bool)`, and the state 4 of
     /// the first `re_evaluate` writes (0, 0), (1, 2), (0x400c000000000000, 0x4000000000000000), and (4, 0). The
@@ -147,8 +150,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the paths that no scenario reaches: the returns of the step 1, a spline with split children
-    /// (`relative_has_dependees`), and the dependence `INTERP` (`new_parameterisation` and
-    /// `solve_interp_conditions`). Also for the stops of the called functions.
+    /// (`relative_has_dependees`), and a spline in a set. Also for the stops of the called functions.
     pub(crate) fn apply_shape_change(&mut self, g: Id<GNode>, a1: bool, apply_type: i32, a3: bool, a4: bool) -> bool {
         // The two arguments that the measured path does not read.
         let _ = (a1, apply_type);
@@ -171,21 +173,19 @@ impl<F: Application> System<F> {
             );
         }
         if self.spline(g).dependence == 1 {
-            let _ = a4;
-            not_ported(
-                "new_parameterisation (0x99b050) and solve_interp_conditions (0x990e80) of an INTERP spline in \
-                 apply_shape_change",
-                0x99_b783,
-            );
-        }
-        let n = self.spline(g).control_nodes.len();
-        for i in 0..n {
-            let Some(cp) = self.control_point(g, i) else {
-                continue;
-            };
-            let [x, y] = self.control_point_position(cp);
-            let p = self.transformed_position(cp, Vec2::new(x, y));
-            self.spline_update_control_point(g, i, [p.x, p.y]);
+            if !self.interp_shape_change(g, a4) {
+                return false;
+            }
+        } else {
+            let n = self.spline(g).control_nodes.len();
+            for i in 0..n {
+                let Some(cp) = self.control_point(g, i) else {
+                    continue;
+                };
+                let [x, y] = self.control_point_position(cp);
+                let p = self.transformed_position(cp, Vec2::new(x, y));
+                self.spline_update_control_point(g, i, [p.x, p.y]);
+            }
         }
         self.update_g_cache(g, true, 0);
         if !a3 {
@@ -197,6 +197,45 @@ impl<F: Application> System<F> {
                     self.update_locked_hp(p);
                 }
             }
+        }
+        true
+    }
+
+    /// The path of the interpolation conditions in `apply_shape_change` (0x99b250, the decompiled label 59) of the
+    /// spline `g` with the argument `a4`. Return `false` if `apply_shape_change` returns `false`. O(s m n²), refer to
+    /// [`Self::solve_interp_shape`].
+    ///
+    /// 1. [`Self::new_parameterisation`]: its result `false` returns `false`.
+    /// 2. With `a4` and a fast spline solver (+384): `DCM2_fast_spline_solver::solve` (0x9ac5f0).
+    /// 3. Else [`Self::solve_interp_shape`] with `linear` = `a4`. The result `NOT_SOLVED` (4) returns `false` with no
+    ///    write. Else slot 145 ([`Self::spline_update_control_point`]) writes each solved control point into the curve.
+    ///
+    /// `gdb` measured each call of `x2_comsol_spline` (the states 5 and 4) and the calls of the first two
+    /// `re_evaluate` calls of the CAD model of the seed 14025 (the states 4 and 12): `a4` is false and the spline has
+    /// a fast solver. Each measured solve gives 0. The state 5 of `x2_comsol_spline` writes (0x3fb9b809e9c70b8a, 0xbfb9490c46496456),
+    /// (0x3fdf28d519647f28, 0x3ffa3f5a4c654b99), (0x3ffe1d98b8a1231c, 0xbfe30491a2fedbd3), and (0x40033494fa1c4fa1,
+    /// 0x3ff0038338ae8cd0). The state 4 then writes (0x3fdf1ce063d954c1, 0x3ffa3aa5a311c8a4) as the second point: the
+    /// add gave 0x3fdf1ce063d954be from different first points.
+    ///
+    /// # Panics
+    ///
+    /// For the fast solver (task B.3), and for the stops of the called functions.
+    fn interp_shape_change(&mut self, g: Id<GNode>, a4: bool) -> bool {
+        if !self.new_parameterisation(g) {
+            return false;
+        }
+        if a4 && self.spline(g).fast_solver.is_some() {
+            not_ported(
+                "DCM2_fast_spline_solver::solve (0x9ac5f0) in apply_shape_change",
+                0x99_bc0c,
+            );
+        }
+        let (result, points) = self.solve_interp_shape(g, a4);
+        if result == spline_solver::NOT_SOLVED {
+            return false;
+        }
+        for (i, p) in points.into_iter().enumerate() {
+            self.spline_update_control_point(g, i, p);
         }
         true
     }
@@ -513,14 +552,6 @@ pub(crate) mod tests {
         assert!(s.regenerate_during_compute(g, true, false));
         assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
         assert_eq!(s.geometry(g).slots.slots[0], translation(9.0, 9.0));
-    }
-
-    #[test]
-    #[should_panic(expected = "an INTERP spline in apply_shape_change (0x99b783)")]
-    fn the_shape_change_of_an_interp_spline_stops() {
-        let (mut s, g, _) = comsol();
-        s.spline_mut(g).dependence = 1;
-        s.apply_shape_change(g, true, 0, true, false);
     }
 
     #[test]

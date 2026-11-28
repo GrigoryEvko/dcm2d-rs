@@ -87,12 +87,22 @@ impl<F: Application> System<F> {
     /// With the argument `true`, the function calls itself with `false` on the node data of the root curve (slot 5,
     /// `DCM2_g_node_data::root_curve`, 0x5df4d0: the curve itself if slot 62 gives the curve). The dependence 0 (the
     /// node data +40) then pushes the g node of each control point `i` (slot 33, [`Self::control_point`]), from 0,
-    /// that does not have the flag. The result is in the sequence of the pushes.
+    /// that does not have the flag. A dependence that is not 0 takes the base function
+    /// `DCM2_g_node_data::stack_all_defining_dependees(stack, flag, false)` (0xb4a8a0): `stack_children` (0x607c40)
+    /// gives the curve and its split children, the curve comes off that stack, and
+    /// `DCM2_g_node::stack_all_unmarked_dependees(stack, flag, true)` (0x5f6380) walks the bonds of the curve (the
+    /// list +168, from the head). Each d node of the type 15 or 24 gives its dependee (`DCM2_d_node::dependee`,
+    /// 0x7952b0: the g node of the other bond of its first bond). A dependee that is not the curve and does not have
+    /// the flag gets the flag and goes onto the stack. The result is in the sequence of the pushes.
+    ///
+    /// `gdb` did not measure the base function. The INTERP spline of `x2_comsol_spline` has four DEPENDENCE bonds to
+    /// the points of its conditions (refer to `process_interp_dependent`, 0x627ab0).
     ///
     /// # Panics
     ///
     /// For a geometry that is not a spline (slot 16 of the other node data), for a curve that is not its own root
-    /// curve, and for a dependence that is not 0 (`DCM2_g_node_data::stack_all_defining_dependees`): task B.3.
+    /// curve, for a spline with split children (the slot 16 calls of the children), and for a dependee of the type 4
+    /// (the recursion of `stack_all_unmarked_dependees`): task B.3.
     #[must_use]
     pub fn stack_all_defining_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         assert!(
@@ -106,11 +116,9 @@ impl<F: Application> System<F> {
              task B.3"
         );
         let spline = self.spline(g);
-        assert!(
-            spline.dependence == 0,
-            "DCM2_g_node_data::stack_all_defining_dependees of a spline with the dependence {} comes with task B.3",
-            spline.dependence
-        );
+        if spline.dependence != 0 {
+            return self.stack_all_unmarked_dependees(g);
+        }
         let mut stack = Vec::new();
         for i in 0..spline.control_nodes.len() {
             if let Some(cp) = self.control_point(g, i)
@@ -118,6 +126,38 @@ impl<F: Application> System<F> {
             {
                 stack.push(cp);
             }
+        }
+        stack
+    }
+
+    /// The base arm of [`Self::stack_all_defining_dependees`] (0xb4a8a0 and 0x5f6380) for the curve `g`. O(b²) in the
+    /// b bonds of `g` (the flag test is a search of the result).
+    ///
+    /// # Panics
+    ///
+    /// For a curve with split children, and for a dependee of the type 4: task B.3.
+    fn stack_all_unmarked_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        assert!(
+            !self.split_nodes.parent.values().any(|&parent| parent == g),
+            "stack_children (0x607c40) of a curve with split children in DCM2_g_node_data::stack_all_defining_dependees \
+             (0xb4a8a0) comes with task B.3"
+        );
+        let mut stack = Vec::new();
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let node = &self.d_nodes[self.bonds[h].d_node];
+            if !matches!(node.kind.0, 15 | 24) {
+                continue;
+            }
+            let dependee = self.other_node(node.bonds[0]);
+            if dependee == g || stack.contains(&dependee) {
+                continue;
+            }
+            stack.push(dependee);
+            assert!(
+                self.geometry(dependee).kind.0 != 4,
+                "the recursion of stack_all_unmarked_dependees (0x5f6380) into a dependee of the type 4 comes with \
+                 task B.3"
+            );
         }
         stack
     }

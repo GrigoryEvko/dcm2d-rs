@@ -36,6 +36,17 @@ const ALWAYS: i32 = 1;
 /// (0x2ae680) sets it, and the port has no such call. `gdb` measured 0 in `x2_comsol_spline`.
 pub(crate) const SPLINES_450: bool = false;
 
+/// The "reparameterisation allowed" byte of the manager globals (+250). The constructor (0x5a6ba0) writes 1 (the
+/// qword +248 gets 0x1000100010001), and only the backdoor call `DCM2_set_reparameterisation_allowed` (0x2ae830)
+/// changes it. The port has no such call. `gdb` measured 1 in `x2_comsol_spline` and in the CAD model of the seed
+/// 14025.
+pub(crate) const REPARAMETERISATION_ALLOWED: bool = true;
+
+/// `DCM_BS_PARAMETERISATION_CHORD_LENGTH`
+const CHORD_LENGTH: i32 = 2;
+/// `DCM_BS_PARAMETERISATION_CENTRIPETAL`
+const CENTRIPETAL: i32 = 3;
+
 /// One interpolation condition: the fields of a `DCM2_ic_node` (0xe8 bytes, vtable 0xDE2DA8) that the port reads.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct InterpCondition {
@@ -45,6 +56,11 @@ pub struct InterpCondition {
     pub kind: i32,
     /// The parameter on the spline (+72)
     pub parameter: f64,
+    /// The parameter of the copy +96 (`orig_parameter`, 0x61fff0): the constructor (0x61fe70) and `set_data`
+    /// (0x622710) copy the parameter and the vector of the data into a new 24-byte object. Thus it is the parameter of
+    /// the add (`update_interpolation_conditions`, 0x98e670). `set_parameter_from_chord_length` (0x6227e0) writes
+    /// only +72
+    pub original_parameter: f64,
     /// The vector (+80): the data vector, or the position of the g node after `save_vector` (0x6228b0)
     pub vector: [f64; 2],
     /// The g node of a `G_COI` condition (+104)
@@ -81,6 +97,7 @@ impl InterpCondition {
             index,
             kind,
             parameter: 0.0,
+            original_parameter: 0.0,
             vector: [0.0, 0.0],
             g_node: None,
             weight: 1.0,
@@ -558,7 +575,7 @@ impl<F: Application> System<F> {
                 SolverCondition {
                     kind: c.kind,
                     parameter: c.parameter,
-                    vector: self.interp_vector(c),
+                    vector: self.interp_vector(c, compute),
                     weight: c.weight,
                     skip: false,
                 }
@@ -600,6 +617,209 @@ impl<F: Application> System<F> {
         outcome.result
     }
 
+    /// The solve of the interpolation conditions in the shape change of the spline `g`: the decompiled lines 302 thru
+    /// 443 of `apply_shape_change` (0x99b250) and 257 thru 406 of `apply_external_shape_change` (0x99be20). Return the
+    /// result of the solve and the solved control points. O(s m n²), refer to [`Self::solve_interp_conditions`].
+    ///
+    /// 1. The order is slot 140 of the spline with `false` (the degree of the curve + 1), and n is the number of
+    ///    control points (node data +328).
+    /// 2. The knots are slot 144 (`spline_knot(i, false)`, 0x5db000) for i < order + n, the weights slot 143
+    ///    (`spline_weight(i, false)`, 0x5dafc0), and the first points slot 142 ([`Self::spline_control_point`]).
+    /// 3. [`Self::solve_interp_conditions`] with `periodic` = slot 70 is not 1 (the port has no periodic
+    ///    interpolating spline), `compute` = `true`, and `linear`.
+    ///
+    /// `gdb` measured `x2_comsol_spline` (the state 5, then the state 4 of `apply_shape_change`, then the state 4 of
+    /// `apply_external_shape_change`): the knots 0, 0, 0, 0, 1, 1, 1, 1, the weights 1.0, and the result 0. The first
+    /// point of the state 5 is (0x3fb9c31b7aea9b47, 0xbfb95a3b298c4f6d): the control point (0.1, −0.1) of the curve with
+    /// the jiggled transform of the spline.
+    pub(crate) fn solve_interp_shape(&mut self, g: Id<GNode>, linear: bool) -> (u32, Vec<[f64; 2]>) {
+        let spline = self.spline(g);
+        let order = spline.curve.degree + 1;
+        let n = spline.control_nodes.len();
+        let knots = spline.curve.knots[..order + n].to_vec();
+        let weights: Vec<f64> = spline.curve.points[..n].iter().map(|p| p[2]).collect();
+        let mut points: Vec<[f64; 2]> = (0..n).map(|i| self.spline_control_point(g, i)).collect();
+        let result = self.solve_interp_conditions(g, order, &knots, &weights, &mut points, true, linear);
+        (result, points)
+    }
+
+    /// `DCM2_spline::spline_control_point(i, false, true)` (slot 142, 0x5db040) of the spline `g`: the control point
+    /// (w x, w y) / w of the "app-spl" (+520) if w > 0 (`divpd`), else (0, 0). In an apply-transforms state that is not
+    /// 0, `DCM2_geometry::apply_transform_to` (0x5b6f50) applies the transform of the spline
+    /// ([`Self::transformed_position`]). O(1).
+    pub(crate) fn spline_control_point(&self, g: Id<GNode>, i: usize) -> [f64; 2] {
+        let [wx, wy, w] = self.spline(g).curve.points[i];
+        let plain = if w > 0.0 {
+            d3u::geom::Vec2::new(wx / w, wy / w)
+        } else {
+            d3u::geom::Vec2::ZERO
+        };
+        let p = self.transformed_position(g, plain);
+        [p.x, p.y]
+    }
+
+    /// `DCM2_spline_g_node_data::new_parameterisation()` (0x99b050) of the spline `g`. The result is `true`. O(m²) in
+    /// the m conditions (refer to [`interpolating_knots`]).
+    ///
+    /// 1. Slot 52 (`an_interp_dependent_spline`) is the base function: a dependence that is not `INTERP` (+40)
+    ///    returns.
+    /// 2. The parameterisation 0 (+48) and a byte +250 of the manager globals of 0 ([`REPARAMETERISATION_ALLOWED`])
+    ///    return.
+    /// 3. Slot 59 of the node data of the original (slot 62) gives the node data of `g`, because `g` is not a split
+    ///    child.
+    /// 4. `CHORD_LENGTH` (2) and the parameterisation 4 (`(p − 2) & ~2` is 0) take
+    ///    [`Self::chord_length_new_parameterisation`].
+    ///
+    /// `gdb` measured each call of `x2_comsol_spline` and of the CAD model of the seed 14025: the dependence `INTERP`,
+    /// the parameterisation 2, and the byte +250 is 1.
+    ///
+    /// # Panics
+    ///
+    /// For a split spline, for `CENTRIPETAL` (`new_parameterisation<DCM2_Centripetal_vec2>`, 0x9a7910), and for the
+    /// other parameterisations (the application callout of the decompiled lines 48 thru 82: slot 54 of the frustum with
+    /// the mask (+32 & 0x80) | 0x20000): task B.3.
+    pub(crate) fn new_parameterisation(&mut self, g: Id<GNode>) -> bool {
+        let spline = self.spline(g);
+        if spline.dependence != 1 || spline.parameterisation == 0 || !REPARAMETERISATION_ALLOWED {
+            return true;
+        }
+        let parameterisation = spline.parameterisation;
+        assert!(
+            self.split_original(g) == g && self.split_child(g).is_none(),
+            "new_parameterisation (0x99b050) of a split spline (slot 59 of the original) comes with task B.3"
+        );
+        match parameterisation {
+            CHORD_LENGTH | 4 => self.chord_length_new_parameterisation(g),
+            CENTRIPETAL => panic!("new_parameterisation<DCM2_Centripetal_vec2> (0x9a7910) comes with task B.3"),
+            other => panic!(
+                "the application callout of new_parameterisation (0x99b0d8) for the parameterisation {other} comes \
+                 with task B.3"
+            ),
+        }
+        true
+    }
+
+    /// `DCM2_spline_g_node_data::new_parameterisation<DCM2_Chord_length_vec2>()` (0x9a61b0) of the spline `g`. O(m²) in
+    /// the m conditions.
+    ///
+    /// 1. [`Self::update_chord_length_parameters`]. A result of `false` stops here.
+    /// 2. The knot vector of the node data (+408) gets the size order + n, with the order of slot 140 and the n control
+    ///    points (+328). `find_interpolating_knot_vector(false, order, knots)` (0x98a7f0, [`interpolating_knots`])
+    ///    writes it, and its result is the number of distinct parameters + the order.
+    /// 3. If the result is order + n: `DCM2_spline::update_knot_vector` (0x5dbd60) writes the knots 0 thru p + n (the
+    ///    degree +664 and the count +912 of the "app-spl") into the curve with `DCM2_spl_2d::update_knot` (0x985fe0).
+    ///    The limits (+408 and +416 of the spline) do not change.
+    ///
+    /// The port does not keep the knot vector +408 of the node data: the knots of the curve are the same values.
+    ///
+    /// `gdb` measured `x2_comsol_spline`: `update_knot_vector` with the degree 3, the count 4, and the knots 0, 0, 0,
+    /// 0, 1, 1, 1, 1.
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline (slot 70 is not 1: the periodic knots, task B.3), and for the stops of
+    /// [`Self::update_chord_length_parameters`] and [`interpolating_knots`].
+    fn chord_length_new_parameterisation(&mut self, g: Id<GNode>) {
+        if !self.update_chord_length_parameters(g) {
+            return;
+        }
+        let tol = self.globals.resolutions.relative;
+        let spline = self.spline_mut(g);
+        assert!(
+            !spline.periodic,
+            "find_interpolating_knot_vector (0x98a7f0) of a periodic spline in new_parameterisation (0x9a61b0) comes \
+             with task B.3"
+        );
+        let order = spline.curve.degree + 1;
+        let n = spline.control_nodes.len();
+        let knots = interpolating_knots(&spline.conditions, order, tol);
+        if knots.len() != order + n {
+            return;
+        }
+        let count = spline.curve.degree + spline.curve.points.len() + 1;
+        spline.curve.knots[..count].copy_from_slice(&knots[..count]);
+    }
+
+    /// `DCM2_spline_g_node_data::update_parameters<DCM2_Chord_length_vec2>()` (0x9a5e30) of the spline `g`, with
+    /// `load_spline_data<DCM2_Chord_length_vec2>` (0x9a48a0). Return `true` if the conditions have new parameters.
+    /// O(m) in the m conditions.
+    ///
+    /// 1. `load_spline_data`: for each condition `ic_node(i)` (0x9897b0, the index i), its type, the index i if the type
+    ///    is `COI` or `G_COI`, the point `compute_vector` ([`Self::interp_vector`]), and the parameter of the add
+    ///    (`orig_parameter`, +96). A periodic spline also adds the period (+368).
+    /// 2. Each condition before the first `COI` or `G_COI` index must have a parameter in the parametric accuracy
+    ///    (slot 187) of the parameter of the add of that index: else the result is `false`.
+    /// 3. `calculate_parameters<DCM2_Chord_length_vec2>(types, points, params, indices, false, out)` (0x9a4e80,
+    ///    [`chord_length_parameters`]) with the parametric accuracy of the spline. Its result `true` writes each new
+    ///    parameter with `set_parameter_from_chord_length` (0x6227e0): the parameter +72, and slot 378 of the object
+    ///    +184, which the port does not make (`gdb` measured null).
+    ///
+    /// `gdb` measured `x2_comsol_spline`: the accuracy 0x3ce4000000000000 (the limits 0 and 1), and the state 5 gives
+    /// the parameters 0, 0x3fd68275c53424e7, 0x3fe4a17e64e1ebe6, and 1 from the jiggled points. The state 4 gives the
+    /// parameters of the add again (0x3fd682a1974b8017 and 0x3fe4a16e8462322b).
+    ///
+    /// # Panics
+    ///
+    /// For a periodic spline, for no `COI` and `G_COI` condition (the original reads an empty vector), for a condition
+    /// before the first `COI` or `G_COI` (the types 2 thru 6, which `is_spline` does not let the chord rule have), and
+    /// for the stops of [`chord_length_parameters`]: task B.3.
+    fn update_chord_length_parameters(&mut self, g: Id<GNode>) -> bool {
+        let spline = self.spline(g);
+        assert!(
+            !spline.periodic,
+            "load_spline_data (0x9a48a0) of a periodic spline (the period +368) comes with task B.3"
+        );
+        let m = spline.conditions.len();
+        let mut points = Vec::with_capacity(m);
+        let mut params = Vec::with_capacity(m);
+        let mut indices = Vec::with_capacity(m);
+        for i in 0..m {
+            let c = self.ic_node(g, i);
+            if matches!(c.kind, COI | G_COI) {
+                indices.push(i);
+            }
+            points.push(self.interp_vector(c, true));
+            params.push(c.original_parameter);
+        }
+        assert!(
+            indices.first() == Some(&0),
+            "update_parameters (0x9a5e30) with a condition before the first COI or G_COI comes with task B.3"
+        );
+        let accuracy = spline.limits.accuracy(self.globals.resolutions.relative);
+        let (ok, values) = chord_length_parameters(&points, &params, &indices, accuracy);
+        if !ok {
+            return false;
+        }
+        for (i, value) in values.into_iter().enumerate() {
+            let index = self.ic_index(g, i);
+            self.spline_mut(g).conditions[index].parameter = value;
+        }
+        true
+    }
+
+    /// `DCM2_spline_g_node_data::ic_node(i)` (0x9897b0) of the spline `g`: the condition with the index i (the array
+    /// +352). O(m) in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For no condition with the index i.
+    pub(crate) fn ic_node(&self, g: Id<GNode>, i: usize) -> &InterpCondition {
+        &self.spline(g).conditions[self.ic_index(g, i)]
+    }
+
+    /// The position in the list of the condition with the index i of the spline `g`. O(m) in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For no condition with the index i.
+    fn ic_index(&self, g: Id<GNode>, i: usize) -> usize {
+        self.spline(g)
+            .conditions
+            .iter()
+            .position(|c| usize::try_from(c.index) == Ok(i))
+            .expect("ic_node(i) gives the condition with the index i")
+    }
+
     /// The first loop of `DCM2_idimension_system::underdefined_system_nodes()` (0x636420) in the partition `p`: for
     /// each condition of each spline of the unknown list, `depg` (0x622cc0, the g node of the other bond of the
     /// DEPENDENCE +152) counts 1 if it is a line with no flag of the loop, and gets the flag. A condition with no
@@ -628,25 +848,40 @@ impl<F: Application> System<F> {
         0
     }
 
-    /// `DCM2_ic_node::vector()` (0x620000): the vector of the condition, or with a g node and an apply-transforms
-    /// state that is not 0, slot 50 (`value(1)`) of the g node: the cached position with the transform. O(1).
+    /// `DCM2_ic_node::compute_vector()` (0x620080) with `compute`, else `DCM2_ic_node::vector()` (0x620000). O(1).
+    ///
+    /// - `compute_vector` with a DEPENDENCE (+152): `depg` (0x622cc0, the g node of the other bond) gives the vector.
+    ///   For the types `COI` and `G_COI`, it is slot 50 (`value(1)`) of `depg`: the cached position with the
+    ///   transform of the apply state, also in the state 0.
+    /// - `vector`, and `compute_vector` with no DEPENDENCE and no variable bond (+160): with a g node (+104) and an
+    ///   apply-transforms state that is not 0, slot 50 of `depg` if the condition has a DEPENDENCE, else of the g node.
+    ///   Else the vector +80.
+    ///
+    /// The port makes no variable bond (+160): the add stops for an interpolation v node. `gdb` measured
+    /// `x2_comsol_spline` and the CAD model of the seed 14025: the four `G_COI` conditions of each spline have a
+    /// DEPENDENCE to the point of the condition, and +160 and +168 are null.
     ///
     /// # Panics
     ///
-    /// For a condition with a DEPENDENCE (+152) in that case: the original reads the g node of its other bond (task
-    /// B.3).
-    fn interp_vector(&self, c: &InterpCondition) -> [f64; 2] {
-        assert!(
-            c.dependence.is_none(),
-            "DCM2_ic_node::vector (0x620000) and compute_vector (0x620080) of a condition with a DEPENDENCE come with \
-             task B.3"
-        );
+    /// For `compute_vector` with a DEPENDENCE and a type that is not `COI` or `G_COI` (the variable values of the
+    /// derivative types, task B.3).
+    fn interp_vector(&self, c: &InterpCondition, compute: bool) -> [f64; 2] {
+        let depg = c.dependence.map(|h| self.other_node(h));
+        let slot_50 = |g: Id<GNode>| {
+            let [x, y] = self.control_point_position(g);
+            let p = self.transformed_position(g, d3u::geom::Vec2::new(x, y));
+            [p.x, p.y]
+        };
+        if compute && let Some(depg) = depg {
+            assert!(
+                matches!(c.kind, COI | G_COI),
+                "compute_vector (0x620080) of a condition of the type {} with a DEPENDENCE comes with task B.3",
+                c.kind
+            );
+            return slot_50(depg);
+        }
         match c.g_node {
-            Some(ic) if self.globals.apply_state.0 != 0 => {
-                let [x, y] = self.control_point_position(ic);
-                let p = self.transformed_position(ic, d3u::geom::Vec2::new(x, y));
-                [p.x, p.y]
-            }
+            Some(ic) if self.globals.apply_state.0 != 0 => slot_50(depg.unwrap_or(ic)),
             _ => c.vector,
         }
     }
@@ -788,6 +1023,8 @@ fn interp_conditions(data: &SplineInput<'_>, params: &[f64]) -> Vec<InterpCondit
         } else {
             params[i]
         };
+        // `set_data` (0x622710) copies the parameter into +96.
+        condition.original_parameter = condition.parameter;
         if m & INTERP_VECTORS != 0 && condition.kind != G_COI {
             condition.vector = data.interp.vectors[i];
         }
@@ -1017,7 +1254,9 @@ mod tests {
 
     use super::*;
     use crate::model::kinds::GeometryKind;
+    use crate::model::view::ApplyState;
     use crate::system::spline::InterpInput;
+    use crate::system::spline_shape::tests::translation;
     use crate::system::test_app::{Shape, TestApp};
 
     /// The relative tolerance of the manager globals +104 in `x2_comsol_spline`.
@@ -1415,16 +1654,186 @@ mod tests {
         );
     }
 
+    /// The model of [`added`] after `process_spline_g_nodes`: each condition has a DEPENDENCE to its point.
+    fn processed() -> (System<TestApp>, Id<GNode>) {
+        let (mut s, g, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.process_spline_g_nodes(p));
+        s.app.take_log();
+        (s, g)
+    }
+
+    /// The control points that the state 5 of the first `re_evaluate` of `x2_comsol_spline` writes into the
+    /// `InterpolationCurve` (`gdb`, the result of 0x990e80).
+    const STATE_5: [[u64; 2]; 4] = [
+        [0x3fb9_b809_e9c7_0b8a, 0xbfb9_490c_4649_6456],
+        [0x3fdf_28d5_1964_7f28, 0x3ffa_3f5a_4c65_4b99],
+        [0x3ffe_1d98_b8a1_231c, 0xbfe3_0491_a2fe_dbd3],
+        [0x4003_3494_fa1c_4fa1, 0x3ff0_0383_38ae_8cd0],
+    ];
+
+    /// The control points that the state 4 of the same `re_evaluate` writes after the state 5 (`gdb`).
+    const STATE_4: [[u64; 2]; 4] = [
+        [0x3fb9_9999_9999_999a, 0xbfb9_9999_9999_999a],
+        [0x3fdf_1ce0_63d9_54c1, 0x3ffa_3aa5_a311_c8a4],
+        [0x3ffe_1be5_856a_92ad, 0xbfe3_0c84_951e_4f41],
+        [0x4003_3333_3333_3333, 0x3ff0_0000_0000_0000],
+    ];
+
+    fn curve_bits(s: &System<TestApp>, g: Id<GNode>) -> Vec<[u64; 2]> {
+        s.spline(g)
+            .curve
+            .points
+            .iter()
+            .map(|p| {
+                assert_eq!(p[2].to_bits(), 1.0_f64.to_bits());
+                [p[0].to_bits(), p[1].to_bits()]
+            })
+            .collect()
+    }
+
+    fn set_curve(s: &mut System<TestApp>, g: Id<GNode>, points: &[[u64; 2]; 4]) {
+        for (cp, p) in s.spline_mut(g).curve.points.iter_mut().zip(points) {
+            *cp = [f64::from_bits(p[0]), f64::from_bits(p[1]), 1.0];
+        }
+    }
+
     #[test]
-    #[should_panic(
-        expected = "DCM2_ic_node::vector (0x620000) and compute_vector (0x620080) of a condition with a DEPENDENCE"
-    )]
-    fn the_vector_of_a_condition_with_a_dependence_stops() {
-        let (mut s, g, _) = added();
-        let h = s.bonds.next_id();
-        s.spline_mut(g).conditions[2].dependence = Some(h);
+    fn compute_vector_of_a_dependence_reads_the_point_with_the_transform_of_the_state() {
+        let (mut s, g) = processed();
+        s.spline_mut(g).conditions[2].vector = [9.0, 9.0];
         let c = s.spline(g).conditions[2];
-        let _ = s.interp_vector(&c);
+        let point = c.g_node.expect("a G_COI condition");
+        let position = s.control_point_position(point);
+        // The state 0: `compute_vector` reads the point, and `vector` reads the saved vector.
+        assert_eq!(s.interp_vector(&c, true), position);
+        assert_eq!(s.interp_vector(&c, false), [9.0, 9.0]);
+        // The state 5: the two forms apply the transform of the point.
+        s.globals.apply_state = ApplyState(5);
+        s.geometry_mut(point).slots.slots[2] = translation(0.5, 0.25);
+        let moved = [position[0] + 0.5, position[1] + 0.25];
+        assert_eq!(s.interp_vector(&c, true), moved);
+        assert_eq!(s.interp_vector(&c, false), moved);
+    }
+
+    #[test]
+    #[should_panic(expected = "compute_vector (0x620080) of a condition of the type 2 with a DEPENDENCE")]
+    fn compute_vector_of_a_derivative_with_a_dependence_stops() {
+        let (mut s, g) = processed();
+        s.spline_mut(g).conditions[1].kind = 2;
+        let c = s.spline(g).conditions[1];
+        let _ = s.interp_vector(&c, true);
+    }
+
+    #[test]
+    fn the_new_parameterisation_gives_the_chord_lengths_of_the_present_points() {
+        let (mut s, g) = processed();
+        let original: Vec<u64> = s.spline(g).conditions.iter().map(|c| c.parameter.to_bits()).collect();
+        // The points of the add give the parameters of the add again (the state 4 of `x2_comsol_spline`).
+        s.spline_mut(g).conditions[1].parameter = 0.5;
+        assert!(s.new_parameterisation(g));
+        let params: Vec<u64> = s.spline(g).conditions.iter().map(|c| c.parameter.to_bits()).collect();
+        assert_eq!(params, original);
+        assert_eq!(original[1], 0x3fd6_82a1_974b_8017);
+        // A moved point gives the chord lengths of the moved points, and the parameters of the add stay in +96.
+        let point = s.spline(g).conditions[1].g_node.expect("a G_COI condition");
+        s.globals.apply_state = ApplyState(5);
+        s.geometry_mut(point).slots.slots[2] = translation(0.0, 0.5);
+        assert!(s.new_parameterisation(g));
+        let spline = s.spline(g);
+        let points: Vec<[f64; 2]> = spline.conditions.iter().map(|c| s.interp_vector(c, true)).collect();
+        let originals: Vec<f64> = spline.conditions.iter().map(|c| c.original_parameter).collect();
+        let accuracy = spline.limits.accuracy(s.globals.resolutions.relative);
+        let (ok, expected) = chord_length_parameters(&points, &originals, &[0, 1, 2, 3], accuracy);
+        assert!(ok);
+        let params: Vec<f64> = spline.conditions.iter().map(|c| c.parameter).collect();
+        assert_eq!(params, expected);
+        assert_ne!(params[1].to_bits(), original[1]);
+        assert_eq!(originals.iter().map(|t| t.to_bits()).collect::<Vec<_>>(), original);
+        assert_eq!(spline.curve.knots, [0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn the_parameterisation_0_keeps_the_parameters() {
+        let (mut s, g) = processed();
+        s.spline_mut(g).parameterisation = 0;
+        s.spline_mut(g).conditions[1].parameter = 0.5;
+        assert!(s.new_parameterisation(g));
+        assert_eq!(s.spline(g).conditions[1].parameter, 0.5);
+    }
+
+    #[test]
+    #[should_panic(expected = "new_parameterisation<DCM2_Centripetal_vec2> (0x9a7910)")]
+    fn the_centripetal_parameterisation_stops() {
+        let (mut s, g) = processed();
+        s.spline_mut(g).parameterisation = CENTRIPETAL;
+        let _ = s.new_parameterisation(g);
+    }
+
+    #[test]
+    #[should_panic(expected = "the application callout of new_parameterisation (0x99b0d8) for the parameterisation 1")]
+    fn the_uniform_parameterisation_stops_at_the_callout() {
+        let (mut s, g) = processed();
+        s.spline_mut(g).parameterisation = 1;
+        let _ = s.new_parameterisation(g);
+    }
+
+    #[test]
+    fn the_shape_change_of_the_state_4_solves_the_conditions_from_the_points_of_the_state_5() {
+        // The second call of `apply_shape_change` (0x99b250) in the first `re_evaluate` of `x2_comsol_spline`: the
+        // curve holds the points of the state 5, and the identity transforms give the points of the conditions.
+        let (mut s, g) = processed();
+        s.globals.apply_state = ApplyState(4);
+        set_curve(&mut s, g, &STATE_5);
+        assert!(s.apply_shape_change(g, true, 0, true, false));
+        assert_eq!(curve_bits(&s, g), STATE_4);
+    }
+
+    #[test]
+    fn the_external_shape_change_writes_the_solved_points_and_a1_skips_the_solve() {
+        // The tidy up of the first `re_evaluate` of `x2_comsol_spline`: the solve from the points of the state 4
+        // gives the same bits.
+        let (mut s, g) = processed();
+        s.globals.apply_state = ApplyState(4);
+        set_curve(&mut s, g, &STATE_4);
+        assert!(s.apply_external_shape_change(g, false, true));
+        assert_eq!(curve_bits(&s, g), STATE_4);
+        set_curve(&mut s, g, &STATE_5);
+        assert!(s.apply_external_shape_change(g, true, false));
+        assert_eq!(curve_bits(&s, g), STATE_5);
+    }
+
+    #[test]
+    fn the_save_of_the_vectors_reads_the_points_of_the_conditions() {
+        let (mut s, g) = processed();
+        for c in &mut s.spline_mut(g).conditions {
+            c.vector = [9.0, 9.0];
+        }
+        s.save_interp_vectors(g);
+        let spline = s.spline(g);
+        for c in &spline.conditions {
+            let point = c.g_node.expect("a G_COI condition");
+            assert_eq!(c.vector, s.control_point_position(point));
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_fast_spline_solver::solve (0x9ac5f0) in apply_shape_change")]
+    fn the_shape_change_with_the_fast_solver_stops() {
+        let (mut s, g) = processed();
+        assert!(s.spline(g).fast_solver.is_some());
+        let _ = s.apply_shape_change(g, true, 0, true, true);
+    }
+
+    #[test]
+    fn the_defining_dependees_of_an_interp_spline_are_the_points_of_the_conditions() {
+        let (s, g) = processed();
+        let points: Vec<_> = s.spline(g).conditions.iter().filter_map(|c| c.g_node).collect();
+        let mut dependees = s.stack_all_defining_dependees(g);
+        dependees.sort_unstable();
+        let mut expected = points;
+        expected.sort_unstable();
+        assert_eq!(dependees, expected);
     }
 
     #[test]
