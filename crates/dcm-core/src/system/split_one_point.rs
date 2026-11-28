@@ -277,7 +277,7 @@ fn cut_vertex(s: &Split, c: ComponentId) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -291,7 +291,7 @@ mod tests {
     /// Two triangles of points with the fixed point 1 as their common corner: 1, 2, 3 with the distances 10, 11, 12,
     /// and 1, 4, 5 with the distances 13, 14, 15. The point 1 is a cut vertex. The result is the system after
     /// `prepare_for_resolve` and the five points.
-    fn bowtie() -> (System<TestApp>, [Id<GNode>; 5]) {
+    pub(crate) fn bowtie() -> (System<TestApp>, [Id<GNode>; 5]) {
         let mut app = TestApp::default();
         app.shapes.extend([
             (1, Shape::Point([0.0, 0.0])),
@@ -337,7 +337,7 @@ mod tests {
     /// The split graph of the bowtie for the object 1: the vertices 0 to 4 for the points 1 to 5. The tail (type 0)
     /// has the edges 5–1, 4–5, and 1–4 on its top. The head (type 2) has the edges 3–1, 2–3, and 1–2, and the edge
     /// 1–2 is the father edge of the tail. The split has its partition and its list g_new.
-    fn bowtie_split(s: &mut System<TestApp>, p: [Id<GNode>; 5]) -> Split {
+    pub(crate) fn bowtie_split(s: &mut System<TestApp>, p: [Id<GNode>; 5]) -> Split {
         let mut split = Split::new(SplitKind::WithAngles);
         for &g in &p {
             split.new_vertex(g);

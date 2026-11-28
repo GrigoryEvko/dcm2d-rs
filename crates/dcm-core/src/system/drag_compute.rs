@@ -461,6 +461,7 @@ impl<F: Application> System<F> {
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.reset_geometry_for_compute(g);
+                self.reset_positioned(g);
             }
         }
         for list in [resolved, unresolved, unknown] {
