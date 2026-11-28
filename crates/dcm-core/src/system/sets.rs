@@ -96,10 +96,23 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::a_centre_defined_ellipse(one)` (0x8ff510): `true` if each of the first (active count) bonds of
+    /// the bond list (+168), from the head, has a CONCENTRIC d node (+236 = 2). With `one`, a node with exactly one
+    /// active bond gives `true` at once. A node with no active bond gives `true`. O(n) in the active bonds.
+    #[must_use]
+    pub fn a_centre_defined_ellipse(&self, g: Id<GNode>, one: bool) -> bool {
+        if one && self.g_nodes[g].bond_counts.0[0] == 1 {
+            return true;
+        }
+        self.active_bonds(g)
+            .iter()
+            .all(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 2)
+    }
+
     /// `DCM2_d_node::resolvable_set_bond(kind, any)` (0x406ac0): `true` if the d node is a set bond of the kind.
     ///
-    /// - 0: a CONCENTRIC, or a bond with the bit 0 of +296 and no ellipse at an end. A CONCENTRIC with an ellipse
-    ///   needs a centre-defined ellipse (task B.3).
+    /// - 0: a CONCENTRIC, or a bond with the bit 0 of +296 and no ellipse at an end. A CONCENTRIC needs
+    ///   [`Self::a_centre_defined_ellipse`] with `one` for each end that is an ellipse, the first end first.
     /// - 1: the bit 0 of +296.
     /// - 2: a CONCENTRIC, the type 43, or the bit 0 of +296, and no ellipse at an end.
     /// - 3: the effective type 0 (DISTANCE) between two lines, and `any` or no variable (d +128).
@@ -115,10 +128,8 @@ impl<F: Application> System<F> {
         let no_variable = any || self.v_variable_g(super::nodes::VNode::D(d)).is_none();
         match kind {
             0 if node.kind.0 == 2 => {
-                if ta == 3 || tb == 3 {
-                    not_in_slice("DCM2_g_node::a_centre_defined_ellipse", 0x40_6ac0, "B.3");
-                }
-                true
+                (ta != 3 || self.a_centre_defined_ellipse(a, true))
+                    && (tb != 3 || self.a_centre_defined_ellipse(b, true))
             }
             0 => node.flags & D_IDENTITY != 0 && ta != 3 && tb != 3,
             1 => node.flags & D_IDENTITY != 0,
@@ -171,15 +182,12 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::internal_to_resolvable_set(kind)` (0x406e50): 1 if the bond is inside a set of the kind, else 0.
     /// The kind 2 gives 2 for two ends that are not concentric.
     ///
-    /// - 0: the two ends are concentric (`DCM2_g_node::concentric`, 0x48d0f0: the same concentric class +152, not 0).
+    /// - 0: the two ends are concentric (`DCM2_g_node::concentric`, 0x48d0f0: the same concentric class +152, not 0),
+    ///   and each end that is an ellipse is [`Self::a_centre_defined_ellipse`] without `one`, the first end first.
     /// - 1: the two ends have the same identity class (+144), which is more than 0.
     /// - 2: the two ends are concentric and no end is an ellipse (1), or they are not concentric (2).
     /// - 3: `DCM2_g_node::distanced` (0x48d2f0): the same distance class (+160), not 0.
     /// - 4: the bit 2 of +296.
-    ///
-    /// # Panics
-    ///
-    /// For an ellipse at an end of the kind 0 (task B.3).
     #[must_use]
     pub fn internal_to_resolvable_set(&self, d: Id<DNode>, kind: i32) -> i32 {
         if self.d_rejects_set(d) {
@@ -192,10 +200,9 @@ impl<F: Application> System<F> {
                 if !self.concentric(a, b) {
                     return 0;
                 }
-                if ta == 3 || tb == 3 {
-                    not_in_slice("DCM2_g_node::a_centre_defined_ellipse", 0x40_6e50, "B.3");
-                }
-                1
+                let defined = (ta != 3 || self.a_centre_defined_ellipse(a, false))
+                    && (tb != 3 || self.a_centre_defined_ellipse(b, false));
+                i32::from(defined)
             }
             1 => {
                 let class = self.g_nodes[a].identity_class;

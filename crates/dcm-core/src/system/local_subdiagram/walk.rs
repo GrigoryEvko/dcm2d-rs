@@ -106,7 +106,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an alias parametric seed (the freedom counter a7 of the original), and for the panics of the walk.
+    /// For the panics of the walk.
     #[must_use]
     pub fn collect_local_data(&self, seed: Id<GNode>) -> Option<LocalData> {
         let kind = if self.geometry(seed).kind.0 == 1 { 3 } else { 1 };
@@ -121,29 +121,43 @@ impl<F: Application> System<F> {
     /// `x2_comsol_model1` (step 762): the circle with the kind 0 gives the members (the centre point, the circle) and
     /// three fixed neighbours (two lines, a point).
     ///
+    /// An alias parametric seed (`an_alias_parametric`, 0x591380) gets a freedom counter at 0 (the argument a7 of the
+    /// walk, 0x6864e8 of `collect_members`). Then the limit of each node of the walk is the sum of the freedoms of
+    /// the members up to that node (step 3 of the walk, `collect_local_subdiagram`). Only the ellipse seed is
+    /// measured (the generated CAD model of seed 12854).
+    ///
     /// # Panics
     ///
-    /// As [`Self::collect_local_data`].
+    /// For an alias parametric seed that is not an ellipse (the types 4 to 6 and 18 to 21, task N.3), and as
+    /// [`Self::collect_local_data`].
     #[must_use]
     pub fn collect_local_data_of_kind(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
+        let alias_parametric = self.an_alias_parametric(seed);
         assert!(
-            !self.an_alias_parametric(seed),
-            "DCM2_g_node::collect_local_subdiagram (0x684c40) of an alias parametric seed comes with task N.3"
+            !alias_parametric || self.geometry(seed).kind.0 == 3,
+            "DCM2_g_node::collect_local_subdiagram (0x684c40) of an alias parametric seed of the type {} comes with \
+             task N.3",
+            self.geometry(seed).kind.0
         );
         let mut data = LocalData::default();
-        self.local_walk(seed, seed, &mut data, kind, 0, None).then_some(data)
+        let mut counter = alias_parametric.then_some(0);
+        self.local_walk(seed, seed, &mut data, kind, 0, None, &mut counter)
+            .then_some(data)
     }
 
-    /// `DCM2_g_node::collect_local_subdiagram(data, kind, false, false, null, a6, null, from)` (0x684c40) of the
+    /// `DCM2_g_node::collect_local_subdiagram(data, kind, false, false, null, a6, a7, from)` (0x684c40) of the
     /// node `g`. `seed` is the seed of the subdiagram (the local data +8), `a6` is the count of the rows of the
-    /// caller, and `from` is the d node of the bond of the caller. The result is `false` if the rows of the bonds
-    /// are more than the freedoms of the node. O(n²) for the walk below the node.
+    /// caller, `from` is the d node of the bond of the caller, and `counter` is the freedom counter a7 (`None` for
+    /// null). The result is `false` if the rows of the bonds are more than the limit of the node. O(n²) for the walk
+    /// below the node.
     ///
     /// 1. A set geometry (the type bits 0x4000380) or an unmovable node (slot 94) goes onto the fixed neighbours,
     ///    and the result is `true`. A node in a set (`my_set`) is not in the port.
     /// 2. The node goes onto the members. A node that is a member gives `false` (slot 12 of the node data, which is
     ///    `false` for a node with no offset).
-    /// 3. The limit v95 is the freedoms (+136), or 3 for the kind 0. The freedoms add to the dword +20.
+    /// 3. The limit v95 is the freedoms (+136), or 3 for the kind 0. The freedoms add to the dword +20. With a
+    ///    counter, the freedoms add to the counter first, and the limit is the new value of the counter (also for the
+    ///    kind 0).
     /// 4. The first (active count) bonds, from the head, except the bonds whose d node has the bit 2 at +296:
     ///    - A bond inside the set of the kind (`internal_to_resolvable_set` gives 1) to a movable partner adds no
     ///      rows. A d node with a variable, from its first bond (d +120), calls the walk of its variable.
@@ -171,6 +185,7 @@ impl<F: Application> System<F> {
     /// The decompiled lines 135 thru 210 (slot 12 of the node data with the status 11, and `n_offsets`) are for a node
     /// with offset curves. The port has no such node: the geometry types of the offset curves stop in the prepare (for
     /// example the type 19). Thus the walk does not test them.
+    #[allow(clippy::too_many_arguments)]
     fn local_walk(
         &self,
         seed: Id<GNode>,
@@ -179,6 +194,7 @@ impl<F: Application> System<F> {
         kind: i32,
         a6: i32,
         from: Option<Id<DNode>>,
+        counter: &mut Option<i32>,
     ) -> bool {
         if self.geometry(g).type_bit & SET_TYPE_BITS != 0 || self.unmovable(g) {
             data.push_fixed(g);
@@ -189,7 +205,14 @@ impl<F: Application> System<F> {
         }
         let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
         data.freedoms += freedoms;
-        let limit = if kind == 0 { 3 } else { freedoms };
+        let limit = match counter {
+            Some(sum) => {
+                *sum += freedoms;
+                *sum
+            }
+            None if kind == 0 => 3,
+            None => freedoms,
+        };
         let angular = super::super::resolve::angular_freedoms(self.geometry(g).kind);
         let bonds = self.active_bonds(g);
         let mut a6 = a6;
@@ -312,7 +335,7 @@ impl<F: Application> System<F> {
             // variable (d +128). The port function of `sets.rs` takes no variable, thus the walk tests it here.
             let set_bond = self.resolvable_set_bond(d, kind, false)
                 && !(matches!(kind, 3 | 4) && self.local_variable_of(d).is_some());
-            if (set_bond || inside) && !self.local_walk(seed, partner, data, kind, a6, Some(d)) {
+            if (set_bond || inside) && !self.local_walk(seed, partner, data, kind, a6, Some(d), counter) {
                 return false;
             }
         }

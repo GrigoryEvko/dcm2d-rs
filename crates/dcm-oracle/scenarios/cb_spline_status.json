@@ -1,0 +1,43 @@
+{
+  "name": "cb_spline_status",
+  "description": "CB.C4: a flexible interpolating spline 10 (DCM_BS_DEPENDENCE_INTERP) through the fixed points 6, 7, and 8 and the free point 9, as the InterpolationCurve of x2_comsol_spline. A distance 1.5 from the fixed point 1 moves the point 9. The output of the solve calls spline_status, because the status of an interpolation condition changed (DCM2_spline_g_node_data::output_status, 0x989300).",
+  "profile": "comsol",
+  "callbacks": [
+    "spline_status"
+  ],
+  "geometry": [
+    { "id": 1, "point": [2.4, 0.0] },
+    { "id": 6, "point": [0.1, -0.1] },
+    { "id": 7, "point": [0.8, 0.6] },
+    { "id": 8, "point": [1.6, 0.4] },
+    { "id": 9, "point": [2.4, 1.0] },
+    { "id": 10, "spline": {
+      "rigidity": "DCM_BS_RIGIDITY_FLEXIBLE", "dependence": "DCM_BS_DEPENDENCE_INTERP",
+      "parameterisation": "DCM_BS_PARAMETERISATION_CHORD_LENGTH", "degree": 3,
+      "interpolation": [
+        { "node": 6, "vector": [0.0, 0.0], "parameter": 0.0, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" },
+        { "node": 7, "vector": [0.0, 0.0], "parameter": 0.35172309660811285, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" },
+        { "node": 8, "vector": [0.0, 0.0], "parameter": 0.6447060189835317, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" },
+        { "node": 9, "vector": [0.0, 0.0], "parameter": 1.0, "type": "DCM_BS_ITYPE_G_COI", "duration": "DCM_BS_IDURATION_ALWAYS" }
+      ] } }
+  ],
+  "dimensions": [
+    { "id": 20, "type": "DCM_DISTANCE", "value": 1.5, "geometry": [1, 9] }
+  ],
+  "steps": [
+    { "op": "set_option", "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON" },
+    { "op": "set_option", "option": "DCM_OP_CHAIN_SOLVING_ON" },
+    { "op": "set_option2", "key": 17703, "value": 0 },
+    { "op": "set_option2", "key": 10440, "value": 0 },
+    { "op": "add", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 6 }, { "op": "fix", "id": 6 },
+    { "op": "add", "id": 7 }, { "op": "fix", "id": 7 },
+    { "op": "add", "id": 8 }, { "op": "fix", "id": 8 },
+    { "op": "add", "id": 9 },
+    { "op": "add", "id": 10 }, { "op": "status", "id": 10 },
+    { "op": "add", "id": 20 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "snapshot" }
+  ]
+}

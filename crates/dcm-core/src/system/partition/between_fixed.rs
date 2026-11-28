@@ -15,7 +15,8 @@
 //! The port does each list operation of the original: `ph` is slot 20 or 160 with no position (an insert at the
 //! head), and `bulk` is `DCM2_node_list::move_to_list` (0x730b20, the target becomes reverse(source) ++ target).
 //! With no relation, the result is the fixed circles, then the fixed lines, then the fixed points, each group in the
-//! order of main, then the other nodes (measured in `k3b_fixed_order`).
+//! order of main, then the other nodes (measured in `k3b_fixed_order`). A fixed ellipse or spline goes with the lines,
+//! because `add_angular_constraints` keeps each angular geometry (measured in `cb_splines`).
 //!
 //! The slice: points, lines, and circles of the application, no drag, no set, and no t node (manager globals byte
 //! +16 is 0). With the byte +32 equal to 0, the original also reads the sets and the t nodes, and
@@ -518,14 +519,24 @@ impl<F: Application> System<F> {
         self.drop_list(tmp);
     }
 
-    /// `DCM2_between_fixed::add_angular_constraints(L)` (0x259ec0): the lines stay in L, and the other nodes go to
-    /// "g_done". For each line g, a parallel (type 4) with each parallel line h, and a perpendicular (type 5) with
-    /// the first perpendicular line h, if g has no perpendicular yet. A parallel partner comes just after g. At the
-    /// end L is [the other nodes] ++ [the lines]. O(f²).
+    /// `DCM2_between_fixed::add_angular_constraints(L)` (0x259ec0): the angular geometries stay in L, and the other
+    /// nodes go to "g_done". For each angular geometry g, a parallel (type 4) with each parallel h, and a
+    /// perpendicular (type 5) with the first perpendicular h, if g has no perpendicular yet. A parallel partner comes
+    /// just after g. At the end L is [the other nodes] ++ [the angular geometries]. O(f²).
+    ///
+    /// The test of the angular geometries is `DCM2_g_node::an_angular_geometry(false)` (0x5913e0, the call at
+    /// 0x25a2c5): a line, and also an ellipse or a spline ([`Self::an_angular_geometry`]). Measured in `cb_splines`
+    /// with gdb: L is [the spline, the point] at the call, and the unknown list of main is [the spline, the point, the
+    /// free point] at the next step (`add_equivalents_to_sets`). Thus the refresh reads the spline first.
     ///
     /// The tests that the port does not do, because L holds only fixed nodes and no set: the move of a node that is
     /// not fixed and has no active bond (decompiled lines 128 to 158), the frozen state of `global_fixed_state`, and
     /// the tests of `my_set` (lines 168 to 189 and 205 to 210).
+    ///
+    /// # Panics
+    ///
+    /// For a pair of angular geometries with one that is not a line: slot 172 (`direction(true, true)`) of an
+    /// ellipse or a spline in `DCM2_geometries_parallel` (0x5c00e0) comes with task B.3.
     fn add_angular_constraints(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         if nodes_of(&self.g_nodes, &self.g_lists, list).len() < 2 {
             return;
@@ -533,25 +544,28 @@ impl<F: Application> System<F> {
         let angular = self.globals.resolutions.angular;
         let (done, temp) = (self.temporary_list(), self.temporary_list());
         while let Some(g) = self.g_lists[list].head() {
-            let target = if self.geometry(g).kind == GeometryKind::LINE {
-                temp
-            } else {
-                done
-            };
+            let target = if self.an_angular_geometry(g) { temp } else { done };
             self.ph(g, target);
         }
         self.bulk(temp, list);
+        // The original reads the directions only in `DCM2_geometries_parallel` (0x5c00e0) of a pair, thus a single
+        // ellipse or spline in the list needs no direction.
         let direction = |s: &Self, g: Id<GNode>| match s.value(g) {
             GeometryValue::Line { direction, .. } => direction.normalised(),
-            _ => unreachable!("the list holds only lines"),
+            _ => panic!(
+                "slot 172 (direction) of a fixed geometry of type {} in DCM2_geometries_parallel (0x5c00e0) of \
+                 add_angular_constraints (0x259ec0) comes with task B.3",
+                s.geometry(g).kind.0
+            ),
         };
         let mut perpendicular_done = HashSet::new();
         while let Some(g) = self.g_lists[list].head() {
             self.ph(g, done);
             let mut ok = !perpendicular_done.contains(&g);
-            let u = direction(self, g);
+            let mut u = None;
             while let Some(h) = self.g_lists[list].head() {
                 let v = direction(self, h);
+                let u = *u.get_or_insert_with(|| direction(self, g));
                 if angular > u.cross(v).abs() {
                     self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);

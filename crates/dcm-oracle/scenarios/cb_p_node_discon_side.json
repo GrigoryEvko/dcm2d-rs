@@ -1,0 +1,40 @@
+{
+  "name": "cb_p_node_discon_side",
+  "description": "CB.P12: the closed parametric curve of cb_parametric_closed with the discontinuities 1 and 4. The point 2 is coincident with the curve at the help parameter 1 (a discontinuity), its parameter node 20 is fixed with DCM_fix_p, and the free point 4 is at a distance 2 from the point 2. The solve calls p_node_discon_side for the fixed p node at the discontinuity (DCM2_p_node::get_discon_side, 0x856b60, frustum slot 45). The answer DCM_PN_DEFAULT gives no side.",
+  "callbacks": [
+    "parametric_limits",
+    "parametric_period",
+    "parametric_direction",
+    "parametric_evaluator",
+    "parametric_n_discons",
+    "parametric_discon_data",
+    "p_node_discon_side",
+    "dimension_parameter",
+    "dimension_parameter_update"
+  ],
+  "geometry": [
+    { "id": 1, "parametric": { "cos": [2.0, 0.0], "sin": [0.0, 1.0], "period": 6.283185307179586, "discontinuities": [1.0, 4.0] } },
+    { "id": 2, "point": [1.0806046117362795, 0.8414709848078965] },
+    { "id": 4, "point": [1.0, 3.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_COINCIDENT", "geometry": [2, 1], "help_parameters": { "1": 1.0 } },
+    { "id": 11, "type": "DCM_DISTANCE", "value": 2.0, "geometry": [2, 4] }
+  ],
+  "parameters": [
+    { "id": 20, "dimension": 10, "geometry": 1 }
+  ],
+  "steps": [
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 4 },
+    { "op": "add", "id": 1 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 10 },
+    { "op": "add", "id": 11 },
+    { "op": "add", "id": 20 },
+    { "op": "fix", "id": 20 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "status", "id": 20 }
+  ]
+}
