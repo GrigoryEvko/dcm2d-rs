@@ -178,7 +178,7 @@ impl<F: Application> System<F> {
     /// on) records the reads of the part children. Measured with the generator (the seeds 0 thru 19999, size 30, the
     /// profile `cad`, at 24fca614 without the earlier guard of this function, which stopped each part child with a
     /// bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point): of the 1965 models that stopped
-    /// at that guard, 1934 stop later at [`Self::satisfied_reads`], 20 at other stops, and 11 differ. No difference is
+    /// at that guard, 1934 stop later at the guard of the reads of `satisfied` (0x40f150), 20 at other stops, and 11 differ. No difference is
     /// a read of the analysis. Ten are reads in later solves (`process_identities`, `angle_to_effectively_fixed_fl` or
     /// `DCM2_t_l_l_a`, and `imply_ed_constraints_case_23`).
     ///
@@ -246,12 +246,30 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) in `post_solve_satisfied` (0x63b640) for the d nodes
-    /// of `p` with a part child at one end. O(d) in the d nodes.
+    /// The guard of the reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) of `d` for a measure whose reads of a
+    /// part child have no port. O(1).
     ///
-    /// The function asks each d node with the status 11, from the head of the dimension list. The port does not
-    /// measure the constraints (refer to `System::post_solve_satisfied`), thus it records only the reads of the part
-    /// child that the probe measures:
+    /// The measures of slot 107 record the reads of a part child in their sequence: a DISTANCE or a COINCIDENT of a
+    /// line and a point ([`Self::distance_satisfied_reads`]), and a PARALLEL or a PERPENDICULAR (the direction of each
+    /// end, refer to [`Self::d_node_satisfied`]). The other measures call this guard before they read an end.
+    ///
+    /// # Panics
+    ///
+    /// If an end of `d` is a part child with no cache (task K.3).
+    pub fn assert_no_satisfied_reads(&self, d: Id<super::nodes::DNode>) {
+        let node = &self.d_nodes[d];
+        let part_child = (node.bonds.iter()).any(|&h| self.geometry(self.bonds[h].g_node).frustum_reads);
+        assert!(
+            !part_child,
+            "the reads of satisfied (0x40f150) of the type {} with a part child are not measured: task K.3",
+            node.kind.0
+        );
+    }
+
+    /// The reads of the part child of a DISTANCE or a COINCIDENT `d` in slot 107 (`DCM2_d_node::satisfied`, 0x40f150).
+    /// O(1).
+    ///
+    /// The probe measures these reads for a line with no cache and a point:
     ///
     /// - A distance: `measure_undirected_distance` (0x40a310) calls `DCM2_dm_distance` (0x395570). `DCM2_m_l_p`
     ///   (0xb23260) or `DCM2_m_p_l` (0xb22280) reads the direction, then the base point.
@@ -263,11 +281,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node of a different type with a part child at one end, or with a geometry that is not a point at the
-    /// other end (task K.3).
-    pub fn satisfied_reads(&self, p: Id<Partition>) {
-        const DISTANCE: i32 = 0;
-        const COINCIDENT: i32 = 6;
+    /// For a part child at one end and a geometry that is not a point at the other end, and for a type that is not a
+    /// DISTANCE or a COINCIDENT with a part child (task K.3).
+    pub fn distance_satisfied_reads(&self, d: Id<super::nodes::DNode>) {
         let measure = [
             LineRead::Direction,
             LineRead::Point,
@@ -275,32 +291,27 @@ impl<F: Application> System<F> {
             LineRead::Direction,
         ];
         let root = [LineRead::Direction, LineRead::Point];
-        let dimensions = self.partitions[p].dimensions;
-        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
-            let node = &self.d_nodes[d];
-            if node.status != 11 {
+        let node = &self.d_nodes[d];
+        let ends = node.bonds.map(|h| self.bonds[h].g_node);
+        for (i, g) in ends.into_iter().enumerate() {
+            if !self.geometry(g).frustum_reads {
                 continue;
             }
-            let ends = node.bonds.map(|h| self.bonds[h].g_node);
-            for (i, g) in ends.into_iter().enumerate() {
-                if !self.geometry(g).frustum_reads {
-                    continue;
+            assert!(
+                self.geometry(ends[1 - i]).kind == GeometryKind::POINT,
+                "the reads of satisfied (0x40f150) of a part child and a geometry that is not a point are not \
+                 measured: task K.3"
+            );
+            match node.kind {
+                ConstraintKind::DISTANCE => {
+                    self.record_line_reads(g, &measure);
+                    self.record_line_reads(g, &root);
                 }
-                assert!(
-                    self.geometry(ends[1 - i]).kind == GeometryKind::POINT,
-                    "the reads of satisfied (0x40f150) of a part child and a geometry that is not a point are not \
-                     measured: task K.3"
-                );
-                match node.kind.0 {
-                    DISTANCE => {
-                        self.record_line_reads(g, &measure);
-                        self.record_line_reads(g, &root);
-                    }
-                    COINCIDENT => self.record_line_reads(g, &measure),
-                    kind => panic!(
-                        "the reads of satisfied (0x40f150) of the type {kind} with a part child are not measured: task K.3"
-                    ),
-                }
+                ConstraintKind::COINCIDENT => self.record_line_reads(g, &measure),
+                kind => panic!(
+                    "the reads of satisfied (0x40f150) of the type {} with a part child are not measured: task K.3",
+                    kind.0
+                ),
             }
         }
     }
@@ -487,18 +498,18 @@ mod tests {
 
     #[test]
     fn the_measure_of_a_distance_to_a_part_child_reads_six_values() {
-        let (mut s, p1, _, d11) = shared_line();
-        s.satisfied_reads(p1);
-        s.send_frustum_reads();
-        assert!(
-            s.app.take_log().is_empty(),
-            "a d node with a status other than 11 is not measured"
-        );
-        s.d_nodes[d11].status = 11;
-        s.satisfied_reads(p1);
+        let (mut s, _, _, d11) = shared_line();
+        s.distance_satisfied_reads(d11);
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(s.app.take_log(), [d, p, p, d, d, p]);
+    }
+
+    #[test]
+    #[should_panic(expected = "the reads of satisfied (0x40f150) of the type 0 with a part child are not measured")]
+    fn a_measure_with_no_ported_reads_of_a_part_child_stops() {
+        let (s, _, _, d11) = shared_line();
+        s.assert_no_satisfied_reads(d11);
     }
 
     #[test]

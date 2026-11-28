@@ -206,20 +206,31 @@ impl<F: Application> System<F> {
     /// (`a_high_level_pgm_d_node`) of each d node of the port gives `false`. Then the partition gets
     /// `initialise_accuracies`, and the result is 0 (`DCM_SS_INVALID_RESOLUTION`) if the linear accuracy is more than
     /// `linear`, if the relative tolerance is more than `linear / size`, or if `linear` is more than `size / 10`. Else
-    /// the partition gets the refresh `update_cache(e_status != 1, 1, 0, 15, null)`. O(n) in the nodes of the
-    /// partition.
+    /// the partition gets the refresh `update_cache(e_status != 1, 1, 0, 15, null)`. Then the manager globals get the
+    /// resolutions `linear` and `linear / size` (+88 and +96). `check_pattern` (0x6f7ff0) gives `false` for a d node
+    /// that is not PATTERNED (slot 219 gives null), and the result is slot 259
+    /// ([`Self::d_model_satisfied`]). O(n) in the nodes of the partition.
     ///
     /// # Panics
     ///
-    /// After the refresh: `check_pattern` (0x6f7ff0) and slot 259 (`DCM2_d_node::model_satisfied`, 0x6fc570) come with
-    /// task S.3.
+    /// For a PATTERNED d node: `check_pattern` (0x6f7ff0) comes with task S.3. Also for the panics of
+    /// [`Self::d_model_satisfied`].
     pub fn d_satisfied(&mut self, d: Id<DNode>, linear: f64, size: f64) -> i32 {
         let p = self.partition_of_d(d);
         if !self.satisfied_resolutions(p, linear, size) {
             return 0;
         }
         self.satisfied_refresh(p);
-        not_ported("DCM2_d_node::model_satisfied", 0x6f_c570, SATISFIED)
+        if self.patterned_d(d).is_some() {
+            not_ported("check_pattern", 0x6f_7ff0, SATISFIED);
+        }
+        let kept = self.globals.resolutions;
+        self.globals.resolutions.linear = linear;
+        self.globals.resolutions.angular = linear / size;
+        let status = self.d_model_satisfied(d);
+        self.globals.resolutions = kept;
+        self.send_frustum_reads();
+        status
     }
 
     /// `DCM2_idim_sys_manager::satisfied(r, linear, size)` (0x6fb270): a `DCM_satisfied_status`. The resolution test
@@ -267,20 +278,39 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::model_satisfied(all, linear, size, true)` (0x6fdd40): a `DCM_satisfied_status`. The C
-    /// function gives the last argument `true`, thus no frustum output is blocked. Each partition in the sequence of
-    /// the manager list gets the resolution test of [`Self::d_satisfied`], and the result is 0 at the first failure.
-    /// The port has no extension object (manager globals +344), thus its result stays 3. O(n) in the nodes.
+    /// function gives the last argument `true`, thus no frustum output is blocked. O(n) in the nodes.
+    ///
+    /// 1. Each partition in the sequence of the manager list gets the resolution test of [`Self::d_satisfied`], and
+    ///    the result is 0 at the first failure. The port has no extension object (manager globals +344), thus its
+    ///    status stays 3.
+    /// 2. Each partition gets the refresh of [`Self::d_satisfied`], then [`Self::check_model`]. With option 10275
+    ///    (`FMS_FAST_QUIT`), a failure in a partition stops the walk.
+    /// 3. `DCM2_model_satisfied_data::ret` ([`Self::output_model_satisfied`]) sends the statuses of the failures and
+    ///    gives the result. With option 10275, a result that is not 3 becomes 1.
     ///
     /// # Panics
     ///
-    /// After the refresh of the first partition: `DCM2_model_satisfied::check` (0x6fdc80) comes with task S.3.
+    /// For the panics of [`Self::check_model`].
     pub fn model_satisfied(&mut self, all: bool, linear: f64, size: f64) -> i32 {
-        let _ = all;
+        use super::model_satisfied::{ModelSatisfiedData, SS_NOT_SATISFIED, SS_SATISFIED};
         if !self.model_resolutions(linear, size) {
             return 0;
         }
-        self.satisfied_refresh(self.partition_list[0]);
-        not_ported("DCM2_model_satisfied::check", 0x6f_dc80, SATISFIED)
+        let fast_quit = self.globals.options.flag(10_275);
+        let mut data = ModelSatisfiedData::default();
+        for p in self.partition_list.clone() {
+            self.satisfied_refresh(p);
+            self.check_model(p, all, linear, size, &mut data);
+            if fast_quit && data.has_failures() {
+                break;
+            }
+        }
+        let result = self.output_model_satisfied(&data);
+        if fast_quit && result != SS_SATISFIED {
+            SS_NOT_SATISFIED
+        } else {
+            result
+        }
     }
 
     /// `DCM2_idim_sys_manager::degree_of_singularity(&degree)` (0x697310): the degree and the `DCM_dos_status`, which
@@ -288,20 +318,45 @@ impl<F: Application> System<F> {
     /// `model_satisfied(true, L, L / A, false)` runs. If it does not give 3, the status is 1
     /// (`DCM_DOS_MODEL_NOT_SATISFIED`) and the degree is 0. O(n) in the nodes.
     ///
+    /// The model check is `model_satisfied` with the last argument `false`: the partitions get no second refresh, and
+    /// `DCM2_temp_block_frustum_output` (mode 2) blocks the frustum output during the check. Each partition gets
+    /// [`Self::check_model`] with `all` true.
+    ///
     /// # Panics
     ///
-    /// If the resolutions of the system pass the resolution test of [`Self::model_satisfied`]:
-    /// `DCM2_model_satisfied::check` (0x6fdc80) comes with task S.3, and `degree_of_singularity_after_evaluate`
-    /// (0x97c3a0, which calls `DCM2_idimension_system::autodim_evaluate`, 0x2a5d00) of a satisfied
-    /// model comes with task B.6.
+    /// If the model check gives 3: `degree_of_singularity_after_evaluate` (0x97c3a0, which calls
+    /// `DCM2_idimension_system::autodim_evaluate`, 0x2a5d00) of a satisfied model comes with task B.6. If the check
+    /// gives a failure: the output of its statuses through the blocker of the mode 2 (`DCM2_block_op_calls_base::build`,
+    /// 0x55bff0) is not measured (task S.3).
     pub fn degree_of_singularity(&mut self) -> (i32, i32) {
+        use super::model_satisfied::ModelSatisfiedData;
         for p in self.partition_list.clone() {
             self.use_g2(p);
             self.refresh_partition_with(p, true, 3, 15);
         }
         let r = self.globals.resolutions;
-        if self.model_resolutions(r.linear, r.linear / r.angular) {
-            not_ported("DCM2_model_satisfied::check", 0x6f_dc80, SATISFIED);
+        let (linear, size) = (r.linear, r.linear / r.angular);
+        if self.model_resolutions(linear, size) {
+            let fast_quit = self.globals.options.flag(10_275);
+            let mut data = ModelSatisfiedData::default();
+            for p in self.partition_list.clone() {
+                self.check_model(p, true, linear, size, &mut data);
+                if fast_quit && data.has_failures() {
+                    break;
+                }
+            }
+            if data.has_failures() {
+                not_ported(
+                    "the output of the satisfied statuses through DCM2_temp_block_frustum_output (mode 2)",
+                    0x55_bff0,
+                    SATISFIED,
+                );
+            }
+            not_ported(
+                "degree_of_singularity_after_evaluate of a satisfied model",
+                0x97_c3a0,
+                "B.6",
+            );
         }
         self.dos_status = 1;
         (self.dos_status, 0)
@@ -494,14 +549,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3")]
-    fn a_satisfied_query_of_a_d_node_stops_after_the_refresh() {
+    fn a_satisfied_query_of_a_d_node_measures_the_distance_after_the_refresh() {
         let (mut s, _, d) = system();
-        let _ = s.d_satisfied(d, 1.0e-6, 1000.0);
+        assert_eq!(s.d_satisfied(d, 1.0e-6, 1000.0), 3);
+        assert_eq!(s.model_satisfied(false, 1.0e-6, 1000.0), 3);
+        // The refresh of the query reads the value of the application again.
+        s.app.dimensions.insert(3, (DType::Distance, 5.5));
+        assert_eq!(s.d_satisfied(d, 1.0e-6, 1000.0), 1);
+        assert_eq!(s.model_satisfied(true, 1.0e-6, 1000.0), 1);
+        assert_eq!(s.globals.resolutions.linear, 1.0e-8);
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_model_satisfied::check (0x6fdc80) comes with task S.3")]
+    #[should_panic(
+        expected = "degree_of_singularity_after_evaluate of a satisfied model (0x97c3a0) comes with task B.6"
+    )]
     fn a_degree_of_singularity_stops_at_the_check_of_the_model() {
         let (mut s, _, _) = system();
         let _ = s.degree_of_singularity();

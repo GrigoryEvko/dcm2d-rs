@@ -59,9 +59,12 @@ unsafe fn original_satisfied(node: *mut c_void) -> bool {
 /// `post_solve_satisfied` asks the node. `None` for a measure that stops with a panic.
 type PortResult = Option<(SatisfiedMeasure, bool, bool)>;
 
-/// Run one measure of the port, and give `None` if it stops with a panic.
+/// Run one measure of the port, and give `None` if it stops with a panic. The measure records the reads of a part
+/// child in the read log of the thread. The probe sends no callback, thus it discards these reads.
 fn port_measure(f: impl FnOnce() -> (SatisfiedMeasure, bool, bool)) -> PortResult {
-    catch_unwind(AssertUnwindSafe(f)).ok()
+    let result = catch_unwind(AssertUnwindSafe(f)).ok();
+    let _ = dcm_core::construct::geometry::take_frustum_reads();
+    result
 }
 
 /// Play a scenario on the two libraries and compare slot 107 of each node. The result is the number of nodes that

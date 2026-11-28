@@ -41,8 +41,8 @@ fn discon_side_specified(data: &DimensionData) -> bool {
 }
 
 impl<F: Application> System<F> {
-    /// The bond geometry of a g node with no read log, as `satisfied` reads it: the reads of a part child are in the
-    /// sequence of `satisfied_reads`. O(1).
+    /// The bond geometry of a g node with no read log, as `satisfied` reads it: the caller records the reads of a part
+    /// child ([`Self::assert_no_satisfied_reads`] stops for a part child at an end). O(1).
     fn satisfied_geometry(&self, g: Id<GNode>) -> BondGeometry<'_> {
         BondGeometry {
             frustum: None,
