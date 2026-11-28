@@ -135,7 +135,7 @@ unsafe fn class(
 /// `DCM_automatic_class`: record a class of geometries that the auto-constrain gives the same constraint type, for
 /// example a set of parallel lines. `DCM2_autocon_output_equiv_class` (0x298ee0) makes the call with the g nodes and
 /// their application pointers. Method 0x54a6b0, field 110, no default.
-pub(super) unsafe extern "C" fn automatic_class(
+pub(crate) unsafe extern "C" fn automatic_class(
     d_type: ffi::DCM_d_type,
     n: c_int,
     nodes: *mut *mut c_void,
@@ -147,7 +147,7 @@ pub(super) unsafe extern "C" fn automatic_class(
 
 /// `DCM_deduced_class`: record a class of geometries that the deduce finds, as `automatic_class` does. Method
 /// 0x54aae0, field 113, no default.
-pub(super) unsafe extern "C" fn deduced_class(
+pub(crate) unsafe extern "C" fn deduced_class(
     d_type: ffi::DCM_d_type,
     n: c_int,
     nodes: *mut *mut c_void,
@@ -160,7 +160,7 @@ pub(super) unsafe extern "C" fn deduced_class(
 /// `DCM_automatic_constraint`: record a constraint that the auto-constrain proposes on two geometries: the type, the
 /// two g nodes, the two application pointers, the two help points, and two values. `DCM2_dimension::
 /// output_auto_constraint` (0x380d40) makes the call. Method 0x54bdf0, field 111, no default.
-pub(super) unsafe extern "C" fn automatic_constraint(
+pub(crate) unsafe extern "C" fn automatic_constraint(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,
@@ -181,7 +181,7 @@ pub(super) unsafe extern "C" fn automatic_constraint(
 /// `DCM_automatic_constraint3`: record a constraint that the auto-constrain proposes on three geometries, for example
 /// a symmetric constraint: the type, the three g nodes, and the three application pointers. `DCM2_dimension::
 /// output_auto_constraint` (0x387bf0) makes the call. Method 0x54a8a0, field 112, no default.
-pub(super) unsafe extern "C" fn automatic_constraint3(
+pub(crate) unsafe extern "C" fn automatic_constraint3(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,
@@ -200,7 +200,7 @@ pub(super) unsafe extern "C" fn automatic_constraint3(
 /// `DCM_autocon_weight`: give the weight of a candidate constraint on two geometries. The arguments are those of
 /// `automatic_constraint`. `DCM2_dimension::autocon_weight` (0x380c70) gives null help points and the values 0.0.
 /// Method 0x54ba60, field 108, default 0x5410a0 (0.0).
-pub(super) unsafe extern "C" fn autocon_weight(
+pub(crate) unsafe extern "C" fn autocon_weight(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,
@@ -223,7 +223,7 @@ pub(super) unsafe extern "C" fn autocon_weight(
 /// `DCM_autocon_weight3`: give the weight of a candidate constraint on three geometries. The arguments are those of
 /// `automatic_constraint3`. `DCM2_dimension::autocon_weight` (0x387ab0) makes the call. Method 0x54a410, field 109,
 /// default 0x5410b0 (0.0).
-pub(super) unsafe extern "C" fn autocon_weight3(
+pub(crate) unsafe extern "C" fn autocon_weight3(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,
@@ -244,7 +244,7 @@ pub(super) unsafe extern "C" fn autocon_weight3(
 /// `DCM_automatic_dimension`: record a dimension that the auto-dimension proposes: the type, the value, four pointers,
 /// two help points, and two values. `DCM2_dimension::output_auto_dimension` (0x380ba0) makes the call with two g
 /// nodes (notes, section 22). Method 0x54c0f0, field 106, no default.
-pub(super) unsafe extern "C" fn automatic_dimension(
+pub(crate) unsafe extern "C" fn automatic_dimension(
     d_type: ffi::DCM_d_type,
     value: f64,
     p1: *mut c_void,
@@ -268,7 +268,7 @@ pub(super) unsafe extern "C" fn automatic_dimension(
 /// `DCM_automatic_dir_dimension`: record a directed dimension that the auto-dimension proposes: the
 /// `DCM_directed_type`, the value, four pointers, a direction, two pointers, two help points, and two values. Method
 /// 0x54c420, field 107, no default.
-pub(super) unsafe extern "C" fn automatic_dir_dimension(
+pub(crate) unsafe extern "C" fn automatic_dir_dimension(
     directed_type: ffi::DCM_directed_type,
     value: f64,
     p1: *mut c_void,
@@ -300,7 +300,7 @@ pub(super) unsafe extern "C" fn automatic_dir_dimension(
 /// two help points, and two values. `DCM2_dimension::autodim_weight` (0x380af0) gives the application pointers of the
 /// two geometries (the second one can be null), null help points, and the value 0.0. Method 0x549e00, field 104,
 /// default 0x541080 (0.0).
-pub(super) unsafe extern "C" fn autodim_weight(
+pub(crate) unsafe extern "C" fn autodim_weight(
     d_type: ffi::DCM_d_type,
     value: f64,
     p1: *mut c_void,
@@ -323,7 +323,7 @@ pub(super) unsafe extern "C" fn autodim_weight(
 /// `DCM_autodim_dir_weight`: give the weight of a candidate directed dimension: the `DCM_directed_type`, the value,
 /// two pointers, a direction, a pointer, two help points, and two values. Method 0x54a0e0, field 105, default
 /// 0x541090 (0.0).
-pub(super) unsafe extern "C" fn autodim_dir_weight(
+pub(crate) unsafe extern "C" fn autodim_dir_weight(
     directed_type: ffi::DCM_directed_type,
     value: f64,
     p1: *mut c_void,
@@ -352,7 +352,7 @@ pub(super) unsafe extern "C" fn autodim_dir_weight(
 /// `DCM_deduced_constraint`: record a constraint that the deduce finds on two or three geometries: the type, three g
 /// nodes, three application pointers, two help points, and two values. `DCM2_deduce::output_deduced_constraint`
 /// (0x34d970) makes the call when the constraint has no fourth geometry. Method 0x54acd0, field 114, no default.
-pub(super) unsafe extern "C" fn deduced_constraint(
+pub(crate) unsafe extern "C" fn deduced_constraint(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,
@@ -376,7 +376,7 @@ pub(super) unsafe extern "C" fn deduced_constraint(
 /// `DCM_deduced_constraint4`: record a constraint that the deduce finds on four geometries: the type, four g nodes,
 /// and four application pointers. `DCM2_deduce::output_deduced_constraint` (0x34d970) makes the call when the
 /// constraint has a fourth geometry. Method 0x54af90, field 115, no default.
-pub(super) unsafe extern "C" fn deduced_constraint4(
+pub(crate) unsafe extern "C" fn deduced_constraint4(
     d_type: ffi::DCM_d_type,
     p1: *mut c_void,
     p2: *mut c_void,

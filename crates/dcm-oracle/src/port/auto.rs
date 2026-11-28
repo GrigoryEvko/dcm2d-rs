@@ -338,4 +338,149 @@ mod tests {
             ]
         );
     }
+
+    /// The names of the twelve fields.
+    const ALL: [&str; 12] = [
+        "autodim_weight",
+        "autodim_dir_weight",
+        "automatic_dimension",
+        "automatic_dir_dimension",
+        "autocon_weight",
+        "autocon_weight3",
+        "automatic_class",
+        "automatic_constraint",
+        "automatic_constraint3",
+        "deduced_class",
+        "deduced_constraint",
+        "deduced_constraint4",
+    ];
+
+    /// Each method of the port gives the entry of the C callback of the oracle for the same arguments: the same values
+    /// in the same sequence, the same pointer numbers, and the same weights. Each argument has a different value.
+    #[test]
+    fn the_port_and_the_c_callbacks_give_the_same_entries() {
+        use std::ffi::c_void;
+
+        use crate::frustum::{ActiveSession, Session, auto as c};
+
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "geometry": [
+                { "id": 1, "point": [0.0, 0.0], "answers": { "autocon_weight": -1, "autodim_weight": 3 } },
+                { "id": 2, "point": [1.0, 0.0] },
+                { "id": 3, "point": [2.0, 0.0], "answers": { "autodim_dir_weight": 2 } },
+                { "id": 4, "point": [3.0, 0.0], "answers": { "autocon_weight3": 5 } } ], "steps": [] }"#,
+        )
+        .unwrap();
+        let names: Vec<String> = ALL.iter().map(|&name| name.to_owned()).collect();
+        let model = || Model::from_scenario(&scenario).unwrap();
+        let (p, q, dir) = ([1.5, -2.5], [3.0, 4.0], [0.0, -1.0]);
+        let d = |t: DType| ffi::DCM_d_type::from(t);
+        let (dir2, dir3) = (ffi::DCM_directed_type(2), ffi::DCM_directed_type(3));
+
+        let active = ActiveSession::start(Session::new(model())).unwrap();
+        let n = |i: usize| std::ptr::without_provenance_mut::<c_void>(0x1000 * i);
+        let a = |i: u32| app_pointer(i);
+        let null = std::ptr::null_mut::<c_void>();
+        let (mut cp, mut cq, mut cdir) = (p, q, dir);
+        let (pp, pq, pd, nd) = (
+            cp.as_mut_ptr(),
+            cq.as_mut_ptr(),
+            cdir.as_mut_ptr(),
+            std::ptr::null_mut::<f64>(),
+        );
+        let mut class_nodes = [n(1), n(2), n(3)];
+        let mut class_apps = [a(1), a(2), a(3)];
+        // SAFETY: each help point is null or two values, each array holds the given number of pointers, and each
+        // pointer is only read as a value.
+        let c_weights = unsafe {
+            let weights = [
+                c::autodim_weight(d(DType::Distance), 5.0, a(1), a(2), pp, nd, 0.25, 0.5),
+                c::autodim_dir_weight(dir2, 4.0, a(3), a(2), pd, a(4), nd, pq, 0.0, 1.0),
+                c::autocon_weight(d(DType::Coincident), n(1), n(2), a(1), a(2), nd, pq, 0.75, 0.0),
+                c::autocon_weight3(d(DType::Symmetric), n(3), n(4), n(1), a(3), a(4), a(1)),
+            ];
+            c::automatic_dimension(d(DType::Radius), 1.5, n(1), null, a(1), null, nd, nd, 0.0, 2.0);
+            c::automatic_dir_dimension(dir3, 4.0, n(2), n(3), a(2), a(3), pd, n(4), a(4), pp, pq, 0.125, 0.0);
+            c::automatic_class(d(DType::Parallel), 3, class_nodes.as_mut_ptr(), class_apps.as_mut_ptr());
+            c::automatic_constraint(d(DType::Tangent), n(1), n(4), a(1), a(4), nd, pq, 0.0, 6.0);
+            c::automatic_constraint3(d(DType::Symmetric), n(3), n(4), n(1), a(3), a(4), a(1));
+            c::deduced_class(d(DType::Parallel), 2, class_nodes.as_mut_ptr(), class_apps.as_mut_ptr());
+            c::deduced_constraint(
+                d(DType::Symmetric),
+                n(2),
+                n(3),
+                n(1),
+                a(2),
+                a(3),
+                a(1),
+                pp,
+                nd,
+                7.0,
+                0.0,
+            );
+            let equal = d(DType::EqualDistance);
+            c::deduced_constraint4(equal, n(1), n(2), n(3), n(4), a(1), a(2), a(3), a(4));
+            weights
+        };
+        let c_entries = active.finish().unwrap().entries;
+
+        let port = PortApp::new(model(), &names);
+        let g = |i: u32| Some(GNode::new(i).expect("not 0"));
+        let ap = |i: u32| AppPtr::from_raw(app_pointer(i));
+        let none = AppPtr::NULL;
+        let port_weights = [
+            port.autodim_weight(DType::Distance, 5.0, [ap(1), ap(2)], [Some(p), None], [0.25, 0.5]),
+            port.autodim_dir_weight(dir2, 4.0, [ap(3), ap(2)], Some(dir), ap(4), [None, Some(q)], [0.0, 1.0]),
+            port.autocon_weight(
+                DType::Coincident,
+                [g(1), g(2)],
+                [ap(1), ap(2)],
+                [None, Some(q)],
+                [0.75, 0.0],
+            ),
+            port.autocon_weight3(DType::Symmetric, [g(3), g(4), g(1)], [ap(3), ap(4), ap(1)]),
+        ];
+        let class_handles = [g(1), g(2), g(3)].map(|node| node.expect("a g node"));
+        let answers = [
+            port.automatic_dimension(DType::Radius, 1.5, [g(1), None], [ap(1), none], [None; 2], [0.0, 2.0]),
+            port.automatic_dir_dimension(
+                dir3,
+                4.0,
+                [g(2), g(3)],
+                [ap(2), ap(3)],
+                Some(dir),
+                (g(4), ap(4)),
+                [Some(p), Some(q)],
+                [0.125, 0.0],
+            ),
+            port.automatic_class(DType::Parallel, &class_handles, &[ap(1), ap(2), ap(3)]),
+            port.automatic_constraint(
+                DType::Tangent,
+                [g(1), g(4)],
+                [ap(1), ap(4)],
+                [None, Some(q)],
+                [0.0, 6.0],
+            ),
+            port.automatic_constraint3(DType::Symmetric, [g(3), g(4), g(1)], [ap(3), ap(4), ap(1)]),
+            port.deduced_class(DType::Parallel, &class_handles[..2], &[ap(1), ap(2)]),
+            port.deduced_constraint(
+                DType::Symmetric,
+                [g(2), g(3), g(1)],
+                [ap(2), ap(3), ap(1)],
+                [Some(p), None],
+                [7.0, 0.0],
+            ),
+            port.deduced_constraint4(
+                DType::EqualDistance,
+                [g(1), g(2), g(3), g(4)],
+                [ap(1), ap(2), ap(3), ap(4)],
+            ),
+        ];
+        assert_eq!(answers, [Ok(()); 8]);
+        assert_eq!(port_weights.map(f64::to_bits), c_weights.map(f64::to_bits));
+        assert_eq!(c_weights, [3.0, 2.0, -1.0, 5.0]);
+        let port_entries = port.state.borrow_mut().take_entries();
+        assert_eq!(port_entries.len(), 12);
+        assert_eq!(port_entries, c_entries);
+    }
 }

@@ -432,4 +432,397 @@ mod tests {
         assert_eq!(answer.to_bits(), 24.0_f64.to_bits());
         LAST.with(|last| assert_eq!(*last.borrow(), [1, 2.5_f64.to_bits() as usize]));
     }
+
+    std::thread_local! {
+        /// The words of each call of a recording callback, in sequence.
+        static CALLS: core::cell::RefCell<Vec<Vec<u64>>> = const { core::cell::RefCell::new(Vec::new()) };
+    }
+
+    /// Record the words of one call.
+    fn push(words: Vec<u64>) {
+        CALLS.with(|calls| calls.borrow_mut().push(words));
+    }
+
+    /// The word of a pointer.
+    fn ptr(pointer: *mut c_void) -> u64 {
+        pointer.addr() as u64
+    }
+
+    /// The word of a type or a count.
+    fn int(value: c_int) -> u64 {
+        u64::try_from(value).expect("a value of 0 or more")
+    }
+
+    /// The word of the first value of a help point, or `u64::MAX` for a null pointer.
+    ///
+    /// # Safety
+    ///
+    /// `values` must be null or point to two readable values.
+    unsafe fn first(values: *mut f64) -> u64 {
+        if values.is_null() {
+            u64::MAX
+        } else {
+            // SAFETY: the caller guarantees two readable values.
+            unsafe { values.read() }.to_bits()
+        }
+    }
+
+    unsafe extern "C" fn rec_autodim_weight(
+        d: ffi::DCM_d_type,
+        value: f64,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v2: f64,
+        v3: f64,
+    ) -> f64 {
+        // SAFETY: the adapter gives null or two values for each help point.
+        let points = unsafe { [first(p1), first(p2)] };
+        push(vec![
+            int(d.0),
+            value.to_bits(),
+            ptr(a1),
+            ptr(a2),
+            points[0],
+            points[1],
+            v2.to_bits(),
+            v3.to_bits(),
+        ]);
+        9.0
+    }
+
+    unsafe extern "C" fn rec_autodim_dir_weight(
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        direction: *mut f64,
+        line: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v2: f64,
+        v3: f64,
+    ) -> f64 {
+        // SAFETY: the adapter gives null or two values for each vector.
+        let vectors = unsafe { [first(direction), first(p1), first(p2)] };
+        push(vec![
+            int(kind.0),
+            value.to_bits(),
+            ptr(a1),
+            ptr(a2),
+            vectors[0],
+            ptr(line),
+            vectors[1],
+            vectors[2],
+            v2.to_bits(),
+            v3.to_bits(),
+        ]);
+        10.0
+    }
+
+    unsafe extern "C" fn rec_automatic_dimension(
+        d: ffi::DCM_d_type,
+        value: f64,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v2: f64,
+        v3: f64,
+    ) {
+        // SAFETY: the adapter gives null or two values for each help point.
+        let points = unsafe { [first(p1), first(p2)] };
+        push(vec![
+            int(d.0),
+            value.to_bits(),
+            ptr(g1),
+            ptr(g2),
+            ptr(a1),
+            ptr(a2),
+            points[0],
+            points[1],
+            v2.to_bits(),
+            v3.to_bits(),
+        ]);
+    }
+
+    unsafe extern "C" fn rec_automatic_dir_dimension(
+        kind: ffi::DCM_directed_type,
+        value: f64,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        direction: *mut f64,
+        line_g: *mut c_void,
+        line_a: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v2: f64,
+        v3: f64,
+    ) {
+        // SAFETY: the adapter gives null or two values for each vector.
+        let vectors = unsafe { [first(direction), first(p1), first(p2)] };
+        push(vec![
+            int(kind.0),
+            value.to_bits(),
+            ptr(g1),
+            ptr(g2),
+            ptr(a1),
+            ptr(a2),
+            vectors[0],
+            ptr(line_g),
+            ptr(line_a),
+            vectors[1],
+            vectors[2],
+            v2.to_bits(),
+            v3.to_bits(),
+        ]);
+    }
+
+    /// The recording callback of `autocon_weight` and `automatic_constraint`: the same arguments.
+    unsafe fn rec_constraint(
+        d: ffi::DCM_d_type,
+        pointers: [*mut c_void; 4],
+        p1: *mut f64,
+        p2: *mut f64,
+        v1: f64,
+        v2: f64,
+    ) {
+        let mut words = vec![int(d.0)];
+        words.extend(pointers.map(ptr));
+        // SAFETY: the caller gives null or two values for each help point.
+        words.extend(unsafe { [first(p1), first(p2)] });
+        words.extend([v1.to_bits(), v2.to_bits()]);
+        push(words);
+    }
+
+    unsafe extern "C" fn rec_autocon_weight(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v1: f64,
+        v2: f64,
+    ) -> f64 {
+        // SAFETY: the adapter gives null or two values for each help point.
+        unsafe { rec_constraint(d, [g1, g2, a1, a2], p1, p2, v1, v2) };
+        11.0
+    }
+
+    unsafe extern "C" fn rec_automatic_constraint(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v1: f64,
+        v2: f64,
+    ) {
+        // SAFETY: the adapter gives null or two values for each help point.
+        unsafe { rec_constraint(d, [g1, g2, a1, a2], p1, p2, v1, v2) };
+    }
+
+    unsafe extern "C" fn rec_autocon_weight3(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        g3: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        a3: *mut c_void,
+    ) -> f64 {
+        push(
+            [int(d.0)]
+                .into_iter()
+                .chain([g1, g2, g3, a1, a2, a3].map(ptr))
+                .collect(),
+        );
+        12.0
+    }
+
+    unsafe extern "C" fn rec_automatic_constraint3(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        g3: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        a3: *mut c_void,
+    ) {
+        push(
+            [int(d.0)]
+                .into_iter()
+                .chain([g1, g2, g3, a1, a2, a3].map(ptr))
+                .collect(),
+        );
+    }
+
+    unsafe extern "C" fn rec_deduced_class(
+        d: ffi::DCM_d_type,
+        n: c_int,
+        nodes: *mut *mut c_void,
+        apps: *mut *mut c_void,
+    ) {
+        let count = usize::try_from(n).expect("a count of 0 or more");
+        // SAFETY: the adapter gives two arrays of `n` pointers.
+        let (nodes, apps) = unsafe {
+            (
+                core::slice::from_raw_parts(nodes, count),
+                core::slice::from_raw_parts(apps, count),
+            )
+        };
+        let mut words = vec![int(d.0), int(n)];
+        words.extend(nodes.iter().chain(apps).map(|&pointer| ptr(pointer)));
+        push(words);
+    }
+
+    unsafe extern "C" fn rec_deduced_constraint(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        g3: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        a3: *mut c_void,
+        p1: *mut f64,
+        p2: *mut f64,
+        v1: f64,
+        v2: f64,
+    ) {
+        let mut words = vec![int(d.0)];
+        words.extend([g1, g2, g3, a1, a2, a3].map(ptr));
+        // SAFETY: the adapter gives null or two values for each help point.
+        words.extend(unsafe { [first(p1), first(p2)] });
+        words.extend([v1.to_bits(), v2.to_bits()]);
+        push(words);
+    }
+
+    unsafe extern "C" fn rec_deduced_constraint4(
+        d: ffi::DCM_d_type,
+        g1: *mut c_void,
+        g2: *mut c_void,
+        g3: *mut c_void,
+        g4: *mut c_void,
+        a1: *mut c_void,
+        a2: *mut c_void,
+        a3: *mut c_void,
+        a4: *mut c_void,
+    ) {
+        push(
+            [int(d.0)]
+                .into_iter()
+                .chain([g1, g2, g3, g4, a1, a2, a3, a4].map(ptr))
+                .collect(),
+        );
+    }
+
+    /// Each method gives each argument to the C callback at its position of the signature of the field. Each argument
+    /// has a different value, and the one g node goes to a different position in each call.
+    #[test]
+    fn each_method_gives_the_arguments_in_the_c_sequence() {
+        let mut app = CApp::default();
+        app.register(DCM_frustum_functions {
+            autodim_weight: Some(rec_autodim_weight),
+            autodim_dir_weight: Some(rec_autodim_dir_weight),
+            automatic_dimension: Some(rec_automatic_dimension),
+            automatic_dir_dimension: Some(rec_automatic_dir_dimension),
+            autocon_weight: Some(rec_autocon_weight),
+            autocon_weight3: Some(rec_autocon_weight3),
+            automatic_constraint: Some(rec_automatic_constraint),
+            automatic_constraint3: Some(rec_automatic_constraint3),
+            deduced_class: Some(rec_deduced_class),
+            deduced_constraint: Some(rec_deduced_constraint),
+            deduced_constraint4: Some(rec_deduced_constraint4),
+            ..DCM_frustum_functions::default()
+        });
+        let id = dcm_core::model::arena::Arena::<dcm_core::system::nodes::GNode>::new().next_id();
+        let AnyNode::G(g) = dcm_core::system::delete::g_handle(id) else {
+            unreachable!("the handle of a g node is a g handle")
+        };
+        let gp = ptr(app.pointer(crate::handles::NodeId::G(id)));
+        let a = |k: usize| AppPtr::from_addr(8 * k);
+        let n = AppPtr::NULL;
+        let b = |x: f64| x.to_bits();
+        let (p, q, dir, none) = (Some([1.5, 0.0]), Some([3.0, 0.0]), Some([-3.0, 0.0]), u64::MAX);
+        let (dir2, dir3) = (ffi::DCM_directed_type(2), ffi::DCM_directed_type(3));
+        let weights = [
+            app.autodim_weight(DType::Distance, 5.0, [a(1), a(2)], [p, None], [0.25, 0.5]),
+            app.autodim_dir_weight(dir2, 4.0, [a(3), a(2)], dir, a(4), [None, q], [0.0, 1.0]),
+            app.autocon_weight(
+                DType::Coincident,
+                [None, Some(g)],
+                [a(1), a(2)],
+                [Some([2.5, 0.0]), None],
+                [0.75, 0.0],
+            ),
+            app.autocon_weight3(DType::Symmetric, [None, Some(g), None], [a(3), a(4), a(1)]),
+        ];
+        assert_eq!(weights.map(f64::to_bits), [9.0, 10.0, 11.0, 12.0].map(f64::to_bits));
+        let answers = [
+            app.automatic_dimension(DType::Radius, 1.5, [Some(g), None], [a(1), n], [None; 2], [0.0, 2.0]),
+            app.automatic_dir_dimension(
+                dir3,
+                4.0,
+                [None, Some(g)],
+                [a(2), a(3)],
+                dir,
+                (Some(g), a(4)),
+                [p, q],
+                [0.125, 0.0],
+            ),
+            app.automatic_constraint(DType::Tangent, [Some(g), None], [a(1), a(4)], [None, q], [0.0, 6.0]),
+            app.automatic_constraint3(DType::Symmetric, [None, None, Some(g)], [a(3), a(4), a(1)]),
+            app.deduced_class(DType::Parallel, &[g], &[a(5)]),
+            app.deduced_constraint(
+                DType::Symmetric,
+                [Some(g), None, None],
+                [a(2), a(3), a(1)],
+                [p, None],
+                [7.0, 0.0],
+            ),
+            app.deduced_constraint4(
+                DType::EqualDistance,
+                [None, Some(g), None, None],
+                [a(1), a(2), a(3), a(4)],
+            ),
+        ];
+        assert_eq!(answers, [Ok(()); 7]);
+        let expected: [Vec<u64>; 11] = [
+            vec![0, b(5.0), 8, 16, b(1.5), none, b(0.25), b(0.5)],
+            vec![2, b(4.0), 24, 16, b(-3.0), 32, none, b(3.0), b(0.0), b(1.0)],
+            vec![6, 0, gp, 8, 16, b(2.5), none, b(0.75), b(0.0)],
+            vec![9, 0, gp, 0, 24, 32, 8],
+            vec![3, b(1.5), gp, 0, 8, 0, none, none, b(0.0), b(2.0)],
+            vec![
+                3,
+                b(4.0),
+                0,
+                gp,
+                16,
+                24,
+                b(-3.0),
+                gp,
+                32,
+                b(1.5),
+                b(3.0),
+                b(0.125),
+                b(0.0),
+            ],
+            vec![7, gp, 0, 8, 32, none, b(3.0), b(0.0), b(6.0)],
+            vec![9, 0, 0, gp, 24, 32, 8],
+            vec![4, 1, gp, 40],
+            vec![9, gp, 0, 0, 16, 24, 8, b(1.5), none, b(7.0), b(0.0)],
+            vec![13, 0, gp, 0, 0, 8, 16, 24, 32],
+        ];
+        CALLS.with(|calls| assert_eq!(*calls.borrow(), expected));
+    }
 }
