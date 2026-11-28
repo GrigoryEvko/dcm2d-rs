@@ -94,9 +94,8 @@ fn clear(flag: Option<&mut bool>) {
 ///
 /// # Panics
 ///
-/// For the index 3 with `translate` (`DCM2_r_papa_pp_translate`, 0x78bc00, task G.7), for an ellipse partner of the
-/// indexes 12 and 48 (`DCM2_r_pp_pel`, 0x44c500, with `calc_max_min`, task B.3), and for the panics of the curve
-/// forms.
+/// For the index 3 with `translate` (`DCM2_r_papa_pp_translate`, 0x78bc00, task G.7), and for the panics of the curve
+/// forms, [`super::pp_pel::r_pp_pel`] included.
 pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&mut bool>) -> i32 {
     let index = two_distance_index(a, b);
     let ellipse = |x: &BondData| x.gm_type_f() == GeometryKind::ELLIPSE;
@@ -109,8 +108,9 @@ pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&m
             0x0C | 0x30 => {
                 clear(flag);
                 let (first, curve) = if index == 0x0C { (&*b, &*a) } else { (&*a, &*b) };
+                // `DCM2_r_pp_pel_translate` (0x44caa0) is a thunk of `DCM2_r_pp_pel`.
                 if ellipse(curve) {
-                    r_pp_pel_not_ported();
+                    return super::pp_pel::r_pp_pel(first, curve);
                 }
                 r_pp_ppa(first, curve)
             }
@@ -142,7 +142,7 @@ pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&m
             let (first, curve) = if index == 0x0C { (&*b, &*a) } else { (&*a, &*b) };
             // An ellipse of the port has no lower and no upper extension (slots 108 and 109).
             if ellipse(curve) {
-                r_pp_pel_not_ported();
+                return super::pp_pel::r_pp_pel(first, curve);
             }
             r_pp_ppa(first, curve)
         }
@@ -166,15 +166,6 @@ pub fn r_2d(a: &mut BondData, b: &mut BondData, translate: bool, flag: Option<&m
         0x14 => r_pp_ll(a, b),
         _ => -1,
     }
-}
-
-/// Panic for `DCM2_r_pp_pel` (0x44c500): the root of a point with a point partner and an ellipse partner.
-fn r_pp_pel_not_ported() -> ! {
-    not_ported(
-        "DCM2_r_pp_pel (calc_max_min and the turning points of an ellipse) in DCM2_r_2d",
-        0x44_c500,
-        "B.3",
-    )
 }
 
 /// The root of a point with a point partner and a parametric partner: `DCM2_r_pp_ppa(A, B)` (0x78b9a0). The result is
