@@ -1561,18 +1561,24 @@ impl<F: Application> System<F> {
     /// `DCM2_split_without_angles::d_allowed` (0x9b6bb0) for the objects 2 and 3. O(1).
     ///
     /// With no t node and the byte +19 clear: a d node that is not a non-rigid bond is permitted. The objects 2 and 3
-    /// do not permit an angle (`DCM2_d_node::angle(false)`, slot 204).
+    /// do not permit an angle (`DCM2_d_node::angle(false)`, slot 204). A non-rigid bond is permitted only if
+    /// `an_internal_equal_derivative` (0x40b710) is `true`, and the port has no equal derivative handler: thus `false`.
     ///
     /// # Panics
     ///
-    /// For the byte +19 (task B.5), and for a non-rigid bond (`an_internal_equal_derivative`, 0x40b710, task B.5).
+    /// For the byte +19 (task B.5), and for a non-rigid bond with a helper object (+288, task B.5).
     pub fn split_d_allowed(&self, kind: SplitKind, d: Id<DNode>) -> bool {
         assert!(
             !self.globals.use_best_code,
             "d_allowed of DCM2_split (0x9b5cd0) with the manager globals byte +19 comes with task B.5"
         );
         if self.split_non_rigid_bond(d) {
-            not_ported("an_internal_equal_derivative in d_allowed", 0x40_b710);
+            // `an_internal_equal_derivative` (0x40b710): slot 6 of the helper object (+288) is not null. A d node of
+            // the port with no helper object gives `false`.
+            if self.d_nodes[d].equal.is_some() {
+                not_ported("an_internal_equal_derivative in d_allowed", 0x40_b710);
+            }
+            return false;
         }
         kind == SplitKind::WithAngles || !self.d_angle(d)
     }
