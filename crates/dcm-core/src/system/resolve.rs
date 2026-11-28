@@ -1011,6 +1011,11 @@ impl<F: Application> System<F> {
         if alt == g {
             return self.determine_resolve_level(p, g, &mut stack, want);
         }
+        // The rearrangement cases of `determine_resolve_level` do not read the alt: they compute the level of the node
+        // itself (decompiled lines 82 to 129 of 0x908a00).
+        if (7..=14).contains(&code) {
+            return self.determine_resolve_level(p, g, &mut stack, want);
+        }
         let kind = self.geometry(g).kind.0;
         let own_case =
             matches!(code, 0 | 2 | 3 | 5 | 7..=15 | 22..=26 | 30 | 31) || (code == 1 && (4..=6).contains(&kind));
@@ -1031,9 +1036,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the codes 7 to 14 (the
-    /// rearrangements, task B.4), and for the panics of the local subdiagram of the codes 22 and 23
-    /// ([`Self::local_subdiagram_level`]).
+    /// For the open paths of the circle rule of the code 2 (`circle_resolve_level`), the rearrangement codes 7, 12,
+    /// 13, and 14 (task B.4), and for the panics of the local subdiagram of the codes 22 and 23
+    /// ([`Self::local_subdiagram_level`]). The codes 10 and 11 use `ladder_resolved_set_resolve_level`.
     pub fn determine_resolve_level(
         &mut self,
         p: Id<Partition>,
@@ -1054,7 +1059,16 @@ impl<F: Application> System<F> {
                 let level = self.symmetric_pair_resolve_level(g);
                 if want { level } else { i32::from(level != 0) }
             }
-            7..=14 => not_in_slice("the rearrangement levels of determine_resolve_level", 0x90_8a00, "B.4"),
+            10 | 11 => {
+                let level = self.ladder_resolved_set_resolve_level(g);
+                if want { level } else { i32::from(level != 0) }
+            }
+            // The port gives these codes only with the manager globals byte +19 ("use best code"), whose resolvable
+            // tests stop first.
+            7 => not_in_slice("DCM2_g_node::partial_star_resolve_level", 0x91_97a0, "B.4"),
+            12 => not_in_slice("DCM2_g_node::rigid_star_rearrangement_resolve_level", 0x91_a310, "B.4"),
+            13 => not_in_slice("DCM2_g_node::find_offset_rearrangement_configuration", 0x90_6320, "B.4"),
+            14 => not_in_slice("DCM2_g_node::rigid_dist_rearrangement_resolve_level", 0x91_b520, "B.4"),
             22 | 23 => self.local_subdiagram_level_want(g, code, want),
             _ => {
                 self.process_active_bond_stack(stack);
@@ -1496,7 +1510,7 @@ impl<F: Application> System<F> {
     /// point app#40 with a COINCIDENT to the circle app#1 and a DISTANCE to the point app#32, B is empty, although the
     /// circle app#1 has an EQUAL_RADIUS to the circle app#27, which is concentric with app#32. Thus f is null, and the
     /// level is 2 (`level_l443`), not 1.
-    fn find_bonds_between_rigid_supports(
+    pub(crate) fn find_bonds_between_rigid_supports(
         &self,
         e1: Id<GNode>,
         e2: Id<GNode>,
@@ -1635,6 +1649,11 @@ impl<F: Application> System<F> {
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
             8 => return self.symmetric_pair_resolve(p, g, unknown),
+            10 | 11 => not_in_slice(
+                "DCM2_g_node::ladder_resolved_set_resolve (the class DCM2_ladder_resolved_set)",
+                0x92_2280,
+                "B.4",
+            ),
             23 => return self.locally_numerical_resolve(p, g, unknown),
             5 | 7..=15 | 22 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
@@ -2006,6 +2025,7 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.two_equal_d_plus_one_s_index(g));
                 return index;
             }
+            10 | 11 => not_in_slice("DCM2_g_node::calculate_ladder_resolved_set_s_index", 0x92_0760, "B.4"),
             1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
