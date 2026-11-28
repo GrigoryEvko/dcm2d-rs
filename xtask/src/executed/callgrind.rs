@@ -195,4 +195,27 @@ totals: 20
         assert_eq!(instruction_address("00000000001fc000 <.init>:"), None);
         assert_eq!(instruction_address("Disassembly of section .text:"), None);
     }
+
+    /// A file gives the same costs as the text, and a missing file is an error with its path.
+    #[test]
+    fn reduce_file_reads_a_file() {
+        let path = std::env::temp_dir().join(format!("xtask-callgrind-{}.out", std::process::id()));
+        std::fs::write(&path, OUTPUT).unwrap();
+        let costs = reduce_file(&path, "libdcu2d.so");
+        std::fs::remove_file(&path).unwrap();
+        assert_eq!(costs.unwrap().total, 13);
+        assert!(
+            reduce_file(Path::new("/nonexistent/x.out"), "x")
+                .unwrap_err()
+                .contains("/nonexistent/x.out")
+        );
+    }
+
+    /// In the disassembly of the test program, address 0 is not an instruction start. A missing library is an error.
+    #[test]
+    fn not_instruction_starts_counts_the_addresses_that_objdump_does_not_show() {
+        let program = std::env::current_exe().unwrap();
+        assert_eq!(not_instruction_starts(&program, &HashSet::from([0])).unwrap(), 1);
+        assert!(not_instruction_starts(Path::new("/nonexistent/lib.so"), &HashSet::new()).is_err());
+    }
 }

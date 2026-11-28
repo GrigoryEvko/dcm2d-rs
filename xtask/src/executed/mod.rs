@@ -261,6 +261,8 @@ const EXIT_HEADER: &str = "# exit\t";
 const TOTAL_HEADER: &str = "# total_self_ir_all_objects\t";
 
 /// Return the text of a run file: the exit code, the total, and one `addr<TAB>ir` row for each address in sequence.
+///
+/// The sort makes the complexity O(A log A) for A addresses.
 fn run_file_text(exit: Option<i32>, costs: &callgrind::Costs) -> String {
     let mut rows: Vec<(u64, u64)> = costs.by_address.iter().map(|(&a, &c)| (a, c)).collect();
     rows.sort_unstable();
@@ -380,6 +382,9 @@ fn run_one(setup: &Setup, job: &Job) -> Result<Run, String> {
 }
 
 /// Do the runs with `jobs` parallel threads, and return them in the sequence of `list`.
+///
+/// The time is the sum of the run times divided by `jobs`. The memory is O(A) for A addresses of all runs, because
+/// the report needs the costs of each run.
 fn run_all(setup: &Setup, list: &[Job], jobs: usize) -> Result<Vec<Run>, String> {
     let next = AtomicUsize::new(0);
     let done = AtomicUsize::new(0);
@@ -460,7 +465,7 @@ fn absolute(path: &Path) -> Result<PathBuf, String> {
     Ok(result)
 }
 
-/// Read the baseline: an `addresses.tsv` file, or a directory with one.
+/// Read the baseline: an `addresses.tsv` file, or a directory with one. O(rows).
 fn read_baseline(path: &Path) -> Result<Baseline, String> {
     let file = if path.is_dir() {
         path.join("addresses.tsv")
@@ -673,6 +678,20 @@ mod tests {
             path,
             Path::new("/tmp").canonicalize().unwrap().join("nonexistent-dcmcov/x")
         );
+    }
+
+    /// The baseline is a report directory or its `addresses.tsv`, and a missing file is an error with its path.
+    #[test]
+    fn read_baseline_reads_a_directory_or_a_file() {
+        let dir = env::temp_dir().join(format!("xtask-baseline-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("addresses.tsv"), "addr\tir\truns\tfunction\n0x10\t1\t1\t-\n").unwrap();
+        let from_dir = read_baseline(&dir).map(|b| b.addresses);
+        let from_file = read_baseline(&dir.join("addresses.tsv")).map(|b| b.path);
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(from_dir.unwrap(), HashSet::from([0x10]));
+        assert_eq!(from_file.unwrap(), dir.join("addresses.tsv"));
+        assert!(read_baseline(&dir).unwrap_err().contains("cannot read the baseline"));
     }
 
     /// The run files go, and only the error output of a failed run stays.

@@ -520,7 +520,7 @@ let x = 0x600000; // 0x700000
         );
     }
 
-    /// The port files exclude the oracle crate, and they include this file.
+    /// The port files exclude the oracle crate, and they include the `lib.rs` of `dcm-core`.
     #[test]
     fn port_files_exclude_the_oracle() {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -535,5 +535,52 @@ let x = 0x600000; // 0x700000
             dcm < core,
             "the sequence compares the path components, as the sort of Python paths does"
         );
+    }
+
+    /// The scan of the port finds mentions, and none of them is in the oracle crate.
+    #[test]
+    fn scan_port_finds_mentions_outside_the_oracle() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .parent()
+            .expect("the workspace root");
+        let mentions = scan_port(root).expect("the crates directory");
+        assert!(mentions.iter().any(|m| m.context == Context::DocFn));
+        assert!(mentions.iter().all(|m| !m.file.starts_with("crates/dcm-oracle/")));
+    }
+
+    /// A `///` mention of the start gives `doc_fn_start`, a mention inside gives `doc_fn_inside`, the files stop at
+    /// four, and a mention outside all functions counts as outside.
+    #[test]
+    fn by_function_joins_the_mentions_with_the_functions() {
+        let feature = |ea: u64, name: &str| super::super::original::Feature {
+            ea,
+            name: name.to_owned(),
+            demangled: Some(name.to_owned()),
+            chunks: vec![(ea, ea + 0x100)],
+            insn: 10,
+            seg: ".text".to_owned(),
+            thunk: false,
+        };
+        let original = Original::build(
+            vec![feature(0x10_0000, "f"), feature(0x20_0000, "g")],
+            &std::collections::HashMap::new(),
+            &std::collections::HashMap::new(),
+        );
+        let mention = |address, context, line| Mention {
+            address,
+            context,
+            file: "a.rs".to_owned(),
+            line,
+        };
+        let mut mentions: Vec<Mention> = (1..=6).map(|line| mention(0x10_0000, Context::DocFn, line)).collect();
+        mentions.push(mention(0x20_0010, Context::DocFn, 7));
+        mentions.push(mention(0x30_0000, Context::Code, 8));
+        let (result, outside) = by_function(&original, &mentions);
+        assert_eq!(
+            (result[0].claim(), result[1].claim(), outside),
+            (Claim::DocFnStart, Claim::DocFnInside, 1)
+        );
+        assert_eq!(result[0].count(Context::DocFn), 6);
+        assert_eq!(result[0].files.len(), 4);
     }
 }

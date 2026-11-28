@@ -332,7 +332,7 @@ impl<'a> Report<'a> {
         text
     }
 
-    /// Write the counts of the runs and the checks.
+    /// Write the counts of the runs and the checks. O(A + F) for A addresses and F functions.
     fn write_runs(&self, text: &mut String) {
         let ok = self
             .runs
@@ -384,7 +384,7 @@ impl<'a> Report<'a> {
         );
     }
 
-    /// Write the table of the categories.
+    /// Write the table of the categories. O(F) for F functions.
     fn write_categories(&self, text: &mut String) {
         let _ = writeln!(
             text,
@@ -405,7 +405,7 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Write the table of the mention classes and the strata, for the DCM functions.
+    /// Write the table of the mention classes and the strata, for the DCM functions. O(F) for F functions.
     fn write_claims(&self, text: &mut String) {
         let _ = writeln!(
             text,
@@ -443,7 +443,7 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Write the table of the families, for the DCM functions, in the sequence of the instructions.
+    /// Write the table of the families, for the DCM functions, in the sequence of the instructions. O(F log F).
     fn write_families(&self, text: &mut String) {
         let mut families: HashMap<String, [u64; 5]> = HashMap::new();
         for i in self.of_category(Category::Dcm) {
@@ -476,7 +476,7 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Write a ranked table of DCM functions, with the key `key` and a filter.
+    /// Write a ranked table of DCM functions, with the key `key` and a filter. O(F log F) for F functions.
     fn write_ranked(
         &self,
         text: &mut String,
@@ -512,7 +512,7 @@ impl<'a> Report<'a> {
         }
     }
 
-    /// Write the executed DCM functions that the port does not mention.
+    /// Write the executed DCM functions that the port does not mention. O(F log F) for F functions.
     fn write_unmentioned(&self, text: &mut String) {
         self.write_ranked(
             text,
@@ -522,7 +522,7 @@ impl<'a> Report<'a> {
         );
     }
 
-    /// Write the new instructions against the baseline, and the greedy selection of the scenarios.
+    /// Write the new instructions against the baseline, and the greedy selection of the scenarios. O(F log F).
     fn write_baseline(&self, text: &mut String) {
         let Some(baseline) = self.baseline else { return };
         let dcm: Vec<usize> = self.of_category(Category::Dcm).collect();

@@ -254,6 +254,8 @@ fn demangle(names: &[String]) -> HashMap<String, String> {
 impl Original {
     /// Read the features file and the merge map, and build the functions and the index.
     ///
+    /// The complexity is O(F log F) for F features, and the size of the two files.
+    ///
     /// # Errors
     ///
     /// If a file cannot be read or is not valid JSON, or an address of the merge map is not hex.
@@ -430,5 +432,42 @@ mod tests {
         f.demangled = Some("foo()".to_owned());
         assert_eq!(name_to_demangle(&f), None);
         assert_eq!(name_to_demangle(&feature(1, ".uname", &[], 1)), None);
+    }
+
+    /// No names give an empty map without a call of `c++filt`, and a mangled name gives its demangled form.
+    #[test]
+    fn demangle_gives_the_names_of_cpp_filt() {
+        assert!(demangle(&[]).is_empty());
+        let names = demangle(&["_Z3foov".to_owned()]);
+        assert_eq!(names.get("_Z3foov").map(String::as_str), Some("foo()"));
+    }
+
+    /// The load reads the two files, applies the roles of the merge map, and demangles a name with no demangled form.
+    #[test]
+    fn load_reads_the_features_and_the_merge_map() {
+        let dir = std::env::temp_dir().join(format!("xtask-original-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let features = r#"{"funcs": [
+            {"ea": 256, "name": "_Z3foov", "chunks": [[256, 272]], "insn": 4, "seg": ".text", "thunk": false},
+            {"ea": 512, "name": "stub", "demangled": "stub", "chunks": [[512, 516]], "insn": 1, "seg": ".text",
+             "thunk": false, "size": 4}
+        ], "file": "x"}"#;
+        let merge = r#"[{"addr": "0x200", "role": "jump_stub", "name": "stub"}]"#;
+        std::fs::write(dir.join("features.json"), features).unwrap();
+        std::fs::write(dir.join("merge.json"), merge).unwrap();
+        std::fs::write(dir.join("bad.json"), r#"[{"addr": "zz", "role": "function"}]"#).unwrap();
+        let original = Original::load(&dir.join("features.json"), &dir.join("merge.json"));
+        let bad = Original::load(&dir.join("features.json"), &dir.join("bad.json"));
+        let missing = Original::load(&dir.join("missing.json"), &dir.join("merge.json"));
+        std::fs::remove_dir_all(&dir).unwrap();
+        let original = original.unwrap();
+        let summary: Vec<(&str, Category)> = original
+            .functions
+            .iter()
+            .map(|f| (f.demangled.as_str(), f.category))
+            .collect();
+        assert_eq!(summary, vec![("foo()", Category::Dcm), ("stub", Category::Thunk)]);
+        assert!(bad.unwrap_err().contains("is not hex"));
+        assert!(missing.unwrap_err().contains("cannot read"));
     }
 }
