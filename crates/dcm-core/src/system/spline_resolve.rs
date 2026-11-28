@@ -165,13 +165,18 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric with the fixed state 0 (slot 29 with the status 12, 0xb46d6d) and for one with a
-    /// split parent (the copy of the status and of +508 to the parent, 0xb46d98): task B.3.
+    /// For a regenerated parametric with the status 12 (not measured, 0xb46d53), with the fixed state 0 (slot 29 with
+    /// the status 12, 0xb46d6d), and with a split parent (the copy of the status and of +508 to the parent, 0xb46d98):
+    /// task B.3.
     pub fn set_dependent_statuses(&self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if !self.a_regenerated_parametric(g, false) || !matches!(self.g_status(g), 12 | 13) {
                 continue;
             }
+            assert!(
+                self.g_status(g) == 13,
+                "set_dependent_statuses (0xb46d53) of a regenerated parametric with the status 12 comes with task B.3"
+            );
             assert!(
                 self.g_nodes[g].fixed != FixedState::FIXED,
                 "set_dependent_statuses (0xb46d6d) of a fixed regenerated parametric comes with task B.3"

@@ -182,36 +182,37 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::get_supports_basic_underdef_status(&flag, f, at, a4)` (0xb4bfc0) of the curve `g`. Return
     /// the bits and the flag. O(n²) in the n dependees (refer to [`Self::stack_all_defining_dependees`]).
     ///
-    /// A curve that is not regenerated ([`Self::regenerated_anywhere`]) gives 0. Else slot 16 of the node data
+    /// The curve is regenerated ([`Self::regenerated_anywhere`]). Slot 16 of the node data
     /// ([`Self::stack_all_defining_dependees`]) makes the stack, and the walk takes the dependees from its top (the
-    /// last push first). A dependee acts if its internal status is 13 and its fixed state (+140) is more than 1
-    /// (unsigned). Slot 309 (`variable_g`, 0x60e5f0) gives null for a node that is not a variable. Then, if the bits do
-    /// not have 0x2000, a dependee with under-defined bits (+508) more than 0 and none of the bits 0x5000 adds 0x2000.
-    /// The flag stays `false`.
+    /// last push first). A dependee with an internal status other than 13 does not act. A dependee with the status 13
+    /// must have a fixed state (+140) more than 1 (unsigned). Slot 309 (`variable_g`, 0x60e5f0) gives null for a node
+    /// that is not a variable. Then, if the bits do not have 0x2000, a dependee with under-defined bits (+508) more than
+    /// 0 and none of the bits 0x5000 adds 0x2000. The flag stays `false`.
     ///
     /// # Panics
     ///
-    /// For a4 true (`being_dragged_directly` and the byte +488), for a variable dependee (the bit 0x4000), for the
-    /// under-defined bits −1 (slot 103 of the dependee) and 0 or less, for the bits 0x5000 (the flag and 0x6000), and
-    /// for a line dependee of a spline (the bit 8 test): task B.3.
+    /// For a curve that is not regenerated (the result 0 at 0xb4c033), for a dependee with the status 13 and the fixed
+    /// state 0 or 1 (the drag test with a4, 0xb4c132), for a variable dependee (the bit 0x4000), for the under-defined
+    /// bits −1 (slot 103 of the dependee) and 0 or less, for the bits 0x5000 (the flag and 0x6000), and for a line
+    /// dependee of a spline (the bit 8 test): task B.3.
     pub fn supports_basic_underdef_status(&self, g: Id<GNode>, a4: bool) -> (i32, bool) {
-        if !self.regenerated_anywhere(g) {
-            return (0, false);
-        }
+        assert!(
+            self.regenerated_anywhere(g),
+            "get_supports_basic_underdef_status (0xb4c033) of a curve that is not regenerated comes with task B.3"
+        );
         let stack = self.stack_all_defining_dependees(g);
         let mut bits = 0;
         for &dependee in stack.iter().rev() {
             if self.g_status(dependee) != UNDER_DEF {
                 continue;
             }
-            // `cmp dword [rbp+0x8c], 1` with `ja` (0xb4c125): an unsigned compare, thus only 0 and 1 do not act.
-            if matches!(self.g_nodes[dependee].fixed.0, 0 | 1) {
-                assert!(
-                    !a4,
-                    "the drag test of get_supports_basic_underdef_status (0xb4c198) comes with task B.3"
-                );
-                continue;
-            }
+            // `cmp dword [rbp+0x8c], 1` with `ja` (0xb4c125): an unsigned compare, thus only 0 and 1 go to the test of
+            // a4 and of the drag.
+            assert!(
+                !matches!(self.g_nodes[dependee].fixed.0, 0 | 1),
+                "get_supports_basic_underdef_status (0xb4c132) of a fixed or frozen dependee with the status 13 (a4 = \
+                 {a4}) comes with task B.3"
+            );
             assert!(
                 !self.is_variable_g(dependee),
                 "the variable dependee of get_supports_basic_underdef_status (0xb4c1c2, the bit 0x4000) comes with task \
@@ -272,14 +273,16 @@ impl<F: Application> System<F> {
     ///    `DCM2_g_node::get_supports_basic_underdef_status`, thus slot 40 of the node data gives the bits
     ///    ([`Self::spline_supports_basic_underdef_status`] with a4).
     /// 2. Slot 12 of the node data is the base `offset_node`: no offset path.
-    /// 3. If the flag is `false` and the bits have 0x2000, slot 16 of the node data makes the stack again. The
+    /// 3. The flag is `false` and the bits have 0x2000 (each measured call). Slot 16 of the node data makes the stack
+    ///    again. The
     ///    dependees from its top whose type bits have none of 0x603800 and that are not regenerated parametrics go
     ///    into the geometry vector, and [`Self::calculate_regenerated`] adds its bits.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline (slot 40 of the other node data), for an offset curve, for a dependee that
-    /// the filter removes, and for the panics of the called functions: task B.3.
+    /// For a geometry that is not a spline (slot 40 of the other node data), for an offset curve, for the flag or for
+    /// bits with no 0x2000 (the return at 0xb4c5fd), for a dependee that the filter removes, and for the panics of the
+    /// called functions: task B.3.
     pub fn regenerated_underdefined_statuses(&mut self, g: Id<GNode>, at: ApplyState, a4: bool, d: f64, a: f64) -> i32 {
         assert!(
             self.geometry(g).kind == GeometryKind::SPLINE,
@@ -292,9 +295,11 @@ impl<F: Application> System<F> {
             "the offset path of calculate_underdefined_statuses (0xb4c680) comes with task B.3"
         );
         let (mut bits, flag) = self.spline_supports_basic_underdef_status(g, a4);
-        if flag || bits & UNDERDEFINED_DEPENDEE == 0 {
-            return bits;
-        }
+        assert!(
+            !flag && bits & UNDERDEFINED_DEPENDEE != 0,
+            "calculate_underdefined_statuses (0xb4c5fd) of a regenerated curve with the supports {bits:#x} comes with \
+             task B.3"
+        );
         let stack = self.stack_all_defining_dependees(g);
         let mut dependees = Vec::with_capacity(stack.len());
         for &dependee in stack.iter().rev() {
@@ -350,10 +355,14 @@ impl<F: Application> System<F> {
     /// `DCM2_underdef_g_status_calc::get_two_furthest_points(&A, &B, null, true)` (0xb63ab0) of a geometry vector of
     /// points: the two points that are farthest apart, in the walk of the vector from index 0. O(n).
     ///
-    /// The first point becomes A. Each next point v is skipped if `d > |pA.x − v.x|` and `d > |pA.y − v.y|`. Else
-    /// s1 = (pA.y − v.y)² + (pA.x − v.x)². With no B, v becomes B with the best value s1. Else s2 is the squared length
-    /// of pB − v: if s1 > s2, v replaces B if s1 > best; else v replaces A if s2 > best. Each compare is `comisd`, thus
-    /// a NaN replaces no point.
+    /// The first point becomes A. For each next point v, s1 = (pA.y − v.y)² + (pA.x − v.x)². With no B, v becomes B
+    /// with the best value s1 (0xb63d60). Else s2 is the squared length of pB − v, and s1 > s2 (0xb63c1e): v replaces B
+    /// if s1 > best (0xb63d90). `gdb` measured these arms in `b3_comsol_spline` and `x2_comsol_spline`.
+    ///
+    /// # Panics
+    ///
+    /// For a point v near A (`d > |pA.x − v.x|` and `d > |pA.y − v.y|`, the skip at 0xb63bd1) and for s1 > s2 false
+    /// (also a NaN, the replace of A at 0xb63d10): task B.3.
     #[must_use]
     pub fn two_furthest_points(&self, calc: &RegeneratedCalc) -> (Option<Id<GNode>>, Option<Id<GNode>>) {
         let d = calc.d;
@@ -368,9 +377,10 @@ impl<F: Application> System<F> {
             };
             let dx = pa.x - v.x;
             let dy = pa.y - v.y;
-            if d > dx.abs() && d > dy.abs() {
-                continue;
-            }
+            assert!(
+                !(d > dx.abs() && d > dy.abs()),
+                "get_two_furthest_points (0xb63bd1) of a point near the first point comes with task B.3"
+            );
             let s1 = (dy * dy) + (dx * dx);
             let Some((_, pb)) = second else {
                 second = Some((g, v));
@@ -378,14 +388,14 @@ impl<F: Application> System<F> {
                 continue;
             };
             let s2 = (pb - v).length_squared();
-            if s1 > s2 {
-                if s1 > best {
-                    second = Some((g, v));
-                    best = s1;
-                }
-            } else if s2 > best {
-                first = Some((g, v));
-                best = s2;
+            assert!(
+                s1 > s2,
+                "get_two_furthest_points (0xb63d10) of a point nearer to the first point than to the second comes \
+                 with task B.3"
+            );
+            if s1 > best {
+                second = Some((g, v));
+                best = s1;
             }
         }
         (first.map(|(g, _)| g), second.map(|(g, _)| g))
@@ -586,10 +596,74 @@ mod tests {
             at: AT,
             dependees: stack.iter().rev().copied().collect(),
         };
-        // From the top of the stack: (4, 0), (3, 2), (1, 2), (0, 0). The measured b3 call gives the first and the last.
+        // From the top of the stack: (4, 0), (3, 2), (1, 2), (0, 0). The measured b3 call gives the first and the last:
+        // (3, 2) becomes B, then (1, 2) and (0, 0) replace B.
         assert_eq!(s.two_furthest_points(&calc), (Some(points[3]), Some(points[0])));
-        let near = RegeneratedCalc { d: 10.0, ..calc };
-        assert_eq!(s.two_furthest_points(&near), (Some(points[3]), None));
+    }
+
+    #[test]
+    #[should_panic(expected = "get_two_furthest_points (0xb63bd1) of a point near the first point")]
+    fn a_point_near_the_first_point_stops() {
+        let (s, _, g, _) = processed();
+        let calc = RegeneratedCalc {
+            d: 10.0,
+            a: D,
+            at: AT,
+            dependees: s.stack_all_defining_dependees(g),
+        };
+        let _ = s.two_furthest_points(&calc);
+    }
+
+    #[test]
+    #[should_panic(expected = "get_two_furthest_points (0xb63d10) of a point nearer to the first point")]
+    fn a_point_nearer_to_the_first_point_stops() {
+        let (s, _, _, points) = processed();
+        // (0, 0) is A and (4, 0) is B. Then s1 = 5 for (1, 2), and s2 = 13.
+        let calc = RegeneratedCalc {
+            d: D,
+            a: D,
+            at: AT,
+            dependees: vec![points[0], points[3], points[1]],
+        };
+        let _ = s.two_furthest_points(&calc);
+    }
+
+    #[test]
+    fn regenerated_anywhere_is_true_only_for_a_free_spline() {
+        let (s, _, g, points) = processed();
+        assert!(s.regenerated_anywhere(g));
+        assert!(!s.regenerated_anywhere(points[1]));
+    }
+
+    #[test]
+    #[should_panic(expected = "regenerated_anywhere (0x5df430) of a parametric that is not regenerated")]
+    fn regenerated_anywhere_of_a_fixed_spline_stops() {
+        let (mut s, _, g, _) = processed();
+        s.fix(g);
+        let _ = s.regenerated_anywhere(g);
+    }
+
+    #[test]
+    #[should_panic(expected = "get_supports_basic_underdef_status (0xb4c132) of a fixed or frozen dependee")]
+    fn a_fixed_control_point_with_the_status_13_stops() {
+        let (mut s, _, g, points) = processed();
+        s.set_node_status(points[0], UNDER_DEF);
+        let _ = s.spline_supports_basic_underdef_status(g, false);
+    }
+
+    #[test]
+    fn the_solved_status_of_a_spline_with_a_jiggled_free_control_point_is_13_with_the_supports_bit() {
+        let (mut s, _, g, points) = processed();
+        for &cp in &points[1..3] {
+            s.set_node_status(cp, UNDER_DEF);
+            s.g_nodes[cp].underdefined = 16;
+        }
+        jiggle(&mut s, points[2], 0.25, 0.0);
+        s.set_solved_status(g, false, AT);
+        assert_eq!(
+            (s.g_status(g), s.g_nodes[g].underdefined),
+            (UNDER_DEF, UNDERDEFINED_DEPENDEE)
+        );
     }
 
     #[test]
@@ -604,13 +678,6 @@ mod tests {
             s.spline_supports_basic_underdef_status(g, false),
             (UNDERDEFINED_DEPENDEE, false)
         );
-        // A fixed control point with the status 13 does not act.
-        s.set_node_status(points[1], 12);
-        s.set_node_status(points[2], 12);
-        s.set_node_status(points[0], UNDER_DEF);
-        s.g_nodes[points[0]].underdefined = 16;
-        assert_eq!(s.spline_supports_basic_underdef_status(g, false), (0, false));
-        s.set_node_status(points[2], UNDER_DEF);
         jiggle(&mut s, points[2], 0.25, 0.0);
         assert_eq!(
             s.regenerated_underdefined_statuses(g, AT, false, D, D),
