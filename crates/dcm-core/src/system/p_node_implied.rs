@@ -87,8 +87,11 @@ impl<F: Application> System<F> {
             bonds.len()
         };
         for &h in bonds.iter().take(count) {
+            // The earlier port of `find_equal_p_nodes` read the d node with `get`. No measure shows if a bond list can
+            // hold a bond of an erased d node here, thus the read stays.
             let d = self.bonds[h].d_node;
-            if self.an_internal_equal_dimension(d) && self.partner(h) == g2 && self.equal_para_pnode(d) == Some(p) {
+            let internal = self.d_nodes.get(d).is_some() && self.an_internal_equal_dimension(d);
+            if internal && self.partner(h) == g2 && self.equal_para_pnode(d) == Some(p) {
                 not_ported(
                     "slot 275 (DCM2_d_node::equal_para) of an internal equal parameter d node in \
                      DCM2_g_node::find_equal_para",

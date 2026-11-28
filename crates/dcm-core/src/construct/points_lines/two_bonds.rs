@@ -446,6 +446,22 @@ pub fn r_1d_1a(d: &BondData, a: &BondData, flag: Option<&mut bool>) -> i32 {
 /// radius of the geometry that moves in `t_pp_pp_translate`. `compute_from_two_rigid` gives `None`. The sub-cases
 /// of the index are in the table of the module. Other indexes give [`TStatus::Failed`].
 ///
+/// The curve sub-cases (the partner alias 3 is a parametric curve):
+///
+/// | Index | Construction |
+/// |---|---|
+/// | 12 (P / C / P) | `DCM2_t_pp_ppa(B, A)` (0x78dc90), or `DCM2_t_pp_pel(B, A)` (0x44ce10) |
+/// | 13 (L / C / P) | `DCM2_t_ll_ppa(B, A)` (0x790460) |
+/// | 28 (P / C / L) | `DCM2_t_pp_lpa(B, A)` (0x78ee10) |
+/// | 48 (P / P / C) | `DCM2_t_pp_ppa(A, B)`, or `DCM2_t_pp_pel(A, B)` |
+/// | 49 (L / P / C) | `DCM2_t_ll_ppa(A, B)` |
+/// | 52 (P / L / C) | `DCM2_t_pp_lpa(A, B)` |
+/// | 60 (P / C / C) | `DCM2_t_pp_papa(A, B)` (0x791950) |
+/// | 61 (L / C / C) | `DCM2_t_ll_papa(A, B)` (0x792be0) |
+///
+/// `DCM2_t_pp_pel` is the form of an ellipse partner (the type 3, `gm_type_f`) with no lower and no upper extension
+/// (slots 108 and 109). An ellipse of the port has no extension, as in [`r_2d`].
+///
 /// # Panics
 ///
 /// For the curve sub-cases (tasks G.7 and B.3), and in the sub-cases that panic.
@@ -460,19 +476,53 @@ pub fn t_2d(
     if translate {
         return t_2d_translate(a, b, root, t);
     }
+    let ellipse = |x: &BondData| x.gm_type_f() == GeometryKind::ELLIPSE;
+    let curve_form = |function: &str, curve: &BondData, address: u32| {
+        not_ported(
+            &format!("{function} of {} in DCM2_t_2d", partner_words(curve.gm_type_f())),
+            address,
+            "G.7",
+        )
+    };
     match two_distance_index(a, b) {
         0 => t_pp_pp(a, b, root, t, radius),
         1 => t_ll_pp(a, b, root, t),
         4 => t_pp_pl(b, a, root, t),
-        0x0C | 0x0D | 0x1C | 0x30 | 0x31 | 0x34 | 0x3C | 0x3D => not_ported(
-            "the curve forms of DCM2_t_2d (DCM2_t_pp_ppa and others)",
-            0xb2_59b0,
-            "G.7",
-        ),
+        0x0C if ellipse(a) => t_pp_pel_not_ported(),
+        0x30 if ellipse(b) => t_pp_pel_not_ported(),
+        0x0C => curve_form("DCM2_t_pp_ppa", a, 0x78_dc90),
+        0x30 => curve_form("DCM2_t_pp_ppa", b, 0x78_dc90),
+        0x0D => curve_form("DCM2_t_ll_ppa", a, 0x79_0460),
+        0x31 => curve_form("DCM2_t_ll_ppa", b, 0x79_0460),
+        0x1C => curve_form("DCM2_t_pp_lpa", a, 0x78_ee10),
+        0x34 => curve_form("DCM2_t_pp_lpa", b, 0x78_ee10),
+        0x3C => curve_form("DCM2_t_pp_papa", a, 0x79_1950),
+        0x3D => curve_form("DCM2_t_ll_papa", a, 0x79_2be0),
         0x10 => t_pp_pl(a, b, root, t),
         0x14 => t_pp_ll(a, b, root, t),
         _ => TStatus::Failed,
     }
+}
+
+/// The words for the type of a parametric partner in the stop of a curve form. The stop keys of the generator change
+/// numbers to `#`, thus the words name the type.
+fn partner_words(kind: GeometryKind) -> &'static str {
+    match kind.0 {
+        3 => "an ellipse partner",
+        4 => "a parametric partner",
+        5 => "a spline partner",
+        6 => "a conic partner",
+        _ => "an offset partner",
+    }
+}
+
+/// Panic for `DCM2_t_pp_pel` (0x44ce10): the construction of a point with a point partner and an ellipse partner.
+fn t_pp_pel_not_ported() -> ! {
+    not_ported(
+        "DCM2_t_pp_pel (the turning points of an ellipse) of an ellipse partner in DCM2_t_2d",
+        0x44_ce10,
+        "B.3",
+    )
 }
 
 /// The construction of two distances in the translation-only form: `t_2d_translate(A, B, int root, T)`
