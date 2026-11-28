@@ -189,8 +189,9 @@ impl<F: Application> System<F> {
 
     /// The help point test of the two loops (0xa810c0 at `LABEL_49`, 0xa55ee0 at the line 224): the help point
     /// combination (`DCM2_d_node::help_point_combination`) is 4, or 1 or less, or 2 or 3 with the help point class
-    /// (+280) 0. The original compares the combination as an unsigned value. O(1).
-    fn ladder_help_points_test(&self, d: Id<DNode>) -> bool {
+    /// (+280) 0. The original compares the combination as an unsigned value. `prune_tan_on_self_symmetric_circle`
+    /// (0xa80070, decompiled lines 103 thru 108) has the same test. O(1).
+    pub(super) fn ladder_help_points_test(&self, d: Id<DNode>) -> bool {
         match u32::try_from(self.help_point_combination(d)) {
             Ok(0 | 1 | 4) => true,
             Ok(2 | 3) => self.d_nodes[d].help_point_class == 0,

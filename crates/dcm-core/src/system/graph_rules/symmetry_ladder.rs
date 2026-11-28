@@ -615,7 +615,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node that is not a star d node of a symmetry star.
-    fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
+    pub(super) fn star_axis(&self, d: Id<DNode>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a d node of the type 40 is a star d node of a symmetry star");
