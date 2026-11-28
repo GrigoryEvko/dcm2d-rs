@@ -105,6 +105,9 @@ pub enum Shape {
     Parametric(Box<crate::parametric::ParametricSpec>),
     /// An offset curve of a different curve of the scenario. `DCM_add_offset_g` adds it with the g node of the curve
     Offset(crate::parametric::OffsetSpec),
+    /// A conic (the internal geometry type 6, which `DCM_g_type` does not name). `DCM_add_conic_g` adds it with a
+    /// `DCM_conic_data` of these values
+    Conic(ConicSpec),
 }
 
 impl Shape {
@@ -133,8 +136,77 @@ impl Shape {
             Self::Spline(spline) => spline.control_points.as_flattened().to_vec(),
             Self::Parametric(curve) => vec![curve.origin[0], curve.origin[1], curve.direction[0], curve.direction[1]],
             Self::Offset(offset) => vec![offset.distance],
+            Self::Conic(conic) => conic.control_points.as_flattened().to_vec(),
         }
     }
+}
+
+/// The data of a conic: the fields of its `DCM_conic_data` (notes, section 8).
+///
+/// The runner computes the mask from the fields. Each conic gets TYPE, RIGIDITY, and CP_N (0x15), which
+/// `DCM2_idim_sys_manager::add_conic_g` (0x68df80) needs. SHAPE (0x2) comes with `shape`, BEZIER_RHO (0x8) with
+/// `rho`, CP_G_NODES (0x20) with `control_nodes`, and CP_VECTORS (0x40) with `control_points`.
+///
+/// The add accepts only three control points, and only one of the two control fields. A `DCM_CONIC_TYPE_BEZIER` or a
+/// `DCM_CONIC_TYPE_FIXED_RHO_BEZIER` needs `rho`. A `DCM_CONIC_TYPE_FIXED_SHAPE_BEZIER` needs `shape`, and also `rho`
+/// if the shape is not `DCM_CONIC_SHAPE_PARABOLA`.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ConicSpec {
+    /// The `DCM_conic_type` value. The default is `DCM_CONIC_TYPE_BEZIER`
+    #[serde(rename = "type", default = "bezier_conic")]
+    pub kind: EnumValue,
+    /// The `DCM_conic_shape` value (SHAPE), for example `DCM_CONIC_SHAPE_ELLIPSE`
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shape: Option<EnumValue>,
+    /// The `DCM_conic_rigidity` value. The default is `DCM_CONIC_RIGIDITY_RIGID`
+    #[serde(default = "rigid_conic")]
+    pub rigidity: EnumValue,
+    /// The rho of the rational Bezier form (BEZIER_RHO)
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rho: Option<f64>,
+    /// The control points as vectors (CP_VECTORS). Give this field or `control_nodes`
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_points: Vec<[f64; 2]>,
+    /// The control points as the ids of point geometries (CP_G_NODES). Each point must be in the system before the
+    /// conic
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub control_nodes: Vec<u32>,
+}
+
+impl ConicSpec {
+    /// Return the number of control points.
+    #[must_use]
+    pub fn control_count(&self) -> usize {
+        self.control_points.len().max(self.control_nodes.len())
+    }
+
+    /// Return the `DCM_conic_data_mask` of the data. Refer to [`ConicSpec`].
+    #[must_use]
+    pub fn mask(&self) -> u32 {
+        let mut mask = 0x15;
+        for (field, bit) in [
+            (self.shape.is_some(), 0x2),
+            (self.rho.is_some(), 0x8),
+            (!self.control_nodes.is_empty(), 0x20),
+            (!self.control_points.is_empty(), 0x40),
+        ] {
+            if field {
+                mask |= bit;
+            }
+        }
+        mask
+    }
+}
+
+/// The default of [`ConicSpec::kind`].
+fn bezier_conic() -> EnumValue {
+    EnumValue::Name("DCM_CONIC_TYPE_BEZIER".to_owned())
+}
+
+/// The default of [`ConicSpec::rigidity`].
+fn rigid_conic() -> EnumValue {
+    EnumValue::Name("DCM_CONIC_RIGIDITY_RIGID".to_owned())
 }
 
 /// The data of a B-spline: the fields of its `DCM_bs_data`.
@@ -273,6 +345,10 @@ pub struct GeometrySpec {
     /// The answers of the optional query callbacks for this node, by callback name
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub answers: BTreeMap<String, EnumValue>,
+    /// The `double` values of the callbacks for this node, by callback name. For a conic, `conic_update` with one
+    /// value answers with `DCM_update_conic` of that rho (BEZIER_RHO)
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub values: BTreeMap<String, Vec<f64>>,
 }
 
 /// One dimension or constraint of the model.

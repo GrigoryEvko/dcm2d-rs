@@ -412,6 +412,11 @@ impl GeometryRead for PortApp {
                     Shape::Spline(_) => GType::Spline,
                     Shape::Parametric(_) => GType::Parametric,
                     Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
+                    Shape::Conic(_) => {
+                        return Err(format!(
+                            "app#{id} is a conic, which has no g_identify: DCM_g_type has no member 6"
+                        ));
+                    }
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
@@ -2387,6 +2392,9 @@ impl PortPlay {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
             // `DCM_add_offset_g` is a stub of `dcm-capi`: the port stops before the call, as the runner of the C path does.
             Some(Node::Geometry(Shape::Offset(_))) => return Err(crate::calls::stub_cause("DCM_add_offset_g")),
+            // The port has no conic (the geometry type 6, tasks CB.C1 and CB.C2): `DCM_add_conic_g` (0x39a750) is a stub
+            // of `dcm-capi`, thus the port stops before the call, as the runner of the C path does.
+            Some(Node::Geometry(Shape::Conic(_))) => return Err(crate::calls::stub_cause("DCM_add_conic_g")),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
                 let added = self.guarded(|system| {

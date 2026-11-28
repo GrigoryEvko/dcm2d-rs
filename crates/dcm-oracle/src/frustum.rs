@@ -59,6 +59,8 @@ pub(crate) struct Session {
     next_pointer: u32,
     /// The reader of the values of the variables for `equation_residual`, if the run gives one
     pub(crate) values: Option<ValueReader>,
+    /// The function that `conic_update` calls as its answer, if the run gives one
+    pub(crate) conics: Option<misc::ConicUpdater>,
 }
 
 /// The function `DCM_value` of a run, its system, and the v node of each variable of the run.
@@ -94,6 +96,7 @@ impl Session {
             pointers: HashMap::new(),
             next_pointer: 0,
             values: None,
+            conics: None,
         }
     }
 
@@ -384,6 +387,11 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
             Shape::Spline(_) => ffi::DCM_g_type::DCM_SPLINE,
             Shape::Parametric(_) => ffi::DCM_g_type::DCM_PARAMETRIC,
             Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
+            Shape::Conic(_) => {
+                return Err(format!(
+                    "app#{id} is a conic, which has no g_identify: DCM_g_type has no member 6"
+                ));
+            }
         };
         Ok((
             Record::args(vec![Value::App(id)]).result(Value::Int(kind.0.into())),
