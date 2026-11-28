@@ -12,9 +12,12 @@
 //!   off, and option 10510 is 1). The calls 8, 13, and 14 have one active type 41 d node.
 //! - `b4_comsol`, `b4_symmetric_points`, `b4s_symmetric_lines`, `j1_b4_journal`, and `s5_add_d3_stub`: each rule gives
 //!   0 with no hit. `b4e_comsol_shared_end` and `cb_deduce` have no call with a SYMMETRIC count.
-//! - 2368 generated models with a SYMMETRIC constraint (both profiles): `prune_coi_on_self_symmetric_circle` prunes a
-//!   COINCIDENT in some COMSOL models (for example the seed 4905). No measured call of the rules of this module passes
-//!   the entry test of its body.
+//! - 2368 generated models with a SYMMETRIC constraint (1387 COMSOL and 981 CAD): only two rules act.
+//!   `prune_coi_on_self_symmetric_circle` gives 1 and prunes a COINCIDENT (status 14) in the COMSOL seed 4905, and
+//!   `prune_symmetries` gives 0 but prunes d nodes and star d nodes in 21 calls of the CAD seed 12848. The two models
+//!   are stops of the port. The pattern rules and `prune_symmetry_concentric_to_conic` do not pass their
+//!   entry tests in any model. `prune_self_sym_spline_tans` reads the classes in the CAD models with a spline, with
+//!   no act.
 //!
 //! The spline, conic, and pattern rules return at once in the measured calls, because their counts are 0. Each guard
 //! reads the entry test of the body, and stops by name where the body starts.
