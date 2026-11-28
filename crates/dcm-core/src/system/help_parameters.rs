@@ -511,12 +511,13 @@ impl<F: Application> System<F> {
     /// curves). `mapped_parameter` and `unmapped_parameter` are taken as the identity, because the discontinuity map
     /// of an ellipse has no entry (an interpretation from the first lines of 0x3c1xxx and the measured result).
     ///
-    /// A help vector that is not locked does not move (slot 31 is empty), but the jiggler increments its factor.
+    /// A help vector that is not locked does not move (slot 31 is empty), but the jiggler increments its factor. A
+    /// help parameter of a spline gets [`crate::construct::spline_root::spline_jiggle_value`].
     ///
     /// # Panics
     ///
-    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse (task
-    /// B.3).
+    /// For a help point bit with no help object, and for a help parameter on a geometry that is not an ellipse or a
+    /// spline (task B.3).
     pub(crate) fn jiggle_help_points(&mut self, d: Id<DNode>, jiggler: &mut super::jiggle::Jiggler, size: f64) {
         let v = VNode::D(d);
         for i in 0..2 {
@@ -537,6 +538,20 @@ impl<F: Application> System<F> {
                 continue;
             }
             let g = self.bond_geometry(self.end_g_node(v, i));
+            if g.kind == GeometryKind::SPLINE {
+                let globals = self.bond_globals();
+                let state = globals.view.state;
+                let limits = g.spline_limits();
+                let t = end.help.parameter(state, true);
+                let value = crate::construct::spline_root::spline_jiggle_value(&g, t, jiggler.factor(), size, &globals);
+                let tol = self.globals.resolutions.relative;
+                if let Some(end) = self.data_mut(v).parameters[i].as_mut() {
+                    let mapped = end.help.map_to_parametric_limits(value, limits, tol);
+                    end.help.set_value(state, mapped);
+                }
+                jiggler.inc_jiggle_factor();
+                continue;
+            }
             assert!(
                 g.kind == GeometryKind::ELLIPSE,
                 "DCM2_help_parameter::jiggle (0x61b850) of the geometry type {} comes with task B.3",

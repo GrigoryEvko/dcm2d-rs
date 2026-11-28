@@ -149,6 +149,40 @@ impl<'a> BondGeometry<'a> {
     }
 }
 
+/// `DCM2_spline::smooth_evaluator(t, P, D1, D2, …, true)` (0x5dc1f0) of the spline `curve` with the transform of
+/// the apply state, through the evaluator of slot 61 with the side 2. `accuracy` is the linear accuracy Lg of the g2
+/// globals (+88). O(p²) in the degree.
+///
+/// In an apply state that is not 0, the transform T of the geometry (`DCM2_geometry::transform`) applies if
+/// `am_i_identity(E, Lg)` (0xb1a0c0) is false. Then P gets `apply(T, P, E)` (0xb18cd0), and each derivative D gets
+/// the rotation of the packed instructions: (Dy·s + Dx·c, Dy·c + Dx·(−s)). The scale and the translation of T do not
+/// change a derivative.
+///
+/// # Panics
+///
+/// For the panics of [`BondGeometry::spline_evaluator`].
+#[must_use]
+pub fn transformed_spline_evaluator(
+    curve: &BondGeometry,
+    ctx: &ViewContext,
+    accuracy: f64,
+    t: f64,
+) -> CurveDerivatives {
+    let mut e = curve.spline_evaluator(ctx, t, false, PN_DEFAULT);
+    if ctx.state.0 == 0 {
+        return e;
+    }
+    let tr = curve.transform(ctx);
+    if tr.am_i_identity(ctx.epsilon, accuracy) {
+        return e;
+    }
+    e.point = tr.apply_with_tolerance(e.point, ctx.epsilon);
+    let rotate = |d: Vec2| Vec2::new((d.y * tr.s) + (d.x * tr.c), (d.y * tr.c) + (d.x * -tr.s));
+    e.first = rotate(e.first);
+    e.second = rotate(e.second);
+    e
+}
+
 /// The point and the tangent at the parameter `t` of a parametric curve: slot 61 with `transformed` and the side
 /// `side`. An ellipse ([`BondGeometry::ellipse_evaluator`]) has no discontinuity, thus the side has no effect. A spline
 /// uses [`BondGeometry::spline_evaluator`]. O(p²) in the degree of a spline.
@@ -706,6 +740,63 @@ pub fn dm_get_parameter(
     dm_relax_parameter(data, first, curve, other, globals)
 }
 
+/// `DCM2_help_parameter::jiggle(factor, size)` (0x61b850) of a help parameter t on the spline `curve`: the new value
+/// before `map_to_parametric_limits` (slot 15) and `set_value`. O(p²) in the degree.
+///
+/// 1. m = `mapped_parameter(t)` (slot 225). Slot 66 (`has_limits(&hi, &lo)`) gives the limits, and hi gets slot 225.
+/// 2. v = |P′(`unmapped_parameter(m)`)| (slot 226, then slot 61 with `true` and the side 2). If the linear accuracy
+///    of the g2 globals (+88) is more than v (`comisd` with `jbe`), v = (hi − lo) × 0.01.
+/// 3. s = ((factor + 1) × 1.97865342) × (size / v), and s is negated if 0.5 < factor (`cmpltsd`, `blendvpd`). A spline
+///    is not of the type 3, thus `map_into_range` does not occur. The value is s + m.
+/// 4. With limits: a value more than hi gives m − s, and s changes its sign. Then lo more than the value gives m − s.
+///    Then a value more than hi gives m + (hi − lo) × 0.5, or m − (hi − lo) × 0.5 if that is also more than hi. Each
+///    compare is `comisd` with `ja`, thus a NaN does not change the value.
+/// 5. The result is `unmapped_parameter` (slot 226) of the value.
+///
+/// The port keeps no discontinuity map, thus slots 225 and 226 give their argument. `gdb` measured this identity in
+/// `x2_comsol_spline`, and the bits of the first jiggle: t = 0.6447060189835317 (0x3FE4A16E8462322B), the factor 0.6,
+/// the size 0.00034641016151377546, v = 2.743385148144875 (0x4005F273E99CEA32), and the value 0.6443062643074431
+/// (0x3FE49E282BB9DE6A).
+///
+/// # Panics
+///
+/// For a spline with no limits (the periodic `map_to_period` of the evaluator, task B.3), and for the panics of
+/// [`BondGeometry::spline_evaluator`].
+#[must_use]
+pub fn spline_jiggle_value(curve: &BondGeometry, t: f64, factor: f64, size: f64, globals: &BondGlobals) -> f64 {
+    let limits = curve.spline_limits();
+    let (hi, lo) = (limits.hi, limits.lo);
+    let m = t;
+    let mut v = transformed_spline_evaluator(curve, &globals.view, globals.accuracy, m)
+        .first
+        .length();
+    if globals.accuracy > v {
+        v = (hi - lo) * f64::from_bits(0x3F84_7AE1_47AE_147B);
+    }
+    let mut s = ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / v);
+    if 0.5 < factor {
+        s = -s;
+    }
+    let mut value = s + m;
+    if limits.limited {
+        if value > hi {
+            value = m - s;
+            s = -s;
+        }
+        if lo > value {
+            value = m - s;
+        }
+        if value > hi {
+            let half = (hi - lo) * 0.5;
+            value = m + half;
+            if value > hi {
+                value = m - half;
+            }
+        }
+    }
+    value
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::LazyLock;
@@ -873,6 +964,26 @@ mod tests {
         let data = solved_coincident(0, 1.0);
         let (result, _) = spline_point_correct_dimension_points(&cubic(), &point(4.0, 1.0), &data, -1.0, &g);
         assert_eq!(result, -1);
+    }
+
+    #[test]
+    fn the_jiggle_of_an_end_parameter_turns_back_into_the_limits() {
+        // The clamped cubic has P′(1) = 3 (P3 − P2) = (3, −6) and P′(0) = 3 (P1 − P0) = (3, 6), thus |P′| = √45 at
+        // the two ends. The factor 0.4 keeps the sign of s, and the factor 0.6 negates it.
+        let g = globals();
+        let size = 1.0e-3;
+        let len = Vec2::new(3.0, -6.0).length();
+        let step = |factor: f64| ((factor + 1.0) * f64::from_bits(0x3FFF_A890_7D10_4BFE)) * (size / len);
+        let high = spline_jiggle_value(&cubic(), 1.0, 0.4, size, &g);
+        assert_eq!(high.to_bits(), (1.0 - step(0.4)).to_bits(), "more than hi gives m − s");
+        let low = spline_jiggle_value(&cubic(), 0.0, 0.6, size, &g);
+        assert_eq!(
+            low.to_bits(),
+            (0.0 + step(0.6)).to_bits(),
+            "less than lo gives m − (−s)"
+        );
+        let middle = spline_jiggle_value(&cubic(), 0.5, 0.4, size, &g);
+        assert!(middle > 0.5 && middle < 0.5 + 1.0e-3);
     }
 
     #[test]
