@@ -15,6 +15,7 @@
 mod artificially_fixed;
 mod circular;
 mod diamonds;
+mod equal_radius;
 mod grid;
 mod identical;
 mod identical_patterns;
