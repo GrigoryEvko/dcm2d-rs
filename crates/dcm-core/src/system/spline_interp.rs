@@ -602,22 +602,28 @@ impl<F: Application> System<F> {
 
     /// The first loop of `DCM2_idimension_system::underdefined_system_nodes()` (0x636420) in the partition `p`: for
     /// each condition of each spline of the unknown list, `depg` (0x622cc0, the g node of the other bond of the
-    /// DEPENDENCE +152) counts 1 if it is a line with no flag of the loop. A condition with no DEPENDENCE counts
-    /// nothing. O(s m) for s splines with m conditions.
+    /// DEPENDENCE +152) counts 1 if it is a line with no flag of the loop, and gets the flag. A condition with no
+    /// DEPENDENCE, or with a `depg` that is not a line, counts nothing. O(s m) for s splines with m conditions.
+    ///
+    /// `gdb` measured `x2_comsol_spline`: each `depg` of the `InterpolationCurve` is a point, thus the result is 0 and
+    /// the second loop sees no flag.
     ///
     /// # Panics
     ///
-    /// For a condition with a DEPENDENCE: the port makes no such bond yet (task B.3).
+    /// For a condition with a DEPENDENCE to a line: the count and the flag that the second loop reads come with task
+    /// B.3.
     pub(crate) fn underdefined_condition_lines(&self, p: Id<Partition>) -> i32 {
         for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let Some(spline) = self.geometry(g).spline.as_deref() else {
                 continue;
             };
-            assert!(
-                spline.conditions.iter().all(|c| c.dependence.is_none()),
-                "depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes (0x636420) comes with \
-                 task B.3"
-            );
+            for h in spline.conditions.iter().filter_map(|c| c.dependence) {
+                assert!(
+                    self.geometry(self.other_node(h)).kind != crate::model::kinds::GeometryKind::LINE,
+                    "a line of the depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes \
+                     (0x636420) comes with task B.3"
+                );
+            }
         }
         0
     }
@@ -1354,12 +1360,59 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes")]
-    fn a_condition_with_a_dependence_stops_the_underdefined_lines() {
+    fn the_points_of_the_conditions_count_no_underdefined_line() {
+        let (mut s, _, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.process_spline_g_nodes(p));
+        assert_eq!(s.underdefined_condition_lines(p), 0);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "a line of the depg (0x622cc0) of a condition in the first loop of underdefined_system_nodes"
+    )]
+    fn a_condition_with_a_dependence_to_a_line_stops_the_underdefined_lines() {
         let (mut s, g, p) = added();
-        let h = s.bonds.next_id();
-        s.spline_mut(g).conditions[0].dependence = Some(h);
+        s.app.shapes.insert(20, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let line = s.add_g(AppPtr::from_addr(20)).expect("a line");
+        let list = s.partitions[p].system_dimensions;
+        let d = s.make_unpruned_constraint(g, line, crate::model::kinds::ConstraintKind::DEPENDENCE, list);
+        s.spline_mut(g).conditions[0].dependence = Some(s.d_nodes[d].bonds[0]);
         let _ = s.underdefined_condition_lines(p);
+    }
+
+    #[test]
+    fn the_prune_between_parametric_bonds_prunes_the_coincidents_and_the_parameter_values_of_the_conditions() {
+        // The end state that gdb measured in the first re_evaluate of x2_comsol_spline: each COINCIDENT and each
+        // PARAMETER_VALUE has the status 14 and the bit 2 of +296, and the four DEPENDENCE nodes do not change.
+        let (mut s, _, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        s.app.take_log();
+        assert!(s.prune_between_parametric_bonds(list));
+        assert!(s.app.take_log().is_empty());
+        let d = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, list);
+        let state: Vec<(i32, u32, i32)> = d
+            .iter()
+            .rev()
+            .map(|&x| (s.d_nodes[x].kind.0, s.d_nodes[x].flags, s.d_nodes[x].s_status[0]))
+            .collect();
+        assert_eq!(
+            state,
+            [
+                (15, 0, 1),
+                (6, 0x32, 14),
+                (46, 0x2, 14),
+                (15, 0, 1),
+                (6, 0x2, 14),
+                (15, 0, 1),
+                (6, 0x2, 14),
+                (15, 0, 1),
+                (6, 0x32, 14),
+                (46, 0x2, 14),
+            ]
+        );
     }
 
     #[test]
