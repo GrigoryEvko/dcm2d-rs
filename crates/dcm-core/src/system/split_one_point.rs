@@ -197,23 +197,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Step 5 of `clean_up_nodes` (0x640850) for a node of `split_off_one_point`: slot 37 (`DCM2_g_node::clean_up`,
-    /// 0x5fb440) erases a child of `make_split_child` and a one-point marker (slot 21, `DCM2_g_node::erase`,
-    /// 0x5fb5b0), because slot 55 gives 1. The result is `true` for such a node. O(1).
+    /// Step 5 of `clean_up_nodes` (0x640850) for a node of the split-off steps: slot 37 (`DCM2_g_node::clean_up`,
+    /// 0x5fb440) erases a child of `make_split_child` and a marker (slot 21, `DCM2_g_node::erase`, 0x5fb5b0), because
+    /// slot 55 gives 1. The result is `true` for such a node. O(log n).
     ///
     /// - `DCM2_g_node::system` (0x5e4610) of a child: slot 2 of its split data (`DCM2_split_child_data`, +112) is not
     ///   null.
-    /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a one-point marker (slot 55 of the vtable 0xe18358) gives 1.
+    /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a marker (slot 55 of the vtable 0xe18358) gives 1.
     ///
-    /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the parent. The child leaves the children of
-    /// its parent. No `erasing` notice and no `erased_node` callback occur.
+    /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the root of its parents. The child leaves the
+    /// children of its parent. Step 2 erased the two renormalised d nodes of a two-point marker with the system
+    /// dimension list. No `erasing` notice and no `erased_node` callback occur.
     ///
     /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the reset of `erase_node` erases the one-point
-    /// child of the point 1 (the creation number 9) and then its marker (the creation number 0).
+    /// child of the point 1 (the creation number 9) and then its marker (the creation number 0). In `x2_comsol_polygon`
+    /// (the abort count 2928) the erase of each split child occurs with an empty bond list.
     ///
     /// # Panics
     ///
-    /// For a child with children, for a two-point marker, and for a node with a bond: task B.5.
+    /// For a child with children, for a two-point marker whose renormalised d nodes are still there, and for a node
+    /// with a bond: task B.5.
     pub(crate) fn clean_up_split_node(&mut self, g: Id<GNode>) -> bool {
         if let Some(&parent) = self.split_nodes.parent.get(&g) {
             if self.split_nodes.children.get(&g).is_some_and(|c| !c.is_empty()) {

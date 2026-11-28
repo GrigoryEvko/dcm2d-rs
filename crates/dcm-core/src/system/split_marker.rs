@@ -11,10 +11,12 @@
 //! slot 186 of the marker sets the positioned byte of its children and changes the status 11 of the marker to 13.
 //!
 //! Measured with `gdb` by the abort count. In `x2_comsol_polygon` (step 538) the two-point form runs at 2821, 2823,
-//! 2827, 2829, and 2831, and the one-point form (a line child) at 2825. The compute of the next pass (2906 to 2916) and
-//! the later steps take the same path. In `c8_over_defined_rectangle` the one-point form (a point child) runs at 580
-//! with a translation and at 591 with the identity. Thus no test tells a plain marker compute from this path: the
-//! original takes this path for each marker.
+//! 2827, 2829, and 2831, and the one-point form (a line child) at 2825: the transforms, the walks, the statuses, and
+//! the results. The next pass (2906 to 2916) and the later steps call the same forms with the same marker fields (the
+//! transforms and the walks of these calls are not measured). In `c8_over_defined_rectangle` the one-point form (a
+//! point child) runs at 580 with a translation (tx 0xbf49a49fb20ba7a6, ty 0xbf5645d840728b3a) and at 591 with the
+//! identity. Thus no test tells a plain marker compute from this path: the original takes this path for each marker.
+//! Why the plain compute of the port agreed with the record of `c8_over_defined_rectangle` is not measured.
 //!
 //! # The positioned children
 //!

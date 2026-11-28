@@ -675,6 +675,10 @@ impl<F: Application> System<F> {
             let Ok(number) = usize::try_from(number) else {
                 continue;
             };
+            assert!(
+                !self.loader_writes(d),
+                "slot 156 of a renormalised d node or an internal equal distance in a pattern row comes with task B.5"
+            );
             let target = d_node_effective_value(&node.data, root, &v1, &v2, res.linear);
             let k = i32::try_from(k).unwrap_or(i32::MAX);
             let measure = dm_residual(&v1, &v2, node.data.kind, node.data.roots[1], k, res.relative);

@@ -808,7 +808,7 @@ impl<F: Application> System<F> {
     ///    (`null_system_pointers`), `restore_cf_list`, and `restore_offset_tree` have no effect on a plain g node.
     ///    Slot 37 deletes the rigid transforms of the geometry (slot 25, 0x5b0ae0). Then, if `system(true)` (slot 55)
     ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a child of
-    ///    `make_split_child` or a one-point marker ([`Self::clean_up_split_node`]), a chain g node and its
+    ///    `make_split_child` or a marker ([`Self::clean_up_split_node`], before the test of `system`), a chain g node and its
     ///    variable g node ([`Self::erase_chain_node`]), a resolved set ([`Self::erase_resolved_set`]), a numeric
     ///    g node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, an internal
     ///    geometry with no application pointer). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
@@ -861,10 +861,11 @@ impl<F: Application> System<F> {
                 slots.rigid = None;
                 slots.rigid_copy = None;
             }
-            // A child of `make_split_child` and a one-point marker give 1 from their own `system` (0x5e4610 reads the
-            // split data, and 0x9b0710 gives 1). The copy geometry of a child can read the geometry of its parent,
-            // which an erase before it can free (measured with `gdb` in `x2_comsol_polygon`: the drag partner cn 22
-            // goes before its child), thus the test of a split node comes first.
+            // A child of `make_split_child` and a marker give 1 from their own `system` (0x5e4610 reads the split
+            // data, and 0x9b0710 gives 1). The copy geometry of a child can read the geometry of its parent, which an
+            // erase before it can free (measured with `gdb` in `x2_comsol_polygon`: the internal line cn 22 with no
+            // application pointer is erased before its children, and the port erases it as a drag partner), thus the
+            // test of a split node comes first.
             if self.clean_up_split_node(g) {
                 continue;
             }
