@@ -129,9 +129,12 @@ impl<F: Application> System<F> {
             kind.0 != 4,
             "DCM2_parametric (0x7728d0), the geometry of a parametric curve in add_g, has no port (task CB.P)"
         );
+        // The partition `add_g` (0x650250) makes a `DCM2_scalable_set_g_node`, a `DCM2_uni_scalable_set_g_node`, or a
+        // `DCM2_set_g_node` for the types 7 thru 10, and it asks `size_start_value` for the type 11 (measured in
+        // `cb_scalable_set` and `cb_distance_size`).
         assert!(
             !matches!(kind.0, 7..=11),
-            "the set and size geometries of add_g come with task B.5"
+            "the set and size geometries (the types 7 thru 11) of the partition add_g (0x650250) come with task B.5"
         );
         let p = self.main;
         let caching = self.globals.options.flag(CACHEING);

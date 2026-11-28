@@ -412,6 +412,17 @@ impl GeometryRead for PortApp {
                     Shape::Spline(_) => GType::Spline,
                     Shape::Parametric(_) => GType::Parametric,
                     Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
+                    Shape::Conic(_) => {
+                        return Err(format!(
+                            "app#{id} is a conic, which has no g_identify: DCM_g_type has no member 6"
+                        ));
+                    }
+                    Shape::Set(set) => {
+                        let value = set.kind.resolve_int("DCM_g_type").map_err(|error| error.to_string())?;
+                        GType::try_from(ffi::DCM_g_type(value))
+                            .map_err(|_| format!("app#{id} has the set type {value}, which is not a DCM_g_type"))?
+                    }
+                    Shape::Size(_) => GType::DistanceSize,
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
@@ -574,6 +585,82 @@ impl GeometryProperty for PortApp {
                 Ok(((args, vec![Value::doubles(&m)], Some(Value::Int(0))), rows(m)))
             },
         )
+    }
+
+    /// As `misc::scaling_centre` of the test application: the answer of the scenario (`DCM_SCALING_CENTRE_ORIGIN` or
+    /// `DCM_SCALING_CENTRE_DEFAULT`) with the null geometry, or `DCM_SCALING_CENTRE_DEFAULT` with no answer.
+    fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
+        let default = (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL);
+        self.callback(
+            "scaling_centre",
+            || default,
+            default,
+            |state| {
+                let node = state.pointer(set);
+                let answer = match app(set).ok().and_then(|id| state.model.answer(id, "scaling_centre")) {
+                    Some(answer) => answer
+                        .resolve_int("DCM_scaling_centre_return")
+                        .map_err(|error| error.to_string())?,
+                    None => default.0.0,
+                };
+                if answer == ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_SPECIFIED.0 {
+                    return Err(
+                        "the test application gives no DCM_SCALING_CENTRE_SPECIFIED: it has no g node of a centre"
+                            .to_owned(),
+                    );
+                }
+                Ok((
+                    (vec![node], vec![Value::Null], Some(Value::Int(answer.into()))),
+                    (ffi::DCM_scaling_centre_return(answer), AppPtr::NULL),
+                ))
+            },
+        )
+    }
+
+    /// As `misc::scale_direction` of the test application: the direction of the set of the scenario, or the zero
+    /// vector, with `DCM_SCALING_DIRECTION_SPECIFIED`.
+    fn scale_direction(&self, set: AppPtr) -> (ffi::DCM_scaling_direction_return, [f64; 2]) {
+        let specified = ffi::DCM_scaling_direction_return::DCM_SCALING_DIRECTION_SPECIFIED;
+        self.callback(
+            "scale_direction",
+            || (specified, [0.0; 2]),
+            (specified, [0.0; 2]),
+            |state| {
+                let node = state.pointer(set);
+                let direction = match app(set).ok().map(|id| state.model.shape(id)) {
+                    Some(Ok(Shape::Set(spec))) => spec.direction.unwrap_or_default(),
+                    _ => [0.0; 2],
+                };
+                Ok((
+                    (
+                        vec![node],
+                        vec![Value::doubles(&direction)],
+                        Some(Value::Int(specified.0.into())),
+                    ),
+                    (specified, direction),
+                ))
+            },
+        )
+    }
+
+    /// As `misc::size_start_value` of the test application: the value of the size of the scenario.
+    ///
+    /// # Panics
+    ///
+    /// If the scenario does not register the callback, because the original has no default (task CB.V5).
+    fn size_start_value(&self, g: AppPtr) -> f64 {
+        const NAME: &str = "size_start_value";
+        let unregistered = || -> f64 { panic!("the scenario does not register {NAME}, which has no default") };
+        self.callback(NAME, unregistered, 0.0, |state| {
+            let id = app(g)?;
+            let Shape::Size(value) = *state.model.shape(id)? else {
+                return Err(format!("app#{id} is not a size, and {NAME} does not apply"));
+            };
+            Ok((
+                (vec![Value::App(id)], Vec::new(), Some(Value::F64(value.into()))),
+                value,
+            ))
+        })
     }
 }
 
@@ -969,6 +1056,12 @@ impl GeometryOutput for PortApp {
             (),
             |state| {
                 let node = state.pointer(g);
+                // As the C callback: the value is the change of a size of the model.
+                if let Some(id) = app(g).ok()
+                    && let Ok(Shape::Size(size)) = state.model.shape_mut(id)
+                {
+                    *size += value;
+                }
                 Ok(((vec![node, Value::F64(value.into())], Vec::new(), None), ()))
             },
         );
@@ -2387,6 +2480,9 @@ impl PortPlay {
             Some(Node::Geometry(Shape::Spline(spline))) => return self.add_spline(id, &spline),
             // `DCM_add_offset_g` is a stub of `dcm-capi`: the port stops before the call, as the runner of the C path does.
             Some(Node::Geometry(Shape::Offset(_))) => return Err(crate::calls::stub_cause("DCM_add_offset_g")),
+            // The port has no conic (the geometry type 6, tasks CB.C1 and CB.C2): `DCM_add_conic_g` (0x39a750) is a stub
+            // of `dcm-capi`, thus the port stops before the call, as the runner of the C path does.
+            Some(Node::Geometry(Shape::Conic(_))) => return Err(crate::calls::stub_cause("DCM_add_conic_g")),
             Some(Node::Geometry(_)) => {
                 self.call("DCM_add_g", vec![Value::App(id)]);
                 let added = self.guarded(|system| {
@@ -3913,5 +4009,78 @@ mod tests {
             (ffi::DCM_pattern_start_value_return(0), 0.0)
         );
         assert!(unregistered.state.borrow_mut().take_entries().is_empty());
+    }
+}
+
+/// The two hosts give the same entries for the scaling and size callbacks (tasks CB.S1 thru CB.S5, CB.V5). The port
+/// stops at the add of a set or a size, thus no scenario runs these methods of [`PortApp`].
+#[cfg(test)]
+mod scaling_tests {
+    use super::*;
+    use crate::frustum::{ActiveSession, Session};
+    use crate::model::app_pointer;
+
+    /// The model of the test: a uni-scalable set 7 with a direction, an answer of `scaling_centre` for the set 8, and a
+    /// size 11.
+    fn model() -> Model {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "geometry": [
+                 { "id": 7, "set": { "type": "DCM_UNI_SCALABLE_SET", "direction": [0.6, 0.8] } },
+                 { "id": 8, "set": { "type": "DCM_SCALABLE_SET" },
+                   "answers": { "scaling_centre": "DCM_SCALING_CENTRE_ORIGIN" } },
+                 { "id": 11, "size": 2.5 } ], "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        Model::from_scenario(&scenario).expect("make the model")
+    }
+
+    #[test]
+    fn the_port_runner_records_the_entries_of_the_frustum_of_the_original() {
+        let names: Vec<String> = ["scaling_centre", "scale_direction", "size_start_value"]
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        let (table, registered) =
+            crate::frustum::table(crate::scenario::Profile::Oracle, &names).expect("make the table");
+        let active = ActiveSession::start(Session::new(model())).expect("start the session");
+        let (set, origin, size) = (app_pointer(7), app_pointer(8), app_pointer(11));
+        let mut centre = std::ptr::NonNull::<std::ffi::c_void>::dangling().as_ptr();
+        let mut direction = [9.0; 2];
+        // SAFETY: each field holds the callback of the oracle, and each output has room for its values.
+        let answers = unsafe {
+            (
+                table.scaling_centre.expect("registered")(set, &raw mut centre),
+                table.scaling_centre.expect("registered")(origin, &raw mut centre),
+                table.scale_direction.expect("registered")(set, direction.as_mut_ptr()),
+                table.size_start_value.expect("registered")(size),
+                table.size_transform.expect("registered")(size, 1.5),
+                table.size_start_value.expect("registered")(size),
+            )
+        };
+        assert_eq!((answers.0.0, answers.1.0, answers.2.0), (1, 0, 0));
+        assert_eq!((answers.3, answers.5), (2.5, 4.0), "size_transform adds the change");
+        assert!(centre.is_null());
+        assert_eq!(direction, [0.6, 0.8]);
+        let original = active.finish().expect("finish the session").entries;
+        // The runner gives PortApp the full list of the table: the fields of `names` and the fields that are not
+        // optional, as `size_transform`.
+        let port = PortApp::new(model(), &registered);
+        let (set, origin, size) = (app_ptr(7), app_ptr(8), app_ptr(11));
+        let port_answers = (
+            port.scaling_centre(set),
+            port.scaling_centre(origin),
+            port.scale_direction(set),
+            port.size_start_value(size),
+        );
+        port.size_transform(size, 1.5);
+        assert_eq!(port.size_start_value(size), 4.0);
+        assert_eq!(
+            (port_answers.0.0.0, port_answers.1.0.0, port_answers.2, port_answers.3),
+            (1, 0, (answers.2, [0.6, 0.8]), 2.5)
+        );
+        let entries = port.state.borrow_mut().take_entries();
+        assert_eq!(original.len(), 6);
+        assert!(!original.iter().any(|entry| matches!(entry, Entry::Error { .. })));
+        assert_eq!(entries, original);
     }
 }

@@ -1,0 +1,125 @@
+{
+  "name": "cb_bi_scalable_set",
+  "callbacks": [
+    "scaling_centre",
+    "scale_direction"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "id": 7,
+      "set": {
+        "type": "DCM_BI_SCALABLE_SET"
+      }
+    },
+    {
+      "id": 4,
+      "point": [
+        0.0,
+        2.0
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_DISTANCE",
+      "value": 6.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_DISTANCE",
+      "value": 3.0,
+      "geometry": [
+        1,
+        4
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 1
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 2
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 4
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ],
+  "description": "CB.S2, CB.S4: a set 7 with two scales (DCM_BI_SCALABLE_SET) and the free points 1, 2, and 4, with a distance 6 from 1 to 2 and a distance 3 from 1 to 4. The test application gives the zero vector of scale_direction, as default_scale_direction (0x540e20). The solve calls scaling_centre, and DCM2_gm_apply_transform (0x5c1e40) calls bi_scale_transform with the two scales 2 and 1.5."
+}

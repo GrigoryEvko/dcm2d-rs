@@ -59,6 +59,8 @@ pub(crate) struct Session {
     next_pointer: u32,
     /// The reader of the values of the variables for `equation_residual`, if the run gives one
     pub(crate) values: Option<ValueReader>,
+    /// The function that `conic_update` calls as its answer, if the run gives one
+    pub(crate) conics: Option<misc::ConicUpdater>,
 }
 
 /// The function `DCM_value` of a run, its system, and the v node of each variable of the run.
@@ -94,6 +96,7 @@ impl Session {
             pointers: HashMap::new(),
             next_pointer: 0,
             values: None,
+            conics: None,
         }
     }
 
@@ -384,6 +387,13 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
             Shape::Spline(_) => ffi::DCM_g_type::DCM_SPLINE,
             Shape::Parametric(_) => ffi::DCM_g_type::DCM_PARAMETRIC,
             Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
+            Shape::Conic(_) => {
+                return Err(format!(
+                    "app#{id} is a conic, which has no g_identify: DCM_g_type has no member 6"
+                ));
+            }
+            Shape::Set(set) => ffi::DCM_g_type(set.kind.resolve_int("DCM_g_type").map_err(|error| error.to_string())?),
+            Shape::Size(_) => ffi::DCM_g_type::DCM_DISTANCE_SIZE,
         };
         Ok((
             Record::args(vec![Value::App(id)]).result(Value::Int(kind.0.into())),
@@ -545,10 +555,17 @@ unsafe extern "C" fn bi_scale_transform(value1: f64, value2: f64, pointer: *mut 
     });
 }
 
-/// `DCM_size_transform`: record the change of a size.
+/// `DCM_size_transform`: record the change of a size. For a size of the model (`DCM_DISTANCE_SIZE`), add the change to
+/// its value: `cb_distance_size` measures the change 1.5 for a size from 2.5 to 4, thus the value is a difference, as
+/// the matrix of `transform` is a move from the last position.
 unsafe extern "C" fn size_transform(pointer: *mut c_void, value: f64) {
     callback("size_transform", (), |session| {
         let node = session.pointer(pointer);
+        if let Some(id) = app_id(pointer)
+            && let Ok(Shape::Size(size)) = session.model.shape_mut(id)
+        {
+            *size += value;
+        }
         Ok((Record::args(vec![node, Value::F64(value.into())]), ()))
     });
 }
@@ -2112,6 +2129,21 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "conic_changed",
         optional: true,
         install: |t| t.conic_changed = Some(misc::conic_changed),
+    },
+    CallbackInfo {
+        name: "scaling_centre",
+        optional: true,
+        install: |t| t.scaling_centre = Some(misc::scaling_centre),
+    },
+    CallbackInfo {
+        name: "scale_direction",
+        optional: true,
+        install: |t| t.scale_direction = Some(misc::scale_direction),
+    },
+    CallbackInfo {
+        name: "size_start_value",
+        optional: true,
+        install: |t| t.size_start_value = Some(misc::size_start_value),
     },
     CallbackInfo {
         name: "spline_update",

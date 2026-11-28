@@ -178,14 +178,14 @@ impl Model {
             ..Self::default()
         };
         for spec in &scenario.geometry {
-            if let Shape::Spline(spline) = &spec.shape {
-                model.check_spline(spec.id, spline)?;
+            match &spec.shape {
+                Shape::Spline(spline) => model.check_spline(spec.id, spline)?,
+                Shape::Conic(conic) => model.check_conic(spec.id, conic)?,
+                _ => {}
             }
             model.insert(spec.id, Node::Geometry(spec.shape.clone()))?;
             model.geometry_order.push(spec.id);
-            for (name, answer) in &spec.answers {
-                model.answers.insert((spec.id, name.clone()), answer.clone());
-            }
+            model.add_answers(spec.id, &spec.answers, &spec.values);
         }
         model.add_patterns(scenario)?;
         let mut on_parameters = Vec::new();
@@ -275,6 +275,33 @@ impl Model {
         };
         let parameter = |p| matches!(self.nodes.get(&p), Some(Node::Parameter(_)));
         (parameter(p1) && parameter(p2)).then_some([p1, p2])
+    }
+
+    /// Do a check of the data of the conic `id`: one kind of control points, and enum values that are members of their
+    /// enums. Each control node must be a point that comes before the conic in the scenario. O(n) in the control
+    /// points.
+    ///
+    /// The check does not limit the number of control points: the add of the original rejects a number that is not 3
+    /// (the bad mask CP_N). But `DCM2_conic_g_node_data::update_conic` (0x30ae40) reads each control g node with no
+    /// check of null, thus the runner must give a node for each id.
+    fn check_conic(&self, id: u32, conic: &crate::scenario::ConicSpec) -> Result<(), Error> {
+        let point = |g: &u32| matches!(self.nodes.get(g), Some(Node::Geometry(Shape::Point(_))));
+        if conic.control_points.is_empty() == conic.control_nodes.is_empty() {
+            return Err(Error::new(format!(
+                "the conic {id} must have control points or control nodes, not the two and not none"
+            )));
+        }
+        if let Some(node) = conic.control_nodes.iter().find(|g| !point(g)) {
+            return Err(Error::new(format!(
+                "the control node {node} of the conic {id} is not a point that comes before the conic"
+            )));
+        }
+        conic.kind.resolve("DCM_conic_type")?;
+        conic.rigidity.resolve("DCM_conic_rigidity")?;
+        if let Some(shape) = &conic.shape {
+            shape.resolve("DCM_conic_shape")?;
+        }
+        Ok(())
     }
 
     /// Do a check of the data of the spline `id`: one kind of control points, the count of the knots, and the count
@@ -809,9 +836,15 @@ pub fn transform_shape(shape: &mut Shape, m: &[f64; 9]) {
                 *p = move_point(*p);
             }
         }
+        Shape::Conic(conic) => {
+            for p in &mut conic.control_points {
+                *p = move_point(*p);
+            }
+        }
         Shape::Parametric(curve) => curve.transform(m),
-        // An offset curve has no position of its own: the curve of the offset gives it.
-        Shape::Offset(_) => {}
+        // An offset curve has no position of its own: the curve of the offset gives it. A set and a size also have no
+        // position: the members of a set move with their own transforms.
+        Shape::Offset(_) | Shape::Set(_) | Shape::Size(_) => {}
     }
 }
 

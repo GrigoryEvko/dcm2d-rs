@@ -1,0 +1,93 @@
+{
+  "name": "cb_uni_scalable_set",
+  "callbacks": [
+    "scaling_centre",
+    "scale_direction"
+  ],
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        0.0,
+        0.0
+      ]
+    },
+    {
+      "id": 2,
+      "point": [
+        3.0,
+        0.0
+      ]
+    },
+    {
+      "id": 7,
+      "set": {
+        "type": "DCM_UNI_SCALABLE_SET",
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_DISTANCE",
+      "value": 6.0,
+      "geometry": [
+        1,
+        2
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 1
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "call",
+      "function": "DCM_move_to_set",
+      "args": [
+        {
+          "node": 2
+        },
+        {
+          "node": 7
+        }
+      ]
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "re_evaluate"
+    },
+    {
+      "op": "snapshot"
+    }
+  ],
+  "description": "CB.S2, CB.S3: a set 7 with one scale direction (DCM_UNI_SCALABLE_SET) and the direction (1, 0), with the free points 1 and 2 and a distance 6 between them. The solve calls scale_direction (method 0x5421c0, through DCM2_geometry::external_aniso_scal_set_dir 0x5bb850), scaling_centre, and scale_transform with the scale 2."
+}
