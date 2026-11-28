@@ -455,6 +455,31 @@ mod tests {
     }
 
     #[test]
+    fn the_incremental_prepare_accepts_the_g_coi_conditions_and_stops_for_a_coi_condition() {
+        use crate::system::spline_interp::{COI, G_COI, InterpCondition};
+        let (mut s, g, _) = comsol();
+        let q = &s.partitions[s.partition_of(g)];
+        let lists = [q.unknown, q.resolved, q.unresolved];
+        s.spline_mut(g).conditions.push(InterpCondition::new(0, G_COI));
+        for list in lists {
+            s.check_incremental_splines(list);
+        }
+        s.spline_mut(g).conditions.push(InterpCondition::new(1, COI));
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for list in lists {
+                s.check_incremental_splines(list);
+            }
+        }));
+        let message = stop.expect_err("a COI condition stops");
+        let text = message
+            .downcast_ref::<&str>()
+            .copied()
+            .or_else(|| message.downcast_ref::<String>().map(String::as_str))
+            .unwrap_or("");
+        assert!(text.contains("DCM2_ic_node::update_internal_geometry (0x620dd0) of a COI condition"));
+    }
+
+    #[test]
     fn reset_current_transform_sets_the_slot_of_the_state_to_the_identity() {
         let (mut s, g, _) = comsol();
         s.globals.apply_state = ApplyState(12);
