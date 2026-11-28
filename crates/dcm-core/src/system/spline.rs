@@ -645,20 +645,24 @@ impl<F: Application> System<F> {
 
     /// The parameter of a dimension end on a parametric curve `g` (slot 84 is true) in
     /// `DCM2_dimension_data::frustum_dimension_parameter` (0x386860): the callback `dimension_parameter(ad, g)`, with
-    /// the parametric limits of the curve (slot 66) for the map of the help parameter. O(1).
+    /// the parametric limits of the curve (slot 66) for the map of the help parameter. O(r) in the deferred reads.
+    ///
+    /// The value reads of the geometries with no cache come before the callback in the original, thus the port sends
+    /// them first ([`Self::send_frustum_reads`]).
     ///
     /// # Panics
     ///
     /// For a parametric curve that is not a spline (the types 4, 6, 18, 20, and 21, task B.3).
-    pub(crate) fn curve_dimension_parameter(&self, ad: AppPtr, g: Id<GNode>) -> (f64, ParametricLimits) {
-        let geometry = self.geometry(g);
+    pub(crate) fn curve_dimension_parameter(&mut self, ad: AppPtr, g: Id<GNode>) -> (f64, ParametricLimits) {
+        let (kind, app) = (self.geometry(g).kind, self.geometry(g).app);
         assert!(
-            geometry.kind == GeometryKind::SPLINE,
+            kind == GeometryKind::SPLINE,
             "dimension_parameter of the parametric type {} comes with task B.3",
-            geometry.kind.0
+            kind.0
         );
         let limits = self.spline(g).limits;
-        (self.app.dimension_parameter(ad, geometry.app), limits)
+        self.send_frustum_reads();
+        (self.app.dimension_parameter(ad, app), limits)
     }
 
     /// `DCM2_dimension_data::update_hp_cache(end, a2)` (0x386960) for the help parameter end `i` of `v` on the

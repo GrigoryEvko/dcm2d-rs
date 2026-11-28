@@ -335,7 +335,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_gm_apply_shape_change(g, false)` (0x5c89d0) of the spline `g`: with the application frustum (the byte +32
     /// bit 0 of an application geometry), slot 52 of the frustum gives `DCM_spline_changed` with the application
-    /// pointer of the spline (slot 10). O(1).
+    /// pointer of the spline (slot 10). O(r) in the deferred reads.
+    ///
+    /// The value reads of the geometries with no cache come before the callback in the original, thus the port sends
+    /// them first ([`Self::send_frustum_reads`]). Found in the CAD model of the seed 870: the reads of
+    /// `set_solved_statuses` (`DCM2_gm_box` and `DCM2_underdef_g_status_calc::calculate`) of a fixed part line come
+    /// before `spline_changed` of `tidy_up` (`gdb`).
     ///
     /// # Panics
     ///
@@ -348,6 +353,7 @@ impl<F: Application> System<F> {
             );
         }
         let app = self.geometry(g).app;
+        self.send_frustum_reads();
         self.app.spline_changed(app);
     }
 
