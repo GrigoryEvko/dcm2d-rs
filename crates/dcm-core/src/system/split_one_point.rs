@@ -18,6 +18,7 @@ use dcm_frustum::app::Application;
 
 use super::nodes::GNode;
 use super::split::{ComponentId, Split, SplitFlags, SplitKind};
+use super::split_off::ParametricTest;
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
@@ -45,8 +46,8 @@ impl<F: Application> System<F> {
     /// the edges of `c` and the class of the node of the cut vertex.
     ///
     /// The node g is the node of the end of the top edge with the lower number (the end +80 if the numbers are
-    /// equal). The loops over the parametric curves (global data +28) do not occur, because the slice has no
-    /// parametric curve ([`Self::split_component_splittable`]). The result is `true` if `splittable_node(g,
+    /// equal). The loops over the splines (global data +28) are an inline copy of the loops of
+    /// [`Self::split_component_splittable`]: a `Reject` gives `false`. Then the result is `true` if `splittable_node(g,
     /// translation)` gives `true` and `dragged_parametric_point` of `c` and of its other component gives `false`. The
     /// other component is the component of the partner of the top edge for the type 1, else the component of the
     /// father edge.
@@ -58,8 +59,12 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn split_one_point_splittable(&self, s: &Split, c: ComponentId, translation: bool) -> bool {
         let g = s.vertices[cut_vertex(s, c)].g;
-        // The test stops the port for a parametric curve, else it gives `true`: the loops of the global data +28.
-        let _ = self.split_component_splittable(s, c);
+        // The inline copy of the loops of `splittable` with the global data of g (+56). A direct drag goes on to the
+        // tests that follow.
+        let p = self.partition_of(g);
+        if self.split_parametric_test(s, c, p, translation) == ParametricTest::Reject {
+            return false;
+        }
         if !self.split_splittable_node(g, translation) {
             return false;
         }
@@ -216,10 +221,12 @@ impl<F: Application> System<F> {
     /// child of the point 1 (the creation number 9) and then its marker (the creation number 0). In `x2_comsol_polygon`
     /// (the abort count 2928) the erase of each split child occurs with an empty bond list.
     ///
+    /// A child with children keeps the list of its children until the erase of its last child, because each child
+    /// keeps its parent (`DCM2_split_parent_data::remove_children`, 0x9ae2c0, frees only the array).
+    ///
     /// # Panics
     ///
-    /// For a child with children, for a two-point marker whose renormalised d nodes are still there, and for a node
-    /// with a bond: task B.5.
+    /// For a two-point marker whose renormalised d nodes are still there, and for a node with a bond: task B.5.
     pub(crate) fn clean_up_split_node(&mut self, g: Id<GNode>) -> bool {
         if self.is_radius_freedom(g) {
             // `DCM2_radius_freedom::system` (0x93deb0) gives 1, thus slot 37 erases it (slot 21, 0x943d60). Step 2
@@ -228,8 +235,10 @@ impl<F: Application> System<F> {
             return true;
         }
         if let Some(&parent) = self.split_nodes.parent.get(&g) {
-            if self.split_nodes.children.get(&g).is_some_and(|c| !c.is_empty()) {
-                not_ported("DCM2_g_node::clean_up of a split child with children", 0x5f_b440);
+            // `DCM2_split_parent_data::remove_children` (0x9ae2c0) of the erase only frees the array of the children:
+            // each child of `g` keeps `g` as its parent (+24). Thus the list of `g` stays until its last child goes.
+            if self.split_nodes.children.get(&g).is_some_and(Vec::is_empty) {
+                self.split_nodes.children.remove(&g);
             }
             self.split_nodes.parent.remove(&g);
             if let Some(children) = self.split_nodes.children.get_mut(&parent) {
@@ -416,9 +425,14 @@ pub(crate) mod tests {
         assert_eq!(s.verify_double_bond(marker), 0);
         let resolved = s.partitions[s.main].resolved;
         assert_eq!(s.g_lists[resolved].head(), Some(marker));
-        // The undo of a one-point marker stops the port.
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.unsplit_and_erase(marker)));
-        assert!(stop.is_err());
+        // The undo of the marker gives the bonds of the child back to the point 1, and erases the child and the marker.
+        s.unsplit_and_erase(marker);
+        assert!(!s.g_nodes.contains(child) && !s.g_nodes.contains(marker));
+        assert!(s.split_nodes.parent.is_empty() && s.split_nodes.one_point_markers.is_empty());
+        assert_eq!(s.split_child(p[0]), None);
+        let mut apps = bond_apps(&s, p[0]);
+        apps.sort_unstable();
+        assert_eq!(apps, [10, 12, 13, 15]);
     }
 
     /// The clean up of a one-point split, as in step 87 of `c8_over_defined_rectangle`: step 3 of `clean_up_nodes`

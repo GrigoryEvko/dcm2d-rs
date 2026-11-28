@@ -3142,6 +3142,19 @@ mod tests {
     }
 
     #[test]
+    fn a_fake_frond_has_no_bond_and_its_type_and_counts_the_two_degrees() {
+        let mut s = split_of(&[1, 2, 3]);
+        let e = s.make_fake_frond(2, 0, 1);
+        let edge = &s.edges[e];
+        assert_eq!((edge.from, edge.to, edge.bond, edge.kind), (2, 0, None, 1));
+        assert_eq!(s.vertices[2].adjacency, [e]);
+        assert_eq!((s.vertices[2].degree, s.vertices[2].adjacency_count), (1, 1));
+        assert_eq!((s.vertices[0].degree, s.vertices[0].adjacency_count), (1, 0));
+        // Slot 6 makes the vertex 0 the first low point of the vertex 2.
+        assert_eq!((s.vertices[2].lowpt1, s.vertices[2].lowpt2), (0, 2));
+    }
+
+    #[test]
     fn a_tree_arc_takes_the_low_points_of_the_child() {
         let mut s = split_of(&[1, 2, 3, 4]);
         s.vertices[3].lowpt1 = 0;

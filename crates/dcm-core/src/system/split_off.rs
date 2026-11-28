@@ -123,6 +123,18 @@ pub const NOT_SPLITTABLE_BOND: i32 = 3;
 /// only translations.
 pub const TRANSLATION_BOND: i32 = 43;
 
+/// The result of the loops over the splines of `DCM2_split_component::splittable` (0x9beb50).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum ParametricTest {
+    /// The loops find no reason to keep the component
+    Pass,
+    /// A regenerated spline that the user drags directly: `splittable` gives `true` at once, and
+    /// `one_point_splittable` continues with its other tests
+    DraggedDirectly,
+    /// The component is not splittable
+    Reject,
+}
+
 /// Panic for a branch of the split-off steps that the scenarios of task B.5 do not take.
 fn not_ported(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of the split-off comes with task B.5")
@@ -195,20 +207,19 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0): `false` if the dword +120 of the global data is 0. O(n) in the
-    /// g nodes, for the guard.
+    /// `DCM2_g_node::a_pgm_loop_rim_node()` (0x5f56f0): `false` if the dword +120 of the global data is 0. O(1).
     ///
-    /// The dword +120 is the count of the PGM loop hubs (the g nodes of the type 24, notes section 32, step 7 of
-    /// `resolve_more`). The port makes no PGM loop hub, thus the count is 0 and the function gives `false`.
-    /// `valid_scalable_subdiagram` in `decomposition.rs` uses the same fact. A pattern node does not change the
-    /// count.
+    /// The dword +120 (`GlobalData::loop_hubs`) is the count of the PGM loop hubs (the g nodes of the type 24, notes
+    /// section 32, step 7 of `resolve_more`). The port makes no PGM loop hub, thus the count is 0 and the function
+    /// gives `false`. `valid_scalable_subdiagram` in `decomposition.rs` uses the same fact. A pattern node does not
+    /// change the count.
     ///
     /// # Panics
     ///
-    /// If the system has a g node of the type 24: the walk over the rim chain and the spoke d nodes (slot 79) of a
-    /// PGM loop comes with task B.5.
-    fn split_pgm_loop_rim_node(&self, _g: Id<GNode>) -> bool {
-        if self.g_nodes.iter().any(|(id, _)| self.geometry(id).kind.0 == 24) {
+    /// If the count is not 0: the walk over the rim chain and the spoke d nodes (slot 79) of a PGM loop comes with
+    /// task B.5.
+    fn split_pgm_loop_rim_node(&self, g: Id<GNode>) -> bool {
+        if self.partitions[self.partition_of(g)].global_data.loop_hubs != 0 {
             not_ported("a_pgm_loop_rim_node with a PGM loop hub", 0x5f_56f0);
         }
         false
@@ -391,22 +402,123 @@ impl<F: Application> System<F> {
         Some(d3u::geom::Vec2::new(d.y, -d.x))
     }
 
-    /// `DCM2_split_component::splittable(global, translation, flag)` (0x9beb50) in the slice: the count of the
-    /// parametric curves (global data +28) is 0, because the slice has no spline (type 5) and no parametric (type 4)
-    /// geometry. Thus the result is `true`. O(e) for the test.
+    /// `DCM2_split_component::splittable(global, translation, flag)` (0x9beb50) of the component `c`, with the global
+    /// data of the partition `p`. O(e·b) in the edges of `c` and the bonds of their nodes.
+    ///
+    /// `split_parametric_test` gives the result: `Pass` and `DraggedDirectly` give `true`, `Reject` gives
+    /// `false`.
+    #[must_use]
+    pub fn split_component_splittable(&self, s: &Split, c: ComponentId, p: Id<Partition>, translation: bool) -> bool {
+        self.split_parametric_test(s, c, p, translation) != ParametricTest::Reject
+    }
+
+    /// The loops over the splines of `DCM2_split_component::splittable` (0x9beb50). `one_point_splittable` (0x9becd0)
+    /// has an inline copy of the same loops. The global data is the global data of the partition `p`. Only the real
+    /// edges of `c` (no virtual partner, +88) count, and each edge gives the node of its end +72. O(e·b).
+    ///
+    /// 1. With the count of the splines (global data +28) of 0, the result is `Pass`.
+    /// 2. Without `translation`: a spline that `a_regenerated_parametric(false)` accepts and that has
+    ///    [`Self::split_directional_conditions`] gives `Reject`. `use_t_nodes` is false in the port.
+    /// 3. Then, with or without `translation`: for a node whose node data gives slot 53
+    ///    (`a_locally_solved_spline`: a spline with the solving mode +44 of 1) and that `a_regenerated_parametric(false)`
+    ///    accepts, a direct drag (`being_dragged_directly(false)`) with the bit 8 of +488 clear gives
+    ///    `DraggedDirectly`. Else such a node gives `Reject` at the end of the loop. With no such node, the result is
+    ///    `Pass`.
     ///
     /// # Panics
     ///
-    /// If an end of a real edge of `c` is a spline or a parametric geometry (task B.5).
-    #[must_use]
-    pub fn split_component_splittable(&self, s: &Split, c: ComponentId) -> bool {
-        for &e in &s.components[c].edges {
-            let edge = &s.edges[e];
-            if edge.partner.is_none() && matches!(self.geometry(s.vertices[edge.from].g).kind.0, 4 | 5) {
-                not_ported("DCM2_split_component::splittable with a parametric curve", 0x9b_eb50);
+    /// Where [`Self::split_directional_conditions`] and `a_regenerated_parametric` panic.
+    pub(crate) fn split_parametric_test(
+        &self,
+        s: &Split,
+        c: ComponentId,
+        p: Id<Partition>,
+        translation: bool,
+    ) -> ParametricTest {
+        if self.partitions[p].global_data.splines == 0 {
+            return ParametricTest::Pass;
+        }
+        let nodes: Vec<Id<GNode>> = s.components[c]
+            .edges
+            .iter()
+            .map(|&e| &s.edges[e])
+            .filter(|edge| edge.partner.is_none())
+            .map(|edge| s.vertices[edge.from].g)
+            .collect();
+        if !translation {
+            for &g in &nodes {
+                if self.geometry(g).kind.0 != 5 || !self.a_regenerated_parametric(g, false) {
+                    continue;
+                }
+                assert!(
+                    !self.use_t_nodes(p),
+                    "DCM2_split_component::splittable (0x9beb50) with t nodes comes with task B.5"
+                );
+                if self.split_directional_conditions(g) {
+                    return ParametricTest::Reject;
+                }
             }
         }
-        true
+        let mut regenerated = false;
+        for &g in &nodes {
+            if self.geometry(g).kind.0 == 5 && self.split_nodes.parent.contains_key(&g) {
+                not_ported("a_locally_solved_spline of the node data of a split child", 0x9b_eb50);
+            }
+            let locally_solved = self.geometry(g).kind.0 == 5 && self.spline(g).solving_mode == 1;
+            if !locally_solved || !self.a_regenerated_parametric(g, false) {
+                continue;
+            }
+            if self.being_dragged_directly(g, false) && self.g_nodes[g].flags & 0x100 == 0 {
+                return ParametricTest::DraggedDirectly;
+            }
+            regenerated = true;
+        }
+        if regenerated {
+            ParametricTest::Reject
+        } else {
+            ParametricTest::Pass
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::directional_conditions()` (0x9956b0) of the spline `g`: `true` if one of its
+    /// interpolation conditions (the list +344, in the sequence of the list) gives a direction. O(m) in the m
+    /// conditions.
+    ///
+    /// A condition counts if the spline is an INTERP dependent (slot 52, the base function: the dependence +40 is 1),
+    /// or if its duration (+136) is 1 or 3 (`always_duration`, 0x620cf0). The types 2 and 5 then give `true`. The
+    /// type 3 gives `true` if the length of its vector (`DCM2_ic_node::vector`, 0x620000) is more than the relative
+    /// tolerance (the manager globals +104). A spline with no condition gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a split child (`DCM2_split_child_data::directional_conditions`, 0x9af2c0, reads the parent), and for a
+    /// condition of the type 3 with a g node (+104): the vector then comes from the geometry (task B.5).
+    #[must_use]
+    pub fn split_directional_conditions(&self, g: Id<GNode>) -> bool {
+        if self.split_nodes.parent.contains_key(&g) {
+            not_ported("directional_conditions of a split child", 0x9a_f2c0);
+        }
+        let spline = self.spline(g);
+        let interp = spline.dependence == 1;
+        for condition in &spline.conditions {
+            if !interp && (condition.duration & !2) != 1 {
+                continue;
+            }
+            match condition.kind {
+                2 | 5 => return true,
+                3 => {
+                    if condition.g_node.is_some() {
+                        not_ported("DCM2_ic_node::vector of a condition with a g node", 0x62_0000);
+                    }
+                    let [x, y] = condition.vector;
+                    if d3u::geom::Vec2::new(x, y).length() > self.globals.resolutions.relative {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
     }
 
     /// `DCM2_g_node::splittable_geometry(translation)` (0x9b2ed0). O(1).
@@ -646,7 +758,11 @@ impl<F: Application> System<F> {
         let (partner, other) = s.pair_partner(c);
         let b = s.vertices[s.edges[partner].to].g;
         let a = s.vertices[s.edges[partner].from].g;
-        if !self.split_splittable_with(a, b, translation, false) || !self.split_component_splittable(s, c) {
+        // The global data of `splittable` is the global data of b (+56).
+        let p = self.partition_of(b);
+        if !self.split_splittable_with(a, b, translation, false)
+            || !self.split_component_splittable(s, c, p, translation)
+        {
             return false;
         }
         let other = other.expect("the virtual partner of the top edge is in a component (0x9bf4f0)");
@@ -1765,12 +1881,15 @@ impl<F: Application> System<F> {
     /// its parent gets `DCM2_g_node::unsplit(parent)` (slot 253, `unsplit_child`), first the child of R2's
     /// first bond. Then R1 and R2 go (slot 21, `erase_between_fixed`).
     ///
+    /// A one-point marker gets `unsplit_and_erase_one_point` (0x9b1de0).
+    ///
     /// # Panics
     ///
-    /// For a one-point marker (`DCM2_one_point_marker::unsplit_and_erase`, 0x9b1de0, task B.5).
+    /// Where `unsplit_child` (0x9af9e0) panics.
     pub fn unsplit_and_erase(&mut self, marker: Id<GNode>) {
         if self.split_nodes.one_point_markers.contains_key(&marker) {
-            not_ported("DCM2_one_point_marker::unsplit_and_erase", 0x9b_1de0);
+            self.unsplit_and_erase_one_point(marker);
+            return;
         }
         let m = self.split_nodes.markers[&marker];
         let r2 = m.split;
@@ -1787,6 +1906,25 @@ impl<F: Application> System<F> {
             self.erase_between_fixed(d);
         }
         self.split_nodes.markers.remove(&marker);
+        self.erase_plain_g_node(marker);
+    }
+
+    /// `DCM2_one_point_marker::unsplit_and_erase()` (slot 371, 0x9b1de0): the child c (+544) goes back into its
+    /// parent (slot 48) with `DCM2_g_node::unsplit` (slot 253, [`Self::unsplit_child`]). Then the erase of the marker
+    /// (slot 21). O(b) in the bonds of the two classes.
+    ///
+    /// The original also undoes the offset base of c (slot 13 of the node data +120) and erases the renormalised d
+    /// node of the marker (+552, slot 162 and slot 21) if that base is not c. Slot 13 gives c in the port (refer to
+    /// [`Self::split_off_one_point`]), thus the marker has no renormalised d node.
+    fn unsplit_and_erase_one_point(&mut self, marker: Id<GNode>) {
+        let child = self.split_nodes.one_point_markers[&marker].child;
+        let parent = *self
+            .split_nodes
+            .parent
+            .get(&child)
+            .expect("the child of a one-point marker has its parent (slot 48)");
+        self.unsplit_child(child, parent);
+        self.split_nodes.one_point_markers.remove(&marker);
         self.erase_plain_g_node(marker);
     }
 
@@ -2622,7 +2760,8 @@ pub(crate) mod tests {
         let split = square_split(&s, p, SplitKind::WithAngles);
         assert!(!split.typed_real_edge_first(0) && !split.typed_real_edge_first(1));
         assert_eq!(split.pair_partner(0).1, Some(1));
-        assert!(s.split_component_splittable(&split, 0));
+        let main = s.main;
+        assert!(s.split_component_splittable(&split, 0, main, false));
         assert_eq!(s.split_virtual_bond_type(&split, false, 0, 1, p[0], p[3]), 0);
         assert_eq!(
             s.split_virtual_bond_type(&split, true, 0, 1, p[0], p[3]),
