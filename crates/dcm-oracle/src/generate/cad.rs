@@ -1029,8 +1029,9 @@ impl Sketch {
 
     /// One or two calls of task T.4 at the end of most sessions: an enquiry of a transform, of the freedoms, of a help
     /// point, or of a type, the value of a pattern, a change of chirality, a move, or a solve with a mode. The port has
-    /// no implementation of these functions and stops at the first one. Thus they come last, and the steps before
-    /// them stay in the comparison. The exact variant has no calls. O(n) in the nodes.
+    /// the transforms, the pattern value, and the solves. It stops at a stub of the other functions, and with a named
+    /// panic at the move. Thus the calls come last, and the steps before them stay in the comparison. The exact
+    /// variant has no calls. O(n) in the nodes.
     fn cad_calls(&mut self) {
         if self.knobs.exact || !self.rng.chance(0.6) {
             return;
