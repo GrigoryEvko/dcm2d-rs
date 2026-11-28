@@ -506,3 +506,65 @@ fn a_dragged_split_child_is_not_being_dragged() {
     s.set_drag_status(child, 3);
     assert!(!s.lc_being_dragged(child));
 }
+
+/// The model of `o4` with a point e and a distance between c and e. With `towards_c`, the bond of e is passive, thus
+/// the d node points to c. Else the bond of c is passive, and the d node points to e. Return the system, the nodes
+/// a, b, c, e, and the d nodes a–c, b–c, and the distance of e.
+fn o4_with_e(towards_c: bool) -> (System<TestApp>, [Id<GNode>; 4], [Id<DNode>; 3]) {
+    let (mut s, [a, b, c], [d1, d2]) = o4();
+    let e = add(&mut s, 4, Shape::Point([2.0, 0.0]));
+    let d3 = if towards_c {
+        distance(&mut s, 12, e, c)
+    } else {
+        distance(&mut s, 12, c, e)
+    };
+    s.app.take_log();
+    (s, [a, b, c, e], [d1, d2, d3])
+}
+
+/// The stacks of `collect` for [`o4_with_e`] (the last item is the top), and a last chance with the member c (the
+/// flag A).
+fn o4_stacks(nodes: [Id<GNode>; 4], d: [Id<DNode>; 3]) -> (LastChance, LcStacks) {
+    let [a, b, c, e] = nodes;
+    let mut lc = LastChance::new(c);
+    lc.flagged_g.push(c);
+    let stacks = LcStacks {
+        g: vec![c, e],
+        v: d.to_vec(),
+        d: Vec::new(),
+        fixed: vec![a, b],
+    };
+    (lc, stacks)
+}
+
+#[test]
+fn build_gives_the_reversed_copies_when_each_node_has_a_dependency() {
+    let (s, nodes @ [a, b, c, e], d @ [d1, d2, d3]) = o4_with_e(true);
+    let (lc, stacks) = o4_stacks(nodes, d);
+    let out = s.lc_build(&lc, &stacks);
+    // The query walk from e finds the member c through the d node that points to c.
+    assert_eq!(out.g, [e, c]);
+    assert_eq!(out.v, [d3, d2, d1]);
+    assert!(out.d.is_empty());
+    assert_eq!(out.fixed, [b, a]);
+    assert!(lc.sub_dependants.is_empty());
+}
+
+#[test]
+#[should_panic(
+    expected = "DCM2_lc_sub_dependants::build of a node with no dependency (the stack of the sub-dependants) \
+                           (0x67203d) comes with task N.6 (part b)"
+)]
+fn build_of_a_node_with_no_dependency_stops() {
+    // The d node points away from c, thus d_hit gives 0 before the test of the flag F, and the walk finds nothing.
+    let (s, nodes, d) = o4_with_e(false);
+    let (lc, stacks) = o4_stacks(nodes, d);
+    let _ = s.lc_build(&lc, &stacks);
+}
+
+#[test]
+fn the_query_walk_finds_a_node_with_the_flag_f_and_not_a_node_without_it() {
+    let (s, [_, _, c, e], _) = o4_with_e(true);
+    assert!(s.lc_query(e, &std::collections::BTreeSet::from([c])));
+    assert!(!s.lc_query(e, &std::collections::BTreeSet::new()));
+}

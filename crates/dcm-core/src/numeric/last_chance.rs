@@ -2,7 +2,7 @@
 //!
 //! `try_last_chance` (0x64ab50) makes a last-chance subdiagram on the stack for a node that failed in the walk, and
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
-//! solves the stacks numerically. The port has the path up to `DCM2_lc_sub_dependants::build` of the first collect:
+//! solves the stacks numerically. The port has the path up to `process` (0x67a4b0) of the first collect:
 //!
 //! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
 //!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
@@ -11,8 +11,9 @@
 //! 3. `add_supports`: `lc_stack_immediate_supports` (g node slot 219) of each new member, then `wont_solve` (0x66f2f0)
 //!    in the first collect. A `wont_solve` that gives `true` stops the collect, and `execute` gives the code 3.
 //! 4. The copies of the four stacks, and `add_dependants` (0x6701f0) one or two times (the submodule
-//!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result. Then the port stops by
-//!    name at `DCM2_lc_sub_dependants::build` (0x671b30).
+//!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result.
+//! 5. `DCM2_lc_sub_dependants::build` (0x671b30, the submodule `build`): the new stacks without the nodes that the
+//!    subdiagram does not solve. Then the port stops by name at `process` (0x67a4b0).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -130,6 +131,10 @@ pub struct LastChance {
     pub flag_21769: bool,
     /// The byte +21770: `execute` sets it for an inequality variable of the fixed records. The constructor writes 0.
     pub flag_21770: bool,
+    /// The stack of the sub-dependants (`DCM2_lc_sub_dependants` at +21776, the stack +0 thru +1055): the nodes that
+    /// the subdiagram does not solve, and that `DCM2_lc_sub_dependants::compute` (0x673760) computes after the
+    /// solve. Each node of the stack has the flag +1056 of the object, and no other node has it.
+    pub sub_dependants: Vec<Id<GNode>>,
 }
 
 impl LastChance {
@@ -159,6 +164,7 @@ impl LastChance {
             flag_21768: false,
             flag_21769: false,
             flag_21770: false,
+            sub_dependants: Vec::new(),
         }
     }
 
@@ -370,15 +376,15 @@ impl<F: Application> System<F> {
     /// ([`Self::lc_collect_dependants`]). The first collect asks `constrain_circle_radii`
     /// ([`Self::lc_constrain_circle_radii`]), and a `true` sets the byte +40 of the argument. A node of the g stack
     /// with chains (+248) or of the type 22 (a chain) sets the byte `stop` of `result` (the argument +32). Then the
-    /// argument byte +25 (`build`, the fourth argument of `execute`) selects `DCM2_lc_sub_dependants::build` (0x671b30),
-    /// or `build_empty` (0x673120) without it.
+    /// argument byte +25 (`build`, the fourth argument of `execute`) selects `DCM2_lc_sub_dependants::build` (0x671b30,
+    /// [`Self::lc_build`]), or `build_empty` (0x673120) without it.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): `constrain_circle_radii` gives 0, and `build` occurs.
     ///
     /// # Panics
     ///
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// for `build_empty`, and at `build` (task N.6, part b).
+    /// for `build_empty`, where `build` panics, and at `process` (task N.6, part b).
     pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
@@ -412,7 +418,8 @@ impl<F: Application> System<F> {
         if !build {
             not_ported("DCM2_lc_sub_dependants::build_empty", 0x67_3120, "N.6 (part b)");
         }
-        not_ported("DCM2_lc_sub_dependants::build", 0x67_1b30, "N.6 (part b)")
+        let _built = self.lc_build(lc, &stacks);
+        not_ported("DCM2_last_chance_subdiag::process", 0x67_a4b0, "N.6 (part b)")
     }
 
     /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
@@ -960,6 +967,7 @@ impl<F: Application> System<F> {
     }
 }
 
+mod build;
 mod dependants;
 
 #[cfg(test)]

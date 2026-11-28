@@ -1,0 +1,305 @@
+//! `DCM2_lc_sub_dependants::build` (0x671b30) and the query walk of its visitor `DCM2_lc_query_dep_data` (vtable
+//! 0xde73a0).
+//!
+//! `collect` (0x67b480) gives `build` the four stacks of the dependants ([`LcStacks`]). `build` gives a new flag F to
+//! each node that the subdiagram solves for sure: a member (the flag +17416), a node with one of the type bits
+//! 0x4000380, a split parent, a split child, and each fixed support. Then it reads each g node from the top of the
+//! g stack, and each fixed support from the top of its stack. A node with the flag F goes onto the new stack. An equal
+//! size waits for the end. Each other node gets a query walk, which looks for a dependency on a node with the flag F.
+//! A node with a dependency goes onto the new stack and gets the flag F. A node with no dependency goes onto the
+//! stack of the sub-dependants (+21776), which `DCM2_lc_sub_dependants::compute` (0x673760) computes after the solve
+//! of the subdiagram. Thus each new stack is the reversed copy of its input stack, without the sub-dependants.
+//!
+//! The slots of `DCM2_lc_query_dep_data` (read with `gdb` from the live vtable): `g_hit` (slot 3) and `set_hit`
+//! (slot 9) are 0x66d3d0, `d_hit` (slot 4, 0x675960), `r_hit` (slot 5, the base 0x269af0), `parent_hit` (slot 10,
+//! 0x67d2d0, gives 1), `child_hit` (slot 11, 0x67d2e0, gives 1), `renormalised_bond_hit` (slot 12, 0x66d3a0), slot 13
+//! (0x269b00, gives 0), `computing_object_hit` (slot 14, 0x67d2f0, gives 1), `hes_hit` (slot 16, 0x66ebc0),
+//! `leaving_equal_size` (slot 17, 0x66d420), `exit_function` (slot 20, the base 0x269b20, does nothing), `abort` (slot
+//! 21, 0x67d370), and `flag_equal_size` (slot 22, 0x67d360, gives 0). `abort` gives the byte +80, which a hit sets
+//! when it finds a node with the flag F. Thus the walk stops at the next node after the first find.
+//!
+//! Measured with `gdb` in `x2_comsol_polygon` (step 633, the two calls of `build` at the aborts 3401 and 3505): the
+//! g stack has 22 nodes. The members 61, 5, 9, and 64 have the flag +17416, and 11 other nodes are split parents or
+//! children. The query walks start from the nodes 8, 10, 4, 6, and 7, in this sequence, and each one finds a
+//! dependency. In the walk from 7, `double_passive_allowed(h, false)` of the EQUAL_DISTANCE d node 53 (two passive
+//! bonds, to the node 5) gives 1. The two equal sizes go onto the new g stack at its top: first the equal size near
+//! the bottom of the g stack, then the other one. Each one has a defining hes node (the d nodes 102 and 104) whose
+//! two ends have the flag F. The stack of the sub-dependants stays empty. The port gives the same walks, the same
+//! `d_hit` results, and the same four stacks as the first call. In the second call, the bonds of the nodes 8 and 10
+//! have a different sequence, thus the `d_hit` calls of the walks have a different sequence.
+
+use std::collections::BTreeSet;
+
+use dcm_frustum::app::Application;
+
+use super::dependants::{LcStacks, LcVisitor, NO_LC_BOND};
+use super::{LastChance, not_ported};
+use crate::model::arena::Id;
+use crate::system::System;
+use crate::system::directed::DirectedClass;
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
+
+/// The type bits that give the flag F in `build` (0x4000380, decompiled line 224)
+const BUILD_TYPE_BITS: u32 = 0x0400_0380;
+/// Bit 13 (the bit 0x20 of the byte +489) of the g node flag word +488: `build` pushes the chains (+248) of such a
+/// node onto the stack of the sub-dependants
+const CHAINS_BIT: u32 = 0x2000;
+
+/// The visitor `DCM2_lc_query_dep_data` of one query walk of `build` (decompiled lines 435 thru 448). Each field
+/// gives its offset in the object.
+///
+/// The visitor also has a copy of the flag C (+32, the flag +20680 of the subdiagram), which `d_hit` gives to
+/// `direction_irrelevant`. `flag_sympatt_res_sets` gives that flag to no d node in the port.
+struct QueryWalk<'a> {
+    /// The g nodes with the flag of the walk (+8)
+    walked: BTreeSet<Id<GNode>>,
+    /// The g nodes with the flag F of `build` (the copy at +56, with the bit at +64)
+    flag: &'a BTreeSet<Id<GNode>>,
+    /// The byte +80: a hit found a node with the flag F. `abort` (slot 21, 0x67d370) gives it.
+    found: bool,
+}
+
+impl QueryWalk<'_> {
+    /// `DCM2_lc_query_dep_data::set_hit(g)` (0x66d3d0, also `g_hit`): a node with the flag F sets the byte +80 and
+    /// gives `false`. Each other node gives `true`. O(log n).
+    fn flag_hit(&mut self, g: Id<GNode>) -> bool {
+        if self.flag.contains(&g) {
+            self.found = true;
+            return false;
+        }
+        true
+    }
+}
+
+/// The slots of `DCM2_lc_query_dep_data` (vtable 0xde73a0).
+impl LcVisitor for QueryWalk<'_> {
+    const NAME: &'static str = "DCM2_lc_query_dep_data";
+    const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
+    const R_HIT: u32 = 0x26_9af0;
+    fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
+        &mut self.walked
+    }
+    fn abort(&self) -> bool {
+        self.found
+    }
+    fn g_hit<F: Application>(&mut self, _s: &System<F>, g: Id<GNode>) -> bool {
+        self.flag_hit(g)
+    }
+    fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
+        s.lq_d_hit(self, h)
+    }
+    fn child_hit<F: Application>(&mut self, _s: &System<F>, _c: Id<GNode>) -> bool {
+        true
+    }
+    fn parent_hit<F: Application>(&mut self, _s: &System<F>, _parent: Id<GNode>) -> bool {
+        true
+    }
+    fn computing_object_hit<F: Application>(&mut self, _s: &System<F>, _g: Id<GNode>) -> bool {
+        true
+    }
+    fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
+        Some(s.lq_renormalised_bond_hit(h))
+    }
+    fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool {
+        s.lq_hes_hit(self, size, d)
+    }
+    fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
+        !s.lc_defining_equal_size(d)
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_lc_sub_dependants::build(g, v, d, fixed, A, g', v', d', fixed', C, global)` (0x671b30) of the stacks
+    /// `input`, with the flag A (+17416) of `lc`. The result is the four new stacks for `process`. O(n·(n + b)) in
+    /// the nodes and the bonds, because each query walk can visit the graph.
+    ///
+    /// 1. The flag F goes onto each node of the g stack (from the top) that has the flag A, a type bit of
+    ///    0x4000380, a split child (`child(0)`), or a split parent (slot 48), and onto each fixed support.
+    /// 2. For each g node from the top, then each fixed support from the top: a node with the flag F goes onto the
+    ///    related new stack. An equal size (slot 267) that is not an external equal distance (slot 149) goes onto a
+    ///    local stack. Each other node gets a query walk ([`Self::lc_query`]). With a find, the node goes onto the
+    ///    related new stack and gets the flag F.
+    /// 3. Each v node from the top goes onto the new v stack, and each d node from the top onto the new d stack,
+    ///    unless one of its two ends is on the stack of the sub-dependants. For a d node, slot 65
+    ///    (`actual_d_node`, 0x287640) gives the node itself, and the slots 67 and 69 (0xb85430, `xor eax, eax`) give
+    ///    null, for the three d node classes of the stacks (measured with `gdb`). The equal size test of the v nodes
+    ///    (slot 77, then slot 149 of the size) goes to the push for each equal size of the port, because slot 149 of
+    ///    `DCM2_equal_dist` is the base 0x277400.
+    /// 4. Each equal size from the top of the local stack goes onto the new g stack, if it has no defining hes node
+    ///    (`DCM2_equal_size::defining`, 0x487770), or if an end of the d node of that hes node has the flag F.
+    ///
+    /// # Panics
+    ///
+    /// For the branches that no scenario measured (task N.6, part b): a g node with chains and bit 13 of +488, a node
+    /// with no dependency, and an equal size whose defining d node has no end with the flag F. These three branches
+    /// push onto the stack of the sub-dependants. Also where the query walk panics.
+    pub(crate) fn lc_build(&self, lc: &LastChance, input: &LcStacks) -> LcStacks {
+        let mut flag = BTreeSet::new();
+        for &g in input.g.iter().rev() {
+            let split = self.split_child(g).is_some() || self.split_parent(g).is_some();
+            if lc.g_flagged(g) || self.geometry(g).type_bit & BUILD_TYPE_BITS != 0 || split {
+                flag.insert(g);
+            }
+        }
+        flag.extend(input.fixed.iter().copied());
+        let mut out = LcStacks::default();
+        let mut sizes = Vec::new();
+        let count = input.g.len();
+        for i in 0..count + input.fixed.len() {
+            let fixed = i >= count;
+            let g = if fixed {
+                input.fixed[input.fixed.len() - 1 - (i - count)]
+            } else {
+                input.g[count - 1 - i]
+            };
+            if !fixed && self.g_nodes[g].flags & CHAINS_BIT != 0 && !self.g_nodes[g].chains.is_empty() {
+                not_ported(
+                    "DCM2_lc_sub_dependants::build of a node with chains (bit 13 of +488)",
+                    0x67_24d3,
+                    "N.6 (part b)",
+                );
+            }
+            let found = if flag.contains(&g) {
+                true
+            } else if self.lc_equal_size_slot(g).is_some() && !self.lc_external_equal_dist(g) {
+                sizes.push(g);
+                continue;
+            } else if self.lc_query(g, &flag) {
+                flag.insert(g);
+                true
+            } else {
+                false
+            };
+            if !found {
+                not_ported(
+                    "DCM2_lc_sub_dependants::build of a node with no dependency (the stack of the sub-dependants)",
+                    0x67_203d,
+                    "N.6 (part b)",
+                );
+            }
+            if fixed {
+                out.fixed.push(g);
+            } else {
+                out.g.push(g);
+            }
+        }
+        let on_sub = |d: Id<DNode>| {
+            self.d_nodes[d]
+                .bonds
+                .iter()
+                .any(|&h| lc.sub_dependants.contains(&self.bonds[h].g_node))
+        };
+        out.v.extend(input.v.iter().rev().copied().filter(|&d| !on_sub(d)));
+        out.d.extend(input.d.iter().rev().copied().filter(|&d| !on_sub(d)));
+        while let Some(size) = sizes.pop() {
+            let to_g = self.equal_size_defining(size).is_none_or(|d| {
+                self.d_nodes[d]
+                    .bonds
+                    .iter()
+                    .any(|&h| flag.contains(&self.bonds[h].g_node))
+            });
+            if !to_g {
+                not_ported(
+                    "DCM2_lc_sub_dependants::build of an equal size with no end of its defining d node in the flag F",
+                    0x67_22dd,
+                    "N.6 (part b)",
+                );
+            }
+            out.g.push(size);
+        }
+        out
+    }
+
+    /// Slot 149 (`external_equal_dist`) of a g node: the base (0x277400) gives null, also for `DCM2_equal_dist`
+    /// (measured with `gdb` in the vtable). Only the partition `add_g` (0x650250) of the geometry type 11 makes a
+    /// `DCM2_external_equal_dist`, and the port stops at that add (task B.5). Thus the result is `false`. O(1).
+    const fn lc_external_equal_dist(&self, g: Id<GNode>) -> bool {
+        let _ = g;
+        false
+    }
+
+    /// The query walk of `build` from `g` (decompiled lines 435 thru 448): `DCM2_g_node_util::all_connected(g,
+    /// visitor, null, true, true)` with a new `DCM2_lc_query_dep_data`. The result is the byte +80 of the visitor:
+    /// `true` if the walk found a node with the flag F (`flag`). The flag of the walk is local to the walk. O(n + b)
+    /// in the nodes and the bonds of the walk.
+    pub(super) fn lc_query(&self, g: Id<GNode>, flag: &BTreeSet<Id<GNode>>) -> bool {
+        let mut w = QueryWalk {
+            walked: BTreeSet::new(),
+            flag,
+            found: false,
+        };
+        self.lc_next(&mut w, g, None);
+        w.found
+    }
+
+    /// `DCM2_lc_query_dep_data::d_hit(h)` (0x675960). The result is `true` if the walk goes to the node of the other
+    /// bond. O(log n).
+    ///
+    /// 1. A node of the two bonds with bit 14 of +488, or a d node that a directed d node replaces (`replaced_by`,
+    ///    +272), gives `false`.
+    /// 2. A d node that is not renormalised (slot 82) gets the direction test. Slot 106 (`passive`) is the base
+    ///    function for each d node class of the port. Two passive bonds need `double_passive_allowed(h, false)`. Else
+    ///    `direction_irrelevant(h, C, true)` or the direction −1 of `d_towards_this` goes on.
+    /// 3. An other node with the flag F sets the byte +80 and gives `false`.
+    /// 4. The other node must be under-defined (13), have the status 12, be unmovable (slot 94), or be `lc_fixed`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the d node 25 from the node 4 to the node 10 gives 0
+    /// with no find, because the direction test comes before the test of the flag F.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a variable (the d node +128, `inequality_variable`), and for a d node of a class that is
+    /// not measured (task N.6, part b).
+    fn lq_d_hit(&self, w: &mut QueryWalk<'_>, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        let (this, other) = (self.bonds[h].g_node, self.bonds[pair].g_node);
+        let replaced = matches!(self.d_nodes[d].directed_class, Some(DirectedClass::Original { .. }));
+        if self.g_nodes[this].flags & NO_LC_BOND != 0 || self.g_nodes[other].flags & NO_LC_BOND != 0 || replaced {
+            return false;
+        }
+        if self.v_variable_g(VNode::D(d)).is_some() {
+            not_ported(
+                "d_hit of DCM2_lc_query_dep_data of a d node with a variable",
+                0x67_5960,
+                "N.6 (part b)",
+            );
+        }
+        self.lc_d_walk_class(d, "d_hit of DCM2_lc_query_dep_data of a d node class", 0x67_5960);
+        if !self.d_directed(d) {
+            let [first, second] = self.d_nodes[d].bonds;
+            if self.bonds[first].passive && self.bonds[second].passive {
+                if !self.lc_double_passive_allowed(h, false) {
+                    return false;
+                }
+            } else if !self.lc_direction_irrelevant(h, true) && self.d_towards_this(h) != -1 {
+                return false;
+            }
+        }
+        if !w.flag_hit(other) {
+            return false;
+        }
+        self.lc_support_like(other)
+    }
+
+    /// `DCM2_lc_dep_data::renormalised_bond_hit(h)` (0x66d3a0): the node of the first bond of the partner (slot 162,
+    /// `renormalise_partner`) of the renormalised d node of `h`, with no test. O(log n).
+    fn lq_renormalised_bond_hit(&self, h: Id<Bond>) -> Id<GNode> {
+        let partner = self.split_nodes.renormalised[&self.bonds[h].d_node].partner;
+        self.bonds[self.d_nodes[partner].bonds[0]].g_node
+    }
+
+    /// `DCM2_lc_query_dep_data::hes_hit(hes)` (0x66ebc0) of the hes node of the d node `d` in the equal size `size`.
+    /// O(h + b) in the hes nodes and the bonds of the size (`defining`).
+    ///
+    /// An equal size with the flag F sets the byte +80 and gives `false`. Else the hes node must be the defining hes
+    /// node, or the size has none, and the size must be under-defined (13), have the status 12, be unmovable, or be
+    /// `lc_fixed`.
+    fn lq_hes_hit(&self, w: &mut QueryWalk<'_>, size: Id<GNode>, d: Id<DNode>) -> bool {
+        if !w.flag_hit(size) {
+            return false;
+        }
+        let defining = self.equal_size_defining(size);
+        (defining.is_none() || defining == Some(d)) && self.lc_support_like(size)
+    }
+}

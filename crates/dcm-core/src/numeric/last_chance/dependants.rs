@@ -16,6 +16,10 @@
 //! The walk does not use `large_all_connected` (0x60cde0), which starts when the stack budget at +2672 of the system
 //! becomes negative. The graphs of the scenarios are too small for that (as in `numeric/subdiagram.rs`).
 //!
+//! The functions of the walk are generic over the slots of the visitor ([`LcVisitor`]). The query walk of
+//! `DCM2_lc_sub_dependants::build` (the submodule `build`) uses the same functions with the visitor
+//! `DCM2_lc_query_dep_data`.
+//!
 //! Measured with `gdb` in `x2_comsol_polygon` (step 633, the last chance calls at the aborts 473 and 577): the
 //! hits `g_hit`, `d_hit`, `child_hit`, `parent_hit`, `renormalised_bond_hit`, slot 13, `computing_object_hit`,
 //! `hes_hit`, `leaving_equal_size`, and `flag_equal_size` occur. `r_hit`, `offset_g_hit`, `set_hit`, `e_hit`, and the
@@ -46,7 +50,7 @@ const CURVE_LENGTH: i32 = 25;
 /// The constraint type 46: `all_con_hn` reads the parameter node of such a d node inside a set
 const TYPE_46: i32 = 46;
 /// Bit 14 (the bit 0x40 of the byte +489) of the g node flag word +488: `d_hit` does not follow a bond of such a node
-const NO_LC_BOND: u32 = 0x4000;
+pub(super) const NO_LC_BOND: u32 = 0x4000;
 /// Bit 21 (the bit 0x20 of the byte +490) of the g node flag word +488: `g_hit` reads it in the drag mode 2
 const DRAG_BIT_21: u32 = 0x20_0000;
 /// Bit 0 of the d node flag word +296: `direction_irrelevant` reads it with two equal sizes
@@ -109,6 +113,39 @@ impl LcFlags {
     }
 }
 
+/// The slots of a visitor (`DCM2_all_connected_data`) that the walk of the last chance reads. Each method gives the
+/// result of its slot. The walk calls the slots in the sequence of the original, thus a hit with a side effect
+/// (a push, or a byte of the visitor) occurs at the same point.
+pub(super) trait LcVisitor {
+    /// The name of the class of the visitor, for the named stops of the walk
+    const NAME: &'static str;
+    /// The name of the function that makes the walk, for the named stops of the walk
+    const CALLER: &'static str;
+    /// The address of slot 5 (`r_hit`) of the visitor, for the named stop of a radius bond
+    const R_HIT: u32;
+    /// The g nodes with the flag of the walk (+8 of the visitor)
+    fn walked(&mut self) -> &mut BTreeSet<Id<GNode>>;
+    /// Slot 21 (`abort`): each class walk (`all_connected` of a node, a resolved set, and an equal size) stops at its
+    /// start when it gives `true`
+    fn abort(&self) -> bool;
+    /// Slot 3 (`g_hit`): `true` if the walk continues through the node
+    fn g_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool;
+    /// Slot 4 (`d_hit`) of the bond `h`: `true` if the walk goes to the node of the other bond
+    fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool;
+    /// Slot 11 (`child_hit`) of the split child `c`
+    fn child_hit<F: Application>(&mut self, s: &System<F>, c: Id<GNode>) -> bool;
+    /// Slot 10 (`parent_hit`) of the split parent `parent` of the walked node
+    fn parent_hit<F: Application>(&mut self, s: &System<F>, parent: Id<GNode>) -> bool;
+    /// Slot 14 (`computing_object_hit`) of the walked node `g`
+    fn computing_object_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool;
+    /// Slot 12 (`renormalised_bond_hit`) of the bond `h` of a renormalised d node: the next node, or `None`
+    fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>>;
+    /// Slot 16 (`hes_hit`) of the hes node of the d node `d` in the equal size `size`
+    fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool;
+    /// Slot 17 (`leaving_equal_size`) of the hes node of the d node `d`
+    fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool;
+}
+
 /// The state of one walk: the `DCM2_last_chance_data` object of `add_dependants` (0x6701f0, decompiled lines 99 thru
 /// 139). Each field gives its offset in the object.
 struct LcWalk<'a> {
@@ -136,6 +173,43 @@ struct LcWalk<'a> {
     drag_mode: i32,
     /// The partition of the last chance: its state (+2800) gives the drag marks of `g_hit`
     partition: Id<Partition>,
+}
+
+/// The slots of `DCM2_last_chance_data` (vtable 0xde7130). `abort` is the base (0x269aa0), which gives 0.
+impl LcVisitor for LcWalk<'_> {
+    const NAME: &'static str = "DCM2_last_chance_data";
+    const CALLER: &'static str = "add_dependants";
+    const R_HIT: u32 = 0x66_d8a0;
+    fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
+        &mut self.walked
+    }
+    fn abort(&self) -> bool {
+        false
+    }
+    fn g_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool {
+        s.lc_g_hit(self, g)
+    }
+    fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
+        s.lc_d_hit(self, h)
+    }
+    fn child_hit<F: Application>(&mut self, s: &System<F>, c: Id<GNode>) -> bool {
+        s.lc_family_hit(self, c)
+    }
+    fn parent_hit<F: Application>(&mut self, s: &System<F>, parent: Id<GNode>) -> bool {
+        s.lc_family_hit(self, parent)
+    }
+    fn computing_object_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool {
+        s.lc_computing_object_hit(self, g)
+    }
+    fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
+        s.lc_renormalised_bond_hit(self, h)
+    }
+    fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool {
+        s.lc_hes_hit(self, size, d)
+    }
+    fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
+        s.lc_leaving_equal_size(self, d)
+    }
 }
 
 impl<F: Application> System<F> {
@@ -206,13 +280,13 @@ impl<F: Application> System<F> {
     /// Slot 267 (`equal_size`) of a g node: the node itself for an equal size (`DCM2_equal_size::equal_size`,
     /// 0x47f780), and null for a plain node and a resolved set (the base 0x277500, measured with `gdb` in the
     /// vtables). O(1).
-    fn lc_equal_size_slot(&self, g: Id<GNode>) -> Option<Id<GNode>> {
+    pub(super) fn lc_equal_size_slot(&self, g: Id<GNode>) -> Option<Id<GNode>> {
         self.g_nodes[g].equal_size.is_some().then_some(g)
     }
 
     /// Stop for a node of a class that the walk of the port does not have. The walk has a plain node (also a split
     /// child or parent, whose class is `DCM2_g_node`, measured with `gdb`), a resolved set, and an equal size. O(1).
-    fn lc_walk_class(&self, g: Id<GNode>) {
+    fn lc_walk_class<V: LcVisitor>(&self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
         let other = node.subdiagram.is_some()
             || node.variable.is_some()
@@ -228,7 +302,7 @@ impl<F: Application> System<F> {
             || self.is_split_marker(g);
         if other {
             not_ported(
-                "the walk of DCM2_last_chance_data through a node class",
+                &format!("the walk of {} through a node class", V::NAME),
                 0x60_cc00,
                 "N.6 (part b)",
             );
@@ -239,8 +313,8 @@ impl<F: Application> System<F> {
     /// resolved set has `DCM2_resolved_set::all_connected` (0x2695d0), an equal size has
     /// `DCM2_equal_size::all_connected` (0x269950), and each other node has `DCM2_g_node_data::all_connected`
     /// (0x5df9b0). O(n + b) for the walk below the node.
-    fn lc_next(&self, w: &mut LcWalk<'_>, g: Id<GNode>, arriving: Option<Id<Bond>>) {
-        self.lc_walk_class(g);
+    pub(super) fn lc_next<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+        self.lc_walk_class::<V>(g);
         if self.g_nodes[g].set.is_some() {
             self.lc_set_walk(w, g);
         } else if self.g_nodes[g].equal_size.is_some() {
@@ -253,12 +327,14 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::all_connected(search, arriving)` (0x5df9b0) with `DCM2_last_chance_data`. O(b) in the bonds
     /// of the node, plus the walk below each neighbour.
     ///
-    /// A node with the flag of the walk stops. Else the node gets the flag, and `g_hit` decides. With `true`:
+    /// Slot 21 of the visitor (`abort`) that gives `true`, or a node with the flag of the walk, stops. Else the node
+    /// gets the flag, and `g_hit` decides. With `true`:
     ///
     /// 1. `all_con_hn` ([`Self::lc_hn`]).
     /// 2. Each split child (`child(i)` from the index 0) that `child_hit` accepts.
     /// 3. The parent (slot 48) if `parent_hit` accepts.
-    /// 4. The position-only partner (slot 59): slot 13 of the visitor gives 0, thus the walk does not go there.
+    /// 4. The position-only partner (slot 59): slot 13 of the two visitors of the last chance is 0x269b00, which
+    ///    gives 0, thus the walk does not go there.
     /// 5. The computing object (+304) if `computing_object_hit` accepts.
     /// 6. `my_set` is null in the port.
     /// 7. `all_con_hr`: the radius bonds (`r_hit`).
@@ -270,61 +346,64 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with radius bonds: `r_hit` (0x66d8a0) is not measured (task N.6, part b).
-    fn lc_node_walk(&self, w: &mut LcWalk<'_>, g: Id<GNode>, arriving: Option<Id<Bond>>) {
-        if !w.walked.insert(g) {
+    /// For a node with radius bonds: `r_hit` of the visitor is not measured (task N.6, part b).
+    fn lc_node_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+        if w.abort() || !w.walked().insert(g) {
             return;
         }
-        if !self.lc_g_hit(w, g) {
+        if !w.g_hit(self, g) {
             return;
         }
         self.lc_hn(w, g, arriving);
         let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for c in children {
-            if self.lc_child_hit(w, c) {
+            if w.child_hit(self, c) {
                 self.lc_next(w, c, None);
             }
         }
         if let Some(parent) = self.split_parent(g)
-            && self.lc_parent_hit(w, parent)
+            && w.parent_hit(self, parent)
         {
             self.lc_next(w, parent, None);
         }
         if let Some(object) = self.g_nodes[g].computing_object
-            && self.lc_computing_object_hit(w, g)
+            && w.computing_object_hit(self, g)
         {
             self.lc_next(w, object, None);
         }
-        self.lc_hr(g);
+        self.lc_hr::<V>(g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if self.d_directed(self.bonds[h].d_node)
-                && let Some(next) = self.lc_renormalised_bond_hit(w, h)
+                && let Some(next) = w.renormalised_bond_hit(self, h)
             {
                 self.lc_next(w, next, None);
             }
         }
     }
 
-    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with `DCM2_last_chance_data`. O(1).
+    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with a visitor of the last chance. O(1).
     ///
     /// # Panics
     ///
-    /// For a node with a radius bond: `r_hit` (0x66d8a0) is not measured (task N.6, part b).
-    fn lc_hr(&self, g: Id<GNode>) {
+    /// For a node with a radius bond: `r_hit` of the visitor is not measured (task N.6, part b).
+    fn lc_hr<V: LcVisitor>(&self, g: Id<GNode>) {
         let has_radius = self.g_nodes[g]
             .radius_bonds
             .is_some_and(|list| !nodes_of(&self.radius_bonds, &self.radius_bond_lists, list).is_empty());
         if has_radius {
             not_ported(
-                "DCM2_last_chance_data::r_hit in add_dependants",
-                0x66_d8a0,
+                &format!("{}::r_hit in {}", V::NAME, V::CALLER),
+                V::R_HIT,
                 "N.6 (part b)",
             );
         }
     }
 
-    /// `DCM2_g_node_data::all_con_hn(search, arriving)` (0x5df770) with `DCM2_last_chance_data`: for each bond of the
-    /// node from the head, except the arriving bond. O(b) in the bonds, plus the walk below each neighbour.
+    /// `DCM2_g_node_data::all_con_hn(search, arriving)` (0x5df770) with a visitor of the last chance: for each bond of
+    /// the node from the head, except the arriving bond. O(b) in the bonds, plus the walk below each neighbour.
+    ///
+    /// The loop has no test of `abort`: after a find of the query walk, the original continues to call `d_hit` for
+    /// the remaining bonds (measured with `gdb` in `x2_comsol_polygon`, step 633), and only the next node stops.
     ///
     /// A d node inside a set (slot 262, `internal_to_set`) with no variable and no equal handler is skipped. `d_hit`
     /// decides if the walk goes to the node of the other bond. Then an internal equal dimension takes the walk to its
@@ -335,7 +414,7 @@ impl<F: Application> System<F> {
     ///
     /// For a d node of the type 46 inside a set, a bond of a node to itself, and a d node with a variable (task N.6,
     /// part b).
-    fn lc_hn(&self, w: &mut LcWalk<'_>, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+    fn lc_hn<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving {
                 continue;
@@ -352,7 +431,7 @@ impl<F: Application> System<F> {
                     "N.6 (part b)",
                 );
             }
-            if !self.lc_d_hit(w, h) {
+            if !w.d_hit(self, h) {
                 continue;
             }
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -377,7 +456,7 @@ impl<F: Application> System<F> {
                 let size = self
                     .equal_size_of_d(d)
                     .expect("an internal equal dimension has an equal size (slot 77)");
-                self.lc_walk_class(size);
+                self.lc_walk_class::<V>(size);
                 self.lc_equal_size_walk(w, size, Some(d));
             }
         }
@@ -387,10 +466,11 @@ impl<F: Application> System<F> {
     /// the node of each support (+528, from the first) with no arriving node. O(s) in the supports, plus the walk
     /// below each one.
     ///
-    /// `second_visit`: a node with the flag of the walk stops. Else the node gets the flag, and a `g_hit` that gives
-    /// `false` stops. `g_hit` of a resolved set gives `true` (slot 120).
-    fn lc_set_walk(&self, w: &mut LcWalk<'_>, set: Id<GNode>) {
-        if !w.walked.insert(set) || !self.lc_g_hit(w, set) {
+    /// `second_visit`: slot 21 (`abort`) that gives `true`, or a node with the flag of the walk, stops. Else the node
+    /// gets the flag, and a `g_hit` that gives `false` stops. `g_hit` of `DCM2_last_chance_data` gives `true` for a
+    /// resolved set (slot 120).
+    fn lc_set_walk<V: LcVisitor>(&self, w: &mut V, set: Id<GNode>) {
+        if w.abort() || !w.walked().insert(set) || !w.g_hit(self, set) {
             return;
         }
         for h in self.set_data(set).supports.clone() {
@@ -398,39 +478,43 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_equal_size::all_connected(search, arriving)` (0x269950) with `DCM2_last_chance_data`. `hes` is the d node
-    /// of the arriving hes node, or `None` if the walk does not arrive through a hes node. O(h) in the hes nodes, plus
-    /// the walk below each one.
+    /// `DCM2_equal_size::all_connected(search, arriving)` (0x269950) with a visitor of the last chance. `hes` is the d
+    /// node of the arriving hes node, or `None` if the walk does not arrive through a hes node. O(h) in the hes nodes,
+    /// plus the walk below each one.
     ///
-    /// 1. `second_visit` (0x269860): a node with the flag of the walk asks slot 22 (`flag_equal_size`, 0x67d2b0),
-    ///    which gives 0, thus the walk continues. Else the node gets the flag. Then `hes_hit` of the arriving hes node
-    ///    (slot 28 of a hes node, `DCM2_hes_node::hes_node`, gives the node itself), or `g_hit` of the equal size with
-    ///    no hes node, decides.
-    /// 2. For each hes node of the list +528, from the head, that `leaving_equal_size` accepts: the nodes of the
+    /// 1. Slot 21 (`abort`) that gives `true` stops.
+    /// 2. `second_visit` (0x269860): a node with the flag of the walk asks slot 22 (`flag_equal_size`), which gives 0
+    ///    for the two visitors of the last chance (0x67d2b0 and 0x67d360), thus the walk continues. Else the node gets
+    ///    the flag. Then `hes_hit` of the arriving hes node (slot 28 of a hes node, `DCM2_hes_node::hes_node`, gives
+    ///    the node itself), or `g_hit` of the equal size with no hes node, decides.
+    /// 3. For each hes node of the list +528, from the head, that `leaving_equal_size` accepts: the nodes of the
     ///    two bonds of its d node (`DCM2_hes_node::dimension_node`), with no arriving node.
-    /// 3. `all_con_hn` and `all_con_hr` of the equal size.
-    fn lc_equal_size_walk(&self, w: &mut LcWalk<'_>, size: Id<GNode>, hes: Option<Id<DNode>>) {
-        w.walked.insert(size);
+    /// 4. `all_con_hn` and `all_con_hr` of the equal size.
+    fn lc_equal_size_walk<V: LcVisitor>(&self, w: &mut V, size: Id<GNode>, hes: Option<Id<DNode>>) {
+        if w.abort() {
+            return;
+        }
+        w.walked().insert(size);
         let go = match hes {
-            Some(d) => self.lc_hes_hit(w, size, d),
-            None => self.lc_g_hit(w, size),
+            Some(d) => w.hes_hit(self, size, d),
+            None => w.g_hit(self, size),
         };
         if !go {
             return;
         }
         for d in self.equal_size(size).hes.clone() {
-            if self.lc_leaving_equal_size(w, d) {
+            if w.leaving_equal_size(self, d) {
                 let [b0, b1] = self.d_nodes[d].bonds;
                 self.lc_next(w, self.bonds[b0].g_node, None);
                 self.lc_next(w, self.bonds[b1].g_node, None);
             }
         }
         self.lc_hn(w, size, None);
-        self.lc_hr(size);
+        self.lc_hr::<V>(size);
     }
 
     /// A node that a hit follows: the status 13 or 12, unmovable (slot 94), or `lc_fixed`. O(1).
-    fn lc_support_like(&self, g: Id<GNode>) -> bool {
+    pub(super) fn lc_support_like(&self, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         status == UNDER_DEFINED || status == STATUS_12 || self.unmovable(g) || self.lc_fixed(g)
     }
@@ -528,14 +612,14 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             );
         }
-        self.lc_d_walk_class(d);
+        self.lc_d_walk_class(d, "d_hit of DCM2_last_chance_data of a d node class", 0x67_5e20);
         if !self.d_directed(d) {
             let [first, second] = self.d_nodes[d].bonds;
             if self.bonds[first].passive && self.bonds[second].passive {
-                if !self.lc_double_passive_allowed(h) {
+                if !self.lc_double_passive_allowed(h, true) {
                     return false;
                 }
-            } else if !self.lc_direction_irrelevant(h) {
+            } else if !self.lc_direction_irrelevant(h, false) {
                 let towards = self.d_towards_this(h);
                 if towards != -1 && (towards != 1 || !w.towards) {
                     return false;
@@ -568,18 +652,14 @@ impl<F: Application> System<F> {
     /// (read with `gdb` in the vtables): `DCM2_d_node`, `DCM2_copy_d_node`, `DCM2_renormalise_d_node`, and
     /// `DCM2_equal_distance_d_node`. `DCM2_directed_d_node` replaces only slot 166 (refer to [`Self::d_directed`]).
     /// The other classes: a midpoint or a symmetric d node (a star), a `DCM2_directed_support_d_node`, and a d node
-    /// with a third geometry that is not an EQUAL_DISTANCE. O(1).
-    fn lc_d_walk_class(&self, d: Id<DNode>) {
+    /// with a third geometry that is not an EQUAL_DISTANCE. `function` and `address` name the stop. O(1).
+    pub(super) fn lc_d_walk_class(&self, d: Id<DNode>, function: &str, address: u32) {
         let node = &self.d_nodes[d];
         let other = node.star.is_some()
             || matches!(node.directed_class, Some(DirectedClass::Support { .. }))
             || (node.extra.iter().any(Option::is_some) && node.kind != ConstraintKind::EQUAL_DISTANCE);
         if other {
-            not_ported(
-                "d_hit of DCM2_last_chance_data of a d node class",
-                0x67_5e20,
-                "N.6 (part b)",
-            );
+            not_ported(function, address, "N.6 (part b)");
         }
     }
 
@@ -604,16 +684,22 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_lc_util::direction_irrelevant(h, C, false)` (0x675540): `true` if the direction of the d node does not
-    /// limit the walk. O(1).
+    /// `DCM2_lc_util::direction_irrelevant(h, C, star)` (0x675540): `true` if the direction of the d node does not
+    /// limit the walk. `DCM2_last_chance_data::d_hit` gives `star` = `false`, and `DCM2_lc_query_dep_data::d_hit`
+    /// gives `true`. O(1).
     ///
     /// A renormalised d node, a d node with the flag C (+20680, which `flag_sympatt_res_sets` gives to no d node in
     /// the port), a d node that defines its equal size, and a d node whose equal size has no defining hes node give
-    /// `true`. Then the position-only partners (slot 59) and bit 0 of +296 with two equal sizes (slot 266) give
-    /// `true`. `my_set` is null in the port. A fixed end on the passive side gives `false`. At last a node with a
-    /// computing object type from 1 thru 7, but not 4, gives `true`, and the partial resolve nodes (+464, null in the
-    /// port) give `false`.
-    fn lc_direction_irrelevant(&self, h: Id<Bond>) -> bool {
+    /// `true`. With `star`, an other node of the type 15 (a star) gives `true`. Then the position-only partners (slot
+    /// 59) and bit 0 of +296 with two equal sizes (slot 266) give `true`. `my_set` is null in the port. A fixed end on
+    /// the passive side gives `false`. At last a node with a computing object type from 1 thru 7, but not 4, gives
+    /// `true`, and the partial resolve nodes (+464, null in the port) give `false`.
+    ///
+    /// # Panics
+    ///
+    /// With `star`, for an other node of the type 15: no scenario measured the query walk to a star (task N.6, part
+    /// b).
+    pub(super) fn lc_direction_irrelevant(&self, h: Id<Bond>, star: bool) -> bool {
         let d = self.bonds[h].d_node;
         if self.d_directed(d) || self.lc_defining_equal_size(d) {
             return true;
@@ -625,6 +711,13 @@ impl<F: Application> System<F> {
         }
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let (this, other) = (self.bonds[h].g_node, self.bonds[pair].g_node);
+        if star && self.geometry(other).kind.0 == STAR {
+            not_ported(
+                "direction_irrelevant of the query walk to a star",
+                0x67_55de,
+                "N.6 (part b)",
+            );
+        }
         if self.position_only_partner(this) == Some(other) || self.position_only_partner(other) == Some(this) {
             return true;
         }
@@ -644,16 +737,19 @@ impl<F: Application> System<F> {
         computed(this) || computed(other)
     }
 
-    /// `DCM2_lc_util::double_passive_allowed(h, true)` (0x6752c0) for a d node with two passive bonds. O(1).
+    /// `DCM2_lc_util::double_passive_allowed(h, strict)` (0x6752c0) for a d node with two passive bonds.
+    /// `DCM2_last_chance_data::d_hit` gives `strict` = `true`, and `DCM2_lc_query_dep_data::d_hit` gives `false`. O(1).
     ///
     /// A node with a computing object type from 1 thru 3 goes to the type-3 test. Bit 17 of +296 gives `true`. The
-    /// computing object type 5 of one node gives `false`.
+    /// computing object type 5 of one node gives `!strict` (0x675411). Measured with `gdb` in `x2_comsol_polygon`
+    /// (step 633, the query walk from the node 7 in `build`): the EQUAL_DISTANCE d node 53 from 7 to 5, with two
+    /// passive bonds, gives 1 without `strict`.
     ///
     /// # Panics
     ///
     /// For the computing object types 3, 6, and 11, and for a d node that defines its equal size (the byte +32 of the
     /// equal handler): task N.6, part b.
-    fn lc_double_passive_allowed(&self, h: Id<Bond>) -> bool {
+    pub(super) fn lc_double_passive_allowed(&self, h: Id<Bond>, strict: bool) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let (this, other) = (self.bonds[h].g_node, self.bonds[pair].g_node);
@@ -675,7 +771,7 @@ impl<F: Application> System<F> {
             return true;
         }
         if t1 == 5 || t2 == 5 {
-            return false;
+            return !strict;
         }
         if t1 == 6 || t2 == 6 || t1 == 11 || t2 == 11 {
             not_ported(
@@ -697,7 +793,7 @@ impl<F: Application> System<F> {
     /// `DCM2_v_node::defining_equal_size()` (0xb864e0): `true` if the d node has an equal size (slot 77) and its hes
     /// node (slot 76: the hes node of the equal handler +288, null for an EQUAL_DISTANCE d node, measured with `gdb` in
     /// the vtable) is the defining hes node of the equal size. O(h + b) in the hes nodes and the bonds of the size.
-    fn lc_defining_equal_size(&self, d: Id<DNode>) -> bool {
+    pub(super) fn lc_defining_equal_size(&self, d: Id<DNode>) -> bool {
         let Some(size) = self.equal_size_of_d(d) else {
             return false;
         };
@@ -723,17 +819,6 @@ impl<F: Application> System<F> {
         }
         w.split = true;
         true
-    }
-
-    /// `DCM2_last_chance_data::child_hit(c)` (0x66e920): refer to [`Self::lc_family_hit`]. O(1).
-    fn lc_child_hit(&self, w: &mut LcWalk<'_>, c: Id<GNode>) -> bool {
-        self.lc_family_hit(w, c)
-    }
-
-    /// `DCM2_last_chance_data::parent_hit(g)` (0x66eae0) with the parent (slot 48) of the walked node: refer to
-    /// [`Self::lc_family_hit`]. O(1).
-    fn lc_parent_hit(&self, w: &mut LcWalk<'_>, parent: Id<GNode>) -> bool {
-        self.lc_family_hit(w, parent)
     }
 
     /// `DCM2_last_chance_data::computing_object_hit(g)` (0x66d500): `false` if the node or one of its sets has a
