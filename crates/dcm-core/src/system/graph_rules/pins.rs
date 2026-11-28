@@ -134,7 +134,7 @@ impl<F: Application> System<F> {
     }
 
     /// `true` for a pattern node of the type 16 or 17. O(1).
-    fn is_pattern_hub(&self, hub: Id<GNode>) -> bool {
+    pub(super) fn is_pattern_hub(&self, hub: Id<GNode>) -> bool {
         matches!(
             self.geometry(hub).kind,
             GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
@@ -148,7 +148,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the types 64 and 65 (`DCM2_ert_d_node::pin_hub`, 0x94b920): task B.4.
-    fn pin_hub_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+    pub(super) fn pin_hub_of_d(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         let kind = self.d_nodes[d].kind;
         assert!(
             kind != ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END && kind != TYPE_65,
@@ -163,7 +163,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_h_node::star_partner()` (0x61dd70) of a pin `h`: slot 277 of its d node (`DCM2_star_d_node::star_partner`,
     /// 0x9caef0), the partner of the g node of `h` in the star (`DCM2_star_node::partner`, 0x9ccee0). O(1).
-    fn pin_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+    pub(super) fn pin_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
         let d = self.bonds[h].d_node;
         let star = self.pattern_star_of_d(d)?;
         self.star_partner_of(star, self.bonds[h].g_node)
@@ -176,7 +176,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a star d node of a pattern star.
-    fn pin_multiplier(&self, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
+    pub(super) fn pin_multiplier(&self, d: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
         let origin = self
             .pattern_star_origin(d)
             .unwrap_or_else(|| panic!("pin_multiplier (0x7bef20) of the d node {d:?}, which is not a pattern pin"));
@@ -190,7 +190,7 @@ impl<F: Application> System<F> {
     ///
     /// For a circular pattern node (`DCM2_circular_pattern_node::equal_multipliers`, 0x79dab0, with the count +540)
     /// and a relative transform node (0x94d3d0): task B.4. No scenario gives them.
-    fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
+    pub(super) fn equal_multipliers(&self, hub: Id<GNode>, a: i32, b: i32) -> bool {
         assert!(
             self.geometry(hub).kind == GeometryKind::LINEAR_PATTERN,
             "equal_multipliers (slot 367) of a circular pattern or a relative transform hub comes with task B.4"
@@ -203,7 +203,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a relative transform hub (`self_erted`): task B.4.
-    fn self_pinned(&self, g: Id<GNode>, hub: Id<GNode>) -> bool {
+    pub(super) fn self_pinned(&self, g: Id<GNode>, hub: Id<GNode>) -> bool {
         if self.is_pattern_hub(hub) {
             return self.self_patterned(g, hub);
         }
@@ -220,7 +220,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a relative transform hub with m = ±1 (`ert_to`): task B.4.
-    fn pinned_to(&self, g: Id<GNode>, hub: Id<GNode>, m: i32) -> Option<Id<GNode>> {
+    pub(super) fn pinned_to(&self, g: Id<GNode>, hub: Id<GNode>, m: i32) -> Option<Id<GNode>> {
         if self.is_pattern_hub(hub) {
             return self.patterned_to(g, hub, m);
         }
@@ -443,7 +443,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a rigid star with an end that is not a point, a line, or a circle: task B.4.
-    fn guard_spline_and_conic_pins(&self, p: Id<Partition>) {
+    pub(super) fn guard_spline_and_conic_pins(&self, p: Id<Partition>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             if self.g_nodes[g].rigid_star.is_none() {
                 continue;
@@ -514,7 +514,26 @@ impl<F: Application> System<F> {
     ///
     /// Different from the function with one type, an identity bond always continues on the other node, without the d
     /// node of that bond. A bond to a node of the same identity class (+144, more than 0) is not pushed.
-    fn pin_bonds(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+    pub(super) fn pin_bonds(&self, g: Id<GNode>, exclude: Option<Id<DNode>>, out: &mut Vec<Id<Bond>>) {
+        self.store_active_of_two_kinds(
+            g,
+            [PATTERN_STAR_D, ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END],
+            exclude,
+            out,
+        );
+    }
+
+    /// `DCM2_g_node::store_all_active(t1, t2, stack, d)` (0x5eaf30): the active bonds of `g` with the type `t1` or
+    /// `t2`, in the sequence of the pushes. An identity bond always continues on the other node, without the d node
+    /// of that bond, and is never pushed. A bond to a node of the same identity class (+144, more than 0) is not
+    /// pushed. O(n + b) in the identicals.
+    pub(super) fn store_active_of_two_kinds(
+        &self,
+        g: Id<GNode>,
+        kinds: [ConstraintKind; 2],
+        exclude: Option<Id<DNode>>,
+        out: &mut Vec<Id<Bond>>,
+    ) {
         let class = self.g_nodes[g].identity_class;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
@@ -523,10 +542,9 @@ impl<F: Application> System<F> {
             }
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             let other = self.bonds[pair].g_node;
-            let kind = self.d_nodes[d].kind;
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                self.pin_bonds(other, Some(d), out);
-            } else if (kind == PATTERN_STAR_D || kind == ConstraintKind::EQUAL_RELATIVE_TRANSFORM_END)
+                self.store_active_of_two_kinds(other, kinds, Some(d), out);
+            } else if kinds.contains(&self.d_nodes[d].kind)
                 && (class <= 0 || self.g_nodes[other].identity_class != class)
             {
                 out.push(h);
