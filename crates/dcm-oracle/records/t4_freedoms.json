@@ -120,6 +120,8 @@
     {"kind":"return","name":"DCM_underdefined_dof","out":[{"int":0},{"int":0},{"int":0},{"int":0},{"int":0},{"doubles":["0x0000000000000000 0.0","0x0000000000000000 0.0"]},{"int":0},{"doubles":["0x0000000000000000 0.0","0x0000000000000000 0.0"]}],"result":{"int":2}},
     {"kind":"call","name":"DCM_underdefined_dof","args":[{"ptr":1}]},
     {"kind":"return","name":"DCM_underdefined_dof","out":[{"int":0},{"int":0},{"int":0},{"int":0},{"int":0},{"doubles":["0x0000000000000000 0.0","0x0000000000000000 0.0"]},{"int":0},{"doubles":["0x0000000000000000 0.0","0x0000000000000000 0.0"]}],"result":{"int":2}},
+    {"kind":"call","name":"DCM_check_type","args":[{"int":0},{"ptr":3},{"ptr":3},"null","null"]},
+    {"kind":"return","name":"DCM_check_type","result":{"int":2}},
     {"kind":"call","name":"DCM_delete_dimension_system","args":[]},
     {"kind":"callback","name":"erased_node","args":[{"int":1},{"ptr":6},{"app":3}]},
     {"kind":"callback","name":"erased_node","args":[{"int":1},{"ptr":7},{"app":5}]},

@@ -1,6 +1,6 @@
 {
   "name": "t4_freedoms",
-  "description": "T.4: the freedoms of geometries through the step call DCM_underdefined_dof, on the paths with no support search. A fixed point 1, a point 2 at a distance of 10 from it, a fixed circle 6, a fixed line 7, and a point 4 at a distance of 5 from the point 1 and of 2 from the line 7. Before the solve, each geometry gives DCM_DOF_NOT_EVALUATED with the freedoms of its type. The null node gives DCM_DOF_UNKNOWN with zero outputs. After the solve, the fixed geometries and the well-defined point 4 give DCM_DOF_SUCCESS with no freedom.",
+  "description": "T.4: the freedoms of geometries through the step call DCM_underdefined_dof, on the paths with no support search. A fixed point 1, a point 2 at a distance of 10 from it, a fixed circle 6, a fixed line 7, and a point 4 at a distance of 5 from the point 1 and of 2 from the line 7. Before the solve, each geometry gives DCM_DOF_NOT_EVALUATED with the freedoms of its type. The null node gives DCM_DOF_UNKNOWN with zero outputs. After the solve, the fixed geometries and the well-defined point 4 give DCM_DOF_SUCCESS with no freedom. At the end, DCM_check_type of a distance between the point 4 and itself gives DCM_CHECK_RESULT_NOT_POSSIBLE with no refresh.",
   "geometry": [
     { "id": 1, "point": [0.0, 0.0] },
     { "id": 2, "point": [3.0, 4.0] },
@@ -33,6 +33,7 @@
     { "op": "re_evaluate" },
     { "op": "snapshot" },
     { "op": "call", "function": "DCM_underdefined_dof", "args": [ { "node": 4 } ] },
-    { "op": "call", "function": "DCM_underdefined_dof", "args": [ { "node": 1 } ] }
+    { "op": "call", "function": "DCM_underdefined_dof", "args": [ { "node": 1 } ] },
+    { "op": "call", "function": "DCM_check_type", "args": [ { "enum": "DCM_DISTANCE" }, { "node": 4 }, { "node": 4 }, "null", "null" ] }
   ]
 }
