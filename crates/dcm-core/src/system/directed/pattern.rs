@@ -228,6 +228,24 @@ impl<F: Application> System<F> {
         r
     }
 
+    /// The value of slot 158 of the r node `r` (`effective_value(null, &v)`). O(1).
+    ///
+    /// - A plain r node (`DCM2_r_node::effective_value`, 0x93e070): the value of its dimension data.
+    /// - A `DCM2_directed_r_node` (0x93ec10): `DCM2_dimension_data::value` of the data (slot 40) of the original d
+    ///   node (`from_directed`, +256). The value is negated if bit 29 (`NOT_NEGATIVE`, the bit 0x20 of the byte +123)
+    ///   of that data is clear.
+    #[must_use]
+    pub(crate) fn r_effective_value(&self, r: Id<RNode>) -> f64 {
+        let node = &self.r_nodes[r];
+        let Some(original) = node.directed else {
+            return node.data.value();
+        };
+        let data = &self.d_nodes[original].data;
+        let value = data.value();
+        let negated = data.flags & flags::NOT_NEGATIVE == 0;
+        if negated { -value } else { value }
+    }
+
     /// The stop of a ported function of the base class `DCM2_r_node` (slot `slot`) for a `DCM2_directed_r_node`, with
     /// the table [`DIRECTED_R_OVERRIDES`]. O(k) in the rows of the table.
     ///
