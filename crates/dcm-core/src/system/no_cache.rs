@@ -193,6 +193,9 @@ impl<F: Application> System<F> {
     /// - `fixed_occ_case_2(L)` for a line: with a SYMMETRIC count (+52), L has more than two active COINCIDENT bonds,
     ///   and `solve_to_fixed(L)` reads L.
     ///
+    /// `solve_to_fixed` calls itself (two levels in the measure). The guard does not read its body, thus it takes a
+    /// part child at the node of the read or at the other end of an active bond of that node.
+    ///
     /// The other fixed occ cases read no part child in the 1965 models. Their reads of a part child are open (task
     /// K.3).
     ///
@@ -205,26 +208,37 @@ impl<F: Application> System<F> {
             return;
         }
         let data = self.partitions[p].global_data;
-        let child = |g: Id<GNode>| self.geometry(g).frustum_reads;
+        // `solve_to_fixed` calls itself on the nodes of the bonds of its node (the two levels of the measure), thus
+        // the gates take a part child at a node or at the other end of one of its active bonds.
+        let near_child = |g: Id<GNode>| {
+            self.geometry(g).frustum_reads
+                || self
+                    .active_bonds(g)
+                    .into_iter()
+                    .any(|h| self.geometry(self.other_node(h)).frustum_reads)
+        };
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let kind = self.geometry(g).kind;
             if kind == GeometryKind::POINT && data.equal_distances != 0 && self.g_nodes[g].fixed != FixedState::FIXED {
                 let mut equal = Vec::new();
                 self.store_all_active_equal_dist(g, None, &mut equal);
                 let reads_child = equal.len() > 1
-                    && self
-                        .active_stack(g, ConstraintKind::COINCIDENT)
-                        .into_iter()
-                        .any(|h| child(self.other_node(h)));
+                    && self.active_stack(g, ConstraintKind::COINCIDENT).into_iter().any(|h| {
+                        let line = self.other_node(h);
+                        self.geometry(line).kind == GeometryKind::LINE && near_child(line)
+                    });
                 assert!(
                     !reads_child,
                     "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_18 (0x4ed4f0) in \
                      DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
                 );
             }
-            if kind == GeometryKind::LINE && data.symmetric != 0 && child(g) {
+            if kind == GeometryKind::LINE && data.symmetric != 0 {
+                let coincidents = self.active_stack(g, ConstraintKind::COINCIDENT);
+                let reads_child = coincidents.len() > 2
+                    && (self.geometry(g).frustum_reads || coincidents.iter().any(|&h| near_child(self.other_node(h))));
                 assert!(
-                    self.active_stack(g, ConstraintKind::COINCIDENT).len() <= 2,
+                    !reads_child,
                     "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_2 (0x4edaf0) in \
                      DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
                 );
