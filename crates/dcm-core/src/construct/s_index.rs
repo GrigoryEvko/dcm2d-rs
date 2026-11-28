@@ -15,7 +15,9 @@ use d3u::geom::Vec2;
 
 use super::bond::BondData;
 use super::dispatch::{GeometrySolver, SolverGeometry};
+use super::geometry::BondGeometry;
 use crate::branch;
+use crate::measure::geometries::gm_distance_to_point;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::resolve::s_index::{SIndex, SIndexCase};
 
@@ -325,6 +327,41 @@ fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     }
 }
 
+/// The distance test of `s_index_from_two` (0x58b650, decompiled lines 276 thru 308) for two COINCIDENT bonds of a
+/// point: the start value (the case 2 with 0.0) if a circle partner and a line partner do not touch, else `None`
+/// (`LABEL_63`). O(1).
+///
+/// C is the partner (+8) of the bond with a circle partner (`f_a_circle`), and L the partner of the other bond, if that
+/// partner is a line (`gm_type_f` 1). b0 is tested first. With such a pair: the centre c of C (slot 53,
+/// `circle_centre(true)`), the distance `DCM2_gm_distance_to_point(c, L)` (0x5c2ec0, [`gm_distance_to_point`]), and
+/// the radius r of C (slot 54). The result is the start value if the distance is more than `r + L` (`>`, thus a NaN
+/// gives `None`), with L the linear resolution of the g2 globals of C (+16, its +88).
+///
+/// # Panics
+///
+/// For a bond with no partner, and for the panics of the geometry reads.
+fn circle_away_from_line(b0: &BondData, b1: &BondData) -> Option<SIndex> {
+    let line = GeometryKind::LINE;
+    let (circle, other) = if b0.f_a_circle() && b1.gm_type_f() == line {
+        (b0, b1)
+    } else if b1.f_a_circle() && b0.gm_type_f() == line {
+        (b1, b0)
+    } else {
+        return None;
+    };
+    fn partner<'b, 'a>(b: &'b BondData<'a>) -> &'b BondGeometry<'a> {
+        b.fixed
+            .as_ref()
+            .unwrap_or_else(|| panic!("s_index_from_two (0x58bd5c) reads a bond data with no partner"))
+    }
+    let (c, l) = (partner(circle), partner(other));
+    let view = circle.globals.view;
+    let centre = c.value(&view);
+    let distance = gm_distance_to_point(centre, l, &view);
+    let radius = c.radius(&view);
+    (distance > radius + circle.globals.linear).then(|| index(0.0, 2))
+}
+
 impl<'a> GeometrySolver<'a> {
     /// Give the solver a geometry: `DCM2_geometry_solver::set_geometry(DCM2_geometry *g)` (0x58aa70). O(1).
     ///
@@ -445,7 +482,9 @@ impl<'a> GeometrySolver<'a> {
     ///    gives `s_index_from_one`.
     /// 5. A bond with a third end (+48) uses the star functions. Option 17501 only selects between them.
     /// 6. The start value v is the case 2 with 0.0. If +1688 is set, b0 is a point, and the two bonds are
-    ///    COINCIDENT, a circle partner and a line partner go to the test of `DCM2_gm_distance_to_point`.
+    ///    COINCIDENT, a circle partner and a line partner go to the distance test (`DCM2_gm_distance_to_point` of the
+    ///    centre and the line, more than the radius plus L): a line that does not touch the circle gives the row of
+    ///    `LABEL_15` with v.
     /// 7. Two line partners of a point with an ANGLE support relationship give the case 2 when the angle is near 0.
     ///    Else v becomes [`singular_index`] (`LABEL_64`).
     /// 8. `LABEL_15`: the row `13·class(b0) + class(b1)` gives the result. The rows 0 and 4 give the case 0 for a
@@ -454,9 +493,8 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// # Panics
     ///
-    /// For the paths of other tasks: the class 12 (L.6), the third ends (B.4), the circle and line partners of two
-    /// COINCIDENT bonds (G.7), and the rows of the stars (B.4). As [`Self::s_index_from_two_non_rigid`] for a
-    /// variable circle.
+    /// For the paths of other tasks: the class 12 (L.6), the third ends (B.4), and the rows of the stars (B.4). As
+    /// [`Self::s_index_from_two_non_rigid`] for a variable circle, and for a bond of the distance test with no partner.
     pub fn s_index_from_two(&mut self) -> SIndex {
         let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
         if b0.moving_kind == GeometryKind::ELLIPSE {
@@ -497,15 +535,13 @@ impl<'a> GeometrySolver<'a> {
             );
         }
         let point = b0.moving_kind == GeometryKind::POINT;
-        if self.same_identity_class && point && b0.kind.0 == COINCIDENT && b1.kind.0 == COINCIDENT {
-            let line = GeometryKind::LINE;
-            if (b0.f_a_circle() && b1.gm_type_f() == line) || (b1.f_a_circle() && b0.gm_type_f() == line) {
-                not_ported(
-                    "the circle and line partners of s_index_from_two (DCM2_gm_distance_to_point)",
-                    0x58_bd5c,
-                    "G.7",
-                );
-            }
+        if self.same_identity_class
+            && point
+            && b0.kind.0 == COINCIDENT
+            && b1.kind.0 == COINCIDENT
+            && let Some(far) = circle_away_from_line(b0, b1)
+        {
+            return self.s_index_row(c0, c1, far);
         }
         // `LABEL_70`: [`BondData::support_relationship`] gives `false` in the slice, thus the code goes to
         // `LABEL_64`.
@@ -586,7 +622,7 @@ impl<'a> GeometrySolver<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::construct::bond::tests::{data, globals, line, point};
+    use crate::construct::bond::tests::{circle, data, globals, line, point};
     use crate::construct::geometry::BondGeometry;
 
     fn bond(
@@ -596,6 +632,27 @@ mod tests {
         v: f64,
     ) -> BondData<'static> {
         BondData::new(Some(moving), Some(fixed), Some(data(kind, v)), true, v, None, globals())
+    }
+
+    #[test]
+    fn a_line_that_does_not_touch_the_circle_gives_the_start_value() {
+        let coincident = ConstraintKind(COINCIDENT);
+        let on_circle = bond(point(1.0, 0.0), circle(0.0, 0.0, 1.0), coincident, 0.0);
+        let far = bond(point(1.0, 0.0), line((0.0, 3.0), (1.0, 0.0)), coincident, 0.0);
+        assert_eq!(circle_away_from_line(&on_circle, &far), Some(index(0.0, 2)));
+        assert_eq!(
+            circle_away_from_line(&far, &on_circle),
+            Some(index(0.0, 2)),
+            "the circle bond is b1"
+        );
+        let tangent = bond(point(1.0, 0.0), line((0.0, 1.0), (1.0, 0.0)), coincident, 0.0);
+        assert_eq!(
+            circle_away_from_line(&on_circle, &tangent),
+            None,
+            "the distance 1 is not more than 1 + L"
+        );
+        let points = bond(point(1.0, 0.0), point(5.0, 5.0), coincident, 0.0);
+        assert_eq!(circle_away_from_line(&on_circle, &points), None, "no line partner");
     }
 
     #[test]
