@@ -9,7 +9,7 @@
 //! them as two separate functions, as the original does.
 //!
 //! The cases that do not move points and lines panic with the task that ports them: the circle and curve cases
-//! ("pa") with task G.7, the offsets, the conics, and the ellipses with task B.3, and the midpoint, star, and
+//! ("pa") with task G.7 (except the root of a line with a curve partner, [`super::line_curve`]), the offsets, the conics, and the ellipses with task B.3, and the midpoint, star, and
 //! pattern cases with task B.4. The two-bond classes 2 to 12 (symmetries, patterns, relative transforms, and
 //! minimum distances) also panic with task B.4.
 
@@ -217,7 +217,9 @@ impl<'a> GeometrySolver<'a> {
     /// | 29, 44 (L, L) | `DCM2_r_l_l_a` for an angle. Else `DCM2_r_l_l_d`, and the result −1 |
     /// | 449, 451, 473, 701, 703 | `DCM2_r_l_l_a` |
     /// | 3, 84 | 0 for CONIC_CONSTRAINT (78) and CONCENTRIC (2). Else the flag clears, then the curve root (task G.7) |
-    /// | 31, 85, 87 | the line and curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
+    /// | 31 | `DCM2_r_l_pa` ([`super::line_curve::r_l_pa`]) for a bond that is not an angle, else `DCM2_r_l_pa_a`, which gives 0 |
+    /// | 85 | an angle: `DCM2_r_pa_l_a`, which gives 0. Else the flag clears, then [`super::line_curve::r_pa_l`] |
+    /// | 87 | the curve roots (tasks G.7 and B.3). 87 gives 0 for a type that is not an angle and has an effective type other than 0 |
     /// | 464 (16, 16) | the root of two linear patterns (task B.4) |
     /// | other | −1 |
     ///
@@ -266,16 +268,19 @@ impl<'a> GeometrySolver<'a> {
                     -1
                 }
             }
-            31 if b.angle() => not_ported("DCM2_r_l_pa_a", 0x78_ab60, "G.7"),
-            31 => not_ported("DCM2_r_l_pa", 0x78_a6e0, "G.7"),
-            85 if b.angle() => not_ported("DCM2_r_pa_l_a", 0x78_b490, "G.7"),
+            // `DCM2_r_l_pa_a` (0x78ab60) gives 0.
+            31 if b.angle() => 0,
+            31 => super::line_curve::r_l_pa(b),
+            // `DCM2_r_pa_l_a` (0x78b490) gives 0.
+            85 if b.angle() => 0,
             85 => {
                 self.clear_flag();
-                not_ported("DCM2_r_pa_l", 0x78_b080, "G.7")
+                super::line_curve::r_pa_l(&mut self.bonds[0])
             }
             87 => {
                 if b.angle() {
-                    not_ported("DCM2_r_pa_pa_a", 0x78_b8b0, "G.7")
+                    // `DCM2_r_pa_pa_a` (0x78b8b0) gives 0.
+                    0
                 } else if b.n_constraints == 5 {
                     not_ported("DCM2_r_ellipse_ellipse", 0x44_e630, "B.3")
                 } else if b.kind == ConstraintKind::COINCIDENT {
@@ -305,8 +310,10 @@ impl<'a> GeometrySolver<'a> {
     /// | 28 (L, P) | `DCM2_t_l_p(T)` |
     /// | 29, 44 (L, L) | `DCM2_t_l_l_a(T, +1680)` |
     /// | 3, 84 | CONCENTRIC (2): `DCM2_t_p_p(T)`. CONIC_CONSTRAINT (78): task B.3. Other types: 3 gives `DCM2_t_p_pa(T)` ([`super::ellipse::t_p_pa`]), and 84 gives `DCM2_t_pa_p(T)` ([`super::ellipse::t_pa_p`]) |
-    /// | 31, 85, 449, 451 | the line and curve constructions (task G.7) |
-    /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. Other counts from 1 to 3: task G.7. +124 = 4, more than 5, or less than 1: 0 |
+    /// | 31 | an angle: `DCM2_t_l_pa_a` (`DCM2_t_l_l_a(T, null)`). +1657: [`super::line_curve::t_l_pa_translate`]. Else [`super::line_curve::t_l_pa`] |
+    /// | 85 | an angle: [`super::line_curve::t_pa_l_a`]. Else [`super::line_curve::t_pa_l`] with +1657 |
+    /// | 449, 451 | `DCM2_t_l_pa_a` of a linear pattern and a line or a curve: `DCM2_t_l_l_a(T, null)` |
+    /// | 87 | +124 = 2 and CONCENTRIC: `DCM2_t_p_p(T)`. +124 = 3 and COINCIDENT, or +124 = 5: task B.3. +124 = 1 and an angle: `DCM2_t_pa_pa_a` (`DCM2_t_l_l_a(T, null)`). Other counts from 1 to 3: `DCM2_t_pa_pa` (task G.7). +124 = 4, more than 5, or less than 1: 0 |
     /// | 464 | `DCM2_t_make_identical` of two linear patterns (task B.4) |
     /// | other, also 473, 701, and 703 | 0 |
     ///
@@ -350,25 +357,26 @@ impl<'a> GeometrySolver<'a> {
             84 => super::ellipse::t_pa_p(&mut self.bonds[0], t),
             28 => t_l_p(b, t),
             29 | 44 => t_l_l_a(b, t, self.preferred_centre),
-            31 if angle => not_ported("DCM2_t_l_pa_a", 0x78_ab30, "G.7"),
-            31 if self.translate_only => not_ported("DCM2_t_l_pa_translate", 0x78_d5c0, "G.7"),
-            31 => not_ported("DCM2_t_l_pa", 0x78_a1a0, "G.7"),
-            85 if angle => not_ported("DCM2_t_pa_l_a", 0x78_b420, "G.7"),
-            85 => not_ported("DCM2_t_pa_l", 0x78_ab70, "G.7"),
+            // `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then `DCM2_t_l_l_a(b, t, null)`.
+            31 if angle => t_l_l_a(b, t, None),
+            31 if self.translate_only => super::line_curve::t_l_pa_translate(&mut self.bonds[0], t),
+            31 => super::line_curve::t_l_pa(&mut self.bonds[0], t),
+            85 if angle => super::line_curve::t_pa_l_a(b, t),
+            85 => super::line_curve::t_pa_l(&mut self.bonds[0], t, self.translate_only),
             87 => match b.n_constraints {
                 2 if b.kind == ConstraintKind::CONCENTRIC => t_p_p(b, t),
                 3 if b.kind == ConstraintKind::COINCIDENT => {
                     not_ported("DCM2_c_parametric_parametric", 0x78_c560, "B.3")
                 }
                 5 => not_ported("DCM2_c_ellipse_ellipse", 0x44_e430, "B.3"),
-                1 if angle => not_ported("DCM2_t_pa_pa_a", 0x78_b880, "G.7"),
+                // `DCM2_t_pa_pa_a` (0x78b880) calls `globals_seed`, then `DCM2_t_l_l_a(b, t, null)`.
+                1 if angle => t_l_l_a(b, t, None),
                 1..=3 => not_ported("DCM2_t_pa_pa", 0x78_cc60, "G.7"),
                 _ => TStatus::Failed,
             },
-            // A linear pattern and a line: `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then `DCM2_t_l_l_a(b, t,
-            // null)`.
-            449 => t_l_l_a(b, t, None),
-            451 => not_ported("DCM2_t_l_pa_a of a linear pattern and a curve", 0x78_ab30, "G.7"),
+            // A linear pattern and a line or a curve: `DCM2_t_l_pa_a` (0x78ab30) calls `globals_seed`, then
+            // `DCM2_t_l_l_a(b, t, null)`.
+            449 | 451 => t_l_l_a(b, t, None),
             464 => not_ported("DCM2_t_make_identical of two linear patterns", 0xb2_1190, "B.4"),
             _ => TStatus::Failed,
         }
@@ -844,9 +852,9 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task G.7")]
-    fn a_curve_root_panics_with_its_task() {
-        // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`).
+    #[should_panic(expected = "dm_help_point (0x38c340) of an ellipse end with no help parameter comes with task G.7")]
+    fn a_line_with_an_ellipse_partner_and_no_help_parameter_stops() {
+        // A line with an ellipse partner: the index 31 (`DCM2_r_l_pa`), then `dm_get_parameter` of the ellipse end.
         let ellipse = BondGeometry::new(GeometryKind::ELLIPSE, point(0.0, 0.0).value);
         let mut s = solver(line((0.0, 0.0), (1.0, 0.0)), ellipse, ConstraintKind::DISTANCE, 1.0);
         s.flag = Some(true);

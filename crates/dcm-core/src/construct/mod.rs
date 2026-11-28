@@ -15,6 +15,7 @@
 //! - [`circle_centre`]: the construction of a circle from a centre and one bond (`DCM2_t_c_cp_1d`)
 //! - [`minimum`]: the construction of a point with a distance and a minimum distance (`DCM2_t_1d_1mind`)
 //! - [`circle_three`]: the roots of a variable circle with three bonds (`variable_circle_root_from_three`)
+//! - [`line_curve`]: the root of a line with a parametric partner (`DCM2_r_l_pa`)
 
 pub mod bond;
 pub mod circle_centre;
@@ -24,6 +25,7 @@ pub mod driver;
 pub mod ellipse;
 pub mod geometry;
 pub mod identical;
+pub mod line_curve;
 pub mod midstar;
 pub mod minimum;
 pub mod non_rigid;

@@ -418,14 +418,15 @@ impl<F: Application> System<F> {
     /// `DCM2_underdef_g_status_calc::get_two_furthest_points(&A, &B, null, true)` (0xb63ab0) of a geometry vector of
     /// points: the two points that are farthest apart, in the walk of the vector from index 0. O(n).
     ///
-    /// The first point becomes A. For each next point v, s1 = (pA.y − v.y)² + (pA.x − v.x)². With no B, v becomes B
-    /// with the best value s1 (0xb63d60). Else s2 is the squared length of pB − v, and s1 > s2 (0xb63c1e): v replaces B
-    /// if s1 > best (0xb63d90). `gdb` measured these arms in `b3_comsol_spline` and `x2_comsol_spline`.
+    /// The first point becomes A. For each next point v, a point near A (`d > |pA.x − v.x|` and `d > |pA.y − v.y|`,
+    /// `comisd` with `jbe` and `ja`, the skip at 0xb63bd1) does not count. Else s1 = (pA.y − v.y)² + (pA.x − v.x)².
+    /// With no B, v becomes B with the best value s1 (0xb63d60). Else s2 is the squared length of pB − v:
     ///
-    /// # Panics
+    /// - s1 > s2 (`comisd` with `jbe` at 0xb63c18): v replaces B if s1 > best (0xb63d90).
+    /// - Else (also a NaN): v replaces A if s2 > best (0xb63d10), and the best value becomes s2.
     ///
-    /// For a point v near A (`d > |pA.x − v.x|` and `d > |pA.y − v.y|`, the skip at 0xb63bd1) and for s1 > s2 false
-    /// (also a NaN, the replace of A at 0xb63d10): task B.3.
+    /// `gdb` measured the arms of B in `b3_comsol_spline` and `x2_comsol_spline`. The skip and the replace of A are
+    /// from the disassembly.
     #[must_use]
     pub fn two_furthest_points(&self, calc: &RegeneratedCalc) -> (Option<Id<GNode>>, Option<Id<GNode>>) {
         let d = calc.d;
@@ -440,10 +441,9 @@ impl<F: Application> System<F> {
             };
             let dx = pa.x - v.x;
             let dy = pa.y - v.y;
-            assert!(
-                !(d > dx.abs() && d > dy.abs()),
-                "get_two_furthest_points (0xb63bd1) of a point near the first point comes with task B.3"
-            );
+            if d > dx.abs() && d > dy.abs() {
+                continue;
+            }
             let s1 = (dy * dy) + (dx * dx);
             let Some((_, pb)) = second else {
                 second = Some((g, v));
@@ -451,14 +451,14 @@ impl<F: Application> System<F> {
                 continue;
             };
             let s2 = (pb - v).length_squared();
-            assert!(
-                s1 > s2,
-                "get_two_furthest_points (0xb63d10) of a point nearer to the first point than to the second comes \
-                 with task B.3"
-            );
-            if s1 > best {
-                second = Some((g, v));
-                best = s1;
+            if s1 > s2 {
+                if s1 > best {
+                    second = Some((g, v));
+                    best = s1;
+                }
+            } else if s2 > best {
+                first = Some((g, v));
+                best = s2;
             }
         }
         (first.map(|(g, _)| g), second.map(|(g, _)| g))
@@ -665,30 +665,33 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "get_two_furthest_points (0xb63bd1) of a point near the first point")]
-    fn a_point_near_the_first_point_stops() {
+    fn the_points_near_the_first_point_do_not_count() {
         let (s, _, g, _) = processed();
+        let dependees = s.stack_all_defining_dependees(g);
         let calc = RegeneratedCalc {
             d: 10.0,
             a: D,
             at: AT,
-            dependees: s.stack_all_defining_dependees(g),
+            dependees: dependees.clone(),
         };
-        let _ = s.two_furthest_points(&calc);
+        assert_eq!(s.two_furthest_points(&calc), (Some(dependees[0]), None));
     }
 
     #[test]
-    #[should_panic(expected = "get_two_furthest_points (0xb63d10) of a point nearer to the first point")]
-    fn a_point_nearer_to_the_first_point_stops() {
+    fn a_point_farther_from_the_second_point_replaces_the_first() {
         let (s, _, _, points) = processed();
-        // (0, 0) is A and (4, 0) is B. Then s1 = 5 for (1, 2), and s2 = 13.
-        let calc = RegeneratedCalc {
+        let calc = |dependees| RegeneratedCalc {
             d: D,
             a: D,
             at: AT,
-            dependees: vec![points[0], points[3], points[1]],
+            dependees,
         };
-        let _ = s.two_furthest_points(&calc);
+        // (0, 0) is A and (4, 0) is B with 16. For (1, 2), s1 = 5 is not more than s2 = 13, and 13 is not more than 16.
+        let order = calc(vec![points[0], points[3], points[1]]);
+        assert_eq!(s.two_furthest_points(&order), (Some(points[0]), Some(points[3])));
+        // (1, 2) is A and (0, 0) is B with 5. For (4, 0), s1 = 13 is not more than s2 = 16: (4, 0) replaces A.
+        let order = calc(vec![points[1], points[0], points[3]]);
+        assert_eq!(s.two_furthest_points(&order), (Some(points[3]), Some(points[0])));
     }
 
     #[test]

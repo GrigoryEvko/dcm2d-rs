@@ -120,6 +120,13 @@ pub trait Nr1Interface {
         None
     }
 
+    /// Slot 7, `NR1_zero_deriv_tolerance(&tol)`: the tolerance of the zero derivative of `generate_step`, or `None`
+    /// for the base function `DCM2_SI_newtraph_1D::NR1_zero_deriv_tolerance` (0x2e13e0), which writes nothing. Then
+    /// the tolerance stays |r|·ε₁₀.
+    fn zero_deriv_tolerance(&self) -> Option<f64> {
+        None
+    }
+
     /// `DCM2_newtraph_1D::improve_solution()` (0x747980): `nr_solve` calls it after a converged solve of an
     /// interface with a geometry of the types 4 to 6. The function reads the derivatives of the geometry.
     ///
@@ -426,15 +433,16 @@ impl Newton1d {
     /// `DCM2_newtraph_1D::generate_step(iteration, angular, relative)` (0x749300). The result is `true` if the status
     /// is 6. O(1).
     ///
-    /// 1. The zero derivative flag (+176): |r|·relative is not less than |d|.
+    /// 1. The zero derivative flag (+176): the tolerance is not less than |d|. The tolerance is |r|·relative, or the
+    ///    value of slot 7 ([`Nr1Interface::zero_deriv_tolerance`]) if the interface overrides it.
     /// 2. The offset h is `relative` when the interface has no geometry (`DCM2_solve_1_var::geom` gives null), else the
     ///    parametric accuracy of the geometry (slot 187).
     /// 3. The bound path: in the first iteration, an x nearer to a bound than h (`comisd` with `ja`, 0x74940a and
     ///    0x74941c) reads the limits (slot 6 of the limit handler +48) and the range w = |upper − lower|. The flag b is
     ///    "the limits give 0 and h is not more than w" (`setnbe`, thus a NaN sets it). With b, the derivative is zero
     ///    if |r|/|d| (the maximum double for |d| not more than `relative`) is more than 10·w (`comisd` with `jbe`).
-    /// 4. The function at x − h (x + h if x − h is below the lower bound): if |d(x − h) − d|·0.5 + |r|·relative is
-    ///    not less than |d|, the derivative is zero.
+    /// 4. The function at x − h (x + h if x − h is below the lower bound): if |d(x − h) − d|·0.5 plus the tolerance of
+    ///    step 1 is not less than |d|, the derivative is zero.
     /// 5. With a derivative that is not zero: n = |d|·x − s·r with s = 1 for d ≥ 0 (and a NaN), else −1. If n is in
     ///    (lower·|d|, upper·|d|), the step is (−r)/d. An angle variable limits the step to ±π/2. The flag b of step 3
     ///    has no effect on this path.
@@ -453,8 +461,9 @@ impl Newton1d {
         let _ = angular;
         let r_abs = self.residual.abs();
         let d_abs = self.derivative.abs();
-        // `NR1_zero_deriv_tolerance` is the base function, thus the tolerance stays |r|·relative.
-        let mut tolerance = r_abs * relative;
+        // Slot 7 (`NR1_zero_deriv_tolerance`) can replace the tolerance |r|·relative (0x749360 thru 0x749371 and
+        // the call at 0x749830).
+        let mut tolerance = si.zero_deriv_tolerance().unwrap_or(r_abs * relative);
         self.zero_derivative = tolerance >= d_abs;
         // With a geometry, the offset is its parametric accuracy (slot 187).
         let h = si.geometry().map_or(relative, |g| g.accuracy);
