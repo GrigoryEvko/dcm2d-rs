@@ -3,22 +3,17 @@
 //! 0x4cce30, and `sort_bonds_l_pp`, 0x4d1610).
 //!
 //! A stack of the original (`d3_stl::stack`) is a `Vec` with its top at the end, as in the module `analysis`.
-//!
-//! The paths of `analyse_node` that the port has are the paths that `callgrind` measured in the seeds and in the
-//! agreeing models of the generator (refer to the table in the module documentation of `constrained_to_fixed`). The
-//! other paths stop by name.
 
 use std::collections::HashSet;
 
 use super::equivalences::{Make, RIGID_DIMENSIONS};
-use super::{Ctf, bond_type, not_ported};
+use super::{bond_type, not_ported};
 use crate::model::arena::{Arena, Id};
 use crate::model::heap::{Heap, HeapItem};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RadiusBond};
-use crate::system::star::StarKind;
 use dcm_frustum::app::Application;
 
 /// Bit 0 of the flag word +296 of a d node: an identity (`DCM2_g_node::identity_dnode`, 0x5ead40)
@@ -31,7 +26,6 @@ const D_SKIP: u32 = 2;
 /// and the centre components of a rigid star d node, slots 303 and 304) come only from analyses that the port does not
 /// have (`analyse_symmetry` and the others), thus the enum has no variant for them.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-#[expect(dead_code, reason = "analyse_coincident gives these results (task K.3)")]
 pub(super) enum BondResult {
     /// 0: the bond solves nothing. Its other node can change.
     Nothing,
@@ -90,22 +84,21 @@ impl<F: Application> System<F> {
     ///    onto the stack O, 1 pushes the d node onto `used` (and the other node onto O if the d node is not all
     ///    used), 2 pushes the d node onto P, 5 writes 0 into the integer +48 of each identical and stops, and 6 pushes
     ///    the bond onto S.
-    /// 5. The bonds of S, in their push sequence, go to `analyse_bond` again. 5 stops as in step 4, 6 pushes the bond
-    ///    onto S again, and 0 and the other results do nothing.
+    /// 5. The bonds of S, in their push sequence, go to `analyse_bond` again. 1, 2, and 5 act as in step 4 (1 does
+    ///    not push the equal size node), 6 pushes the bond onto S again, and 0 does nothing.
     /// 6. `solve_simultaneous_case(g, S, identicals, used, P, ., ., solved)`. The result −1 stops.
     /// 7. Each d node of P, from the top: `prune`. If the integer +48 of `g` is not n0: each node of O, from the top,
     ///    goes onto `solved` once. If all the components of `g` are fixed: `analyse_symmetry_ladders(g, used)`.
     ///
+    /// Measured with `callgrind` in the seeds and the agreeing models of the generator: the first walk gives the
+    /// results 0, 1, 2, and 6, and the second walk 0 and 6.
+    ///
     /// # Panics
     ///
-    /// For each path that no measured model reaches (task K.3): `analyse_dependence_bonds`, `analyse_rigid_rnode`,
-    /// the results 1 and 2 in the walk of the simultaneous bonds, and a set (`my_set`). Measured with `callgrind`: the
-    /// first walk gives the results 0, 1, 2, and 6, and the second walk 0 and 6. Also for the functions that the port
-    /// does not have yet (refer to [`Self::ctf_analyse_bond`]), `solve_simultaneous_case` with a bond, `prune`, and
-    /// `analyse_symmetry_ladders`.
+    /// At `analyse_dependence_bonds` and `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
+    /// (`my_set`), and for the panics of the analyses of the bonds.
     pub(super) fn ctf_analyse_node(
         &mut self,
-        ctf: &Ctf,
         g: Id<GNode>,
         identicals: &[Id<GNode>],
         solved: &mut Vec<Id<GNode>>,
@@ -113,7 +106,7 @@ impl<F: Application> System<F> {
     ) {
         let number0 = self.g_nodes[g].number;
         if !self.ctf_all_components_fixed(g) {
-            self.ctf_matching_one(g, bond_type::IDENTICAL, Make::Identical, 0);
+            self.ctf_matching_one(g, bond_type::IDENTICAL, Make::Identical, 0, None);
         }
         if self.a_regenerated_parametric(g, false) {
             not_ported("analyse_dependence_bonds in analyse_node", 0x4f_6caa);
@@ -143,7 +136,7 @@ impl<F: Application> System<F> {
             {
                 continue;
             }
-            match self.ctf_analyse_bond(ctf, h, identicals) {
+            match self.ctf_analyse_bond(h, identicals) {
                 BondResult::Nothing => {
                     self.ctf_push_other(h, &mut others);
                     if self.class_number(d) != 0 {
@@ -169,26 +162,30 @@ impl<F: Application> System<F> {
         }
         if !simultaneous.is_empty() {
             for h in std::mem::take(&mut simultaneous) {
-                match self.ctf_analyse_bond(ctf, h, identicals) {
+                let d = self.bonds[h].d_node;
+                match self.ctf_analyse_bond(h, identicals) {
                     BondResult::Nothing => {}
+                    BondResult::Solved => {
+                        used.push(d);
+                        if !self.ctf_is_all_used(d) {
+                            self.ctf_push_other(h, &mut others);
+                        }
+                    }
+                    BondResult::Prune => prune.push(d),
                     BondResult::Simultaneous => simultaneous.push(h),
                     BondResult::Inconsistent => {
                         self.ctf_inconsistent(identicals);
                         return;
                     }
-                    BondResult::Solved | BondResult::Prune => not_ported(
-                        "the results 1 and 2 of analyse_bond in the second walk of analyse_node",
-                        0x4f_6ec0,
-                    ),
                 }
             }
         }
-        let result = self.ctf_solve_simultaneous_case(ctf, g, &simultaneous, identicals, used, &mut prune, solved);
+        let result = self.ctf_solve_simultaneous_case(g, &mut simultaneous, identicals, used, &mut prune, solved);
         if result == SIMULTANEOUS_STOP {
             return;
         }
         while let Some(d) = prune.pop() {
-            self.ctf_prune(ctf, d);
+            self.ctf_prune(d);
         }
         if number0 != self.g_nodes[g].number {
             let mut flag = HashSet::new();
@@ -206,7 +203,7 @@ impl<F: Application> System<F> {
             }
         }
         if self.ctf_all_components_fixed(g) {
-            self.ctf_analyse_symmetry_ladders(ctf, g, used);
+            self.ctf_analyse_symmetry_ladders(g, used);
         }
     }
 
@@ -312,30 +309,25 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_constrained_to_fixed::is_all_used(d)` (0x4d4b60): bit 0 of the integer +48 of `d`, for a d node with no
-    /// rigid star node (slot 280). O(1).
+    /// `DCM2_constrained_to_fixed::is_all_used(d)` (0x4d4b60): bit 0 of the integer +48 of `d` for a d node with no
+    /// rigid star node (slot 280). For a star d node of a rigid star: `false` if its centre component is active (slot
+    /// 304) and bit 2 of +48 is clear, else bit 1 of +48 if its angle component is active (slot 303), else `true`. O(1).
     ///
     /// # Panics
     ///
-    /// For a rigid star d node: the components of slots 303 and 304 come with task K.3 (8 agreeing COMSOL models reach
-    /// them, with `analyse_symmetry`).
+    /// For a PATTERNED d node (`DCM2_patterned_d_node::rigid_star_node`, 0x7bd820): task K.3.
     pub(super) fn ctf_is_all_used(&self, d: Id<DNode>) -> bool {
-        if self.ctf_rigid_star_d(d) {
-            not_ported("is_all_used of a rigid star d node", 0x4d_4b75);
-        }
-        self.d_nodes[d].number & 1 != 0
-    }
-
-    /// `true` if slot 280 (`rigid_star_node`) of `d` is not the base function, which gives null: a star d node of a
-    /// symmetry, a pattern, a 2D pattern, or an equal relative transform star (`DCM2_rigid_star_d_node`), or a
-    /// PATTERNED d node (`DCM2_patterned_d_node`). A star d node of a MIDPOINT has the base function. O(1).
-    fn ctf_rigid_star_d(&self, d: Id<DNode>) -> bool {
+        let number = self.d_nodes[d].number;
         if self.d_nodes[d].kind == ConstraintKind::PATTERNED {
-            return true;
+            not_ported("is_all_used of a PATTERNED d node", 0x4d_4b75);
         }
-        self.star_of_d(d)
-            .and_then(|star| self.g_nodes[star].star.as_ref())
-            .is_some_and(|data| data.kind != StarKind::Midpoint)
+        let Some(rigid) = self.star_of_d(d).and_then(|star| self.g_nodes[star].rigid_star) else {
+            return number & 1 != 0;
+        };
+        if rigid.active_centre() && number & 4 == 0 {
+            return false;
+        }
+        !rigid.active_angle() || number & 2 != 0
     }
 
     /// `DCM2_constrained_to_fixed::push_other(h, stack)` (0x4d2380): push the other node of `h`. For a star node (the
@@ -391,10 +383,6 @@ impl<F: Application> System<F> {
     /// `fixed_occ_sort_fn(a, b)` (0x4cce30), the comparison of the heap (`a_greater_than_b`): `true` if `b` must stay
     /// nearer to the root. The larger rate is greater. With the same rate, the smaller creation number (g node slot 22)
     /// of the own nodes of the bonds is greater, or of the other nodes if the two bonds have the same own node. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For the panic of [`Self::creation_number`].
     fn ctf_fixed_occ_greater(&self, a: &RatedBond, b: &RatedBond) -> bool {
         if a.rate != b.rate {
             return a.rate > b.rate;
@@ -403,11 +391,21 @@ impl<F: Application> System<F> {
         if ga == gb {
             (ga, gb) = (self.other_node(a.h), self.other_node(b.h));
         }
-        let number = |g| {
-            self.creation_number(g)
-                .unwrap_or_else(|e| panic!("fixed_occ_sort_fn (0x4cce30): {e}"))
-        };
-        number(ga) < number(gb)
+        self.ctf_creation_number(ga) < self.ctf_creation_number(gb)
+    }
+
+    /// Slot 22 of a g node: `DCM2_g_node::creation_number()` (0x5e5290). A geometry with no type bit of 0xA703800
+    /// gives the creation number of its geometry. Each other node asks slot 310 (`variable_g`): a variable g node
+    /// (`DCM2_variable_g_node::variable_g`, 0x287ba0, gives the node) also gives the creation number, and each other
+    /// node (the base function 0x60e5f0, which gives null: a star node or an equal size node) gives 0. O(1).
+    fn ctf_creation_number(&self, g: Id<GNode>) -> i32 {
+        let geometry = self.geometry(g);
+        let node = &self.g_nodes[g];
+        if geometry.type_bit & 0xA70_3800 == 0 || node.public_variable.is_some() || node.variable.is_some() {
+            geometry.creation_number
+        } else {
+            0
+        }
     }
 
     /// `DCM2_constrained_to_fixed::rate_constraint(h)` (0x4d1310): the importance of the bond for its d node type.
@@ -517,96 +515,5 @@ impl<F: Application> System<F> {
         stack.retain(|&x| x != c && x != h);
         stack.push(h);
         stack.push(c);
-    }
-
-    /// `DCM2_constrained_to_fixed::analyse_bond(h, identicals)` (0x4efb40): the analysis of the bond for its d node
-    /// type, with g the own node and o the other node of `h`. O(1) for the measured paths.
-    ///
-    /// A CONCENTRIC (the components 3), a PARALLEL or a PERPENDICULAR (5), and an EQUAL_RADIUS (9) give 0 if g has
-    /// one of the components or o has none of them. A COINCIDENT gives 0 for an identity (bit 0 of +296), else
-    /// [`Self::ctf_analyse_coincident`]. The other types of the switch (the compare is unsigned) give 0.
-    ///
-    /// # Panics
-    ///
-    /// For each path that no measured model reaches (task K.3): the make functions of the four types above, a rigid
-    /// DISTANCE (`analyse_rigid_distance`), an ANGLE (`analyse_angle`), the equal major and minor radii, and the types
-    /// 42 (`analyse_pattern`) and 71 (`analyse_t_value`). Also for the analyses that the port does not have yet:
-    /// `analyse_equal_distance` (1 seed and 1193 agreeing models), `analyse_tangent` (2 seeds, 350 agreeing models),
-    /// `analyse_symmetry`, `analyse_axis_symmetry`, and `analyse_parameter_value`.
-    pub(super) fn ctf_analyse_bond(&mut self, ctf: &Ctf, h: Id<Bond>, identicals: &[Id<GNode>]) -> BondResult {
-        let d = self.bonds[h].d_node;
-        let (g, o) = (self.bonds[h].g_node, self.other_node(h));
-        let (gn, on) = (self.g_nodes[g].number, self.g_nodes[o].number);
-        let fixed_on_g_or_free_on_o = |mask: i32| gn & mask != 0 || on & mask == 0;
-        let node = &self.d_nodes[d];
-        match u32::try_from(node.kind.0).unwrap_or(u32::MAX) {
-            0 if RIGID_DIMENSIONS && node.rigid => not_ported("analyse_rigid_distance in analyse_bond", 0x4e_fc9b),
-            0 => not_ported("analyse_equal_distance in analyse_bond", 0x4f_0050),
-            1 => not_ported("analyse_angle in analyse_bond", 0x4e_fcb8),
-            2 if fixed_on_g_or_free_on_o(3) => BondResult::Nothing,
-            2 => not_ported("DCM2_t_make_concentric in analyse_bond", 0x4e_fcfc),
-            4 | 5 if fixed_on_g_or_free_on_o(5) => BondResult::Nothing,
-            4 | 5 => not_ported(
-                "DCM2_t_make_parallel and DCM2_t_make_perpendicular in analyse_bond",
-                0x4e_fd5f,
-            ),
-            6 if node.flags & D_IDENTITY != 0 => BondResult::Nothing,
-            6 => self.ctf_analyse_coincident(ctf, g, h, o, identicals),
-            7 => not_ported("analyse_tangent in analyse_bond", 0x4e_fe58),
-            12 if fixed_on_g_or_free_on_o(9) => BondResult::Nothing,
-            12 => not_ported("DCM2_t_make_radii_equal in analyse_bond", 0x4e_fe94),
-            40 => not_ported("analyse_symmetry in analyse_bond", 0x4e_fee5),
-            41 => not_ported("analyse_axis_symmetry in analyse_bond", 0x4e_fefd),
-            42 => not_ported("analyse_pattern in analyse_bond", 0x4e_ff1a),
-            44 | 45 => not_ported("the equal ellipse radii in analyse_bond", 0x4e_ff28),
-            46 => not_ported("analyse_parameter_value in analyse_bond", 0x4f_001d),
-            71 => not_ported("analyse_t_value in analyse_bond", 0x4f_0040),
-            _ => BondResult::Nothing,
-        }
-    }
-
-    /// `DCM2_constrained_to_fixed::analyse_coincident(g, h, o, identicals)` (0x4e6da0). Not ported (task K.3).
-    fn ctf_analyse_coincident(
-        &mut self,
-        _ctf: &Ctf,
-        _g: Id<GNode>,
-        _h: Id<Bond>,
-        _o: Id<GNode>,
-        _identicals: &[Id<GNode>],
-    ) -> BondResult {
-        not_ported("analyse_coincident", 0x4e_6da0)
-    }
-
-    /// `DCM2_constrained_to_fixed::solve_simultaneous_case(g, bonds, identicals, used, prune, ., ., solved)`
-    /// (0x4f2480). With no bond (the count as an `int` is 0 or less), the result is 0. O(1).
-    ///
-    /// # Panics
-    ///
-    /// With a bond: the body is not ported (task K.3).
-    #[allow(clippy::too_many_arguments)]
-    fn ctf_solve_simultaneous_case(
-        &mut self,
-        _ctf: &Ctf,
-        _g: Id<GNode>,
-        bonds: &[Id<Bond>],
-        _identicals: &[Id<GNode>],
-        _used: &mut Vec<Id<DNode>>,
-        _prune: &mut Vec<Id<DNode>>,
-        _solved: &mut Vec<Id<GNode>>,
-    ) -> i32 {
-        if bonds.is_empty() {
-            return 0;
-        }
-        not_ported("solve_simultaneous_case", 0x4f_2480)
-    }
-
-    /// `DCM2_constrained_to_fixed::prune(d)` (0x4d8be0). Not ported (task K.3).
-    fn ctf_prune(&mut self, _ctf: &Ctf, _d: Id<DNode>) {
-        not_ported("prune", 0x4d_8be0);
-    }
-
-    /// `DCM2_constrained_to_fixed::analyse_symmetry_ladders(g, used)` (0x4d57e0). Not ported (task K.3).
-    fn ctf_analyse_symmetry_ladders(&mut self, _ctf: &Ctf, _g: Id<GNode>, _used: &mut Vec<Id<DNode>>) {
-        not_ported("analyse_symmetry_ladders", 0x4d_57e0);
     }
 }

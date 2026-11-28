@@ -54,7 +54,7 @@ impl<F: Application> System<F> {
     ///
     /// If the inversion bits (`DCM2_geometry::inverted`, 0x6637f0) of the two circles are different: the
     /// `toggle_inversion_flag` path comes with task B.1.
-    fn make_radii_equal(&mut self, g: Id<GNode>, partner: Id<GNode>) {
+    pub(crate) fn make_radii_equal(&mut self, g: Id<GNode>, partner: Id<GNode>) {
         let view = self.bond_globals().view;
         let r2 = self.bond_geometry(partner).radius(&view);
         let r1 = self.bond_geometry(g).radius(&view);
