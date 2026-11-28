@@ -101,6 +101,11 @@ impl<F: Application> System<F> {
     /// 4. Else c(G1) ≠ c(P) skips h, and c(G2) ≤ 0 skips h.
     /// 5. Then c(G2) = c(E) gives `true`.
     ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: the original gets to the test 414 times, and each of the two
+    /// returns `true` occurs 144 times (0x91f1d5 for step 3 and 0x91f203 for step 5), for the first time in the calls
+    /// 87 thru 90 of `ladder_resolved_set_resolvable`. In these calls the external bonds of the port agree with the
+    /// original.
+    ///
     /// # Panics
     ///
     /// For a bond of the type 64 in `local`: the original skips the test of step 1 for it, and [`Self::ladder_bond`]
