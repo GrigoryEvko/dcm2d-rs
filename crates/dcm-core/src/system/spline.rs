@@ -976,15 +976,71 @@ impl<F: Application> System<F> {
         *point = [w * x, w * y, w];
     }
 
-    /// Stop at a step of the original that acts on the splines of the system: the step returns at once only if the
-    /// spline count of the global data (+28) is 0. O(n) in the geometries.
+    /// The spline or conic arm of the two list walks of the incremental prepare: the kind of the step for `g`, or
+    /// `None` for a node that is not a spline or a conic. O(1).
+    ///
+    /// A spline or a conic that is its own original (slot 62) acts. A split child and each other node read their
+    /// member list (slot 26), which only a set has.
     ///
     /// # Panics
     ///
-    /// If the system has a spline: `step` comes with task B.3.
-    pub(crate) fn stop_at_splines(&self, step: &str) {
-        let splines = self.geometries.iter().any(|(_, geometry)| geometry.spline.is_some());
-        assert!(!splines, "{step} of a spline comes with task B.3");
+    /// For a set (the walk of its members, task B.5), and for a conic that is its own original (`DCM2_conic::undo`
+    /// and `inter_eq_current`, the conic task).
+    fn incremental_spline(&self, g: Id<GNode>, step: &str) -> Option<Id<GNode>> {
+        let geometry = self.geometry(g);
+        let original = self.split_original(g) == g;
+        if geometry.kind == GeometryKind::SPLINE && original {
+            return Some(g);
+        }
+        assert!(
+            geometry.kind != GeometryKind::CONIC || !original,
+            "{step} of a conic in the incremental prepare (0x6413f0) comes with the conic task"
+        );
+        assert!(
+            geometry.type_bit & 0x400_0380 == 0,
+            "{step} of the members of a set in the incremental prepare (0x6413f0) comes with task B.5"
+        );
+        None
+    }
+
+    /// `DCM2_g_node_list::splines_and_conics_undo_control_points(false)` (0x72cc20) of the list `list`:
+    /// `DCM2_spline::undo` (0x5ddf80) on each spline that is its own original, from the head. O(n) in the nodes.
+    ///
+    /// From reading: `undo` swaps the curve "app-spl" (+520) and the curve "previous" (+2816), then
+    /// `update_dcm_spline_geometry(false)` (0x5db6f0) writes the limits, the discontinuities, the cached value (slot
+    /// 175), and the length cache of the new curve. `gdb` measured no call in `x2_comsol_spline`, `b3_comsol_spline`,
+    /// and the CAD model of the seed 11651: only an undone partition (`e_status` 2) calls it.
+    ///
+    /// # Panics
+    ///
+    /// For a spline (`DCM2_spline::undo`, task B.3), and for the stops of [`Self::incremental_spline`].
+    pub(crate) fn splines_undo_control_points(&self, list: Id<NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            assert!(
+                self.incremental_spline(g, "splines_and_conics_undo_control_points")
+                    .is_none(),
+                "DCM2_spline::undo (0x5ddf80) in splines_and_conics_undo_control_points (0x72cc20) comes with task B.3"
+            );
+        }
+    }
+
+    /// `DCM2_g_node_list::splines_and_conics_inter_eq_current()` (0x72c980) of the list `list`:
+    /// `DCM2_spline::inter_eq_current` (0x5dd300, the reload of the curve "inter" from the current curve) on each
+    /// spline that is its own original, from the head. O(n) in the nodes, plus the control points of the splines.
+    ///
+    /// `gdb` measured the four incremental prepares of `x2_comsol_spline` with the spline count 1: the walks of the
+    /// unknown, the resolved, and the unresolved list, and one `inter_eq_current` of the spline in the resolved list.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::incremental_spline`].
+    pub(crate) fn splines_inter_eq_current(&mut self, list: Id<NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if let Some(g) = self.incremental_spline(g, "splines_and_conics_inter_eq_current") {
+                let spline = self.spline_mut(g);
+                spline.inter = spline.curve.clone();
+            }
+        }
     }
 
     /// Stop the erase of a spline, of a control g node of a spline, or of the g node of an interpolation condition.
@@ -1508,14 +1564,31 @@ mod tests {
         s.erase_g(first);
     }
 
-    #[test]
-    #[should_panic(
-        expected = "splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0) of a spline"
-    )]
-    fn the_stop_at_the_splines_names_its_step() {
+    /// A spline of control vectors in its partition. Return the system, the spline, and the unknown list.
+    fn listed() -> (System<TestApp>, Id<GNode>, Id<NodeList<GNode>>) {
         let mut s = system();
-        let _ = s.add_spline_g(AppPtr::from_addr(9), &vectors());
-        s.stop_at_splines("splines_and_conics_inter_eq_current (step 3 of the incremental prepare, 0x6413f0)");
+        let g = s.add_spline_g(AppPtr::from_addr(9), &vectors()).node.expect("a spline");
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        let list = s.partitions[p].unknown;
+        (s, g, list)
+    }
+
+    #[test]
+    fn the_inter_curve_copies_the_current_curve() {
+        let (mut s, g, list) = listed();
+        s.spline_mut(g).curve.knots[3] = 0.75;
+        assert_ne!(s.spline(g).inter, s.spline(g).curve);
+        s.splines_inter_eq_current(list);
+        assert_eq!(s.spline(g).inter, s.spline(g).curve);
+        assert!(s.app.take_log().is_empty());
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_spline::undo (0x5ddf80) in splines_and_conics_undo_control_points (0x72cc20)")]
+    fn the_undo_of_a_spline_stops() {
+        let (s, _, list) = listed();
+        s.splines_undo_control_points(list);
     }
 
     #[test]
