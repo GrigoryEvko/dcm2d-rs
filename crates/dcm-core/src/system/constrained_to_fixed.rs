@@ -92,6 +92,7 @@
 //! also read the geometries (`DCM2_gm_distance_to_point`) and the parameter values (`DCM2_p_node::parameter_value`).
 //! For a part child such a read is a callback that the port does not send (not measured).
 
+mod analysis;
 mod equivalences;
 
 use super::nodes::{DNode, FixedState, GNode, VNode};
@@ -149,6 +150,11 @@ pub(crate) struct Ctf {
     pub d_lists: [Id<NodeList<DNode>>; 4],
 }
 
+/// The switch of step 2 (`prune_redundant_constraints`, the module `analysis`): `false` until the port of step 2
+/// gives the marks of the original at the entry of `reset_geometries` in the measured models, and stops by name in
+/// no agreeing model. With `false`, the solve skips step 2, as it did before the port of its first part.
+const STEP_2: bool = false;
+
 /// Stop the port at a path of the analysis that no measured scenario reaches.
 fn not_ported(what: &str, address: u32) -> ! {
     panic!("{what} ({address:#x}) of DCM2_constrained_to_fixed comes with task K.3")
@@ -184,6 +190,9 @@ impl<F: Application> System<F> {
             ],
         };
         self.ctf_construct(&ctf);
+        if STEP_2 {
+            self.ctf_prune_redundant_constraints(&ctf);
+        }
         self.ctf_destruct(&ctf);
     }
 
@@ -279,7 +288,7 @@ mod tests {
     /// +296) and the property bits of the bond types 1 and 2, as for the COINCIDENT of two points in a prune (the d
     /// nodes 28, 32, and 34 of the generated model of seed 1737). The apply state is 1, as in each analysis that `gdb`
     /// measured (428 calls in 114 generated models of the two profiles, the original and the port).
-    fn coincident_points() -> (System<TestApp>, Ctf, [Id<GNode>; 2], Id<DNode>) {
+    pub(super) fn coincident_points() -> (System<TestApp>, Ctf, [Id<GNode>; 2], Id<DNode>) {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Point([1.0, 2.0]));
         app.shapes.insert(2, Shape::Point([5.0, -3.0]));
