@@ -73,6 +73,7 @@ pub mod solve_values;
 pub mod stubs;
 pub mod system;
 pub mod tasks;
+pub mod transforms;
 pub mod versions;
 pub mod walks;
 

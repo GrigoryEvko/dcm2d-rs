@@ -427,88 +427,6 @@ pub unsafe extern "C" fn DCM_enquire_spline(
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_enquire_spline")
 }
-/// `DCM_enquire_transform` calls `dimension_system::transform(g_node *, double (*)[3], double *, double *, double *, double *)`.
-///
-/// Fixed values: argument 6 is null.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_transform(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    mat: *mut [f64; 3],
-    values1: *mut f64,
-    values2: *mut f64,
-    values3: *mut f64,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_enquire_transform")
-}
-/// `DCM_enquire_transform2` calls `dimension_system::transform(g_node *, double (*)[3], double *, double *, double *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_transform2(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    mat: *mut [f64; 3],
-    values1: *mut f64,
-    values2: *mut f64,
-    values3: *mut f64,
-    values4: *mut f64,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_enquire_transform2")
-}
-/// `DCM_enquire_transform_from_initial` calls `dimension_system::transform_from_initial(g_node *, double (*)[3], double *, double *, double *, double *)`.
-///
-/// Fixed values: argument 6 is null.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_transform_from_initial(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    mat: *mut [f64; 3],
-    values1: *mut f64,
-    values2: *mut f64,
-    values3: *mut f64,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_enquire_transform_from_initial")
-}
-/// `DCM_enquire_transform_from_initial2` calls `dimension_system::transform_from_initial(g_node *, double (*)[3], double *, double *, double *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_enquire_transform_from_initial2(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    mat: *mut [f64; 3],
-    values1: *mut f64,
-    values2: *mut f64,
-    values3: *mut f64,
-    values4: *mut f64,
-) -> core::ffi::c_int {
-    crate::not_implemented("DCM_enquire_transform_from_initial2")
-}
 /// `DCM_equal_distance_help_parameter` calls `dimension_system::equal_distance_help_parameter(g_node *, g_node *, d_node *, double *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -577,35 +495,6 @@ pub unsafe extern "C" fn DCM_move_to_set(
     gn2: *mut ffi::g_node,
 ) -> core::ffi::c_int {
     crate::not_implemented("DCM_move_to_set")
-}
-/// `DCM_pattern_2d_value` calls `dimension_system::pattern_2d_value(g_node *, double *, double *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_pattern_2d_value(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    values1: *mut f64,
-    values2: *mut f64,
-) {
-    crate::not_implemented("DCM_pattern_2d_value")
-}
-/// `DCM_pattern_value` calls `dimension_system::pattern_value(g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_pattern_value(ds: *mut ffi::dimension_system, gn: *mut ffi::g_node) -> f64 {
-    crate::not_implemented("DCM_pattern_value")
 }
 /// `DCM_query_copy_transform` calls `dimension_system::query_copy_transform(g_node *, double (*)[3])`.
 ///

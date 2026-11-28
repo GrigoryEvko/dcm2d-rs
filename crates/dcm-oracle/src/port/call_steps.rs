@@ -23,7 +23,13 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 19] = [
+pub const BOUND: [&str; 25] = [
+    "DCM_pattern_value",
+    "DCM_pattern_2d_value",
+    "DCM_enquire_transform",
+    "DCM_enquire_transform2",
+    "DCM_enquire_transform_from_initial",
+    "DCM_enquire_transform_from_initial2",
     "DCM_evaluate_mode",
     "DCM_evaluate_sr",
     "DCM_evaluate_partitions",
@@ -73,6 +79,14 @@ impl Args<'_> {
             .get(index)
             .and_then(Option::as_deref)
             .ok_or_else(|| format!("the argument {index} of {} is not a list of g nodes", self.function))
+    }
+
+    /// Return the g node of the node argument `index`.
+    fn node(&self, index: usize) -> Result<Id<GNode>, String> {
+        match (self.args.get(index), self.nodes(index)) {
+            (Some(Arg::Node(_)), Ok(&[g])) => Ok(g),
+            _ => Err(format!("the argument {index} of {} is not a g node", self.function)),
+        }
     }
 
     /// Return the C `int` of the argument `index`.
@@ -202,6 +216,7 @@ impl PortPlay {
                 .iter()
                 .map(|arg| match arg {
                     Arg::Nodes(ids) => ids.iter().map(|id| self.port_g(*id)).collect(),
+                    Arg::Node(id) => self.port_g(*id).map(|g| vec![g]),
                     _ => None,
                 })
                 .collect(),
@@ -338,6 +353,38 @@ impl PortPlay {
                     // core stops before this line.
                     let failed = ffi::DCM_dragging_result::from(dcm_types::enums::DraggingResult::Failed).0;
                     Ok((vec![Value::Int(failed.into())], evaluation(result)))
+                })
+            }
+            "DCM_enquire_transform"
+            | "DCM_enquire_transform2"
+            | "DCM_enquire_transform_from_initial"
+            | "DCM_enquire_transform_from_initial2" => {
+                let g = typed.node(0)?;
+                let four = name.ends_with('2');
+                let initial = name.contains("initial");
+                Box::new(move |s| {
+                    // The C runner gives a buffer for each output, thus each pointer is not null.
+                    let asked = [true, true, true, four];
+                    let enquiry = if initial {
+                        s.enquire_transform_from_initial(g, asked)
+                    } else {
+                        s.enquire_transform(g, asked)
+                    };
+                    let count = if four { 4 } else { 3 };
+                    let mut out = vec![Value::doubles(enquiry.matrix.as_flattened())];
+                    out.extend(enquiry.values[..count].iter().map(|value| Value::doubles(&[*value])));
+                    Ok((out, Some(Value::Int(enquiry.flags.into()))))
+                })
+            }
+            "DCM_pattern_value" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| Ok((Vec::new(), Some(Value::F64(s.enquire_pattern_value(g).into())))))
+            }
+            "DCM_pattern_2d_value" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let [v1, v2] = s.enquire_pattern_2d_value(g);
+                    Ok((vec![Value::doubles(&[v1]), Value::doubles(&[v2])], None))
                 })
             }
             "DCM_set_non_algebraic" => {

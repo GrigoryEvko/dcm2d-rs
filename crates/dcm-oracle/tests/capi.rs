@@ -325,16 +325,16 @@ fn each_scenario_file_has_a_test() {
 /// error entry with the name of the stub, and the runner deletes the system.
 #[test]
 fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
-    let log = run_child("t4_enquiries", false, usize::MAX).expect("the runner stops before the stub");
+    let log = run_child("cb_autocon", false, usize::MAX).expect("the runner stops before the stub");
     let stop = log
         .errors()
         .find(|entry| matches!(entry, Entry::Error { context, .. } if context == "call"))
         .unwrap_or_else(|| panic!("the log has no stop of the step call:\n{log}"));
-    assert!(stop.to_string().contains("DCM_enquire_transform has no port"), "{stop}");
+    assert!(stop.to_string().contains("DCM_autoconstrain has no port"), "{stop}");
     assert!(
         !log.entries
             .iter()
-            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_enquire_transform")),
+            .any(|entry| matches!(entry, Entry::Call { name, .. } if name == "DCM_autoconstrain")),
         "the runner called the stub:\n{log}"
     );
     assert!(

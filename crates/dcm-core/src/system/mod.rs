@@ -113,6 +113,7 @@ pub mod symmetric_pair;
 pub mod symmetry_rules;
 #[cfg(test)]
 pub(crate) mod test_app;
+pub mod transform_enquiry;
 pub mod type_classes;
 pub mod undo;
 pub mod undo_dynamic;
