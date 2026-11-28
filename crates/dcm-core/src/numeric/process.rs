@@ -617,7 +617,8 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the generated CAD model of seed 12361 (the first `mark_resolved`, 0x683c90): the
     /// ellipse with the radii 1.3 and 0.55 gets +40 = +48 = 0x3fda7bbef51feb11 (S = 2.6) and +56 = 1.0, and
     /// `set_parameter_scale` calls `parametric_limits` and then `parametric_period`. The four later records of the
-    /// first `DCM_evaluate` get +40 = +48 = 0x3fd45f306dc9c883.
+    /// first `DCM_evaluate` get +40 = +48 = 0x3fd45f306dc9c883 (1/π). That needs the largest radius 1.0 and S = 2.0,
+    /// which the cached radii do not give: the cause of these four values is open (task N.3).
     ///
     /// # Panics
     ///
