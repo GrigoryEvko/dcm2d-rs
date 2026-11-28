@@ -40,7 +40,7 @@
 //! | 834, 873, 1049, 1169 | `DCM2_equivalent_and_patterned` (0x7f1ea0), `DCM2_pattern_implies_angle` (0x7e5ba0), `DCM2_imply_pattern_misc` (0x7f8160), `DCM2_imply_patterns_from_patterns` (0x7d38c0) | the PATTERNED count (+80) is not 0 |
 //! | 837 | `DCM2_imply_collapsed_linear_pattern` (0x7e1c30) | `use_type_classes`, which COMSOL sets with option 10510 |
 //! | 843 | `DCM2_imply_identical_concentric_points` (0xa3ed10), with a port up to its IDENTICAL in the module `graph_rules::concentric_points` | none |
-//! | 867, 1038 | `DCM2_pin_implies_identical` (0x84ffe0), `DCM2_constraints_implied_by_pin` (0x84ea50) | +80 plus +168 is not 0 |
+//! | 867 | `DCM2_pin_implies_identical` (0x84ffe0) | +80 plus +168 is not 0 |
 //! | 879, 1011 | `DCM2_fixed_constraints_implied_by_midstars` (0x6ed320), `DCM2_constraints_implied_by_midstars` (0x6f02f0) | +92 is not 0 |
 //! | 978 | `DCM2_align_imply::imply_parallels_from_tangents` (0x2677a0) | the alignment count +176 is more than 1 |
 //! | 983, 1683 | `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (0x9e3690) | the TANGENT count (+44) or +12 is not 0 |
@@ -59,6 +59,9 @@
 //! `DCM2_prune_identical_parameter_equations` (0xb0bb50, line 614) has a port up to its prune of an e node, which
 //! needs a rigid linear equation: refer to `prune_identical_parameter_equations`. `DCM2_prune_identical` (0xa405e0,
 //! lines 616 and 1577) has a port of its measured paths: refer to the module `graph_rules::prune_identical`.
+//! `DCM2_constraints_implied_by_pin` (0x84ea50, line 1038) has a port of its measured paths: refer to the module
+//! `graph_rules::pins`. Its part `DCM2_self_pattern_triangles` (0x7f2e50) has no port: measured with `gdb`, it runs in
+//! 14 prunes of `x2_comsol_pattern`, gives `false`, and makes no node.
 //!
 //! ## The measured weight of the rules (task B.5, part w)
 //!
@@ -473,29 +476,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of two parts of `DCM2_constraints_implied_by_pin` (0x84ea50, decompiled line 1038 of
-    /// `prune_overconstrained`) that the port does not have. O(1).
-    ///
-    /// The rule returns at once if the PATTERNED count (+80) plus the EQUAL_RELATIVE_TRANSFORM count (+168) is 0.
-    /// Else `DCM2_concentric_pins(circles, ellipses, unknown_list, false)` (0x847d10) returns at once only if the
-    /// circle count (+12) plus the ellipse count (+16) is 0, and `DCM2_tangent_pins(circles, unknown_list, false)`
-    /// (0x848620) returns at once only if +12 is 1 or less. Else the two parts walk the pin hubs (g node slot 264).
-    ///
-    /// # Panics
-    ///
-    /// For a circle or an ellipse in a partition with a PATTERNED or an EQUAL_RELATIVE_TRANSFORM: task B.4.
-    pub(crate) fn guard_concentric_and_tangent_pins(&self, p: Id<Partition>) {
-        let data = &self.partitions[p].global_data;
-        if data.patterned + data.type_30 == 0 {
-            return;
-        }
-        assert!(
-            data.circles + data.ellipses == 0,
-            "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620) of DCM2_constraints_implied_by_pin \
-             (0x84ea50) come with task B.4"
-        );
-    }
-
     /// The guard of `DCM2_imply_identical_ellipses(unknown_list, system_dimension_list, global data)` (0xa36ab0,
     /// decompiled line 828 of `prune_overconstrained`). O(d).
     ///
@@ -780,18 +760,6 @@ mod tests {
         s.guard_imply_equal_radii_from_rigid_radii(s.main);
         s.r_nodes[r].rigid = true;
         s.guard_imply_equal_radii_from_rigid_radii(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_concentric_pins (0x847d10) and DCM2_tangent_pins (0x848620)")]
-    fn a_circle_with_a_patterned_constraint_stops_at_the_pin_parts() {
-        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
-        let main = s.main;
-        s.partitions[main].global_data.circles = 1;
-        // With no PATTERNED and no EQUAL_RELATIVE_TRANSFORM, the rule returns at once.
-        s.guard_concentric_and_tangent_pins(main);
-        s.partitions[main].global_data.patterned = 1;
-        s.guard_concentric_and_tangent_pins(main);
     }
 
     #[test]

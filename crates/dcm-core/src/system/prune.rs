@@ -445,11 +445,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         abort_if(self.self_symmetry_triangles(p, true))?;
         self.aborts(1)?;
-        self.guard_concentric_and_tangent_pins(p);
-        assert!(
-            !self.constraints_implied_by_pin(p),
-            "the start of the rules again after DCM2_constraints_implied_by_pin (0x84ea50) comes with task B.4"
-        );
+        again(self.constraints_implied_by_pin(p))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after
         // the third of the nine tests.
         self.aborts(3)?;

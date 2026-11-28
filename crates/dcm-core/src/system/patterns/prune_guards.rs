@@ -102,7 +102,7 @@ impl<F: Application> System<F> {
     ///
     /// For a linear pattern, `g` is a line with the parallel class of the pattern node. For a circular pattern, `g`
     /// is a point, a circle, or a fixed radius circle with the concentric class of the pattern node.
-    fn self_patterned(&self, g: Id<GNode>, pattern: Id<GNode>) -> bool {
+    pub(crate) fn self_patterned(&self, g: Id<GNode>, pattern: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind;
         match self.geometry(pattern).kind {
             GeometryKind::LINEAR_PATTERN => kind == GeometryKind::LINE && self.same_parallel_class(g, pattern),

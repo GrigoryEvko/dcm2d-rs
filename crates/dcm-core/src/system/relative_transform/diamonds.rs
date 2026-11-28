@@ -1,5 +1,6 @@
-//! `DCM2_rt_diamond_searcher` (notes 124.6): the search of the diamonds of a relative transform node, and the filter
-//! of `imply_simple_constraints` (0x84c9c0) that comes after it in `DCM2_constraints_implied_by_pin`.
+//! `DCM2_rt_diamond_searcher` (notes 124.6): the search of the diamonds of a relative transform node. The filter of
+//! `imply_simple_constraints` (0x84c9c0) that comes after it in `DCM2_constraints_implied_by_pin` is in the module
+//! `graph_rules::pins`.
 //!
 //! A diamond is a point coincident to a line in the class of the gact node of a star, and the same shape in the class
 //! of the goth node. For each diamond, the original adds an EQUAL_RELATIVE_TRANSFORM (30) to the point and the line.
@@ -12,8 +13,8 @@ use std::collections::HashSet;
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
-use crate::model::list::{NodeList, nodes_of};
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::model::list::nodes_of;
+use crate::system::nodes::{Bond, GNode};
 use crate::system::type_classes::{GComp, TcItem, TypeClass};
 use crate::system::{Partition, System};
 
@@ -216,44 +217,6 @@ impl<F: Application> System<F> {
         let _ = &searcher.goth;
         false
     }
-
-    /// The loop of `imply_simple_constraints(list, flag, stack)` (0x84c9c0) up to `DCM2_pin_ladder::run`. The result
-    /// is `false`. O(d) for d d nodes.
-    ///
-    /// For each d node of the list from the head: a d node with the new flag (none, because the flag is new), an
-    /// identity d node (bit 0 of +296), and a d node with a passive first bond go to the next node. An internal equal
-    /// distance between two points or lines, and a CONCENTRIC (2) or the types 4 thru 7, get the test of their two
-    /// geometries: if their identity classes (+144) are not the same positive value, and if no geometry has a pin hub
-    /// (slot 264, `DCM2_g_node::pin_hub` 0x2774e0, null for each g node class of the port), the original runs a
-    /// `DCM2_pin_ladder`.
-    ///
-    /// # Panics
-    ///
-    /// At that point: `DCM2_pin_ladder::run` (0x84c9c0) comes with task B.4.
-    pub fn imply_simple_constraints(&self, list: Id<NodeList<DNode>>) -> bool {
-        for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
-            let node = &self.d_nodes[d];
-            let [h1, h2] = node.bonds;
-            if node.flags & 1 != 0 || self.bonds[h1].passive {
-                continue;
-            }
-            let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-            let candidate = if self.an_internal_equal_distance(d) {
-                self.geometry(g1).kind.0 <= 1 && self.geometry(g2).kind.0 <= 1
-            } else {
-                matches!(node.kind.0, 2 | 4..=7)
-            };
-            if !candidate {
-                continue;
-            }
-            let class = self.g_nodes[g1].identity_class;
-            assert!(
-                class > 0 && class == self.g_nodes[g2].identity_class,
-                "DCM2_pin_ladder::run of imply_simple_constraints (0x84c9c0) comes with task B.4"
-            );
-        }
-        false
-    }
 }
 
 /// The kinds of two classes are 512 and 1025 in some order: a point class and a line class. O(1).
@@ -269,7 +232,7 @@ mod tests {
 
     #[test]
     fn the_search_of_the_relative_transform_model_has_two_turns_and_gives_false() {
-        let (s, g, node, _) = with_classes();
+        let (mut s, g, node, _) = with_classes();
         let main = s.main;
         assert!(!s.find_diamonds(main, node));
         let bonds: Vec<_> = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[node].bonds);
@@ -284,8 +247,11 @@ mod tests {
             .type_class(g[0], GComp::POSITION, 0)
             .expect("the point 1");
         assert!(!s.find_diamonds_from(p1, &super::Searcher::default(), &super::FlaggedClasses::default()));
-        assert!(!s.imply_simple_constraints(s.partitions[main].dimensions));
-        assert!(!s.imply_simple_constraints(s.partitions[main].system_dimensions));
+        let mut flagged = std::collections::HashSet::new();
+        let (dimensions, system) = (s.partitions[main].dimensions, s.partitions[main].system_dimensions);
+        assert!(!s.imply_simple_constraints(main, dimensions, &mut flagged));
+        assert!(!s.imply_simple_constraints(main, system, &mut flagged));
+        assert!(flagged.is_empty(), "no ladder flags a d node");
     }
 
     #[test]
@@ -305,13 +271,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_pin_ladder::run")]
-    fn a_coincident_of_two_points_with_no_identity_stops_at_the_pin_ladder() {
+    #[should_panic(expected = "DCM2_ert_d_node::pin_hub (0x94b920) of a relative transform pin")]
+    fn a_coincident_of_two_points_with_no_identity_stops_at_the_relative_transform_pin_of_the_ladder() {
         let (mut s, g, _, _) = with_classes();
         let main = s.main;
         let h = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[6]].bonds)[0];
         let d = s.bonds[h].d_node;
         s.d_nodes[d].kind = crate::model::kinds::ConstraintKind(6);
-        let _ = s.imply_simple_constraints(s.partitions[main].dimensions);
+        let dimensions = s.partitions[main].dimensions;
+        let _ = s.imply_simple_constraints(main, dimensions, &mut std::collections::HashSet::new());
     }
 }
