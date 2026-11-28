@@ -164,7 +164,8 @@ impl<F: Application> System<F> {
     ///
     /// `gdb` measured `b3_comsol_spline` (the abort counts 246 and 692): `a1` false, `a2` true, the state 4, the
     /// dependence 0, four control points, `zero_transforms(true, true)` with `zero_transform(true)` of the spline,
-    /// one `DCM_spline_changed`, slot 45 of the spline, and two `update_locked_hp`.
+    /// one `DCM_spline_changed`, slot 45 of the spline, and two `update_locked_hp`. The return with `a2` false and the
+    /// apply state 0 are from reading only.
     ///
     /// # Panics
     ///
@@ -260,6 +261,8 @@ impl<F: Application> System<F> {
     /// `gdb` measured `b3_comsol_spline`: the control point 2 (abort count 246) and the control point 1 (abort count
     /// 692) have a transform that is not the identity. In `x2_comsol_spline` (abort count 597), the four transforms
     /// of the `CubicBezier` are the identity, and the four lengths of the compare with "inter" in the state 4 are 0.
+    /// The reference "previous" of the other states and a callout from the compare are from reading only: each
+    /// measured callout came from a transform.
     ///
     /// # Panics
     ///
@@ -351,8 +354,13 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::store_conic_and_spline_positions()` (0x634480) of the partition `p`: with a spline or a
     /// conic in the global data, `store_conic_and_spline_positions_list` (0x62e310) on the unknown list, the resolved
     /// list, and the unresolved list. Each spline that is its own original (slot 62) gets `DCM2_spline::store_computed`
-    /// (0x5dd350): `DCM2_spl_2d::reload` (0x985b40) copies the curve into the "computed" copy of the apply state
-    /// ([`computed_index`]). O(n) in the geometries, plus the control points of each spline.
+    /// (0x5dd350): `DCM2_spl_2d::reload` (0x985b40) of the "computed" copy of the apply state ([`computed_index`]).
+    /// O(n) in the geometries, plus the control points of each spline.
+    ///
+    /// `gdb` measured `store_computed` from `tidy_up` at the abort count 246 of `b3_comsol_spline` in the state 4.
+    /// The copy of the curve is an interpretation: the port did not read `reload`, and it copies the curve as for
+    /// "previous" and "inter". `do_the_compute` (0x64b151 is a return address) also calls `store_computed` (the
+    /// states 5 and 4 at the abort counts 234 and 245), which the port does not do yet.
     ///
     /// # Panics
     ///
@@ -483,17 +491,24 @@ mod tests {
 
     #[test]
     fn the_store_copies_the_curve_into_the_copy_of_the_state_and_the_regenerate_needs_a_spline_count() {
-        let (mut s, g, _) = comsol();
+        let (mut s, g, points) = comsol();
         let p = s.partition_of(g);
         // With no spline in the global data, the two steps do nothing.
-        s.spline_mut(g).curve.points[1] = [7.0, 8.0, 1.0];
+        s.globals.apply_state = ApplyState(4);
+        s.geometry_mut(points[1]).slots.slots[0] = translation(0.5, 0.0);
         assert!(s.tidy_up_regenerate(p));
+        assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
         assert!(s.spline(g).computed[0].points.is_empty());
+        // With the spline counted, the walk of the lists regenerates the spline, then the store copies the curve.
         s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.tidy_up_regenerate(p));
+        assert_eq!(s.spline(g).curve.points[1], [1.5, 2.0, 1.0]);
+        assert_eq!(s.spline(g).computed[0], s.spline(g).curve);
         s.globals.apply_state = ApplyState(5);
+        s.spline_mut(g).curve.points[1] = [7.0, 8.0, 1.0];
         s.store_conic_and_spline_positions(p);
         assert_eq!(s.spline(g).computed[1], s.spline(g).curve);
-        assert!(s.spline(g).computed[0].points.is_empty());
+        assert_ne!(s.spline(g).computed[0], s.spline(g).curve);
     }
 
     #[test]

@@ -483,8 +483,9 @@ pub fn help_parameter_point(curve: &BondGeometry, help: &HelpParameter, ctx: &Vi
 ///    mask 0x405. Thus h1 gets a copy of the new help parameter, and `DCM2_gm_projected_point` of P(t) onto the point
 ///    gives the point (slot 169), which does not fail. h2 gets it with `new_vector`, and the tangent test does not run.
 ///
-/// Measured with `gdb` in `b3_comsol_spline` (the abort counts 246 and 692) and in `x2_comsol_spline` (597): the two
-/// locked ends of the interpolation curve, with t = 0.0 and t = 1.0.
+/// Measured with `gdb` in `b3_comsol_spline` (the abort counts 246 and 692, the two clamped ends of the CP spline) and
+/// in `x2_comsol_spline` (597): the two locked ends with the bit 0 of +36, with t = 0.0 and t = 1.0. The result −1 of
+/// [`spline_point_correct_dimension_points`] is from reading only.
 ///
 /// # Panics
 ///

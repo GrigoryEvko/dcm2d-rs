@@ -63,7 +63,8 @@ impl<F: Application> System<F> {
     /// O(b + n) in the bonds and the control points of `g`.
     ///
     /// 1. v23 = [`Self::n_dependees`]. A fixed `g` (+140 is 0) gives 0. One dependee that is not fixed and not of the
-    ///    type 4 gives 1. Else no dependee gives 0, and k dependees give `freedoms` − k. The rows get v23.
+    ///    type 4 gives 1. Else no dependee gives 0, and k dependees give `freedoms` − k. The rows get v23. Only the arm
+    ///    of k dependees is measured: the arms of a fixed `g`, of one dependee, and of no dependee are from reading.
     /// 2. A spline: n is the number of control points. A spline with no limits (slot 70, `has_limits`) subtracts the
     ///    degree − 1. Each control point that is null, or that is a system node (slot 55) and not slot 94, adds 2 to
     ///    the freedoms and to the rows. An interpolation spline (slot 52) subtracts 2n from the rows and adds
