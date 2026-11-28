@@ -2,9 +2,11 @@
 //! that a distance of the start and the end of a zero diamond is implied (task G.7).
 //!
 //! `implied_pp_min_dist_static` makes a new checker for each call, thus no cache of the checker goes from one call to
-//! the next. The checker keeps its bond stacks and fixed sets in caches by identity class (+1112, +1128, +1160, and
-//! +1176). The port keeps the fixed sets by class, and makes each bond stack again: the stacks of one class do not
-//! change during one call.
+//! the next. `order_stacks` (0x377810) has one checker for all its diamonds. The checker keeps its bond stacks and
+//! fixed sets in caches by identity class (+1112, +1128, +1160, +1168, and +1176), and the results of
+//! `effectively_distanced_via_coi_lines` by concentric classes (+1080). The port keeps the fixed sets and the results,
+//! and makes each bond stack again. The stacks of one class do not change during one call, but in `order_stacks` the
+//! stacks of two nodes of one class can differ (an open item).
 //!
 //! Measured with `gdb` (a census of the calls inside `analyse_diamond`) in 22 generated COMSOL models: 91 calls of
 //! `implied_pp_min_dist_core`. `implied_pp_min_dist_test1` gives 0 (89 calls), `radius_implies_pp_distance` gives 0
@@ -55,6 +57,9 @@ pub(super) struct Checker {
     any_distances: bool,
     /// The fixed sets (+1176) of the identity classes
     fixed_sets: HashMap<i32, Option<Id<GNode>>>,
+    /// The results of `effectively_distanced_via_coi_lines` with no stack (the hash table +1080), by the smaller and
+    /// the larger concentric class (+152) of the two ends
+    coi_lines: HashMap<(i32, i32), i32>,
 }
 
 impl<F: Application> System<F> {
@@ -79,6 +84,7 @@ impl<F: Application> System<F> {
         Checker {
             any_distances: self.partitions[p].global_data.distances > 0,
             fixed_sets: HashMap::new(),
+            coi_lines: HashMap::new(),
         }
     }
 
@@ -483,9 +489,42 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_pp_distanced_checker::effectively_distanced_via_coi_lines(a1, a2, stack)` (0x374980) and its
-    /// `effectively_distanced_via_coi_lines_inner` (0x373e10). The cache of the result by the concentric classes
-    /// (+152) of two points or circles has no effect, because the checker is new for each call. O(b²).
+    /// `DCM2_pp_distanced_checker::effectively_distanced_via_coi_lines(a1, a2, stack)` (0x374980). O(b²).
+    ///
+    /// With `stack`, the result is [`Self::effectively_distanced_via_coi_lines_inner`]. Else the key is the smaller
+    /// and the larger concentric class (+152) of the two ends if each end is a point, a circle, or the type 12, and
+    /// (0, 0) if not. The lookup compares only the two classes. A key in the cache (+1080) gives its result, and else
+    /// the result of the inner function goes into the cache.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::effectively_distanced`].
+    fn effectively_distanced_via_coi_lines(
+        &self,
+        c: &mut Checker,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        if stack.is_some() {
+            return self.effectively_distanced_via_coi_lines_inner(c, a1, a2, stack);
+        }
+        let radial = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 2 | 12);
+        let key = if radial(a1) && radial(a2) {
+            let (k1, k2) = (self.g_nodes[a1].classes[1], self.g_nodes[a2].classes[1]);
+            (k1.min(k2), k1.max(k2))
+        } else {
+            (0, 0)
+        };
+        if let Some(&r) = c.coi_lines.get(&key) {
+            return r;
+        }
+        let r = self.effectively_distanced_via_coi_lines_inner(c, a1, a2, None);
+        c.coi_lines.insert(key, r);
+        r
+    }
+
+    /// `DCM2_pp_distanced_checker::effectively_distanced_via_coi_lines_inner(a1, a2, stack)` (0x373e10). O(b²).
     ///
     /// The bonds of the COINCIDENT stack of `a1` (from the top) to a line go into `DCM2_zd_parallels` (0x373b30) by
     /// the parallel class (+148) of the line, also the class 0. Then each bond K of the COINCIDENT stack of `a2`
@@ -496,7 +535,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::effectively_distanced`].
-    fn effectively_distanced_via_coi_lines(
+    fn effectively_distanced_via_coi_lines_inner(
         &self,
         c: &mut Checker,
         a1: Id<GNode>,
