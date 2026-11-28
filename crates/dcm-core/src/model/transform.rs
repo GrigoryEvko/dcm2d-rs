@@ -800,6 +800,22 @@ impl Transform2d {
         self.scale.kind() == 0 || self.scale.is_identity(tol_r)
     }
 
+    /// Return `true` if the transform is a translation to the tolerance: `am_i_translation_only(const double &tol)`
+    /// (0xb1a420). O(1).
+    ///
+    /// The result is `false` unless tol > |s| (`comisd` with `ja`, thus a NaN gives `false`). Then a scale of kind 0,
+    /// or a scale whose slot 17 gives `true` (the original leaves |s| in `xmm0` as the tolerance of that slot), and
+    /// c > 0 (`setnbe`).
+    #[must_use]
+    pub fn am_i_translation_only(&self, tol: f64) -> bool {
+        let s = self.s.abs();
+        if tol > s {
+            (self.scale.kind() == 0 || self.scale.is_identity(s)) && self.c > 0.0
+        } else {
+            false
+        }
+    }
+
     /// Return `true` if the transform and its offsets are the identity to the tolerances: `am_i_offset_identity(const
     /// double &tolR, const double &tolL)` (0xb1a260).
     ///
