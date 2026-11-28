@@ -239,9 +239,13 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::angle_only()` (slot 113, 0x5f59d0): a split child whose parent has a position-only partner (slot
-    /// 59), and an angular child. O(d) in the depth of the split.
-    fn angle_only(&self, g: Id<GNode>) -> bool {
+    /// `DCM2_g_node::angle_only()` (slot 113): `true` for an angular child (0x35c7c0 gives 1), and for a split child
+    /// whose parent has a position-only partner. O(d) in the depth of the split.
+    ///
+    /// The base function (0x5f59d0) gives 0 if g +112 is null. Else it asks the split child data of +112, and
+    /// `DCM2_split_child_data::angle_only` (0x9aeed0) gives slot 59 (`position_only_partner`, +472) of the parent, not
+    /// null. [`Self::position_only_partner`] of a split child is that of its parent, thus one call gives the two cases.
+    pub(crate) fn angle_only(&self, g: Id<GNode>) -> bool {
         self.position_only_partner(g).is_some()
     }
 

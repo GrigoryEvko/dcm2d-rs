@@ -283,22 +283,6 @@ impl<F: Application> System<F> {
     fn tree_alignment_sign(&self, g: Id<GNode>) -> Option<i32> {
         (!self.directed(g)).then_some(0)
     }
-
-    /// `DCM2_g_node::angle_only()` (slot 113): `true` for an angular split child (0x35c7c0 gives 1). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a split child of another class, whose `DCM2_split_child_data::angle_only` the port does not have (task B.4).
-    pub(crate) fn angle_only(&self, g: Id<GNode>) -> bool {
-        if self.g_nodes[g].angular.is_some() {
-            return true;
-        }
-        assert!(
-            !self.split_nodes.parent.contains_key(&g),
-            "DCM2_split_child_data::angle_only of a split child in DCM2_g_node::angle_only comes with task B.4"
-        );
-        false
-    }
 }
 
 #[cfg(test)]
