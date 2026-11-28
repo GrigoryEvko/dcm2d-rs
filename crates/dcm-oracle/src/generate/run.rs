@@ -691,9 +691,9 @@ impl Summary {
 
     /// Return the summary as TSV text in sections: the classes, the classes of each behaviour of the host, the stops,
     /// the differences, the failures, the statuses of the original for each style, the share of the models with each
-    /// dimension type, and the times. Each section starts with a line `# name` and a header line. The column `hosts`
-    /// gives the count of a group for each behaviour, and the column `example` gives the file of the example scenario
-    /// in the directory `examples`. O(n log n) in the groups.
+    /// dimension type, and the times. Each section starts with a line `# name` and a header line. The column `example`
+    /// gives the file of the example scenario in the directory `examples`, and the last column `hosts` gives the count
+    /// of a group for each behaviour. O(n log n) in the groups.
     #[must_use]
     pub fn table(&self) -> String {
         let mut text = String::new();
@@ -716,7 +716,7 @@ impl Summary {
         ] {
             let _ = writeln!(
                 text,
-                "\n# {title}\nrank\tcount\tkey\tfirst_seed\tseed\tsize\tgeometries\tsteps\tops\thosts\texample\tsample"
+                "\n# {title}\nrank\tcount\tkey\tfirst_seed\tseed\tsize\tgeometries\tsteps\tops\texample\tsample\thosts"
             );
             for (rank, group) in ranked(groups).into_iter().enumerate() {
                 let join = |map: &BTreeMap<String, usize>| {
@@ -728,7 +728,7 @@ impl Summary {
                 let example = &group.smallest;
                 let _ = writeln!(
                     text,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{prefix}_{:03}.json\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{prefix}_{:03}.json\t{}\t{}",
                     rank + 1,
                     group.count,
                     cell(&group.key),
@@ -738,9 +738,9 @@ impl Summary {
                     example.geometries,
                     example.steps,
                     join(&group.ops),
-                    join(&group.hosts),
                     rank + 1,
-                    cell(&group.sample)
+                    cell(&group.sample),
+                    join(&group.hosts)
                 );
             }
         }

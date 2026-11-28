@@ -2994,6 +2994,27 @@ mod tests {
     }
 
     #[test]
+    fn each_profile_has_a_name_and_an_application() {
+        for profile in GeneratorProfile::ALL {
+            assert_eq!(GeneratorProfile::parse(profile.name()), Some(profile));
+            assert_eq!(
+                serde_json::to_string(&profile).unwrap(),
+                format!("\"{}\"", profile.name())
+            );
+            assert_eq!(generate_with(profile, 3, 12).profile, profile.application());
+        }
+        assert_eq!(GeneratorProfile::parse("solidworks"), None);
+        assert_eq!(GeneratorProfile::default(), GeneratorProfile::Comsol);
+        assert_eq!(GeneratorProfile::Comsol.application(), Profile::ComsolBatch);
+        assert_eq!(GeneratorProfile::Cad.application(), Profile::Oracle);
+        assert_eq!(generate_with(GeneratorProfile::Comsol, 3, 12), generate(3, 12));
+        assert_eq!(
+            generate_exact_with(GeneratorProfile::Comsol, 3, 12),
+            generate_exact(3, 12)
+        );
+    }
+
+    #[test]
     fn validate_finds_a_step_on_an_erased_node() {
         let mut scenario = generate(3, 10);
         let line = scenario

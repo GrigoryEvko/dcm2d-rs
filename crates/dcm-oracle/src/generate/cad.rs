@@ -1394,6 +1394,69 @@ mod tests {
     }
 
     #[test]
+    fn a_point_on_a_spline_has_a_help_parameter_and_one_constraint() {
+        let mut sketch = sketch();
+        sketch.draw_spline(10, false);
+        let count = sketch.cad.splines[0].nodes.len() as i64;
+        assert_eq!(sketch.rank.dof(), 2 * count, "the control points give the freedoms");
+        sketch.apply(Feature::Cad(CadFeature::SplinePoint(0)));
+        assert_eq!(sketch.rank.dof(), 2 * count + 1, "a point with one constraint");
+        let spec = &sketch.dimensions[sketch.dimensions.len() - 1];
+        let curve = &sketch.cad.splines[0];
+        assert_eq!(spec.geometry[1], curve.id);
+        let t = spec.help_parameters[&curve.id];
+        assert!((0.15..=0.85).contains(&t), "{t}");
+        let points: Vec<Vec2> = curve.nodes.iter().map(|&id| sketch.design_point(id)).collect();
+        let on = spline_point(curve.degree, &curve.knots, &points, t);
+        assert!(distance(on, sketch.design_point(spec.geometry[0])) < 1e-12);
+    }
+
+    #[test]
+    fn validate_finds_the_cad_steps_on_an_erased_node_and_a_spline_before_its_points() {
+        let scenario = generate_with(GeneratorProfile::Cad, 3, 30);
+        let point = scenario
+            .geometry
+            .iter()
+            .find(|g| matches!(g.shape, Shape::Point(_)))
+            .map_or(0, |g| g.id);
+        let drag = Drag {
+            id: point,
+            transformation: name("DCM_DT_TRANSLATION"),
+            matrix: IDENTITY,
+            value: 0.0,
+        };
+        for step in [
+            Step::DynamicEvaluate {
+                drags: vec![drag],
+                option: name("DCM_DRAG_POSSIBLE"),
+                mode: name("DCM_STANDARD_SOLVE"),
+            },
+            Step::Freeze { id: point },
+            call("DCM_underdefined_dof", vec![Arg::Node(point)]),
+        ] {
+            let mut bad = scenario.clone();
+            bad.steps.extend([Step::Erase { id: point }, step]);
+            let error = validate(&bad).unwrap_err();
+            assert!(error.contains("not in the system"), "{error}");
+        }
+        let mut early = (0..)
+            .map(|seed| generate_with(GeneratorProfile::Cad, seed, 30))
+            .find(|s| s.geometry.iter().any(|g| matches!(g.shape, Shape::Spline(_))))
+            .unwrap();
+        let spline = early
+            .geometry
+            .iter()
+            .find(|g| matches!(g.shape, Shape::Spline(_)))
+            .map_or(0, |g| g.id);
+        validate(&early).unwrap();
+        let at = early.steps.iter().position(|s| *s == Step::Add { id: spline }).unwrap();
+        let add = early.steps.remove(at);
+        early.steps.insert(0, add);
+        let error = validate(&early).unwrap_err();
+        assert!(error.contains("not in the system"), "{error}");
+    }
+
+    #[test]
     fn a_pattern_and_the_equations_keep_the_count_of_the_freedoms() {
         let mut sketch = sketch();
         sketch.add_segment([0.0, 0.0], [2.0, 0.0]);
