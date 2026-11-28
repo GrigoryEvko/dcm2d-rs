@@ -9,7 +9,8 @@
 //!
 //! `gdb` measured each `process_spline` of the `InterpolationCurve` of `x2_comsol_spline` (eight calls): four `G_COI`
 //! conditions at four different parameters give the four rows (0, 0, 0), (1, 1, 1), (2, 2, 2), and (3, 3, 3) (the
-//! first index, the last index, and the offset), and the solver stays.
+//! first index, the last index, and the offset). Interpretation from the counts of the rows (4 for 4 control
+//! points): `initialise` gives `true`, and the solver stays.
 
 use super::spline_interp::InterpCondition;
 use crate::branch::jbe;

@@ -849,6 +849,9 @@ impl<F: Application> System<F> {
         let e_status = self.partitions[p].e_status;
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        for list in [unresolved, resolved, unknown] {
+            self.check_incremental_splines(list);
+        }
         if e_status == 2 {
             self.toggle_status(p);
             self.splines_undo_control_points(unresolved);

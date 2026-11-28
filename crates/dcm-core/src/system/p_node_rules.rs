@@ -435,12 +435,6 @@ impl<F: Application> System<F> {
     /// `use_t_nodes` to be false. `gdb` measured the count 0 and the results 0 on the ellipse of `e2_p_node_term` and
     /// on the spline of `b3_comsol_spline`.
     ///
-    /// With two or more active PARAMETER_VALUE bonds, each case walks the stack of these bonds and acts only on a bond
-    /// whose other g node has an offset base with the alias 3 (slot 13 of the node data, then slot 3 of the
-    /// geometry): the p node identity of two curves. A bond to a point gives 0 in the two cases (from reading,
-    /// 0xa11ca0 and 0xa208d0). The interpolation spline of `x2_comsol_spline` has the two PARAMETER_VALUE bonds of its
-    /// end conditions, each to a point.
-    ///
     /// In `b3_comsol_spline`, the two PARAMETER_VALUE bonds of the spline are passive at this step. A watchpoint on the
     /// bond measured the writer: `DCM2_imply_spline_control_constraints` (0x9ab940, decompiled line 1801 of
     /// `prune_overconstrained`), with `imply_spline_control_con_int`, `create_coi`, and `DCM2_d_node::prune`
@@ -448,20 +442,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with two or more active PARAMETER_VALUE bonds and one of them to a curve, or for a partition that
-    /// uses t nodes.
+    /// For a node with two or more active PARAMETER_VALUE bonds, or for a partition that uses t nodes.
     pub fn prune_fixed_pnode_identities(&self, p: Id<Partition>) -> bool {
         for g in self.unknown_nodes(p) {
             if self.geometry(self.offset_base(g)).kind.class_alias() != GeometryKind::ELLIPSE {
                 continue;
             }
-            let values = self.active_of_kind(g, ConstraintKind::PARAMETER_VALUE);
-            let curve = values.len() > 1
-                && values.iter().any(|&h| {
-                    let other = self.other_node(h);
-                    self.geometry(self.offset_base(other)).kind.class_alias() == GeometryKind::ELLIPSE
-                });
-            if self.use_t_nodes(p) || curve {
+            if self.use_t_nodes(p) || self.active_of_kind(g, ConstraintKind::PARAMETER_VALUE).len() > 1 {
                 not_ported(
                     "identity_case_1 and identity_case_2 of a node with PARAMETER_VALUE bonds in \
                      DCM2_prune_fixed_pnode_identities",

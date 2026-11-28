@@ -1028,6 +1028,35 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The spline parts of `inter_eq_current` (node data slot 49, 0x9894e0) and of `re_initialise` (node data slot 44,
+    /// 0x999690) of each spline of the list `list`, which the incremental prepare calls through
+    /// `DCM2_g_node::inter_eq_current` (0x277210) and `DCM2_g_node::re_initialise` (0x5e5700). O(n) in the nodes.
+    ///
+    /// From reading: a spline with no condition list (+344) adds nothing to the base functions of the node data, and
+    /// `re_initialise` calls `spline_update_int` only with option 17701 off. The port does the base functions in
+    /// `g_inter_eq_current` and `re_initialise`.
+    ///
+    /// # Panics
+    ///
+    /// For a spline with interpolation conditions (`DCM2_ic_node::inter_eq_current` and `update_internal_geometry`),
+    /// and for option 17701 off (`spline_update_int` in `re_initialise`): task B.3.
+    pub(crate) fn check_incremental_splines(&self, list: Id<NodeList<GNode>>) {
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let Some(spline) = self.geometry(g).spline.as_deref() else {
+                continue;
+            };
+            assert!(
+                spline.conditions.is_empty(),
+                "inter_eq_current (0x9894e0) and re_initialise (0x999690) of the conditions of a spline in the \
+                 incremental prepare (0x6413f0) come with task B.3"
+            );
+            assert!(
+                self.globals.options.flag(CP_VECTOR_RULES),
+                "spline_update_int in re_initialise (0x999690) with the option FV77_CP_VECTORS off comes with task B.3"
+            );
+        }
+    }
+
     /// `DCM2_g_node_list::splines_and_conics_inter_eq_current()` (0x72c980) of the list `list`:
     /// `DCM2_spline::inter_eq_current` (0x5dd300, the reload of the curve "inter" from the current curve) on each
     /// spline that is its own original, from the head. O(n) in the nodes, plus the control points of the splines.

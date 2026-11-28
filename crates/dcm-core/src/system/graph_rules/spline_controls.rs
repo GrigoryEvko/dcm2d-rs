@@ -350,7 +350,9 @@ impl<F: Application> System<F> {
     /// `LABEL_29`. Then `store_all_active(g, TANGENT)`: only a bond to a line (the type 1) can act. With no such bond,
     /// the result is `false`.
     ///
-    /// The interpolation spline arm is from reading (0x9a9a00 thru the label 27).
+    /// `gdb` measured the first `re_evaluate` of `x2_comsol_spline`: the `InterpolationCurve` gets `imply_tan(0, 1)`
+    /// and `imply_tan(3, 2)` four times each, with null control points (no g node and no bond in the infos) and the
+    /// result 0.
     ///
     /// # Panics
     ///
@@ -423,7 +425,7 @@ impl<F: Application> System<F> {
     /// The rule walks the list from the head and skips a d node with a passive first bond (+52 is 1). Then:
     ///
     /// - An identity (the bit 0 of +296) acts only if its two g nodes are regenerated parametrics
-    ///   ([`Self::regenerated_parametric`]): `valid_parametric_identity` (0x40be10).
+    ///   ([`Self::a_regenerated_parametric`] with `false`): `valid_parametric_identity` (0x40be10).
     /// - The types 41, 42 (with a pattern, the types 16 and 17, at the first bond), and 65 act only if a geometry of
     ///   their star is a regenerated parametric: the symmetry of two splines or two conics, and `prune_parametric_pin`
     ///   (0x62d8b0).
@@ -453,7 +455,7 @@ impl<F: Application> System<F> {
             let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
             if node.flags & D_IDENTITY != 0 {
                 assert!(
-                    !(self.regenerated_parametric(g1) && self.regenerated_parametric(g2)),
+                    !(self.a_regenerated_parametric(g1, false) && self.a_regenerated_parametric(g2, false)),
                     "valid_parametric_identity (0x40be10) in prune_between_parametric_bonds (0x6332a0) comes with task \
                      B.3"
                 );
@@ -469,7 +471,7 @@ impl<F: Application> System<F> {
                         |star| vec![self.gact_node(star), self.goth_node(star), self.star_third_node(star)],
                     );
                     assert!(
-                        !nodes.iter().any(|&g| self.regenerated_parametric(g)),
+                        !nodes.iter().any(|&g| self.a_regenerated_parametric(g, false)),
                         "the parametric symmetry or pin of the type {} in prune_between_parametric_bonds (0x6332a0) \
                          comes with task B.3",
                         node.kind.0
@@ -522,41 +524,6 @@ impl<F: Application> System<F> {
                 keep.then_some(e)
             })
             .collect()
-    }
-
-    /// `DCM2_g_node::a_regenerated_parametric(false)` (0x7953c0) of `g`, for the guard of the parametric bonds. O(b) in
-    /// the bonds of `g`.
-    ///
-    /// Only the types 4, 5, and 6 can give `true`. The port has no scalable set. A spline or a conic that is its own
-    /// original with no split child gives `true` if it is not rigid (slot 24 of the node data, the rigidity `RIGID`) and
-    /// not fixed (+140), because the port has no set. Each other node of these types gives `true` if a bond of `g` has a
-    /// DEPENDENCE (the types 15 and 24) that is not pruned, with its first bond on `g`. The guard takes a conic as not
-    /// rigid.
-    ///
-    /// # Panics
-    ///
-    /// For a split spline or conic (the branch of the rigid set, task B.3).
-    fn regenerated_parametric(&self, g: Id<GNode>) -> bool {
-        let kind = self.geometry(g).kind;
-        if !matches!(kind.0, 4..=6) {
-            return false;
-        }
-        if matches!(kind.0, 5 | 6) {
-            assert!(
-                !self.split_nodes.parent.contains_key(&g) && !self.split_nodes.parent.values().any(|&p| p == g),
-                "a_regenerated_parametric (0x7953c0) of a split spline or conic comes with task B.3"
-            );
-            let rigid = kind == GeometryKind::SPLINE && self.spline(g).rigidity == 0;
-            return !rigid && self.g_nodes[g].fixed != FixedState::FIXED;
-        }
-        nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-            .into_iter()
-            .any(|h| {
-                let e = self.bonds[h].d_node;
-                matches!(self.d_nodes[e].kind.0, 15 | 24)
-                    && self.d_status(e) != 14
-                    && self.bonds[self.d_nodes[e].bonds[0]].g_node == g
-            })
     }
 
     /// `DCM2_h_node::fixed_parameter_at(t)` (0x85a250) of the bond `h` with no t node: `true` if the bond has a fixed
