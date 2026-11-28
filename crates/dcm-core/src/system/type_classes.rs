@@ -298,8 +298,8 @@ pub struct TcItem {
     pub partner: Option<Id<TcItem>>,
     /// The dword +52 of the `DCM2_ap_node`: 1 after `passify` (0x61da80)
     pub passive: bool,
-    /// The third g node of a `DCM2_tc_rigid_star_h_node`: the g node of the first bond of the third star d node
-    /// (star +544 → +120 → +8 → +24). `None` for a `DCM2_tc_h_node`.
+    /// The third g node (+112) of a `DCM2_tc_rigid_star_h_node` or of a `DCM2_tc_star_h_node` (a midpoint): the g node
+    /// of the first bond of the third star d node (star +544 → +120 → +8 → +24). `None` for a `DCM2_tc_h_node`.
     pub rigid_star_hub: Option<Id<GNode>>,
 }
 
