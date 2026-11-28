@@ -18,7 +18,7 @@
 //! first ladder of the heap (the COINCIDENT of the classes 14 and 17, the key 1) prunes the COINCIDENT of the imply
 //! (the classes 5 and 17). Thus the result is 1, and the second walk runs the 16 ladders again with the byte +2176, in
 //! the opposite sequence. Each of these ladders gives 0. The heap of the port gives the d nodes of the call 13 in the
-//! measured sequence, and the keys of the inserts of the calls 12 to 14 agree with the measure.
+//! measured sequence, with the measured keys. The port does not get to the call 14.
 
 use dcm_frustum::app::Application;
 

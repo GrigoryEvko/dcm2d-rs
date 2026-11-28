@@ -1,7 +1,7 @@
 //! The symmetry ladder (task B.4, part o): `DCM2_symmetry_ladder::propagate_ladder` (0xa9e600) in the imply mode of
 //! `sym_lad_imply_simple_constraints` (0xa507a0), which `DCM2_constraints_implied_by_symmetry` (0xa7ca30, the line
-//! 1026 of `prune_overconstrained`) calls, and the guard of the prune mode of `DCM2_prune_implied_by_symmetry`
-//! (0xa810c0, line 1863).
+//! 1026 of `prune_overconstrained`) calls, and the prune mode of `DCM2_prune_symmetry_ladder` (0xa9fa70), which
+//! `DCM2_prune_implied_by_symmetry` (0xa810c0, line 1863) calls (refer to the module `symmetry_prune`).
 //!
 //! A ladder starts at a d node D of the type T between the nodes a1 and a2. For each active symmetry star bond of a1
 //! (the type 40), the image s1 of a1 and the image s2 of a2 about the axis of the star are the two sides of a rung. In
