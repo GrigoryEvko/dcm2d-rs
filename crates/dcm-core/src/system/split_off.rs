@@ -19,6 +19,7 @@ use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::split::{ComponentId, EdgeId, Split, SplitFlags, SplitKind, VertexId};
 use super::split_one_point::OnePointMarker;
 use super::{Partition, System};
+use crate::branch::jbe;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, move_to_head, move_to_list, nodes_of};
@@ -311,16 +312,18 @@ impl<F: Application> System<F> {
     /// `resolve_singular_subsystems`, the geometry tests of the decompiled lines 36 to 81 do not occur. Then the types
     /// decide:
     ///
-    /// - Two lines: with `translation` or two parallel lines, `false`. Two lines with two fixed directions that are
-    ///   almost perpendicular (the absolute dot product less than 0.2) also give `false`.
+    /// - Two lines: with `translation` or two parallel lines (+148), `false`. Two lines with two fixed directions
+    ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 also give `false`. Each other
+    ///   pair of lines goes to `LABEL_13`. Measured with `gdb` in `gen_6502_30`: the fixed directions (1, 0) and
+    ///   (0, 1) give |u × v| = 1, thus the result of `LABEL_13`, 1. In `gen_3425_30` the first line has no fixed
+    ///   direction.
     /// - A line with a type that is more than 2 and not 12, or a point or circle with such a type: `false`.
     /// - Each other pair of a line, a point, or a circle (`LABEL_13`): `a3`, or no node of the two classes is
     ///   equivalent to an unsplittable node.
     ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (the geometry tests), and for two lines that are not parallel without `translation`
-    /// (`fixed_direction`, task B.5).
+    /// For the modes 4 and 5 (the geometry tests).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
@@ -339,11 +342,43 @@ impl<F: Application> System<F> {
                 if translation || self.g_parallel(a, b) {
                     return false;
                 }
-                not_ported("fixed_direction of two lines in splittable_with", 0x9b_3420)
+                // `comisd 0.2, |u × v|` with `jbe` (0x9b3659, `D3U_vec2::operator*` is the cross product): an
+                // absolute cross product that is not less than 0.2, or a NaN, goes to `LABEL_13`.
+                if let Some(u) = self.g_fixed_direction(a)
+                    && let Some(v) = self.g_fixed_direction(b)
+                    && !jbe(0.2, u.cross(v).abs())
+                {
+                    return false;
+                }
+                label_13()
             }
             1 | 0 | 2 | 12 if other_ok(tb) => label_13(),
             _ => false,
         }
+    }
+
+    /// `DCM2_g_node::fixed_direction(&dir)` (0x5ed5a0) of `g`: the direction that an angular chain to a fixed node
+    /// gives to the line `g`, or `None`. O(n + b) for [`Self::angle_to_fixed`].
+    ///
+    /// A node that is not a line, or with no fixed node of `angle_to_fixed(null, false)`, gives `None`. A fixed node
+    /// that is parallel to `g` (+148) gives its direction (slot 172, `direction(true, true)`). A perpendicular fixed
+    /// node (the sum of the two classes +148 is 0) gives its direction turned by −90° (y, −x). Else `None`.
+    #[must_use]
+    pub fn g_fixed_direction(&self, g: Id<GNode>) -> Option<d3u::geom::Vec2> {
+        if self.geometry(g).kind != GeometryKind::LINE {
+            return None;
+        }
+        let fixed = self.angle_to_fixed(g)?;
+        let view = self.bond_globals().view;
+        if self.g_parallel(g, fixed) {
+            return Some(self.bond_geometry(fixed).direction(&view));
+        }
+        let class = self.g_nodes[g].classes[0];
+        if class == 0 || self.g_nodes[fixed].classes[0].wrapping_add(class) != 0 {
+            return None;
+        }
+        let d = self.bond_geometry(fixed).direction(&view);
+        Some(d3u::geom::Vec2::new(d.y, -d.x))
     }
 
     /// `DCM2_split_component::splittable(global, translation, flag)` (0x9beb50) in the slice: the count of the

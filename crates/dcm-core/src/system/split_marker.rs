@@ -803,6 +803,31 @@ mod tests {
     }
 
     #[test]
+    fn a_fixed_direction_comes_from_a_parallel_or_a_perpendicular_fixed_line() {
+        let shapes = [
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Line([0.0, 1.0], [0.6, 0.8]),
+            Shape::Line([0.0, 2.0], [0.0, 1.0]),
+            Shape::Line([0.0, 3.0], [1.0, 0.0]),
+        ];
+        let (mut s, g) = free_shapes(&shapes);
+        let list = s.partitions[s.main].system_dimensions;
+        s.g_nodes[g[1]].fixed = crate::system::nodes::FixedState::FIXED;
+        s.make_unpruned_constraint(g[0], g[1], crate::model::kinds::ConstraintKind::PARALLEL, list);
+        s.make_unpruned_constraint(g[2], g[1], crate::model::kinds::ConstraintKind::PERPENDICULAR, list);
+        for (node, class) in [(g[0], 7), (g[1], 7), (g[2], -7)] {
+            s.g_nodes[node].classes[0] = class;
+        }
+        // The parallel line gets the direction of the fixed line, the perpendicular line gets it turned by −90°.
+        assert_eq!(s.g_fixed_direction(g[0]), Some(Vec2::new(0.6, 0.8)));
+        assert_eq!(s.g_fixed_direction(g[2]), Some(Vec2::new(0.8, -0.6)));
+        // A line with no angular chain to a fixed node has no fixed direction.
+        assert_eq!(s.g_fixed_direction(g[3]), None);
+        // The two lines have fixed directions with |u × v| = 1, thus `splittable_with` goes to `LABEL_13`.
+        assert!(s.split_splittable_with(g[0], g[2], false, true));
+    }
+
+    #[test]
     fn points_and_lines_with_no_rotation_translate_the_point() {
         let shapes = [
             Shape::Point([1.0, 0.0]),
