@@ -268,7 +268,7 @@ const SCALAR_TABLE: usize = 17;
 
 impl<F: Application> System<F> {
     /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
-    fn prune_d_nodes(&self, p: Id<Partition>) -> Vec<Id<DNode>> {
+    pub(crate) fn prune_d_nodes(&self, p: Id<Partition>) -> Vec<Id<DNode>> {
         let q = &self.partitions[p];
         [q.dimensions, q.system_dimensions]
             .into_iter()

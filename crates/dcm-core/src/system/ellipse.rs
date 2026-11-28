@@ -1058,6 +1058,32 @@ mod tests {
     }
 
     #[test]
+    fn an_ellipse_is_centre_defined_if_each_active_bond_is_a_concentric() {
+        // Measured with gdb in the generated CAD model of seed 6236: one active CONCENTRIC gives `true` with and
+        // without `one` (the callers 0x406ac0 and 0x406e50).
+        use dcm_types::enums::DType;
+        let mut s = system();
+        s.app.shapes.insert(2, Shape::Point([1.0, 0.5]));
+        s.app.shapes.insert(3, Shape::Point([4.0, 0.5]));
+        s.app.shapes.insert(4, Shape::Point([1.0, 0.5]));
+        s.app.dimensions.insert(10, (DType::Concentric, 0.0));
+        s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(12, (DType::Concentric, 0.0));
+        s.app.help_parameters.borrow_mut().insert((11, 1), 0.5);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let [centre, on, other] = [2, 3, 4].map(|id| s.add_g(AppPtr::from_addr(id)).expect("a point"));
+        // No active bond gives `true`.
+        assert!(s.a_centre_defined_ellipse(e, false));
+        s.add_d(AppPtr::from_addr(10), centre, e).expect("a concentric");
+        assert!(s.a_centre_defined_ellipse(e, true) && s.a_centre_defined_ellipse(e, false));
+        s.add_d(AppPtr::from_addr(12), other, e).expect("a concentric");
+        assert!(s.a_centre_defined_ellipse(e, true) && s.a_centre_defined_ellipse(e, false));
+        // A COINCIDENT makes the result `false`, also with `one`: the node has three active bonds.
+        s.add_d(AppPtr::from_addr(11), on, e).expect("a coincident");
+        assert!(!s.a_centre_defined_ellipse(e, true) && !s.a_centre_defined_ellipse(e, false));
+    }
+
+    #[test]
     fn the_jiggle_of_an_ellipse_adds_the_two_offsets_after_the_transform() {
         use crate::model::view::ApplyState;
         use crate::system::jiggle::{Jiggler, PerturbationGenerator};
