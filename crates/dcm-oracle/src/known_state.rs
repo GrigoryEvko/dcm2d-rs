@@ -31,7 +31,7 @@
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
 //! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4, then 6 (removed) |
 //! | `SPLIT_MARKER_COMPUTE` | 4 (removed) |
-//! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
+//! | `EQUAL_DISTANCE_MEASURE` | 2 (from `NOT_MEASURED`, removed) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
@@ -158,8 +158,13 @@
 //!   bits of the node at the position 2 of the resolved list. The port computed a split marker as a plain node. The
 //!   port of `DCM2_split_marker_g_node::compute` (0x9b0740) and of `position_subdiagram` (0x9b4000 and 0x9b3710, task
 //!   B.5, part j) removed the 4 rows (`System::split_marker_compute` of `dcm-core`).
-//! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
-//!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
+//! - 2 rows of `EQUAL_DISTANCE_MEASURE`: the value (+48) of the internal distance of the pair (3, 4) of
+//!   `b4_equal_distance` after the step 3 (the original 0x400fffffffffffff, the port 0x4010000000000000). The second
+//!   `compute_size` (0x4803e0) of the step measures the defining pair (1, 2) again. The cause was the point 2: the
+//!   equal size branch of `DCM2_jiggle_misc` (0x664f50, `LABEL_29` and slot 244 at 0x6651bb) jiggles the second end
+//!   of the defining hes node, and the port did not. Measured with `gdb` in the five `b4` scenarios: in each
+//!   `re_evaluate`, the two ends have the integer 1, the first end has no active bond, and slot 244 of the second end
+//!   follows. The port of the branch (`System::jiggle_misc` of `dcm-core`) removed the 2 rows. No new row showed.
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
 //!   `b3_point_ellipse_distance` (the original 3, the port 1). Measured with a `gdb` watchpoint on +36 of the dim end
 //!   of the ellipse in `b3_ellipse_point_radii` (task X.6, part f): the `prepare` of the second `DCM_re_evaluate`
@@ -174,24 +179,10 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 
-/// The value (+48) of the internal distance of the pair (3, 4) of `b4_equal_distance` after the step 3: the original
-/// 4 less one unit in the last place, the port 4. Measured with `gdb` (breakpoints on `DCM2_dimension_data::set_value`,
-/// 0x3849a0): the step has two `compute_size` (0x4803e0) calls. The first measures 0x4010000000000000 in the two
-/// libraries. The second measures the defining pair (1, 2) again, with the point 2 at (3.7943189993629596,
-/// 1.2661529651164845) in the port. The original writes 0x400fffffffffffff, and the port writes 0x4010000000000000
-/// (`dm_measured_value`). Then `effective_value` (0x46edb0) writes the same value again. The full count V of
-/// `count_active` (task B.4, part w) gives the local solve of the point 2, with the same targets and residuals as the
-/// original, and the row stays. The point of the original in the second measure is not measured. Thus the cause is
-/// the measure (`DCM2_m_1d` through `DCM2_dm_distance`, 0x395570, probable) or one unit in the last place of the
-/// point.
-pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step writes one unit in the last place less \
-    in the original: the measure DCM2_m_1d (probable) or the point of the measure (task B.4)";
-
 /// The known state differences: the scenario name (with no suffix for the two variants), the text of the difference,
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
