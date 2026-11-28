@@ -14,11 +14,19 @@ use d3u::maths;
 use dcm_curves::poly_34::solve_quartic;
 
 use crate::branch;
-use crate::construct::bond::BondData;
-use crate::construct::ellipse::{ellipse_circle_turning_point, ellipse_point_turning_point};
+use crate::construct::bond::{BondData, BondGlobals};
+use crate::construct::ellipse::{
+    dm_set_help_parameter, ellipse_circle_turning_point, ellipse_parameter, ellipse_point_turning_point,
+};
+use crate::construct::geometry::BondGeometry;
+use crate::construct::spline_root::{PN_DEFAULT, parametric_derivatives};
 use crate::measure::dimension_points::HelpVector;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits, map_to_period};
 use crate::model::kinds::GeometryKind;
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::model::view::ApplyState;
+use crate::system::newton_1d::{ANGLE_MAX_STEP, Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
 
 /// The exponent 2/3 of the cusps of `calc_max_min` (0xB90DA0).
 const TWO_THIRDS: f64 = 0.666_666_666_666_666_6;
@@ -305,13 +313,13 @@ pub fn calc_max_min(
 
 /// `DCM2_bond_data::parametric_dimension_point_f(&t)` (0x2bdff0) of a bond to an ellipse: `dm_parametric_dimension_point`
 /// (0x395140) of the end of the partner. An end with a help parameter gives `snapped_parameter` (slot 227, no effect
-/// for an ellipse) of `parameter(true)`. O(1).
+/// for an ellipse) of `parameter(true)` in the apply state `state`. O(1).
 ///
 /// # Panics
 ///
 /// For a bond with no dimension data (the original reads a null end), and for an end with no help parameter
 /// (`dm_get_parameters` or `DCM2_ellipse_near_point`, task B.3).
-fn parametric_dimension_point_f(b: &BondData) -> f64 {
+fn parametric_dimension_point_f(b: &BondData, state: ApplyState) -> f64 {
     let data = b
         .dimension
         .expect("parametric_dimension_point_f (0x2bdff0) of a bond with no dimension data reads a null dimension end");
@@ -322,7 +330,7 @@ fn parametric_dimension_point_f(b: &BondData) -> f64 {
              end with no help parameter comes with task B.3"
         )
     };
-    e.help.parameter(b.globals.view.state, true)
+    e.help.parameter(state, true)
 }
 
 /// The arc of the parameter t among four sorted parameters r0 thru r3 in `DCM2_r_pp_pel` (0x44c736), with τ = ε₁₀ the
@@ -425,7 +433,7 @@ pub fn r_pp_pel(a: &BondData, b: &BondData) -> i32 {
     if n != 2 && n != 4 {
         return 1;
     }
-    let t = map_to_period(parametric_dimension_point_f(b), g.epsilon, TAU, 0.0);
+    let t = map_to_period(parametric_dimension_point_f(b, ctx.state), g.epsilon, TAU, 0.0);
     let tau = g.epsilon;
     let r = |i: usize| values[usize::try_from(order[i]).unwrap_or(0)];
     let near = |x: f64| tau + x > t && t > x - tau;
@@ -441,6 +449,506 @@ pub fn r_pp_pel(a: &BondData, b: &BondData) -> i32 {
         return 13;
     }
     arc_of_four(t, four, tau)
+}
+
+/// The normal (v.y, −v.x) of a vector: `D3U_vec2(v.y, −v.x)`.
+fn normal(v: Vec2) -> Vec2 {
+    Vec2::new(v.y, -v.x)
+}
+
+/// Divide each component by `s`: `D3U_vec2::operator/=(double)` (`divpd`).
+fn div(v: Vec2, s: f64) -> Vec2 {
+    Vec2::new(v.x / s, v.y / s)
+}
+
+/// The geometry of the 1-D solves of an ellipse: `geom` (0x44dd00 and 0x44dcf0) gives the ellipse, with the parametric
+/// accuracy of its period.
+fn ellipse_geometry(globals: &BondGlobals) -> Nr1Geometry {
+    Nr1Geometry {
+        kind: GeometryKind::ELLIPSE,
+        accuracy: ParametricLimits::ELLIPSE.accuracy(globals.epsilon),
+    }
+}
+
+/// `DCM2_pp_pel_data` (vtable 0xd8f2c8, constructor 0x44be50): the residual |w|² − dA² of the offset point of the
+/// ellipse, with the two function bounds of its limit handler (+72). The fields give their offsets.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PpPelData<'a> {
+    /// The point F (+8): slot 169 of the partner of A, with `true`
+    pub point: Vec2,
+    /// pA − pB (+24)
+    pub offset: Vec2,
+    /// The ellipse E (+48)
+    pub ellipse: BondGeometry<'a>,
+    /// dA (+56): the value of A, or its size if −L is more than the value
+    pub distance: f64,
+    /// v (+64): the signed value of B
+    pub value: f64,
+    /// The value of the first function bound (+112, the upper bound): 2π after the constructor
+    pub upper: f64,
+    /// The value of the second function bound (+136, the lower bound): 0 after the constructor
+    pub lower: f64,
+    /// The byte +144: the last `NR1_data` found w almost perpendicular to the ellipse
+    pub singular: bool,
+    /// The parameter +152 of the last `NR1_data` that set the byte +144
+    pub singular_parameter: f64,
+    /// The globals: L (manager +88), Lg (g2 +88), and ε₁₀ (manager +104)
+    pub globals: BondGlobals,
+}
+
+impl Nr1Interface for PpPelData<'_> {
+    /// `DCM2_pp_pel_data::NR1_data(r, d, x)` (0x44a540). The result is `true`. O(1).
+    ///
+    /// With the derivatives of `DCM2_parametric_derivatives` (0x77cdb0, the side `DCM_PN_DEFAULT`):
+    /// w = ((P + v·(T.y, −T.x)) + (pA − pB)) − F, r = w·w − dA·dA, and d = (2·w)·(P′ + v·(T′.y, −T′.x)). With
+    /// k = √(2L), divided by √(|P″| + |w|) if that sum is more than L, the byte +144 gets k > |T·normalise(w)|, and a
+    /// set byte writes x into +152.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.ellipse, x, PN_DEFAULT, &self.globals);
+        let w = ((e.point + normal(e.tangent) * self.value) + self.offset) - self.point;
+        *r = w.dot(w) - self.distance * self.distance;
+        let derivative = e.first + normal(e.tangent_derivative) * self.value;
+        *d = (w * 2.0).dot(derivative);
+        let linear = self.globals.linear;
+        let sum = e.second.length() + w.length();
+        let mut k = maths::sqrt(linear + linear);
+        if sum > linear {
+            k /= maths::sqrt(sum);
+        }
+        self.singular = k > e.tangent.dot(w.normalised()).abs();
+        if self.singular {
+            self.singular_parameter = x;
+        }
+        true
+    }
+
+    /// `DCM2_pp_pel_data::NR1_solved(r)` (0x44bd30): Lg > |r| with the byte +144 clear, else slot 3.
+    fn solved(&self, r: f64) -> bool {
+        if self.singular {
+            self.solved_low(r)
+        } else {
+            self.globals.accuracy > r.abs()
+        }
+    }
+
+    /// `DCM2_pp_pel_data::NR1_solved_low(r)` (0x44a420): L > |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.linear > r.abs()
+    }
+
+    /// `NR1_max_step` (0x44a400): π/2.
+    fn max_step(&self) -> Option<f64> {
+        Some(ANGLE_MAX_STEP)
+    }
+
+    /// `NR1_bounds` (0x44a410): the limit handler +72 with the two function bounds.
+    fn limits(&self) -> Nr1Limits {
+        Nr1Limits::Bounds {
+            lo: self.lower.to_bits(),
+            hi: self.upper.to_bits(),
+        }
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(ellipse_geometry(&self.globals))
+    }
+}
+
+impl PpPelData<'_> {
+    /// `DCM2_pp_pel_data::select_bounds_from_start_parameter(&t, cusps, n, values, &found, &index)` (0x44c260). O(m)
+    /// in the m = n + 4·`cusps` values.
+    ///
+    /// The first value u(k) with −τ > t − u(k) (τ = ε₁₀) gives the bounds u(k − 1) and u(k). If t is in τ of u(k − 1)
+    /// (τ > t − u(k − 1)), t becomes the middle of the two values, `found` becomes `true`, and `index` k − 1. For k = 0,
+    /// the bounds are u(m − 1) and 2π + u(0), and t becomes 2π + t. With no such value, the bounds are u(m − 1) and
+    /// 2π + u(0), and a t in τ of u(m − 1) becomes ((u(m − 1) + u(0)) + 2π)·0.5, with `index` m − 1.
+    fn select_bounds_from_start_parameter(
+        &mut self,
+        t: &mut f64,
+        cusps: bool,
+        n: i32,
+        values: &[f64; 8],
+        found: &mut bool,
+        index: &mut i32,
+    ) {
+        let count = usize::try_from(n + 4 * i32::from(cusps)).expect("calc_max_min gives 2 or 4 values");
+        let tau = self.globals.epsilon;
+        let s = *t;
+        match (0..count).find(|&k| -tau > s - values[k]) {
+            None => {
+                let last = values[count - 1];
+                if tau > s - last {
+                    *found = true;
+                    *t = ((last + values[0]) + TAU) * 0.5;
+                    *index = i32::try_from(count - 1).unwrap_or(i32::MAX);
+                }
+                self.upper = TAU + values[0];
+                self.lower = last;
+            }
+            Some(0) => {
+                self.upper = TAU + values[0];
+                self.lower = values[count - 1];
+                *t = TAU + *t;
+            }
+            Some(k) => {
+                let previous = values[k - 1];
+                if tau > s - previous {
+                    *t = (values[k] + previous) * 0.5;
+                    *found = true;
+                    *index = i32::try_from(k - 1).unwrap_or(i32::MAX);
+                }
+                self.upper = values[k];
+                self.lower = previous;
+            }
+        }
+    }
+
+    /// `DCM2_pp_pel_data::select_bounds_from_root(root, n, negative, &t, values, order)` (0x44bf40): the arc of the
+    /// root between the sorted parameters r(i) = `values[order[i]]`. O(1).
+    ///
+    /// With k = root − 1 and o = k & 1 (inverted by `negative`): for two parameters the arc (r1, r0) if o is set, else
+    /// (r0, r1). For four parameters, with k & 2: (r2, r3), (r3, r0), (r1, r2), or (r0, r1). An arc (l, h) gets 2π on h
+    /// unless h − l > −τ (`comisd` with `ja`), but the arc (r0, r1) of two parameters gets 2π unless −τ > r0 − r1. The
+    /// bounds are l and h, and t is (h − l)·0.5 + l.
+    fn select_bounds_from_root(
+        &mut self,
+        root: i32,
+        n: i32,
+        negative: bool,
+        t: &mut f64,
+        values: &[f64; 8],
+        order: &[i32; 4],
+    ) {
+        if n == 0 {
+            *t = 0.0;
+            return;
+        }
+        let k = root.wrapping_sub(1);
+        let tol = -self.globals.epsilon;
+        let odd = (k & 1 != 0) != negative;
+        let r = |i: usize| values[usize::try_from(order[i]).expect("an index of calc_max_min is not negative")];
+        let arc = |lo: f64, hi: f64| {
+            let hi = if hi - lo > tol { hi } else { hi + TAU };
+            (lo, hi)
+        };
+        let (lo, hi) = if n == 2 {
+            let (r0, r1) = (r(0), r(1));
+            if odd {
+                arc(r1, r0)
+            } else {
+                (r0, if tol > r0 - r1 { r1 } else { r1 + TAU })
+            }
+        } else {
+            match (odd, k & 2 != 0) {
+                (true, true) => arc(r(2), r(3)),
+                (true, false) => arc(r(3), r(0)),
+                (false, true) => arc(r(1), r(2)),
+                (false, false) => arc(r(0), r(1)),
+            }
+        };
+        *t = (hi - lo) * 0.5 + lo;
+        self.upper = hi;
+        self.lower = lo;
+    }
+
+    /// `DCM2_pp_pel_data::find_alternative_start_para(&t)` (0x44c400): a start parameter in the other half of the
+    /// period. The result is `true` if t changes. O(1).
+    ///
+    /// With h and l the upper and the lower bound and τ = ε₁₀: if l > −τ and π − τ > l, then with π − τ < h < 2π − τ,
+    /// t becomes (l + π)·0.5 if t > π − τ, else (h + π)·0.5. Else, if h > 2π − τ, t becomes (l + 2π)·0.5 unless
+    /// 2π − τ > t, then (h + 2π)·0.5. The other cases give `false`.
+    fn find_alternative_start_para(&self, t: &mut f64) -> bool {
+        let (hi, lo) = (self.upper, self.lower);
+        let tau = self.globals.epsilon;
+        if lo > -tau && PI - tau > lo {
+            let half = PI - tau;
+            if !(hi > half && TAU - tau > hi) {
+                return false;
+            }
+            *t = if *t > half { (lo + PI) * 0.5 } else { (hi + PI) * 0.5 };
+            return true;
+        }
+        let edge = TAU - tau;
+        if branch::jbe(hi, edge) {
+            return false;
+        }
+        *t = if branch::jbe(edge, *t) {
+            (lo + TAU) * 0.5
+        } else {
+            (hi + TAU) * 0.5
+        };
+        true
+    }
+}
+
+/// `DCM2_pp_pel_t_data` (vtable 0xd8f250, constructor 0x44bda0): the residual w·T of the turning point, with
+/// w = (P + (pA − pB)) − F, and the `DCM2_ellipse_limits` of the ellipse (+48, not unmapped).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PpPelTData<'a> {
+    /// The point F (+8): `gm_value_f(A)`
+    pub point: Vec2,
+    /// pA − pB (+24)
+    pub offset: Vec2,
+    /// The ellipse E (+40)
+    pub ellipse: BondGeometry<'a>,
+    /// The globals: L (manager +88) and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl Nr1Interface for PpPelTData<'_> {
+    /// `DCM2_pp_pel_t_data::NR1_data(r, d, x)` (0x44a440): r = w·T and d = w·T′ + P′·T. The result is `true`. O(1).
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.ellipse, x, PN_DEFAULT, &self.globals);
+        let w = (e.point + self.offset) - self.point;
+        *r = w.dot(e.tangent);
+        let along = e.first.dot(e.tangent);
+        *d = w.dot(e.tangent_derivative) + along;
+        true
+    }
+
+    /// `NR1_solved(r)` (0x44dcb0): Lg > |r|.
+    fn solved(&self, r: f64) -> bool {
+        self.globals.accuracy > r.abs()
+    }
+
+    /// `NR1_solved_low(r)` (0x44dcd0): L > |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.linear > r.abs()
+    }
+
+    /// `NR1_max_step` (0x44a400): π/2.
+    fn max_step(&self) -> Option<f64> {
+        Some(ANGLE_MAX_STEP)
+    }
+
+    /// `NR1_bounds` (0x44a3f0): the `DCM2_ellipse_limits` at +48 with the byte +120 clear.
+    fn limits(&self) -> Nr1Limits {
+        Nr1Limits::Ellipse { unmapped: false }
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(ellipse_geometry(&self.globals))
+    }
+}
+
+/// `solve_singular_pp_pel(F, w, E, &x, t, dA, v)` (0x44cab0, static): the turning point of the ellipse from t, if its
+/// offset point is at the distance dA from F. The result is the success, and a success writes x. O(k) in the
+/// iterations of the solve.
+///
+/// The 1-D solve of [`PpPelTData`] from t (`run_solver` with the option 10120 and the mode 0). Then P and P′ at the
+/// result s (slot 61 with `true`), with P′ divided by |P′| if |P′| > ε₁₀. The result is `true` if
+/// L > ||(P + v·(P′.y, −P′.x)) − F| − dA| (`comisd` with `jbe`, thus a NaN fails).
+#[allow(clippy::too_many_arguments)]
+fn solve_singular_pp_pel(
+    point: Vec2,
+    offset: Vec2,
+    ellipse: &BondGeometry,
+    x: &mut f64,
+    start: f64,
+    distance: f64,
+    value: f64,
+    globals: &BondGlobals,
+) -> bool {
+    let mut data = PpPelTData {
+        point,
+        offset,
+        ellipse: *ellipse,
+        globals: *globals,
+    };
+    let mut solver = Newton1d::default();
+    let option = globals.minimize_help_parameter_change;
+    let (ok, solved) = solver.run_solver(&mut data, start, option, 0, globals.angular, globals.epsilon);
+    if !ok {
+        return false;
+    }
+    let s = solved.unwrap_or(start);
+    let e = ellipse.ellipse_evaluator(&globals.view, s, true);
+    let len = e.first.length();
+    let first = if len > globals.epsilon {
+        div(e.first, len)
+    } else {
+        e.first
+    };
+    let q = e.point + normal(first) * value;
+    if globals.linear > ((q - point).length() - distance).abs() {
+        *x = s;
+        return true;
+    }
+    false
+}
+
+/// The construction of a point with a point partner (bond A) and an ellipse partner (bond B): `DCM2_t_pp_pel(A, B,
+/// root, T)` (0x44ce10). The result is [`TStatus::Exact`], [`TStatus::Resolution`], or [`TStatus::Failed`]. O(k) in
+/// the iterations of the solves.
+///
+/// 1. dA = +64 of A, and v = +64 of B with the sign of the root of B (as in `calc_max_min`). If −L > dA, dA = |dA|
+///    and the flag `negative` is set. [`PpPelData`] gets F, pA − pB, dA, v, and the bounds 0 and 2π.
+/// 2. `calc_max_min` with the cusps. A number other than 2 or 4 gives [`TStatus::Failed`].
+/// 3. With k = root − 1: four parameters and k & 4 clear, or two parameters and k & 4 set, k & 8, or the flag of
+///    `calc_max_min` go to the start parameter: t of `parametric_dimension_point_f(B)` in the apply state 0, two times
+///    in the period, then `select_bounds_from_start_parameter`.
+/// 4. Else the root: an ellipse with |a − b| < Lg, F at the centre C, |dA − a| < Lg, |v| < Lg, and |pA − pB| < Lg
+///    gives the move (C + dA·u) − pB with u = `normalise(pB − C)`, the help parameter of u ([`ellipse_parameter`]),
+///    and [`TStatus::Exact`]. Else with n the axis of `DCM2_r_pp_pel`: if L > |(C − F) × n| and
+///    −L > |C − F| − (a·a − b·b)/root (the original divides by the root), the start parameter of step 3. Else
+///    `select_bounds_from_root`.
+/// 5. The solve of [`PpPelData`] (`run_solver` with the option 10120 and the mode 0), replaced by
+///    `solve_singular_pp_pel` from +152 if the byte +144 is set. A failure tries `find_alternative_start_para`, then
+///    (after `select_bounds_from_start_parameter` found t near a value) the bounds of that arc from its middle, then
+///    `find_alternative_start_para` again. The same solver serves all solves.
+/// 6. With the result x: P and P′ at x (slot 61 with `true`). If ε₁₀ > |P′|, [`TStatus::Failed`]. Else the move
+///    (P + v·(u.y, −u.x)) − pB with u = P′/|P′|, the help parameter x of the ellipse end of B, and
+///    [`TStatus::Resolution`].
+///
+/// # Panics
+///
+/// For the panics of `calc_max_min`, of `parametric_dimension_point_f`, and of `run_solver`.
+pub fn t_pp_pel(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
+    let g = a.globals;
+    let ctx = g.view;
+    let lim = -g.linear;
+    let mut distance = a.value;
+    let mut value = b.value;
+    let mut side = b.kept_root() - 1;
+    if lim > value {
+        value = -value;
+        side = 1 - side;
+    }
+    if side > 0 {
+        value = -value;
+    }
+    let negative = lim > distance;
+    if negative {
+        distance = distance.abs();
+    }
+    let pa = a.gm_value();
+    let pb = b.gm_value();
+    let f = a.gm_value_f();
+    let ellipse = *b.fixed();
+    let offset = pa - pb;
+    let mut data = PpPelData {
+        point: a.fixed().value(&ctx),
+        offset,
+        ellipse,
+        distance,
+        value,
+        upper: TAU,
+        lower: 0.0,
+        singular: false,
+        singular_parameter: 0.0,
+        globals: b.globals,
+    };
+    let mut values = [0.0; 8];
+    let mut order = [0; 4];
+    let mut flag = false;
+    let n = calc_max_min(a, b, &mut values, &mut order, &mut flag, true);
+    if n != 2 && n != 4 {
+        return TStatus::Failed;
+    }
+    let bits = root.wrapping_sub(1);
+    let four_bit = bits & 4 != 0;
+    let mut start_path = (four_bit && n == 2) || (!four_bit && n == 4) || bits & 8 != 0 || flag;
+    let mut found = false;
+    let mut index = 0;
+    let mut start = 0.0;
+    if !start_path {
+        let centre = b.gm_value_f();
+        let major = ellipse.ellipse_major_radius(&ctx, true);
+        let mut minor = ellipse.ellipse_minor_radius(&ctx, true);
+        let partner = a.gm_value_f();
+        let diff = major - minor;
+        let lg = g.accuracy;
+        if lg > diff.abs()
+            && lg > (f - centre).length()
+            && lg > (distance - major).abs()
+            && lg > value.abs()
+            && lg > offset.length()
+        {
+            let u = (pb - centre).normalised();
+            let m = (centre + u * distance) - pb;
+            t.then_translate(m);
+            let parameter = ellipse_parameter(&ellipse, u, &g);
+            if let Some(d) = b.dimension.as_mut() {
+                dm_set_help_parameter(d, !b.order, ellipse.kind, parameter, ctx.state);
+            }
+            return TStatus::Exact;
+        }
+        let d = b.gm_direction_f();
+        let axis = if lim > diff {
+            minor = major;
+            -normal(d)
+        } else {
+            d
+        };
+        let w = centre - partner;
+        if g.linear > w.cross(axis).abs() && lim > w.length() - (major * major - minor * minor) / f64::from(root) {
+            start_path = true;
+        } else {
+            data.select_bounds_from_root(root, n, negative, &mut start, &values, &order);
+        }
+    }
+    if start_path {
+        let s = parametric_dimension_point_f(b, ApplyState(0));
+        let s = map_to_period(s, g.epsilon, TAU, 0.0);
+        start = map_to_period(s, g.epsilon, TAU, 0.0);
+        data.select_bounds_from_start_parameter(&mut start, flag, n, &values, &mut found, &mut index);
+    }
+    let mut x = start;
+    let mut solver = Newton1d::default();
+    let option = g.minimize_help_parameter_change;
+    let mut solve = |data: &mut PpPelData, from: f64, x: &mut f64| {
+        let (ok, solved) = solver.run_solver(data, from, option, 0, g.angular, g.epsilon);
+        if let Some(s) = solved {
+            *x = s;
+        }
+        if data.singular {
+            solve_singular_pp_pel(f, offset, &ellipse, x, data.singular_parameter, distance, value, &g)
+        } else {
+            ok
+        }
+    };
+    let mut ok = solve(&mut data, start, &mut x);
+    if !ok {
+        let alternative = data.find_alternative_start_para(&mut start);
+        if alternative {
+            ok = solve(&mut data, start, &mut x);
+        }
+        if !ok && found {
+            let i = usize::try_from(index).unwrap_or(0);
+            let (hi, lo) = if index == 0 {
+                let last = usize::try_from(n + 4 * i32::from(flag) - 1).unwrap_or(0);
+                (TAU + values[0], values[last])
+            } else {
+                (values[i], values[i - 1])
+            };
+            data.upper = hi;
+            data.lower = lo;
+            start = 0.5 * (hi + lo);
+            ok = solve(&mut data, start, &mut x);
+            if ok {
+                if alternative {
+                    ok = solve(&mut data, start, &mut x);
+                }
+            } else if data.find_alternative_start_para(&mut start) {
+                ok = solve(&mut data, start, &mut x);
+            }
+        }
+    }
+    if !ok {
+        return TStatus::Failed;
+    }
+    let e = ellipse.ellipse_evaluator(&ctx, x, true);
+    let len = e.first.length();
+    if g.epsilon > len {
+        return TStatus::Failed;
+    }
+    let u = div(e.first, len);
+    let m = (e.point + normal(u) * value) - pb;
+    t.then_translate(m);
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, !b.order, ellipse.kind, x, ctx.state);
+    }
+    TStatus::Resolution
 }
 
 #[cfg(test)]

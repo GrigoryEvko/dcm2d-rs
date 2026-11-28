@@ -47,6 +47,16 @@ pub enum Nr1Limits {
         /// The bits of the upper limit
         hi: u64,
     },
+    /// A `DCM2_limit_handler` (vtable 0xdbe340, the slots of the default handler) with two `DCM2_function_bound`
+    /// (vtable 0xd8cad0) of the values `hi` (the first bound, slots 2 and 3) and `lo` (the second bound, slots 4 and
+    /// 5): the handler +72 of `DCM2_pp_pel_data`. `BH_bracket_parameter` (0x2b9b00) is the one of [`Self::Default`].
+    /// The fields hold the bits.
+    Bounds {
+        /// The bits of the value of the lower bound
+        lo: u64,
+        /// The bits of the value of the upper bound
+        hi: u64,
+    },
 }
 
 /// The geometry of the interface (slot 8, `geom`) for the steps of `DCM2_newtraph_1D` that read it.
@@ -356,7 +366,8 @@ impl Newton1d {
     /// gives its argument: an x more than the upper value plus the accuracy becomes the upper value, and an x less
     /// than the lower value minus the accuracy becomes the lower value. `BH_initialise` (0x2b99e0) gives `true`.
     ///
-    /// The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
+    /// The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds. The handler
+    /// of [`Nr1Limits::Bounds`] is the same handler with the values of its two bounds.
     ///
     /// The limits of an ellipse (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) set the bounds ±10π and give
     /// `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then
@@ -383,6 +394,9 @@ impl Newton1d {
                 }
             }
             return true;
+        }
+        if let Nr1Limits::Bounds { lo, hi } = limits {
+            (self.lower, self.upper) = (f64::from_bits(lo), f64::from_bits(hi));
         }
         if crate::branch::jbe(self.x, self.upper + relative) {
             if !crate::branch::jbe(self.lower - relative, self.x) {

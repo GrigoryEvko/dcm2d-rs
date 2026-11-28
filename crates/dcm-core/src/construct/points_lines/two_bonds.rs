@@ -451,11 +451,11 @@ pub fn r_1d_1a(d: &BondData, a: &BondData, flag: Option<&mut bool>) -> i32 {
 /// | 61 (L / C / C) | `DCM2_t_ll_papa(A, B)` (0x792be0) |
 ///
 /// `DCM2_t_pp_pel` is the form of an ellipse partner (the type 3, `gm_type_f`) with no lower and no upper extension
-/// (slots 108 and 109). An ellipse of the port has no extension, as in [`r_2d`].
+/// (slots 108 and 109): [`super::pp_pel::t_pp_pel`]. An ellipse of the port has no extension, as in [`r_2d`].
 ///
 /// # Panics
 ///
-/// For the curve sub-cases (tasks G.7 and B.3), and in the sub-cases that panic.
+/// For the curve sub-cases that have no port (task G.7), and in the sub-cases that panic.
 pub fn t_2d(
     a: &mut BondData,
     b: &mut BondData,
@@ -479,8 +479,8 @@ pub fn t_2d(
         0 => t_pp_pp(a, b, root, t, radius),
         1 => t_ll_pp(a, b, root, t),
         4 => t_pp_pl(b, a, root, t),
-        0x0C if ellipse(a) => t_pp_pel_not_ported(),
-        0x30 if ellipse(b) => t_pp_pel_not_ported(),
+        0x0C if ellipse(a) => super::pp_pel::t_pp_pel(b, a, root, t),
+        0x30 if ellipse(b) => super::pp_pel::t_pp_pel(a, b, root, t),
         0x0C => super::pp_ppa::t_pp_ppa(b, a, root, t),
         0x30 => super::pp_ppa::t_pp_ppa(a, b, root, t),
         0x0D => curve_form("DCM2_t_ll_ppa", a, 0x79_0460),
@@ -505,15 +505,6 @@ fn partner_words(kind: GeometryKind) -> &'static str {
         6 => "a conic partner",
         _ => "an offset partner",
     }
-}
-
-/// Panic for `DCM2_t_pp_pel` (0x44ce10): the construction of a point with a point partner and an ellipse partner.
-fn t_pp_pel_not_ported() -> ! {
-    not_ported(
-        "DCM2_t_pp_pel (the turning points of an ellipse) of an ellipse partner in DCM2_t_2d",
-        0x44_ce10,
-        "B.3",
-    )
 }
 
 /// The construction of two distances in the translation-only form: `t_2d_translate(A, B, int root, T)`
