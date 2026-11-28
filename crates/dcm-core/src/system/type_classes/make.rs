@@ -944,19 +944,20 @@ const fn centre(comp: GComp) -> GComp {
 
 /// `DCM2_g_node::sub_class(i)` (0xb35fa0), the same switch as `DCM2_g_type_class_data::create_new_type_classes`
 /// (0xb392e0): the sub class `i` of the geometry type `kind`, for the types of the port (a point, a line, a circle,
-/// a fixed-radius circle, a variable g node, and a relative transform). `None` for the other types (task B.5, part
-/// t). O(1).
+/// a fixed-radius circle, a variable g node, a linear pattern, and a relative transform). `None` for the other types
+/// (task B.5, part t). O(1).
 ///
 /// The switch also gives 0x40000 for the types 11 and 27, but the port does not have their type class data. Thus they
-/// give `None`.
+/// give `None`. The linear pattern (the type 16) gives 1 and then `9·(i == 1)`.
 #[must_use]
 pub fn sub_class(kind: GeometryKind, i: usize) -> Option<GComp> {
     match (kind.0, i) {
         (0, 0) | (2 | 12, 0) => Some(GComp::POSITION),
-        (1, 0) => Some(GComp::DIRECTION),
+        (1 | 16, 0) => Some(GComp::DIRECTION),
         (1, 1) => Some(GComp::LINE),
         (2 | 12, 1) => Some(GComp::CIRCLE),
         (13, 0) => Some(GComp::SCALAR),
+        (16, 1) => Some(GComp::LINEAR_PATTERN),
         (26, 0) => Some(GComp::RELATIVE_TRANSFORM),
         _ => None,
     }
@@ -1315,6 +1316,13 @@ pub(crate) mod tests {
         assert_eq!(sub_class(GeometryKind::ELLIPSE, 0), None);
         assert_eq!(sub_class(GeometryKind::NUMBER, 0), Some(GComp::SCALAR));
         assert_eq!(sub_class(GeometryKind(11), 0), None);
+        // Measured with `gdb` in `x2_comsol_pattern` (the prune of the abort 3866): each linear pattern gets the
+        // classes of the masks 1 and 9 from `DCM2_geometry_type_class_data::make_new_type_class` (0x614a70).
+        let pattern = GeometryKind(16);
+        assert_eq!(sub_class(pattern, 0), Some(GComp::DIRECTION));
+        assert_eq!(sub_class(pattern, 1), Some(GComp::LINEAR_PATTERN));
+        assert_eq!(GComp::LINEAR_PATTERN.index(), Some(12));
+        assert_eq!(GComp::of_kind(pattern), GComp::LINEAR_PATTERN);
     }
 
     /// A free variable gets a scalar class of the scalar type 3 in the table of the index 17, with no mark. A fixed

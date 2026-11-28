@@ -256,14 +256,13 @@ impl<F: Application> System<F> {
         // example `x2_comsol_model2` and the six COMSOL scenarios with circles), the port reads each class as the
         // original. Measured with a local panic at this point in the port scenarios: eight scenarios need this test,
         // with the marks of a drag (`a_trans_only_line_bond`, for example in `c8_fillet` after its step 26), of a fixed
-        // circle (`k7_lines_and_circle_abort`), of a linear pattern (the type 16), and of `DCM2_geo_2d::identical`
-        // (`x2_comsol_points`).
+        // circle (`k7_lines_and_circle_abort`), and of `DCM2_geo_2d::identical` (`x2_comsol_points`).
         //
         // A class test can only reject a rule, thus the port differs only if it acts. Measured with a local panic at
         // the act (a lower bound: the run stopped at the first failure, with no `_with_queries` variant):
         // `x2_comsol_params`, `points`, `circles`, and `pattern` act with tables that are not complete, each with the
-        // mark of `DCM2_geo_2d::identical`. `x2_comsol_pattern` also acts at the step 1219 with the mark of the type
-        // classes of the geometry type 16, which is a stop at its floor. In the generated model of the seed 5068 (the scenario
+        // mark of `DCM2_geo_2d::identical`. In `x2_comsol_pattern` at the step 1219 (the aborts 3918 thru 3933), `gdb`
+        // measured that no class test of the original rejects. In the generated model of the seed 5068 (the scenario
         // `g1_zero_triangle_class_test`), the tables have the mark of `DCM2_d_node::exciting` (slot 144), and the original
         // rejects the d nodes 14, 3, and 2 with the position class of the point (`includes_contradiction` at 0xa2626c
         // gives 1, measured with `gdb`). Thus an act with another mark is a stop.

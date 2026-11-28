@@ -17,8 +17,7 @@
 //! Each branch that the scenario does not reach is a named panic. The rule makes no constraint in the port, thus its
 //! result is always `false`.
 //!
-//! Open item (task B.4, part p): the port stops before the rule, at the zero triangle of the abort 3926 (types tables
-//! with the mark of the geometry type 16). With a local pass of that stop, the call at the abort 4327 differs from the
+//! Open item (task B.4, part p): the call at the abort 4327 differs from the
 //! original: the first pattern node of the port has 8 star d nodes and no directed distance pattern, but in the
 //! original it has 1 star d node, and the two pattern nodes after it are directed distance patterns with 1 star d node
 //! each. The port then stops at the PARALLEL of slot 253. A probable cause is the teardown of the internal pattern
