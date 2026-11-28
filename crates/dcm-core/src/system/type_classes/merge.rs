@@ -378,13 +378,14 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `x2_comsol_model2` and `x2_comsol_polygon`: a free line class with a COINCIDENT item to a
     /// fixed point class. The two lines are in different direction alignment classes, thus the root is 0. In two other
     /// COMSOL scenarios, a free direction class with a PERPENDICULAR item to a fixed direction class takes the same
-    /// path. Each call gives `true`.
+    /// path. Each call gives `true`. In the seeds 1737 (`comsol`) and 7189 (`cad`) of the generator, a non-rigid
+    /// DISTANCE item to a fixed class gives `false` at step 4.
     ///
     /// # Errors
     ///
     /// For the star path of step 2 (the type class of the third bond, slots 341 and 342 of its g node, and slot 332 of
-    /// the d node), for an item with no partner, for the errors of [`Self::exciting_for_merge`] and of
-    /// [`Self::relative_alignment_root`], and for a `transform_to_coincide` that does not stop at once
+    /// the d node), for an item with no partner, for the errors of [`Self::relative_alignment_root`], and for a
+    /// `transform_to_coincide` that does not stop at once
     /// (`DCM2_geometry::make_equivalent`, the other `transform_to_coincide` calls, and slot 107 of the d node).
     pub(crate) fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
@@ -414,7 +415,7 @@ impl<F: Application> System<F> {
             if self.dimension_has_variable(d) || self.equal_size_of_d(d).is_some() {
                 continue;
             }
-            if self.exciting_for_merge(d)? {
+            if self.exciting_for_merge(d) {
                 return Ok(false);
             }
             let g1 = self.bonds[item.bond].g_node;
@@ -441,27 +442,19 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 144 (`exciting(true)`) of a plain d node in [`Self::between_fixed_consistent`]: `DCM2_d_node::exciting`
-    /// (0x402650), measured for a COINCIDENT and a PERPENDICULAR. O(n) in the g nodes (the variable test).
+    /// (0x402650). O(n) in the g nodes (the variable test).
     ///
-    /// A variable (+128) gives `false`. Slot 168 (`a_high_level_pgm_d_node`, 0x2875b0) gives 0. Slot 145 is the base
-    /// `non_rigid_value` (0x400ac0): it is `true` only for a dimension (`a_dimension`) with no helper object (+288),
-    /// no variable, and no rigid bit (+232 bit 0). With `a1` true, each other case gives `false`.
+    /// A variable (+128) gives `false`. Slot 168 (`a_high_level_pgm_d_node`, 0x2875b0) gives 0: only the PGM d node
+    /// (0x80e380) overrides it, and the port has none. Then slot 145 ([`Self::non_rigid_value`], 0x400ac0) `true`
+    /// gives `true`. With `a1` true, each other case gives `false`.
     ///
-    /// # Errors
-    ///
-    /// For a dimension: the slots 145 and 168 of the d node classes of the dimensions are not measured.
-    pub(crate) fn exciting_for_merge(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
-        if self.dimension_has_variable(d) {
-            return Ok(false);
-        }
-        if crate::numeric::cache::a_dimension(self.d_nodes[d].kind) {
-            return Err(format!(
-                "slot 144 (DCM2_d_node::exciting, 0x402650) of a dimension of the type {} in \
-                 DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)",
-                self.d_nodes[d].kind.0
-            ));
-        }
-        Ok(false)
+    /// Measured with `gdb` at the two calls of slot 144 (0xb32c0b and 0xb32e71) in the generated models of the seeds
+    /// 1737 (the profile `comsol`, one call) and 7189 (the profile `cad`, 15 calls): for a non-rigid DISTANCE with no
+    /// variable and no helper object (+288), the slots 144, 145, and 168 are 0x402650, 0x400ac0, and 0x2875b0, and the
+    /// result is 1. For a COINCIDENT, the same slots give 0.
+    #[must_use]
+    pub(crate) fn exciting_for_merge(&self, d: Id<crate::system::nodes::DNode>) -> bool {
+        !self.dimension_has_variable(d) && self.non_rigid_value(d)
     }
 
     /// `DCM2_type_class::constrained(a1, kind, false, false, true)` (0xb34370): the bond of the first item of `this`
@@ -1131,10 +1124,15 @@ mod tests {
         let error = s.can_be_merged(c, a).expect_err("a rigid ANGLE");
         assert!(error.contains("step 5"), "{error}");
         s.d_nodes[d].rigid = false;
-        // With B fixed, the walk of `between_fixed_consistent` (0xb32ac0) reads slot 144 of the ANGLE before step 5.
+        // With B fixed, the walk of `between_fixed_consistent` (0xb32ac0) reads slot 144 of the ANGLE before step 5:
+        // the ANGLE is exciting, thus A cannot go into C.
         s.type_classes.classes[b].state = FcState::Fixed;
-        let error = s.can_be_merged(c, a).expect_err("slot 144 of a dimension");
-        assert!(error.contains("slot 144"), "{error}");
+        assert_eq!(
+            s.between_fixed_consistent(c, a),
+            Ok(false),
+            "slot 144 of the ANGLE to B"
+        );
+        assert_eq!(s.can_be_merged(c, a), Ok(false));
     }
 
     #[test]
@@ -1262,8 +1260,11 @@ mod tests {
         assert!(error.contains("make_equivalent"), "{error}");
         s.type_classes.classes[a].index = 0;
         s.d_nodes[d].kind = ConstraintKind(0);
-        let error = s.between_fixed_consistent(a, b).expect_err("a DISTANCE");
-        assert!(error.contains("0x402650"), "{error}");
+        assert_eq!(
+            s.between_fixed_consistent(a, b),
+            Ok(false),
+            "a non-rigid DISTANCE is exciting (slot 144)"
+        );
         assert_eq!(
             s.between_fixed_consistent(c, b),
             Ok(true),
@@ -1294,14 +1295,19 @@ mod tests {
     }
 
     #[test]
-    fn exciting_gives_false_for_a_constraint_that_is_not_a_dimension() {
+    fn exciting_is_true_only_for_a_non_rigid_dimension() {
         let (mut s, _, _, d) = with_dir_classes();
         s.d_nodes[d].kind = ConstraintKind(5);
-        assert_eq!(s.exciting_for_merge(d), Ok(false));
+        assert!(!s.exciting_for_merge(d));
         s.d_nodes[d].kind = ConstraintKind(6);
-        assert_eq!(s.exciting_for_merge(d), Ok(false));
+        assert!(!s.exciting_for_merge(d));
         s.d_nodes[d].kind = ConstraintKind(0);
-        assert!(s.exciting_for_merge(d).is_err(), "a DISTANCE is a dimension");
+        assert!(
+            s.exciting_for_merge(d),
+            "a non-rigid DISTANCE, as gdb measured in the seed 1737"
+        );
+        s.d_nodes[d].rigid = true;
+        assert!(!s.exciting_for_merge(d), "a rigid DISTANCE");
     }
 
     #[test]
