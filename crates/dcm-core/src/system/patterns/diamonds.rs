@@ -122,7 +122,8 @@ impl<F: Application> System<F> {
     /// 55, `system(false)`), with two bonds in its full bond list (+168), and with a value dimension: slot 137
     /// (`linear_pattern_node`, which gives the node) and slot 370 (`value_dimensioned(null)`, 0x79da70). The caller
     /// reads the low byte of the result. O(b) in the bonds of `g`.
-    pub(crate) fn directed_distance_pattern(&self, g: Id<GNode>) -> bool {
+    #[must_use]
+    pub fn directed_distance_pattern(&self, g: Id<GNode>) -> bool {
         self.geometry(g).kind == GeometryKind::LINEAR_PATTERN
             && self.system_node(g)
             && nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds).len() == 2

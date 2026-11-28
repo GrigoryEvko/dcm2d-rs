@@ -15,7 +15,9 @@ use dcm_oracle::frustum::QUERY_CALLBACKS;
 use dcm_oracle::known_state::{KNOWN_STATE, known_states};
 use dcm_oracle::lists::NO_ID;
 use dcm_oracle::port::{PortRunner, op_name};
-use dcm_oracle::state::{FirstDifferences, LISTS, NodeState, StateReader, SystemState, compare, port_state};
+use dcm_oracle::state::{
+    FirstDifferences, LISTS, NodeState, PatternState, StateReader, SystemState, compare, port_state,
+};
 use dcm_oracle::{Hook, Runner, Scenario, acquire, first_difference};
 
 /// The suffix of the name of the variant that registers the query callbacks.
@@ -241,6 +243,7 @@ fn the_reader_gives_the_measured_fields_of_x2_comsol_model3() {
         data_roots: Some([0, 0]),
         data_values: Some([0; 2]),
         help: [None, None],
+        pattern: None,
     };
     assert_eq!(
         *list("system_dimensions"),
@@ -347,6 +350,38 @@ fn the_reader_gives_no_application_pointer_for_a_star_node() {
         (stars[0].id, stars[0].application, stars[0].creation_number),
         (NO_ID, false, 0)
     );
+}
+
+/// The reader gives the stars of a pattern node. Measured with `gdb` in `p4_linear_pattern` at the return of the first
+/// `DCM_re_evaluate` (the step 14): the linear pattern node (the type 16) is at the position 2 of the resolved list, and
+/// its full bond list (+168) has the active count 1, the count 2, the PARALLEL c4 at the head, and then the star d node
+/// c7 of the type 42. Thus the star d node is not in the active bonds.
+#[test]
+fn the_reader_gives_the_measured_stars_of_a_pattern_node() {
+    let Some(states) = original_states(&scenario("p4_linear_pattern", false)) else {
+        return;
+    };
+    let resolved = LISTS
+        .iter()
+        .position(|l| l.name == "resolved")
+        .expect("the resolved list");
+    let pattern = &states[14].partitions[0][resolved][2];
+    assert_eq!(
+        (pattern.kind, pattern.pattern),
+        (
+            16,
+            Some(PatternState {
+                directed: false,
+                bond_counts: [1, 2],
+                stars: [0, 1],
+            })
+        )
+    );
+    let others = states[14].partitions[0][resolved]
+        .iter()
+        .filter(|g| g.pattern.is_some())
+        .count();
+    assert_eq!(others, 1, "only a pattern node has the stars");
 }
 
 /// In `two_points`, the two libraries have the same state after each step. The last state has the two points and the
