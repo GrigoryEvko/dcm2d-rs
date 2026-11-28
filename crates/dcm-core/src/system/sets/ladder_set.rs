@@ -903,6 +903,98 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::calculate_ladder_resolved_set_s_index()` (0x920760): the s index value of the codes 10 and 11
+    /// (`calculate_s_index`, 0x90fa80, `define_from_single_double`). O(n · (n + b)) in the nodes of the ladder.
+    ///
+    /// 1. A line follows the bond type 0 with the set kind 3, and a point or a circle (0, 2, 12) the bond type 1 with
+    ///    the set kind 0. Each other type goes to step 6.
+    /// 2. In the apply-transforms state 11: [`Self::get_ladder_resolved_set_bonds`] must give two external bonds and
+    ///    one ladder bond or more. X is the top external bond, and Y the other.
+    /// 3. Without the correct s indices (g2 globals +8), each ladder bond must be of the type 42. Y must start at `g`.
+    /// 4. A copy (`DCM2_copy_geometry(G)`, with the transforms of G) of the partner G of X goes through the support
+    ///    object of each ladder bond, from the top ([`Self::star_support_apply`]). The types 40, 42, and 64 have an
+    ///    object, and each other type is skipped.
+    /// 5. B1 = `DCM2_bond_data(g, copy, dim_end(X), circle_root(1) of X, 0.0)` and B2 = the same with the partner of Y
+    ///    and Y. The value is the value of `DCM2_singular_index_ud` (0x96dfc0) for a variable circle `g`, else of
+    ///    `DCM2_singular_index` (0x96d5d0).
+    /// 6. Else: the local subdiagram of `g` with a ladder query (`ladder_bond_fully_defining`,
+    ///    `ladder_bond_centre_defining`, or `ladder_bond_identity_defining`) and its `mark_resolved(&s, 0)`.
+    ///
+    /// # Panics
+    ///
+    /// For step 6: the local subdiagram with a ladder query (constructor 0x683910 with a query) comes with task B.4.
+    /// Also for the panics of the support objects and of the s index functions.
+    pub fn calculate_ladder_resolved_set_s_index(&mut self, g: Id<GNode>) -> f64 {
+        let (along, kind, query) = match self.geometry(g).kind.0 {
+            1 => (0, 3, "ladder_bond_fully_defining"),
+            0 | 2 | 12 => (1, 0, "ladder_bond_centre_defining"),
+            _ => (0, 0, "ladder_bond_identity_defining"),
+        };
+        if query != "ladder_bond_identity_defining" {
+            let saved = self.globals.apply_state;
+            self.globals.apply_state = ApplyState(11);
+            let value = self.ladder_s_index_of_bonds(g, along, kind);
+            self.globals.apply_state = saved;
+            if let Some(value) = value {
+                return value;
+            }
+        }
+        not_ported(
+            &format!("the local subdiagram with the query {query} of calculate_ladder_resolved_set_s_index"),
+            0x92_0760,
+            "B.4",
+        )
+    }
+
+    /// The steps 2 thru 5 of [`Self::calculate_ladder_resolved_set_s_index`]. The result is `None` for step 6. O(n ·
+    /// (n + b)).
+    fn ladder_s_index_of_bonds(&self, g: Id<GNode>, along: u32, kind: i32) -> Option<f64> {
+        let (externals, ladders) = self.get_ladder_resolved_set_bonds(g, along, kind);
+        let [y, x] = externals[..] else { return None };
+        if ladders.is_empty() {
+            return None;
+        }
+        let all_patterns = ladders.iter().all(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 42);
+        if !self.globals.correct_s_indices_required && !all_patterns {
+            return None;
+        }
+        if self.bonds[y].g_node != g {
+            return None;
+        }
+        let mut copy = BondGeometry {
+            copy: true,
+            ..self.bond_geometry(self.other_node(x))
+        };
+        for &h in ladders.iter().rev() {
+            if let Some(link) = self.star_support_object(h) {
+                self.star_support_apply(link, &mut copy);
+            }
+        }
+        let b1 = self.ladder_s_index_bond(g, x, copy);
+        let b2 = self.ladder_s_index_bond(g, y, self.bond_geometry(self.other_node(y)));
+        let index = if self.a_variable_circle(g) {
+            crate::construct::non_rigid::singular_index_ud(&b1, &b2)
+        } else {
+            crate::construct::s_index::singular_index(&b1, &b2)
+        };
+        Some(index.value)
+    }
+
+    /// `DCM2_bond_data(g, partner, dim_end(h), circle_root(1) of the d node of h, 0.0)` (0x2bc600) of step 5 of
+    /// [`Self::calculate_ladder_resolved_set_s_index`]. O(1).
+    fn ladder_s_index_bond<'a>(&'a self, g: Id<GNode>, h: Id<Bond>, partner: BondGeometry<'a>) -> BondData<'a> {
+        let d = &self.d_nodes[self.bonds[h].d_node];
+        BondData::with_root(
+            Some(self.bond_geometry(g)),
+            Some(partner),
+            Some(d.data),
+            d.bonds[0] == h,
+            d.circle_roots[1],
+            0.0,
+            self.bond_globals(),
+        )
+    }
+
     /// The own node of the support 0 (X). `DCM2_ladder_resolved_set::reset_not_changed_transforms` (slot 73,
     /// 0xae4f10) calls the same slot of that node with the same argument. O(1).
     #[must_use]

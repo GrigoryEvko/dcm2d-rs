@@ -2030,7 +2030,11 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.two_equal_d_plus_one_s_index(g));
                 return index;
             }
-            10 | 11 => not_in_slice("DCM2_g_node::calculate_ladder_resolved_set_s_index", 0x92_0760, "B.4"),
+            10 | 11 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_ladder_resolved_set_s_index(g));
+                return index;
+            }
             1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
