@@ -9,8 +9,9 @@
 //! with `gdb`, the seven pattern rules have 223 calls in `x2_comsol_pattern` with the result 0, and no d node or g node
 //! is made, erased, or pruned in them (the calls include the returns at the entry tests). `DCM2_pattern_diamonds`
 //! (0x7e2030) has its port in `diamonds.rs`, `DCM2_identical_pattern_diamonds` (0x7dfe80) in `identical.rs`,
-//! `DCM2_pattern_implies_coincident` (0x7efb70) in `implies_coincident.rs`, and `DCM2_imply_identical_patterns`
-//! (0x7ea9a0) in `identical_patterns.rs`.
+//! `DCM2_pattern_implies_coincident` (0x7efb70) in `implies_coincident.rs`, `DCM2_imply_identical_patterns`
+//! (0x7ea9a0) in `identical_patterns.rs`, `DCM2_simplify_2d_patterns` (0x7df3d0) in `simplify_2d.rs`, and
+//! `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) in `equal_radius.rs`.
 
 use dcm_frustum::app::Application;
 
@@ -25,38 +26,12 @@ use crate::model::list::nodes_of;
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
 
 impl<F: Application> System<F> {
-    /// `true` for a linear (16) or a circular (17) pattern node. O(1).
-    fn is_pattern_node(&self, g: Id<GNode>) -> bool {
-        matches!(
-            self.geometry(g).kind,
-            GeometryKind::LINEAR_PATTERN | GeometryKind::CIRCULAR_PATTERN
-        )
-    }
-
     /// The count of the active bonds of `g` of the type `kind` (`store_all_active(kind, stack, null)`, 0x5ea880).
     /// O(n + b) in the identicals of `g`.
     fn active_count_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> usize {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(g, kind, None, &mut bonds);
         bonds.len()
-    }
-
-    /// `true` if a point of `unknown_list` has an active COINCIDENT to a circle of a type of `circles`, and that circle
-    /// has more than `more_than` active COINCIDENT bonds. O(n + b).
-    fn point_on_circle_with_coincidents(&self, p: Id<Partition>, circles: &[GeometryKind], more_than: usize) -> bool {
-        let unknown = self.partitions[p].unknown;
-        nodes_of(&self.g_nodes, &self.g_lists, unknown)
-            .into_iter()
-            .filter(|&g| self.geometry(g).kind == GeometryKind::POINT)
-            .any(|g| {
-                let mut bonds = Vec::new();
-                self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
-                bonds.into_iter().any(|h| {
-                    let circle = self.other_node(h);
-                    circles.contains(&self.geometry(circle).kind)
-                        && self.active_count_of_kind(circle, ConstraintKind::COINCIDENT) > more_than
-                })
-            })
     }
 
     /// `DCM2_g_node::self_patterned(pattern)` (0x7befe0). O(1).
@@ -99,31 +74,6 @@ impl<F: Application> System<F> {
                 self.active_count_of_kind(g, PATTERN_STAR_D) > 0 && self.active_count_of_kind(g, SYMMETRY_STAR_D) > 0
             });
         assert!(!both, "DCM2_symmetry_implies_pattern (0x7fbde0) comes with task B.4");
-    }
-
-    /// The guard of `DCM2_imply_equal_radius_pattern_diamonds(unknown_list)` (0x7d85a0, decompiled line 1425 of
-    /// `prune_overconstrained`). O(n + b).
-    ///
-    /// The rule has no count test. For each pattern node of `unknown_list`, the static
-    /// `imply_equal_radius_pattern_diamonds` (0x7c8150) walks the points of the pattern tree. It acts only for a
-    /// point with an active COINCIDENT to a circle (the type 2 or 12) that has two or more active COINCIDENT bonds.
-    ///
-    /// # Panics
-    ///
-    /// For a pattern node and such a point: task B.4.
-    pub(crate) fn guard_imply_equal_radius_pattern_diamonds(&self, p: Id<Partition>) {
-        let unknown = self.partitions[p].unknown;
-        if !nodes_of(&self.g_nodes, &self.g_lists, unknown)
-            .into_iter()
-            .any(|g| self.is_pattern_node(g))
-        {
-            return;
-        }
-        let circles = [GeometryKind::CIRCLE, GeometryKind::FIXED_RADIUS_CIRCLE];
-        assert!(
-            !self.point_on_circle_with_coincidents(p, &circles, 1),
-            "DCM2_imply_equal_radius_pattern_diamonds (0x7d85a0) comes with task B.4"
-        );
     }
 
     /// The guard of `DCM2_pattern_identical(d, g, partner, list)` (0x7d72b0) in the static `strip_zero_triangles`
@@ -224,7 +174,7 @@ pub(super) mod tests {
         assert!(!s.identical_pattern_diamonds(main));
         assert!(!s.imply_identical_patterns(main));
         s.guard_symmetry_implies_pattern(main);
-        s.guard_imply_equal_radius_pattern_diamonds(main);
+        assert!(!s.imply_equal_radius_pattern_diamonds(main));
         for x in star_d_nodes(&s, d) {
             s.guard_pattern_identical(x);
         }
@@ -237,20 +187,6 @@ pub(super) mod tests {
         s.guard_symmetry_implies_pattern(s.main);
         constrain(&mut s, g[1], g[0], SYMMETRY_STAR_D);
         s.guard_symmetry_implies_pattern(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_imply_equal_radius_pattern_diamonds (0x7d85a0)")]
-    fn the_equal_radius_pattern_diamonds_stop_at_a_point_on_a_circle_with_two_coincidents() {
-        let (mut s, g, _) = points();
-        s.app.shapes.insert(4, Shape::Circle([0.0, 1.0], 1.0));
-        s.app.shapes.insert(5, Shape::Point([0.0, 2.0]));
-        let circle = s.add_g(AppPtr::from_addr(4)).expect("the circle");
-        let point = s.add_g(AppPtr::from_addr(5)).expect("the point 5");
-        constrain(&mut s, g[1], circle, ConstraintKind::COINCIDENT);
-        s.guard_imply_equal_radius_pattern_diamonds(s.main);
-        constrain(&mut s, point, circle, ConstraintKind::COINCIDENT);
-        s.guard_imply_equal_radius_pattern_diamonds(s.main);
     }
 
     #[test]

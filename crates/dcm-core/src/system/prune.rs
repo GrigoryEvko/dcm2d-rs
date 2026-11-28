@@ -215,7 +215,7 @@ impl<F: Application> System<F> {
     ///    `DCM2_symmetry_diamonds`, 1 test, `DCM2_add_implied_symmetries`, and 1 test.
     /// 5. `DCM2_strip_zero_diamonds(.., 0)` (line 1189) and 34 tests (lines 1193 to 1583). After the first of the 34
     ///    tests, [`Self::symmetry_diamond_tests`] (line 1199). After the second, [`Self::self_symmetry_triangles`]
-    ///    with `a3` false (line 1210). After the tenth, [`Self::guard_simplify_2d_patterns`] (line 1267).
+    ///    with `a3` false (line 1210). After the tenth, [`Self::simplify_2d_patterns`] (line 1267).
     /// 6. If the class count is 0, the function goes to its end (line 1585, `jz` at 0x646215).
     /// 7. 23 tests (lines 1588 to 1723), then the class buckets of [`Self::class_buckets`] (lines 1728 to 1785).
     /// 8. 34 tests (lines 1787 to 2056), 1 test only without the byte +19 (line 2058, after
@@ -513,14 +513,14 @@ impl<F: Application> System<F> {
         self.aborts(1)?;
         // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1496, with
         // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).
-        self.guard_simplify_2d_patterns(p);
+        again(self.simplify_2d_patterns(p))?;
         self.aborts(1)?;
         self.guard_symmetry_implies_pattern(p);
         // The test of the line 1281, `DCM2_constraints_implied_by_equal_distances` (line 1283), and 13 tests.
         self.aborts(1)?;
         self.guard_imply_ed_constraints_case_1(p);
         self.aborts(13)?;
-        self.guard_imply_equal_radius_pattern_diamonds(p);
+        again(self.imply_equal_radius_pattern_diamonds(p))?;
         // The tests of the lines 1428 to 1496 with `DCM2_add_offset_equal_parameters` (line 1477) after the fifth.
         // The function gives only `false`.
         self.aborts(5)?;

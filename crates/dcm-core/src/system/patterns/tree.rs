@@ -52,8 +52,14 @@ pub(crate) fn only_points(kind: GeometryKind) -> bool {
     kind == GeometryKind::POINT
 }
 
+/// `points_and_circles(g)` (0x7c11c0): the geometry types 0, 2, and 12 (`(t & ~2) == 0 || t == 12`). O(1).
+pub(crate) fn points_and_circles(kind: GeometryKind) -> bool {
+    kind.0 & !2 == 0 || kind == GeometryKind::FIXED_RADIUS_CIRCLE
+}
+
 /// A `DCM2_pattern_tree` with the arguments `(pattern, true, true, false, filter)`, as `DCM2_pattern_diamonds`
-/// (0x7e2030) makes it with no filter, and `DCM2_identical_pattern_diamonds` (0x7dfe80) with [`only_points`].
+/// (0x7e2030) makes it with no filter, `DCM2_identical_pattern_diamonds` (0x7dfe80) with [`only_points`], and
+/// `DCM2_imply_equal_radius_pattern_diamonds` (0x7d85a0) with [`points_and_circles`].
 ///
 /// The hash table at +64 has the identity class (+144) of a g node as its key. An insert goes to the head of its
 /// bucket. Thus `find` gives the last node with the key, because the port has no resize (refer to [`Self::insert`]).
@@ -92,6 +98,21 @@ impl PatternTree {
             return Some(0);
         }
         let (a, b) = (self.find(ca)?, self.find(cb)?);
+        (a.root == b.root).then(|| b.mult.wrapping_sub(a.mult))
+    }
+
+    /// `DCM2_pattern_tree::mult(it, b, &m, null)` (0x7fe2d0) with the tree node `it` (an index into [`Self::nodes`]),
+    /// the identity class `ca` of its g node, and the identity class `cb` of b: the multiplier m from the node of `it`
+    /// to b, or `None` if the result is `false`. O(1).
+    ///
+    /// The function differs from [`Self::mult`] in its first node: it is the node of `it`, and not the node that the
+    /// hash table gives for `ca`.
+    pub(crate) fn mult_from(&self, it: usize, ca: i32, cb: i32) -> Option<i32> {
+        let a = &self.nodes[it];
+        if ca > 0 && ca == cb {
+            return Some(0);
+        }
+        let b = self.find(cb)?;
         (a.root == b.root).then(|| b.mult.wrapping_sub(a.mult))
     }
 
@@ -356,6 +377,24 @@ pub(super) mod tests {
             matches!(tree.sign(3), Some(1 | -1)),
             "the star gives the sign of its root"
         );
+    }
+
+    #[test]
+    fn the_mult_from_a_tree_node_starts_at_that_node() {
+        let (mut s, g, d) = points();
+        with_classes(&mut s, &g);
+        let tree = s.pattern_tree_with(g[3], Some(points_and_circles));
+        let m = s.signed_pattern_multiplier(d, g[1], g[2]);
+        assert_eq!(tree.mult_from(0, 2, 3), Some(m));
+        assert_eq!(tree.mult_from(1, 3, 2), Some(-m));
+        assert_eq!(tree.mult_from(0, 2, 2), Some(0), "one positive identity class");
+        assert_eq!(tree.mult_from(0, 2, 1), None, "the line is not in the tree");
+    }
+
+    #[test]
+    fn points_and_circles_takes_the_types_0_2_and_12() {
+        let takes: Vec<i32> = (0..=21).filter(|&t| points_and_circles(GeometryKind(t))).collect();
+        assert_eq!(takes, [0, 2, 12]);
     }
 
     #[test]
