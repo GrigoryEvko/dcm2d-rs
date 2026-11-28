@@ -260,13 +260,19 @@ impl<F: Application> System<F> {
     /// - A pair of lines and a pair of points (`lines_and_points`, 0xb207c0 and 0xb1fde0): with `rotate`, a rotation
     ///   about `b` by the angle from the direction of `a` to the direction of `pa`. Then the translation of the base
     ///   point of `a` onto the line `pa` along its normal, and of `b` along the direction of `pa`.
+    /// - A pair of points and a pair of lines (`points_and_lines`, 0xb20290, which does not call 0xb1f830): with
+    ///   `rotate`, a rotation about `a` by the angle from the direction of `b` to the direction of `pb`. Then the
+    ///   translation `pa − a`. The test: T moves the base point of `b` to a distance from the line `pb` (the absolute
+    ///   cross product with the direction of `pb`) that is less than the linear resolution. Measured with `gdb` (the
+    ///   transforms of all calls agree to the bit) in `gen_1961_30`, `cad_17654_30`, and `cad_3348_30`, each time with
+    ///   `rotate`.
     /// - One pair of points (`one_pair_points`, 0xb20110): the translation `pa − a`.
     /// - One pair of lines (`one_pair_lines`, 0xb204b0 and 0xb1f900): with `rotate`, a rotation about the base point of
     ///   `a`. Then the translation of that base point onto the line `pa` along its normal.
     ///
     /// # Panics
     ///
-    /// For a circle, a point with a pair of lines, two pairs of lines, and the other types (task B.5).
+    /// For a circle, a point with a pair of lines and no rotation, two pairs of lines, and the other types (task B.5).
     #[must_use]
     pub fn gm_align(
         &self,
@@ -302,6 +308,24 @@ impl<F: Application> System<F> {
                 t.then_translate(q1 - p1);
                 let moved = t.apply_with_tolerance(p2, r.relative);
                 (t, r.linear > (moved - q2).length())
+            }
+            (GeometryKind::POINT, Some(GeometryKind::LINE)) => {
+                let (b, pb) = other.expect("the second pair");
+                let p = self.bond_geometry(a).value(&view);
+                let q = self.bond_geometry(pa).value(&view);
+                let (gb, gpb) = (self.bond_geometry(b), self.bond_geometry(pb));
+                let db = gb.line_direction(&view, true, true);
+                let dpb = gpb.line_direction(&view, true, true);
+                if !rotate {
+                    not_ported("points_and_lines of DCM2_gm_align with no rotation", 0xb2_0290);
+                }
+                let dot = dpb.dot(db);
+                let cross = dpb.cross(db);
+                t.then_rotate_composed(p, cross, dot, r.linear, r.angular, r.relative);
+                t.then_translate(q - p);
+                let base = t.apply_with_tolerance(gb.line_base_point(&view), r.relative);
+                let offset = (base - gpb.line_base_point(&view)).cross(dpb);
+                (t, r.linear > offset.abs())
             }
             (GeometryKind::LINE, None) => {
                 let (ga, gp) = (self.bond_geometry(a), self.bond_geometry(pa));
@@ -711,6 +735,31 @@ mod tests {
             (t.c.abs() < 1.0e-12) && (t.s.abs() - 1.0).abs() < 1.0e-12,
             "a quarter turn: {t:?}"
         );
+    }
+
+    #[test]
+    fn points_and_lines_turn_about_the_point_and_test_the_line_pair() {
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 1.0], [1.0, 0.0]),
+            Shape::Line([-1.0, 3.0], [0.0, 1.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        // A quarter turn about the point (1, 0) and the move onto (0, 3) put the line y = 1 onto the line x = -1.
+        let (t, aligned) = s.gm_align(g[0], g[1], Some((g[2], g[3])), true);
+        assert!(aligned, "{t:?}");
+        assert!((t.apply(Vec2::new(1.0, 0.0)) - Vec2::new(0.0, 3.0)).length() < 1.0e-12);
+        assert!((t.c.abs() < 1.0e-12) && (t.s.abs() - 1.0).abs() < 1.0e-12, "{t:?}");
+        // A line pair at a different distance from the points gives no alignment.
+        let shapes = [
+            Shape::Point([1.0, 0.0]),
+            Shape::Point([0.0, 3.0]),
+            Shape::Line([1.0, 2.0], [1.0, 0.0]),
+            Shape::Line([-1.0, 3.0], [0.0, 1.0]),
+        ];
+        let (s, g) = free_shapes(&shapes);
+        assert!(!s.gm_align(g[0], g[1], Some((g[2], g[3])), true).1);
     }
 
     #[test]
