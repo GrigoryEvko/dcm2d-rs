@@ -137,14 +137,14 @@ fn the_direction_of_a_bond_follows_the_passive_states_and_the_fixed_ends() {
 fn enter_lc_subdiag_rejects_a_fixed_or_not_consistent_root() {
     let (mut s, [a, _, c], _) = o4();
     let mut lc = LastChance::new(a);
-    assert!(!s.enter_lc_subdiag(a, &mut lc));
+    assert!(!s.enter_lc_subdiag(a, &mut lc, true));
     s.g_nodes[c].s_status = [6; 3];
     let mut lc = LastChance::new(c);
-    assert!(!s.enter_lc_subdiag(c, &mut lc));
+    assert!(!s.enter_lc_subdiag(c, &mut lc, true));
     assert!(lc.members.is_empty());
     // A flagged node gives `true` with no push.
     lc.flagged_g.push(c);
-    assert!(s.enter_lc_subdiag(c, &mut lc));
+    assert!(s.enter_lc_subdiag(c, &mut lc, true));
     assert!(lc.members.is_empty());
 }
 
@@ -187,7 +187,7 @@ fn a_root_of_a_different_class_stops() {
     let (mut s, [a, _, c], _) = o4();
     s.g_nodes[c].part_parent = Some(a);
     let mut lc = LastChance::new(c);
-    let _ = s.enter_lc_subdiag(c, &mut lc);
+    let _ = s.enter_lc_subdiag(c, &mut lc, true);
 }
 
 #[test]
@@ -203,7 +203,7 @@ fn a_dragged_root_stops() {
         pos_only_allowed: false,
     });
     let mut lc = LastChance::new(c);
-    let _ = s.enter_lc_subdiag(c, &mut lc);
+    let _ = s.enter_lc_subdiag(c, &mut lc, true);
 }
 
 #[test]
@@ -253,4 +253,134 @@ fn a_dragged_node_with_no_partner_and_no_bit_23_stops() {
     s.init_drag(c, 2);
     s.set_drag_status(c, 3);
     let _ = s.lc_being_dragged(c);
+}
+
+/// The square of the split-off tests after its two-point split, with each geometry node and each child in the
+/// resolved list, as in step 633 of `x2_comsol_polygon`. The marker is at the head of the resolved list.
+fn split_square_in_resolved() -> (System<TestApp>, Id<GNode>) {
+    use crate::system::split::SplitKind;
+    use crate::system::split_off::tests::{split_square, square};
+
+    let (mut s, p) = square();
+    let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
+    let resolved = s.partitions[s.main].resolved;
+    let nodes: Vec<Id<GNode>> = s.g_nodes.iter().map(|(g, _)| g).collect();
+    for g in nodes {
+        if g != marker && !s.is_split_marker(g) {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+    }
+    (s, marker)
+}
+
+#[test]
+fn add_internal_bonds_skips_the_renormalised_d_nodes_and_the_two_point_marker_of_a_split() {
+    let (s, marker) = split_square_in_resolved();
+    let m = s.split_nodes.markers[&marker];
+    // Slot 82 is true for the split d node, and its ends are of the types that the walk reads.
+    assert!(s.d_directed(m.split));
+    assert!(s.lc_split_marker(marker));
+    let resolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[s.main].resolved);
+    assert!(resolved.contains(&marker) && resolved.contains(&m.a) && resolved.contains(&m.b));
+    assert_eq!(s.lc_original_set(m.a), None);
+    s.lc_add_internal_bonds(s.main);
+}
+
+#[test]
+fn add_internal_bonds_skips_the_one_point_marker_of_a_bowtie() {
+    use crate::system::split_one_point::tests::{bowtie, bowtie_split};
+
+    let (mut s, p) = bowtie();
+    let mut split = bowtie_split(&mut s, p);
+    s.split_off_components(&mut split, &mut crate::system::split::SplitFlags::default());
+    let marker = *s
+        .split_nodes
+        .one_point_markers
+        .keys()
+        .next()
+        .expect("a one-point marker");
+    assert!(s.lc_split_marker(marker));
+    let resolved = s.partitions[s.main].resolved;
+    assert!(nodes_of(&s.g_nodes, &s.g_lists, resolved).contains(&marker));
+    s.lc_add_internal_bonds(s.main);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_two_point_marker::enter_lc_subdiag (0x6711c0) comes with task N.6")]
+fn a_two_point_marker_root_stops() {
+    let (s, marker) = split_square_in_resolved();
+    let mut lc = LastChance::new(marker);
+    let _ = s.enter_lc_subdiag(marker, &mut lc, true);
+}
+
+/// The model o4 with a resolved set r whose supports are the bonds of c to a and to b, as the set root of step 633
+/// of `x2_comsol_polygon`.
+fn o4_with_a_set_root() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+    use crate::system::sets::resolved::SetData;
+
+    let (mut s, [.., c], [d1, d2]) = o4();
+    let r = add(&mut s, 9, Shape::Point([0.0, 0.0]));
+    let supports = [d1, d2].map(|d| s.d_nodes[d].bonds[1]).to_vec();
+    assert!(supports.iter().all(|&h| s.bonds[h].g_node == c));
+    s.g_nodes[r].set = Some(Box::new(SetData {
+        supports,
+        set_type: 1,
+        kind: 0,
+        variable: None,
+        equal_distances: false,
+        kind_2: false,
+    }));
+    (s, r, c)
+}
+
+#[test]
+fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
+    let (s, r, c) = o4_with_a_set_root();
+    let mut lc = LastChance::new(r);
+    assert_eq!(lc.seed, r);
+    assert!(s.enter_lc_subdiag(r, &mut lc, true));
+    // The second support has the same node, which has the flag: no second push.
+    assert_eq!(lc.members, [c]);
+    assert_eq!(lc.seed, c);
+    assert!(s.lc_a_resolved_set(r) && !s.lc_a_resolved_set(c));
+}
+
+#[test]
+#[should_panic(expected = "DCM2_last_chance_subdiag::collect after add_supports (0x67b623)")]
+fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
+    let (s, r, _) = o4_with_a_set_root();
+    let mut lc = LastChance::new(r);
+    let _ = s.lc_collect(s.main, &mut lc);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_resolved_set::enter_lc_subdiag of a set with no support (0x670c70)")]
+fn a_resolved_set_root_with_no_support_stops() {
+    let (mut s, r, _) = o4_with_a_set_root();
+    s.g_nodes[r].set.as_mut().expect("a set").supports.clear();
+    let mut lc = LastChance::new(r);
+    let _ = s.enter_lc_subdiag(r, &mut lc, true);
+}
+
+#[test]
+fn a_renormalised_d_node_goes_onto_its_own_stack() {
+    let (s, marker) = split_square_in_resolved();
+    let d = s.split_nodes.markers[&marker].split;
+    let mut lc = LastChance::new(marker);
+    assert!(s.lc_d_stack_as_support(s.main, d, &mut lc));
+    assert_eq!(lc.renormalised, [d]);
+    assert!(lc.dimensions.is_empty() && lc.added && lc.flagged_d == [d]);
+    // A second visit finds the flag and pushes nothing.
+    assert!(s.lc_d_stack_as_support(s.main, d, &mut lc));
+    assert_eq!(lc.renormalised, [d]);
+}
+
+#[test]
+fn a_dragged_split_child_is_not_being_dragged() {
+    let (mut s, marker) = split_square_in_resolved();
+    let child = s.split_nodes.markers[&marker].a;
+    assert!(s.split_parent(child).is_some());
+    s.init_drag(child, 2);
+    s.set_drag_status(child, 3);
+    assert!(!s.lc_being_dragged(child));
 }

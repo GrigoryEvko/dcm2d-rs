@@ -15,6 +15,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use dcm_frustum::app::Application;
 
+use super::failure::rig::geometries_perpendicular;
 use super::nodes::{Bond, DNode, FixedState, GNode, Geometry};
 use super::split::{ComponentId, EdgeId, Split, SplitFlags, SplitKind, VertexId};
 use super::split_one_point::OnePointMarker;
@@ -480,7 +481,8 @@ impl<F: Application> System<F> {
     ///    `equivalence`, with a type that is not 12, with no third node (+304), and with `b` at its other end gives the
     ///    type of its d node. The walk covers all bonds of the list.
     /// 2. Else (`LABEL_23`): with `translation` and two points or circles, 43.
-    /// 3. `LABEL_28`: two lines come with task B.5. For each other pair, `c` and then `other`, if its split-off type
+    /// 3. `LABEL_28`: two lines give [`Self::split_two_lines_bond_type`]. For each other pair, `c` and then `other`, if
+    ///    its split-off type
     ///    (+1116) is 0, gets [`Self::split_direct_type`]. The first d node that the calls find gives the result. If its
     ///    first bond and its second bond have ends that are splitting equivalent to `a` and `b`, a COINCIDENT gives 6,
     ///    except between a point and a circle. Each other type gives 0.
@@ -496,8 +498,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two lines, and for the branches that no scenario measured: a d node of `direct_type` whose ends are not
-    /// equivalent to `a` and `b`, and a COINCIDENT of `direct_type` between a point and a circle.
+    /// For the branches that no scenario measured: a d node of `direct_type` whose ends are not equivalent to `a` and
+    /// `b`, and a COINCIDENT of `direct_type` between a point and a circle. Also where
+    /// [`Self::split_two_lines_bond_type`] panics.
     #[must_use]
     pub fn split_virtual_bond_type(
         &self,
@@ -509,7 +512,8 @@ impl<F: Application> System<F> {
         b: Id<GNode>,
     ) -> i32 {
         let round = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 0 | 2 | 12);
-        if self.split_bond_end_fixed(a) && self.split_bond_end_fixed(b) {
+        let fixed = self.split_bond_end_fixed(a) && self.split_bond_end_fixed(b);
+        if fixed {
             if translation && round(a) && round(b) {
                 return TRANSLATION_BOND;
             }
@@ -530,7 +534,7 @@ impl<F: Application> System<F> {
             return TRANSLATION_BOND;
         }
         if self.geometry(a).kind == GeometryKind::LINE && self.geometry(b).kind == GeometryKind::LINE {
-            not_ported("virtual_bond_type of two lines", 0x9b_eff0);
+            return self.split_two_lines_bond_type(fixed, a, b);
         }
         let direct = [c, other]
             .into_iter()
@@ -562,6 +566,63 @@ impl<F: Application> System<F> {
             );
         }
         ConstraintKind::COINCIDENT.0
+    }
+
+    /// The two lines `a` and `b` of `virtual_bond_type` (0x9beff0, decompiled lines 177 thru 223): the type 1 (ANGLE),
+    /// or 5 (PERPENDICULAR) for two perpendicular lines. `fixed` is `true` if the two ends are fixed
+    /// (`split_bond_end_fixed`). O(k) in the classes of the direction table.
+    ///
+    /// 1. With `use_type_classes` (the manager globals byte +16, option 1038100, or option 10510 more than 0): a
+    ///    class of the direction table (the types tables of the active tt of the global data of `a`, +272, then +16)
+    ///    with the state 5 (`DCM2_types_table::includes_contradiction`, 0xb35ba0) gives 1.
+    /// 2. With `fixed`: `DCM2_geometries_perpendicular` (0x5c0160) of the geometries of the originals (slot 62) of
+    ///    `a` and `b`, with the angular resolution (+96 of the manager globals). Else the parallel classes
+    ///    (`DCM2_g_node::perpendicular`, 0x48d0d0). Perpendicular lines give 5, and the other lines give 1.
+    ///
+    /// Measured with `gdb`, with `includes_contradiction` 0 if no other value is given:
+    ///
+    /// - `cad_5829_30` (the fourth `DCM_re_evaluate`): a free line and a fixed line, `DCM2_g_node::perpendicular`
+    ///   gives 0, and the result is 1. Two fixed lines, `DCM2_geometries_perpendicular` gives 0, and the result is 1.
+    /// - `cad_4965_30`: a fixed line and a free line, `DCM2_g_node::perpendicular` gives 1, and the result is 5.
+    /// - `cad_1458_30`: a fixed line and a frozen line, `DCM2_geometries_perpendicular` gives 1, and the result is 5.
+    /// - `cad_5180_30` (the sixth and the seventh `DCM_re_evaluate`): `includes_contradiction` gives 1, and the result
+    ///   is 1 with no test of the perpendicular lines.
+    ///
+    /// # Panics
+    ///
+    /// Without `use_type_classes`, because no scenario measured that branch. Also if the types tables are not complete
+    /// ([`TypeClasses::classes_of`]).
+    ///
+    /// [`TypeClasses::classes_of`]: super::type_classes::TypeClasses::classes_of
+    #[must_use]
+    pub fn split_two_lines_bond_type(&self, fixed: bool, a: Id<GNode>, b: Id<GNode>) -> i32 {
+        if !self.use_type_classes() {
+            not_ported("virtual_bond_type of two lines without use_type_classes", 0x9b_f41a);
+        }
+        let p = self.partition_of(a);
+        let classes = &self.type_classes;
+        let contradiction = classes
+            .classes_of(p, self.active_tt(p), 0)
+            .into_iter()
+            .any(|c| classes.class(c).includes_contradiction());
+        if contradiction {
+            return ConstraintKind::ANGLE.0;
+        }
+        let perpendicular = if fixed {
+            let view = self.bond_globals().view;
+            let (ga, gb) = (
+                self.bond_geometry(self.split_original(a)),
+                self.bond_geometry(self.split_original(b)),
+            );
+            geometries_perpendicular(&ga, &gb, self.globals.resolutions.angular, &view)
+        } else {
+            self.perpendicular(a, b)
+        };
+        if perpendicular {
+            ConstraintKind::PERPENDICULAR.0
+        } else {
+            ConstraintKind::ANGLE.0
+        }
     }
 
     /// `DCM2_split_component::two_point_splittable(translation, flag)` (0x9bf4f0) of the component `c`. O(e + n) in
@@ -2398,6 +2459,35 @@ pub(crate) mod tests {
         s.split_off_components(&mut split, &mut SplitFlags::default());
         let &marker = split.markers.last().expect("a marker");
         (split, marker)
+    }
+
+    /// Three lines: the line 1 along x, the line 2 along y, and the line 3 along x at y = 1.
+    fn three_lines() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [0.0, 1.0])),
+            (3, Shape::Line([0.0, 1.0], [1.0, 0.0])),
+        ]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"));
+        (s, g)
+    }
+
+    #[test]
+    fn two_lines_give_an_angle_or_a_perpendicular() {
+        let (mut s, [l1, l2, l3]) = three_lines();
+        let (angle, perpendicular) = (ConstraintKind::ANGLE.0, ConstraintKind::PERPENDICULAR.0);
+        // Free lines read the parallel classes (+148): the class c and the class −c are perpendicular.
+        assert_eq!(s.split_two_lines_bond_type(false, l1, l2), angle);
+        s.g_nodes[l1].classes[0] = 3;
+        s.g_nodes[l2].classes[0] = -3;
+        assert_eq!(s.split_two_lines_bond_type(false, l1, l2), perpendicular);
+        assert_eq!(s.split_two_lines_bond_type(false, l1, l3), angle);
+        // Fixed lines read the directions of the geometries, not the classes.
+        s.g_nodes[l2].classes[0] = 0;
+        assert_eq!(s.split_two_lines_bond_type(true, l1, l2), perpendicular);
+        assert_eq!(s.split_two_lines_bond_type(true, l1, l3), angle);
     }
 
     #[test]
