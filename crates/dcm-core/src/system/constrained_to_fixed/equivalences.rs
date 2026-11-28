@@ -1,0 +1,334 @@
+//! The equivalence propagation of `DCM2_constrained_to_fixed`: `solve_equivalences` (0x4ef4e0),
+//! `solve_equivalences_matching` (0x4e03a0 for a list, 0x4da750 for one node), `solve_equiv_match` (0x4da120 and
+//! 0x4d9910), and the `make_*` functions that move a geometry onto its equivalent.
+//!
+//! `solve_equiv_match(g, type, make, comp)` walks the bonds of the bond type from `g`. Each free partner that is not
+//! visited moves onto `g` (`make`), gets the component, and continues the walk. Each d node of a walk that gives a
+//! result gets the used mark. The visited flag of the original is one `DCM2_flag` for each call of
+//! `solve_equivalences_matching`: here a set of the nodes.
+
+use std::collections::HashSet;
+
+use super::{Ctf, bond_type, comp, not_ported};
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
+use crate::model::transform::Transform2d;
+use crate::numeric::identity::ParallelMode;
+use crate::system::System;
+use crate::system::nodes::{DNode, FixedState, GNode};
+use dcm_frustum::app::Application;
+
+/// The type bits of the set nodes (`0x4000380`): the scalable sets and the sets
+const SET_TYPE_BITS: u32 = 0x400_0380;
+
+/// The type bits of the geometries that `appropriate_g_type` (0x4d1f40) rejects for each bond type (`0xA703800`)
+const NOT_EQUIVALENT_TYPE_BITS: u32 = 0xA70_3800;
+
+/// The type bits of the geometries (`0xF047F`), as in the test of `prune_redundant_constraints` (0x4fa190) before
+/// `analyse_node`
+const GEOMETRY_TYPE_BITS: u32 = 0xF_047F;
+
+/// The type bits of the geometries with a position (`0xF847F`): the centre of the rotation of `make_perpendicular`
+const POSITION_TYPE_BITS: u32 = 0xF_847F;
+
+/// The manager globals byte +235: the constructor (0x5a6ba0) writes 1 (the byte 3 of `xmmword_B98680` at +232, the
+/// store at 0x5a6c61), and no writer of the byte is known. Measured: 1 in the analyses of the seeds 1737 (the profile
+/// `comsol`) and 14004 (the profile `cad`).
+pub(super) const RIGID_DIMENSIONS: bool = true;
+
+/// The key of option 1038100 (`FX2D_BEHAVIOUR`)
+const X2D_BEHAVIOUR: i32 = 1_038_100;
+
+/// Bit 0 of the flag word +296 of a d node: an identity
+const D_IDENTITY: u32 = 1;
+
+/// The function that moves a free geometry onto its equivalent: the member function pointer of
+/// `solve_equivalences_matching`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Make {
+    /// `make_identical` (0x4cee60): `DCM2_gm_make_identical`
+    Identical,
+    /// `make_concentric` (0x4cead0): `DCM2_gm_make_concentric`
+    Concentric,
+    /// `make_angled` (0x4d4d50): `DCM2_gm_make_parallel` or `DCM2_gm_make_perpendicular`
+    Angled,
+    /// `make_radii_equal` (0x4cec00)
+    RadiiEqual,
+    /// `make_major_radii_equal` (0x4ce9a0)
+    MajorRadiiEqual,
+    /// `make_minor_radii_equal` (0x4ced30)
+    MinorRadiiEqual,
+}
+
+/// The six calls of `solve_equivalences(list, a2)` (0x4ef4e0): the bond type, the make function, and the component.
+const EQUIVALENCES: [(u32, Make, i32); 6] = [
+    (bond_type::IDENTICAL, Make::Identical, comp::ALL),
+    (bond_type::CONCENTRIC, Make::Concentric, comp::CENTRE),
+    (bond_type::ANGLED, Make::Angled, comp::DIRECTION),
+    (bond_type::RADII, Make::RadiiEqual, comp::RADIUS),
+    (bond_type::MAJOR_RADII, Make::MajorRadiiEqual, comp::MAJOR),
+    (bond_type::MINOR_RADII, Make::MinorRadiiEqual, comp::MINOR),
+];
+
+impl<F: Application> System<F> {
+    /// `solve_equivalences(unknown_list, a2)` (0x4ef4e0): `solve_equivalences_matching` of the list for each bond
+    /// type, then `solve_parameter_values(list)` (0x4ef410). O(n · b).
+    ///
+    /// # Panics
+    ///
+    /// For the paths that come with task K.3: a set node, and `solve_parameter_values` of a fixed node that is not a
+    /// point, a line, or a circle.
+    pub(super) fn ctf_solve_equivalences(&mut self, ctf: &Ctf, a2: bool) {
+        for (kind, make, component) in EQUIVALENCES {
+            self.ctf_matching_list(ctf, kind, make, component, a2);
+        }
+        // `solve_parameter_values(list)`: a fixed node with slot 279 (`star_node`) or slot 287 (`t_value_g_node`)
+        // gets the values of its parameters. The base slots of the geometries (the type bits 0xF047F) give null:
+        // measured for points, lines, and circles in the generated models, for an ellipse in
+        // `b3_point_ellipse_distance`, and for the fixed nodes of `e2_p_node_term` (no call at 0x4ef450).
+        for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
+            let geometry = self.geometry(g);
+            if self.g_nodes[g].fixed == FixedState::FIXED
+                && (geometry.type_bit & GEOMETRY_TYPE_BITS == 0 || geometry.kind == GeometryKind::T_NODE)
+            {
+                not_ported(
+                    "solve_parameter_values of a fixed node that is not a geometry",
+                    0x4e_f48c,
+                );
+            }
+        }
+    }
+
+    /// `solve_equivalences_matching(list, type, make, comp, a5)` (0x4e03a0): from each node of the list that is fixed
+    /// (or each node with `a5`), `solve_equiv_match`. One visited set serves all the nodes. O(n · b).
+    fn ctf_matching_list(&mut self, ctf: &Ctf, kind: u32, make: Make, component: i32, a5: bool) {
+        let mut visited = HashSet::new();
+        for g in nodes_of(&self.g_nodes, &self.g_lists, ctf.unknown) {
+            if self.geometry(g).type_bit & SET_TYPE_BITS != 0 {
+                not_ported("solve_equivalences_matching of a set node", 0x4e_0440);
+            }
+            if self.unmovable(g) && self.being_dragged_directly(g, false) {
+                continue;
+            }
+            // `my_set(g)` is null for each node of the port.
+            if self.ctf_appropriate_g_type(g, kind) && (a5 || self.g_nodes[g].fixed == FixedState::FIXED) {
+                self.ctf_equiv_match(g, kind, make, component, &mut visited, None, None);
+            }
+        }
+    }
+
+    /// `solve_equiv_match(g, type, make, comp, flag, visited, stack, d)` (0x4da120, and 0x4d9910 with the same body):
+    /// the walk of the bonds of the bond type from `g`. The result is 1 if a node of the walk gets the component.
+    /// O(b) in the bonds of the walk.
+    ///
+    /// 1. A visited node gives 0. Else it becomes visited.
+    /// 2. If its integer +48 has the component, the result is 0. Else the result is 1, the node goes on `stack` (if
+    ///    there is one), and its integer gets the component. `my_set(g)` is null for each node of the port.
+    /// 3. Each of the active bonds, from the head, except the bond of `d`: an ANGLE carries the bond type 3 only if it
+    ///    is rigid (with the manager globals byte +235) or has the property bit 3. The other d nodes carry the bond
+    ///    types of their property bits (+284). A directed `g` and a PARALLEL or a PERPENDICULAR need
+    ///    `alignment_specified(g, partner, d is not a PERPENDICULAR)`. A partner that is not visited and is free
+    ///    moves onto `g` (`make`), and the walk continues from it. A walk with a result marks its d node.
+    #[allow(clippy::too_many_arguments)]
+    fn ctf_equiv_match(
+        &mut self,
+        g: Id<GNode>,
+        kind: u32,
+        make: Make,
+        component: i32,
+        visited: &mut HashSet<Id<GNode>>,
+        mut stack: Option<&mut Vec<Id<GNode>>>,
+        d: Option<Id<DNode>>,
+    ) -> bool {
+        if !visited.insert(g) {
+            return false;
+        }
+        let number = self.g_nodes[g].number;
+        let mut result = number & component == 0;
+        if result && let Some(stack) = stack.as_deref_mut() {
+            stack.push(g);
+        }
+        self.g_nodes[g].number = number | component;
+        for h in self.active_bonds(g) {
+            let e = self.bonds[h].d_node;
+            if Some(e) == d {
+                continue;
+            }
+            let node = &self.d_nodes[e];
+            let carries = if node.kind == ConstraintKind::ANGLE {
+                kind == bond_type::ANGLED && ((RIGID_DIMENSIONS && node.rigid) || node.properties & 8 != 0)
+            } else {
+                (node.properties >> kind) & 1 != 0
+            };
+            if !carries {
+                continue;
+            }
+            let partner = self.other_node(h);
+            let angular = matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR);
+            if self.directed(g)
+                && angular
+                && !self.ctf_alignment_specified(g, partner, node.kind != ConstraintKind::PERPENDICULAR)
+            {
+                continue;
+            }
+            if visited.contains(&partner) {
+                continue;
+            }
+            if self.g_nodes[partner].fixed != FixedState::FIXED {
+                if self.g_nodes[partner].equal_size.is_some() {
+                    not_ported("DCM2_equal_scalar::set_size in solve_equiv_match", 0x4d_a4c5);
+                }
+                self.ctf_make(make, h, partner, g);
+            }
+            if self.ctf_equiv_match(partner, kind, make, component, visited, stack.as_deref_mut(), Some(e)) {
+                result = true;
+                self.ctf_mark_used(e);
+            }
+        }
+        result
+    }
+
+    /// `appropriate_g_type(g, type)` (0x4d1f40, and the parts 0x4cdab0 and 0x4ccd20): `true` if the bond type can
+    /// move the geometry of `g`. O(1).
+    ///
+    /// A set node, and an unmovable node that the drag moves directly, give `false`. An equal size node gives `true`
+    /// only for the identity. Else the type bits 0xA703800 give `false`, and the bond type selects: 0 and the identity
+    /// give `true`, a CONCENTRIC needs a point, a circle, or an ellipse, the bond type 3 needs an angular geometry,
+    /// the equal radii need a circle, and the two equal ellipse radii need an ellipse.
+    ///
+    /// # Panics
+    ///
+    /// For a t node and for a t value node (slot 287): task K.3.
+    pub(super) fn ctf_appropriate_g_type(&self, g: Id<GNode>, kind: u32) -> bool {
+        let geometry = self.geometry(g);
+        if geometry.type_bit & SET_TYPE_BITS != 0 || (self.unmovable(g) && self.being_dragged_directly(g, false)) {
+            return false;
+        }
+        if geometry.kind == GeometryKind::T_NODE {
+            not_ported("appropriate_g_type of a t node", 0x4d_1f8e);
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            return kind == bond_type::IDENTICAL;
+        }
+        if geometry.type_bit & NOT_EQUIVALENT_TYPE_BITS != 0 {
+            return false;
+        }
+        let t = geometry.kind;
+        match kind {
+            0 | bond_type::IDENTICAL => true,
+            bond_type::CONCENTRIC => {
+                t == GeometryKind::POINT || t == GeometryKind::CIRCLE || t == GeometryKind::ELLIPSE
+            }
+            bond_type::ANGLED => self.an_angular_geometry(g),
+            bond_type::RADII => t == GeometryKind::CIRCLE,
+            bond_type::MAJOR_RADII | bond_type::MINOR_RADII => t == GeometryKind::ELLIPSE,
+            _ => false,
+        }
+    }
+
+    /// `alignment_specified(g1, g2, perpendicular)` (0x4d9830): `true` if the alignment of the two directions is
+    /// known. O(1).
+    ///
+    /// The same node, or a relative alignment that is not 0, gives `true`. Else the partition object +3280 or the
+    /// option 1038100 gives `false`. Else the result is `true` if the two geometries are not perpendicular (or not
+    /// parallel), with the manager resolutions +88 and +96.
+    ///
+    /// # Panics
+    ///
+    /// For the partition object +3280 and for the option 1038100 (task K.3).
+    pub(super) fn ctf_alignment_specified(&self, g1: Id<GNode>, g2: Id<GNode>, perpendicular: bool) -> bool {
+        if g1 == g2 {
+            return true;
+        }
+        let p = self.partition_of(g1);
+        let tt = u8::try_from(self.partitions[p].global_data.types_table).unwrap_or(0);
+        if self
+            .relative_alignment(p, tt, g1, g2)
+            .unwrap_or_else(|e| panic!("relative_alignment of alignment_specified (0x4d9830): {e}"))
+            != 0
+        {
+            return true;
+        }
+        if self.globals.options.flag(X2D_BEHAVIOUR) {
+            not_ported("alignment_specified with the option 1038100", 0x4d_98a4);
+        }
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let aligned = if perpendicular {
+            crate::system::failure::rig::geometries_perpendicular(&a, &b, angular, &view)
+        } else {
+            crate::system::failure::rig::geometries_parallel(&a, &b, angular, &view)
+        };
+        !aligned
+    }
+
+    /// The make functions of the walk (the member function pointer `make(h, g, source)`): move the free geometry of
+    /// `g` onto the geometry of `source`. Without "use best code" and t nodes, `transforming` (0x4d4c20) does nothing.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the equal radii and for a rigid ANGLE: task K.3.
+    fn ctf_make(&mut self, make: Make, h: Id<crate::system::nodes::Bond>, g: Id<GNode>, source: Id<GNode>) {
+        match make {
+            Make::Identical => self.gm_make_identical(g, source),
+            Make::Concentric => {
+                // `DCM2_gm_make_concentric(g, source)` (0x5c6d10) with `DCM2_t_make_concentric` (0xb1f370): T moves g
+                // by c2 − c1, with c1 and c2 the positions (slot 169 with `true`, in this order) of g and source in the
+                // present view. Then geometry slot 38 applies T.
+                let view = self.bond_globals().view;
+                let c1 = self.bond_geometry(g).value(&view);
+                let c2 = self.bond_geometry(source).value(&view);
+                let mut t = Transform2d::IDENTITY;
+                t.then_translate(c2 - c1);
+                self.gm_transform(g, &t);
+            }
+            Make::Angled => {
+                let d = self.bonds[h].d_node;
+                let node = &self.d_nodes[d];
+                let root = node.circle_roots[1];
+                let mut t = Transform2d::IDENTITY;
+                if node.kind == ConstraintKind::PARALLEL || node.flags & D_IDENTITY != 0 {
+                    self.t_make_parallel(g, source, ParallelMode::Root(root), &mut t);
+                } else if node.kind == ConstraintKind::PERPENDICULAR {
+                    let first = node.bonds[0];
+                    self.ctf_t_make_perpendicular(g, source, root, h != first, &mut t);
+                } else {
+                    not_ported("make_angled of a rigid ANGLE (DCM2_t_l_l_a)", 0x4d_4da6);
+                }
+                self.gm_transform(g, &t);
+            }
+            Make::RadiiEqual => not_ported("make_radii_equal", 0x4c_ec00),
+            Make::MajorRadiiEqual => not_ported("make_major_radii_equal", 0x4c_e9a0),
+            Make::MinorRadiiEqual => not_ported("make_minor_radii_equal", 0x4c_ed30),
+        }
+    }
+
+    /// `DCM2_t_make_perpendicular(a, b, root, a4, T)` (0xb1efc0): turn T after it so that the direction of `a`
+    /// becomes perpendicular to the direction of `b`. O(1).
+    ///
+    /// d2 is the direction of `b` and d1 the direction of `a` (slot 172 with `(true, true)`, in this order). d2
+    /// changes its sign if bit 1 of `root − 1` is the same as `a4`. The centre is the position of `a` (slot 169) for
+    /// the type bits 0xF847F, else the origin. Then `then_rotate(centre, d1 · d2, d1 × d2, L, A, E)` (0xb199c0), as
+    /// in [`System::t_make_perpendicular`].
+    fn ctf_t_make_perpendicular(&self, a: Id<GNode>, b: Id<GNode>, root: i32, a4: bool, t: &mut Transform2d) {
+        let view = self.bond_globals().view;
+        let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+        let mut d2 = gb.direction(&view);
+        let d1 = ga.direction(&view);
+        if (root.wrapping_sub(1) & 2 != 0) == a4 {
+            d2 = -d2;
+        }
+        let centre = if self.geometry(a).type_bit & POSITION_TYPE_BITS != 0 {
+            ga.value(&view)
+        } else {
+            d3u::geom::Vec2::ZERO
+        };
+        let cross = d1.cross(d2);
+        let dot = d1.dot(d2);
+        let r = self.globals.resolutions;
+        t.then_rotate_composed(centre, dot, cross, r.linear, r.angular, r.relative);
+    }
+}
