@@ -123,15 +123,24 @@ impl<F: Application> System<F> {
     ///
     /// An alias parametric seed (`an_alias_parametric`, 0x591380) gets a freedom counter at 0 (the argument a7 of the
     /// walk, 0x6864e8 of `collect_members`). Then the limit of each node of the walk is the sum of the freedoms of
-    /// the members up to that node (step 3 of the walk, `collect_local_subdiagram`).
+    /// the members up to that node (step 3 of the walk, `collect_local_subdiagram`). Only the ellipse seed is
+    /// measured (the generated CAD model of seed 12854).
     ///
     /// # Panics
     ///
-    /// As [`Self::collect_local_data`].
+    /// For an alias parametric seed that is not an ellipse (the types 4 to 6 and 18 to 21, task N.3), and as
+    /// [`Self::collect_local_data`].
     #[must_use]
     pub fn collect_local_data_of_kind(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
+        let alias_parametric = self.an_alias_parametric(seed);
+        assert!(
+            !alias_parametric || self.geometry(seed).kind.0 == 3,
+            "DCM2_g_node::collect_local_subdiagram (0x684c40) of an alias parametric seed of the type {} comes with \
+             task N.3",
+            self.geometry(seed).kind.0
+        );
         let mut data = LocalData::default();
-        let mut counter = self.an_alias_parametric(seed).then_some(0);
+        let mut counter = alias_parametric.then_some(0);
         self.local_walk(seed, seed, &mut data, kind, 0, None, &mut counter)
             .then_some(data)
     }

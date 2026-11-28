@@ -1059,8 +1059,9 @@ mod tests {
 
     #[test]
     fn an_ellipse_is_centre_defined_if_each_active_bond_is_a_concentric() {
-        // Measured with gdb in the generated CAD model of seed 6236: one active CONCENTRIC gives `true` with and
-        // without `one` (the callers 0x406ac0 and 0x406e50).
+        // Measured with gdb in the generated CAD models of seed 6236 (one active CONCENTRIC gives `true` with and
+        // without `one`) and seed 12854 (the active types [2, 6], [2, 4, 6], and [2, 4, 2, 6] give `false` with and
+        // without `one`).
         use dcm_types::enums::DType;
         let mut s = system();
         s.app.shapes.insert(2, Shape::Point([1.0, 0.5]));
