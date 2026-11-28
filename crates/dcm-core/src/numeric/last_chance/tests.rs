@@ -254,3 +254,71 @@ fn a_dragged_node_with_no_partner_and_no_bit_23_stops() {
     s.set_drag_status(c, 3);
     let _ = s.lc_being_dragged(c);
 }
+
+/// The square of the split-off tests after its two-point split, with each geometry node and each child in the
+/// resolved list, as in step 633 of `x2_comsol_polygon`. The marker is at the head of the resolved list.
+fn split_square_in_resolved() -> (System<TestApp>, Id<GNode>) {
+    use crate::system::split::SplitKind;
+    use crate::system::split_off::tests::{split_square, square};
+
+    let (mut s, p) = square();
+    let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
+    let resolved = s.partitions[s.main].resolved;
+    let nodes: Vec<Id<GNode>> = s.g_nodes.iter().map(|(g, _)| g).collect();
+    for g in nodes {
+        if g != marker && !s.is_split_marker(g) {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+    }
+    (s, marker)
+}
+
+#[test]
+fn add_internal_bonds_skips_the_renormalised_d_nodes_and_the_two_point_marker_of_a_split() {
+    let (s, marker) = split_square_in_resolved();
+    let m = s.split_nodes.markers[&marker];
+    // Slot 82 is true for the split d node, and its ends are of the types that the walk reads.
+    assert!(s.d_directed(m.split));
+    assert!(s.lc_split_marker(marker));
+    let resolved = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[s.main].resolved);
+    assert!(resolved.contains(&marker) && resolved.contains(&m.a) && resolved.contains(&m.b));
+    assert_eq!(s.lc_original_set(m.a), None);
+    s.lc_add_internal_bonds(s.main);
+}
+
+#[test]
+fn add_internal_bonds_skips_the_one_point_marker_of_a_bowtie() {
+    use crate::system::split_one_point::tests::{bowtie, bowtie_split};
+
+    let (mut s, p) = bowtie();
+    let mut split = bowtie_split(&mut s, p);
+    s.split_off_components(&mut split, &mut crate::system::split::SplitFlags::default());
+    let marker = *s
+        .split_nodes
+        .one_point_markers
+        .keys()
+        .next()
+        .expect("a one-point marker");
+    assert!(s.lc_split_marker(marker));
+    let resolved = s.partitions[s.main].resolved;
+    assert!(nodes_of(&s.g_nodes, &s.g_lists, resolved).contains(&marker));
+    s.lc_add_internal_bonds(s.main);
+}
+
+#[test]
+#[should_panic(expected = "DCM2_two_point_marker::enter_lc_subdiag (0x6711c0) comes with task N.6")]
+fn a_two_point_marker_root_stops() {
+    let (s, marker) = split_square_in_resolved();
+    let mut lc = LastChance::new(marker);
+    let _ = s.enter_lc_subdiag(marker, &mut lc);
+}
+
+#[test]
+fn a_dragged_split_child_is_not_being_dragged() {
+    let (mut s, marker) = split_square_in_resolved();
+    let child = s.split_nodes.markers[&marker].a;
+    assert!(s.split_parent(child).is_some());
+    s.init_drag(child, 2);
+    s.set_drag_status(child, 3);
+    assert!(!s.lc_being_dragged(child));
+}
