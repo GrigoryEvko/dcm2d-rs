@@ -27,6 +27,18 @@ const END_OF_CHAIN_LIMIT: i32 = 2;
 /// bit t − 15 (0x92029e). The types are 15, 24, 41, 42, 47, 48, 55, 66, 71, 73, 75, 76, and 77.
 const LADDER_SUPPORT_STOP_TYPES: u64 = 0x7508_0103_0C00_0201;
 
+/// The state of a `DCM2_patterned` search (0x7c0470) with no node stack and no star stack.
+struct PatternedSearch {
+    /// The pattern node (+0)
+    pattern: Id<GNode>,
+    /// The identity class (+144) of the target node (+8)
+    target: i32,
+    /// The nodes with the flag of the search (+16)
+    flagged: HashSet<Id<GNode>>,
+    /// The found multiplier (+1116)
+    multiplier: i32,
+}
+
 /// Panic for a path of the original that no scenario reaches.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
     panic!("{function} ({address:#x}) comes with task {task}")
@@ -496,8 +508,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For two lines that are not parallel and have no angle path: the fixed infos of `DCM2_effectively_fixed`
-    /// (0x63ca60) and the test of their directions (0x9205db) come with task B.4. For the search of
-    /// [`Self::ladder_patterned`].
+    /// (0x63ca60) and the test of their directions (0x9205db) come with task B.4.
     fn ladder_pattern_rejects(&self, h: Id<Bond>, externals: &[Id<Bond>]) -> bool {
         let d = self.bonds[h].d_node;
         if self.d_nodes[d].kind.0 != 42 {
@@ -543,22 +554,90 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::patterned(b, pattern, &m, null, null, false)` (0x7c0470) of `a`: the multiplier m if `pattern`
     /// takes `a` to `b`, else `None`. O(1) for two identical nodes.
     ///
-    /// Two nodes with the same identity class (+144, more than 0) give the multiplier 0.
-    ///
-    /// # Panics
-    ///
-    /// For other nodes: the search `DCM2_patterned::find_int` (0x7bf140) comes with task B.4.
+    /// Two nodes with the same identity class (+144, more than 0) give the multiplier 0. Else the search
+    /// `DCM2_patterned::find_int` ([`Self::find_patterned`]) starts at `a` with the multiplier 0, and its flags reset
+    /// at the end.
     fn ladder_patterned(&self, a: Id<GNode>, b: Id<GNode>, pattern: Id<GNode>) -> Option<i32> {
-        let _ = pattern;
         let class = self.g_nodes[a].identity_class;
         if class > 0 && class == self.g_nodes[b].identity_class {
             return Some(0);
         }
-        not_ported(
-            "DCM2_patterned::find_int of DCM2_g_node::patterned in ladder_resolved_set_resolvable",
-            0x7b_f140,
-            "B.4",
-        )
+        let mut search = PatternedSearch {
+            pattern,
+            target: self.g_nodes[b].identity_class,
+            flagged: HashSet::new(),
+            multiplier: 0,
+        };
+        self.find_patterned(&mut search, a, 0, None)
+            .then_some(search.multiplier)
+    }
+
+    /// `DCM2_patterned::find_int(g, m, from)` (0x7bf140) with no node stack, no star stack, and the byte +1112 false:
+    /// `true` if a walk from `g` gets to a node of the identity class of the target. O(n + b) for the nodes of the walk
+    /// and their active bonds.
+    ///
+    /// The walk flags `g`. Then each active bond of `g` (from the head) whose d node is not `from`:
+    ///
+    /// - A bond with no identity bit (bit 0 of +296): a star d node of the type 42 of the pattern (slot 290) with a
+    ///   star partner Q that has no flag. The multiplier of Q is `m` plus slot 293 of the d node (`pattern_multiplier`
+    ///   of `g` and Q). The result is `true` if Q has the identity class of the target, or if the walk from Q gives
+    ///   `true` (the original evaluates the two). With the class, the multiplier of Q is the found multiplier.
+    /// - An identity bond to a node with no flag: the class of the target gives `true` with the multiplier `m`. Else
+    ///   the walk continues from the node with `m`.
+    ///
+    /// The recursion budget of the system (+2672, 76 for each level) is not ported: the walk of a model of the port
+    /// stays far below its 5263 levels. Slot 113 of `g` with a PARALLEL bond skips only the two tests of the types 42
+    /// and 16, which a PARALLEL does not pass.
+    fn find_patterned(&self, search: &mut PatternedSearch, g: Id<GNode>, m: i32, from: Option<Id<DNode>>) -> bool {
+        search.flagged.insert(g);
+        let wanted = search.target;
+        let target = |s: &Self, x: Id<GNode>| {
+            let class = s.g_nodes[x].identity_class;
+            class > 0 && class == wanted
+        };
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from {
+                continue;
+            }
+            if self.d_nodes[d].flags & 1 == 0 {
+                if self.d_nodes[d].kind.0 != 42 || self.pattern_of_pattern_d(d) != search.pattern {
+                    continue;
+                }
+                let star = self.ladder_star(h);
+                let Some(q) = self.star_partner_of(star, g) else {
+                    continue;
+                };
+                if search.flagged.contains(&q) {
+                    continue;
+                }
+                let origin = self
+                    .pattern_star_origin(d)
+                    .expect("a star d node of a pattern star has its PATTERNED d node");
+                let mq = m + self.signed_pattern_multiplier(origin, g, q);
+                let matched = target(self, q);
+                let deeper = self.find_patterned(search, q, mq, Some(d));
+                if matched || deeper {
+                    if matched {
+                        search.multiplier = mq;
+                    }
+                    return true;
+                }
+                continue;
+            }
+            let other = self.other_node(h);
+            if search.flagged.contains(&other) {
+                continue;
+            }
+            if target(self, other) {
+                search.multiplier = m;
+                return true;
+            }
+            if self.find_patterned(search, other, m, Some(d)) {
+                return true;
+            }
+        }
+        false
     }
 
     /// The found byte of `DCM2_angle_on_path(from, to, flags)` (0x918fe0): `true` if a walk from `from` gets to `to`
