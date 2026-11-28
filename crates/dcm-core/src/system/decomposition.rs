@@ -1028,15 +1028,6 @@ mod tests {
         (s, [g[0], g[1], g[2], g[3]])
     }
 
-    /// The message of the panic of `f`.
-    fn panic_text(f: impl FnOnce()) -> String {
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("a panic");
-        stop.downcast_ref::<String>()
-            .cloned()
-            .or_else(|| stop.downcast_ref::<&str>().map(ToString::to_string))
-            .unwrap_or_default()
-    }
-
     #[test]
     fn the_reset_of_the_depth_manager_keeps_the_byte_25() {
         let mut depths = DepthManager {
@@ -1324,12 +1315,12 @@ mod tests {
         let main = s.main;
         assert!(!s.split_reducible(main, true));
         // The movable point 3 starts the split. The pair of the angle lines has a bond component (the split-off type
-        // 0), thus `direct_type` of `virtual_bond_type` stops the port (task B.5).
+        // 0), thus `direct_type` of `virtual_bond_type` gives the type of the renormalised bonds. The test moves the
+        // nodes into the unresolved list by hand, thus the original cannot play this model: the result and the three
+        // markers that stay are the results of the port.
         let (mut s, _) = angle_lines(&[1, 3, 4]);
-        let text = panic_text(|| {
-            s.split_reducible(main, true);
-        });
-        assert!(text.contains("direct_type in virtual_bond_type (0x9b9ca0)"), "{text}");
+        assert!(s.split_reducible(main, true));
+        assert_eq!(s.split_nodes.markers.len(), 3);
     }
 
     #[test]
