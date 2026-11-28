@@ -793,7 +793,7 @@ impl<F: Application> System<F> {
     /// For the other kinds, which [`Self::ladder_types`] does not give: the kinds 1 and 2 (the identity class and the
     /// concentric class), the kind 4 (`shares_offset_tree`, 0x76a180), and the result `false` of the others come with
     /// task B.4.
-    fn equivalent_by_set_kind(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
+    pub(super) fn equivalent_by_set_kind(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) -> bool {
         let (x, y) = (&self.g_nodes[a], &self.g_nodes[b]);
         match kind {
             0 => x.classes[1] != 0 && x.classes[1] == y.classes[1],

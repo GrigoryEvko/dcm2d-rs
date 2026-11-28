@@ -693,57 +693,78 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::self_symmetric(axis, flag, &h)` (slot 261 and `DCM2_g_node_data::self_symmetric`, 0xade9f0):
     /// `Some(h)` if `g` is symmetric to itself about `axis`, with the bond of the test. O(b).
     ///
-    /// A line uses [`Self::line_self_symmetric`], with no bond. A point uses `centre_on_line`
-    /// ([`Self::ladder_centre_on_line`]).
+    /// A line uses [`Self::line_self_symmetric`], with no bond. A point, a circle, and the type 12 use
+    /// `centre_on_line` ([`Self::ladder_centre_on_line`]). The node data of the patterns (the types 16 and 17) is the
+    /// base `DCM2_g_node_data`, whose `default` case gives `false`.
     ///
     /// # Panics
     ///
-    /// For the other types (task B.4), and as [`Self::ladder_centre_on_line`].
+    /// For the other types (task B.4): the ellipse (3) has its own branch, and the node data of a conic (0x308720) and
+    /// of a spline (0x987f50) have their own slot 41. Also as [`Self::ladder_centre_on_line`].
     pub(super) fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
-        match self.geometry(g).kind {
-            GeometryKind::POINT => self.ladder_centre_on_line(g, axis, flag),
-            GeometryKind::LINE => self.line_self_symmetric(g, axis).then_some(None),
+        match self.geometry(g).kind.0 {
+            0 | 2 | 12 => self.ladder_centre_on_line(g, axis, flag),
+            1 => self.line_self_symmetric(g, axis).then_some(None),
+            16 | 17 => None,
             kind => panic!("self_symmetric (0xade9f0) of a ladder side of the type {kind} comes with task B.4"),
         }
     }
 
-    /// `DCM2_g_node::centre_on_line(line, false, &h)` (0xade880) of the point `g`, with `is_centre_on_line`
-    /// (0xade060), for the flag `false` and no t nodes. O(b).
-    ///
-    /// The walk reads the bonds from the head up to the first passive bond. A COINCIDENT to a node without the bit
-    /// 0x8000 of +488 and with the identity class of `line` (more than 0) gives that bond.
+    /// `DCM2_g_node::centre_on_line(line, false, &h)` (0xade880) of `g`, with `is_centre_on_line` (0xade060,
+    /// [`Self::ladder_is_centre_on_line`]) and a new flag, for the flag `false` and no t nodes. O(n + b) for the walk.
     ///
     /// # Panics
     ///
-    /// For the flag `true` (task B.4), and for a bond with the property bit 2 before the first passive bond: the walk
-    /// through such a bond comes with task B.4.
+    /// For the flag `true` (task B.4).
     fn ladder_centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
         assert!(
             !flag,
             "is_centre_on_line (0xade060) with the flag true in a symmetry ladder comes with task B.4"
         );
-        let class = self.g_nodes[line].identity_class;
+        self.ladder_is_centre_on_line(g, line, &mut HashSet::new()).map(Some)
+    }
+
+    /// One node of `is_centre_on_line(g, line, false, &h, flag, stack)` (0xade060) with an out bond. A node in
+    /// `visited` gives `None`, else the node goes into `visited` (the flag of the original). O(n + b) for the n
+    /// nodes and b bonds of the walk.
+    ///
+    /// 1. For a point: the bonds from the head up to the first passive bond (h +52). A COINCIDENT to a node without
+    ///    the bit 0x8000 of +488 and with the identity class of `line` (more than 0) gives that bond. The walk of the
+    ///    t nodes (the pair +80) finds nothing: the bonds of the port have no t node.
+    /// 2. For each other type, the out bond skips the test of the centre (`DCM2_line_intersects_point`).
+    /// 3. Then each bond up to the first passive bond whose d node has the property bit 1 (d +284, the value 2)
+    ///    continues the walk on its other node. The first bond that the walk finds is the result.
+    fn ladder_is_centre_on_line(
+        &self,
+        g: Id<GNode>,
+        line: Id<GNode>,
+        visited: &mut HashSet<Id<GNode>>,
+    ) -> Option<Id<Bond>> {
+        if !visited.insert(g) {
+            return None;
+        }
         let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-        let active = bonds.iter().copied().take_while(|&h| !self.bonds[h].passive);
-        for h in active.clone() {
-            let other = self.other_node(h);
-            let c = self.g_nodes[other].identity_class;
-            if self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
-                && self.g_nodes[other].flags & STOP_FLAG == 0
-                && c > 0
-                && c == class
-            {
-                return Some(Some(h));
+        let active: Vec<Id<Bond>> = bonds.into_iter().take_while(|&h| !self.bonds[h].passive).collect();
+        if self.geometry(g).kind == GeometryKind::POINT {
+            let class = self.g_nodes[line].identity_class;
+            let found = active.iter().copied().find(|&h| {
+                let other = self.other_node(h);
+                let c = self.g_nodes[other].identity_class;
+                self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
+                    && self.g_nodes[other].flags & STOP_FLAG == 0
+                    && c > 0
+                    && c == class
+            });
+            if found.is_some() {
+                return found;
             }
         }
-        for h in active {
-            assert!(
-                self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY == 0,
-                "the walk of is_centre_on_line (0xade060) through a CONCENTRIC property in a symmetry ladder comes \
-                 with task B.4"
-            );
-        }
-        None
+        active.into_iter().find_map(|h| {
+            if self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY == 0 {
+                return None;
+            }
+            self.ladder_is_centre_on_line(self.other_node(h), line, visited)
+        })
     }
 
     /// `DCM2_axis_supported_for_laddering(axis)` (0xa99870). O(1).
@@ -868,6 +889,29 @@ mod tests {
         assert_eq!(s.ladder_self_symmetric(g[4], g[2], false), None);
         assert_eq!(s.symmetry_other_ladder_side(g[3], g[2], &[]), Some((g[3], None)));
         assert_eq!(s.symmetry_other_ladder_side(g[4], g[2], &[]), None);
+    }
+
+    /// A circle with a CONCENTRIC bond (the property bit 1) to a point on the axis is its own side of the ladder,
+    /// with the COINCIDENT bond of the point. A pattern node is never its own side.
+    #[test]
+    fn a_circle_concentric_with_a_point_on_the_axis_is_its_own_side() {
+        let (mut s, g) = mirror();
+        s.app.shapes.insert(6, Shape::Point([3.0, 0.0]));
+        s.app.shapes.insert(7, Shape::Circle([3.0, 0.0], 1.0));
+        s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(12, (DType::Concentric, 0.0));
+        let point = s.add_g(AppPtr::from_addr(6)).unwrap();
+        let circle = s.add_g(AppPtr::from_addr(7)).unwrap();
+        let on_axis = s.add_d(AppPtr::from_addr(11), point, g[2]).expect("a COINCIDENT");
+        let concentric = s.add_d(AppPtr::from_addr(12), circle, point).expect("a CONCENTRIC");
+        s.activate(on_axis);
+        s.activate(concentric);
+        s.g_nodes[g[2]].identity_class = 7;
+        assert_ne!(s.d_nodes[concentric].properties & super::CONCENTRIC_PROPERTY, 0);
+        let bond = s.ladder_self_symmetric(circle, g[2], false).flatten();
+        assert_eq!(bond.map(|h| s.bonds[h].d_node), Some(on_axis));
+        s.geometry_mut(circle).kind = crate::model::kinds::GeometryKind::LINEAR_PATTERN;
+        assert_eq!(s.ladder_self_symmetric(circle, g[2], false), None);
     }
 
     /// The point 1 has one star bond, whose axis is the line 3 and whose partner is the point 2. The point is not on

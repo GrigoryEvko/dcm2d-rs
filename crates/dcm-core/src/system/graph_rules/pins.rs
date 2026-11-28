@@ -282,14 +282,21 @@ impl<F: Application> System<F> {
     ///
     /// Where the search finds a node: task B.4. No scenario gives it.
     fn patterned_to(&self, g: Id<GNode>, pattern: Id<GNode>, m: i32) -> Option<Id<GNode>> {
-        let mut visited = HashSet::new();
-        let found = self.recursive_pattern_find(pattern, m, g, 0, None, &mut visited);
+        let found = self.patterned_to_node(g, pattern, m);
         assert!(
             found.is_none(),
             "the node that DCM2_pattern_search::find (0x80c680) of DCM2_g_node::patterned_to (0x7bf040) finds comes \
              with task B.4"
         );
         found
+    }
+
+    /// The search of `DCM2_g_node::patterned_to(pattern, m)` (0x7bf040) with its result: the node at the multiplier
+    /// `m` from `g`, or `None`. [`Self::recursive_pattern_find`] starts at `g` with the multiplier 0 and a new flag.
+    /// O(b) for the bonds of the nodes that the search walks.
+    pub(crate) fn patterned_to_node(&self, g: Id<GNode>, pattern: Id<GNode>, m: i32) -> Option<Id<GNode>> {
+        let mut visited = HashSet::new();
+        self.recursive_pattern_find(pattern, m, g, 0, None, &mut visited)
     }
 
     /// `DCM2_pattern_search::recursive_find(g, m, exclude)` (0x80c440) with the target `target`. O(b) for the bonds
