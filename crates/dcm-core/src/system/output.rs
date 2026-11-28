@@ -160,39 +160,41 @@ impl<F: Application> System<F> {
     ///
     /// A spline has its own node data function (`DCM2_spline_g_node_data::output_status`, 0x989300): after the base
     /// function, it calls `spline_status(ag)` (frustum slot 53, 0x54de00) if the status of one of its interpolation
-    /// conditions changed. Measured in `cb_spline_status`.
-    ///
-    /// # Panics
-    ///
-    /// For a spline with interpolation conditions: the status of a condition comes with task B.3.
+    /// conditions changed ([`Self::spline_output_status`]). It tests slot 55, but not slot 316, thus a spline that is
+    /// a part child also gets this part. Measured in `cb_spline_status` and `x2_comsol_spline`.
     fn output_all_g_statuses(&mut self, p: Id<Partition>, sel: bool) {
         let partition = &self.partitions[p];
         let lists = [partition.unknown, partition.resolved, partition.unresolved];
         for list in lists {
             for node in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 let g = &self.g_nodes[node];
-                if self.geometries[g.geometry].internal || g.part_parent.is_some() {
+                if self.geometries[g.geometry].internal {
                     continue;
                 }
-                let k = if sel { 0 } else { 1 };
-                let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
-                let (status, under, ag) = (g.status, g.underdefined, self.geometries[g.geometry].app);
-                if old != status && self.is_public_variable(node) {
-                    self.change_v_status(old, status, ag);
-                } else if old != status {
-                    self.change_status(old, status, ag);
+                if g.part_parent.is_none() {
+                    self.output_g_status(node, sel);
                 }
-                self.p_node_list_output_status(node, sel);
-                if old_under != under {
-                    self.change_underdefined_status(old_under, under, ag);
-                }
-                let geometry = &self.geometries[self.g_nodes[node].geometry];
-                assert!(
-                    geometry.spline.as_ref().is_none_or(|s| s.conditions.is_empty()),
-                    "DCM2_spline_g_node_data::output_status (0x989300) of a spline with interpolation conditions \
-                     (DCM2_ic_node::status_changed and the callback spline_status) comes with task B.3"
-                );
+                self.spline_output_status(node, sel);
             }
+        }
+    }
+
+    /// `DCM2_g_node_data::output_status(sel)` (0x5de910) of a node that is not internal and not a part child: the
+    /// callback of the status, the callbacks of the p node list, and the callback of the under-defined status. O(n) in
+    /// the p nodes of the node.
+    fn output_g_status(&self, node: Id<GNode>, sel: bool) {
+        let g = &self.g_nodes[node];
+        let k = if sel { 0 } else { 1 };
+        let (old, old_under) = (g.previous_status[k], g.previous_underdefined[k]);
+        let (status, under, ag) = (g.status, g.underdefined, self.geometries[g.geometry].app);
+        if old != status && self.is_public_variable(node) {
+            self.change_v_status(old, status, ag);
+        } else if old != status {
+            self.change_status(old, status, ag);
+        }
+        self.p_node_list_output_status(node, sel);
+        if old_under != under {
+            self.change_underdefined_status(old_under, under, ag);
         }
     }
 

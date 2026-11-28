@@ -466,13 +466,24 @@ impl<F: Application> System<F> {
 
     /// The help point step of `App_outputter::execute` (0x634fe0, lines 21 and 22): `DCM2_d_node_list::output_help_points`
     /// on the dimension list (+104) and then on the system dimension list (+144) of `p`, each from the head. Each d node
-    /// outputs its end 0, then its end 1 (`DCM2_dimension_data::output`). An end with no help point has no output. O(n)
-    /// in the d nodes. An end with a help vector goes to [`Self::output_vector_end`].
+    /// outputs its end 0, then its end 1 (`DCM2_dimension_data::output`, 0x380020). An end with no help point has no
+    /// output. O(n) in the d nodes. An end with a help vector goes to [`Self::output_vector_end`].
+    ///
+    /// Then, if the data has an object at +136, slot 21 of that object (`set_dimension_point(help, g)`) gets the help
+    /// object (+24) and the geometry (+16) of end 0, then of end 1, for each end with a help object. The slot of a
+    /// `DCM2_dimension` (0x37f5d0) does nothing. The slot of a `DCM2_help_point_dimension` (the virtual thunk 0x3825d0
+    /// of 0x3808b0) gives the help point of the source on the same geometry slot 28
+    /// (`DCM2_help_parameter::set_value(help)`, 0x61aac0): refer to [`Self::help_point_source_update`] with `a2`. `gdb`
+    /// measured the six calls of the first `re_evaluate` of `x2_comsol_spline`, each in the state 4, in the sequence of
+    /// the port: the source of the help point of each implied or interpolation COINCIDENT gets slot 0 = 0.0 and +72 = 2.
+    ///
+    /// The original also tests and sets the bit 3 of the data flags (+120, the output is done), which
+    /// `DCM2_d_node::reset_done_output` (0x3fe1a0) clears. The port does not keep the bit.
     ///
     /// # Panics
     ///
-    /// For an end with a help point and no help object (task G.7), and for the stops of
-    /// [`Self::output_parameter_end`] and [`Self::output_vector_end`].
+    /// For an end with a help point and no help object (task G.7), for a help vector end with a help point of the
+    /// source (task B.3), and for the stops of [`Self::output_parameter_end`] and [`Self::output_vector_end`].
     pub(crate) fn output_help_points(&mut self, p: Id<super::Partition>) {
         let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
         for list in lists {
@@ -488,6 +499,17 @@ impl<F: Application> System<F> {
                             !data.help_points[i],
                             "DCM2_dim_end::output (0x389650) of a help point comes with task G.7"
                         );
+                    }
+                }
+                for i in 0..2 {
+                    let data = &self.d_nodes[d].data;
+                    assert!(
+                        data.vectors[i].is_none() || data.help_point_source[i].is_none(),
+                        "set_dimension_point (0x3808b0) of a help vector end in DCM2_dimension_data::output (0x380020) \
+                         comes with task B.3"
+                    );
+                    if data.parameters[i].is_some() {
+                        self.help_point_source_update(VNode::D(d), i, true);
                     }
                 }
             }
