@@ -735,6 +735,7 @@ mod tests {
     #[test]
     fn a_jiggled_free_control_point_gives_the_bit_of_the_supports_and_no_regenerated_bit() {
         let (mut s, _, g, points) = processed();
+        s.globals.apply_state = ApplyState(0);
         assert_eq!(s.spline_supports_basic_underdef_status(g, false), (0, false));
         for &cp in &points[1..3] {
             s.set_node_status(cp, UNDER_DEF);

@@ -101,6 +101,10 @@ pub struct PlanState {
     /// ladder +32) and the new d node of the rung (the implied d node). `clean_up_nodes` (0x640850) empties the loop
     /// list.
     pub symmetry_ladder_loops: Vec<[Id<super::nodes::DNode>; 2]>,
+    /// The `DCM2_constraint_loop` objects ("zero_diamond") that `impose_coincidents_from_stacks` (0x37bbf0) puts into
+    /// the loop list of the partition (+256): the calls on each loop and the new d node. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub zero_diamond_loops: Vec<super::graph_rules::ZeroDiamondLoop>,
     /// The stack of g nodes of `DCM2_artificially_fixed` (the object at +3216, its stack at +1024), in its read order
     /// from the top. `fix_g_nodes` (0xb42a30) writes it, `unfix_and_resolve` (0xb41720) releases each node and takes
     /// the counted nodes off the top, and `is_this_AF` (0xb41a50) reads it. Refer to [`System::fix_g_nodes`].
@@ -315,6 +319,30 @@ impl<F: Application> System<F> {
     ///
     /// For a fix of `do_fix` with a drag or in the mode 3, which no scenario measured (task K.3).
     pub fn resolve_geometries_with(&mut self, p: Id<Partition>, list: &[Id<GNode>], jiggle: bool) -> bool {
+        self.resolve_geometries_counted(p, list, !list.is_empty(), jiggle)
+    }
+
+    /// `DCM2_idimension_system::resolve_geometries(n, list, 0, false, false)` (0x64f210): the call of `evaluate`
+    /// (0x64f570) and of `re_evaluate_compute` (0x64f940). The list goes only to `prepare_for_resolve`, because the
+    /// third argument (the count of the nodes that `resolve_more` and `unfix_and_resolve` read) is 0. O(n²) in the
+    /// nodes, as [`Self::resolve_geometries`].
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::resolve_geometries_with`] panics.
+    pub fn resolve_geometries_listed(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
+        self.resolve_geometries_counted(p, list, false, false)
+    }
+
+    /// `resolve_geometries(n, list, k, false, jiggle)` (0x64f210), with `counted` for k > 0. Refer to
+    /// [`Self::resolve_geometries_with`]. O(n²) in the nodes.
+    fn resolve_geometries_counted(
+        &mut self,
+        p: Id<Partition>,
+        list: &[Id<GNode>],
+        counted: bool,
+        jiggle: bool,
+    ) -> bool {
         let first = jiggle && !matches!(self.partitions[p].mode, 4 | 5);
         if !self.prepare_for_resolve_with(p, list, first) {
             return false;
@@ -326,10 +354,10 @@ impl<F: Application> System<F> {
         }
         let fixed = !matches!(self.partitions[p].mode, 4 | 5) && self.do_fix(p);
         assert!(
-            !fixed || (list.is_empty() && !self.is_dragging(p) && self.partitions[p].mode != 3),
+            !fixed || (!counted && !self.is_dragging(p) && self.partitions[p].mode != 3),
             "the artificially fixed nodes of do_fix (0xb43ef0) with a drag or in the mode 3 come with task K.3"
         );
-        if !self.resolve_more(p, !fixed && list.is_empty()) {
+        if !self.resolve_more(p, !fixed && !counted) {
             return false;
         }
         if fixed && !self.unfix_artificially_fixed(p, true) {

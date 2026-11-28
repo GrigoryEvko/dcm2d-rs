@@ -465,6 +465,7 @@ mod tests {
     #[test]
     fn the_state_0_keeps_the_transforms_of_the_spline() {
         let (mut s, g, _) = comsol();
+        s.globals.apply_state = ApplyState(0);
         s.geometry_mut(g).slots.slots[0] = translation(9.0, 9.0);
         assert!(s.apply_external_shape_change(g, false, false));
         assert_eq!(s.geometry(g).slots.slots[0], translation(9.0, 9.0));

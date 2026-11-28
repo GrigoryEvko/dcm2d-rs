@@ -498,16 +498,47 @@ calls! {
         mode: i = Enum("DCM_solving_mode")) -> Int;
     /// `DCM_old_re_evaluate_sr(ds, n1, gns, n2)`
     DCM_old_re_evaluate_sr(n1: i = Param::Count, gns: p = Param::Nodes('g'), n2: i = Param::Int) -> Int;
-    /// `DCM_evaluate_partitions(ds, n1, partitions, n2, gns, mode)`: the evaluation of the partitions of the
-    /// application pointers
-    DCM_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Apps, n2: i = Param::Count,
+    /// `DCM_evaluate_partitions(ds, n1, partitions, n2, gns, mode)`: the evaluation of the partitions of the listed
+    /// nodes. The C type of the partition list is `void **`, but `get_active_partitions` (0x6892f0) reads each entry as
+    /// a node (`DCM2_node *`) and asks it for its partition. Thus the list holds g nodes
+    DCM_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Nodes('g'), n2: i = Param::Count,
         gns: p = Param::Nodes('g'), mode: i = Enum("DCM_solving_mode")) -> Int;
-    /// `DCM_re_evaluate_partitions(ds, n1, partitions, n2, gns, n3, mode)`
-    DCM_re_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Apps, n2: i = Param::Count,
+    /// `DCM_re_evaluate_partitions(ds, n1, partitions, n2, gns, n3, mode)`: the partition list as for
+    /// `DCM_evaluate_partitions`
+    DCM_re_evaluate_partitions(n1: i = Param::Count, partitions: p = Param::Nodes('g'), n2: i = Param::Count,
         gns: p = Param::Nodes('g'), n3: i = Param::Int, mode: i = Enum("DCM_solving_mode")) -> Int;
-    /// `DCM_undo_evaluation_partitions(ds, n, partitions, mode)`
-    DCM_undo_evaluation_partitions(n: i = Param::Count, partitions: p = Param::Apps,
+    /// `DCM_undo_evaluation_partitions(ds, n, partitions, mode)`: the partition list as for `DCM_evaluate_partitions`
+    DCM_undo_evaluation_partitions(n: i = Param::Count, partitions: p = Param::Nodes('g'),
         mode: i = Enum("DCM_undo_mode")) -> Void;
+    /// `DCM_dynamic_evaluate_partitionsg(ds, n1, partitions, n2, gns, mats, values, transformations, &result, option,
+    /// mode)` (0x39ada0): `DCM_dynamic_evaluateg` on the partitions of the listed nodes (the partition list as for
+    /// `DCM_evaluate_partitions`)
+    DCM_dynamic_evaluate_partitionsg(n1: i = Param::Count, partitions: p = Param::Nodes('g'), n2: i = Param::Count,
+        gns: p = Param::Nodes('g'), mats: p = Param::Matrices, values: p = Param::Doubles,
+        transformations: p = Param::Enums("DCM_dragging_transformation"), result: p = OutInt,
+        option: i = Enum("DCM_dragging_option"), mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_old_transform_and_evaluate(ds, n, gns, mat, values, option, &result)` (0x39ad20): the drag of the previous
+    /// interface with one transform for all geometries, in the mode `DCM_MINIMUM_MOVE_SOLVE`
+    DCM_old_transform_and_evaluate(n: i = Param::Count, gns: p = Param::Nodes('g'), mat: p = Param::Matrix,
+        values: p = Param::Doubles, option: i = Enum("DCM_dragging_option"), result: p = OutInt) -> Int;
+    /// `DCM_old_transform_and_evaluate_mode(ds, n, gns, mat, values, option, &result, mode)` (0x39ad40)
+    DCM_old_transform_and_evaluate_mode(n: i = Param::Count, gns: p = Param::Nodes('g'), mat: p = Param::Matrix,
+        values: p = Param::Doubles, option: i = Enum("DCM_dragging_option"), result: p = OutInt,
+        mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_old_transform_and_evaluate2(ds, n, gns, mats, values, option, &result)` (0x39ad50): one transform for each
+    /// geometry, in the mode `DCM_MINIMUM_MOVE_SOLVE`
+    DCM_old_transform_and_evaluate2(n: i = Param::Count, gns: p = Param::Nodes('g'), mats: p = Param::Matrices,
+        values: p = Param::Doubles, option: i = Enum("DCM_dragging_option"), result: p = OutInt) -> Int;
+    /// `DCM_old_transform_and_eval2_mode(ds, n, gns, mats, values, option, &result, mode)` (0x39ad70)
+    DCM_old_transform_and_eval2_mode(n: i = Param::Count, gns: p = Param::Nodes('g'), mats: p = Param::Matrices,
+        values: p = Param::Doubles, option: i = Enum("DCM_dragging_option"), result: p = OutInt,
+        mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_old_transform_and_evaluate3(ds, n, gns, mats, values, transformations, option, &result, mode)` (0x39ad80)
+    DCM_old_transform_and_evaluate3(n: i = Param::Count, gns: p = Param::Nodes('g'), mats: p = Param::Matrices,
+        values: p = Param::Doubles, transformations: p = Param::Enums("DCM_dragging_transformation"),
+        option: i = Enum("DCM_dragging_option"), result: p = OutInt, mode: i = Enum("DCM_solving_mode")) -> Int;
+    /// `DCM_set_non_algebraic(ds, n)` (0x39ad10): `set_option2(10030, n != 0)` with no result
+    DCM_set_non_algebraic(n: i = Param::Int) -> Void;
     /// `DCM_transform_spline(ds, g, mat)`: apply a transform to a spline (a `DCM_bs_status`)
     DCM_transform_spline(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
     /// `DCM_update_extensions(ds, g)`
@@ -815,8 +846,9 @@ pub struct Prepared {
     outputs: Vec<Output>,
 }
 
-/// The double that each output buffer holds at the start.
-const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
+/// The double that each output buffer holds at the start. A value that the function does not write shows in the log as
+/// this value.
+pub const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
 
 /// Make the arguments of a call of `spec` with the arguments `args` of a valid step (refer to [`validate`]).
 /// `node(id, letter)` gives the node pointer of a scenario id, and `value(pointer)` gives the log value of a pointer.
@@ -1087,9 +1119,11 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_enquire_transform"));
+        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_autodimension"));
+        assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
+        assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
-        assert!(stubs.len() > 50, "{stubs:?}");
+        assert!(stubs.len() > 20, "{stubs:?}");
         assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
         assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
     }
@@ -1217,9 +1251,11 @@ mod tests {
         assert!(validate("DCM_move_and_evaluate", &moved(vec![0.0]), &model).is_ok());
         let error = validate("DCM_move_and_evaluate", &moved(Vec::new()), &model).unwrap_err();
         assert!(error.to_string().contains("the count is 1"), "{error}");
-        let parts = [Arg::Apps(vec![0]), Arg::Nodes(vec![1, 2]), mode.clone()];
+        let parts = [Arg::Nodes(vec![0]), Arg::Nodes(vec![1, 2]), mode.clone()];
         assert!(validate("DCM_evaluate_partitions", &parts, &model).is_err());
-        let parts = [Arg::Apps(vec![3]), Arg::Nodes(vec![1, 2]), mode];
+        let parts = [Arg::Apps(vec![1]), Arg::Nodes(vec![1, 2]), mode.clone()];
+        assert!(validate("DCM_evaluate_partitions", &parts, &model).is_err());
+        let parts = [Arg::Nodes(vec![1]), Arg::Nodes(vec![1, 2]), mode];
         assert!(validate("DCM_evaluate_partitions", &parts, &model).is_ok());
         for row in CALLS {
             let args: Vec<Arg> = row

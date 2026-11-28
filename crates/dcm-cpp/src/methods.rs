@@ -7,20 +7,14 @@
 
 use core::ffi::{c_char, c_int, c_void};
 
-use dcm_capi::frustum::CApp;
 use dcm_capi::{
-    accessors, balance, curves, edit, enquiries, equations, labels, patterns, query, solve, stubs, system, versions,
-    walks,
+    accessors, balance, curves, edit, enquiries, equations, labels, patterns, query, solve, solve_lists, stubs, system,
+    versions, walks,
 };
 use dcm_core::manager::Resolutions;
-use dcm_core::system::System;
-use dcm_types::enums::{EvaluationType, SolvingMode};
 use dcm_types::ffi;
 
 use crate::fatal;
-
-/// The result of a solve on a failed system: `DCM_EVAL_ABORTED`, as in `dcm_capi::solve`.
-const ABORTED: ffi::DCM_evaluation_type = ffi::DCM_evaluation_type(EvaluationType::EvalAborted as i32);
 
 /// Make a system in the object `this`: the work of the four constructor symbols.
 ///
@@ -145,31 +139,15 @@ pub unsafe extern "C" fn dimension_system_d2(this: *mut ffi::dimension_system) {
     unsafe { dimension_system_d1(this) }
 }
 
-/// Return the solving mode of the core for a C value, or stop the process if the port has no path for it.
-fn solving_mode(method: &str, mode: ffi::DCM_solving_mode) -> SolvingMode {
-    SolvingMode::try_from(mode).unwrap_or_else(|_| fatal(method, &format!("the port has no solving mode {}", mode.0)))
-}
-
-/// Stop the process if a solve gets a list of g nodes. The core has only the path of the count 0 and the null list,
-/// which each C wrapper of the original gives (`DCM_evaluate`, `DCM_re_evaluate`).
-fn no_node_list(method: &str, n: c_int) {
-    if n != 0 {
-        fatal(
-            method,
-            &format!("the port has no solve of a list of {n} g nodes. Only the count 0 has a path"),
-        );
-    }
-}
-
 /// `dimension_system::evaluate(int, g_node **, DCM_solving_mode)` (0x3a9350): calls
-/// `DCM2_idim_sys_manager::evaluate` (0x69eb90). Refer to `System::evaluate` of the core. COMSOL does not import it.
-/// The test oracle calls it for the `evaluate` steps of the scenarios.
-///
-/// A count that is not 0, or a solving mode that `DCM_solving_mode` does not name, stops the process.
+/// `DCM2_idim_sys_manager::evaluate` (0x69eb90). Refer to `dcm_capi::solve_lists::evaluate_listed`, which
+/// `DCM_evaluate_mode` and `DCM_evaluate_sr` also call. COMSOL does not import it. The test oracle calls it for the
+/// `evaluate` steps of the scenarios.
 ///
 /// # Safety
 ///
-/// `this` must be a live object of a constructor of this library.
+/// `this` must be a live object of a constructor of this library. If `n` is more than 0, `gns` must point to `n` live
+/// g nodes of it.
 #[unsafe(export_name = "_ZN16dimension_system8evaluateEiPP6g_node16DCM_solving_mode")]
 pub unsafe extern "C" fn evaluate(
     this: *mut ffi::dimension_system,
@@ -178,24 +156,19 @@ pub unsafe extern "C" fn evaluate(
     solving_mode_value: ffi::DCM_solving_mode,
 ) -> ffi::DCM_evaluation_type {
     const METHOD: &str = "dimension_system::evaluate(int, g_node **, DCM_solving_mode)";
-    let _ = gns;
-    let work = |system: &mut System<CApp>| {
-        no_node_list(METHOD, n);
-        system.evaluate(solving_mode(METHOD, solving_mode_value)).into()
-    };
-    // SAFETY: the caller guarantees a live object of this library.
-    unsafe { system::with_system(this, METHOD, ABORTED, work) }
+    // SAFETY: the caller obeys the contract of the method.
+    unsafe { solve_lists::evaluate_listed(this, METHOD, n, gns, solving_mode_value) }
 }
 
 /// `dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)` (0x3a9dc0): calls
-/// `DCM2_idim_sys_manager::re_evaluate` (0x69ff60) with `flag != 0`. Refer to `System::re_evaluate` of the core.
+/// `DCM2_idim_sys_manager::re_evaluate` (0x69ff60) with `flag != 0`. Refer to
+/// `dcm_capi::solve_lists::re_evaluate_listed`, which `DCM_re_evaluate_mode` and `DCM_re_evaluate_sr` also call.
 /// COMSOL calls it with `(0, NULL, 1, DCM_STANDARD_SOLVE)`, the same arguments as `DCM_re_evaluate(ds, 1)`.
-///
-/// A count that is not 0, or a solving mode that `DCM_solving_mode` does not name, stops the process.
 ///
 /// # Safety
 ///
-/// `this` must be a live object of a constructor of this library.
+/// `this` must be a live object of a constructor of this library. If `n` is more than 0, `gns` must point to `n` live
+/// g nodes of it.
 #[unsafe(export_name = "_ZN16dimension_system11re_evaluateEiPP6g_nodei16DCM_solving_mode")]
 pub unsafe extern "C" fn re_evaluate(
     this: *mut ffi::dimension_system,
@@ -205,17 +178,8 @@ pub unsafe extern "C" fn re_evaluate(
     solving_mode_value: ffi::DCM_solving_mode,
 ) -> ffi::DCM_evaluation_type {
     const METHOD: &str = "dimension_system::re_evaluate(int, g_node **, int, DCM_solving_mode)";
-    let work = |system: &mut System<CApp>| {
-        no_node_list(METHOD, n);
-        let result = system.re_evaluate(flag != 0, solving_mode(METHOD, solving_mode_value));
-        ffi::DCM_evaluation_type::from(result).0
-    };
-    let journalled = |s: &mut System<CApp>| {
-        let result = dcm_core::journal::re_evaluate(s, n, gns.addr(), flag, solving_mode_value.0, work);
-        ffi::DCM_evaluation_type(result)
-    };
-    // SAFETY: the caller guarantees a live object of this library.
-    unsafe { system::with_system(this, METHOD, ABORTED, journalled) }
+    // SAFETY: the caller obeys the contract of the method.
+    unsafe { solve_lists::re_evaluate_listed(this, METHOD, n, gns, flag, solving_mode_value) }
 }
 
 /// Define methods that call a C function of `dcm-capi` with `this` as the system and with the same arguments.

@@ -22,9 +22,7 @@ const D_IDENTITY: u32 = 1;
 /// Bit 1 of the flag word +296 of a d node: the bond walk of `analyse_node` skips the node
 const D_SKIP: u32 = 2;
 
-/// The result of `analyse_bond` (0x4efb40): what `analyse_node` does with the bond. The results 3 and 4 (the angle
-/// and the centre components of a rigid star d node, slots 303 and 304) come only from analyses that the port does not
-/// have (`analyse_symmetry` and the others), thus the enum has no variant for them.
+/// The result of `analyse_bond` (0x4efb40): what `analyse_node` does with the bond.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum BondResult {
     /// 0: the bond solves nothing. Its other node can change.
@@ -33,10 +31,40 @@ pub(super) enum BondResult {
     Solved,
     /// 2: the bond is redundant: `prune` after the simultaneous case
     Prune,
+    /// 3: the angle component of a rigid star d node is redundant: slot 268 (`prune_angle_component`) after the
+    /// simultaneous case, if slot 303 (`active_angle_component`) is still true
+    AngleComponent,
+    /// 4: the centre component of a rigid star d node is redundant: slot 269 (`prune_non_angle_component`) after the
+    /// simultaneous case, if slot 304 (`active_centre_component`) is still true
+    CentreComponent,
     /// 5: the bond is not consistent with the fixed geometries. The analysis of the node stops.
     Inconsistent,
     /// 6: the bond can solve the node only together with other bonds (`solve_simultaneous_case`)
     Simultaneous,
+}
+
+/// The d node stacks of `analyse_node` that the simultaneous case also fills: the d nodes to prune (the results 2, 3,
+/// and 4 of `analyse_bond`). A stack of the original is a `Vec` with its top at the end.
+#[derive(Default, Debug)]
+pub(super) struct Prunes {
+    /// The result 2: `prune`
+    pub(super) whole: Vec<Id<DNode>>,
+    /// The result 3: the angle component
+    pub(super) angle: Vec<Id<DNode>>,
+    /// The result 4: the centre component
+    pub(super) centre: Vec<Id<DNode>>,
+}
+
+impl Prunes {
+    /// Push the d node of a result 2, 3, or 4 onto its stack. Each other result does nothing. O(1).
+    pub(super) fn push(&mut self, result: BondResult, d: Id<DNode>) {
+        match result {
+            BondResult::Prune => self.whole.push(d),
+            BondResult::AngleComponent => self.angle.push(d),
+            BondResult::CentreComponent => self.centre.push(d),
+            _ => {}
+        }
+    }
 }
 
 /// The result of `solve_simultaneous_case` (0x4f2480) that stops the analysis of the node
@@ -71,7 +99,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. The integer +48 of `g` at the entry is n0. If not all the components of `g` are fixed:
     ///    `solve_equivalences_matching(g, IDENTICAL, make_identical, 0, null, null)`.
-    /// 2. A regenerated parametric gives `analyse_dependence_bonds` (it stops by name). For a circle, an ellipse, a
+    /// 2. A regenerated parametric gives [`Self::ctf_analyse_dependence_bonds`]. For a circle, an ellipse, a
     ///    fixed radius circle, or a linear pattern (the types 2, 3, 12, 16, with the manager globals byte +235 and the
     ///    byte +24 of the analysis, which is 1): the rigid r nodes of the active radius bonds of `g` and of its
     ///    identicals with no mark go to `analyse_rigid_rnode` (it stops by name).
@@ -82,20 +110,22 @@ impl<F: Application> System<F> {
     ///    direction component (`applies_to` bit 0) or a specified alignment (`alignment_specified(g, own node, true)`):
     ///    `analyse_bond`. The result 0 pushes the other node (and the equal size node of a d node with a class number)
     ///    onto the stack O, 1 pushes the d node onto `used` (and the other node onto O if the d node is not all
-    ///    used), 2 pushes the d node onto P, 5 writes 0 into the integer +48 of each identical and stops, and 6 pushes
-    ///    the bond onto S.
-    /// 5. The bonds of S, in their push sequence, go to `analyse_bond` again. 1, 2, and 5 act as in step 4 (1 does
-    ///    not push the equal size node), 6 pushes the bond onto S again, and 0 does nothing.
-    /// 6. `solve_simultaneous_case(g, S, identicals, used, P, ., ., solved)`. The result −1 stops.
-    /// 7. Each d node of P, from the top: `prune`. If the integer +48 of `g` is not n0: each node of O, from the top,
-    ///    goes onto `solved` once. If all the components of `g` are fixed: `analyse_symmetry_ladders(g, used)`.
+    ///    used), 2, 3, and 4 push the d node onto P, A, and C ([`Prunes`]), 5 writes 0 into the integer +48 of each
+    ///    identical and stops, and 6 pushes the bond onto S.
+    /// 5. The bonds of S, in their push sequence, go to `analyse_bond` again. 1 thru 5 act as in step 4 (1 does not
+    ///    push the equal size node), 6 pushes the bond onto S again, and 0 does nothing.
+    /// 6. `solve_simultaneous_case(g, S, identicals, used, P, A, C, solved)`. The result −1 stops.
+    /// 7. Each d node of P, from the top: `prune`. Each d node of A, from the top, with slot 303 true: slot 268
+    ///    (`prune_angle_component`). Each d node of C, from the top, with slot 304 true: slot 269
+    ///    (`prune_non_angle_component`). If the integer +48 of `g` is not n0: each node of O, from the top, goes onto
+    ///    `solved` once. If all the components of `g` are fixed: `analyse_symmetry_ladders(g, used)`.
     ///
     /// Measured with `callgrind` in the seeds and the agreeing models of the generator: the first walk gives the
     /// results 0, 1, 2, and 6, and the second walk 0 and 6.
     ///
     /// # Panics
     ///
-    /// At `analyse_dependence_bonds` and `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
+    /// At `analyse_rigid_rnode`, which the port does not have (task K.3), for a set
     /// (`my_set`), and for the panics of the analyses of the bonds.
     pub(super) fn ctf_analyse_node(
         &mut self,
@@ -109,7 +139,7 @@ impl<F: Application> System<F> {
             self.ctf_matching_one(g, bond_type::IDENTICAL, Make::Identical, 0, None);
         }
         if self.a_regenerated_parametric(g, false) {
-            not_ported("analyse_dependence_bonds in analyse_node", 0x4f_6caa);
+            self.ctf_analyse_dependence_bonds(g);
         }
         // 0x4f6427: the manager globals byte +235 and the byte +24 of the analysis (the constructor writes 1). The type
         // bits 0x11008 are the types 3, 12, and 16.
@@ -127,7 +157,7 @@ impl<F: Application> System<F> {
         }
         self.ctf_sort_bonds_in_importance(&mut bonds);
         let mut others = Vec::new();
-        let mut prune = Vec::new();
+        let mut prunes = Prunes::default();
         let mut simultaneous = Vec::new();
         for &h in bonds.iter().rev() {
             let d = self.bonds[h].d_node;
@@ -152,12 +182,12 @@ impl<F: Application> System<F> {
                         self.ctf_push_other(h, &mut others);
                     }
                 }
-                BondResult::Prune => prune.push(d),
                 BondResult::Inconsistent => {
                     self.ctf_inconsistent(identicals);
                     return;
                 }
                 BondResult::Simultaneous => simultaneous.push(h),
+                result => prunes.push(result, d),
             }
         }
         if !simultaneous.is_empty() {
@@ -171,21 +201,31 @@ impl<F: Application> System<F> {
                             self.ctf_push_other(h, &mut others);
                         }
                     }
-                    BondResult::Prune => prune.push(d),
                     BondResult::Simultaneous => simultaneous.push(h),
                     BondResult::Inconsistent => {
                         self.ctf_inconsistent(identicals);
                         return;
                     }
+                    result => prunes.push(result, d),
                 }
             }
         }
-        let result = self.ctf_solve_simultaneous_case(g, &mut simultaneous, identicals, used, &mut prune, solved);
+        let result = self.ctf_solve_simultaneous_case(g, &mut simultaneous, identicals, used, &mut prunes, solved);
         if result == SIMULTANEOUS_STOP {
             return;
         }
-        while let Some(d) = prune.pop() {
+        while let Some(d) = prunes.whole.pop() {
             self.ctf_prune(d);
+        }
+        while let Some(d) = prunes.angle.pop() {
+            if self.ctf_rigid_star_of(d).active_angle() {
+                self.ctf_prune_angle_component(d);
+            }
+        }
+        while let Some(d) = prunes.centre.pop() {
+            if self.ctf_rigid_star_of(d).active_centre() {
+                self.ctf_prune_non_angle_component(d);
+            }
         }
         if number0 != self.g_nodes[g].number {
             let mut flag = HashSet::new();
@@ -204,6 +244,76 @@ impl<F: Application> System<F> {
         }
         if self.ctf_all_components_fixed(g) {
             self.ctf_analyse_symmetry_ladders(g, used);
+        }
+    }
+
+    /// `DCM2_constrained_to_fixed::analyse_dependence_bonds(g)` (0x4f4040): a regenerated parametric whose
+    /// dependees are all fixed, with two fixed points or more among them, becomes fixed. O(n + b) in the dependees.
+    ///
+    /// If all the components of `g` are fixed, nothing occurs. Else each dependee from the top of the stack of
+    /// [`Self::ctf_stack_all_dependees`]: a dependee that is not fixed ([`Self::ctf_all_components_fixed`]) stops the
+    /// function with no change. A fixed point with no flag counts 1, and its identicals get the flag
+    /// (`set_flag_on_identicals(F, null, null, false)`). With a count of 2 or more, the integer +48 of `g` becomes 1
+    /// (the object has no occ stacks, +48 is null).
+    pub(super) fn ctf_analyse_dependence_bonds(&mut self, g: Id<GNode>) {
+        if self.ctf_all_components_fixed(g) {
+            return;
+        }
+        let dependees = self.ctf_stack_all_dependees(g);
+        let mut flag = HashSet::new();
+        let mut points = 0;
+        for &x in dependees.iter().rev() {
+            if !self.ctf_all_components_fixed(x) {
+                return;
+            }
+            if self.geometry(x).kind == GeometryKind::POINT && !flag.contains(&x) {
+                points += 1;
+                self.ctf_set_flag_on_identicals(x, None, false, &mut flag);
+            }
+        }
+        if points > 1 {
+            self.g_nodes[g].number = 1;
+        }
+    }
+
+    /// `DCM2_g_node::stack_all_dependees(stack, false)` (0x5f6590): the dependees of `g` in the sequence of the stack
+    /// (the index 0 is the bottom). O(n + b) in the dependees.
+    ///
+    /// The walk of the active bonds of a node (the count +16 of the list +168, from the head): the dependee
+    /// (`DCM2_d_node::dependee`, the second end) of each DEPENDENCE (15) or the type 24 that has no flag and is not the
+    /// node gets the flag and goes onto a local stack. A parametric curve (the type 4) gets the same walk at once
+    /// (`stack_all_unmarked_dependees`). Then the nodes leave the local stack from its top, and each node that is
+    /// not of the type 4 goes onto the result: the top of the result is the first dependee of the walk.
+    pub(super) fn ctf_stack_all_dependees(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+        let mut flag = HashSet::new();
+        let mut local = Vec::new();
+        self.ctf_stack_unmarked_dependees(g, &mut flag, &mut local);
+        let mut out = Vec::with_capacity(local.len());
+        while let Some(x) = local.pop() {
+            if self.geometry(x).kind.0 != 4 {
+                out.push(x);
+            }
+        }
+        out
+    }
+
+    /// The walk of [`Self::ctf_stack_all_dependees`] from the node `g`. O(n + b) in the dependees.
+    fn ctf_stack_unmarked_dependees(&self, g: Id<GNode>, flag: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if !matches!(self.d_nodes[d].kind.0, 15 | 24) {
+                continue;
+            }
+            let x = self
+                .d_dependee(d)
+                .expect("a d node of the type 15 or 24 has a dependee");
+            if x == g || !flag.insert(x) {
+                continue;
+            }
+            out.push(x);
+            if self.geometry(x).kind.0 == 4 {
+                self.ctf_stack_unmarked_dependees(x, flag, out);
+            }
         }
     }
 

@@ -1107,7 +1107,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For option 10040 on (the user abort test comes with the manager layer), and for listed nodes in a mode
-    /// that is not localised: `process_soft_reference` comes with the manager layer.
+    /// that is not localised: `process_soft_reference` (0x9800c0, the soft references of the listed nodes with
+    /// `large_all_connected` and `DCM2_body_freedom`) comes with task T.4.
     pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         assert!(
             !self.globals.options.flag(CALL_ABORT),
@@ -1117,7 +1118,7 @@ impl<F: Application> System<F> {
         let localising = matches!(self.partitions[p].mode, 4 | 5);
         assert!(
             localising || list.is_empty(),
-            "process_soft_reference with listed nodes comes with the manager layer"
+            "process_soft_reference (0x9800c0) of listed nodes outside the modes 4 and 5 comes with task T.4"
         );
         let partition = &self.partitions[p];
         for l in [partition.resolved, partition.unresolved, partition.unknown] {

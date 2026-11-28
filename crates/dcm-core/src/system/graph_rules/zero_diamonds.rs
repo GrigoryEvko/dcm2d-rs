@@ -199,18 +199,18 @@ impl<F: Application> System<F> {
     /// the types (decompiled lines 81 to 113). `nodes` is `unknown_list` from its head. The result is the result of
     /// `impose_coincidents_from_stacks`, or 0 after an abort. O(n·b² + t log t) for n nodes with b bonds and t triples.
     ///
-    /// The original deletes the two arrays of triples before `order_stacks`.
+    /// The original deletes the two arrays of triples before `order_stacks`. `a3` goes to the impose as `a2`.
     ///
     /// # Panics
     ///
     /// For the panics of the steps.
-    pub(crate) fn find_all_diamonds(&mut self, p: Id<Partition>, nodes: &[Id<GNode>]) -> i32 {
+    pub(crate) fn find_all_diamonds(&mut self, p: Id<Partition>, nodes: &[Id<GNode>], a3: bool) -> i32 {
         let mut zd = self.find_zero_diamonds(nodes);
         self.order_stacks(&mut zd);
         if self.user_abort(false) {
             return 0;
         }
-        self.impose_coincidents_from_stacks(p, &zd)
+        self.impose_coincidents_from_stacks(p, &mut zd, a3)
     }
 
     /// The search of [`Self::find_all_diamonds`]: `make_arrays` (0x369d80), the two calls of `order_triples` (0x368d80),
@@ -632,7 +632,7 @@ impl<F: Application> System<F> {
     /// `DCM2_zero_diamonds::possibly_fixed_or_distanced(g)` (0x369000): if `g` has no flag +1128, `fod_calc(g)` gives
     /// the flag +48 to `g` and its identicals with `true` (`set_flag_on_identicals`, 0x5efc50), and `g` and its
     /// identicals get the flag +1128. The result is the flag +48 of `g`. O(b).
-    fn possibly_fixed_or_distanced(&self, zd: &mut ZeroDiamonds, g: Id<GNode>) -> bool {
+    pub(super) fn possibly_fixed_or_distanced(&self, zd: &mut ZeroDiamonds, g: Id<GNode>) -> bool {
         if !zd.visited.contains(&g) {
             if self.fod_calc(g) {
                 self.flag_active_identicals(g, &mut zd.fod);
@@ -684,21 +684,22 @@ impl<F: Application> System<F> {
             })
     }
 
-    /// `DCM2_zero_diamonds::impose_coincidents_from_stacks(system_dimension_list, a2)` (0x37bbf0) on the path that
-    /// the scenarios measure. The result is the count of the new constraints, which is 0 on this path. O(k) for k
-    /// diamonds, plus the bond data.
+    /// `DCM2_zero_diamonds::impose_coincidents_from_stacks(system_dimension_list, a2)` (0x37bbf0). The result is the
+    /// count of the new constraints. O(k) for k diamonds, plus the bond data and the callees.
     ///
     /// For the diamond k (the item k from the top of each stack) with the bonds A, B, C, and D, the middles M1 (the
     /// node of A) and M2 (the other node of B), the start S (the other node of A), and the end E (the node of D):
     ///
     /// 1. A passive bond (+52) skips the diamond. The manager globals byte +29 is 0 in the slice, thus the tests of the
     ///    type classes do not occur. Two identical middles, or an identical start and end, skip the diamond.
-    /// 2. S is a circle (the type 2 or 12, `have_same_singular_tangent_points`). The four
-    ///    `DCM2_temp_move_transforms::apply_to` (0x6ff650) act only with the last command 4 or 7.
+    /// 2. If S is not a circle (the type 2 or 12, `have_same_singular_tangent_points`), the path `LABEL_29`
+    ///    ([`Self::impose_point_diamond`]) follows. Else the four `DCM2_temp_move_transforms::apply_to` (0x6ff650) act
+    ///    only with the last command 4 or 7.
     /// 3. The bond data (`DCM2_collect_bond_data`, 0x61e030, which is slot 326 with no value) of the pair of A, of B, of
     ///    the pair of C, and of D. `tangent_to(S, E, &h)` (0x5f2d20) gives the TANGENT bond h of S to E, and slot 326 of
     ///    its d node gives the fifth bond data.
-    /// 4. `DCM2_st_zero_tangent_diamond_tan_c` ([`Self::st_zero_tangent_diamond_tan_c`]) gives 2.
+    /// 4. `DCM2_st_zero_tangent_diamond_tan_c` ([`Self::st_zero_tangent_diamond_tan_c`]) gives 2. The result 1 goes to
+    ///    the path `LABEL_29` with `have_same_singular_tangent_points` true.
     /// 5. S and E are circles, and `equal_radius(S, E, false)` (0x48d110) is `false`: the diamond gives no constraint.
     ///
     /// Measured with `gdb` in `x2_comsol_circles`: one diamond in each solve, `tangent_to` is `true`, `tan_c` gives 2,
@@ -706,16 +707,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For a start that is not a circle, and for the result 1 of `tan_c`: `analyse_diamond` (0x378ce0), task G.7.
     /// - For two circles that are not tangent: `circle_class` and `DCM2_st_zero_tangent_diamond` (0xa842d0), task G.7.
     /// - For the result 0 of `tan_c`: `circles_and_lines_have_same_singular_tangent_points`, task G.7.
     /// - For two circles of equal radius: the PARALLEL path (`get_angle_path` and `make_constraint`), task G.7.
     /// - For the last command 4 or 7: `DCM2_temp_move_transforms::apply_to`, task G.7.
-    fn impose_coincidents_from_stacks(&self, p: Id<Partition>, zd: &ZeroDiamonds) -> i32 {
+    /// - For the panics of [`Self::impose_point_diamond`].
+    fn impose_coincidents_from_stacks(&mut self, p: Id<Partition>, zd: &mut ZeroDiamonds, a2: bool) -> i32 {
         let n = zd.stacks[0].len();
-        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
-        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
-        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let mut count = 0;
         for k in 0..n {
             let item = |j: usize| {
                 let stack = &zd.stacks[j];
@@ -725,15 +724,40 @@ impl<F: Application> System<F> {
             if [a, b, c, d].into_iter().any(|h| self.bonds[h].passive) {
                 continue;
             }
+            let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
             let (m1, s) = (self.bonds[a].g_node, self.other_node(a));
             let (m2, e) = (self.other_node(b), self.bonds[d].g_node);
             if (class(m1) > 0 && class(m2) == class(m1)) || (class(s) > 0 && class(e) == class(s)) {
                 continue;
             }
-            assert!(
-                circle(s),
-                "analyse_diamond (0x378ce0) of a zero diamond with a start that is not a circle comes with task G.7"
-            );
+            if !matches!(self.geometry(s).kind.0, 2 | 12) {
+                count += self.impose_point_diamond(p, zd, [a, b, c, d], false, a2);
+                continue;
+            }
+            match self.circle_diamond(p, [a, b, c, d]) {
+                Some(1) => count += self.impose_point_diamond(p, zd, [a, b, c, d], true, a2),
+                Some(_) => {}
+                None => panic!(
+                    "the PARALLEL of two lines tangent to two circles of equal radius (0x37cbc4) comes with task G.7"
+                ),
+            }
+        }
+        count
+    }
+
+    /// The circle path of [`Self::impose_coincidents_from_stacks`] (steps 2 thru 5) for the diamond with the bonds
+    /// `bonds`. The result is the result of `tan_c` (1 or 2), or `None` for the PARALLEL path of two circles of equal
+    /// radius. O(1) plus the bond data.
+    ///
+    /// # Panics
+    ///
+    /// Refer to [`Self::impose_coincidents_from_stacks`].
+    fn circle_diamond(&self, p: Id<Partition>, [a, b, c, d]: [Id<Bond>; 4]) -> Option<i32> {
+        let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let s = self.other_node(a);
+        let e = self.bonds[d].g_node;
+        {
             assert!(
                 !matches!(self.partitions[p].last_command, 4 | 7),
                 "DCM2_temp_move_transforms::apply_to (0x6ff650) of impose_coincidents_from_stacks (0x37bbf0) with the \
@@ -753,16 +777,11 @@ impl<F: Application> System<F> {
                 "circles_and_lines_have_same_singular_tangent_points in impose_coincidents_from_stacks (0x37bbf0) comes \
                  with task G.7"
             );
-            assert!(
-                result == 2,
-                "analyse_diamond (0x378ce0) after DCM2_st_zero_tangent_diamond_tan_c comes with task G.7"
-            );
-            if !circle(s) || !circle(e) || !self.equal_radius_classes(s, e) {
-                continue;
+            if result == 1 || !circle(s) || !circle(e) || !self.equal_radius_classes(s, e) {
+                return Some(result);
             }
-            panic!("the PARALLEL of two lines tangent to two circles of equal radius (0x37cbc4) comes with task G.7");
+            None
         }
-        0
     }
 
     /// `DCM2_g_node::tangent_to(g, &h, null)` (0x5f2d20) of `a`: the active TANGENT bond of `a` (`store_all_active(7)`,
@@ -1275,9 +1294,10 @@ mod tests {
     #[should_panic(expected = "DCM2_gm_near_point in DCM2_dm_best_dimension_points (0x390540)")]
     fn impose_stops_at_a_tangent_with_no_help_point() {
         // The TANGENT of the two circles of the test has no help point, thus `best_help_points` stops.
-        let (s, g) = circles();
-        let zd = s.find_zero_diamonds(&g);
-        s.impose_coincidents_from_stacks(s.main, &zd);
+        let (mut s, g) = circles();
+        let mut zd = s.find_zero_diamonds(&g);
+        let main = s.main;
+        s.impose_coincidents_from_stacks(main, &mut zd, false);
     }
 
     #[test]

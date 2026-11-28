@@ -573,8 +573,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the kind 4 (the types 3 to 6 and 18 to 21, task B.3), and for the two supports of an equivalent pair with a
-    /// variable radius (task B.5, second part).
+    /// For the kind 4 (the types 3 to 6 and 18 to 21, task B.3), and for the panics of [`Self::variable_radius_set`]
+    /// and [`Self::equivalent_support_pair`].
     pub(super) fn resolvable_within_set(&mut self, g: Id<GNode>, u: &mut ResolvingUtil, with_stack: bool) -> i32 {
         let alt = u.alt.is_some();
         let t = self.geometry(g).kind.0;
@@ -610,14 +610,15 @@ impl<F: Application> System<F> {
         };
         self.g_nodes[g].set_bond_type = 5;
         let Some((kind, set)) = found else { return 0 };
-        if with_stack && u.bonds.len() == 2 {
-            // `equivalent_supports(u, 6, kind)` (0x924960). `any_inequalities` is false in the port.
-            if kind <= 1 && self.a_variable_circle(g) {
-                not_in_slice("variable_radius_set of equivalent_supports", 0x92_4960, "B.5");
-            }
-            if self.equivalent_support_pair(u) {
-                return 0;
-            }
+        // `equivalent_supports(u, 6, kind)` (0x924960) needs two bonds in the util. For the kinds 0 and 1, a variable
+        // radius set of the g node of the util gives `false` before the common part (the decompiled lines 54 to 57).
+        // `any_inequalities` is false in the port.
+        if with_stack
+            && u.bonds.len() == 2
+            && !(kind <= 1 && self.variable_radius_set(g, kind))
+            && self.equivalent_support_pair(u)
+        {
+            return 0;
         }
         // `a_minimum` (0x923b90): slot 122 of the d node of a bond of the util. The head of the set is not a point.
         if self.util_a_minimum(u) && self.geometry(set).kind != GeometryKind::POINT {
@@ -1015,6 +1016,50 @@ mod tests {
             &[(11, 2.5, 1), (12, 4.0, 2)],
             &[3, 4],
         )
+    }
+
+    /// `equivalent_supports` (0x924960) of `resolvable_within_set` with two supports whose partners are equivalent:
+    /// the fixed points 3 and 4 get one concentric class. With the radius 12, the circle 2 is not a variable circle.
+    /// Thus the supports are equivalent, and the code is 0. Without the radius, the circle 2 is a variable radius
+    /// set of the kind 0, thus `equivalent_supports` gives `false`, and the set gives the code 6.
+    #[test]
+    fn a_variable_radius_set_has_no_equivalent_supports() {
+        let with_radius = |radius: bool| {
+            let mut m = model(
+                &[
+                    (1, Shape::Circle([0.0, 0.0], 2.0)),
+                    (2, Shape::Circle([0.3, 0.2], 3.5)),
+                    (3, Shape::Point([6.0, 0.0])),
+                    (4, Shape::Point([0.0, 6.0])),
+                ],
+                &[
+                    (10, DType::Concentric, 0.0, 1, 2),
+                    (13, DType::Distance, 1.0, 3, 2),
+                    (14, DType::Distance, 1.0, 4, 2),
+                ],
+                if radius {
+                    &[(11, 2.5, 1), (12, 4.0, 2)]
+                } else {
+                    &[(11, 2.5, 1)]
+                },
+                &[3, 4],
+            );
+            for p in [3, 4] {
+                m.s.g_nodes[m.g[&p]].classes[1] = 9;
+            }
+            m
+        };
+        let mut m = with_radius(true);
+        let c2 = m.g[&2];
+        assert!(!m.s.a_variable_circle(c2));
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.resolvable_within_set(c2, &mut u, true), 0);
+        let mut m = with_radius(false);
+        assert!(m.s.a_variable_circle(c2) && m.s.variable_radius_set(c2, 0));
+        let mut u = m.s.resolving_util(c2);
+        assert_eq!(m.s.resolvable_within_set(c2, &mut u, true), 6);
+        assert_eq!(u.bonds.len(), 2);
+        assert!(m.s.equivalent_support_pair(&u));
     }
 
     /// A set with two supports and a head that is not the start of the walk. The walk starts at the circle 1, which

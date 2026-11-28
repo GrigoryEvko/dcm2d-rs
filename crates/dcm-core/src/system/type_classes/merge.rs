@@ -606,10 +606,14 @@ impl<F: Application> System<F> {
     /// with `a3` false follow. With no equal size, slot 145 ([`Self::non_rigid_value`]) `true` gives the bond of the
     /// item, and `false` goes to the next item. The result is `None` after the last active item.
     ///
+    /// Measured with `gdb` (a census of the return sites of `analyse_diamond`, 0x378ce0) in 12 generated COMSOL models
+    /// of the seeds 290 thru 16445: a DISTANCE item to the other class with no equal size and slot 145 `true` occurs in
+    /// slot 36 of two pos classes (the points of a zero diamond, and two lines), and slot 36 gives 0 each time. Thus
+    /// the bond of the item is the result, as the reading tells. The item with slot 145 `false` is not measured.
+    ///
     /// # Errors
     ///
-    /// For such an item: in the 40000 generated models of the two profiles, no call finds one, thus the three steps of
-    /// the item are not measured.
+    /// For such an item with an equal size: the walk of the hes nodes is not measured.
     pub(crate) fn non_rigidly_constrained(
         &self,
         this: Id<TypeClass>,
@@ -620,14 +624,19 @@ impl<F: Application> System<F> {
             if self.type_classes.items[t].passive {
                 break;
             }
-            if self.other_end_class(t) == Some(a1) && self.item_d_type(t) == kind {
-                let d = self.bonds[self.type_classes.items[t].bond].d_node;
+            if self.other_end_class(t) != Some(a1) || self.item_d_type(t) != kind {
+                continue;
+            }
+            let h = self.type_classes.items[t].bond;
+            let d = self.bonds[h].d_node;
+            if self.equal_size_of_d(d).is_some() {
                 return Err(format!(
-                    "DCM2_type_class::non_rigidly_constrained (0xb34dc0) of an item of the type {kind} to the other \
-                     class (equal size {}, slot 145 {}) is not measured (task B.5, part u)",
-                    self.equal_size_of_d(d).is_some(),
-                    self.non_rigid_value(d)
+                    "DCM2_type_class::non_rigidly_constrained (0xb34dc0) of an item of the type {kind} with an equal \
+                     size to the other class is not measured (task B.5, part u)"
                 ));
+            }
+            if self.non_rigid_value(d) {
+                return Ok(Some(h));
             }
         }
         Ok(None)
@@ -1179,16 +1188,16 @@ mod tests {
     }
 
     #[test]
-    fn an_angle_between_the_classes_is_a_named_stop() {
+    fn a_non_rigid_angle_between_the_classes_stops_the_merge() {
         let (mut s, _, [a, b, c], d) = with_dir_classes();
         perpendicular(&mut s, d, a, b);
         s.d_nodes[d].kind = ConstraintKind(1);
-        let error = s.non_rigidly_constrained(a, b, 1).expect_err("an ANGLE to B");
-        assert!(error.contains("0xb34dc0") && error.contains("slot 145 true"), "{error}");
-        assert_eq!(s.can_be_merged(a, b), Err(error));
+        let [h1, _] = s.d_nodes[d].bonds;
+        assert!(s.non_rigid_value(d), "slot 145 of an ANGLE with no variable");
+        assert_eq!(s.non_rigidly_constrained(a, b, 1), Ok(Some(h1)), "the ANGLE to B");
+        assert_eq!(s.can_be_merged(a, b), Ok(false));
         assert_eq!(s.non_rigidly_constrained(a, c, 1), Ok(None), "no item to C");
         assert_eq!(s.non_rigidly_constrained(a, b, 0), Ok(None), "not a DISTANCE");
-        let [h1, _] = s.d_nodes[d].bonds;
         s.passify_tc_item(s.type_classes.bond_items[&(h1, 0)]);
         assert_eq!(
             s.non_rigidly_constrained(a, b, 1),
@@ -1496,6 +1505,7 @@ mod tests {
     #[should_panic(expected = "in the apply state 0 is not measured")]
     fn the_copy_of_a_direction_needs_the_apply_state_1() {
         let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(0);
         fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
         fixed_line(&mut s, b, g[1], Vec2::new(1.0, 0.0));
         let _ = s.freedoms_can_be_merged(a, b);

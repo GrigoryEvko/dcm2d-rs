@@ -54,13 +54,36 @@ impl<F: Application> System<F> {
     /// 4. With `output`: [`Self::output_data`].
     /// 5. The re-evaluate checker (+2184) and the dynamic evaluate checker (+2192) go.
     pub fn undo_evaluation_internal(&mut self, mode: UndoMode, output: bool) {
-        let stack: Vec<Id<Partition>> = self
-            .partition_list
-            .iter()
-            .rev()
-            .copied()
-            .filter(|&p| self.needs_undo(p, mode))
-            .collect();
+        self.undo_evaluation_listed(None, mode, output);
+    }
+
+    /// `DCM_undo_evaluation_partitions(ds, n, partitions, mode)` (0x39add0): `dimension_system::undo_evaluation_partitions`
+    /// (0x3aad90) calls `DCM2_idim_sys_manager::undo_evaluation_partitions(n, partitions, mode, true)` (0x69b7c0), which
+    /// calls `undo_evaluation_internal(n, partitions, mode, true, true)` (0x69b440). The timer gives no callback.
+    ///
+    /// A partition list with at least one node gives the stack of [`Self::active_partitions`] with the undo test, thus
+    /// only the partitions of the list that [`Self::needs_undo`] (and the partitions of their part children). An empty
+    /// list gives the stack of [`Self::undo_evaluation`]. O(n) in the partitions and the nodes.
+    pub fn undo_evaluation_partitions(&mut self, partitions: &[Id<GNode>], mode: UndoMode) {
+        self.stop_at_equations("dimension_system::undo_evaluation_partitions", 0x3a_ad90);
+        self.assert_no_frustum_reads();
+        self.undo_evaluation_listed(Some(partitions), mode, true);
+        self.send_frustum_reads();
+    }
+
+    /// `undo_evaluation_internal(n, partitions, mode, output, a5)` (0x69b440), with `partitions` `Some` for `a5`.
+    /// Refer to [`Self::undo_evaluation_internal`]. O(n) in the partitions and the nodes.
+    fn undo_evaluation_listed(&mut self, partitions: Option<&[Id<GNode>]>, mode: UndoMode, output: bool) {
+        let stack: Vec<Id<Partition>> = match partitions {
+            Some(listed) if !listed.is_empty() => self.active_partitions(listed, false, mode),
+            _ => self
+                .partition_list
+                .iter()
+                .rev()
+                .copied()
+                .filter(|&p| self.needs_undo(p, mode))
+                .collect(),
+        };
         if stack.is_empty() {
             return;
         }

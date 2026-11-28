@@ -166,6 +166,10 @@ impl<F: Application> System<F> {
              B.4"
         );
         assert!(
+            self.partitions[p].plan.zero_diamond_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of impose_coincidents_from_stacks (0x37bbf0) comes with task G.7"
+        );
+        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );

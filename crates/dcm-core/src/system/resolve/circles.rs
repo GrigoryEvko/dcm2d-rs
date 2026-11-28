@@ -878,8 +878,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_unresolvable_circle (0xb65ac0)")]
+    #[should_panic(expected = "the code 153664 of DCM2_geometry_solver::variable_circle_root_from_three (0x58d010)")]
     fn three_partners_that_are_not_equivalent_go_to_unresolvable_circle() {
+        // The three point partners give the code 0 of `DCM2_unresolvable_circle`. They are not concentric, thus the
+        // root of the three bonds follows.
         let (mut s, c) = circle_with_bonds(3);
         let e = three_ends(&s, c);
         let _ = s.circle_three_level(c, e, true);

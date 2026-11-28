@@ -25,12 +25,6 @@ use crate::model::view::{ViewModelMode, view_state};
 /// section 119.5). Thus the call at the nesting level 3334 stops.
 const BUDGET_LEVELS: u32 = 3334;
 
-/// The manager byte +56. The manager constructor (0x6a01c0) writes 1. Only `evaluate_internal` (0x69e5a0) and
-/// `re_evaluate_internal` (0x69f3e0) write 0, and only with a list of nodes (0x69e80d). The manager functions
-/// `evaluate` and `re_evaluate` of the port give no list, thus the byte is always 1 (measured 1 in the drags of
-/// `c8_point_line_distance`, `c8_rectangle`, `c8_polygon`, and `c8_angle_lines`).
-const MANAGER_BYTE_56: bool = true;
-
 /// The drag status of a node that is not dragged (`DCM2_g_node::drag_status` gives 0).
 const NOT_DRAGGED: i32 = 0;
 
@@ -103,7 +97,9 @@ impl<F: Application> System<F> {
         if self.user_abort(false) {
             return false;
         }
-        if k == 0 && MANAGER_BYTE_56 {
+        // The manager byte +56 ([`System::depths_from_driving`]) is 1 outside a solve with listed nodes (measured 1 in
+        // the drags of `c8_point_line_distance`, `c8_rectangle`, `c8_polygon`, and `c8_angle_lines`).
+        if k == 0 && self.depths_from_driving {
             self.set_depth_numbers_from_driving(p);
         }
         !self.user_abort(false)

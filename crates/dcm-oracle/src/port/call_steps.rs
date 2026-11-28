@@ -1,0 +1,552 @@
+//! The step `call` on the port: the bindings of the rows of [`crate::calls::CALLS`] that have a port in the core.
+//!
+//! The entries are the entries of the C runner (`Runner::call_function`): the call entry with the inputs of
+//! [`crate::calls::prepare`], the callbacks of the work, and the return entry with the outputs in the sequence of the
+//! parameters and the return value. A stub of `dcm-capi` stops before the call, as the runner of a library of this
+//! project does. A row with no binding here also stops before the call.
+
+use std::ffi::c_void;
+
+use dcm_core::journal;
+use dcm_core::model::arena::Id;
+use dcm_core::system::System;
+use dcm_core::system::dof::DofWrite;
+use dcm_core::system::drag::Drag;
+use dcm_core::system::nodes::{DNode, GNode};
+use dcm_types::enums::{EvaluationType, SolvingMode, UndoMode};
+use dcm_types::ffi;
+
+use super::{PortApp, PortNode, PortPlay, PortPointer, StepOutcome};
+use crate::calls::{self, Arg};
+use crate::log::Value;
+
+/// The work of a binding: the outputs in the sequence of the parameters, and the return value.
+type Output = (Vec<Value>, Option<Value>);
+
+/// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
+pub const BOUND: [&str; 30] = [
+    "DCM_change_chirality",
+    "DCM_check_type",
+    "DCM_change_chirality_ex",
+    "DCM_help_point",
+    "DCM_underdefined_dof",
+    "DCM_pattern_value",
+    "DCM_pattern_2d_value",
+    "DCM_enquire_transform",
+    "DCM_enquire_transform2",
+    "DCM_enquire_transform_from_initial",
+    "DCM_enquire_transform_from_initial2",
+    "DCM_evaluate_mode",
+    "DCM_evaluate_sr",
+    "DCM_evaluate_partitions",
+    "DCM_re_evaluate_mode",
+    "DCM_re_evaluate_sr",
+    "DCM_re_evaluate_partitions",
+    "DCM_old_re_evaluate",
+    "DCM_old_re_evaluate_mode",
+    "DCM_old_re_evaluate_sr",
+    "DCM_next_re_evaluate_type_mode",
+    "DCM_undo_evaluation_partitions",
+    "DCM_dynamic_evaluate_partitionsg",
+    "DCM_move_and_evaluate",
+    "DCM_old_transform_and_evaluate",
+    "DCM_old_transform_and_evaluate_mode",
+    "DCM_old_transform_and_evaluate2",
+    "DCM_old_transform_and_eval2_mode",
+    "DCM_old_transform_and_evaluate3",
+    "DCM_set_non_algebraic",
+];
+
+/// The log value of an evaluation type.
+fn evaluation(result: EvaluationType) -> Option<Value> {
+    Some(Value::Int(ffi::DCM_evaluation_type::from(result).0.into()))
+}
+
+/// The address of a C array of `count` entries for the journal lines: null for an empty array. The port has no C
+/// array, and the journal of a list has no port, thus only the null value is written.
+const fn array_address(count: usize) -> usize {
+    if count == 0 { 0 } else { 1 }
+}
+
+/// The output of a list of `count` doubles that the function did not write: the sentinel of the C runner.
+fn unwritten(count: usize) -> Value {
+    Value::doubles(&vec![calls::DOUBLE_SENTINEL; count])
+}
+
+/// A dimension argument of the letter `d`: a d node, or an r node, which the C runner passes as a d node.
+#[derive(Clone, Copy)]
+enum Dimension {
+    /// A dimension node from `add_d`
+    D(Id<DNode>),
+    /// A radius node from `add_r`. The bindings of the port have no path for it
+    R,
+}
+
+/// The typed arguments of one call, in the sequence of the arguments of the step.
+struct Args<'a> {
+    /// The C name of the function, for the errors
+    function: &'a str,
+    /// The arguments of the step
+    args: &'a [Arg],
+    /// The g node of each scenario id
+    nodes: Vec<Option<Vec<Id<GNode>>>>,
+    /// The d node or the r node of each node argument of a dimension
+    dimensions: Vec<Option<Dimension>>,
+}
+
+impl Args<'_> {
+    /// Return the g node of the node argument `index`, or `None` for the null node.
+    fn optional_node(&self, index: usize) -> Result<Option<Id<GNode>>, String> {
+        match self.args.get(index) {
+            Some(Arg::Null) => Ok(None),
+            _ => self.node(index).map(Some),
+        }
+    }
+
+    /// Return the d node of the node argument `index`, or `None` for the null node. An r node stops the run with a
+    /// cause that names the function: the bindings of the port have no path for it.
+    fn optional_d_node(&self, index: usize) -> Result<Option<Id<DNode>>, String> {
+        match self.args.get(index) {
+            Some(Arg::Null) => Ok(None),
+            _ => match self.dimension(index)? {
+                Dimension::D(d) => Ok(Some(d)),
+                Dimension::R => Err(format!("{} of an r node has no port", self.function)),
+            },
+        }
+    }
+
+    /// Return the dimension of the node argument `index`.
+    fn dimension(&self, index: usize) -> Result<Dimension, String> {
+        self.dimensions
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("the argument {index} of {} is not a d node or an r node", self.function))
+    }
+
+    /// Return the g nodes of the list argument `index`.
+    fn nodes(&self, index: usize) -> Result<&[Id<GNode>], String> {
+        self.nodes
+            .get(index)
+            .and_then(Option::as_deref)
+            .ok_or_else(|| format!("the argument {index} of {} is not a list of g nodes", self.function))
+    }
+
+    /// Return the g node of the node argument `index`.
+    fn node(&self, index: usize) -> Result<Id<GNode>, String> {
+        match (self.args.get(index), self.nodes(index)) {
+            (Some(Arg::Node(_)), Ok(&[g])) => Ok(g),
+            _ => Err(format!("the argument {index} of {} is not a g node", self.function)),
+        }
+    }
+
+    /// Return the C `int` of the argument `index`.
+    fn int(&self, index: usize) -> Result<i32, String> {
+        match self.args.get(index) {
+            Some(Arg::Int(value)) => Ok(*value),
+            _ => Err(format!("the argument {index} of {} is not an int", self.function)),
+        }
+    }
+
+    /// Return the value of the enum argument `index` of the C enum `name`.
+    fn enumeration(&self, index: usize, name: &str) -> Result<i32, String> {
+        match self.args.get(index) {
+            Some(Arg::Enum(value)) => value.resolve_int(name).map_err(|error| error.to_string()),
+            _ => Err(format!(
+                "the argument {index} of {} is not a value of {name}",
+                self.function
+            )),
+        }
+    }
+
+    /// Return the solving mode of the enum argument `index`.
+    fn mode(&self, index: usize) -> Result<SolvingMode, String> {
+        let value = self.enumeration(index, "DCM_solving_mode")?;
+        SolvingMode::try_from(ffi::DCM_solving_mode(value)).map_err(|_| format!("the port has no solving mode {value}"))
+    }
+
+    /// Return the doubles of the argument `index`.
+    fn doubles(&self, index: usize) -> Result<&[f64], String> {
+        match self.args.get(index) {
+            Some(Arg::Doubles(values)) => Ok(values),
+            _ => Err(format!(
+                "the argument {index} of {} is not a list of doubles",
+                self.function
+            )),
+        }
+    }
+
+    /// Return the transforms of the argument `index`.
+    fn matrices(&self, index: usize) -> Result<&[[[f64; 3]; 3]], String> {
+        match self.args.get(index) {
+            Some(Arg::Matrices(values)) => Ok(values),
+            _ => Err(format!(
+                "the argument {index} of {} is not a list of transforms",
+                self.function
+            )),
+        }
+    }
+
+    /// Return the enum values of the list argument `index` of the C enum `name`.
+    fn enumerations(&self, index: usize, name: &str) -> Result<Vec<i32>, String> {
+        match self.args.get(index) {
+            Some(Arg::Enums(values)) => values
+                .iter()
+                .map(|value| value.resolve_int(name).map_err(|error| error.to_string()))
+                .collect(),
+            _ => Err(format!(
+                "the argument {index} of {} is not a list of {name}",
+                self.function
+            )),
+        }
+    }
+}
+
+/// Return the cause of a stop before a call of `function`: a stub of `dcm-capi`, or a function with no binding in
+/// [`BOUND`]. `None` for a function with a binding. O(n) in the names.
+pub(super) fn stop_before(function: &str) -> Option<String> {
+    if calls::is_capi_stub(function) {
+        Some(calls::stub_cause(function))
+    } else if BOUND.contains(&function) && calls::find(function).is_some() {
+        None
+    } else {
+        Some(format!(
+            "the port runner has no binding of {function}. Add one to PortPlay::call_function"
+        ))
+    }
+}
+
+impl PortPlay {
+    /// The step `call` of the C runner on the port. A stub of `dcm-capi` has no port, thus the run stops before the
+    /// call, with the name of the function in the cause and no entry of the call. The C runner of a library of this
+    /// project stops at the same place (refer to `Runner::stop_at_stubs`). A function of [`crate::calls::CALLS`] with
+    /// no binding in [`BOUND`] also stops before the call ([`stop_before`]). O(n) in the arguments, plus the work.
+    pub(super) fn call_function(&mut self, function: &str, args: &[Arg]) -> StepOutcome {
+        const OP: &str = "call";
+        if let Some(cause) = stop_before(function) {
+            return Err(cause);
+        }
+        let Some(spec) = calls::find(function) else {
+            return Err(format!("{function} is not in dcm_oracle::calls::CALLS"));
+        };
+        // The pointer of a node in `prepare` is its scenario id plus 1, and the value of a pointer is the number of the
+        // core node of that id, as the C runner numbers the pointer of the library.
+        let prepared = {
+            let nodes = &self.nodes;
+            // The letter and the null test of a node, as `node_letter` and the null test of the C runner.
+            let mut node = |id: u32, letter: char| {
+                let (found, live) = match nodes.get(&id) {
+                    Some(PortNode::G(g)) => ('g', g.is_some()),
+                    Some(PortNode::D(d)) => ('d', d.is_some()),
+                    Some(PortNode::R(r)) => ('r', r.is_some()),
+                    Some(PortNode::E(e)) => ('e', e.is_some()),
+                    Some(PortNode::V(_)) => ('v', true),
+                    Some(PortNode::P(p)) => ('p', p.is_some()),
+                    None => return Err(format!("the node {id} is not in the system")),
+                };
+                if !live {
+                    Err(format!("the library gave a null node for {id}"))
+                } else if found == letter || (letter == 'd' && found == 'r') {
+                    Ok(std::ptr::without_provenance_mut::<c_void>(
+                        usize::try_from(id).unwrap_or(usize::MAX - 1) + 1,
+                    ))
+                } else {
+                    Err(format!("the node {id} is a node of the kind {found}, not {letter}"))
+                }
+            };
+            let app = &self.system.app;
+            let mut value = |pointer: *const c_void| {
+                let id = u32::try_from(pointer.addr().saturating_sub(1)).ok();
+                match id.and_then(|id| nodes.get(&id)) {
+                    Some(PortNode::G(Some(g))) => app.number(PortPointer::G(*g)),
+                    Some(PortNode::D(Some(d))) => app.number(PortPointer::D(*d)),
+                    Some(PortNode::R(Some(r))) => app.number(PortPointer::R(*r)),
+                    _ => Value::Null,
+                }
+            };
+            calls::prepare(spec, args, &mut node, &mut value)
+        };
+        let prepared = match prepared {
+            Ok(prepared) => prepared,
+            Err(cause) => {
+                self.not_done(OP, cause);
+                return Ok(());
+            }
+        };
+        let typed = Args {
+            function,
+            args,
+            nodes: args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Nodes(ids) => ids.iter().map(|id| self.port_g(*id)).collect(),
+                    Arg::Node(id) => self.port_g(*id).map(|g| vec![g]),
+                    _ => None,
+                })
+                .collect(),
+            dimensions: args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Node(id) => match self.nodes.get(id) {
+                        Some(PortNode::D(Some(d))) => Some(Dimension::D(*d)),
+                        Some(PortNode::R(Some(_))) => Some(Dimension::R),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+        };
+        self.call(function, prepared.inputs.clone());
+        let work = Self::binding(&typed)?;
+        let (out, result) = self.guarded(work)??;
+        self.finish_with(function, out, result);
+        Ok(())
+    }
+
+    /// Return the g node of a scenario id, or `None`.
+    fn port_g(&self, id: u32) -> Option<Id<GNode>> {
+        match self.nodes.get(&id) {
+            Some(PortNode::G(Some(g))) => Some(*g),
+            _ => None,
+        }
+    }
+
+    /// Return the work of the binding of `typed.function`, with the arguments of the step in it.
+    #[expect(
+        clippy::type_complexity,
+        reason = "the work is one boxed closure on the system, which gives the entries or the cause of a stop"
+    )]
+    fn binding<'a>(
+        typed: &'a Args<'a>,
+    ) -> Result<Box<dyn FnOnce(&mut System<PortApp>) -> Result<Output, String> + 'a>, String> {
+        let name = typed.function;
+        Ok(match name {
+            "DCM_evaluate_mode" | "DCM_evaluate_sr" => {
+                let nodes = typed.nodes(0)?;
+                let mode = if name == "DCM_evaluate_mode" {
+                    typed.mode(1)?
+                } else {
+                    SolvingMode::StandardSolve
+                };
+                Box::new(move |s| Ok((Vec::new(), evaluation(s.evaluate_nodes(nodes, mode)))))
+            }
+            "DCM_evaluate_partitions" => {
+                let (partitions, nodes, mode) = (typed.nodes(0)?, typed.nodes(1)?, typed.mode(2)?);
+                Box::new(move |s| Ok((Vec::new(), evaluation(s.evaluate_partitions(partitions, nodes, mode)))))
+            }
+            "DCM_re_evaluate_mode" | "DCM_re_evaluate_sr" => {
+                let (nodes, flag) = (typed.nodes(0)?, typed.int(1)?);
+                let mode = if name == "DCM_re_evaluate_mode" {
+                    typed.mode(2)?
+                } else {
+                    SolvingMode::StandardSolve
+                };
+                let n = i32::try_from(nodes.len()).map_err(|_| "the list is too long for a C int".to_owned())?;
+                Box::new(move |s| {
+                    let code = journal::re_evaluate(s, n, array_address(nodes.len()), flag, mode as i32, |s| {
+                        ffi::DCM_evaluation_type::from(s.re_evaluate_nodes(nodes, flag != 0, mode)).0
+                    });
+                    Ok((Vec::new(), Some(Value::Int(code.into()))))
+                })
+            }
+            "DCM_re_evaluate_partitions" => {
+                let (partitions, nodes) = (typed.nodes(0)?, typed.nodes(1)?);
+                let (flag, mode) = (typed.int(2)?, typed.mode(3)?);
+                Box::new(move |s| {
+                    let result = s.re_evaluate_partitions(partitions, nodes, flag != 0, mode);
+                    Ok((Vec::new(), evaluation(result)))
+                })
+            }
+            "DCM_old_re_evaluate" | "DCM_old_re_evaluate_mode" | "DCM_old_re_evaluate_sr" => {
+                let (nodes, flag, mode): (&[Id<GNode>], i32, SolvingMode) = match name {
+                    "DCM_old_re_evaluate" => (&[], typed.int(0)?, SolvingMode::StandardSolve),
+                    "DCM_old_re_evaluate_mode" => (typed.nodes(0)?, typed.int(1)?, typed.mode(2)?),
+                    _ => (typed.nodes(0)?, typed.int(1)?, SolvingMode::StandardSolve),
+                };
+                Box::new(move |s| {
+                    let all = s.old_re_evaluate(nodes, flag != 0, mode);
+                    Ok((Vec::new(), Some(Value::Int(i32::from(all).into()))))
+                })
+            }
+            "DCM_next_re_evaluate_type_mode" => {
+                let mode = typed.mode(1)?;
+                Box::new(move |s| Ok((Vec::new(), evaluation(s.next_re_evaluate_result(mode)))))
+            }
+            "DCM_undo_evaluation_partitions" => {
+                let partitions = typed.nodes(0)?;
+                let value = typed.enumeration(1, "DCM_undo_mode")?;
+                let mode = UndoMode::try_from(ffi::DCM_undo_mode(value))
+                    .map_err(|_| format!("the port has no undo for the DCM_undo_mode value {value}"))?;
+                Box::new(move |s| {
+                    s.undo_evaluation_partitions(partitions, mode);
+                    Ok((Vec::new(), None))
+                })
+            }
+            "DCM_dynamic_evaluate_partitionsg" => {
+                let (partitions, nodes) = (typed.nodes(0)?, typed.nodes(1)?);
+                let (matrices, values) = (typed.matrices(2)?, typed.doubles(3)?);
+                let transformations = typed.enumerations(4, "DCM_dragging_transformation")?;
+                let option = typed.enumeration(5, "DCM_dragging_option")?;
+                let mode = typed.mode(6)?;
+                let drags: Vec<Drag> = (0..nodes.len())
+                    .map(|i| Drag {
+                        node: nodes[i],
+                        matrix: matrices[i],
+                        value: values[i],
+                        transformation: transformations[i],
+                    })
+                    .collect();
+                Box::new(move |s| {
+                    let (result, outcome) = s.dynamic_evaluate_partitions(partitions, &drags, option, mode);
+                    let outcome = ffi::DCM_dragging_result::from(outcome).0;
+                    Ok((vec![Value::Int(outcome.into())], evaluation(result)))
+                })
+            }
+            "DCM_move_and_evaluate" => {
+                let (nodes, mode) = (typed.nodes(0)?, typed.mode(4)?);
+                Box::new(move |s| {
+                    let outcome = ffi::DCM_m_and_e_outcome::from(s.move_and_evaluate(nodes, mode)).0;
+                    Ok((Vec::new(), Some(Value::Int(outcome.into()))))
+                })
+            }
+            "DCM_old_transform_and_evaluate"
+            | "DCM_old_transform_and_evaluate_mode"
+            | "DCM_old_transform_and_evaluate2"
+            | "DCM_old_transform_and_eval2_mode"
+            | "DCM_old_transform_and_evaluate3" => {
+                let nodes = typed.nodes(0)?;
+                let mode = match name {
+                    "DCM_old_transform_and_evaluate" | "DCM_old_transform_and_evaluate2" => {
+                        SolvingMode::MinimumMoveSolve
+                    }
+                    "DCM_old_transform_and_evaluate3" => typed.mode(5)?,
+                    _ => typed.mode(4)?,
+                };
+                Box::new(move |s| {
+                    let result = s.old_transform_and_evaluate(nodes, mode);
+                    // TODO(task T.4): the dragging result of the old transform, which the core does not give yet. The
+                    // core stops before this line.
+                    let failed = ffi::DCM_dragging_result::from(dcm_types::enums::DraggingResult::Failed).0;
+                    Ok((vec![Value::Int(failed.into())], evaluation(result)))
+                })
+            }
+            "DCM_enquire_transform"
+            | "DCM_enquire_transform2"
+            | "DCM_enquire_transform_from_initial"
+            | "DCM_enquire_transform_from_initial2" => {
+                let g = typed.node(0)?;
+                let four = name.ends_with('2');
+                let initial = name.contains("initial");
+                Box::new(move |s| {
+                    // The C runner gives a buffer for each output, thus each pointer is not null.
+                    let asked = [true, true, true, four];
+                    let enquiry = if initial {
+                        s.enquire_transform_from_initial(g, asked)
+                    } else {
+                        s.enquire_transform(g, asked)
+                    };
+                    let count = if four { 4 } else { 3 };
+                    let mut out = vec![Value::doubles(enquiry.matrix.as_flattened())];
+                    out.extend(enquiry.values[..count].iter().map(|value| Value::doubles(&[*value])));
+                    Ok((out, Some(Value::Int(enquiry.flags.into()))))
+                })
+            }
+            "DCM_pattern_value" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| Ok((Vec::new(), Some(Value::F64(s.enquire_pattern_value(g).into())))))
+            }
+            "DCM_pattern_2d_value" => {
+                let g = typed.node(0)?;
+                Box::new(move |s| {
+                    let [v1, v2] = s.enquire_pattern_2d_value(g);
+                    Ok((vec![Value::doubles(&[v1]), Value::doubles(&[v2])], None))
+                })
+            }
+            "DCM_change_chirality" | "DCM_change_chirality_ex" => {
+                let d = typed.optional_d_node(0)?;
+                let g1 = typed.optional_node(1)?;
+                let g2 = if name == "DCM_change_chirality" {
+                    None
+                } else {
+                    typed.optional_node(2)?
+                };
+                Box::new(move |s| {
+                    let status = ffi::DCM_chirality_status::from(s.change_chirality(d, g1, g2)).0;
+                    Ok((Vec::new(), Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_check_type" => {
+                let kind = typed.enumeration(0, "DCM_d_type")?;
+                let g1 = typed.node(1)?;
+                let rest = [
+                    typed.optional_node(2)?,
+                    typed.optional_node(3)?,
+                    typed.optional_node(4)?,
+                ];
+                Box::new(move |s| {
+                    let result = s.check_type(kind, [Some(g1), rest[0], rest[1], rest[2]]);
+                    let result = ffi::DCM_check_result::from(result).0;
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_underdefined_dof" => {
+                let g = typed.optional_node(0)?;
+                Box::new(move |s| {
+                    // The C runner gives a buffer for each output, thus the second type and values have a pointer.
+                    let (status, outputs) = s.underdefined_dof_outputs(g, true);
+                    let int = |v: i32| Value::Int(v.into());
+                    let pair = |v: d3u::geom::Vec2| Value::doubles(&[v.x, v.y]);
+                    let none = int(crate::scenario::OUT_SENTINEL);
+                    let out = match outputs {
+                        DofWrite::Nothing => vec![
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            none.clone(),
+                            unwritten(2),
+                            none,
+                            unwritten(2),
+                        ],
+                        DofWrite::Cleared => {
+                            let zero = pair(d3u::geom::Vec2::ZERO);
+                            vec![int(0), int(0), int(0), int(0), int(0), zero, int(0), unwritten(2)]
+                        }
+                        DofWrite::Info(info) => vec![
+                            int(info.rotations),
+                            int(info.translations),
+                            int(info.internal[0].into()),
+                            int(info.internal[1].into()),
+                            int(info.types[0]),
+                            pair(info.values[0]),
+                            int(info.types[1]),
+                            pair(info.values[1]),
+                        ],
+                    };
+                    let status = ffi::DCM_dof_result_status::from(status).0;
+                    Ok((out, Some(Value::Int(status.into()))))
+                })
+            }
+            "DCM_help_point" => {
+                let g = typed.node(0)?;
+                let Dimension::D(d) = typed.dimension(1)? else {
+                    return Err("DCM_help_point of an r node: slot 196 of DCM2_r_node has no port".to_owned());
+                };
+                Box::new(move |s| {
+                    let point = s
+                        .help_point(g, d)
+                        .map_or_else(|| unwritten(2), |v| Value::doubles(&[v.x, v.y]));
+                    Ok((vec![point], None))
+                })
+            }
+            "DCM_set_non_algebraic" => {
+                let n = typed.int(0)?;
+                Box::new(move |s| {
+                    let _ = s.set_option2(dcm_core::options::keys::SOLVE_NON_ALGEBRAIC, i32::from(n != 0));
+                    Ok((Vec::new(), None))
+                })
+            }
+            _ => return Err(format!("the port runner has no binding of {name}")),
+        })
+    }
+}
