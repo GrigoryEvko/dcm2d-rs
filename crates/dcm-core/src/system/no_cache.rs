@@ -22,7 +22,7 @@ use super::{Partition, System};
 use crate::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
 /// One value read of a line in a reader of the system.
@@ -78,23 +78,15 @@ impl<F: Application> System<F> {
     /// Send the callbacks of the read log of this thread, in their order: `line_point` for each read of a base point,
     /// and `line_direction` for each read of a direction. O(r) in the reads.
     ///
+    /// The adapter sends the log also before each callback (`AppFrustum::frustum`), thus a read never comes after a
+    /// callback that the original sends after it.
+    ///
     /// # Panics
     ///
     /// If an answer of the application is not bit for bit the value that the read used. The port reads the answers of
     /// the last refresh, thus the application must not change a geometry during a solve.
     pub fn send_frustum_reads(&mut self) {
-        for read in take_frustum_reads() {
-            let (name, used, answer) = match read {
-                FrustumRead::LinePoint(app, used) => ("line_point", used, self.app.line_point(app)),
-                FrustumRead::LineDirection(app, used) => ("line_direction", used, self.app.line_direction(app)),
-            };
-            let answer = Vec2::new(answer[0], answer[1]);
-            assert!(
-                answer.x.to_bits() == used.x.to_bits() && answer.y.to_bits() == used.y.to_bits(),
-                "{name} gave {answer:?}, but the port used {used:?} for a geometry with no cache (0x5b4110). The \
-                 application must not change a geometry during a solve: task K.3"
-            );
-        }
+        self.app.send_frustum_reads();
     }
 
     /// The part children with no cache in the unknown list of `p`, from the head. O(n).
@@ -210,6 +202,44 @@ impl<F: Application> System<F> {
                 return;
             }
         }
+    }
+
+    /// The guard of the reads of `DCM2_prune_constrained_to_fixed(unknown_list, D, system_dimension_list, false)`
+    /// (0x4fc030, decompiled line 2026 of `prune_overconstrained`) for the part children of `p`. O(n).
+    ///
+    /// With a fixed g node (the global data +0 is not 0), the function makes a `DCM2_constrained_to_fixed`
+    /// (0x4ef610) on the unknown list. Its `solve_equivalences` (0x4ef4e0) walks the identical, concentric, angled,
+    /// and radius bonds of each node (`solve_equivalences_matching`, 0x4e03a0), and reads the geometries of these
+    /// bonds. Measured with `gdb` in `cad_4945_30`: `DCM2_constrained_to_fixed::alignment_specified`
+    /// (`DCM2_geometries_perpendicular`) and `solve_equiv_match` (`DCM2_gm_make_parallel`) read the direction of the
+    /// part child of the fixed line 2, which has a PARALLEL to a free line. The records give no read here for these
+    /// part children: a DISTANCE (`k3b_shared_fixed_line`), and an ANGLE to a line and a COINCIDENT with a point
+    /// (`k2c_shared_fixed_line`). The port skips the body of the rule (refer to its row in the weight table of
+    /// `prune_rules`), thus it has no such read.
+    ///
+    /// # Panics
+    ///
+    /// If the global data has a fixed g node and a part child with no cache of the unknown list has an active
+    /// PARALLEL, PERPENDICULAR, or COINCIDENT with a line: the reads of `DCM2_constrained_to_fixed` are not ported
+    /// (task K.3).
+    pub fn constrained_to_fixed_reads(&self, p: Id<Partition>) {
+        if self.partitions[p].global_data.fixed == 0 {
+            return;
+        }
+        let equivalence = self.no_cache_nodes(p).into_iter().any(|g| {
+            self.active_bonds(g)
+                .iter()
+                .any(|&h| match self.d_nodes[self.bonds[h].d_node].kind {
+                    ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR => true,
+                    ConstraintKind::COINCIDENT => self.geometry(self.other_node(h)).kind == GeometryKind::LINE,
+                    _ => false,
+                })
+        });
+        assert!(
+            !equivalence,
+            "the reads of DCM2_constrained_to_fixed (0x4ef610) in DCM2_prune_constrained_to_fixed (0x4fc030) of a part \
+             child with no cache and a PARALLEL, a PERPENDICULAR, or a COINCIDENT with a line are not ported: task K.3"
+        );
     }
 
     /// The reads of slot 107 (`DCM2_d_node::satisfied`, 0x40f150) in `post_solve_satisfied` (0x63b640) for the d nodes

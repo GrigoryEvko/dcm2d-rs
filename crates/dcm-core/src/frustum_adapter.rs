@@ -24,6 +24,8 @@ use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStat
 use dcm_types::handles::AnyNode;
 use dcm_types::{AppPtr, ffi, texts};
 
+use crate::construct::geometry::{FrustumRead, take_frustum_reads};
+
 mod automatic;
 
 /// The comment of a call of a default function (69 functions of `frus_app.cpp` hold the text).
@@ -142,9 +144,37 @@ impl<F> AppFrustum<F> {
 }
 
 impl<F: Application> AppFrustum<F> {
-    /// Start the journal call of the callback `name`.
+    /// Start the journal call of the callback `name`. Before it, the reads of the geometries with no cache
+    /// ([`Self::send_frustum_reads`]) go to the application: thus each read comes before the next callback, as in
+    /// the original, which calls the application at the read.
     pub(crate) fn frustum(&self, name: &'static str) -> Call {
+        self.send_frustum_reads();
         self.journal.frustum_call(name)
+    }
+
+    /// Send the callbacks of the read log of this thread, in their order: `line_point` for each read of a base point,
+    /// and `line_direction` for each read of a direction. O(r) in the reads.
+    ///
+    /// The readers of a part child with no cache (`System::read_value`) record each read in the log, because they
+    /// have no access to the application. An empty log sends nothing. The callbacks of the reads call this function
+    /// again with an empty log.
+    ///
+    /// # Panics
+    ///
+    /// If an answer of the application is not bit for bit the value that the read used. The port reads the answers of
+    /// the last refresh, thus the application must not change a geometry during a solve.
+    pub(crate) fn send_frustum_reads(&self) {
+        for read in take_frustum_reads() {
+            let (name, used, answer) = match read {
+                FrustumRead::LinePoint(app, used) => ("line_point", used, self.line_point(app)),
+                FrustumRead::LineDirection(app, used) => ("line_direction", used, self.line_direction(app)),
+            };
+            assert!(
+                answer[0].to_bits() == used.x.to_bits() && answer[1].to_bits() == used.y.to_bits(),
+                "{name} gave {answer:?}, but the port used {used:?} for a geometry with no cache (0x5b4110). The \
+                 application must not change a geometry during a solve: task K.3"
+            );
+        }
     }
 
     /// Write the comment of a default function, if the call writes lines, the application registered no function for

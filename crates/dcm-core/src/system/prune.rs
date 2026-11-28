@@ -342,7 +342,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.guard_pattern_implies_coincident(p);
-        if self.abort_tests(17 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
+        // The 13 tests of the lines 1935 to 2019, then `DCM2_prune_constrained_to_fixed` (line 2026) and its reads of
+        // the part children ([`Self::constrained_to_fixed_reads`]), then the tests of the lines 2028 to 2191.
+        if self.abort_tests(13) {
+            return false;
+        }
+        self.constrained_to_fixed_reads(p);
+        if self.abort_tests(4 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);
