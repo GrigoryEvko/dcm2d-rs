@@ -5,8 +5,10 @@
 //! does not have. If the tests agree, the rule can act, and the guard stops with a named panic. Thus the port never
 //! ignores a rule silently.
 //!
-//! A guard can stop also where the original does not act, because it does not do the last tests of the rule. The
-//! recorded scenarios have one PATTERNED constraint between two points, and no guard stops for them.
+//! A guard can stop also where the original does not act, because it does not do the last tests of the rule. In
+//! `x2_comsol_pattern`, the guard of `DCM2_pattern_diamonds` stops at its diamond search (step 1219). Measured with
+//! `gdb`, the seven rules of these guards have 223 calls in that scenario with the result 0, and no d node or g node
+//! is made, erased, or pruned in them (the calls include the returns at the entry tests).
 
 use dcm_frustum::app::Application;
 
@@ -124,13 +126,17 @@ impl<F: Application> System<F> {
     /// steps can write:
     ///
     /// 1. Slot 253 (`DCM2_pattern_d_node::add_implied_parallel(system_dimension_list, false, null, true, 0, false)`,
-    ///    0x7be2d0, the call at 0x7e241c), always. It makes a PARALLEL between the two ends of the star only for a
-    ///    linear pattern, the d node on the pattern node, and two ends with `an_angular_geometry(true)`. The rule does
-    ///    not read its result.
-    /// 2. The diamond search, if gact is a point or a line: an active bond of gact and an active bond of goth with the
-    ///    same constraint type of [`DIAMOND_KINDS`] can give an implied PATTERNED (`make_pattern_constraint`).
+    ///    0x7be2d0, the call at 0x7e241c), always. The guard does the tests of the port of slot 253
+    ///    ([`Self::pattern_implied_parallel_ends`]). The rule does not read its result.
+    /// 2. The diamond search, if gact is a point or a line: an active bond of gact and an active bond of goth that pass
+    ///    the first tests of the search (refer to [`Self::pattern_diamond_candidate`]) can give an implied PATTERNED
+    ///    (`make_pattern_constraint`) after the tests of the pattern grid and the pattern tree.
     /// 3. The tail, for each point of the pattern tree: a COINCIDENT to a circle (the type 2) with more than 5 active
     ///    COINCIDENT bonds can give a CONCENTRIC.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern`: 9 calls with a PATTERNED count, 2 thru 5 calls of slot 253 in each
+    /// with the result 0, no d node, and the result 0. The port stops in step 2 at the first call (abort 4327 of the
+    /// record), because it has no pattern grid and no pattern tree.
     ///
     /// # Panics
     ///
@@ -141,7 +147,6 @@ impl<F: Application> System<F> {
         }
         let stars = self.pattern_star_d_nodes(p);
         for &(pattern, d) in &stars {
-            let _ = pattern;
             let (gact, goth) = self.pattern_star_ends(d);
             assert!(
                 self.pattern_implied_parallel_ends(d).is_none(),
@@ -482,18 +487,30 @@ mod tests {
     #[test]
     #[should_panic(expected = "DCM2_pattern_grid::grid_number and DCM2_pattern_tree::mult of the diamond search")]
     fn the_pattern_diamonds_stop_at_two_ends_with_a_coincident_to_two_other_lines() {
+        let (mut s, g, [x, y]) = diamond_lines();
+        constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
+        constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
+        s.guard_pattern_diamonds(s.main);
+    }
+
+    /// The model of [`points`] with the lines 4 and 5, a DISTANCE of each point to the line 4, and a COINCIDENT of the
+    /// point 2 and the line 4.
+    fn diamond_lines() -> (System<TestApp>, Vec<Id<GNode>>, [Id<GNode>; 2]) {
         let (mut s, g, _) = points();
         s.app.shapes.insert(4, Shape::Line([5.0, 5.0], [0.0, 1.0]));
         s.app.shapes.insert(5, Shape::Line([6.0, 5.0], [0.0, 1.0]));
         let x = s.add_g(AppPtr::from_addr(4)).expect("the line 4");
         let y = s.add_g(AppPtr::from_addr(5)).expect("the line 5");
-        // A DISTANCE with no class number and two bonds to one node are not a diamond.
         constrain(&mut s, g[1], x, ConstraintKind::DISTANCE);
         constrain(&mut s, g[2], x, ConstraintKind::DISTANCE);
+        (s, g, [x, y])
+    }
+
+    #[test]
+    fn a_distance_with_no_class_number_and_one_coincident_are_not_a_pattern_diamond() {
+        let (mut s, g, [x, _]) = diamond_lines();
         s.guard_pattern_diamonds(s.main);
         constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
-        s.guard_pattern_diamonds(s.main);
-        constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
         s.guard_pattern_diamonds(s.main);
     }
 

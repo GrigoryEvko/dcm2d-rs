@@ -20,8 +20,8 @@
 //!   (0x951a40) gives `false`.
 //! - The pin ladder of [`System::imply_simple_constraints`] on `dimension_list` makes one COINCIDENT in 5 of the 14
 //!   runs (the creation numbers 294, 425, 582, 783, and 953), and the rule gives `true` (the rules start again). On
-//!   `system_dimension_list` the ladders make nothing. The counter of the creation numbers increases by one in the
-//!   run, thus the parts that the port does not have use no creation number.
+//!   `system_dimension_list` the ladders make nothing. `DCM2_d_node::just_constructed` (0x412f50) runs one time in
+//!   each of these 5 runs and in no other run, thus the parts that the port does not have make no d node.
 //!
 //! At abort 4125 (step 1219), the ladder of the COINCIDENT c151 (the point n51, the line n52) takes the pin of the
 //! point to the hub of the Array (the partner n53, the multiplier 1). The line is self-pinned (it is parallel to the
@@ -30,7 +30,9 @@
 //! `help_point_combination` gives 0. Thus `make_constraint` makes the COINCIDENT c294 of n53 and n52 in
 //! `system_dimension_list`: 1 row, the status 0, the flag word +296 = 0, the internal statuses 1, 1, 1. Slot 210 runs
 //! with (1, 1), and `modify_type_classes` gives `true`. `collect_constraint_loops(2)` gives `false`. The ladder of
-//! the next level finds the pair of the classes 51 and 52 in the visited pairs and stops.
+//! the next level finds the pair of the classes 51 and 52 in the visited pairs and stops. The port makes the same d
+//! node: the creation number 294 on the geometries 53 and 52, 1 row, the flag word 0, and the statuses 1, 1, 1
+//! (compared with a temporary print of the port).
 //!
 //! The recursion budget (+2672) is not ported: the measured ladders have two levels.
 
