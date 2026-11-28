@@ -17,6 +17,8 @@
 //! (all scenarios of `tests/port.rs`) sees only these branches and the handler branch of `class_number` (two times in
 //! `b4_comsol` and in `j1_b4_journal`, from reading, with the agreement of each callback).
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
@@ -87,43 +89,73 @@ impl<F: Application> System<F> {
         self.perpendicular(g, axis) || (class > 0 && self.g_nodes[axis].identity_class == class)
     }
 
-    /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`, with the static `is_centre_on_line`
-    /// (0xade060). O(b) in the bonds of `g`.
-    ///
-    /// The result is 1 if a COINCIDENT bond of the list (+168), passive bonds also, goes to a node without the bit
-    /// 0x8000 of +488 and with the identity class of `line` (more than 0). Then the original walks the first (active
-    /// count) COINCIDENT bonds for a t node at their pair (h +64, +80), which the bonds of the port do not have (task
-    /// B.2).
+    /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`: the static `is_centre_on_line`
+    /// (0xade060, [`Self::is_centre_on_line`]) with a new flag, which the function removes from the visited nodes at
+    /// the end. O(n + b) for n nodes and b bonds of the walk.
     ///
     /// # Panics
     ///
-    /// For a node that is not a point, and for a bond whose d node has the property bit 1 (d +284, the value 2): the
-    /// walk of `is_centre_on_line` through such a bond comes with task B.4.
+    /// As [`Self::is_centre_on_line`].
     pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>) -> bool {
         assert!(
             self.geometry(g).kind == GeometryKind::POINT,
             "is_centre_on_line (0xade060) of a node that is not a point comes with task B.4"
         );
-        let class = self.g_nodes[line].identity_class;
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-        let on_line = bonds.iter().any(|&h| {
-            let other = self.other_node(h);
-            let c = self.g_nodes[other].identity_class;
-            self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
-                && self.g_nodes[other].flags & STOP_FLAG == 0
-                && c > 0
-                && c == class
-        });
-        if on_line {
-            return true;
+        self.is_centre_on_line(g, line, &mut HashSet::new())
+    }
+
+    /// One node of the walk `is_centre_on_line(g, line, true, null, flag, stack)` (0xade060). A node in `visited`
+    /// gives 0. Else the node goes into `visited` (the flag and the stack of the original). O(n + b) for n nodes and b
+    /// bonds of the walk.
+    ///
+    /// 1. For a point (the type 0): the result is 1 if a COINCIDENT bond of the list (+168), passive bonds also, goes
+    ///    to a node without the bit 0x8000 of +488 and with the identity class of `line` (more than 0). Then the
+    ///    original walks the first (active count) COINCIDENT bonds for a t node at their pair (h +64, +80), which the
+    ///    bonds of the port do not have (task B.2).
+    /// 2. For each other type: the walk goes on if the manager globals byte +19 ("use best code") is set, or if `g`
+    ///    or `line` is not fixed (+140 is not 0).
+    /// 3. The walk goes through each bond of the list (passive bonds also) whose d node has the property bit 1 (d
+    ///    +284, the value 2), to its other node. The first result 1 gives 1.
+    ///
+    /// Measured with `gdb` in the calls of `sym_sym_ladder` (refer to the module `symmetry_sym_sym`): in
+    /// `x2_comsol_mirror`, the walk from a point goes through two other points of its identity class 5 (one is fixed)
+    /// and gives 0. In 25 generated models, the walk reaches points, and in 3 of them also a circle or an ellipse.
+    /// No circle and no ellipse of the walk is fixed, the byte +19 is 0, and no walk calls
+    /// `DCM2_line_intersects_point` or `DCM2_t_node::value_equal_to`.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a point, if `g` and `line` are fixed and the byte +19 is 0: the test of the centre
+    /// (slot 169 of the geometry and `DCM2_line_intersects_point` at 0xade53b) comes with task B.4.
+    fn is_centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, visited: &mut HashSet<Id<GNode>>) -> bool {
+        if !visited.insert(g) {
+            return false;
         }
-        assert!(
-            bonds
-                .iter()
-                .all(|&h| self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY == 0),
-            "the walk of is_centre_on_line (0xade060) through a CONCENTRIC property comes with task B.4"
-        );
-        false
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        if self.geometry(g).kind == GeometryKind::POINT {
+            let class = self.g_nodes[line].identity_class;
+            let on_line = bonds.iter().any(|&h| {
+                let other = self.other_node(h);
+                let c = self.g_nodes[other].identity_class;
+                self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::COINCIDENT
+                    && self.g_nodes[other].flags & STOP_FLAG == 0
+                    && c > 0
+                    && c == class
+            });
+            if on_line {
+                return true;
+            }
+        } else {
+            let free = |x: Id<GNode>| self.g_nodes[x].fixed.0 != 0;
+            assert!(
+                self.globals.use_best_code || free(g) || free(line),
+                "DCM2_line_intersects_point (0xade53b) of the centre of {g:?} in is_centre_on_line comes with task B.4"
+            );
+        }
+        bonds.iter().any(|&h| {
+            self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY != 0
+                && self.is_centre_on_line(self.other_node(h), line, visited)
+        })
     }
 
     /// `DCM2_g_node::symmetric_with(b, axis)` (0xade860) of `g`: `symmetry_bond(b, axis, null)` (0xade560) is not
@@ -277,12 +309,49 @@ mod tests {
         s.self_symmetric(g[3], g[2]);
     }
 
+    /// The point 5 has a COINCIDENT to the point 4, and the point 4 has the COINCIDENT to the line 3. The walk goes
+    /// through the bond with the property bit 1 to the point 4. The walk also goes through a free circle 6 with a
+    /// CONCENTRIC to the point 5, and a visited node gives 0.
     #[test]
-    #[should_panic(expected = "the walk of is_centre_on_line (0xade060) through a CONCENTRIC property")]
-    fn a_concentric_property_stops_the_walk() {
-        let (mut s, g, _, c) = symmetric_points();
-        s.d_nodes[c].properties |= super::CONCENTRIC_PROPERTY;
-        s.self_symmetric(g[3], g[0]);
+    fn the_walk_goes_through_the_concentric_property() {
+        let (mut s, g, ..) = symmetric_points();
+        s.app.shapes.insert(5, Shape::Point([2.0, 0.0]));
+        s.app.shapes.insert(6, Shape::Circle([2.0, 0.0], 0.5));
+        s.app.dimensions.insert(12, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(13, (DType::Concentric, 0.0));
+        let (p5, c6) = (
+            s.add_g(AppPtr::from_addr(5)).unwrap(),
+            s.add_g(AppPtr::from_addr(6)).unwrap(),
+        );
+        let coincident = s.add_d(AppPtr::from_addr(12), p5, g[3]).expect("a COINCIDENT");
+        let concentric = s.add_d(AppPtr::from_addr(13), c6, p5).expect("a CONCENTRIC");
+        s.activate(coincident);
+        s.activate(concentric);
+        s.d_nodes[coincident].properties |= super::CONCENTRIC_PROPERTY;
+        s.d_nodes[concentric].properties |= super::CONCENTRIC_PROPERTY;
+        s.g_nodes[p5].identity_class = 5;
+        s.g_nodes[c6].identity_class = 6;
+        assert!(s.self_symmetric(p5, g[2]), "the point 4 is on the line");
+        assert!(!s.self_symmetric(p5, g[0]), "no node of the walk is on the point 1");
+        // Without the property bit, the COINCIDENT is not a path.
+        s.d_nodes[coincident].properties &= !super::CONCENTRIC_PROPERTY;
+        assert!(!s.self_symmetric(p5, g[2]));
+    }
+
+    /// A fixed circle on the walk with a fixed line needs the test of the centre of the circle.
+    #[test]
+    #[should_panic(expected = "DCM2_line_intersects_point (0xade53b) of the centre of")]
+    fn a_fixed_circle_on_the_walk_stops() {
+        let (mut s, g, ..) = symmetric_points();
+        s.app.shapes.insert(6, Shape::Circle([0.5, -1.0], 0.5));
+        s.app.dimensions.insert(13, (DType::Concentric, 0.0));
+        let c6 = s.add_g(AppPtr::from_addr(6)).unwrap();
+        let concentric = s.add_d(AppPtr::from_addr(13), c6, g[1]).expect("a CONCENTRIC");
+        s.activate(concentric);
+        s.d_nodes[concentric].properties |= super::CONCENTRIC_PROPERTY;
+        s.fix(c6);
+        s.fix(g[2]);
+        s.self_symmetric(g[1], g[2]);
     }
 
     #[test]
