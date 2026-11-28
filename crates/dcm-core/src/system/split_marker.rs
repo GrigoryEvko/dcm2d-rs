@@ -118,18 +118,19 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 538): each marker has two split children, T is not the
     /// identity, the two statuses are 11, and the result is 1. Measured with `gdb` in `gen_2915_30`, `gen_9454_30`,
-    /// and `gen_8213_30`: the markers with a side b that is not split give the same transforms, the same walk hits,
-    /// and the same results as the port. The equivalence test of the data stops the walk at the node b.
+    /// and `gen_8213_30` (a side b that is not split), and in `gen_11295_30`, `gen_11367_30`, and `gen_18588_30` (a
+    /// side a that is not split): the transforms, the walk hits, and the results agree to the bit. The equivalence
+    /// test of the data stops the walk at the node of the side that is not split.
     ///
     /// # Panics
     ///
-    /// For a side a that is not split (no scenario measures it), the incremental mark (`a2`), the translation-only
+    /// For two sides that are not split (no scenario measures it), the incremental mark (`a2`), the translation-only
     /// test (`a1` clear), the non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn two_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.markers[&m];
-        if !marker.split_a {
+        if !marker.split_a && !marker.split_b {
             not_ported(
-                "a two-point marker with the side a not split in position_subdiagram",
+                "a two-point marker with two sides that are not split in position_subdiagram",
                 0x9b_4000,
             );
         }
