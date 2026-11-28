@@ -29,6 +29,8 @@
 //!   `DCM2_prune_repeated_constraint` (0x8e70d0) on the pins of the patterns.
 //! - `zero_diamonds`: the search of `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0) in `DCM2_strip_zero_diamonds`
 //!   (0x37d230, decompiled lines 1142 and 1189), with its abort tests and the measured path of its rules.
+//! - `zero_diamond_analysis`: the diamonds of `impose_coincidents_from_stacks` (0x37bbf0) with a start that is not a
+//!   circle: `find_directly_constrained_line` (0x366f90), `analyse_diamond` (0x378ce0), and the new IDENTICAL.
 
 mod circle_on_curve;
 mod concentric_points;
@@ -49,7 +51,9 @@ mod symmetry_queries;
 mod symmetry_self_rules;
 mod symmetry_sym_sym;
 mod symmetry_tests;
+mod zero_diamond_analysis;
 mod zero_diamonds;
 
 pub use concentric_points::ConcentricPointLoop;
 pub use identical_circles::{CircleLoopStep, IdenticalCircleLoop};
+pub use zero_diamond_analysis::ZeroDiamondLoop;

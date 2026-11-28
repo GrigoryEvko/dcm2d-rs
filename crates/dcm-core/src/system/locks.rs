@@ -261,6 +261,7 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.identical_circle_loops.clear();
         self.partitions[p].plan.copy_bond_loops.clear();
         self.partitions[p].plan.symmetry_ladder_loops.clear();
+        self.partitions[p].plan.zero_diamond_loops.clear();
         let Some(radii) = self.partitions[p].radii else {
             return;
         };

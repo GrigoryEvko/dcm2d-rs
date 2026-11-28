@@ -101,6 +101,10 @@ pub struct PlanState {
     /// ladder +32) and the new d node of the rung (the implied d node). `clean_up_nodes` (0x640850) empties the loop
     /// list.
     pub symmetry_ladder_loops: Vec<[Id<super::nodes::DNode>; 2]>,
+    /// The `DCM2_constraint_loop` objects ("zero_diamond") that `impose_coincidents_from_stacks` (0x37bbf0) puts into
+    /// the loop list of the partition (+256): the calls on each loop and the new d node. `clean_up_nodes` (0x640850)
+    /// empties the loop list.
+    pub zero_diamond_loops: Vec<super::graph_rules::ZeroDiamondLoop>,
     /// The stack of g nodes of `DCM2_artificially_fixed` (the object at +3216, its stack at +1024), in its read order
     /// from the top. `fix_g_nodes` (0xb42a30) writes it, `unfix_and_resolve` (0xb41720) releases each node and takes
     /// the counted nodes off the top, and `is_this_AF` (0xb41a50) reads it. Refer to [`System::fix_g_nodes`].

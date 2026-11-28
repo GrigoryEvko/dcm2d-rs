@@ -488,11 +488,11 @@ impl<F: Application> System<F> {
         again(self.imply_spline_control_constraints(unknown, system, false))?;
         self.aborts(6)?;
         if best {
-            self.strip_zero_diamonds(p);
+            again(self.strip_zero_diamonds(p, true))?;
             self.aborts(1)?;
             self.aborts(2)?;
         }
-        self.strip_zero_diamonds(p);
+        again(self.strip_zero_diamonds(p, false))?;
         // The test of the line 1193, `DCM2_symmetry_diamonds` (line 1199), the test of the line 1208,
         // `DCM2_constraints_implied_by_symmetry(.., false)` (line 1210), and the tests of the lines 1217 to 1265.
         self.aborts(1)?;
@@ -668,7 +668,8 @@ impl<F: Application> System<F> {
     ///
     /// A node with a sub-list (slot 26, a set) adds its middles and ends (`count_middles_and_ends`). The port counts it
     /// by its type, because the slice has no set. The rules that the function does after the search are not ported,
-    /// and their result is `false`.
+    /// and their result is `false`. The result is `true` if the impose of the search makes a new constraint
+    /// (`all_diamonds` more than 0, decompiled line 781): the caller then starts the rules again (`LABEL_335`).
     ///
     /// Measured with `gdb` in `x2_comsol_circles`: in the solves at the aborts 8825 and 9620, the search finds one zero
     /// diamond of two lines tangent to two circles, `order_stacks` does its abort test, and
@@ -681,11 +682,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::find_all_diamonds`].
-    fn strip_zero_diamonds(&mut self, p: Id<Partition>) {
+    fn strip_zero_diamonds(&mut self, p: Id<Partition>, a3: bool) -> bool {
         let q = &self.partitions[p];
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, q.unknown);
         if nodes.is_empty() {
-            return;
+            return false;
         }
         let count = |kind: GeometryKind| nodes.iter().filter(|&&g| self.geometry(g).kind == kind).count();
         let (lines, points, circles) = (
@@ -694,12 +695,12 @@ impl<F: Application> System<F> {
             count(GeometryKind::CIRCLE),
         );
         if lines == 0 || points + circles == 0 {
-            return;
+            return false;
         }
         if circles == 0 && !self.point_line_coincident(p) {
-            return;
+            return false;
         }
-        let _impose = self.find_all_diamonds(p, &nodes);
+        self.find_all_diamonds(p, &nodes, a3) > 0
     }
 
     /// The interpretation of `DCM2_any_po_li_coincidents_between_unfixed::any_found` (0x419490) in
