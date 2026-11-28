@@ -36,7 +36,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::failure::rig::{geometries_parallel, geometries_perpendicular};
-use super::nodes::{DNode, FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -84,6 +84,9 @@ pub enum DirectedClass {
         original: Id<DNode>,
         /// The two support d nodes (+320 and +328), or `None` before `add_directed_constraints` writes them
         supports: [Option<Id<DNode>>; 2],
+        /// The `DCM2_directed_r_node` of a dd alignment (+336): `make_directed_r` (0x3bdac0) writes it. `None` for the
+        /// dd alignment 0.
+        readout: Option<Id<RNode>>,
     },
     /// A `DCM2_directed_support_d_node` (0x140 bytes, vtable 0xdb9f50)
     Support {
@@ -109,14 +112,19 @@ pub struct DirDistLine {
 pub struct DirectedLoop {
     /// The original DISTANCE: the v node of the loop constructor
     pub origin: Id<DNode>,
-    /// The d nodes of the d stack of the constructor (+1200), from the last push to the first push. The fourth stack
-    /// (+3312) is empty on the ported path.
+    /// The d nodes of the d stack of the constructor (+1200), from the last push to the first push.
     ///
     /// `DCM2_constraint_loop::add(stack)` (0x318ce0) reads the stack from its top (+1032 of the stack, the last
     /// push), and `DCM2_flagged_nodes_base::push` keeps each node one time. Measured with `gdb` in
     /// `x2_fixed_direction`: the count 5 and, from the top, the directed d node, the PARALLEL of F and L1, the
-    /// support of L2, the support of L1, and the PARALLEL of L1 and L2.
+    /// support of L2, the support of L1, and the PARALLEL of L1 and L2. With a dd alignment (measured in
+    /// `x2_comsol_pattern`): the third star d node of the pattern star, the PARALLEL of the pattern node and F, the
+    /// PERPENDICULAR of F and L1, the support of L2, and the support of L1.
     pub members: Vec<Id<DNode>>,
+    /// The r nodes of the fourth stack of the constructor (+3312), from the last push to the first push:
+    /// `DCM2_constraint_loop::add` (0x319300 for an r node stack) after the d stack. Empty for the dd alignment 0,
+    /// and the `DCM2_directed_r_node` of `make_directed_r` for a dd alignment (measured in `x2_comsol_pattern`).
+    pub readouts: Vec<Id<RNode>>,
 }
 
 /// The fields of `DCM2_directed_distance_constructor` (0x3ba590) that the path of a fixed direction reads.
@@ -147,6 +155,12 @@ struct Constructor {
     g_stack: Vec<Id<GNode>>,
     /// The d stack (+2224): the new d nodes, in the sequence of the pushes
     d_stack: Vec<Id<DNode>>,
+    /// The third stack (+2256, its count at +3296): the PATTERNED d node and the first two star d nodes of
+    /// `add_pattern_constraints` (0x3bdbb0), in the sequence of the pushes. Only the destructor (0x3ba990) reads it.
+    patterned: Vec<Id<DNode>>,
+    /// The fourth stack (+3312, its count at +4352): the r nodes of `make_directed_r` (0x3bdac0), in the sequence of
+    /// the pushes
+    readouts: Vec<Id<RNode>>,
 }
 
 impl Constructor {
@@ -393,6 +407,8 @@ impl<F: Application> System<F> {
             list: self.partitions[p].system_dimensions,
             g_stack: Vec::new(),
             d_stack: Vec::new(),
+            patterned: Vec::new(),
+            readouts: Vec::new(),
         }
     }
 
@@ -431,6 +447,7 @@ impl<F: Application> System<F> {
             self.partitions[c.p].plan.directed_loops.push(DirectedLoop {
                 origin: c.d,
                 members: c.d_stack.iter().rev().copied().collect(),
+                readouts: c.readouts.iter().rev().copied().collect(),
             });
         }
     }
@@ -454,10 +471,21 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `x2_xy_distances`: the two directed distances get a fixed line of step 1, and the four
     /// calls of step 7 give no line. Thus `a4` stays `true`, and s1 and s2 stay null.
     ///
+    /// Measured with `gdb` in `x2_comsol_pattern` for the dd alignment 1 (the 18 calls of the solves 6 to 10): v is
+    /// the direction u, `find_fixed_line(v, PARALLEL, true)` gives no line for u = (0, 1) and an existing fixed line for
+    /// u = (1, 0), +124 is PERPENDICULAR, the angular construction is null, and step 7 gives no line.
+    ///
     /// # Panics
     ///
-    /// As the called functions.
+    /// For the dd alignment 2 (the opposite direction of slot 0): task B.4 (part p). Also as the called functions.
     fn construct_fixed_direction(&mut self, c: &mut Constructor) {
+        if c.alignment == 2 {
+            not_ported(
+                "construct_fixed_direction with the dd alignment 2",
+                0x3b_cfc0,
+                "B.4 (part p)",
+            );
+        }
         let v = c.direction_for_fixed_line();
         let fixed = if c.alignment == 0 {
             self.find_fixed_line(c, v, ConstraintKind::PERPENDICULAR, false)
@@ -739,13 +767,19 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_directed_distance_constructor::construct_directed_constraints(L1, L2, F, a4, null, null, h1, h2)`
-    /// (0x3bce50): [`Self::add_directed_constraints`], then the directed d node gets bit 29 of the flag word (+120) of
-    /// the original data (`NOT_NEGATIVE`). With the dd alignment 0, the half spaces +92 and +96 of
-    /// [`Self::external_half_spaces`] and `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]). O(b).
+    /// (0x3bce50). O(b).
     ///
-    /// # Panics
+    /// 1. [`Self::add_directed_constraints`] gives the node R: the directed d node with the dd alignment 0, else the
+    ///    third star d node of [`Self::add_pattern_constraints`]. R gets bit 29 of the flag word (+120) of the
+    ///    original data (`NOT_NEGATIVE`).
+    /// 2. With the dd alignment 0, the half spaces +92 and +96 of R get the half spaces of
+    ///    [`Self::external_half_spaces`], and then `DCM2_dynamic_root_update` ([`Self::d_dynamic_root_update`]).
+    /// 3. With a dd alignment, `external_half_spaces` runs, but its results go to no node: a half space that is not 0
+    ///    only gives a call of slot 40 of R, which reads the data. Then `DCM2_dynamic_root_update(R)`, and slot 58 of
+    ///    the original (`prune(14)`) if the byte +136 (`use_t_nodes`) is clear.
     ///
-    /// For a dd alignment that is not 0: task B.4 (part p).
+    /// Measured with `gdb` in `x2_comsol_pattern` (the dd alignment 1): R is the third star d node, its root update
+    /// changes nothing (the type bit 0x2000 of the star is a bit of 0xA703800), and the original gets the status 14.
     fn construct_directed_constraints(
         &mut self,
         c: &mut Constructor,
@@ -753,21 +787,40 @@ impl<F: Application> System<F> {
         fixed: Id<GNode>,
         vectors: (Vec2, Vec2),
     ) -> Id<DNode> {
-        let directed = self.add_directed_constraints(c, lines, fixed);
+        let result = self.add_directed_constraints(c, lines, fixed);
         let sign = self.d_nodes[c.d].data.flags & flags::NOT_NEGATIVE;
-        let data = &mut self.d_nodes[directed].data;
+        let data = &mut self.d_nodes[result].data;
         data.flags = (data.flags & !flags::NOT_NEGATIVE) | sign;
-        if c.alignment != 0 {
+        let half_spaces = self.external_half_spaces(c, vectors);
+        if c.alignment == 0 {
+            self.d_nodes[result].data.half_spaces = half_spaces;
+            self.d_dynamic_root_update(result);
+            return result;
+        }
+        self.d_dynamic_root_update(result);
+        if !self.use_t_nodes(c.p) {
+            self.prune_with_base_slot(c.d);
+        }
+        result
+    }
+
+    /// Slot 58 of a plain d node with the status 14: `DCM2_d_node::prune(14)` (0x4145f0). With no helper object
+    /// (+288) and no t node, that function is `prune_without_t_nodes` (0x4144f0): the status 14 and two passive
+    /// bonds. The directed d node and the original DISTANCE have the base slot ([`DIRECTED_D_OVERRIDES`]). O(1), plus
+    /// the moves of the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a helper object (slot 13 of the helper): task B.4 (part p).
+    fn prune_with_base_slot(&mut self, d: Id<DNode>) {
+        if self.d_nodes[d].equal.is_some() {
             not_ported(
-                "construct_directed_constraints with a dd alignment",
-                0x3b_ce50,
+                "DCM2_d_node::prune of a directed distance with a helper object (+288)",
+                0x41_45f0,
                 "B.4 (part p)",
             );
         }
-        let half_spaces = self.external_half_spaces(c, vectors);
-        self.d_nodes[directed].data.half_spaces = half_spaces;
-        self.d_dynamic_root_update(directed);
-        directed
+        let _ = self.prune_without_t_nodes(d, NodeStatus::Pruned);
     }
 
     /// `DCM2_directed_distance_constructor::external_half_spaces(h1, h2, L1, L2, &a, &b)` (0x3bb1d0): the half
@@ -800,12 +853,17 @@ impl<F: Application> System<F> {
     /// 6. With `a4`: slot 3 (`implied_alignment_from_fixed`, 0x3ba1c0) gives 0. Then `make_constraint(F, L1, +124,
     ///    list, 0, true)` (0x6003f0, [`Self::make_aligned_constraint`]) goes onto the d stack. L2 replaces L1 only if
     ///    `update_line` of L1 was true and g1 is `unmovable`.
-    /// 7. `DCM2_v_node::variable_g` of the original is null.
+    /// 7. With a dd alignment that is not 0, the tail jump to slot 2 (`constrain_dd_alignment(L1, L2, F, directed,
+    ///    s1, s2)`, [`Self::constrain_dd_alignment`]) gives the result, and step 8 does not occur.
+    /// 8. `DCM2_v_node::variable_g` of the original is null. The result is the directed d node.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern` (the dd alignment 1): step 3 does not occur, slot 3 is 0x3ba1c0 and
+    /// gives 0, the constraint of step 6 is a PERPENDICULAR, and slot 2 is 0x3be880.
     ///
     /// # Panics
     ///
-    /// For a dd alignment that is not 0 (refer to [`Self::constrain_dd_alignment`]), for a variable of the original
-    /// (`replace_variable_v`), and for no implied PARALLEL: task B.4 (part p). Also as the called functions.
+    /// For a variable of the original (`replace_variable_v`), and for no implied PARALLEL: task B.4 (part p). Also as
+    /// the called functions.
     fn add_directed_constraints(&mut self, c: &mut Constructor, lines: [Id<GNode>; 2], fixed: Id<GNode>) -> Id<DNode> {
         let [h1, h2] = self.d_nodes[c.d].bonds;
         let [l1, l2] = lines;
@@ -845,8 +903,9 @@ impl<F: Application> System<F> {
         };
         let parallel = self.make_aligned_constraint(fixed, end, c.parallel_kind, c.list, 0);
         c.d_stack.push(parallel);
+        debug_assert_eq!(supports.map(|s| s.is_some()), [true, true]);
         if c.alignment != 0 {
-            self.constrain_dd_alignment();
+            return self.constrain_dd_alignment(c, lines, fixed, directed);
         }
         if self.dimension_has_variable(c.d) {
             not_ported(
@@ -855,7 +914,6 @@ impl<F: Application> System<F> {
                 "B.4 (part p)",
             );
         }
-        debug_assert_eq!(supports.map(|s| s.is_some()), [true, true]);
         directed
     }
 
@@ -866,17 +924,23 @@ impl<F: Application> System<F> {
     /// 1. If the object +128 of the constructor (null in the port) is not null, or if option 10440
     ///    (`FDIRECTED_DISTANCE_MODE`) is on: the data of the directed d node gets +92 = 1 and +96 = 2, and the
     ///    variable of the original gets `replace_variable_v` with the directed d node.
-    /// 2. Else: slot 58 of the directed d node with 14, then `add_pattern_constraints(L1, L2, F, p, s)` (0x3bdbb0).
+    /// 2. Else: slot 58 of the directed d node with 14 (the base `prune`, [`Self::prune_with_base_slot`]), then
+    ///    `add_pattern_constraints(L1, L2, F, s1, s2)` ([`Self::add_pattern_constraints`]), which gives the result.
     ///
     /// Measured with `gdb` in `x2_comsol_pattern`: COMSOL sets option 10440 to 0, and +128 is null. Thus each of the
     /// 18 calls in the solves 6 to 10 goes to step 2, the first two for the directed d nodes c265 and c275 at step
-    /// 1219.
+    /// 1219. After step 2 the directed d node has the internal status 14 and two passive bonds.
     ///
     /// # Panics
     ///
-    /// Always: step 1 is not measured, and `add_pattern_constraints` (688 decompiled lines) is not ported. Task B.4
-    /// (part p).
-    fn constrain_dd_alignment(&self) -> ! {
+    /// For step 1, which is not measured: task B.4 (part p). Also as the called functions.
+    fn constrain_dd_alignment(
+        &mut self,
+        c: &mut Constructor,
+        lines: [Id<GNode>; 2],
+        fixed: Id<GNode>,
+        directed: Id<DNode>,
+    ) -> Id<DNode> {
         if self.globals.options.flag(crate::options::keys::DIRECTED_DISTANCE_MODE) {
             not_ported(
                 "constrain_dd_alignment (slot 2) with option 10440 on",
@@ -884,11 +948,8 @@ impl<F: Application> System<F> {
                 "B.4 (part p)",
             );
         }
-        not_ported(
-            "add_pattern_constraints of constrain_dd_alignment (slot 2, 0x3be880) with option 10440 off",
-            0x3b_dbb0,
-            "B.4 (part p)",
-        )
+        self.prune_with_base_slot(directed);
+        self.add_pattern_constraints(c, lines, fixed)
     }
 
     /// `DCM2_directed_distance_constructor::update_line(L, h, g)` (0x3baab0): `true` if the bond `h` has a fixed
@@ -947,6 +1008,7 @@ impl<F: Application> System<F> {
         node.directed_class = Some(DirectedClass::Directed {
             original: d,
             supports: [None, None],
+            readout: None,
         });
         let p = self.partition_of_d(d);
         if !self.use_t_nodes(p) {
@@ -1025,7 +1087,9 @@ impl<F: Application> System<F> {
     }
 }
 
+mod pattern;
 mod solve;
+pub use pattern::DIRECTED_R_OVERRIDES;
 pub use solve::{DIRECTED_D_OVERRIDES, SUPPORT_D_OVERRIDES};
 
 #[cfg(test)]

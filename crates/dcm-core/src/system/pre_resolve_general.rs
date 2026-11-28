@@ -355,14 +355,17 @@ impl<F: Application> System<F> {
     /// 3. Slot 185 of the d node: [`Self::pre_resolve_and_passify`] gives the next node (`v323`).
     /// 4. For each bond of the full list of `g` with a d node of [`Self::prg_pre_res_support`] whose two bonds are
     ///    passive, `DCM2_do_pre_resolve(star, false)` of its star (slot 279).
-    /// 5. A line with a linear pattern d node or an identity gets a PARALLEL (4).
+    /// 5. A line with a linear pattern d node (`DCM2_d_node_util::is_linear_pattern`, 0x417440) or an identity
+    ///    (decompiled lines 2038 thru 2056): with no second d node, the second d node becomes the PARALLEL of the
+    ///    line and the next node (`prg_make_parallel`). Then slot 268 of the d node (`prune_angle_component`,
+    ///    0x9cb610, [`Self::prune_rigid_star_angle_component`]).
     /// 6. Slot 185 of the second d node: [`Self::d_pre_resolve_and_passify`] gives the second next node (`v324`).
     ///
     /// # Panics
     ///
     /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a d node that is not a star d
-    /// node (the other slots 185), and for a line with a d node of the type 42 or an identity (`make_constraint`,
-    /// decompiled line 2044): task B.4.
+    /// node (the other slots 185), and for a line with an identity that is not a linear pattern d node (slot 268 of
+    /// that d node): task B.4.
     pub fn prg_pre_resolve_nodes(&mut self, g: Id<GNode>, level: i32) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
         let candidate = self.prg_candidate_data(g, level)?;
         let d = candidate.kept;
@@ -381,12 +384,43 @@ impl<F: Application> System<F> {
             let star = self.star_of_d(x).expect("a supported d node is a star d node");
             self.do_pre_resolve_g(star);
         }
-        assert!(
-            self.geometry(g).kind.0 != 1 || (self.d_nodes[d].kind.0 != 42 && self.d_nodes[d].flags & D_IDENTITY == 0),
-            "make_constraint of a line in DCM2_pre_resolve_general (0x861a20, decompiled line 2044) comes with task B.4"
-        );
-        let second = candidate.constraint.map(|c| self.d_pre_resolve_and_passify(c, g));
+        let mut constraint = candidate.constraint;
+        if self.geometry(g).kind == GeometryKind::LINE {
+            let star = self.pattern_star_of_d(d);
+            let linear =
+                star.is_some_and(|s| self.geometry(self.star_third_node(s)).kind == GeometryKind::LINEAR_PATTERN);
+            let identity = self.d_nodes[d].flags & D_IDENTITY != 0;
+            assert!(
+                linear || !identity,
+                "slot 268 of an identity d node of a line in DCM2_pre_resolve_general (0x861a20, decompiled line 2054) \
+                 comes with task B.4"
+            );
+            if let Some(star) = star.filter(|_| linear) {
+                if constraint.is_none() {
+                    constraint = Some(self.prg_make_parallel(g, next));
+                }
+                let _ = self.prune_rigid_star_angle_component(star);
+            }
+        }
+        let second = constraint.map(|c| self.d_pre_resolve_and_passify(c, g));
         Some((next, second))
+    }
+
+    /// `DCM2_g_node::make_constraint(PARALLEL, next, null, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on the
+    /// line `g` of `DCM2_pre_resolve_general` (decompiled line 2044). O(1) plus the class update.
+    ///
+    /// The null list is the system dimension list (+144) of the partition of `g`. Then `make_constraint` (0x5f0ff0,
+    /// [`Self::make_constraint`]) with its slot 210 ([`Self::update_type_classes_of_new_d`]), and
+    /// `update_parallel_class(next, class of g)` with the parallel class (+148) of `g`. The alignment is not
+    /// specified, thus `DCM2_pp_alignment_handler::add_constraint` does not occur.
+    fn prg_make_parallel(&mut self, g: Id<GNode>, next: Id<GNode>) -> Id<super::nodes::DNode> {
+        let p = self.partition_of(g);
+        let list = self.partitions[p].system_dimensions;
+        let parallel = self.make_constraint(g, next, ConstraintKind::PARALLEL, list);
+        self.update_type_classes_of_new_d(p, parallel);
+        let class = self.g_nodes[g].classes[0];
+        self.update_parallel_class(p, next, class);
+        parallel
     }
 
     /// `prg_pre_res_support(d)` (0x85faf0): `true` for the star d nodes that the pre-resolve uses. With the converted
@@ -498,26 +532,39 @@ impl<F: Application> System<F> {
 
     /// `prune_pre_pre_resolve_case_1(list)` (0x861220). O(n·b) in the nodes and their bonds.
     ///
-    /// The function acts only on a point (the type 0) with exactly one bond of the type 42 (a pattern star) to a
-    /// circular pattern (17), and with a partner that has two or more bonds of the type 42 to the same pattern node.
-    /// Then it calls `DCM2_d_node_util::pattern_multiplier` (0x418280) and reads the COINCIDENT (6) bonds. A point
-    /// with no bond of the type 42 does not change.
+    /// The function acts only on a point (the type 0) with exactly one active bond of the type 42 (a pattern star),
+    /// in the walk of the active count from the head of its bond list (+168). A second such bond ends the walk of
+    /// the point. Then `DCM2_h_node::pattern_node` of that bond ([`Self::bond_pattern_node`]) must be a circular
+    /// pattern (17). Only then do `bad_bonds`, the partner with two or more bonds of the type 42 to the same pattern
+    /// node, `DCM2_d_node_util::pattern_multiplier` (0x418280), and the COINCIDENT (6) bonds follow.
+    ///
+    /// Measured with `gdb` in `x2_comsol_pattern` at step 1219: `DCM2_d_node_util::pattern_multiplier` (0x418280) gets
+    /// no call, and the d nodes that follow have the creation numbers and the types of the original.
     ///
     /// # Panics
     ///
-    /// If a point of the list has a bond of the type 42: that path comes with task B.4.
+    /// For a point with one bond of the type 42 to a circular pattern node: that path comes with task B.4.
     pub fn prune_pre_pre_resolve_case_1(&self, list: Id<crate::model::list::NodeList<super::nodes::GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.geometry(g).kind != GeometryKind::POINT {
                 continue;
             }
-            let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
-            let pattern = bonds
-                .iter()
-                .any(|&h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_BOND);
+            let pattern: Vec<_> = self
+                .active_bonds(g)
+                .into_iter()
+                .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_BOND)
+                .take(2)
+                .collect();
+            let [h] = pattern[..] else {
+                continue;
+            };
+            let node = self
+                .bond_pattern_node(h)
+                .expect("a bond of the type 42 has a pattern node");
             assert!(
-                !pattern,
-                "prune_pre_pre_resolve_case_1 (0x861220) of a point with a bond of a pattern star comes with task B.4"
+                self.geometry(node).kind != GeometryKind::CIRCULAR_PATTERN,
+                "prune_pre_pre_resolve_case_1 (0x861220) of a point with a bond of a circular pattern star comes with \
+                 task B.4"
             );
         }
     }
@@ -528,6 +575,9 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use super::D_IDENTITY;
+    use crate::model::kinds::ConstraintKind;
+    use crate::model::list::nodes_of;
     use crate::system::System;
     use crate::system::test_app::{Shape, TestApp};
 
@@ -751,5 +801,81 @@ mod tests {
         let (mut s, _) = system();
         let main = s.main;
         s.pre_resolve_general_body(main, 0);
+    }
+
+    /// A system with the point 4 of `reference`, the points 2 and 3, a pattern of the point (a circular pattern) or of
+    /// the line 1 (a linear pattern), and the pattern star of a PATTERNED d node of the points 2 and 3.
+    fn pattern_of_points(circular: bool) -> System<TestApp> {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+        s.app.shapes.insert(4, Shape::Point([1.0, 1.0]));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 1);
+        let g: Vec<_> = (1..=4).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
+        let reference = if circular { g[3] } else { g[0] };
+        let pattern = s.add_pattern(AppPtr::from_addr(10), reference).expect("a pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("a patterned dimension");
+        s.prepare_patterned_for_resolve(d, true);
+        s
+    }
+
+    #[test]
+    fn the_case_1_does_not_change_a_point_with_one_bond_of_a_linear_pattern_star() {
+        let s = pattern_of_points(false);
+        let unknown = s.partitions[s.main].unknown;
+        s.prune_pre_pre_resolve_case_1(unknown);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "prune_pre_pre_resolve_case_1 (0x861220) of a point with a bond of a circular pattern star"
+    )]
+    fn the_case_1_stops_at_a_point_with_one_bond_of_a_circular_pattern_star() {
+        let s = pattern_of_points(true);
+        let unknown = s.partitions[s.main].unknown;
+        s.prune_pre_pre_resolve_case_1(unknown);
+    }
+
+    #[test]
+    fn the_identicals_of_a_point_follow_the_identity_bonds_with_the_flag() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        for a in 1..=3 {
+            s.app.shapes.insert(a, Shape::Point([0.0, 0.0]));
+        }
+        s.app.dimensions.insert(10, (DType::Coincident, 0.0));
+        s.app.dimensions.insert(11, (DType::Coincident, 0.0));
+        let g: Vec<_> = (1..=3).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
+        let a = s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a coincident");
+        let b = s.add_d(AppPtr::from_addr(11), g[1], g[2]).expect("a coincident");
+        // The COINCIDENT of two points is an identity (bit 0 of +296).
+        assert!(s.d_nodes[a].flags & s.d_nodes[b].flags & D_IDENTITY != 0);
+        assert_eq!(s.prg_stack_all_identicals(g[0]), [g[0], g[1], g[2]]);
+        assert_eq!(s.prg_stack_all_identicals(g[1]).len(), 3);
+        s.d_nodes[b].flags &= !D_IDENTITY;
+        assert_eq!(s.prg_stack_all_identicals(g[0]), [g[0], g[1]]);
+        s.d_nodes[a].flags &= !D_IDENTITY;
+        assert_eq!(s.prg_stack_all_identicals(g[0]), [g[0]], "no identity bit");
+    }
+
+    #[test]
+    fn the_parallel_of_a_line_of_the_pre_resolve_goes_into_the_system_list_with_the_class() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        let g: Vec<_> = (1..=2).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
+        s.g_nodes[g[0]].classes[0] = 4;
+        let counter = s.globals.node_counter;
+        let parallel = s.prg_make_parallel(g[0], g[1]);
+        let main = s.main;
+        let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+        assert_eq!(system, [parallel]);
+        assert_eq!(s.d_nodes[parallel].kind, ConstraintKind::PARALLEL);
+        assert_eq!(s.d_nodes[parallel].creation_number, counter.wrapping_add(1));
+        assert_eq!(s.d_nodes[parallel].bonds.map(|h| s.bonds[h].g_node), [g[0], g[1]]);
+        assert_eq!(s.g_nodes[g[1]].classes[0], 4);
     }
 }

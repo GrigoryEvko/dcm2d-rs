@@ -151,7 +151,8 @@ fn a_fixed_direction_makes_five_d_nodes_in_the_measured_sequence() {
         s.d_nodes[directed].directed_class,
         Some(DirectedClass::Directed {
             original: d,
-            supports: [Some(s1), Some(s2)]
+            supports: [Some(s1), Some(s2)],
+            readout: None,
         })
     );
     assert_eq!(
@@ -193,20 +194,132 @@ fn a_dd_alignment_stops_with_a_named_panic() {
     s.prepare_distance_for_resolve(d);
 }
 
-/// Without option 1038100, the plain constructor takes a dd alignment, and its slot 2 follows the PARALLEL of F and
-/// L1. COMSOL sets option 10440 to 0, as in `x2_comsol_pattern`.
+/// The model of [`system`] with the dd alignment 1 and option 10440 off (COMSOL sets it to 0, as in
+/// `x2_comsol_pattern`), after the construction of slot 89.
+fn aligned() -> (System<TestApp>, Id<DNode>, [Id<GNode>; 2]) {
+    let (mut s, points, d) = system();
+    s.d_nodes[d].data.dd_alignment_state = 1;
+    let _ = s
+        .globals
+        .options
+        .set_key(crate::options::keys::DIRECTED_DISTANCE_MODE, 0, || false);
+    let _ = s.app.take_log();
+    s.prepare_distance_for_resolve(d);
+    (s, d, points)
+}
+
+/// Without option 1038100, the plain constructor takes a dd alignment, and its slot 2 follows the PERPENDICULAR of F and
+/// L1: the nodes of `add_pattern_constraints` in the sequence that `gdb` measured in `x2_comsol_pattern`.
 #[test]
-#[should_panic(
-    expected = "add_pattern_constraints of constrain_dd_alignment (slot 2, 0x3be880) with option 10440 off \
-                           (0x3bdbb0)"
-)]
-fn a_dd_alignment_without_the_x2d_behaviour_gets_the_plain_constructor() {
+fn a_dd_alignment_makes_a_linear_pattern_between_the_two_lines() {
+    let (mut s, d, [p1, p2]) = aligned();
+    assert!(s.app.take_log().is_empty(), "the construction makes no callback");
+    let main = s.main;
+    let k = status_slot(s.globals.apply_state.0);
+    let system = nodes_of(&s.d_nodes, &s.d_lists, s.partitions[main].system_dimensions);
+    let [d3, d2, d1, patterned, parallel, perpendicular, s2, s1, directed] = system[..] else {
+        panic!("nine d nodes, not {system:?}")
+    };
+    let first = s.d_nodes[d].creation_number;
+    let nodes = [directed, s1, s2, perpendicular, parallel, patterned, d1, d2, d3];
+    assert_eq!(
+        nodes.map(|x| s.d_nodes[x].creation_number),
+        [1, 2, 3, 4, 5, 6, 7, 8, 9].map(|n| first + n)
+    );
+    assert_eq!(nodes.map(|x| s.d_nodes[x].kind.0), [0, 6, 6, 5, 4, 16, 42, 42, 42]);
+    let unknown = nodes_of(&s.g_nodes, &s.g_lists, s.partitions[main].unknown);
+    let [star, pattern, l2, l1, f, ..] = unknown[..] else {
+        panic!("five new g nodes, not {unknown:?}")
+    };
+    assert_eq!(ends(&s, perpendicular), [f, l1]);
+    assert_eq!(ends(&s, parallel), [pattern, f]);
+    assert_eq!(ends(&s, patterned), [l1, l2]);
+    assert_eq!(ends(&s, s1), [l1, p1]);
+    assert_eq!(ends(&s, s2), [l2, p2]);
+    assert_eq!(s.star_d_nodes(star), [d1, d2, d3]);
+    assert_eq!(s.d_nodes[patterned].star, Some(star));
+    // The pattern node: the next geometry number, the reference F, and the direction of F as its axis.
+    assert_eq!(s.geometry(pattern).creation_number, s.geometry(l2).creation_number + 1);
+    assert!(s.geometry(pattern).internal);
+    assert_eq!(s.g_nodes[pattern].pattern.as_ref().map(|data| data.reference), Some(f));
+    let geometry = s.geometry(pattern).pattern.expect("a pattern geometry");
+    assert_eq!((geometry.axis, geometry.value), (line_of(&s, f).1, 1.0));
+    assert!(s.g_nodes[pattern].app_d_nodes.is_empty(), "a system d node");
+    // The measured rows, statuses, data flags, and multiplier.
+    assert_eq!([patterned, d1, d2, d3].map(|x| s.d_nodes[x].rows), [2, 2, 2, 2]);
+    assert_eq!(s.d_nodes[patterned].s_status, [15, 1, 1]);
+    for x in [directed, d] {
+        assert_eq!(s.d_nodes[x].s_status[k], 14);
+        assert!(s.d_nodes[x].bonds.iter().all(|&h| s.bonds[h].passive));
+    }
+    assert_eq!(
+        [patterned, parallel, d3].map(|x| s.d_nodes[x].data.flags),
+        [0x2200_0000, 0x2200_00d0, 0x2000_0000]
+    );
+    assert_eq!(s.d_nodes[patterned].data.roots, [1, 1]);
+    let data = *s.patterned_d(patterned).expect("the patterned data");
+    assert_eq!((data.multiplier, data.internal_multiplier), (1, Some(1)));
+    // The directed r node: the type 27 with the value of the original in the system radius list.
+    let radii = s.system_radius_list(main);
+    let [r] = nodes_of(&s.r_nodes, &s.r_lists, radii)[..] else {
+        panic!("one r node")
+    };
+    let node = &s.r_nodes[r];
+    assert_eq!(
+        (node.kind.0, node.g_node, node.directed, node.creation_number),
+        (27, pattern, Some(d), first + 10)
+    );
+    assert_eq!((node.data.value(), node.data.flags), (1.0, 0x3000_0001));
+    assert_eq!(node.s_status, [1, 1, 1]);
+    assert!(matches!(
+        s.d_nodes[directed].directed_class,
+        Some(DirectedClass::Directed { readout: Some(x), .. }) if x == r
+    ));
+    // The loop: the d stack from the third star d node, and the r node of the fourth stack.
+    assert_eq!(
+        s.partitions[main].plan.directed_loops,
+        [DirectedLoop {
+            origin: d,
+            members: vec![d3, parallel, perpendicular, s2, s1],
+            readouts: vec![r],
+        }]
+    );
+}
+
+#[test]
+#[should_panic(expected = "DCM2_directed_r_node::from_directed (slot 170) (0x944730)")]
+fn a_base_slot_of_the_directed_r_node_stops_at_its_override() {
+    let (s, ..) = aligned();
+    let main = s.main;
+    let radii = s.partitions[main].system_radii.expect("the system radius list");
+    let r = s.r_lists[radii].head().expect("the directed r node");
+    s.stop_at_directed_r_override(r, 107);
+    s.stop_at_directed_r_override(r, 170);
+}
+
+#[test]
+#[should_panic(expected = "construct_fixed_direction with the dd alignment 2 (0x3bcfc0)")]
+fn the_dd_alignment_2_stops_with_a_named_panic() {
+    let (mut s, _, d) = system();
+    s.d_nodes[d].data.dd_alignment_state = 2;
+    let _ = s
+        .globals
+        .options
+        .set_key(crate::options::keys::DIRECTED_DISTANCE_MODE, 0, || false);
+    s.prepare_distance_for_resolve(d);
+}
+
+#[test]
+#[should_panic(expected = "the pattern value of a localising mode in add_pattern_constraints (0x3bdbb0)")]
+fn a_localising_mode_stops_in_add_pattern_constraints() {
     let (mut s, _, d) = system();
     s.d_nodes[d].data.dd_alignment_state = 1;
     let _ = s
         .globals
         .options
         .set_key(crate::options::keys::DIRECTED_DISTANCE_MODE, 0, || false);
+    let main = s.main;
+    s.partitions[main].mode = 4;
     s.prepare_distance_for_resolve(d);
 }
 
@@ -445,6 +558,7 @@ fn the_loop_of_the_construction_has_the_measured_member_sequence() {
         [DirectedLoop {
             origin: d,
             members: vec![directed, fl1, s2, s1, l1l2],
+            readouts: Vec::new(),
         }]
     );
 }

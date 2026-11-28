@@ -448,9 +448,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an end with the inversion bit (task G.7), for the panics of [`dimension_root_changed`], and for the old
-    /// flag 0x200000 (a PGM loop parametric, which the port does not have).
+    /// For an end with the inversion bit (task G.7), for the panics of [`dimension_root_changed`], for the old
+    /// flag 0x200000 (a PGM loop parametric, which the port does not have), and for a renormalised d node, whose slot
+    /// 170 gives other data (refer to `stop_at_renormalised_data`, task B.4).
     pub fn d_dynamic_root_update(&mut self, d: Id<DNode>) {
+        self.stop_at_renormalised_data(d, "DCM2_dynamic_root_update (0x439b20)");
         let (g1, g2) = self.ends(d);
         let (geometry1, geometry2) = (self.geometry(g1), self.geometry(g2));
         if (geometry1.type_bit | geometry2.type_bit) & NOT_GEOMETRY_BITS != 0 {

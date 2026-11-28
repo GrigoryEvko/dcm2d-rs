@@ -152,6 +152,10 @@ pub struct PatternedD {
     pub circular: bool,
     /// The pattern winding root (+152 of the dimension data). The constructor writes 0.
     pub winding_root: i32,
+    /// The multiplier of the internal `DCM2_patterned_dimension` (+136 of the dimension data, its +28): slot 27
+    /// (`pattern_multiplier`, 0x37f8e0) gives it, and `update_cache` (0x385c00) reads it with no callback.
+    /// `make_pattern_constraint` (0x7a4d00) makes such a dimension. `None` for a d node of the application.
+    pub internal_multiplier: Option<i32>,
 }
 
 impl<F: Application> System<F> {
@@ -221,13 +225,28 @@ impl<F: Application> System<F> {
         };
         let mut geometry = Geometry::new(kind, ap, false);
         geometry.pattern = Some(data);
+        self.insert_pattern_node(p, geometry, g)
+    }
+
+    /// The constructor of a pattern node (`DCM2_linear_pattern_node`, 0x7a0980, or `DCM2_circular_pattern_node`) with
+    /// the pattern geometry `geometry` and the reference `reference`. O(1).
+    ///
+    /// The g node constructor (0x5e4ee0) puts the node at the head of the list `unknown` (+56) of the partition `p`,
+    /// and calls `set_creation_number` and `set_degrees_of_freedom` (`make_geometry_data` 0x5e4750). Then the node
+    /// gets the reference (+528) and zero in each other field: +536 = 0 and the 2D pattern node +544 = null.
+    pub(crate) fn insert_pattern_node(
+        &mut self,
+        p: Id<Partition>,
+        geometry: Geometry,
+        reference: Id<GNode>,
+    ) -> Id<GNode> {
         let bonds = self.bond_lists.insert(NodeList::new());
         let node = self.insert_g_node(geometry, bonds);
         let unknown = self.partitions[p].unknown;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, node, Some(unknown), None);
         self.set_creation_number(node);
         self.g_nodes[node].pattern = Some(Box::new(PatternData {
-            reference: g,
+            reference,
             byte_536: false,
             int_540: 0,
             word_544: 0,
@@ -333,26 +352,36 @@ impl<F: Application> System<F> {
                 multiplier: 0,
                 circular,
                 winding_root: 0,
+                internal_multiplier: None,
             },
         );
         self.set_n_constraints(d);
     }
 
-    /// The first step of `DCM2_patterned_dimension_data::update_cache(true)` (0x385c00): the multiplier (+144) from
-    /// the callback `pattern_multiplier(d, g1, g2)` (frustum slot 35) with the application pointers of the dimension and
-    /// of the geometries of the two ends. The dimension object (+136) is null. O(1).
+    /// The first step of `DCM2_patterned_dimension_data::update_cache(true)` (0x385c00): the multiplier (+144). O(1).
+    ///
+    /// With an internal dimension object (+136, [`PatternedD::internal_multiplier`]), the multiplier is its slot 27
+    /// with no callback. Else the callback `pattern_multiplier(d, g1, g2)` (frustum slot 35) gives it, with the
+    /// application pointers of the dimension and of the geometries of the two ends.
     ///
     /// The caller runs the base refresh of the dimension data (`DCM2_dimension_data::update_cache`) after this step.
     ///
     /// # Panics
     ///
-    /// If `d` is not a patterned d node. A null application pointer of the dimension (+24) is not possible for a d
-    /// node of `add_d`.
+    /// If `d` is not a patterned d node. A null application pointer of the dimension (+24) with no dimension object
+    /// is not possible: `add_d` gives the pointer, and `make_pattern_constraint` gives the object.
     pub(crate) fn update_pattern_multiplier(&mut self, d: Id<DNode>) {
-        assert!(
-            self.patterned.contains_key(&d),
-            "the d node {d:?} is not a patterned d node"
-        );
+        let internal = self
+            .patterned
+            .get(&d)
+            .unwrap_or_else(|| panic!("the d node {d:?} is not a patterned d node"))
+            .internal_multiplier;
+        if let Some(multiplier) = internal {
+            if let Some(data) = self.patterned.get_mut(&d) {
+                data.multiplier = multiplier;
+            }
+            return;
+        }
         let [h1, h2] = self.d_nodes[d].bonds;
         let ad = self.d_nodes[d].app;
         let g1 = self.geometry(self.bonds[h1].g_node).app;
