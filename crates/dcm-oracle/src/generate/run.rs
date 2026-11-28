@@ -18,7 +18,28 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 
-use super::{Rng, generate, knobs};
+use super::host::Host;
+use super::{GeneratorProfile, Rng, generate_with, knobs};
+
+/// The model of a job of the driver: the profile of the generator and the behaviour of the host.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct Variant {
+    /// The profile of the generator
+    #[serde(default)]
+    pub profile: GeneratorProfile,
+    /// The behaviour of the host
+    #[serde(default)]
+    pub host: Host,
+}
+
+impl Variant {
+    /// Return the scenario of a seed: the model of the profile with the behaviour of the host. O(n³) in the
+    /// geometries.
+    #[must_use]
+    pub fn scenario(self, seed: u64, size: usize) -> Scenario {
+        self.host.apply(&generate_with(self.profile, seed, size))
+    }
+}
 use crate::log::{Entry, Log, Value};
 use crate::port::{PortRun, PortRunner, without_registration};
 use crate::scenario::EnumValue;
@@ -109,6 +130,12 @@ pub struct Outcome {
     pub seed: u64,
     /// The size argument of the generator, or 0 for a scenario file
     pub size: usize,
+    /// The profile of the generator. The default is [`GeneratorProfile::Comsol`]
+    #[serde(default)]
+    pub profile: GeneratorProfile,
+    /// The behaviour of the host. The default is [`Host::Base`]
+    #[serde(default)]
+    pub host: Host,
     /// The style of the model (`Under`, `Well`, or `Over`), or `file`
     pub style: String,
     /// The number of geometries
@@ -147,13 +174,21 @@ fn types(scenario: &Scenario) -> Vec<String> {
 }
 
 impl Outcome {
-    /// Return an outcome of a model with no run, for a class that the driver gives.
+    /// Return an outcome of a COMSOL model with no run, for a class that the driver gives.
     #[must_use]
     pub fn without_run(seed: u64, size: usize, class: Class) -> Self {
-        let scenario = generate(seed, size);
+        Self::without_run_with(Variant::default(), seed, size, class)
+    }
+
+    /// Return an outcome of a model of a variant with no run, for a class that the driver gives.
+    #[must_use]
+    pub fn without_run_with(variant: Variant, seed: u64, size: usize, class: Class) -> Self {
+        let scenario = variant.scenario(seed, size);
         let mut outcome = Self::for_scenario(&scenario, class);
         outcome.seed = seed;
         outcome.size = size;
+        outcome.profile = variant.profile;
+        outcome.host = variant.host;
         outcome.style = style_of(seed, size).to_owned();
         outcome
     }
@@ -165,6 +200,8 @@ impl Outcome {
             name: scenario.name.clone(),
             seed: 0,
             size: 0,
+            profile: GeneratorProfile::Comsol,
+            host: Host::Base,
             style: "file".to_owned(),
             geometries: scenario.geometry.len(),
             dimensions: scenario.dimensions.len(),
@@ -197,7 +234,8 @@ pub fn child_class(exit: Option<&str>, original_done: bool, seconds: u64, stderr
     }
 }
 
-/// Return the style of the generated model of a seed: `Under`, `Well`, or `Over`.
+/// Return the style of the generated model of a seed: `Under`, `Well`, or `Over`. The two profiles of the generator
+/// make the knobs of a seed with the same function, thus the style is the same in the two profiles.
 #[must_use]
 pub fn style_of(seed: u64, size: usize) -> &'static str {
     match knobs(&mut Rng::new(seed), size, false).style {
@@ -232,17 +270,30 @@ fn millis(start: Instant) -> u64 {
     u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Play the generated model of a seed on the original and on the port, and give the outcome. `on_original` runs after
-/// the run of the original, before the run of the port. O(n) in the entries of the logs, plus the runs.
+/// Play the generated COMSOL model of a seed on the original and on the port, and give the outcome. `on_original`
+/// runs after the run of the original, before the run of the port. O(n) in the entries of the logs, plus the runs.
 ///
 /// # Errors
 ///
 /// If the original library is not available.
 pub fn run_seed(seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Outcome, Error> {
-    let scenario = generate(seed, size);
+    run_seed_with(Variant::default(), seed, size, on_original)
+}
+
+/// Play the generated model of a seed in a variant on the original and on the port, and give the outcome.
+/// `on_original` runs after the run of the original, before the run of the port. O(n) in the entries of the logs,
+/// plus the runs.
+///
+/// # Errors
+///
+/// If the original library is not available.
+pub fn run_seed_with(variant: Variant, seed: u64, size: usize, on_original: impl FnOnce()) -> Result<Outcome, Error> {
+    let scenario = variant.scenario(seed, size);
     let mut outcome = run_scenario(&scenario, on_original)?;
     outcome.seed = seed;
     outcome.size = size;
+    outcome.profile = variant.profile;
+    outcome.host = variant.host;
     outcome.style = style_of(seed, size).to_owned();
     Ok(outcome)
 }
@@ -312,7 +363,7 @@ fn statuses(log: &Log) -> [usize; 2] {
             continue;
         };
         match (name.as_str(), result) {
-            ("DCM_re_evaluate", _) => solved = true,
+            ("DCM_re_evaluate" | "DCM_evaluate", _) => solved = true,
             ("DCM_status_d" | "DCM_status_r", Some(Value::Int(status))) if solved => {
                 counts[1] += 1;
                 if (3..=9).contains(status) {
@@ -497,6 +548,12 @@ pub struct Example {
     pub seed: u64,
     /// The size argument
     pub size: usize,
+    /// The profile of the generator
+    #[serde(default)]
+    pub profile: GeneratorProfile,
+    /// The behaviour of the host
+    #[serde(default)]
+    pub host: Host,
     /// The number of geometries
     pub geometries: usize,
     /// The number of steps
@@ -518,6 +575,9 @@ pub struct Group {
     pub sample: String,
     /// The number of outcomes for each step name of a stop, or for each entry of the port of a difference
     pub ops: BTreeMap<String, usize>,
+    /// The number of outcomes for each behaviour of the host
+    #[serde(default)]
+    pub hosts: BTreeMap<String, usize>,
 }
 
 /// The summary of the outcomes of a run of the driver.
@@ -541,6 +601,9 @@ pub struct Summary {
     pub types: BTreeMap<String, usize>,
     /// The sum and the maximum of the times of the original and of the port, in milliseconds
     pub millis: [[u64; 2]; 2],
+    /// The number of outcomes of each class, for each behaviour of the host
+    #[serde(default)]
+    pub hosts: BTreeMap<String, BTreeMap<String, usize>>,
 }
 
 /// Add an outcome to the group of `key` in `groups`. O(log n) in the groups.
@@ -549,6 +612,8 @@ fn add_to(groups: &mut BTreeMap<String, Group>, key: &str, op: &str, sample: &st
         name: outcome.name.clone(),
         seed: outcome.seed,
         size: outcome.size,
+        profile: outcome.profile,
+        host: outcome.host,
         geometries: outcome.geometries,
         steps: outcome.steps,
     };
@@ -559,7 +624,9 @@ fn add_to(groups: &mut BTreeMap<String, Group>, key: &str, op: &str, sample: &st
         smallest: example.clone(),
         sample: sample.to_owned(),
         ops: BTreeMap::new(),
+        hosts: BTreeMap::new(),
     });
+    *group.hosts.entry(outcome.host.name().to_owned()).or_default() += 1;
     group.count += 1;
     group.first_seed = group.first_seed.min(outcome.seed);
     if (example.geometries, example.steps) < (group.smallest.geometries, group.smallest.steps) {
@@ -586,6 +653,12 @@ impl Summary {
     pub fn add(&mut self, outcome: &Outcome) {
         self.models += 1;
         *self.classes.entry(outcome.class.name().to_owned()).or_default() += 1;
+        *self
+            .hosts
+            .entry(outcome.host.name().to_owned())
+            .or_default()
+            .entry(outcome.class.name().to_owned())
+            .or_default() += 1;
         let statuses = self.statuses.entry(outcome.style.clone()).or_default();
         statuses[0] += outcome.statuses[0];
         statuses[1] += outcome.statuses[1];
@@ -616,10 +689,11 @@ impl Summary {
         }
     }
 
-    /// Return the summary as TSV text in sections: the classes, the stops, the differences, the failures, the statuses
-    /// of the original for each style, the share of the models with each dimension type, and the times. Each section
-    /// starts with a line `# name` and a header line. The column `example` gives the file of the example scenario in
-    /// the directory `examples`. O(n log n) in the groups.
+    /// Return the summary as TSV text in sections: the classes, the classes of each behaviour of the host, the stops,
+    /// the differences, the failures, the statuses of the original for each style, the share of the models with each
+    /// dimension type, and the times. Each section starts with a line `# name` and a header line. The column `example`
+    /// gives the file of the example scenario in the directory `examples`, and the last column `hosts` gives the count
+    /// of a group for each behaviour. O(n log n) in the groups.
     #[must_use]
     pub fn table(&self) -> String {
         let mut text = String::new();
@@ -628,6 +702,13 @@ impl Summary {
         for (class, count) in &self.classes {
             let _ = writeln!(text, "{class}\t{count}\t{:.3}", *count as f64 / models as f64);
         }
+        let _ = writeln!(text, "\n# classes by host\nhost\tclass\tcount\tshare");
+        for (host, classes) in &self.hosts {
+            let total = classes.values().sum::<usize>().max(1);
+            for (class, count) in classes {
+                let _ = writeln!(text, "{host}\t{class}\t{count}\t{:.3}", *count as f64 / total as f64);
+            }
+        }
         for (title, prefix, groups) in [
             ("stops", "stop", &self.stops),
             ("differences", "difference", &self.differences),
@@ -635,14 +716,19 @@ impl Summary {
         ] {
             let _ = writeln!(
                 text,
-                "\n# {title}\nrank\tcount\tkey\tfirst_seed\tseed\tsize\tgeometries\tsteps\tops\texample\tsample"
+                "\n# {title}\nrank\tcount\tkey\tfirst_seed\tseed\tsize\tgeometries\tsteps\tops\texample\tsample\thosts"
             );
             for (rank, group) in ranked(groups).into_iter().enumerate() {
-                let ops: Vec<String> = group.ops.iter().map(|(op, n)| format!("{op}:{n}")).collect();
+                let join = |map: &BTreeMap<String, usize>| {
+                    map.iter()
+                        .map(|(name, n)| format!("{name}:{n}"))
+                        .collect::<Vec<String>>()
+                        .join(",")
+                };
                 let example = &group.smallest;
                 let _ = writeln!(
                     text,
-                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{prefix}_{:03}.json\t{}",
+                    "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{prefix}_{:03}.json\t{}\t{}",
                     rank + 1,
                     group.count,
                     cell(&group.key),
@@ -651,9 +737,10 @@ impl Summary {
                     example.size,
                     example.geometries,
                     example.steps,
-                    ops.join(","),
+                    join(&group.ops),
                     rank + 1,
-                    cell(&group.sample)
+                    cell(&group.sample),
+                    join(&group.hosts)
                 );
             }
         }
@@ -701,7 +788,11 @@ impl Summary {
                 if example.size == 0 {
                     continue;
                 }
-                let scenario = generate(example.seed, example.size);
+                let variant = Variant {
+                    profile: example.profile,
+                    host: example.host,
+                };
+                let scenario = variant.scenario(example.seed, example.size);
                 let text = serde_json::to_string_pretty(&scenario).map_err(std::io::Error::other)?;
                 std::fs::write(examples.join(format!("{prefix}_{:03}.json", rank + 1)), text)?;
             }
@@ -713,6 +804,7 @@ impl Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::generate::generate;
     use crate::port::Stop;
 
     /// Return a callback entry with no values.
@@ -892,6 +984,23 @@ mod tests {
         assert!(table.contains("1\t2\tb\t2\t"), "{table}");
         assert!(table.contains("stop_002.json"), "{table}");
         assert!(table.contains("port_hang"), "{table}");
+        assert!(
+            table.contains("# classes by host\nhost\tclass\tcount\tshare\nbase\tagree\t1\t0.200\n"),
+            "{table}"
+        );
+        assert_eq!(summary.hosts["base"].values().sum::<usize>(), 5);
+        assert_eq!(ranks[0].hosts["base"], 2);
+        let variant = Variant {
+            profile: GeneratorProfile::Cad,
+            host: Host::InversionOn,
+        };
+        let outcome = Outcome::without_run_with(variant, 7, 12, Class::PortHang { seconds: 1 });
+        assert_eq!((outcome.profile, outcome.host), (variant.profile, variant.host));
+        assert!(outcome.name.starts_with("cad_7_12") && outcome.name.ends_with("_inversion_on"));
+        summary.add(&outcome);
+        assert_eq!(summary.hosts["inversion_on"]["port_hang"], 1);
+        let back: Outcome = serde_json::from_str(&serde_json::to_string(&outcome).unwrap()).unwrap();
+        assert_eq!(back, outcome);
     }
 
     #[test]
@@ -916,12 +1025,26 @@ mod tests {
     fn a_small_run_gives_a_summary() {
         let dir = std::env::temp_dir().join(format!("dcm-oracle-generate-{}", std::process::id()));
         let mut summary = Summary::default();
-        for seed in 0..3 {
+        let variants = [
+            Variant::default(),
+            Variant {
+                profile: GeneratorProfile::Cad,
+                host: Host::Base,
+            },
+            Variant {
+                profile: GeneratorProfile::Cad,
+                host: Host::ZeroRadiusOn,
+            },
+        ];
+        for (seed, variant) in [0, 1, 2].into_iter().zip(variants) {
             let mut marked = false;
-            match run_seed(seed, 6, || marked = true) {
+            match run_seed_with(variant, seed, 6, || marked = true) {
                 Ok(outcome) => {
                     assert!(marked, "the run of the original gave the mark");
-                    assert_eq!((outcome.seed, outcome.size), (seed, 6));
+                    assert_eq!(
+                        (outcome.seed, outcome.size, outcome.profile, outcome.host),
+                        (seed, 6, variant.profile, variant.host)
+                    );
                     assert!(!matches!(outcome.class, Class::GeneratorError { .. }), "{outcome:?}");
                     summary.add(&outcome);
                 }
@@ -933,13 +1056,29 @@ mod tests {
         }
         let written = summary.write(&dir);
         let table = std::fs::read_to_string(dir.join("summary.tsv"));
-        let examples = std::fs::read_dir(dir.join("examples")).map(Iterator::count);
+        let examples: Vec<String> = std::fs::read_dir(dir.join("examples"))
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|entry| std::fs::read_to_string(entry.path()).ok())
+            .collect();
         let _ = std::fs::remove_dir_all(&dir);
         written.expect("write the summary");
         assert_eq!(summary.models, 3);
         assert_eq!(summary.classes.values().sum::<usize>(), 3);
+        for group in summary.stops.values().chain(summary.differences.values()) {
+            let start = match group.smallest.profile {
+                GeneratorProfile::Comsol => "gen",
+                GeneratorProfile::Cad => "cad",
+            };
+            let prefix = format!("\"name\": \"{start}_{}_", group.smallest.seed);
+            assert!(
+                examples.iter().any(|text| text.contains(&prefix)),
+                "no example of {prefix}"
+            );
+        }
         assert!(table.expect("read the summary").starts_with("# classes"));
         let groups = summary.stops.len() + summary.differences.len() + summary.failures.len();
-        assert_eq!(examples.expect("read the examples"), groups);
+        assert_eq!(examples.len(), groups);
     }
 }
