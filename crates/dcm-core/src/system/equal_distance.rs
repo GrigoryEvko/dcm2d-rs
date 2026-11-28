@@ -913,7 +913,9 @@ impl<F: Application> System<F> {
     /// of the graph from an equal distance rule and no rule result that is not 0 in 241 models. In the model of the
     /// `comsol` seed 6863, `DCM2_prune_equal_distance_case_1` (0x8728f0) prunes an equal distance. The probe of all the
     /// solves of each model that gave a difference after the guard took the family finds the same rule and
-    /// `imply_ed_constraints_case_1` in 10 models.
+    /// `imply_ed_constraints_case_1` in 10 models. A last probe of all the solves of the 3525 models, with breakpoints
+    /// on the 13 equal distance rules that 0x644410 calls and on the graph functions, finds 107 models where a rule
+    /// acts. The port stops by name in each of them, in that solve or before it.
     ///
     /// The configurations of the earlier measures follow. Each measured configuration has two hes nodes for each equal
     /// size, and each hes node is a DISTANCE of two points. A partition with one equal size has one of these
