@@ -2,7 +2,7 @@
 //!
 //! `try_last_chance` (0x64ab50) makes a last-chance subdiagram on the stack for a node that failed in the walk, and
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
-//! solves the stacks numerically. The port has the path up to the end of the first `add_supports`:
+//! solves the stacks numerically. The port has the path up to `DCM2_lc_sub_dependants::build` of the first collect:
 //!
 //! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
 //!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
@@ -10,6 +10,9 @@
 //! 2. `collect` (0x67b480): `enter_lc_subdiag` (g node slot 221) of the root, then `add_supports` (0x66f690).
 //! 3. `add_supports`: `lc_stack_immediate_supports` (g node slot 219) of each new member, then `wont_solve` (0x66f2f0)
 //!    in the first collect. A `wont_solve` that gives `true` stops the collect, and `execute` gives the code 3.
+//! 4. The copies of the four stacks, and `add_dependants` (0x6701f0) one or two times (the submodule
+//!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result. Then the port stops by
+//!    name at `DCM2_lc_sub_dependants::build` (0x671b30).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -17,8 +20,10 @@
 //! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
 //! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
 //!
-//! The steps of `execute` after a collect that gives `true` (the numeric solve of the subdiagram, the dependants,
-//! and `lc_compute_flagged`) come with task N.6, part b.
+//! The steps of `collect` after `build` (`process`, 0x67a4b0, `flag_extra`, 0x66fb30, and the arrays of the
+//! subdiagram) and the steps of `execute` after a collect that gives `true` (`estimate_size`, the numeric solve of
+//! the subdiagram, 0x678490, `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`)
+//! come with task N.6, part b.
 
 use dcm_frustum::app::Application;
 
@@ -38,6 +43,10 @@ const STAR: i32 = 15;
 const RESOLVED_SET: i32 = 23;
 /// The start value of the cost limit (+26060)
 const COST_LIMIT: i32 = 2_000_000;
+/// The geometry type 2 (a circle): `constrain_circle_radii` reads only such nodes
+const CIRCLE: i32 = 2;
+/// The geometry type 22 (a chain, `DCM2_chain_g_node`): `collect` sets the stop byte of the result for it
+const CHAIN: i32 = 22;
 
 /// Stop for a function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -186,7 +195,6 @@ impl<F: Application> System<F> {
         flags: [bool; 4],
         result: &mut LcReturn,
     ) {
-        let _ = flags;
         let mut lc = LastChance::new(root);
         self.lc_add_internal_bonds(p);
         self.lc_flag_sympatt_res_sets(p);
@@ -196,7 +204,7 @@ impl<F: Application> System<F> {
             return;
         }
         lc.added = false;
-        if !self.lc_collect(p, &mut lc) {
+        if !self.lc_collect(p, &mut lc, flags[3], result) {
             result.code = 3;
             return;
         }
@@ -358,11 +366,20 @@ impl<F: Application> System<F> {
     /// The drag mode 2 calls `change_drag_configuration`. The second collect after an added support only writes the
     /// byte of the argument. Each other collect calls `add_supports`, and a `false` gives `false`.
     ///
+    /// After `add_supports`, the four stacks get copies, and the dependants go onto the copies
+    /// ([`Self::lc_collect_dependants`]). The first collect asks `constrain_circle_radii`
+    /// ([`Self::lc_constrain_circle_radii`]), and a `true` sets the byte +40 of the argument. A node of the g stack
+    /// with chains (+248) or of the type 22 (a chain) sets the byte `stop` of `result` (the argument +32). Then the
+    /// argument byte +25 (`build`, the fourth argument of `execute`) selects `DCM2_lc_sub_dependants::build` (0x671b30),
+    /// or `build_empty` (0x673120) without it.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): `constrain_circle_radii` gives 0, and `build` occurs.
+    ///
     /// # Panics
     ///
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// and after an `add_supports` that gives `true` (task N.6, part b).
-    pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance) -> bool {
+    /// for `build_empty`, and at `build` (task N.6, part b).
+    pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
             return false;
@@ -385,11 +402,39 @@ impl<F: Application> System<F> {
         if !self.lc_collect_dependants(p, lc, &mut stacks, &mut flags) {
             return false;
         }
-        not_ported(
-            "DCM2_last_chance_subdiag::constrain_circle_radii",
-            0x67_af30,
-            "N.6 (part b)",
-        )
+        if lc.collects == 1 && self.lc_constrain_circle_radii(&stacks) {
+            lc.repeat = true;
+        }
+        let chained = |g: &Id<GNode>| !self.g_nodes[*g].chains.is_empty() || self.geometry(*g).kind.0 == CHAIN;
+        if stacks.g.iter().any(chained) {
+            result.stop = true;
+        }
+        if !build {
+            not_ported("DCM2_lc_sub_dependants::build_empty", 0x67_3120, "N.6 (part b)");
+        }
+        not_ported("DCM2_lc_sub_dependants::build", 0x67_1b30, "N.6 (part b)")
+    }
+
+    /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
+    /// items.
+    ///
+    /// The function reads only the circles of the type 2 of the g stack (the type 12 goes to the next item). With no
+    /// such circle, the result is `false` and nothing changes. Measured with `gdb` in `x2_comsol_polygon` (step 633):
+    /// the stack has no circle, and the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a circle of the type 2 on the g stack: the tests of its radius (slot 115, `effectively_fixed_radius`) and
+    /// the radius constraint of the subdiagram come with task N.6, part b.
+    fn lc_constrain_circle_radii(&self, stacks: &LcStacks) -> bool {
+        if stacks.g.iter().any(|&g| self.geometry(g).kind.0 == CIRCLE) {
+            not_ported(
+                "DCM2_last_chance_subdiag::constrain_circle_radii of a circle",
+                0x67_af30,
+                "N.6 (part b)",
+            );
+        }
+        false
     }
 
     /// The dependants of `collect` (0x67b480, decompiled lines 490 thru 551): `add_dependants`, and a second
