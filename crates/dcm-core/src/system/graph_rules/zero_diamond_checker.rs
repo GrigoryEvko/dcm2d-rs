@@ -69,12 +69,17 @@ impl<F: Application> System<F> {
         a4: Id<GNode>,
         stack: Option<&mut Vec<Id<Bond>>>,
     ) -> i32 {
-        let p = self.partition_of(a1);
-        let mut checker = Checker {
+        let mut checker = self.new_checker(a1);
+        self.implied_pp_min_dist_core(&mut checker, [a1, a2, a3, a4], stack)
+    }
+
+    /// A new `DCM2_pp_distanced_checker` (0x3748b0) for the global data of the partition of `g`. O(1).
+    pub(super) fn new_checker(&self, g: Id<GNode>) -> Checker {
+        let p = self.partition_of(g);
+        Checker {
             any_distances: self.partitions[p].global_data.distances > 0,
             fixed_sets: HashMap::new(),
-        };
-        self.implied_pp_min_dist_core(&mut checker, [a1, a2, a3, a4], stack)
+        }
     }
 
     /// `DCM2_pp_distanced_checker::fixed_set(g)` (0x370bc0): `DCM2_g_node::fixed_set` with the cache of the identity
@@ -428,15 +433,21 @@ impl<F: Application> System<F> {
         if !callback {
             return;
         }
-        let p = self.partition_of(s);
-        let mut checker = Checker {
-            any_distances: self.partitions[p].global_data.distances > 0,
-            fixed_sets: HashMap::new(),
-        };
+        let mut checker = self.new_checker(s);
         let c = &mut checker;
         if self.core_head(c, s, e) == 0 {
             let _ = self.implied_pp_distance_head(c, [s, e, m1, m2], None);
         }
+    }
+
+    /// The call `implied_pp_min_dist_core(S, E, M1, M2, null)` of `DCM2_zero_diamonds::order_stacks` (0x377810, at
+    /// 0x377c39) for two diamonds or more, with the one checker of `order_stacks`: `true` for the result 1. O(b⁴).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the tests of the core.
+    pub(super) fn order_stacks_core_result(&self, c: &mut Checker, nodes: [Id<GNode>; 4]) -> bool {
+        self.implied_pp_min_dist_core(c, nodes, None) == 1
     }
 
     /// `DCM2_pp_distanced_checker::zero_diamond_misc_case_11(a1, a2)` (0x372720). O(b²).

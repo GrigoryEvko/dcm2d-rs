@@ -46,8 +46,6 @@ const RADIUS_TYPE_BITS: u32 = 0x404;
 const DATA_READOUT: u32 = 0x40_0000;
 /// The type bits (+28) of a node that `radius_implies_pp_distance` (0x371fa0) does not take as a radial node
 const PARAMETRIC_TYPE_BITS: u32 = 0x000D_0070;
-/// The depth of the identity walk of `radius_implies_pp_distance` (0x371fa0): the node and three identicals
-const RADIAL_WALK_DEPTH: usize = 4;
 
 /// A triple of `DCM2_zero_diamonds` (`DCM2_g_triple`, 16 bytes): two bonds of one middle line. `g_start` (0x368c80) is
 /// the node at the other end of `first`, `g_middle` (0x368cb0) is the node of `first`, and `g_end` (0x368c90) is the
@@ -482,16 +480,19 @@ impl<F: Application> System<F> {
     /// `zero_diamond_misc_case_11`, `effectively_distanced_via_coi_lines`, and `pattern_implies_pp_distance`, with
     /// global data +52 and +92 at 0). The diamond goes on the stacks of `LABEL_17`, then the abort test occurs.
     ///
+    /// The core has one checker (`DCM2_pp_distanced_checker`) for all the diamonds, thus its fixed sets by identity
+    /// class go from one diamond to the next. With one diamond, the order of the stacks does not change, thus only
+    /// the callbacks of the core count: refer to [`Self::order_stacks_core`].
+    ///
     /// # Panics
     ///
-    /// - For a diamond on the good stacks (step 3): task G.7.
-    /// - For `implied_pp_min_dist_core` with two diamonds or more: task G.7. Its result decides only the order of the
-    ///   diamonds on the stacks, thus with one diamond the port does not calculate it and takes `LABEL_17`, as measured.
-    ///   But its radius tests can ask a callback: refer to [`Self::order_stacks_core`].
+    /// For the panics of the core with two diamonds or more ([`Self::order_stacks_core_result`]).
     fn order_stacks(&mut self, zd: &mut ZeroDiamonds) {
         let total = zd.stacks[0].len();
         let mut later: [Vec<Id<Bond>>; 4] = Default::default();
+        let mut good: [Vec<Id<Bond>>; 4] = Default::default();
         let mut last: [Option<Id<Bond>>; 4] = [None; 4];
+        let mut checker = None;
         while let Some(a) = zd.stacks[0].pop() {
             last[0] = Some(a);
             for (stack, kept) in zd.stacks[1..].iter_mut().zip(&mut last[1..]) {
@@ -500,49 +501,60 @@ impl<F: Application> System<F> {
                 }
             }
             let item = last.map(|h| h.expect("order_stacks (0x377810) reads a stack with no push"));
-            self.order_zero_diamond(zd, item, total);
-            for (stack, h) in later.iter_mut().zip(item) {
+            let local = if self.order_zero_diamond(zd, item, total, &mut checker) {
+                &mut good
+            } else {
+                &mut later
+            };
+            for (stack, h) in local.iter_mut().zip(item) {
                 stack.push(h);
             }
             if self.user_abort(false) {
                 return;
             }
         }
-        for (stack, local) in zd.stacks.iter_mut().zip(&later) {
+        for (stack, (local, good)) in zd.stacks.iter_mut().zip(later.iter().zip(&good)) {
             stack.extend(local.iter().rev());
+            stack.extend(good.iter().rev());
         }
     }
 
-    /// The tests of one diamond in [`Self::order_stacks`]. `item` is the four bonds of the diamond, and `total` is the
-    /// count of the diamonds. O(b) for b bonds of the four nodes.
+    /// The tests of one diamond in [`Self::order_stacks`]: `true` for the good local stacks. `item` is the four bonds
+    /// of the diamond, `total` is the count of the diamonds, and `checker` is the checker of the core. O(b) for b bonds
+    /// of the four nodes, plus the core.
     ///
     /// # Panics
     ///
     /// Refer to [`Self::order_stacks`].
-    fn order_zero_diamond(&self, zd: &mut ZeroDiamonds, item: [Id<Bond>; 4], total: usize) {
+    fn order_zero_diamond(
+        &self,
+        zd: &mut ZeroDiamonds,
+        item: [Id<Bond>; 4],
+        total: usize,
+        checker: &mut Option<super::zero_diamond_checker::Checker>,
+    ) -> bool {
         let [a, b, _, d] = item;
         let (m1, s) = (self.bonds[a].g_node, self.other_node(a));
         let (m2, e) = (self.other_node(b), self.bonds[d].g_node);
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
         if (class(m1) > 0 && class(m1) == class(m2)) || (class(s) > 0 && class(s) == class(e)) {
-            return;
+            return false;
         }
-        let first = self.possibly_fixed_or_distanced(zd, m1);
-        assert!(
-            !(first && self.possibly_fixed_or_distanced(zd, m2)),
-            "a zero diamond with two possibly fixed or distanced middles in order_stacks (0x377810) comes with task G.7"
-        );
-        if self.possibly_fixed_or_distanced(zd, s) || self.possibly_fixed_or_distanced(zd, e) {
-            assert!(
-                total == 1,
-                "implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) of two zero diamonds or more comes with \
-                 task G.7"
-            );
+        if self.possibly_fixed_or_distanced(zd, m1) && self.possibly_fixed_or_distanced(zd, m2) {
+            return true;
+        }
+        if !self.possibly_fixed_or_distanced(zd, s) && !self.possibly_fixed_or_distanced(zd, e) {
+            return false;
+        }
+        if total == 1 {
             // Measured with `gdb` in the generated model of the seed 79505 (the scenario `g1_radius_implied_distance`):
             // after 250 aborts, `order_stacks` calls `implied_pp_distance` (0x377c39 and 0x37690a), and
             // `implied_non_zero_radius` of the circle 1 asks `circle_allow_zero_radius` (0x55d2a0).
             self.order_stacks_core([s, e, m1, m2]);
+            return false;
         }
+        let c = checker.get_or_insert_with(|| self.new_checker(s));
+        self.order_stacks_core_result(c, [s, e, m1, m2])
     }
 
     /// The node c of `DCM2_pp_distanced_checker::radius_implies_pp_distance(a1, a2, null)` (0x371fa0): the other node
@@ -554,7 +566,7 @@ impl<F: Application> System<F> {
     /// [`Self::order_stacks`] with the core) has no such pair.
     pub(crate) fn radius_implied_node(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<GNode>> {
         let mut stack = Vec::new();
-        self.radial_bonds(a1, None, 1, &mut stack);
+        self.radial_bonds(a1, None, &mut stack);
         stack
             .into_iter()
             .rev()
@@ -563,19 +575,15 @@ impl<F: Application> System<F> {
     }
 
     /// The radial bonds of the stack of `radius_implies_pp_distance` (0x371fa0), in the push order: the walk of the
-    /// active bonds of `g` in the sequence of the list. `from` is the identity d node of the walk to `g`, and
-    /// `depth` is 1 for the node of the test. O(b⁴) in the bonds.
+    /// active bonds of `g` in the sequence of the list. `from` is the identity d node of the walk to `g`. O(b⁴) in the
+    /// bonds.
     ///
     /// The walk skips the d node `from`. It goes on through each other identity d node (bit 0 of d +296,
     /// `identity_dnode` at 0x5ead40) to the other node. It pushes each other bond of a COINCIDENT (+236 is 6) to a node
     /// of the type 2, 3, or 12 with no type bit of 0xD0070 (+28), if the identity class (+144) of `g` is not more than 0
-    /// or is not the class of that node.
-    ///
-    /// # Panics
-    ///
-    /// For an identity d node of the fourth node of the walk: `store_all_active<DCM2_pp_coi_to_radial>` comes with task
-    /// G.7.
-    fn radial_bonds(&self, g: Id<GNode>, from: Option<Id<DNode>>, depth: usize, stack: &mut Vec<Id<Bond>>) {
+    /// or is not the class of that node. The original has the first four levels of the walk in its own loop, and then
+    /// calls the template `store_all_active<DCM2_pp_coi_to_radial>` (0x370130), which does the same walk.
+    fn radial_bonds(&self, g: Id<GNode>, from: Option<Id<DNode>>, stack: &mut Vec<Id<Bond>>) {
         let class = self.g_nodes[g].identity_class;
         for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
@@ -584,12 +592,7 @@ impl<F: Application> System<F> {
             }
             let other = self.other_node(h);
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
-                assert!(
-                    depth < RADIAL_WALK_DEPTH,
-                    "store_all_active<DCM2_pp_coi_to_radial> of radius_implies_pp_distance (0x371fa0) comes with task \
-                     G.7"
-                );
-                self.radial_bonds(other, Some(d), depth + 1, stack);
+                self.radial_bonds(other, Some(d), stack);
                 continue;
             }
             let kind = self.geometry(other).kind;
@@ -1195,8 +1198,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "implied_pp_min_dist_core (0x377720) in order_stacks (0x377810) of two zero diamonds")]
-    fn a_distanced_end_of_three_diamonds_needs_the_core() {
+    fn a_distanced_end_of_three_diamonds_runs_the_core_and_keeps_the_diamonds() {
         let (mut s, mut g) = circles();
         s.app.shapes.insert(7, Shape::Line([0.0, 1.5], [0.6, 0.8]));
         g.push(s.add_g(AppPtr::from_addr(7)).unwrap());
@@ -1212,7 +1214,13 @@ mod tests {
         s.g_nodes[g[6]].identity_class = 30;
         let mut zd = s.find_zero_diamonds(&g);
         assert_eq!(zd.stacks[0].len(), 3);
+        let mut before = zd.stacks.clone();
         s.order_stacks(&mut zd);
+        let mut after = zd.stacks.clone();
+        for stack in before.iter_mut().chain(after.iter_mut()) {
+            stack.sort();
+        }
+        assert_eq!(before, after, "the order changes, the diamonds stay");
     }
 
     #[test]
