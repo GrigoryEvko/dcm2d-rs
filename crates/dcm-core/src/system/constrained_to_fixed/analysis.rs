@@ -239,18 +239,6 @@ impl<F: Application> System<F> {
         !self.bonds[first].passive && !self.bonds[pair].passive
     }
 
-    /// `DCM2_constrained_to_fixed::analyse_node(g, identicals, solved, used)` (0x4f60c0). Not ported (task K.3).
-    fn ctf_analyse_node(
-        &mut self,
-        _ctf: &Ctf,
-        _g: Id<GNode>,
-        _identicals: &[Id<GNode>],
-        _solved: &mut Vec<Id<GNode>>,
-        _used: &mut Vec<Id<DNode>>,
-    ) {
-        not_ported("analyse_node", 0x4f_60c0);
-    }
-
     /// `DCM2_concentric_set_pruner::run` (0x4f4cb0): for each circle or fixed radius circle (the types 2 and 12) of
     /// the unknown list with no flag, from the head, the walk of the concentric bonds (`search_concentric_nodes`,
     /// 0x4e45b0) gives a stack of the nodes of its concentric group, and `prune_stack` (0x4f48c0) acts on it. One
@@ -420,10 +408,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "analyse_node (0x4f60c0)")]
     fn the_loop_analyses_the_free_point() {
-        let (mut s, ctf, ..) = coincident_points();
+        let (mut s, ctf, [a, b], d) = coincident_points();
         s.ctf_prune_redundant_constraints(&ctf);
+        // `analyse_node` of the free point: the identical walk (the component 0) marks the COINCIDENT, and the bond
+        // stack is empty, because the identity gives the bonds of the fixed point without the COINCIDENT.
+        assert_eq!(s.d_nodes[d].number, 1);
+        assert_eq!((s.g_nodes[a].number, s.g_nodes[b].number), (0, 0));
     }
 
     #[test]

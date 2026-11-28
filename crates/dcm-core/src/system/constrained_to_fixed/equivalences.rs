@@ -118,6 +118,20 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `solve_equivalences_matching(g, type, make, comp, null, null)` (0x4da750) for one node: `solve_equiv_match`
+    /// from `g` with a new visited set. A set node, an unmovable node that the drag moves directly, and a node that the
+    /// bond type cannot move (`appropriate_g_type`) do nothing. O(b) in the bonds of the walk.
+    pub(super) fn ctf_matching_one(&mut self, g: Id<GNode>, kind: u32, make: Make, component: i32) {
+        if self.geometry(g).type_bit & SET_TYPE_BITS != 0
+            || (self.unmovable(g) && self.being_dragged_directly(g, false))
+        {
+            return;
+        }
+        if self.ctf_appropriate_g_type(g, kind) {
+            self.ctf_equiv_match(g, kind, make, component, &mut HashSet::new(), None, None);
+        }
+    }
+
     /// `solve_equiv_match(g, type, make, comp, flag, visited, stack, d)` (0x4da120, and 0x4d9910 with the same body):
     /// the walk of the bonds of the bond type from `g`. The result is 1 if a node of the walk gets the component.
     /// O(b) in the bonds of the walk.

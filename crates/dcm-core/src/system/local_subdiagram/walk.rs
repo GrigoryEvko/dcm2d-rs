@@ -353,7 +353,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a star d node, and for the panic of `star_partner_of` (an end that is a split child, task B.4).
-    fn star_other_two_nodes(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+    pub(crate) fn star_other_two_nodes(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
         let star = self
             .star_of_d(d)
             .expect("slot 324 of a d node with a star partner is a star d node");

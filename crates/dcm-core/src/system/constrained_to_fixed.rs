@@ -231,6 +231,7 @@
 
 mod analysis;
 mod equivalences;
+mod node;
 
 use super::nodes::{DNode, FixedState, GNode, VNode};
 use super::{Partition, System};
