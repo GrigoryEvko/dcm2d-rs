@@ -230,7 +230,7 @@ impl<F: Application> System<F> {
 
     /// The guard of `DCM2_prune_patt_spline_deriv(unknown_list, global)` (0x7d8650). O(n·b).
     ///
-    /// The function walks the bonds of the type 42 of each pattern node of `unknown_list`, and acts only on a star
+    /// The function walks the active bonds of the type 42 of each pattern node of `unknown_list`, and acts only on a star
     /// whose first end (slot 282) is a spline (the type 5).
     ///
     /// # Panics
@@ -241,7 +241,7 @@ impl<F: Application> System<F> {
             if !self.is_pattern_hub(g) {
                 continue;
             }
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            for h in self.active_bonds(g) {
                 let d = self.bonds[h].d_node;
                 let Some(star) = self.pattern_star_of_d(d).filter(|_| self.d_nodes[d].kind.0 == 42) else {
                     continue;
@@ -877,7 +877,7 @@ impl<F: Application> System<F> {
     /// circular: the next nodes of `g`, each with its multiplier and the base `m`, in the sequence of the pushes. O(b)
     /// in the bonds of `g`.
     ///
-    /// For each bond of the full bond list of `g` (also a passive one), from the head:
+    /// For each active bond of `g` (the first +16 bonds of the list +168, [`Self::active_bonds`]), from the head:
     ///
     /// - An identity d node to a node with no flag: if `g` is self-pinned to the hub, nothing. Else the other node gets
     ///   the flag, with the multiplier `m`.
@@ -891,7 +891,7 @@ impl<F: Application> System<F> {
         flag: &mut HashSet<Id<GNode>>,
     ) -> Vec<(Id<GNode>, i32, i32)> {
         let mut out = Vec::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             let other = self.bonds[pair].g_node;
