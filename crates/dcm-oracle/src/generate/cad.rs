@@ -22,6 +22,7 @@
 //! almost satisfies each constraint.
 
 use super::*;
+use crate::calls::Arg;
 use crate::scenario::{
     Drag, EquationSpec, InterpolationSpec, PatternKind, PatternSpec, SplineSpec, TermSpec, VariableSpec,
 };
@@ -55,6 +56,14 @@ pub const CALLBACKS: [&str; 20] = [
 
 /// The transform with no change.
 const IDENTITY: [[f64; 3]; 3] = [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]];
+
+/// Return a step that calls a C function of the table [`crate::calls::CALLS`].
+fn call(function: &str, args: Vec<Arg>) -> Step {
+    Step::Call {
+        function: function.to_owned(),
+        args,
+    }
+}
 
 /// Return an enum value of a member name.
 fn name(text: &str) -> EnumValue {
@@ -1015,6 +1024,126 @@ impl Sketch {
         true
     }
 
+    /// One or two calls of task T.4 at the end of most sessions: an enquiry of a transform, of the freedoms, of a help
+    /// point, or of a type, the value of a pattern, a change of chirality, a move, or a solve with a mode. The port has
+    /// no implementation of these functions and stops at the first one. Thus they come last, and the steps before
+    /// them stay in the comparison. The exact variant has no calls. O(n) in the nodes.
+    fn cad_calls(&mut self) {
+        if self.knobs.exact || !self.rng.chance(0.6) {
+            return;
+        }
+        for _ in 0..self.rng.between(1, 2) {
+            let geometry = self.live_g.clone();
+            let mode = name(if self.rng.chance(0.8) {
+                "DCM_STANDARD_SOLVE"
+            } else {
+                "DCM_MINIMUM_MOVE_SOLVE"
+            });
+            let step = match self.rng.weighted(&[0.2, 0.12, 0.1, 0.12, 0.08, 0.08, 0.12, 0.18]) {
+                0 => {
+                    let function = [
+                        "DCM_enquire_transform",
+                        "DCM_enquire_transform2",
+                        "DCM_enquire_transform_from_initial",
+                        "DCM_enquire_transform_from_initial2",
+                    ][self.rng.below(4)];
+                    self.pick(&geometry).map(|g| call(function, vec![Arg::Node(g)]))
+                }
+                1 => self
+                    .pick(&geometry)
+                    .map(|g| call("DCM_underdefined_dof", vec![Arg::Node(g)])),
+                2 => {
+                    let helped: Vec<(u32, u32)> = self
+                        .dimensions
+                        .iter()
+                        .filter(|spec| self.live_d.contains(&spec.id))
+                        .flat_map(|spec| spec.help_points.keys().map(|g| (*g, spec.id)))
+                        .collect();
+                    (!helped.is_empty()).then(|| {
+                        let (g, d) = helped[self.rng.below(helped.len())];
+                        call("DCM_help_point", vec![Arg::Node(g), Arg::Node(d)])
+                    })
+                }
+                3 if geometry.len() >= 2 => {
+                    let first = self.rng.below(geometry.len());
+                    let mut second = self.rng.below(geometry.len() - 1);
+                    if second >= first {
+                        second += 1;
+                    }
+                    let kinds = [
+                        "DCM_DISTANCE",
+                        "DCM_PARALLEL",
+                        "DCM_COINCIDENT",
+                        "DCM_TANGENT",
+                        "DCM_CONCENTRIC",
+                        "DCM_PERPENDICULAR",
+                    ];
+                    let kind = kinds[self.rng.below(kinds.len())];
+                    Some(call(
+                        "DCM_check_type",
+                        vec![
+                            Arg::Enum(name(kind)),
+                            Arg::Node(geometry[first]),
+                            Arg::Node(geometry[second]),
+                            Arg::Null,
+                            Arg::Null,
+                        ],
+                    ))
+                }
+                4 => {
+                    let patterns: Vec<u32> = self.cad.patterns.iter().map(|p| p.id).collect();
+                    self.pick(&patterns)
+                        .map(|p| call("DCM_pattern_value", vec![Arg::Node(p)]))
+                }
+                5 => {
+                    let pairs: Vec<(u32, u32)> = self
+                        .dimensions
+                        .iter()
+                        .filter(|spec| spec.geometry.len() == 2 && self.live_d.contains(&spec.id))
+                        .flat_map(|spec| spec.geometry.iter().map(|g| (spec.id, *g)))
+                        .collect();
+                    (!pairs.is_empty()).then(|| {
+                        let (d, g) = pairs[self.rng.below(pairs.len())];
+                        call("DCM_change_chirality", vec![Arg::Node(d), Arg::Node(g)])
+                    })
+                }
+                6 => {
+                    let movable: Vec<u32> = geometry
+                        .iter()
+                        .copied()
+                        .filter(|g| !self.cad.fixed.contains(g) && !self.cad.frozen.contains(g))
+                        .filter(|g| !matches!(self.design.get(g), Some(Shape::Spline(_)) | None))
+                        .collect();
+                    let step = scale(unit_at(self.rng.range(0.0, 360.0)), self.rng.range(0.05, 0.3));
+                    self.pick(&movable).map(|g| {
+                        let args = vec![
+                            Arg::Nodes(vec![g]),
+                            Arg::Matrices(vec![translation(step)]),
+                            Arg::Doubles(vec![0.0]),
+                            Arg::Doubles(vec![0.0]),
+                            Arg::Enum(mode.clone()),
+                        ];
+                        call("DCM_move_and_evaluate", args)
+                    })
+                }
+                _ => Some(match self.rng.below(3) {
+                    0 => call("DCM_evaluate_mode", vec![Arg::Nodes(Vec::new()), Arg::Enum(mode)]),
+                    1 => call(
+                        "DCM_re_evaluate_mode",
+                        vec![Arg::Nodes(Vec::new()), Arg::Int(1), Arg::Enum(mode)],
+                    ),
+                    _ => call(
+                        "DCM_evaluate_partitions",
+                        vec![Arg::Apps(Vec::new()), Arg::Nodes(Vec::new()), Arg::Enum(mode)],
+                    ),
+                }),
+            };
+            if let Some(step) = step {
+                self.steps.push(step);
+            }
+        }
+    }
+
     /// One to three enquiries of a CAD application: a status, a measured value, an underdefined status, a satisfied
     /// status, the degree of singularity, the evaluated state, the last evaluation type, a point of a spline, a help
     /// parameter, or the value of a variable. O(n) in the nodes.
@@ -1124,6 +1253,7 @@ pub(super) fn make(seed: u64, size: usize, exact: bool) -> Scenario {
         sketch.solve();
     }
     sketch.cad_events();
+    sketch.cad_calls();
     let description = format!(
         "A generated sketch in the calls of a CAD application (dcm_oracle::generate::cad, seed {seed}, size {size}): \
          {} geometries, {} dimensions, {} patterns, {} equations, {:?} style, {:?} solves, noise {}, grid {:?}, {} \
@@ -1400,6 +1530,21 @@ mod tests {
         for (what, f) in checks {
             assert!(count(&scenarios, f) > 20, "{what}: {}", count(&scenarios, f));
         }
+        let mut functions = BTreeSet::new();
+        for scenario in &scenarios {
+            if let Some(first) = scenario.steps.iter().position(|s| matches!(s, Step::Call { .. })) {
+                assert!(
+                    scenario.steps[first..].iter().all(|s| matches!(s, Step::Call { .. })),
+                    "{}: a call is not at the end",
+                    scenario.name
+                );
+            }
+            functions.extend(scenario.steps.iter().filter_map(|s| match s {
+                Step::Call { function, .. } => Some(function.clone()),
+                _ => None,
+            }));
+        }
+        assert!(functions.len() >= 10, "{functions:?}");
         let exact = generate_exact_with(GeneratorProfile::Cad, 4, 30);
         assert!(
             !exact

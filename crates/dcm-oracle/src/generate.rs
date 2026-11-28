@@ -2546,6 +2546,14 @@ fn step_ids(step: &Step) -> Vec<u32> {
         | Step::UnderdefinedStatus { id }
         | Step::Satisfied { id, .. }
         | Step::LastEvaluationType { id } => id.iter().copied().collect(),
+        Step::Call { args, .. } => args
+            .iter()
+            .flat_map(|arg| match arg {
+                crate::calls::Arg::Node(id) => vec![*id],
+                crate::calls::Arg::Nodes(ids) => ids.clone(),
+                _ => Vec::new(),
+            })
+            .collect(),
         _ => Vec::new(),
     }
 }
