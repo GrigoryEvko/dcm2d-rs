@@ -99,7 +99,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the set types 7 to 11, which come with task B.5.
+    /// For the set types 7 to 11, which come with task B.5, and for a parametric curve (4), which has no port.
     pub fn add_g(&mut self, ag: AppPtr) -> Option<Id<GNode>> {
         let node = self.add_g_to_partition(ag);
         // The manager deletes the two checkers after each add, also after a null result.
@@ -122,6 +122,13 @@ impl<F: Application> System<F> {
         if matches!(kind.0, 5 | 6) {
             return None;
         }
+        // A parametric curve (4) gets a `DCM2_parametric` (0x7728d0) from `make_geometry_data` (0x5e4750), and its
+        // cache refresh asks `parametric_direction`, `parametric_limits`, and `parametric_n_discons` (measured in
+        // `cb_parametric_open`). The port has no `DCM2_parametric`.
+        assert!(
+            kind.0 != 4,
+            "DCM2_parametric (0x7728d0), the geometry of a parametric curve in add_g, has no port (task CB.P)"
+        );
         assert!(
             !matches!(kind.0, 7..=11),
             "the set and size geometries of add_g come with task B.5"

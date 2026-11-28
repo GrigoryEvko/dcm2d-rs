@@ -26,6 +26,7 @@ use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, IDENTITY, Patterns, Resolution, StatusOutput, TaskSet, ValueOutput, VariableValues,
 };
+use dcm_frustum::app::{CurveValues, Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::ffi::{self, DCM_frustum_functions};
 use dcm_types::handles::AnyNode;
@@ -494,6 +495,179 @@ impl HelpParameters for CApp {
         let f = self.required(self.table.dimension_parameter_update, c"DCM_dimension_parameter_update");
         // SAFETY: the application registered `f` with the C signature of the field.
         unsafe { f(value, d.as_raw(), g.as_raw()) };
+    }
+}
+
+/// Return a pointer to the two values of `values` if `requested`, else null: the library gives null for an output of a
+/// curve callback that it does not want (measured in `cb_parametric_open`).
+fn requested_out(requested: bool, values: &mut [f64; 2]) -> *mut f64 {
+    if requested {
+        values.as_mut_ptr()
+    } else {
+        core::ptr::null_mut()
+    }
+}
+
+/// Call a C callback that writes the point and the two derivatives of a curve into the outputs of `requested`.
+fn curve_values(requested: [bool; 3], call: impl FnOnce(*mut f64, *mut f64, *mut f64)) -> CurveValues {
+    let mut values = [[0.0; 2]; 3];
+    let [a, b, c] = &mut values;
+    call(
+        requested_out(requested[0], a),
+        requested_out(requested[1], b),
+        requested_out(requested[2], c),
+    );
+    values
+}
+
+impl Parametrics for CApp {
+    fn parametric_limits(&self, g: AppPtr) -> Option<[f64; 2]> {
+        let f = self.required(self.table.parametric_limits, c"DCM_parametric_limits");
+        let (mut low, mut high) = (0.0, 0.0);
+        // SAFETY: the application registered `f` with the C signature of the field. Each output holds one value.
+        let limited = unsafe { f(&raw mut low, &raw mut high, g.as_raw()) };
+        (limited != 0).then_some([low, high])
+    }
+
+    fn parametric_period(&self, g: AppPtr) -> f64 {
+        let f = self.required(self.table.parametric_period, c"DCM_parametric_period");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) }
+    }
+
+    fn parametric_direction(&self, g: AppPtr) -> [f64; 2] {
+        let f = self.required(self.table.parametric_direction, c"DCM_parametric_direction");
+        let mut values = [0.0; 2];
+        // SAFETY: the application registered `f` with the C signature of the field. `values` has room for two values.
+        unsafe { f(values.as_mut_ptr(), g.as_raw()) };
+        values
+    }
+
+    fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
+        let f = self.required(self.table.parametric_evaluator, c"DCM_parametric_evaluator");
+        // SAFETY: the application registered `f` with the C signature of the field. Each output is null or holds two
+        // values.
+        curve_values(requested, |a, b, c| unsafe { f(a, b, c, g.as_raw(), t) })
+    }
+
+    fn parametric_n_discons(&self, g: AppPtr) -> i32 {
+        self.table.parametric_n_discons.map_or(0, |f| {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw()) }
+        })
+    }
+
+    fn parametric_discon_data(
+        &self,
+        g: AppPtr,
+        n: i32,
+        side: ffi::DCM_discontinuity_side,
+        requested: [bool; 4],
+    ) -> (f64, CurveValues) {
+        let f = self.required(self.table.parametric_discon_data, c"DCM_parametric_discon_data");
+        let mut t = 0.0;
+        let t_out = if requested[0] {
+            &raw mut t
+        } else {
+            core::ptr::null_mut()
+        };
+        let wanted = [requested[1], requested[2], requested[3]];
+        // SAFETY: the application registered `f` with the C signature of the field. Each output is null or holds its
+        // values.
+        let values = curve_values(wanted, |a, b, c| unsafe { f(t_out, a, b, c, g.as_raw(), n, side) });
+        (t, values)
+    }
+
+    fn p_node_discon_side(&self, p: AppPtr) -> ffi::DCM_pn_discon_side {
+        self.table
+            .p_node_discon_side
+            .map_or(ffi::DCM_pn_discon_side::DCM_PN_DEFAULT, |f| {
+                // SAFETY: the application registered `f` with the C signature of the field.
+                unsafe { f(p.as_raw()) }
+            })
+    }
+
+    fn parametric_extension_data(
+        &self,
+        g: AppPtr,
+        end: ffi::DCM_para_ext_end,
+    ) -> (
+        ffi::DCM_para_ext,
+        ffi::DCM_para_ext_type,
+        ffi::DCM_para_ext_start_type,
+        ffi::DCM_para_ext_end_type,
+    ) {
+        let (mut kind, mut start, mut stop) = (
+            ffi::DCM_para_ext_type(0),
+            ffi::DCM_para_ext_start_type(0),
+            ffi::DCM_para_ext_end_type(0),
+        );
+        let Some(f) = self.table.parametric_extension_data else {
+            return (ffi::DCM_para_ext::DCM_PARA_EXT_NONE, kind, start, stop);
+        };
+        // SAFETY: the application registered `f` with the C signature of the field. Each output holds one value.
+        let extended = unsafe { f(&raw mut kind, &raw mut start, &raw mut stop, g.as_raw(), end) };
+        (extended, kind, start, stop)
+    }
+
+    fn parametric_extension_parameters(&self, g: AppPtr, end: ffi::DCM_para_ext_end) -> [f64; 2] {
+        let f = self.required(
+            self.table.parametric_extension_parameters,
+            c"DCM_parametric_extension_parameters",
+        );
+        let (mut first, mut second) = (0.0, 0.0);
+        // SAFETY: the application registered `f` with the C signature of the field. Each output holds one value.
+        unsafe { f(&raw mut first, &raw mut second, g.as_raw(), end) };
+        [first, second]
+    }
+
+    fn parametric_extension_evaluator(
+        &self,
+        g: AppPtr,
+        t: f64,
+        end: ffi::DCM_para_ext_end,
+        requested: [bool; 3],
+    ) -> CurveValues {
+        let f = self.required(
+            self.table.parametric_extension_evaluator,
+            c"DCM_parametric_extension_evaluator",
+        );
+        // SAFETY: the application registered `f` with the C signature of the field. Each output is null or holds two
+        // values.
+        curve_values(requested, |a, b, c| unsafe { f(a, b, c, g.as_raw(), t, end) })
+    }
+
+    fn parametric_regenerate(&self, g: AppPtr) {
+        let f = self.required(self.table.parametric_regenerate, c"DCM_parametric_regenerate");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw()) };
+    }
+
+    fn parametric_undo_regenerate(&self, g: AppPtr) -> bool {
+        self.table.parametric_undo_regenerate.is_some_and(|f| {
+            // SAFETY: the application registered `f` with the C signature of the field.
+            unsafe { f(g.as_raw()) != 0 }
+        })
+    }
+}
+
+impl Offsets for CApp {
+    fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
+        let f = self.required(self.table.offset_orientation, c"DCM_offset_orientation");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(offset.as_raw(), parent.as_raw()) }
+    }
+
+    fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
+        let f = self.required(self.table.offset_distance, c"DCM_offset_distance");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(offset.as_raw(), parent.as_raw()) }
+    }
+
+    fn update_offset_data(&self, offset: AppPtr, parent: AppPtr, side: ffi::DCM_offset_side, distance: f64, n: i32) {
+        let f = self.required(self.table.update_offset_data, c"DCM_update_offset_data");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(offset.as_raw(), parent.as_raw(), side, distance, n) };
     }
 }
 

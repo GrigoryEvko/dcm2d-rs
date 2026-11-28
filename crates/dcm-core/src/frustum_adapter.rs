@@ -19,6 +19,7 @@ use dcm_frustum::app::{
     Application, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput, TaskSet, VariableValues,
 };
+use dcm_frustum::app::{CurveValues, Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, DebugMessageType, FOutcome, GNodeStatus, GType, NodeType, SatisfiedStatus};
 use dcm_types::handles::AnyNode;
 use dcm_types::{AppPtr, ffi, texts};
@@ -616,6 +617,113 @@ impl<F: Application> AppFrustum<F> {
     }
 }
 
+/// The callbacks of [`Parametrics`] (`frus_app.cpp` 0x543d30 thru 0x5445a0) and [`Offsets`] (0x545430 thru
+/// 0x545770). The core has no port of a parametric curve or of an offset curve: the add of a parametric curve stops by
+/// name (`add_g_to_partition`), and `DCM_add_offset_g` is a stub of `dcm-capi`. Thus no path of the core calls them.
+impl<F: Application> AppFrustum<F> {
+    pub(crate) fn parametric_limits(&self, g: AppPtr) -> Option<[f64; 2]> {
+        self.unported("DCM_parametric_limits");
+        self.app.parametric_limits(g)
+    }
+
+    pub(crate) fn parametric_period(&self, g: AppPtr) -> f64 {
+        self.unported("DCM_parametric_period");
+        self.app.parametric_period(g)
+    }
+
+    pub(crate) fn parametric_direction(&self, g: AppPtr) -> [f64; 2] {
+        self.unported("DCM_parametric_direction");
+        self.app.parametric_direction(g)
+    }
+
+    pub(crate) fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
+        self.unported("DCM_parametric_evaluator");
+        self.app.parametric_evaluator(g, t, requested)
+    }
+
+    pub(crate) fn parametric_n_discons(&self, g: AppPtr) -> i32 {
+        self.unported("DCM_parametric_n_discons");
+        self.app.parametric_n_discons(g)
+    }
+
+    pub(crate) fn parametric_discon_data(
+        &self,
+        g: AppPtr,
+        n: i32,
+        side: ffi::DCM_discontinuity_side,
+        requested: [bool; 4],
+    ) -> (f64, CurveValues) {
+        self.unported("DCM_parametric_discon_data");
+        self.app.parametric_discon_data(g, n, side, requested)
+    }
+
+    pub(crate) fn p_node_discon_side(&self, p: AppPtr) -> ffi::DCM_pn_discon_side {
+        self.unported("DCM_p_node_discon_side");
+        self.app.p_node_discon_side(p)
+    }
+
+    pub(crate) fn parametric_extension_data(&self, g: AppPtr, end: ffi::DCM_para_ext_end) -> ExtensionData {
+        self.unported("DCM_parametric_extension_data");
+        self.app.parametric_extension_data(g, end)
+    }
+
+    pub(crate) fn parametric_extension_parameters(&self, g: AppPtr, end: ffi::DCM_para_ext_end) -> [f64; 2] {
+        self.unported("DCM_parametric_extension_parameters");
+        self.app.parametric_extension_parameters(g, end)
+    }
+
+    pub(crate) fn parametric_extension_evaluator(
+        &self,
+        g: AppPtr,
+        t: f64,
+        end: ffi::DCM_para_ext_end,
+        requested: [bool; 3],
+    ) -> CurveValues {
+        self.unported("DCM_parametric_extension_evaluator");
+        self.app.parametric_extension_evaluator(g, t, end, requested)
+    }
+
+    pub(crate) fn parametric_regenerate(&self, g: AppPtr) {
+        self.unported("DCM_parametric_regenerate");
+        self.app.parametric_regenerate(g);
+    }
+
+    pub(crate) fn parametric_undo_regenerate(&self, g: AppPtr) -> bool {
+        self.unported("DCM_parametric_undo_regenerate");
+        self.app.parametric_undo_regenerate(g)
+    }
+
+    pub(crate) fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
+        self.unported("DCM_offset_orientation");
+        self.app.offset_orientation(offset, parent)
+    }
+
+    pub(crate) fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
+        self.unported("DCM_offset_distance");
+        self.app.offset_distance(offset, parent)
+    }
+
+    pub(crate) fn update_offset_data(
+        &self,
+        offset: AppPtr,
+        parent: AppPtr,
+        side: ffi::DCM_offset_side,
+        distance: f64,
+        n: i32,
+    ) {
+        self.unported("DCM_update_offset_data");
+        self.app.update_offset_data(offset, parent, side, distance, n);
+    }
+}
+
+/// The answer of `parametric_extension_data`: the kind of the extension and its three types.
+type ExtensionData = (
+    ffi::DCM_para_ext,
+    ffi::DCM_para_ext_type,
+    ffi::DCM_para_ext_start_type,
+    ffi::DCM_para_ext_end_type,
+);
+
 /// The callbacks of [`StatusOutput`].
 impl<F: Application> AppFrustum<F> {
     pub(crate) fn g_status(&self, old: GNodeStatus, new: GNodeStatus, g: AppPtr) {
@@ -957,12 +1065,35 @@ forward! {
         fn pattern_2d_value_update(pattern: AppPtr, value1: f64, value2: f64);
         fn circular_pattern_alignment(pattern: AppPtr) -> ffi::DCM_circ_patt_alignment;
     }
+    Parametrics {
+        fn parametric_limits(g: AppPtr) -> Option<[f64; 2]>;
+        fn parametric_period(g: AppPtr) -> f64;
+        fn parametric_direction(g: AppPtr) -> [f64; 2];
+        fn parametric_evaluator(g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues;
+        fn parametric_n_discons(g: AppPtr) -> i32;
+        fn parametric_discon_data(g: AppPtr, n: i32, side: ffi::DCM_discontinuity_side, requested: [bool; 4])
+            -> (f64, CurveValues);
+        fn p_node_discon_side(p: AppPtr) -> ffi::DCM_pn_discon_side;
+        fn parametric_extension_data(g: AppPtr, end: ffi::DCM_para_ext_end) -> ExtensionData;
+        fn parametric_extension_parameters(g: AppPtr, end: ffi::DCM_para_ext_end) -> [f64; 2];
+        fn parametric_extension_evaluator(g: AppPtr, t: f64, end: ffi::DCM_para_ext_end, requested: [bool; 3])
+            -> CurveValues;
+        fn parametric_regenerate(g: AppPtr);
+        fn parametric_undo_regenerate(g: AppPtr) -> bool;
+    }
+    Offsets {
+        fn offset_orientation(offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side;
+        fn offset_distance(offset: AppPtr, parent: AppPtr) -> f64;
+        fn update_offset_data(offset: AppPtr, parent: AppPtr, side: ffi::DCM_offset_side, distance: f64, n: i32);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     /// The callback traits that `Application` holds.
-    const TRAITS: [&str; 11] = [
+    const TRAITS: [&str; 13] = [
+        "Parametrics",
+        "Offsets",
         "GeometryRead",
         "GeometryProperty",
         "DimensionRead",

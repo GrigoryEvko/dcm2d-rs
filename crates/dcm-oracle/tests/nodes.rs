@@ -96,6 +96,7 @@ fn shape_name(shape: &Shape) -> &'static str {
         Shape::Circle { .. } => "circle",
         Shape::Ellipse { .. } => "ellipse",
         Shape::Spline(_) => "spline",
+        Shape::Parametric(_) => "parametric",
     }
 }
 
@@ -534,10 +535,11 @@ fn near(shape: Shape, other: &Shape, delta: f64) -> Shape {
         | Shape::Circle { center: p, .. }
         | Shape::Ellipse { center: p, .. } => *p,
         Shape::Spline(spline) => spline.control_points.first().copied().unwrap_or_default(),
+        Shape::Parametric(curve) => curve.origin,
     };
     let moved = [anchor[0] + delta, anchor[1] - delta];
     match (shape, other) {
-        (shape @ (Shape::Ellipse { .. } | Shape::Spline(_)), _) => shape,
+        (shape @ (Shape::Ellipse { .. } | Shape::Spline(_) | Shape::Parametric(_)), _) => shape,
         (Shape::Line { .. }, Shape::Line { direction, .. }) => Shape::Line {
             point: moved,
             direction: [-direction[0], direction[1] + delta],

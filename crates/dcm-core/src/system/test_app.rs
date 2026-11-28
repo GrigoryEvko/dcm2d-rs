@@ -11,6 +11,7 @@ use dcm_frustum::app::{
     AppPtr, Control, DimensionRead, DirectedDistance, Ellipses, Equations, GeometryOutput, GeometryProperty,
     GeometryRead, HelpParameters, Patterns, Resolution, StatusOutput,
 };
+use dcm_frustum::app::{Offsets, Parametrics};
 use dcm_types::enums::{DNodeStatus, DType, GNodeStatus, GType, NodeType};
 use dcm_types::ffi;
 use dcm_types::handles::AnyNode;
@@ -240,6 +241,13 @@ impl HelpParameters for TestApp {
         self.help_parameters.borrow_mut().insert((d.addr(), g.addr()), value);
     }
 }
+
+/// The test application has no parametric curve and no offset curve: each method is the default of the trait, the
+/// same as a null field.
+impl Parametrics for TestApp {}
+
+/// Refer to the impl of [`Parametrics`].
+impl Offsets for TestApp {}
 
 /// The query callbacks record their call and give the default answer of the library.
 impl Resolution for TestApp {

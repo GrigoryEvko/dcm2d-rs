@@ -779,6 +779,7 @@ pub fn transform_shape(shape: &mut Shape, m: &[f64; 9]) {
                 *p = move_point(*p);
             }
         }
+        Shape::Parametric(curve) => curve.transform(m),
     }
 }
 

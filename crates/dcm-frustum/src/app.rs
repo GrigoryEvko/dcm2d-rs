@@ -348,6 +348,162 @@ pub trait HelpParameters {
     fn dimension_parameter_update(&self, value: f64, d: AppPtr, g: AppPtr);
 }
 
+/// The point and the first two derivatives of a curve at one parameter, as the three output vectors of
+/// `DCM_parametric_evaluator` give them.
+pub type CurveValues = [[f64; 2]; 3];
+
+/// Stop because the core calls a field with no default that the application did not register. The original sends
+/// "unregistered frustum function" and calls the null field at this point (notes, section 12.3).
+#[cold]
+#[track_caller]
+fn unregistered(name: &str) -> ! {
+    panic!("the application did not register {name}, which has no default (unregistered frustum function)")
+}
+
+/// The library evaluates a parametric curve (`DCM_PARAMETRIC`, 4) and its extensions, and asks the application to
+/// regenerate the curve: group [`crate::groups::Group::Parametric`] (fields 62 to 73).
+///
+/// Each method has a default body that is the same as a null field of the original: the default function of the
+/// library for the 4 fields that have one, and a named stop for the other 8 (the original sends "unregistered frustum
+/// function" and calls the null field). A `requested` value is `true` for each output pointer that the library gives:
+/// the library gives null for an output that it does not want (measured), and an adapter gives null for each `false`.
+pub trait Parametrics {
+    /// Return the two limits of the parameter, or `None` (`DCM_FALSE`) for a curve with no limits. Field
+    /// `parametric_limits` (62), method 0x543d30.
+    fn parametric_limits(&self, g: AppPtr) -> Option<[f64; 2]> {
+        let _ = g;
+        unregistered("DCM_parametric_limits")
+    }
+
+    /// Return the period of the parameter, 0 for an open curve. Field `parametric_period` (63), method 0x543f50.
+    fn parametric_period(&self, g: AppPtr) -> f64 {
+        let _ = g;
+        unregistered("DCM_parametric_period")
+    }
+
+    /// Return the direction of the frame of the curve. Field `parametric_direction` (64), method 0x5442c0.
+    fn parametric_direction(&self, g: AppPtr) -> [f64; 2] {
+        let _ = g;
+        unregistered("DCM_parametric_direction")
+    }
+
+    /// Return the point and the two derivatives at the parameter `t`, for the outputs of `requested`. Field
+    /// `parametric_evaluator` (65), method 0x5440d0.
+    fn parametric_evaluator(&self, g: AppPtr, t: f64, requested: [bool; 3]) -> CurveValues {
+        let _ = (g, t, requested);
+        unregistered("DCM_parametric_evaluator")
+    }
+
+    /// Return the number of discontinuities. Field `parametric_n_discons` (66), default 0x541170 (0).
+    fn parametric_n_discons(&self, g: AppPtr) -> i32 {
+        let _ = g;
+        0
+    }
+
+    /// Return the parameter of the discontinuity `n` (from 1) and the point and the two derivatives on the side
+    /// `side`, for the outputs of `requested` (the parameter first). Field `parametric_discon_data` (67), method
+    /// 0x544950.
+    fn parametric_discon_data(
+        &self,
+        g: AppPtr,
+        n: i32,
+        side: ffi::DCM_discontinuity_side,
+        requested: [bool; 4],
+    ) -> (f64, CurveValues) {
+        let _ = (g, n, side, requested);
+        unregistered("DCM_parametric_discon_data")
+    }
+
+    /// Return the side of a discontinuity for the p node `p`. Field `p_node_discon_side` (68), default 0x5411c0
+    /// (`DCM_PN_DEFAULT`).
+    fn p_node_discon_side(&self, p: AppPtr) -> ffi::DCM_pn_discon_side {
+        let _ = p;
+        ffi::DCM_pn_discon_side::DCM_PN_DEFAULT
+    }
+
+    /// Return the kind of the extension at the end `end` and its three types. Field `parametric_extension_data` (69),
+    /// default 0x540f40 (`DCM_PARA_EXT_NONE`, and it writes no type: the adapter gives 0 for each type).
+    fn parametric_extension_data(
+        &self,
+        g: AppPtr,
+        end: ffi::DCM_para_ext_end,
+    ) -> (
+        ffi::DCM_para_ext,
+        ffi::DCM_para_ext_type,
+        ffi::DCM_para_ext_start_type,
+        ffi::DCM_para_ext_end_type,
+    ) {
+        let _ = (g, end);
+        (
+            ffi::DCM_para_ext::DCM_PARA_EXT_NONE,
+            ffi::DCM_para_ext_type(0),
+            ffi::DCM_para_ext_start_type(0),
+            ffi::DCM_para_ext_end_type(0),
+        )
+    }
+
+    /// Return the two parameters of the extension at the end `end`. Field `parametric_extension_parameters` (70),
+    /// method 0x545040.
+    fn parametric_extension_parameters(&self, g: AppPtr, end: ffi::DCM_para_ext_end) -> [f64; 2] {
+        let _ = (g, end);
+        unregistered("DCM_parametric_extension_parameters")
+    }
+
+    /// Return the point and the two derivatives of the extension at the end `end` at `t`, for the outputs of
+    /// `requested`. Field `parametric_extension_evaluator` (71), method 0x545210.
+    fn parametric_extension_evaluator(
+        &self,
+        g: AppPtr,
+        t: f64,
+        end: ffi::DCM_para_ext_end,
+        requested: [bool; 3],
+    ) -> CurveValues {
+        let _ = (g, t, end, requested);
+        unregistered("DCM_parametric_extension_evaluator")
+    }
+
+    /// Make the curve again. Field `parametric_regenerate` (72), method 0x544440.
+    fn parametric_regenerate(&self, g: AppPtr) {
+        let _ = g;
+        unregistered("DCM_parametric_regenerate");
+    }
+
+    /// Undo the last regenerate, and return `true` if the application did it. Field `parametric_undo_regenerate`
+    /// (73), default 0x540f30 (`DCM_FALSE`).
+    fn parametric_undo_regenerate(&self, g: AppPtr) -> bool {
+        let _ = g;
+        false
+    }
+}
+
+/// The library reads the data of an offset curve (`DCM_add_offset_g`) and gives the application the new data: group
+/// [`crate::groups::Group::Offset`] and the member `update_offset_data` of
+/// [`crate::groups::Group::GeometryOutput`] (fields 87 to 89).
+///
+/// The original has no default for these fields. Each default body is a named stop, the same as a null field.
+pub trait Offsets {
+    /// Return the side of the offset curve `offset` of the curve `parent`. Field `offset_orientation` (87), method
+    /// 0x545430.
+    fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
+        let _ = (offset, parent);
+        unregistered("DCM_offset_orientation")
+    }
+
+    /// Return the distance of the offset curve `offset` from the curve `parent`. Field `offset_distance` (88), method
+    /// 0x5455d0.
+    fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
+        let _ = (offset, parent);
+        unregistered("DCM_offset_distance")
+    }
+
+    /// Give the application the new side and distance of an offset curve. Field `update_offset_data` (89), method
+    /// 0x545770.
+    fn update_offset_data(&self, offset: AppPtr, parent: AppPtr, side: ffi::DCM_offset_side, distance: f64, n: i32) {
+        let _ = (offset, parent, side, distance, n);
+        unregistered("DCM_update_offset_data");
+    }
+}
+
 /// The library tells the application a new help point or a new parameter of a dimension: the members of group
 /// [`crate::groups::Group::ValueOutput`] with a default function of no effect.
 ///
@@ -707,6 +863,8 @@ pub trait Application:
     + Patterns
     + Ellipses
     + HelpParameters
+    + Parametrics
+    + Offsets
 {
 }
 
@@ -722,6 +880,8 @@ impl<T> Application for T where
         + Patterns
         + Ellipses
         + HelpParameters
+        + Parametrics
+        + Offsets
         + ?Sized
 {
 }
@@ -743,6 +903,27 @@ mod tests {
         assert_eq!(NoAnswer.journal_node_pointer(g), 0x7e00_0000_0010);
         assert_eq!(NoAnswer.journal_node_pointer(d), 0x7e10_0000_0010);
         assert_eq!(NoAnswer.registered_function("g_identify"), 0);
+    }
+
+    #[test]
+    fn the_parametric_defaults_agree_with_the_original() {
+        struct Curve;
+        impl Parametrics for Curve {}
+        impl Offsets for Curve {}
+        let max = ffi::DCM_para_ext_end::DCM_PARA_EXT_END_MAX;
+        assert_eq!(Curve.parametric_n_discons(AppPtr::NULL), 0);
+        assert_eq!(
+            Curve.p_node_discon_side(AppPtr::NULL),
+            ffi::DCM_pn_discon_side::DCM_PN_DEFAULT
+        );
+        assert_eq!(
+            Curve.parametric_extension_data(AppPtr::NULL, max).0,
+            ffi::DCM_para_ext::DCM_PARA_EXT_NONE
+        );
+        assert!(!Curve.parametric_undo_regenerate(AppPtr::NULL));
+        let stop = std::panic::catch_unwind(|| Curve.parametric_limits(AppPtr::NULL));
+        assert!(stop.is_err());
+        assert!(std::panic::catch_unwind(|| Curve.offset_distance(AppPtr::NULL, AppPtr::NULL)).is_err());
     }
 
     #[test]

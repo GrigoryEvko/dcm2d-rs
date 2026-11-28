@@ -44,6 +44,7 @@ pub mod log;
 pub mod matrix;
 pub mod measure;
 pub mod model;
+pub mod parametric;
 pub mod port;
 pub mod probe;
 pub mod runner;

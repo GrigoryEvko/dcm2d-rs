@@ -32,6 +32,8 @@ use crate::log::{Entry, Value};
 use crate::model::{Model, app_id};
 use crate::scenario::{Profile, Shape};
 
+mod parametric;
+
 unsafe extern "C" {
     /// The C function `_exit`: stop the process at once, with no exit handler and no core dump.
     fn _exit(status: c_int) -> !;
@@ -376,6 +378,7 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
             Shape::Circle { .. } => ffi::DCM_g_type::DCM_CIRCLE,
             Shape::Ellipse { .. } => ffi::DCM_g_type::DCM_ELLIPSE,
             Shape::Spline(_) => ffi::DCM_g_type::DCM_SPLINE,
+            Shape::Parametric(_) => ffi::DCM_g_type::DCM_PARAMETRIC,
         };
         Ok((
             Record::args(vec![Value::App(id)]).result(Value::Int(kind.0.into())),
@@ -1833,6 +1836,67 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "e_satisfied_status",
         optional: false,
         install: |t| t.e_satisfied_status = Some(e_satisfied_status),
+    },
+    // The parametric curves (fields 62 to 73): refer to `frustum/parametric.rs`.
+    CallbackInfo {
+        name: "parametric_limits",
+        optional: true,
+        install: |t| t.parametric_limits = Some(parametric::parametric_limits),
+    },
+    CallbackInfo {
+        name: "parametric_period",
+        optional: true,
+        install: |t| t.parametric_period = Some(parametric::parametric_period),
+    },
+    CallbackInfo {
+        name: "parametric_direction",
+        optional: true,
+        install: |t| t.parametric_direction = Some(parametric::parametric_direction),
+    },
+    CallbackInfo {
+        name: "parametric_evaluator",
+        optional: true,
+        install: |t| t.parametric_evaluator = Some(parametric::parametric_evaluator),
+    },
+    CallbackInfo {
+        name: "parametric_n_discons",
+        optional: true,
+        install: |t| t.parametric_n_discons = Some(parametric::parametric_n_discons),
+    },
+    CallbackInfo {
+        name: "parametric_discon_data",
+        optional: true,
+        install: |t| t.parametric_discon_data = Some(parametric::parametric_discon_data),
+    },
+    CallbackInfo {
+        name: "p_node_discon_side",
+        optional: true,
+        install: |t| t.p_node_discon_side = Some(parametric::p_node_discon_side),
+    },
+    CallbackInfo {
+        name: "parametric_extension_data",
+        optional: true,
+        install: |t| t.parametric_extension_data = Some(parametric::parametric_extension_data),
+    },
+    CallbackInfo {
+        name: "parametric_extension_parameters",
+        optional: true,
+        install: |t| t.parametric_extension_parameters = Some(parametric::parametric_extension_parameters),
+    },
+    CallbackInfo {
+        name: "parametric_extension_evaluator",
+        optional: true,
+        install: |t| t.parametric_extension_evaluator = Some(parametric::parametric_extension_evaluator),
+    },
+    CallbackInfo {
+        name: "parametric_regenerate",
+        optional: true,
+        install: |t| t.parametric_regenerate = Some(parametric::parametric_regenerate),
+    },
+    CallbackInfo {
+        name: "parametric_undo_regenerate",
+        optional: true,
+        install: |t| t.parametric_undo_regenerate = Some(parametric::parametric_undo_regenerate),
     },
     CallbackInfo {
         name: "dimension_parameter",

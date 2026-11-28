@@ -1,0 +1,27 @@
+{
+  "name": "cb_parametric_open",
+  "description": "CB.P: an open parametric curve, the parabola (t, t²/2) with the limits -2 and 2, fixed, and a free point 2 at a distance of 1 from it, with the help parameter 1.2. The add of the curve asks parametric_direction, parametric_limits, and parametric_n_discons. The add of the distance and each solve evaluate the curve with parametric_evaluator, with a null output for each derivative that the library does not want. Then the distance becomes 0.5 and the system solves again.",
+  "callbacks": ["parametric_limits", "parametric_period", "parametric_direction", "parametric_evaluator",
+    "parametric_n_discons", "parametric_discon_data", "p_node_discon_side", "parametric_extension_data",
+    "parametric_extension_parameters", "parametric_extension_evaluator", "parametric_regenerate",
+    "parametric_undo_regenerate", "dimension_parameter", "dimension_parameter_update"],
+  "geometry": [
+    { "id": 1, "parametric": { "origin": [0.0, 0.0], "x": [0.0, 1.0], "y": [0.0, 0.0, 0.5], "limits": [-2.0, 2.0] } },
+    { "id": 2, "point": [1.0, 2.0] }
+  ],
+  "dimensions": [
+    { "id": 10, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [2, 1], "help_parameters": { "1": 1.2 } }
+  ],
+  "steps": [
+    { "op": "add", "id": 2 },
+    { "op": "add", "id": 1 },
+    { "op": "fix", "id": 1 },
+    { "op": "add", "id": 10 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" },
+    { "op": "help_parameter", "geometry": 1, "dimension": 10 },
+    { "op": "set_value", "id": 10, "value": 0.5 },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

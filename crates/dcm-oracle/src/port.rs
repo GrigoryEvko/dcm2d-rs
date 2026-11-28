@@ -102,6 +102,8 @@ use crate::model::{Model, Node, Parameter, Pattern, app_id, app_pointer};
 use crate::runner::WALKS;
 use crate::scenario::{OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER};
 
+mod parametric;
+
 /// The name of the registration call of the original, which the port does not have.
 pub const REGISTRATION: &str = "DCM_register_frustum_functions";
 
@@ -404,6 +406,7 @@ impl GeometryRead for PortApp {
                     Shape::Circle { .. } => GType::Circle,
                     Shape::Ellipse { .. } => GType::Ellipse,
                     Shape::Spline(_) => GType::Spline,
+                    Shape::Parametric(_) => GType::Parametric,
                 };
                 Ok((
                     (vec![Value::App(id)], Vec::new(), Some(Value::Int((kind as i32).into()))),
