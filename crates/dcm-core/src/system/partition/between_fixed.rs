@@ -1135,10 +1135,12 @@ impl<F: Application> System<F> {
     /// the PERPENDICULAR c403 (to the line 70, roots 3). The two bonds have the equivalence 1 and the sub class 0. The
     /// lines 72 and 70 are perpendicular: the PERPENDICULAR c415 (72, 70) goes to the head of +144 with the root 1.
     /// Then c403 goes. Also measured in the generated models that stopped at this function (13 seeds of the profile
-    /// `cad` and 136 seeds of `comsol`, 700 calls): each `g` is a line with two or three active bonds to fixed lines,
-    /// each bond has the equivalence 1 and the sub class 0, each make is a PARALLEL (66 calls) or a PERPENDICULAR,
-    /// the roots are 1 and 3, and each d node of the stack is a system node. No other call occurs in the function:
-    /// no prune, no `prune_identity_class`, no other `make_constraint`, and no `process_new_constraint`.
+    /// `cad` and 136 seeds of `comsol`, 700 calls): each `g` is a line with two active bonds (680 calls) or three
+    /// (20 calls) to fixed lines, and each bond has the equivalence 1 and the sub class 0. The 720 makes are 87
+    /// PARALLELs and 633 PERPENDICULARs, with the alignment root 1 (682 makes) or 3 (38 makes). Each d node of the
+    /// stack is a system node. No other call occurs in the function: no prune, no `prune_identity_class`, no other
+    /// `make_constraint`, and no `process_new_constraint`. The `DCM2_h_type_class_data` (+72) of the two bonds of
+    /// each new d node is null after the make (472 makes read), thus slot 210 made no bond data in the measure.
     ///
     /// # Panics
     ///
@@ -1223,8 +1225,8 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The test of a bond of the first loop of [`Self::rearrange_bf_equivalences`] (0x903e20, decompiled lines 101 to
-    /// 124): the partner is fixed (+140 is 0), and `equivalence_constraining(d, true)` (0x27b420) gives the direction
+    /// The test of a bond of the first loop of [`Self::rearrange_bf_equivalences`] (0x903e20, decompiled lines 98 to
+    /// 127): the partner is fixed (+140 is 0), and `equivalence_constraining(d, true)` (0x27b420) gives the direction
     /// (1), which `index_of_equiv_sub_class` (0xb367c0) of a line puts into the sub class 0. The second loop reads the
     /// same values. O(1).
     ///
@@ -1620,6 +1622,26 @@ mod tests {
         s.d_nodes[application].flags |= BETWEEN_FIXED;
         let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
         s.rearrange_between_fixed(l[0]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "n_equiv_sub_classes (0xb36bb0) of a geometry of the type 0 in rearrange_bf_equivalences"
+    )]
+    fn a_point_stops() {
+        let (mut s, [p, _], _) = two_points(1, 2);
+        s.rearrange_bf_equivalences(p);
+    }
+
+    /// A COINCIDENT of two lines has the equivalence 1024 (the offset), which is the sub class 1 of a line.
+    #[test]
+    #[should_panic(expected = "the equivalence 1024 in rearrange_bf_equivalences (0x903ef1")]
+    fn the_offset_equivalence_stops() {
+        let (mut s, l, b) = fixed_lines(&[[1.0, 0.0], [1.0, 0.0]], &[1, 1, 1]);
+        let coincident = s.make_between_fixed(b, l[0], l[2], ConstraintKind::COINCIDENT);
+        s.d_nodes[coincident].flags &= !IDENTITY;
+        let _ = s.make_between_fixed(b, l[0], l[1], ConstraintKind::PARALLEL);
+        s.rearrange_bf_equivalences(l[0]);
     }
 
     #[test]
