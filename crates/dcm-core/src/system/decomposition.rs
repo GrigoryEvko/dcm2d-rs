@@ -626,9 +626,16 @@ impl<F: Application> System<F> {
             }
             // The type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original reads
             // `DCM2_h_node::type_class` of the two ends (measured: not null in `k5_drag_line`). A dimension of the
-            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77,
-            // 0x401e80) has the byte +548. `equal_size` reads the equal handler (+288), which the port does not make.
-            // Thus the step changes nothing in the port. TODO(N.3): port the type classes with the equal handlers.
+            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77)
+            // has the byte +548 (the zero mark of `mark_zero_valued_equal_sizes`). With no equal size that has the
+            // mark, the step changes nothing.
+            if self.zero_valued_equal_size() {
+                not_in_slice(
+                    "the type class step of DCM2_scalable_search::d_hit with a zero-valued equal size",
+                    0x26_c070,
+                    "N.3",
+                );
+            }
             assert!(
                 !search.count,
                 "the rows of DCM2_scalable_search::d_hit (0x26c070) in a localised mode come with task K.5"
@@ -724,7 +731,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where [`Search::progress`] panics.
+    /// Where [`Search::progress`] panics. Measured with `gdb`: in `gen_13980_30` (the verify of the marker cn 17/18,
+    /// the search from cn 5) and in `gen_13404_30` (the markers cn 123/125, cn 162/164, and cn 201/203), a valid
+    /// search counts one d node that is not scale invariant, and `progress` gives 1 on the original. Thus the port
+    /// stops there (task N.3).
     fn search_progress(&self, search: &Search) -> bool {
         let one_d = search.valid && !search.count && search.d_count == 1 && search.r_count == 0;
         if let Some(d) = search.last_d.filter(|_| one_d)
@@ -760,6 +770,14 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `true` if an equal size has the byte +548 (`zero_value`, [`super::equal_distance::EqualSize::zero`]). O(n) in
+    /// the g nodes.
+    fn zero_valued_equal_size(&self) -> bool {
+        self.g_nodes
+            .iter()
+            .any(|(_, node)| node.equal_size.as_ref().is_some_and(|size| size.zero == Some(true)))
+    }
+
     /// `DCM2_d_node::affine_invariant()` (0x4083b0): the types 4 and 6. O(1).
     #[must_use]
     pub fn affine_invariant(&self, d: Id<DNode>) -> bool {
@@ -769,14 +787,24 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::scale_invariant()` (slot 108, 0x401b60) for each d node type.
     ///
     /// A d node with a variable (the cf node at +128), a d node that is not a dimension (`a_dimension`, 0xb86360), the
-    /// type 73, an angle (slot 204), and a d node with an equal handler (+288) are scale invariant. Else a d node with
-    /// no rows is scale invariant. The port keeps no equal handler, and only the variable g node of a chain gives a d
-    /// node a variable. O(n) in the g nodes: the port finds the variable g node of the d node.
+    /// type 73, an angle (slot 204), and a d node with an equal handler (+288, an internal distance of an
+    /// EQUAL_DISTANCE: [`Self::an_internal_equal_dimension`]) are scale invariant. Else a d node with no rows is scale
+    /// invariant. Only the variable g node of a chain gives a d node a variable. O(n) in the g nodes: the port finds
+    /// the variable g node of the d node.
+    ///
+    /// Measured with `gdb` in `gen_13980_30`: in the verify of the marker cn 17/18, the scalable search of
+    /// `DCM2_scale_or_affine` (0x95a4d0) from the parent cn 5 (a2) walks cn 5, 3, 19, and 20. It does not count the
+    /// two internal distances of an EQUAL_DISTANCE, thus it counts one d node and `progress` gives 1.
     #[must_use]
     pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind;
         let variable = self.dimension_has_variable(d);
-        variable || !a_dimension(kind) || kind.0 == 73 || self.d_angle(d) || self.d_rows(d) == 0
+        variable
+            || !a_dimension(kind)
+            || kind.0 == 73
+            || self.d_angle(d)
+            || self.an_internal_equal_dimension(d)
+            || self.d_rows(d) == 0
     }
 
     /// The measured value of `DCM2_d_node::measured_value(&v, null, null)` (slot 92, 0x409f90) that the scalable
@@ -1026,15 +1054,6 @@ mod tests {
             move_to_list(&mut s.g_nodes, &mut s.g_lists, g[i - 1], Some(unresolved), None);
         }
         (s, [g[0], g[1], g[2], g[3]])
-    }
-
-    /// The message of the panic of `f`.
-    fn panic_text(f: impl FnOnce()) -> String {
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).expect_err("a panic");
-        stop.downcast_ref::<String>()
-            .cloned()
-            .or_else(|| stop.downcast_ref::<&str>().map(ToString::to_string))
-            .unwrap_or_default()
     }
 
     #[test]
@@ -1324,12 +1343,12 @@ mod tests {
         let main = s.main;
         assert!(!s.split_reducible(main, true));
         // The movable point 3 starts the split. The pair of the angle lines has a bond component (the split-off type
-        // 0), thus `direct_type` of `virtual_bond_type` stops the port (task B.5).
+        // 0), thus `direct_type` of `virtual_bond_type` gives the type of the renormalised bonds. The test moves the
+        // nodes into the unresolved list by hand, thus the original cannot play this model: the result and the three
+        // markers that stay are the results of the port.
         let (mut s, _) = angle_lines(&[1, 3, 4]);
-        let text = panic_text(|| {
-            s.split_reducible(main, true);
-        });
-        assert!(text.contains("direct_type in virtual_bond_type (0x9b9ca0)"), "{text}");
+        assert!(s.split_reducible(main, true));
+        assert_eq!(s.split_nodes.markers.len(), 3);
     }
 
     #[test]

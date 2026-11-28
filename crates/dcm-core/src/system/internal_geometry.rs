@@ -14,7 +14,7 @@
 use dcm_frustum::app::Application;
 
 use super::System;
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
@@ -39,9 +39,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a split child ([`GNode::original`]) that is not an angular child: `update_transforms` with a fixed parent or
-    /// `angle_only` comes with task K.5. Also where [`Self::update_system_geometry`] panics. An angular child uses
-    /// [`Self::angular_update_internal_geometry`].
+    /// For a child with [`GNode::original`] that is not an angular child (a radius child): `update_transforms` with a
+    /// fixed parent or `angle_only` comes with task K.5. Also where [`Self::update_system_geometry`] and
+    /// [`Self::split_child_update_internal_geometry`] panic. An angular child uses
+    /// [`Self::angular_update_internal_geometry`], and a split child of `make_split_child` uses
+    /// [`Self::split_child_update_internal_geometry`].
     pub(crate) fn update_internal_geometry(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].pattern.is_some() {
             self.update_pattern_internal_geometry(g);
@@ -55,6 +57,10 @@ impl<F: Application> System<F> {
             self.angular_update_internal_geometry(g);
             return;
         }
+        if let Some(parent) = self.split_parent(g) {
+            self.split_child_update_internal_geometry(g, parent);
+            return;
+        }
         assert!(
             self.g_nodes[g].original.is_none(),
             "update_internal_geometry (0x5edfd0) of a split child (update_transforms, 0x5bc0b0) comes with task K.5"
@@ -64,6 +70,41 @@ impl<F: Application> System<F> {
             return;
         }
         self.update_system_geometry(g);
+    }
+
+    /// The base `DCM2_g_node::update_internal_geometry()` (slot 204, 0x5edfd0) of a split child of `make_split_child`
+    /// (0x9c06d0) with the parent `parent`. The geometry of the child is a `DCM2_copy_geometry` of the geometry of the
+    /// parent. O(1).
+    ///
+    /// 1. Slot 113 (`angle_only`, `DCM2_split_child_data::angle_only`, 0x9aeed0): with a position-only partner of the
+    ///    parent, `DCM2_geometry::update_transforms` (0x5bc0b0). No scenario measures this step.
+    /// 2. The copy has no frustum bits (+32 = 0), thus slot 48 (`parent`) follows (0x5ee038). A parent with the fixed
+    ///    state 0 (+140) gives `update_transforms` (0x5ee0bf): the five transform slots of the copy get the slots of
+    ///    its original (slot 177, the copy +392), the geometry of the parent.
+    /// 3. Slot 42 of the copy (`update_system_geometry`, 0x5b0460) has no body.
+    ///
+    /// Measured with `gdb` in `gen_471_30` (a watchpoint on the slot 0 of the copy geometries cn 25 and cn 26): the
+    /// output of the first `DCM_re_evaluate` writes the identity of the fixed parent into the slot 0 of the two
+    /// children through the call at 0x5ee0bf. A child of a free parent (cn 30) keeps its slots. Thus the next
+    /// `DCM_re_evaluate` aligns the children from the position of the parent.
+    ///
+    /// # Panics
+    ///
+    /// For a child with a position-only partner (step 1, task B.5).
+    fn split_child_update_internal_geometry(&mut self, g: Id<GNode>, parent: Id<GNode>) {
+        let original = self
+            .geometry(g)
+            .original
+            .expect("the geometry of a split child is a DCM2_copy_geometry (make_split_child, 0x9c06d0)");
+        assert!(
+            !self.angle_only(g),
+            "update_internal_geometry (0x5edfd0) of a split child with a position-only partner (angle_only, 0x9aeed0) \
+             comes with task B.5"
+        );
+        if self.g_nodes[parent].fixed == FixedState::FIXED {
+            let slots = self.geometries[original].slots.slots;
+            self.geometry_mut(g).slots.slots = slots;
+        }
     }
 
     /// `update_system_geometry()` (geometry slot 42) of an internal geometry with no frustum bits: the cache gets the
@@ -152,6 +193,36 @@ mod tests {
             s.geometry(partner).cached,
             Some(GeometryValue::Point { position: expected })
         );
+    }
+
+    /// A split child of `make_split_child` (0x9c06d0) of the point: a copy of its geometry, with the parent link.
+    fn split_child(s: &mut System<TestApp>, parent: Id<GNode>) -> Id<GNode> {
+        let id = s.g_nodes[parent].geometry;
+        let copy = crate::system::nodes::Geometry::copy_of(&s.geometries[id], id);
+        let bonds = s.bond_lists.insert(crate::model::list::NodeList::new());
+        let child = s.insert_g_node(copy, bonds);
+        s.split_nodes.parent.insert(child, parent);
+        s.split_nodes.children.insert(parent, vec![child]);
+        child
+    }
+
+    #[test]
+    fn a_split_child_of_a_fixed_parent_gets_the_slots_of_the_parent() {
+        let (mut s, [point, _]) = system();
+        let child = split_child(&mut s, point);
+        moved(&mut s, child);
+        let parent_slots = s.geometry(point).slots.slots;
+        // A free parent: the child keeps its slots, and slot 42 of the copy writes no cache.
+        s.g_nodes[point].fixed = FixedState::FREE;
+        let moved_slots = s.geometry(child).slots.slots;
+        s.update_internal_geometry(child);
+        assert_eq!(s.geometry(child).slots.slots, moved_slots);
+        assert_eq!(s.geometry(child).cached, None);
+        // A fixed parent: `update_transforms` (0x5bc0b0) copies the five slots of the parent.
+        s.g_nodes[point].fixed = FixedState::FIXED;
+        s.update_internal_geometry(child);
+        assert_eq!(s.geometry(child).slots.slots, parent_slots);
+        assert_eq!(s.geometry(child).cached, None);
     }
 
     #[test]

@@ -1348,6 +1348,8 @@ pub(crate) mod tests {
             assert_eq!(node.data.internal_source, Some(length));
             assert_eq!(node.data.value.to_bits(), length.to_bits());
             assert!(s.an_internal_equal_distance(*x));
+            // `DCM2_d_node::scale_invariant` (0x401b60) reads the handler (+288).
+            assert!(s.d_scale_invariant(*x));
         }
         assert!(!s.an_internal_equal_distance(d));
         let es = s.equal_size(size);
