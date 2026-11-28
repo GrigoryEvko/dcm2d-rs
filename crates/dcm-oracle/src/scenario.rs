@@ -823,6 +823,15 @@ pub enum Step {
         /// The new help parameter
         value: f64,
     },
+    /// A C function of [`crate::calls::CALLS`] with the arguments `args`, for the functions with no step kind of their
+    /// own. The log gives the inputs, the return value, and the values of the outputs. Refer to [`crate::calls`].
+    Call {
+        /// The C name of the function, for example `"DCM_enquire_transform"`
+        function: String,
+        /// One argument for each input of the function, in the sequence of the parameters
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        args: Vec<crate::calls::Arg>,
+    },
 }
 
 /// The default options of [`Step::Journal`]: `DCM_JOU_OPT_ON`.

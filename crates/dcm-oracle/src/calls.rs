@@ -1,0 +1,1007 @@
+//! The step `call`: one step kind for the C functions that have no step kind of their own (task T.4).
+//!
+//! # The format
+//!
+//! A step `{ "op": "call", "function": "DCM_enquire_transform", "args": [{ "node": 2 }] }` calls one C function of
+//! the table [`CALLS`]. The table gives the parameters of each function in the C order, after the system. Each
+//! [`Param`] is one of three types:
+//!
+//! - An input takes the next [`Arg`] of the step: a node id, the null node, an application pointer, an integer, a
+//!   double, an enum value, or a list.
+//! - A count ([`Param::Count`]) takes no argument. Its value is the length of the list of the next argument.
+//! - An output takes no argument. The runner gives a buffer that holds [`OUT_SENTINEL`] at the start, and the return
+//!   entry of the log gives the values of each output, in the sequence of the parameters.
+//!
+//! # Why one step kind and one table
+//!
+//! About 90 functions of the C interface have no step kind. One step kind for each family needs a new variant, a new
+//! validation, and a new binding on each runner for each family. With one table, the validation, the runner of the
+//! original, the port runner, and the generator of scenarios read one description of each function. To add a function,
+//! add one row to [`CALLS`]: a unit test compares each row with `spec/capi.json`.
+//!
+//! Each row also declares the class of each word of the call (`p` for a pointer, `i` for a C `int`, `d` for a
+//! `double`). The macro makes a typed function pointer from the classes, thus each call uses the exact signature of
+//! the C function. A unit test makes sure that the classes agree with the parameters.
+//!
+//! # The runners
+//!
+//! The runner of the original finds each function of the table by its C name when it is made, and it calls the
+//! function through the typed signature. A library that does not export a function gives an error entry at the step.
+//!
+//! The port has no implementation of a stub of `dcm-capi`: a function of `generated/stubs.rs` that stops the process
+//! (refer to [`capi_stubs`]). For such a function, the port runner stops before the call, with the name of the
+//! function in the cause. The runner of a library of this project (refer to `Runner::stop_at_stubs`) also stops before
+//! the call, because the stub stops the process. Thus the C path and the C++ path do not call a stub. The C++ path of
+//! a `call` step calls the C function of the library, because the drop-in `libdcu2d.so` exports no C++ method of these
+//! functions.
+
+use std::collections::{BTreeSet, HashMap};
+use std::ffi::{CString, c_int, c_void};
+use std::sync::OnceLock;
+
+use dcm_types::ffi;
+use serde::{Deserialize, Serialize};
+
+use crate::loader::{Error, Library};
+use crate::log::Value;
+use crate::model::{Model, Node, app_pointer};
+use crate::scenario::{EnumValue, OUT_SENTINEL};
+
+/// The generated stubs of `dcm-capi`. The function [`capi_stubs`] reads the names of the stubs from this text, thus the
+/// list of the stubs is in one place: the file that `cargo xtask gen` writes.
+const CAPI_STUBS_RS: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../dcm-capi/src/generated/stubs.rs"
+));
+
+/// The text before the name of the function in each stub of [`CAPI_STUBS_RS`].
+const STUB_MARK: &str = "crate::not_implemented(\"";
+
+/// The number of entries after the end of each output buffer. They hold [`OUT_SENTINEL`]. A function that writes one of
+/// them gives an error entry, because the size of the output in [`CALLS`] is too small.
+pub const GUARD: usize = 8;
+
+/// Return the names of the C functions that are stubs of `dcm-capi`: each function of `generated/stubs.rs` that calls
+/// `not_implemented`. A stub stops the process. O(n) in the text at the first call.
+#[must_use]
+pub fn capi_stubs() -> &'static BTreeSet<&'static str> {
+    static STUBS: OnceLock<BTreeSet<&'static str>> = OnceLock::new();
+    STUBS.get_or_init(|| {
+        CAPI_STUBS_RS
+            .split(STUB_MARK)
+            .skip(1)
+            .filter_map(|rest| rest.split_once('"').map(|(name, _)| name))
+            .collect()
+    })
+}
+
+/// Return `true` if the C function `name` is a stub of `dcm-capi` (refer to [`capi_stubs`]). O(log n).
+#[must_use]
+pub fn is_capi_stub(name: &str) -> bool {
+    capi_stubs().contains(name)
+}
+
+/// Return the cause of a stop before a call of the stub `name`, for the port runner and for the runner of a library of
+/// this project.
+#[must_use]
+pub fn stub_cause(name: &str) -> String {
+    format!("{name} has no port: dcm-capi gives it as a stub that stops the process")
+}
+
+/// The class of one word of a call, which gives its type in the C signature.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Class {
+    /// A pointer: a node, an application pointer, an array, or an output
+    Pointer,
+    /// A C `int`: an integer, an enum value, or a count
+    Int,
+    /// A `double`
+    Double,
+}
+
+/// One parameter of a C function of [`CALLS`], after the system. Refer to the module documentation.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Param {
+    /// A node of the kind of the letter: `g`, `d`, `r`, `v`, `e`, or `p`. The argument is [`Arg::Node`] or
+    /// [`Arg::Null`]. The letter `d` also accepts a dimension on one geometry, as the runner passes an r node as a d
+    /// node
+    Node(char),
+    /// An application pointer: [`Arg::App`]
+    App,
+    /// A C `int`: [`Arg::Int`]
+    Int,
+    /// A `double`: [`Arg::F64`] or [`Arg::Int`]
+    Double,
+    /// A value of the enum with this name in `spec/enums.json`: [`Arg::Enum`]
+    Enum(&'static str),
+    /// The length of the list of the next argument. It takes no argument
+    Count,
+    /// An array of nodes of the kind of the letter: [`Arg::Nodes`]. An empty list gives a null array
+    Nodes(char),
+    /// An array of doubles: [`Arg::Doubles`]. An empty list gives a null array
+    Doubles,
+    /// One 3×3 transform in row order, `double (*)[3]`: [`Arg::Matrix`]
+    Matrix,
+    /// An array of pointers to 3×3 transforms, `double (**)[3]`: [`Arg::Matrices`]. An empty list gives a null array
+    Matrices,
+    /// An array of values of the enum with this name: [`Arg::Enums`]. An empty list gives a null array
+    Enums(&'static str),
+    /// An output `int` or enum value. It takes no argument
+    OutInt,
+    /// An output array of this number of doubles. It takes no argument
+    OutDoubles(usize),
+}
+
+impl Param {
+    /// Return the class of the word of this parameter in the C signature.
+    #[must_use]
+    pub const fn class(self) -> Class {
+        match self {
+            Self::Int | Self::Enum(_) | Self::Count => Class::Int,
+            Self::Double => Class::Double,
+            _ => Class::Pointer,
+        }
+    }
+
+    /// Return `true` if the parameter takes an argument of the step.
+    #[must_use]
+    pub const fn takes_argument(self) -> bool {
+        !matches!(self, Self::Count | Self::OutInt | Self::OutDoubles(_))
+    }
+}
+
+/// The class of the return value of a C function of [`CALLS`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Ret {
+    /// No value
+    Void,
+    /// A C `int` or an enum value
+    Int,
+    /// A C `unsigned int`
+    Unsigned,
+    /// A `double`
+    Double,
+    /// A node pointer
+    Node,
+}
+
+/// One argument of a step `call`, in JSON with one key: for example `{ "node": 3 }`, `{ "f64": 0.5 }`, or `"null"`.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Arg {
+    /// The null node
+    Null,
+    /// The node of a scenario id
+    Node(u32),
+    /// The application pointer of a scenario id
+    App(u32),
+    /// A C `int`
+    Int(i32),
+    /// A `double`
+    F64(f64),
+    /// An enum value: an integer, or the name of a member
+    Enum(EnumValue),
+    /// The nodes of a list of scenario ids
+    Nodes(Vec<u32>),
+    /// A list of doubles
+    Doubles(Vec<f64>),
+    /// One 3×3 transform in row order
+    Matrix([[f64; 3]; 3]),
+    /// A list of 3×3 transforms in row order
+    Matrices(Vec<[[f64; 3]; 3]>),
+    /// A list of enum values
+    Enums(Vec<EnumValue>),
+}
+
+impl Arg {
+    /// Return the length of a list argument, or `None` for an argument that is not a list.
+    #[must_use]
+    pub fn list_length(&self) -> Option<usize> {
+        match self {
+            Self::Nodes(list) => Some(list.len()),
+            Self::Doubles(list) => Some(list.len()),
+            Self::Matrices(list) => Some(list.len()),
+            Self::Enums(list) => Some(list.len()),
+            _ => None,
+        }
+    }
+}
+
+/// One word of a call in the C order: a pointer, a C `int`, or a `double`.
+#[derive(Clone, Copy, Debug)]
+pub enum Word {
+    /// A pointer
+    P(*mut c_void),
+    /// A C `int`
+    I(c_int),
+    /// A `double`
+    D(f64),
+}
+
+impl Word {
+    /// Return the pointer of a word of the class [`Class::Pointer`].
+    const fn p(self) -> Option<*mut c_void> {
+        match self {
+            Self::P(pointer) => Some(pointer),
+            _ => None,
+        }
+    }
+
+    /// Return the integer of a word of the class [`Class::Int`].
+    const fn i(self) -> Option<c_int> {
+        match self {
+            Self::I(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    /// Return the double of a word of the class [`Class::Double`].
+    const fn d(self) -> Option<f64> {
+        match self {
+            Self::D(value) => Some(value),
+            _ => None,
+        }
+    }
+}
+
+/// The return value of a call.
+#[derive(Clone, Copy, Debug)]
+pub enum Returned {
+    /// No value
+    Void,
+    /// An integer, an enum value, or an unsigned integer
+    Int(i64),
+    /// A `double`
+    Double(f64),
+    /// A node pointer
+    Pointer(*mut c_void),
+}
+
+/// A C function of a library with no type. [`CallSpec`] gives it its typed signature.
+pub type RawFn = unsafe extern "C" fn();
+
+/// The typed call of one row of [`CALLS`]: the function, the system, and the words after the system. `None` if the
+/// words do not agree with the classes of the row.
+type Invoke = unsafe fn(RawFn, *mut ffi::dimension_system, &[Word]) -> Option<Returned>;
+
+/// One C function of [`CALLS`].
+#[derive(Clone, Copy, Debug)]
+pub struct CallSpec {
+    /// The C name, for example `DCM_enquire_transform`
+    pub name: &'static str,
+    /// The parameters after the system, in the C order
+    pub params: &'static [Param],
+    /// The class of each word of the typed signature after the system, as the row declares it
+    pub classes: &'static [Class],
+    /// The return value
+    pub ret: Ret,
+    /// The typed call
+    invoke: Invoke,
+}
+
+/// The type of the word of a class in a typed signature.
+macro_rules! word_type {
+    (p) => { *mut c_void };
+    (i) => { c_int };
+    (d) => { f64 };
+}
+
+/// The [`Class`] of a class token.
+macro_rules! class_of {
+    (p) => {
+        Class::Pointer
+    };
+    (i) => {
+        Class::Int
+    };
+    (d) => {
+        Class::Double
+    };
+}
+
+/// The type of a return value of a typed signature.
+macro_rules! return_type {
+    (Void) => { () };
+    (Int) => { c_int };
+    (Unsigned) => { u32 };
+    (Double) => { f64 };
+    (Node) => { *mut c_void };
+}
+
+/// The [`Returned`] value of a typed call.
+macro_rules! returned {
+    (Void, $value:expr) => {{
+        let () = $value;
+        Returned::Void
+    }};
+    (Int, $value:expr) => {
+        Returned::Int(i64::from($value))
+    };
+    (Unsigned, $value:expr) => {
+        Returned::Int(i64::from($value))
+    };
+    (Double, $value:expr) => {
+        Returned::Double($value)
+    };
+    (Node, $value:expr) => {
+        Returned::Pointer($value)
+    };
+}
+
+/// Define [`CALLS`] and the typed call of each row from a list of C names, parameters with the classes of their words,
+/// and return classes.
+macro_rules! calls {
+    ($($(#[$doc:meta])* $name:ident($($arg:ident: $class:ident = $param:expr),* $(,)?) -> $ret:ident;)*) => {
+        /// The typed calls of the rows of [`CALLS`], by C name.
+        #[allow(non_snake_case)]
+        mod typed {
+            use super::*;
+            $(
+                $(#[$doc])*
+                ///
+                /// # Safety
+                ///
+                /// `function` must be the C function of this name, and each word must be a correct argument of it.
+                pub(super) unsafe fn $name(
+                    function: RawFn,
+                    ds: *mut ffi::dimension_system,
+                    words: &[Word],
+                ) -> Option<Returned> {
+                    let [$($arg),*] = words else {
+                        return None;
+                    };
+                    $(let $arg = $arg.$class()?;)*
+                    // SAFETY: the caller gives the C function of this name. The signature is the signature of the
+                    // function in `spec/capi.json`: the unit test of the table compares the classes.
+                    let typed = unsafe {
+                        std::mem::transmute::<
+                            RawFn,
+                            unsafe extern "C" fn(*mut ffi::dimension_system $(, word_type!($class))*) -> return_type!($ret),
+                        >(function)
+                    };
+                    // SAFETY: the caller gives correct arguments.
+                    Some(returned!($ret, unsafe { typed(ds $(, $arg)*) }))
+                }
+            )*
+        }
+
+        /// The C functions that a step `call` can call, with their parameters. Refer to the module documentation.
+        pub const CALLS: &[CallSpec] = &[$(
+            CallSpec {
+                name: stringify!($name),
+                params: &[$($param),*],
+                classes: &[$(class_of!($class)),*],
+                ret: Ret::$ret,
+                invoke: typed::$name,
+            },
+        )*];
+    };
+}
+
+use Param::{Double, Enum, Node as N, OutDoubles, OutInt};
+
+calls! {
+    /// `DCM_enquire_transform(ds, g, mat, v1, v2, v3)` (0x39a930): the transform of the geometry in the last
+    /// evaluation, and three values (`DCM2_idimension_system::transform`, 0x631560, writes one value to each)
+    DCM_enquire_transform(g: p = N('g'), matrix: p = OutDoubles(9), v1: p = OutDoubles(1), v2: p = OutDoubles(1),
+        v3: p = OutDoubles(1)) -> Int;
+    /// `DCM_enquire_transform2(ds, g, mat, v1, v2, v3, v4)`: as `DCM_enquire_transform`, with a fourth value
+    DCM_enquire_transform2(g: p = N('g'), matrix: p = OutDoubles(9), v1: p = OutDoubles(1), v2: p = OutDoubles(1),
+        v3: p = OutDoubles(1), v4: p = OutDoubles(1)) -> Int;
+    /// `DCM_enquire_transform_from_initial(ds, g, mat, v1, v2, v3)`: the transform from the initial position
+    DCM_enquire_transform_from_initial(g: p = N('g'), matrix: p = OutDoubles(9), v1: p = OutDoubles(1),
+        v2: p = OutDoubles(1), v3: p = OutDoubles(1)) -> Int;
+    /// `DCM_enquire_transform_from_initial2(ds, g, mat, v1, v2, v3, v4)`: as
+    /// `DCM_enquire_transform_from_initial`, with a fourth value
+    DCM_enquire_transform_from_initial2(g: p = N('g'), matrix: p = OutDoubles(9), v1: p = OutDoubles(1),
+        v2: p = OutDoubles(1), v3: p = OutDoubles(1), v4: p = OutDoubles(1)) -> Int;
+    /// `DCM_underdefined_dof(ds, g, &n1, &n2, &n3, &n4, &type1, values1, &type2, values2)`: the freedoms of an
+    /// under-defined geometry, and two `DCM_dof_info_type` values with a point or a direction each
+    DCM_underdefined_dof(g: p = N('g'), n1: p = OutInt, n2: p = OutInt, n3: p = OutInt, n4: p = OutInt,
+        type1: p = OutInt, values1: p = OutDoubles(2), type2: p = OutInt, values2: p = OutDoubles(2)) -> Int;
+    /// `DCM_pattern_value(ds, g)` (0x39aa00): the value of a linear or a circular pattern
+    DCM_pattern_value(g: p = N('g')) -> Double;
+    /// `DCM_pattern_2d_value(ds, g, &v1, &v2)`: the two values of a 2D pattern
+    DCM_pattern_2d_value(g: p = N('g'), v1: p = OutDoubles(1), v2: p = OutDoubles(1)) -> Void;
+    /// `DCM_query_copy_transform(ds, g, mat)` (0x39a9e0): the transform of a copy node
+    DCM_query_copy_transform(g: p = N('g'), matrix: p = OutDoubles(9)) -> Int;
+    /// `DCM_help_point(ds, g, d, point)`: the help point of the dimension on the geometry
+    DCM_help_point(g: p = N('g'), d: p = N('d'), point: p = OutDoubles(2)) -> Void;
+    /// `DCM_equal_distance_help_point(ds, g1, g2, d, point)`: the help point of an equal distance on two geometries
+    DCM_equal_distance_help_point(g1: p = N('g'), g2: p = N('g'), d: p = N('d'), point: p = OutDoubles(2)) -> Void;
+    /// `DCM_equal_distance_help_parameter(ds, g1, g2, d, &value)`: the help parameter of an equal distance
+    DCM_equal_distance_help_parameter(g1: p = N('g'), g2: p = N('g'), d: p = N('d'), value: p = OutDoubles(1))
+        -> Int;
+    /// `DCM_check_type(ds, type, g1, g2, g3, g4)`: can a dimension of the type go on the geometries (a
+    /// `DCM_check_result`). A null node is a missing geometry
+    DCM_check_type(d_type: i = Enum("DCM_d_type"), g1: p = N('g'), g2: p = N('g'), g3: p = N('g'), g4: p = N('g'))
+        -> Int;
+    /// `DCM_check_dimension(ds, app, g1, g2, g3, g4)`: as `DCM_check_type`, for the dimension of an application
+    /// pointer, which the callbacks of the dimension describe
+    DCM_check_dimension(app: p = Param::App, g1: p = N('g'), g2: p = N('g'), g3: p = N('g'), g4: p = N('g')) -> Int;
+    /// `DCM_deduce_constraints0(ds, linear, angular, type)`: the number of constraints of the type that the model
+    /// deduces with the two tolerances
+    DCM_deduce_constraints0(linear: d = Double, angular: d = Double, d_type: i = Enum("DCM_d_type")) -> Int;
+}
+
+/// Return the row of [`CALLS`] with the C name `name`. O(n) in the rows.
+#[must_use]
+pub fn find(name: &str) -> Option<&'static CallSpec> {
+    CALLS.iter().find(|spec| spec.name == name)
+}
+
+/// The kinds of the nodes of the model that a node parameter with the letter `letter` accepts.
+fn accepts(letter: char, node: &Node) -> bool {
+    match node {
+        Node::Geometry(_) | Node::Pattern(_) => letter == 'g',
+        Node::Dimension(_) => matches!(letter, 'd' | 'r'),
+        Node::Variable(_) => letter == 'v',
+        Node::Parameter(_) => letter == 'p',
+        Node::Equation(_) => letter == 'e',
+        Node::Term(_) => false,
+    }
+}
+
+/// Make sure that a step `call` names a row of [`CALLS`], and that its arguments agree with the parameters of the
+/// row: one argument of the correct type for each input, and each node id of the correct kind in the model. O(n) in
+/// the arguments and the ids.
+///
+/// # Errors
+///
+/// If the function is not in the table, or an argument does not agree with its parameter.
+pub fn validate(function: &str, args: &[Arg], model: &Model) -> Result<(), Error> {
+    let spec = find(function).ok_or_else(|| {
+        Error::new(format!(
+            "the step call names {function}, which is not in dcm_oracle::calls::CALLS. Add a row for it, or use a \
+             different function"
+        ))
+    })?;
+    let inputs: Vec<Param> = spec
+        .params
+        .iter()
+        .copied()
+        .filter(|param| param.takes_argument())
+        .collect();
+    if inputs.len() != args.len() {
+        return Err(Error::new(format!(
+            "the step call of {function} has {} arguments, but the function takes {}: {inputs:?}",
+            args.len(),
+            inputs.len()
+        )));
+    }
+    let node = |id: u32, letter: char| -> Result<(), Error> {
+        match model.node(id) {
+            Some(node) if accepts(letter, node) => Ok(()),
+            Some(_) => Err(Error::new(format!(
+                "the step call of {function} gives the node {id}, which is not a node of the kind {letter}"
+            ))),
+            None => Err(Error::new(format!(
+                "the step call of {function} refers to {id}, but the scenario has no node {id}"
+            ))),
+        }
+    };
+    for (index, (param, arg)) in inputs.iter().zip(args).enumerate() {
+        let agrees = match (param, arg) {
+            (Param::Node(_), Arg::Null) | (Param::Int, Arg::Int(_)) | (Param::Double, Arg::F64(_) | Arg::Int(_)) => {
+                true
+            }
+            (Param::Node(letter), Arg::Node(id)) => node(*id, *letter).map(|()| true)?,
+            (Param::App, Arg::App(id)) => model.node(*id).is_some() || *id == 0,
+            (Param::Enum(name), Arg::Enum(value)) => value.resolve_int(name).map(|_| true)?,
+            (Param::Nodes(letter), Arg::Nodes(ids)) => {
+                ids.iter().try_for_each(|id| node(*id, *letter))?;
+                true
+            }
+            (Param::Enums(name), Arg::Enums(values)) => {
+                values
+                    .iter()
+                    .try_for_each(|value| value.resolve_int(name).map(|_| ()))?;
+                true
+            }
+            (Param::Doubles, Arg::Doubles(_))
+            | (Param::Matrix, Arg::Matrix(_))
+            | (Param::Matrices, Arg::Matrices(_)) => true,
+            _ => false,
+        };
+        if !agrees {
+            return Err(Error::new(format!(
+                "the argument {index} of the step call of {function} is {arg:?}, but the parameter is {param:?}"
+            )));
+        }
+    }
+    let counted = spec.params.windows(2).all(|pair| {
+        pair[0] != Param::Count
+            || matches!(
+                pair[1],
+                Param::Nodes(_) | Param::Doubles | Param::Matrices | Param::Enums(_)
+            )
+    });
+    if counted && spec.params.last() != Some(&Param::Count) {
+        Ok(())
+    } else {
+        Err(Error::new(format!(
+            "the row of {function} in CALLS has a count that is not before a list. Correct the row"
+        )))
+    }
+}
+
+/// The addresses of the functions of [`CALLS`] in one library, by C name.
+#[derive(Clone, Debug, Default)]
+pub struct CallAddresses(HashMap<&'static str, RawFn>);
+
+impl CallAddresses {
+    /// Find each function of [`CALLS`] in `library` by its C name. A function that the library does not export is not
+    /// in the table. O(n) in the rows.
+    #[must_use]
+    pub fn load(library: &Library) -> Self {
+        Self(
+            CALLS
+                .iter()
+                .filter_map(|spec| {
+                    let name = CString::new(spec.name).ok()?;
+                    let address = library.symbol(&name).ok()?;
+                    // SAFETY: the address is an exported function of the library. The typed call of the row gives it its
+                    // signature before a call.
+                    Some((spec.name, unsafe {
+                        std::mem::transmute::<*mut c_void, RawFn>(address.as_ptr())
+                    }))
+                })
+                .collect(),
+        )
+    }
+
+    /// Return the address of the function `name`, if the library exports it.
+    #[must_use]
+    pub fn get(&self, name: &str) -> Option<RawFn> {
+        self.0.get(name).copied()
+    }
+}
+
+/// The owned buffers of one call. The words of [`Prepared`] point into them.
+#[derive(Debug)]
+#[expect(
+    dead_code,
+    reason = "the buffers own the memory that the words point to, and only the C function reads it"
+)]
+enum Buffer {
+    /// An array of node pointers, or of pointers to transforms
+    Pointers(Vec<*mut c_void>),
+    /// An array of doubles, or the values of transforms
+    Doubles(Vec<f64>),
+    /// An array of C `int` values
+    Ints(Vec<c_int>),
+}
+
+/// One output buffer of a call: the values, and the number of them that the log gives. The entries after them are the
+/// guard.
+#[derive(Debug)]
+enum Output {
+    /// Output `int` values
+    Ints(Vec<c_int>, usize),
+    /// Output doubles
+    Doubles(Vec<f64>, usize),
+}
+
+/// The arguments of one call of a row of [`CALLS`] on a library: the words in the C order, the log values of the
+/// inputs, and the buffers that the words point to. The buffers live as long as the value.
+#[derive(Debug)]
+pub struct Prepared {
+    /// The words after the system, in the C order
+    words: Vec<Word>,
+    /// The log values of the inputs and the counts, in the sequence of the parameters
+    pub inputs: Vec<Value>,
+    /// The input buffers
+    buffers: Vec<Buffer>,
+    /// The output buffers, in the sequence of the parameters
+    outputs: Vec<Output>,
+}
+
+/// The double that each output buffer holds at the start.
+const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
+
+/// Make the arguments of a call of `spec` with the arguments `args` of a valid step (refer to [`validate`]).
+/// `node(id, letter)` gives the node pointer of a scenario id, and `value(pointer)` gives the log value of a pointer.
+/// O(n) in the arguments and the list entries.
+///
+/// # Errors
+///
+/// If `node` gives an error for an id, or an enum value has no member. The error is the cause for the log.
+pub fn prepare(
+    spec: &CallSpec,
+    args: &[Arg],
+    node: &mut dyn FnMut(u32, char) -> Result<*mut c_void, String>,
+    value: &mut dyn FnMut(*const c_void) -> Value,
+) -> Result<Prepared, String> {
+    let mut prepared = Prepared {
+        words: Vec::with_capacity(spec.params.len()),
+        inputs: Vec::new(),
+        buffers: Vec::new(),
+        outputs: Vec::new(),
+    };
+    let mut next = args.iter().peekable();
+    for param in spec.params {
+        if *param == Param::Count {
+            let count = next.peek().and_then(|arg| arg.list_length()).unwrap_or(0);
+            let count = c_int::try_from(count).map_err(|_| format!("the list of {count} entries is too long"))?;
+            prepared.words.push(Word::I(count));
+            prepared.inputs.push(Value::Int(count.into()));
+            continue;
+        }
+        if !param.takes_argument() {
+            prepared.output(*param);
+            continue;
+        }
+        let arg = next
+            .next()
+            .ok_or_else(|| format!("{} has too few arguments", spec.name))?;
+        prepared.input(*param, arg, node, value)?;
+    }
+    Ok(prepared)
+}
+
+impl Prepared {
+    /// Add the word and the log value of one input.
+    fn input(
+        &mut self,
+        param: Param,
+        arg: &Arg,
+        node: &mut dyn FnMut(u32, char) -> Result<*mut c_void, String>,
+        value: &mut dyn FnMut(*const c_void) -> Value,
+    ) -> Result<(), String> {
+        let enum_value = |name: &str, item: &EnumValue| item.resolve_int(name).map_err(|error| error.to_string());
+        match (param, arg) {
+            (Param::Node(_), Arg::Null) => {
+                self.words.push(Word::P(std::ptr::null_mut()));
+                self.inputs.push(Value::Null);
+            }
+            (Param::Node(letter), Arg::Node(id)) => {
+                let pointer = node(*id, letter)?;
+                self.words.push(Word::P(pointer));
+                self.inputs.push(value(pointer));
+            }
+            (Param::App, Arg::App(id)) => {
+                self.words.push(Word::P(app_pointer(*id)));
+                self.inputs.push(Value::App(*id));
+            }
+            (Param::Int, Arg::Int(number)) => {
+                self.words.push(Word::I(*number));
+                self.inputs.push(Value::Int((*number).into()));
+            }
+            (Param::Double, Arg::F64(number)) => self.double(*number),
+            (Param::Double, Arg::Int(number)) => self.double(f64::from(*number)),
+            (Param::Enum(name), Arg::Enum(item)) => {
+                let number = enum_value(name, item)?;
+                self.words.push(Word::I(number));
+                self.inputs.push(Value::Int(number.into()));
+            }
+            (Param::Nodes(letter), Arg::Nodes(ids)) => {
+                let mut pointers = Vec::with_capacity(ids.len());
+                for id in ids {
+                    let pointer = node(*id, letter)?;
+                    self.inputs.push(value(pointer));
+                    pointers.push(pointer);
+                }
+                self.pointers(pointers);
+            }
+            (Param::Doubles, Arg::Doubles(values)) => {
+                self.inputs.push(Value::doubles(values));
+                self.doubles(values.clone());
+            }
+            (Param::Matrix, Arg::Matrix(matrix)) => {
+                let values = matrix.as_flattened().to_vec();
+                self.inputs.push(Value::doubles(&values));
+                self.doubles(values);
+            }
+            (Param::Matrices, Arg::Matrices(matrices)) => {
+                let mut values = matrices.as_flattened().as_flattened().to_vec();
+                self.inputs.push(Value::doubles(&values));
+                // Each pointer points to the first row of one transform. The values do not move, because the vector
+                // goes into the buffers with no change.
+                let pointers = values
+                    .chunks_exact_mut(9)
+                    .map(|chunk| chunk.as_mut_ptr().cast())
+                    .collect();
+                self.buffers.push(Buffer::Doubles(values));
+                self.pointers(pointers);
+            }
+            (Param::Enums(name), Arg::Enums(items)) => {
+                let mut numbers = Vec::with_capacity(items.len());
+                for item in items {
+                    let number = enum_value(name, item)?;
+                    self.inputs.push(Value::Int(number.into()));
+                    numbers.push(number);
+                }
+                let pointer = if numbers.is_empty() {
+                    std::ptr::null_mut()
+                } else {
+                    numbers.as_mut_ptr().cast()
+                };
+                self.buffers.push(Buffer::Ints(numbers));
+                self.words.push(Word::P(pointer));
+            }
+            _ => {
+                return Err(format!(
+                    "the argument {arg:?} does not agree with the parameter {param:?}"
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    /// Add the word and the log value of a `double`.
+    fn double(&mut self, number: f64) {
+        self.words.push(Word::D(number));
+        self.inputs.push(Value::F64(number.into()));
+    }
+
+    /// Add an array of pointers as a buffer and its word. An empty array gives a null pointer.
+    fn pointers(&mut self, mut pointers: Vec<*mut c_void>) {
+        let pointer = if pointers.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            pointers.as_mut_ptr().cast()
+        };
+        self.buffers.push(Buffer::Pointers(pointers));
+        self.words.push(Word::P(pointer));
+    }
+
+    /// Add an array of doubles as a buffer and its word. An empty array gives a null pointer.
+    fn doubles(&mut self, mut values: Vec<f64>) {
+        let pointer = if values.is_empty() {
+            std::ptr::null_mut()
+        } else {
+            values.as_mut_ptr().cast()
+        };
+        self.buffers.push(Buffer::Doubles(values));
+        self.words.push(Word::P(pointer));
+    }
+
+    /// Add the buffer and the word of one output, with [`GUARD`] more entries.
+    fn output(&mut self, param: Param) {
+        let (output, pointer) = match param {
+            Param::OutDoubles(count) => {
+                let mut values = vec![DOUBLE_SENTINEL; count + GUARD];
+                let pointer = values.as_mut_ptr().cast();
+                (Output::Doubles(values, count), pointer)
+            }
+            _ => {
+                let mut values = vec![OUT_SENTINEL; 1 + GUARD];
+                let pointer = values.as_mut_ptr().cast();
+                (Output::Ints(values, 1), pointer)
+            }
+        };
+        self.outputs.push(output);
+        self.words.push(Word::P(pointer));
+    }
+
+    /// Return the words after the system, in the C order.
+    #[must_use]
+    pub fn words(&self) -> &[Word] {
+        &self.words
+    }
+
+    /// Call the function `function` of the row `spec` with the system `ds` and these words. `None` if the words do not
+    /// agree with the classes of the row, which is an error of the table.
+    ///
+    /// # Safety
+    ///
+    /// `function` must be the C function of `spec`, `ds` must be an active system of its library, and each node pointer
+    /// of the words must be an active node of `ds`.
+    #[must_use]
+    pub unsafe fn invoke(&self, spec: &CallSpec, function: RawFn, ds: *mut ffi::dimension_system) -> Option<Returned> {
+        // SAFETY: the caller guarantees the function and the system. Each pointer of the words is null, a node of the
+        // system, or a buffer of this value with the size of its parameter plus the guard.
+        unsafe { (spec.invoke)(function, ds, &self.words) }
+    }
+
+    /// Return the log values of the outputs, in the sequence of the parameters.
+    ///
+    /// # Errors
+    ///
+    /// If the call wrote an entry of the guard of an output. The error gives the output and what to change.
+    pub fn outputs(&self, name: &str) -> Result<Vec<Value>, String> {
+        self.outputs
+            .iter()
+            .enumerate()
+            .map(|(index, output)| {
+                let (guard_ok, value) = match output {
+                    Output::Ints(values, count) => (
+                        values[*count..].iter().all(|v| *v == OUT_SENTINEL),
+                        Value::Int(values[0].into()),
+                    ),
+                    Output::Doubles(values, count) => (
+                        values[*count..]
+                            .iter()
+                            .all(|v| v.to_bits() == DOUBLE_SENTINEL.to_bits()),
+                        Value::doubles(&values[..*count]),
+                    ),
+                };
+                if guard_ok {
+                    Ok(value)
+                } else {
+                    Err(format!(
+                        "{name} wrote more values than the size of its output {index}. Give the output a larger size \
+                         in dcm_oracle::calls::CALLS"
+                    ))
+                }
+            })
+            .collect()
+    }
+
+    /// Return the number of input buffers. A test uses it.
+    #[must_use]
+    pub fn buffer_count(&self) -> usize {
+        self.buffers.len()
+    }
+}
+
+/// Return the log value of the return value of a call: `None` for no value.
+#[must_use]
+pub fn returned_value(returned: Returned, pointer: &mut dyn FnMut(*const c_void) -> Value) -> Option<Value> {
+    match returned {
+        Returned::Void => None,
+        Returned::Int(number) => Some(Value::Int(number)),
+        Returned::Double(number) => Some(Value::F64(number.into())),
+        Returned::Pointer(node) => Some(pointer(node)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scenario::Scenario;
+
+    /// The C interface of the workspace.
+    const CAPI_JSON: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/capi.json"));
+
+    #[test]
+    fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
+        let stubs = capi_stubs();
+        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_enquire_transform"));
+        assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
+        assert!(stubs.len() > 50, "{stubs:?}");
+        assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));
+        assert!(stub_cause("DCM_autoconstrain").starts_with("DCM_autoconstrain has no port"));
+    }
+
+    /// Return the class of a parameter or a return type of `spec/capi.json`.
+    fn spec_class(value: &serde_json::Value) -> Class {
+        let pointer = value["ptr"].as_u64().unwrap_or(0) > 0 || value["array"].is_array();
+        match (pointer, value["base"].as_str()) {
+            (true, _) => Class::Pointer,
+            (false, Some("double")) => Class::Double,
+            _ => Class::Int,
+        }
+    }
+
+    #[test]
+    fn each_row_agrees_with_the_specification() {
+        let spec: Vec<serde_json::Value> = serde_json::from_str(CAPI_JSON).unwrap();
+        for row in CALLS {
+            let function = spec
+                .iter()
+                .find(|function| function["name"] == row.name)
+                .unwrap_or_else(|| panic!("spec/capi.json has no {}", row.name));
+            let params = function["params"].as_array().unwrap();
+            assert_eq!(params[0]["base"], "dimension_system", "{}", row.name);
+            let classes: Vec<Class> = params[1..].iter().map(spec_class).collect();
+            assert_eq!(classes, row.classes, "the words of {}", row.name);
+            let declared: Vec<Class> = row.params.iter().map(|param| param.class()).collect();
+            assert_eq!(declared, row.classes, "the parameters of {}", row.name);
+            let ret = &function["return"];
+            let expected = match (spec_class(ret), ret["base"].as_str()) {
+                (_, Some("void")) if ret["ptr"].as_u64() == Some(0) => Ret::Void,
+                (Class::Pointer, _) => Ret::Node,
+                (Class::Double, _) => Ret::Double,
+                (Class::Int, Some("unsigned int")) => Ret::Unsigned,
+                (Class::Int, _) => Ret::Int,
+            };
+            assert_eq!(row.ret, expected, "the return of {}", row.name);
+        }
+    }
+
+    #[test]
+    fn each_name_is_in_the_table_one_time() {
+        let names: BTreeSet<&str> = CALLS.iter().map(|row| row.name).collect();
+        assert_eq!(names.len(), CALLS.len());
+        assert_eq!(find("DCM_pattern_value").map(|row| row.ret), Some(Ret::Double));
+        assert!(find("DCM_add_g").is_none());
+    }
+
+    /// A model with two points, a distance, and a variable.
+    fn model() -> Model {
+        let text = r#"{ "name": "c", "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [1.0, 0.0] } ],
+            "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2] } ],
+            "variables": [ { "id": 4 } ],
+            "steps": [ { "op": "call", "function": "DCM_help_point", "args": [ { "node": 2 }, { "node": 3 } ] } ] }"#;
+        Model::from_scenario(&Scenario::from_json(text).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_validation_rejects_a_wrong_argument() {
+        let model = model();
+        let g = |id| Arg::Node(id);
+        assert!(validate("DCM_help_point", &[g(2), g(3)], &model).is_ok());
+        assert!(validate("DCM_help_point", &[g(2)], &model).is_err());
+        assert!(validate("DCM_help_point", &[g(3), g(3)], &model).is_err());
+        assert!(validate("DCM_help_point", &[g(9), g(3)], &model).is_err());
+        assert!(validate("DCM_help_point", &[Arg::Null, g(3)], &model).is_ok());
+        assert!(validate("DCM_help_point", &[Arg::Int(2), g(3)], &model).is_err());
+        assert!(validate("DCM_no_such_function", &[], &model).is_err());
+        let check = |name: &str| {
+            [
+                Arg::Enum(EnumValue::Name(name.to_owned())),
+                g(1),
+                g(2),
+                Arg::Null,
+                Arg::Null,
+            ]
+        };
+        assert!(validate("DCM_check_type", &check("DCM_DISTANCE"), &model).is_ok());
+        assert!(validate("DCM_check_type", &check("NO_SUCH_TYPE"), &model).is_err());
+        let deduce = [Arg::F64(1e-6), Arg::Int(0), Arg::Enum(EnumValue::Int(0))];
+        assert!(validate("DCM_deduce_constraints0", &deduce, &model).is_ok());
+    }
+
+    #[test]
+    fn a_call_step_reads_and_writes_its_json() {
+        let text = r#"{ "name": "c", "geometry": [ { "id": 1, "point": [0.0, 0.0] } ], "steps": [
+            { "op": "call", "function": "DCM_check_type",
+              "args": [ { "enum": "DCM_DISTANCE" }, { "node": 1 }, "null", "null", "null" ] } ] }"#;
+        let scenario = Scenario::from_json(text).unwrap();
+        let back = Scenario::from_json(&serde_json::to_string(&scenario).unwrap()).unwrap();
+        assert_eq!(back, scenario);
+        let text = r#"{ "name": "c", "geometry": [], "steps": [ { "op": "call", "function": "DCM_x", "args": [ { "node": 1, "int": 2 } ] } ] }"#;
+        assert!(Scenario::from_json(text).is_err());
+    }
+
+    #[test]
+    fn the_prepared_call_gives_the_words_the_inputs_and_the_outputs() {
+        let spec = find("DCM_underdefined_dof").unwrap();
+        let mut node = |id: u32, letter: char| {
+            assert_eq!(letter, 'g');
+            Ok(app_pointer(id))
+        };
+        let mut value = |pointer: *const c_void| Value::Ptr(u32::try_from(pointer.addr() % 1000).unwrap());
+        let prepared = prepare(spec, &[Arg::Node(2)], &mut node, &mut value).unwrap();
+        assert_eq!(prepared.words().len(), 9);
+        assert_eq!(prepared.inputs.len(), 1);
+        let outputs = prepared.outputs(spec.name).unwrap();
+        assert_eq!(outputs[0], Value::Int(OUT_SENTINEL.into()));
+        assert_eq!(outputs[5], Value::doubles(&[DOUBLE_SENTINEL; 2]));
+        // A write of the third value of the first point (the word after the geometry, four counts, and a type) breaks
+        // the guard of the output 5.
+        let Word::P(values) = prepared.words()[6] else {
+            panic!("the word of an output is a pointer");
+        };
+        // SAFETY: the buffer has 2 + GUARD doubles.
+        unsafe { values.cast::<f64>().add(2).write(1.0) };
+        assert!(prepared.outputs(spec.name).unwrap_err().contains("output 5"));
+    }
+
+    /// A typed call that calls nothing, for a row of a test.
+    unsafe fn no_call(_: RawFn, _: *mut ffi::dimension_system, _: &[Word]) -> Option<Returned> {
+        None
+    }
+
+    #[test]
+    fn a_count_is_the_length_of_the_next_list() {
+        const ROW: CallSpec = CallSpec {
+            name: "test",
+            params: &[Param::Count, Param::Nodes('g'), Param::Count, Param::Matrices],
+            classes: &[Class::Int, Class::Pointer, Class::Int, Class::Pointer],
+            ret: Ret::Void,
+            invoke: no_call,
+        };
+        let mut node = |id: u32, _: char| Ok(app_pointer(id));
+        let mut value = |_: *const c_void| Value::Null;
+        let args = [Arg::Nodes(vec![1, 2, 3]), Arg::Matrices(Vec::new())];
+        let prepared = prepare(&ROW, &args, &mut node, &mut value).unwrap();
+        assert!(matches!(prepared.words()[0], Word::I(3)));
+        assert!(matches!(prepared.words()[2], Word::I(0)));
+        assert!(matches!(prepared.words()[3], Word::P(pointer) if pointer.is_null()));
+        assert_eq!(prepared.buffer_count(), 3);
+        assert_eq!(returned_value(Returned::Int(4), &mut value), Some(Value::Int(4)));
+        assert_eq!(returned_value(Returned::Void, &mut value), None);
+    }
+}

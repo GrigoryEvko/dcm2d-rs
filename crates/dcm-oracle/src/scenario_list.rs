@@ -165,6 +165,8 @@ macro_rules! for_each_scenario {
             s5_erase_free_point,
             s5_erase_line_with_dimensions,
             s5_erase_radius,
+            t4_enquiries,
+            t4_p_nodes,
             two_points,
             vt_rectangle_sides,
             x1_accessors,
