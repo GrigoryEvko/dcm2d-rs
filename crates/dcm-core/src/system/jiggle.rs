@@ -636,6 +636,7 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & 1 != 0 {
+                // `g1_internal_equal_support_bond` reaches this recursion, and its log agrees with the record.
                 if self.symmetry_with_perpendicular_axis(self.bonds[pair].g_node, line) {
                     return true;
                 }
