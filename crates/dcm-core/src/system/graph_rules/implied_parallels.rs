@@ -24,9 +24,7 @@
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
-use crate::system::nodes::DNode;
 use crate::system::{Partition, System};
 
 /// The internal type 42: a star d node of a pattern star.
@@ -42,10 +40,12 @@ impl<F: Application> System<F> {
     /// `system_dimension_list`, which is the end of the circular walk of that list. Thus the walk does not visit it,
     /// and a walk of the d nodes that the list has at its start gives the same calls.
     ///
+    /// A star d node of a pattern star (the type 42) gets `DCM2_pattern_d_node::add_implied_parallel` (0x7be2d0,
+    /// `System::pattern_add_implied_parallel`).
+    ///
     /// # Panics
     ///
-    /// For a pattern d node that `DCM2_pattern_d_node::add_implied_parallel` (0x7be2d0) can change: task B.4. Also as
-    /// `System::add_implied_parallel_with`.
+    /// As `System::add_implied_parallel_with` and `System::pattern_add_implied_parallel`.
     pub(crate) fn implied_parallels_of_the_prune(&mut self, p: Id<Partition>) -> bool {
         let q = &self.partitions[p];
         let (dimensions, system) = (q.dimensions, q.system_dimensions);
@@ -56,38 +56,13 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 if self.d_nodes[d].kind.0 == PATTERN_STAR_D {
-                    self.guard_pattern_implied_parallel(d);
+                    result |= self.pattern_add_implied_parallel(d, system);
                     continue;
                 }
                 result |= self.add_implied_parallel_with(d, system, false, true).is_some();
             }
         }
         result
-    }
-
-    /// The guard of `DCM2_pattern_d_node::add_implied_parallel(system_dimension_list, false, null, true, 0, false)`
-    /// (0x7be2d0) in the loop of slot 253. O(1).
-    ///
-    /// The function returns 0 if the pattern node (slot 290) is not a linear pattern (the type 16), if it is not the
-    /// node of the first bond, or if one of the two ends of the star (slots 282 and 283) is not an angular geometry
-    /// (`an_angular_geometry(true)`, a subset of the types of `an_angular_geometry(false)`). Else it can make a
-    /// PARALLEL between the two ends.
-    ///
-    /// # Panics
-    ///
-    /// Where the function can make the PARALLEL: task B.4.
-    fn guard_pattern_implied_parallel(&self, d: Id<DNode>) {
-        let Some(star) = self.pattern_star_of_d(d) else {
-            return;
-        };
-        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
-        assert!(
-            self.geometry(first).kind != GeometryKind::LINEAR_PATTERN
-                || !self.an_angular_geometry(self.gact_node(star))
-                || !self.an_angular_geometry(self.goth_node(star)),
-            "DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) of the loop of slot 253 of prune_overconstrained \
-             (0x644410) comes with task B.4"
-        );
     }
 }
 
@@ -97,8 +72,8 @@ mod tests {
     use dcm_types::enums::DType;
 
     use super::*;
-    use crate::model::kinds::ConstraintKind;
-    use crate::system::nodes::GNode;
+    use crate::model::kinds::{ConstraintKind, GeometryKind};
+    use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// A system with the shapes 1, 2, … and the dimension 10 of the type `kind` between the first two geometries.
@@ -154,13 +129,18 @@ mod tests {
     }
 
     /// A PATTERNED d node of the points 2 and 3 with a linear pattern of the line 1, and its pattern star, as in the
-    /// tests of the module `patterns::prune_guards`. With `lines`, the two ends get the type of a line after the star
-    /// is made. The result is the system and the three star d nodes.
+    /// tests of the module `patterns::prune_guards`. With `lines`, the two ends are parallel lines. The result is the
+    /// system and the three star d nodes.
     fn pattern_star(lines: bool) -> (System<TestApp>, [Id<DNode>; 3]) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
-        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
-        s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+        if lines {
+            s.app.shapes.insert(2, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+            s.app.shapes.insert(3, Shape::Line([3.25, 0.0], [0.0, 1.0]));
+        } else {
+            s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+            s.app.shapes.insert(3, Shape::Point([3.25, 0.5]));
+        }
         s.app.dimensions.insert(20, (DType::Patterned, 0.0));
         s.app.multipliers.insert(20, 2);
         let g: Vec<_> = (1..=3).map(|x| s.add_g(AppPtr::from_addr(x)).unwrap()).collect();
@@ -169,31 +149,42 @@ mod tests {
             .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
             .expect("a patterned dimension");
         s.prepare_patterned_for_resolve(d, true);
-        if lines {
-            s.geometry_mut(g[1]).kind = GeometryKind::LINE;
-            s.geometry_mut(g[2]).kind = GeometryKind::LINE;
-        }
+        let kind = s.geometry(g[1]).kind;
+        assert_eq!(kind == GeometryKind::LINE, lines);
         let stars = s.star_d_nodes(s.d_nodes[d].star.expect("the PATTERNED d node has its star"));
         (s, stars)
     }
 
     #[test]
-    fn the_pattern_guard_of_slot_253_passes_for_a_star_of_two_points() {
+    fn slot_253_of_a_pattern_star_of_two_points_makes_no_parallel() {
         let (mut s, stars) = pattern_star(false);
         assert!(stars.iter().all(|&x| s.d_nodes[x].kind.0 == PATTERN_STAR_D));
+        let system = s.partitions[s.main].system_dimensions;
         for x in stars {
-            s.guard_pattern_implied_parallel(x);
+            assert!(!s.pattern_add_implied_parallel(x, system));
         }
         assert!(!s.implied_parallels_of_the_prune(s.main));
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) of the loop of slot 253")]
-    fn the_pattern_guard_of_slot_253_stops_for_a_star_of_two_lines() {
-        let (s, stars) = pattern_star(true);
-        for x in stars {
-            s.guard_pattern_implied_parallel(x);
-        }
+    fn slot_253_of_the_pattern_node_bond_of_two_lines_makes_their_parallel() {
+        let (mut s, [d1, d2, d3]) = pattern_star(true);
+        let system = s.partitions[s.main].system_dimensions;
+        let ends = |s: &System<TestApp>, x: Id<DNode>| s.d_nodes[x].bonds.map(|h| s.bonds[h].g_node);
+        let (l1, l2) = (ends(&s, d1)[0], ends(&s, d2)[0]);
+        // The bonds of d1 and d2 are on the two lines, not on the pattern node.
+        assert!(!s.pattern_add_implied_parallel(d1, system));
+        assert!(!s.pattern_add_implied_parallel(d2, system));
+        let counter = s.globals.node_counter;
+        assert!(s.pattern_add_implied_parallel(d3, system));
+        let parallel = s.d_lists[system].head().expect("the new PARALLEL");
+        assert_eq!(s.d_nodes[parallel].kind, ConstraintKind::PARALLEL);
+        assert_eq!(s.d_nodes[parallel].creation_number, counter.wrapping_add(1));
+        assert_eq!(ends(&s, parallel), [l1, l2]);
+        // The second call finds the PARALLEL of the two lines in the parallel class of the type classes.
+        s.g_nodes[l1].classes[0] = 3;
+        s.g_nodes[l2].classes[0] = 3;
+        assert!(!s.pattern_add_implied_parallel(d3, system));
     }
 
     #[test]

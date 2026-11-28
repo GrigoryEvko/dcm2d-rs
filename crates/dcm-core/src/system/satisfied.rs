@@ -456,6 +456,8 @@ impl<F: Application> System<F> {
             // Slot 107 of a lock r node is its own function (0x93df60).
             return self.lock_satisfied(r);
         }
+        // A `DCM2_directed_r_node` has its own slot 170 (`from_directed`).
+        self.stop_at_directed_r_override(r, 170);
         if self.r_satisfied_measure(r) == SatisfiedMeasure::NotMeasured {
             return true;
         }

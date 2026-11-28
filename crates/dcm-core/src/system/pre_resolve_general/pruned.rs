@@ -22,7 +22,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::{D_IDENTITY, PATTERN_STAR_BOND as PATTERN_STAR, STAR_KINDS};
+use super::{D_IDENTITY, STAR_KINDS};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::status::NodeStatus;
@@ -87,11 +87,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a kept pattern d node (slot 220 at 0x863e3e, `pattern_d_node`), for a PERPENDICULAR (the flags and
-    /// `search_for_pp_aligned` at 0x864a35), and where [`Self::prg_multiplier`] and [`Self::are_constrained`] panic:
-    /// task B.4.
+    /// For a PERPENDICULAR (the flags and `search_for_pp_aligned` at 0x864a35), and where [`Self::prg_multiplier`] and
+    /// [`Self::are_constrained`] panic: task B.4.
     #[must_use]
-    pub fn prg_pruned_bond_has_mirror(&self, h: Id<Bond>, kept: Id<DNode>) -> bool {
+    pub fn prg_pruned_bond_has_mirror(&self, h: Id<Bond>, _kept: Id<DNode>) -> bool {
         let d = self.bonds[h].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
         if self.bonds[h1].passive || self.bonds[h2].passive || self.d_nodes[d].flags & D_BETWEEN_FIXED != 0 {
@@ -103,11 +102,9 @@ impl<F: Application> System<F> {
         if class > 0 && class == self.g_nodes[a].identity_class {
             return false;
         }
-        assert!(
-            self.d_nodes[kept].kind != PATTERN_STAR,
-            "slot 220 (pattern_d_node, 0x7bee80) of a kept pattern d node in DCM2_pre_resolve_general (0x863e3e) \
-             comes with task B.4"
-        );
+        // Slot 220 of the kept d node (`pattern_d_node`, 0x7bee80 for a pattern d node) and then slot 5 of the data of
+        // its PATTERNED d node (slot 300) select the path only for a D of the types 4 and 5 (decompiled lines 1767
+        // thru 1776). The port stops before for these types, thus the result of slot 5 does not change the path.
         let kind = self.d_nodes[d].kind;
         assert!(
             kind != ConstraintKind::PERPENDICULAR,
@@ -159,22 +156,61 @@ impl<F: Application> System<F> {
     /// `prg_multiplier(d, g, partner)` (0x85f410): the multiplier of the star d node `d` from `g` to its star
     /// `partner`. O(1).
     ///
-    /// A symmetry star d node (40) gives 0. The other types read slot 216, or slots 282, 283, and 293 with the
-    /// identity classes (+144) of `g` and `partner`. They give 1, −1, or 666.
+    /// A symmetry star d node (40) gives 0. The other types read slot 216 (the equal relative transform star), which
+    /// is null for a star d node of a pattern star (42). Then, with c the identity class (+144), A = `star_orig_gact`
+    /// (slot 282), and B = `star_orig_goth` (slot 283), for the type 42 (decompiled lines 32 thru 70):
+    ///
+    /// 1. c(g) ≤ 0 gives 666.
+    /// 2. If c(g) = c(A): c(partner) ≤ 0 gives 666, c(B) = c(partner) gives slot 293 (`pattern_multiplier(A, B)`,
+    ///    0x7be5b0), and c(B) ≠ c(A) gives 666.
+    /// 3. Else c(B) ≠ c(g) gives 666, and c(partner) ≤ 0 gives 666.
+    /// 4. Then c(A) ≠ c(partner) gives 666, else slot 293 with (B, A).
+    ///
+    /// Slot 293 is the multiplier of the data of the PATTERNED d node (slot 22, 0x3801e0, refer to
+    /// [`Self::signed_pattern_multiplier`]).
     ///
     /// # Panics
     ///
-    /// For a type that is not 40: task B.4.
+    /// For a type that is not 40 or 42: task B.4.
     #[must_use]
     pub fn prg_multiplier(&self, d: Id<DNode>, g: Id<GNode>, partner: Id<GNode>) -> i32 {
+        /// The result of `prg_multiplier` for no multiplier.
+        const NONE: i32 = 666;
         let kind = self.d_nodes[d].kind;
         if kind == ConstraintKind::SYMMETRY {
             return 0;
         }
-        panic!(
-            "prg_multiplier (0x85f410) of the type {} from {g:?} to {partner:?} comes with task B.4",
-            kind.0
-        )
+        let Some(star) = self.pattern_star_of_d(d) else {
+            panic!(
+                "prg_multiplier (0x85f410) of the type {} from {g:?} to {partner:?} comes with task B.4",
+                kind.0
+            )
+        };
+        let origin = self.pattern_star_origin(d).expect("a pattern star has its origin");
+        let (a, b) = (self.gact_node(star), self.goth_node(star));
+        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
+        let (cg, ca, cb) = (class(g), class(a), class(b));
+        if cg <= 0 {
+            return NONE;
+        }
+        let cp = class(partner);
+        if cg == ca {
+            if cp <= 0 {
+                return NONE;
+            }
+            if cb == cp {
+                return self.signed_pattern_multiplier(origin, a, b);
+            }
+            if cb != ca {
+                return NONE;
+            }
+        } else if cb != cg || cp <= 0 {
+            return NONE;
+        }
+        if ca != cp {
+            return NONE;
+        }
+        self.signed_pattern_multiplier(origin, b, a)
     }
 
     /// `are_constrained(a1, a2, kind, d, &out)` (0x85f5b0): `None` if no constraint of the type `kind` other than `d`

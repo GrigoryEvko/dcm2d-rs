@@ -540,7 +540,16 @@ impl<F: Application> System<F> {
         if full {
             self.read_directed_distance(v, ad);
             let f = self.data(v).flags;
-            if f & flags::READ_PP_ALIGNMENT != 0 {
+            if f & flags::READ_PP_ALIGNMENT != 0 && ad.is_null() {
+                // No application pointer (+24): slot 24 of the internal dimension (+136), the base `pp_alignment`
+                // (0x388dc0, measured for the `DCM2_patterned_dimension` of `make_pattern_constraint`), gives 0.
+                assert!(
+                    self.data(v).internal_source.is_some(),
+                    "the pp alignment of dimension data with no application pointer and no internal dimension \
+                     (0x385740) comes with task B.4"
+                );
+                self.data_mut(v).alignments[0] = 0;
+            } else if f & flags::READ_PP_ALIGNMENT != 0 {
                 let filtered = if t == 9 {
                     self.symmetry_alignment_of(ad, f)
                 } else {
@@ -561,7 +570,8 @@ impl<F: Application> System<F> {
             if f & flags::READ_TAN_ALIGNMENT != 0 {
                 self.data_mut(v).alignments[2] = self.app.tangent_alignment(ad).0;
             }
-            if f & flags::READ_RIGIDITY != 0 {
+            // The original reads the rigidity only with an application pointer (0x385740, decompiled line 98).
+            if f & flags::READ_RIGIDITY != 0 && !ad.is_null() {
                 self.data_mut(v).rigidity = self.app.dimension_rigid(ad).0;
             }
             if let VNode::D(d) = v {
