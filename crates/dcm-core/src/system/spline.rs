@@ -298,9 +298,11 @@ impl SplineGeometry {
 
     /// `DCM2_spline::update_spline_geometry(periodic, rational, order, n, points, weights, knots, scale, reload)`
     /// (0x5dbd20) of a spline that is not periodic: `DCM2_spl_2d::define_from` (0x984de0) makes the curve with the
-    /// control points (w x, w y, w), and `update_dcm_spline_geometry(reload)` (0x5db6f0) writes the limits (the knots
-    /// p and n − p − 1, `limited` = not periodic). `reload` copies the curve into "previous" and "inter". O(n) in the
-    /// control points.
+    /// control points (w x, w y, w), and `update_dcm_spline_geometry(reload)` (0x5db6f0) writes the limits
+    /// ([`Self::update_limits`]). `reload` copies the curve into "previous", "inter", and the three "computed" copies
+    /// (`DCM2_spl_2d::reload` of +2816, +2104, +3528, +4240, and +4952). The original also reloads +1392, which the port
+    /// does not keep. `gdb` measured each reload of the add in the state 0 or 1, with the identity transform of a new
+    /// spline, thus the copy is the curve. O(n) in the control points.
     pub(crate) fn update_spline_geometry(
         &mut self,
         degree: usize,
@@ -316,16 +318,24 @@ impl SplineGeometry {
             .map(|([x, y], &w)| [w * x, w * y, w])
             .collect();
         self.curve = BsCurve::new(degree, knots, points);
+        self.update_limits();
+        if reload {
+            self.previous = self.curve.clone();
+            self.inter = self.curve.clone();
+            self.computed = std::array::from_fn(|_| self.curve.clone());
+        }
+    }
+
+    /// The limits of `update_dcm_spline_geometry` (0x5db6f0) from the curve: +408 is the knot n − p − 1, +416 the knot
+    /// p, and the byte +424 is "not periodic". O(1).
+    pub(crate) fn update_limits(&mut self) {
+        let degree = self.curve.degree;
         let k = &self.curve.knots;
         self.limits = ParametricLimits {
             limited: !self.periodic,
             hi: k[k.len() - degree - 1],
             lo: k[degree],
         };
-        if reload {
-            self.previous = self.curve.clone();
-            self.inter = self.curve.clone();
-        }
     }
 }
 

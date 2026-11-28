@@ -35,8 +35,9 @@ fn not_ported(function: &str, address: u32) -> ! {
 
 /// The index of the "computed" copy of a spline for the apply state `state` in `DCM2_spline::store_computed`
 /// (0x5dd350): 1 for the states of the table `CSWTCH_119` (0xB99AE8, the states 2, 5, 6, 12, and 13, the same table
-/// as `CSWTCH_115`), 2 for the states 7, 8, and 9, else 0. O(1).
-fn computed_index(state: ApplyState) -> usize {
+/// as `CSWTCH_115`), 2 for the states 7, 8, and 9, else 0. `DCM2_spline::set_from_computed` (0x5dd3b0) uses the same
+/// map. O(1).
+pub(super) fn computed_index(state: ApplyState) -> usize {
     if state.slot() == 2 {
         1
     } else if (7..=9).contains(&state.0) {
@@ -399,20 +400,18 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::store_conic_and_spline_positions()` (0x634480) of the partition `p`: with a spline or a
     /// conic in the global data, `store_conic_and_spline_positions_list` (0x62e310) on the unknown list, the resolved
     /// list, and the unresolved list. Each spline that is its own original (slot 62) gets `DCM2_spline::store_computed`
-    /// (0x5dd350): `DCM2_spl_2d::reload` (0x985b40) of the "computed" copy of the apply state ([`computed_index`]).
-    /// O(n) in the geometries, plus the control points of each spline.
+    /// (0x5dd350): `DCM2_spl_2d::reload` (0x985b40, [`Self::reload_curve`]) of the "computed" copy of the apply state
+    /// ([`computed_index`]). O(n) in the geometries, plus the control points of each spline.
     ///
-    /// `gdb` measured `store_computed` from `tidy_up` at the abort count 246 of `b3_comsol_spline` in the state 4.
-    /// The copy of the curve is an interpretation: the port did not read `reload`, and it copies the curve as for
-    /// "previous" and "inter". `do_the_compute` (0x64b151 is a return address) also calls `store_computed` (the
-    /// states 5 and 4 at the abort counts 234 and 245), which the port does not do yet.
+    /// `gdb` measured the callers of `store_computed` in `b3_comsol_spline` and in the CAD model of the seed 11172:
+    /// `tidy_up`, the end of `do_the_compute` (0x64b151 is a return address, the states 4, 5, and 12), and
+    /// `compute_jiggled_from_solved` (the state 0 before the jiggled compute, and the state 4 after it).
     ///
     /// # Panics
     ///
-    /// For a conic (`DCM2_conic::store_computed`, task B.3).
+    /// For a conic (`DCM2_conic::store_computed`, task B.3), and for the stops of [`Self::reload_curve`].
     pub(crate) fn store_conic_and_spline_positions(&mut self, p: Id<Partition>) {
-        let data = &self.partitions[p].global_data;
-        if data.splines == 0 && data.conics == 0 {
+        if !self.splines_or_conics(p) {
             return;
         }
         let index = computed_index(self.globals.apply_state);
@@ -421,8 +420,8 @@ impl<F: Application> System<F> {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 match self.geometry(g).kind {
                     GeometryKind::SPLINE if self.split_original(g) == g => {
-                        let spline = self.spline_mut(g);
-                        spline.computed[index] = spline.curve.clone();
+                        let copy = self.reload_curve(g);
+                        self.spline_mut(g).computed[index] = copy;
                     }
                     GeometryKind::CONIC => not_ported("DCM2_conic::store_computed", 0x62_e310),
                     _ => {}
@@ -530,12 +529,13 @@ mod tests {
     fn the_store_copies_the_curve_into_the_copy_of_the_state_and_the_regenerate_needs_a_spline_count() {
         let (mut s, g, points) = comsol();
         let p = s.partition_of(g);
-        // With no spline in the global data, the two steps do nothing.
+        // With no spline in the global data, the two steps do nothing. The add reloads the computed copies.
         s.globals.apply_state = ApplyState(4);
         s.geometry_mut(points[1]).slots.slots[0] = translation(0.5, 0.0);
+        let added = s.spline(g).curve.clone();
         assert!(s.tidy_up_regenerate(p));
         assert_eq!(s.spline(g).curve.points[1], [1.0, 2.0, 1.0]);
-        assert!(s.spline(g).computed[0].points.is_empty());
+        assert_eq!(s.spline(g).computed[0], added);
         // With the spline counted, the walk of the lists regenerates the spline, then the store copies the curve.
         s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
         assert!(s.tidy_up_regenerate(p));

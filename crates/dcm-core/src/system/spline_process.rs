@@ -162,7 +162,7 @@ impl<F: Application> System<F> {
     /// 3. The loop over the control points stops at the first null control point for the control point type 0, and for
     ///    the type 1 after the index 0. Else a null control point gets a new internal point g node (task B.3). A spline
     ///    with control vectors has only null control points.
-    /// 4. `internal_refresh(true)` (refer to [`Self::internal_refresh_spline`]), then
+    /// 4. `internal_refresh(true)` (refer to [`Self::spline_internal_refresh`]), then
     ///    [`Self::add_implied_control_point_cois`].
     /// 5. The steps of the label 11: refer to [`Self::process_spline_conditions`]. For the dependence `CP`,
     ///    `spline_attributes_ok` (0x9abd00) is false (slot 52, `an_interp_dependent_spline`), thus +384 stays null
@@ -212,7 +212,7 @@ impl<F: Application> System<F> {
                  comes with task B.3"
             );
         }
-        self.internal_refresh_spline(g);
+        self.spline_internal_refresh(g);
         self.add_implied_control_point_cois(g, d);
         self.process_spline_conditions(g, cp_type, d);
     }
@@ -539,22 +539,6 @@ impl<F: Application> System<F> {
             }
         }
         result
-    }
-
-    /// `DCM2_spline_g_node_data::internal_refresh(true)` (0x98f410) of the spline `g`: each control point that is not
-    /// null writes its value (slot 169, `value(true)`) into the curve with `spline_update_control_point` (slot 145).
-    /// O(n) in the control points.
-    ///
-    /// The dependence `INTERP` takes a different path (`set_from_previous`, then slot 21). A spline in a scalable set
-    /// reads the child of each control point in the set (`find_child_in_given_set`): the port has no set.
-    fn internal_refresh_spline(&mut self, g: Id<GNode>) {
-        let view = self.bond_globals().view;
-        for i in 0..self.spline(g).control_nodes.len() {
-            if let Some(cp) = self.control_point(g, i) {
-                let v = self.bond_geometry(cp).value(&view);
-                self.spline_update_control_point(g, i, [v.x, v.y]);
-            }
-        }
     }
 
     /// `DCM2_spline_g_node_data::add_implied_control_point_cois(D)` (0x9a0450) of the spline `g`. O(p) in the order
