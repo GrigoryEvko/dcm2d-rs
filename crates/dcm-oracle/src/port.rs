@@ -4011,3 +4011,76 @@ mod tests {
         assert!(unregistered.state.borrow_mut().take_entries().is_empty());
     }
 }
+
+/// The two hosts give the same entries for the scaling and size callbacks (tasks CB.S1 thru CB.S5, CB.V5). The port
+/// stops at the add of a set or a size, thus no scenario runs these methods of [`PortApp`].
+#[cfg(test)]
+mod scaling_tests {
+    use super::*;
+    use crate::frustum::{ActiveSession, Session};
+    use crate::model::app_pointer;
+
+    /// The model of the test: a uni-scalable set 7 with a direction, an answer of `scaling_centre` for the set 8, and a
+    /// size 11.
+    fn model() -> Model {
+        let scenario = Scenario::from_json(
+            r#"{ "name": "t", "geometry": [
+                 { "id": 7, "set": { "type": "DCM_UNI_SCALABLE_SET", "direction": [0.6, 0.8] } },
+                 { "id": 8, "set": { "type": "DCM_SCALABLE_SET" },
+                   "answers": { "scaling_centre": "DCM_SCALING_CENTRE_ORIGIN" } },
+                 { "id": 11, "size": 2.5 } ], "steps": [] }"#,
+        )
+        .expect("read the scenario");
+        Model::from_scenario(&scenario).expect("make the model")
+    }
+
+    #[test]
+    fn the_port_runner_records_the_entries_of_the_frustum_of_the_original() {
+        let names: Vec<String> = ["scaling_centre", "scale_direction", "size_start_value"]
+            .iter()
+            .map(|&name| name.to_owned())
+            .collect();
+        let (table, registered) =
+            crate::frustum::table(crate::scenario::Profile::Oracle, &names).expect("make the table");
+        let active = ActiveSession::start(Session::new(model())).expect("start the session");
+        let (set, origin, size) = (app_pointer(7), app_pointer(8), app_pointer(11));
+        let mut centre = std::ptr::NonNull::<std::ffi::c_void>::dangling().as_ptr();
+        let mut direction = [9.0; 2];
+        // SAFETY: each field holds the callback of the oracle, and each output has room for its values.
+        let answers = unsafe {
+            (
+                table.scaling_centre.expect("registered")(set, &raw mut centre),
+                table.scaling_centre.expect("registered")(origin, &raw mut centre),
+                table.scale_direction.expect("registered")(set, direction.as_mut_ptr()),
+                table.size_start_value.expect("registered")(size),
+                table.size_transform.expect("registered")(size, 1.5),
+                table.size_start_value.expect("registered")(size),
+            )
+        };
+        assert_eq!((answers.0.0, answers.1.0, answers.2.0), (1, 0, 0));
+        assert_eq!((answers.3, answers.5), (2.5, 4.0), "size_transform adds the change");
+        assert!(centre.is_null());
+        assert_eq!(direction, [0.6, 0.8]);
+        let original = active.finish().expect("finish the session").entries;
+        // The runner gives PortApp the full list of the table: the fields of `names` and the fields that are not
+        // optional, as `size_transform`.
+        let port = PortApp::new(model(), &registered);
+        let (set, origin, size) = (app_ptr(7), app_ptr(8), app_ptr(11));
+        let port_answers = (
+            port.scaling_centre(set),
+            port.scaling_centre(origin),
+            port.scale_direction(set),
+            port.size_start_value(size),
+        );
+        port.size_transform(size, 1.5);
+        assert_eq!(port.size_start_value(size), 4.0);
+        assert_eq!(
+            (port_answers.0.0.0, port_answers.1.0.0, port_answers.2, port_answers.3),
+            (1, 0, (answers.2, [0.6, 0.8]), 2.5)
+        );
+        let entries = port.state.borrow_mut().take_entries();
+        assert_eq!(original.len(), 6);
+        assert!(!original.iter().any(|entry| matches!(entry, Entry::Error { .. })));
+        assert_eq!(entries, original);
+    }
+}

@@ -326,13 +326,16 @@ pub trait GeometryProperty {
     /// `default_scaling_centre` (0x540df0: 1, `DCM_SCALING_CENTRE_DEFAULT`, with no write). The default gives the null
     /// geometry.
     ///
-    /// The callers are the slots `update_scaling_centre_cache` of a set (0x7311b0), a spline (0x989660), and a conic
-    /// (0x3085c0). For an unregistered field, `get_scaling_centre` calls `default_scaling_centre_default` (0x540e10:
-    /// 1 and the null geometry) with the option 10210 `FSCALING_CENTRE_ORIGIN` at 1, or `default_scaling_centre_origin`
-    /// (0x540e00: 0 and the null geometry) with the option at 0. The library reads the written pointer as its own
-    /// `DCM2_g_node *` (the caches keep it at +56 only with the code 2), thus the second value of the result is the g
-    /// node of the centre, not an application pointer. Measured in `cb_scalable_set` and `cb_scalable_set_origin`: the
-    /// code 1 scales the set about a member, and the code 0 about the origin.
+    /// From the reading of the code: the callers are `update_scaling_centre_cache` and `get_centre` of a set (0x7311b0,
+    /// 0x732d00), a spline (0x989660, 0x9977f0), and a conic (0x3085c0, 0x30edf0). For an unregistered field,
+    /// `get_scaling_centre` calls `default_scaling_centre_default` (0x540e10: 1 and the null geometry) with the option
+    /// 10210 `FSCALING_CENTRE_ORIGIN` at 1, or `default_scaling_centre_origin` (0x540e00: 0 and the null geometry) with
+    /// the option at 0. The caches of a spline and of a conic keep the written pointer at +56 as a `DCM2_g_node *`, and
+    /// only with the code 2. Thus the second value of the result is possibly the g node of the centre and not an
+    /// application pointer. No scenario measures the code 2.
+    ///
+    /// Measured in `cb_scalable_set` and `cb_scalable_set_origin`: the code 1 scales the set about a member, and the code
+    /// 0 scales it about the origin.
     fn scaling_centre(&self, set: AppPtr) -> (ffi::DCM_scaling_centre_return, AppPtr) {
         let _ = set;
         (ffi::DCM_scaling_centre_return::DCM_SCALING_CENTRE_DEFAULT, AppPtr::NULL)

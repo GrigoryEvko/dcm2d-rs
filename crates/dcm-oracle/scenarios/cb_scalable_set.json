@@ -85,5 +85,5 @@
       "op": "snapshot"
     }
   ],
-  "description": "CB.S1, CB.S3: a scalable set 7 (DCM_SCALABLE_SET) with the free points 1 and 2 (DCM_move_to_set), and a distance 6 between them. The solve scales the set by 2: DCM2_non_rigid_set::update_scaling_centre_cache (0x7311b0) calls scaling_centre (get_scaling_centre, 0x550940), and DCM2_gm_apply_transform (0x5c1e40) calls scale_transform with the scale 2. The test application gives DCM_SCALING_CENTRE_DEFAULT and the null centre, as default_scaling_centre_default (0x540e10): the point 1 stays."
+  "description": "CB.S1, CB.S3: a scalable set 7 (DCM_SCALABLE_SET) with the free points 1 and 2 (DCM_move_to_set), and a distance 6 between them. The solve scales the set by 2. It calls scaling_centre (get_scaling_centre, 0x550940) before scale_transform. The caller is DCM2_non_rigid_set::update_scaling_centre_cache (0x7311b0) or DCM2_non_rigid_set::get_centre (0x732d00): the record does not show which. DCM2_gm_apply_transform (0x5c1e40) calls scale_transform with the scale 2. The test application gives DCM_SCALING_CENTRE_DEFAULT and the null centre, as default_scaling_centre_default (0x540e10): the point 1 stays."
 }
