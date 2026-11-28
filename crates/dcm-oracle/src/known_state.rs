@@ -29,7 +29,7 @@
 //! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
-//! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 (removed) |
+//! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4 (removed) |
 //! | [`SPLIT_MARKER_COMPUTE`] | 4 |
 //! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
@@ -142,10 +142,16 @@
 //!   (0x414b30, from `initialise` in `make_eqd_and_merge`) measures each d node with a handler (+288) and gives it
 //!   the measure with `DCM2_dimension_data::set_value` (0x3849a0). The port does it
 //!   (`System::activate_internal_distance_value`), and the 8 rows went away.
-//! - 2 rows of [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] in `x2_comsol_polygon` after the step 362. The port of
-//!   `DCM2_equal_distance_handler::effective_value` (0x46edb0, task B.4, part r) removed them: the loader of a bond
-//!   writes the size into the internal distances (`System::load_into_bond_writes` of `dcm-core`). Then the port goes
-//!   through the step 538, and the 4 rows of [`SPLIT_MARKER_COMPUTE`] show (2 for each variant).
+//! - 2 rows of `EQUAL_DISTANCE_EFFECTIVE_VALUE` in `x2_comsol_polygon` after the step 362, and 2 rows of the same
+//!   cause in `x2_comsol_mirror` after the step 960 (task B.4, part s): the value (+48) of an internal distance (the
+//!   original the value of the equal size, the port the length of `activate`). Measured with a `gdb` watchpoint on the
+//!   value: `DCM2_equal_distance_handler::effective_value` (0x46edb0, slot 156 from `DCM2_d_node::load_into_bond`)
+//!   gives the two internal distances the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0, the
+//!   return address 0x46eea1). In `x2_comsol_mirror` the two writes of 0x3fe8000000000000 come from the two-bond s
+//!   index of the points cn 4 and cn 6 at the abort count 3787. The port of 0x46edb0 (task B.4, part r) removed the 4
+//!   rows: the loader of a bond writes the size into the internal distances (`System::load_into_bond_writes` of
+//!   `dcm-core`). Then `x2_comsol_polygon` goes through the step 538, and the 4 rows of [`SPLIT_MARKER_COMPUTE`] show
+//!   (2 for each variant).
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
@@ -161,20 +167,6 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
-
-/// The value (+48) of the defining internal distance of the EQUAL_DISTANCE 30 of `x2_comsol_polygon` after the step 362:
-/// the original has the mean of the two lengths (the value of the equal size), and the port has the length of its
-/// pair. Measured with a `gdb` watchpoint on the value: after `activate` (0x414b30) gives each internal distance its
-/// length, `DCM2_equal_distance_handler::effective_value` (0x46edb0, from `DCM2_d_node::load_into_bond`) gives the two
-/// the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0). Then `compute_size` (0x4803e0)
-/// writes only the hes node that is not the defining one. The port's `load_into_bond` does not write the dimension
-/// data, thus the defining d node keeps the length of `activate`.
-///
-/// The row of `x2_comsol_mirror` after the step 960 has the same cause (task B.4, part s): with a breakpoint on
-/// `set_value`, the two writes of 0x3fe8000000000000 (0.75) come from 0x46eea1 in `effective_value` at the abort
-/// count 3787, where the point cn 16 with the code 27 resolves. The port keeps the length 0.76 of `activate`.
-pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value of the equal size to an internal \
-    distance in DCM2_equal_distance_handler::effective_value, and the port does not write it (task B.4)";
 
 /// The s status and the under-defined bits of the node at the position 2 of the resolved list of `x2_comsol_polygon`
 /// after the step 538. The port computes the split markers as plain nodes (refer to the rows of `x2_comsol_polygon`
@@ -204,7 +196,6 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_polygon", "s_status after step 538, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", SPLIT_MARKER_COMPUTE),
     ("x2_comsol_polygon", "underdefined after step 538, partition 0, list resolved, position 2, node 0: original Some(0), port Some(16)", SPLIT_MARKER_COMPUTE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
-    ("x2_comsol_mirror", "data_value after step 960, partition 0, list system_dimensions, position 44, node 0: original 0x3fe8000000000000, port 0x3fe851eb851eb852", EQUAL_DISTANCE_EFFECTIVE_VALUE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
