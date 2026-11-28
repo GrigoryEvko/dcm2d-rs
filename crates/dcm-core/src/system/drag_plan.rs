@@ -181,7 +181,11 @@ impl<F: Application> System<F> {
     ///    with `clean_up_abort`.
     /// 3. A partition that is not reset (the drag after a drag with no reset): with `e_status` 1 or 3,
     ///    [`Self::inter_eq_current`] and [`Self::update_inversion_inter_caches`], and the last status 1. The
-    ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics.
+    ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics. With
+    ///    `e_status` 2 (the drag after an undo): [`Self::toggle_status`] and [`Self::undo_inversions_to_previous`],
+    ///    then with the last `e_status` (+2792) 3 [`Self::toggle_to_inter_status`] and
+    ///    [`Self::undo_inversions_to_inter`], else [`Self::inter_eq_current`] and
+    ///    [`Self::update_inversion_inter_caches`]. The last status is 0, and the `e_status` becomes 1.
     /// 4. `set_executing(command)` again, then the drag arrays. For each drag: the node, the type, the identity
     ///    transform, and the value 0. If the node is not fixed by a lock, the transform reads the matrix
     ///    (`set_transform(m, A, E)`), and a radius drag ([`dragging_radius`]) reads the value. A transform that is the
@@ -192,8 +196,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a partition that is not reset with `e_status` 2 (the drag after an undo with no reset), for a drag type
-    /// other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and for a dragged
+    /// For a drag type other than 0, 1, and 2 (the ellipse radius, offset, scale, and position drags, task K.5), and for a dragged
     /// set (task B.5).
     pub fn prepare_drag(&mut self, p: Id<Partition>, drags: &[Drag], command: i32) -> Option<bool> {
         self.partitions[p].solved_statuses_set = false;
@@ -213,12 +216,20 @@ impl<F: Application> System<F> {
             }
         } else {
             let e_status = self.partitions[p].e_status;
-            assert!(
-                e_status != 2,
-                "prepare_drag (0x436530) of an undone partition with no reset (toggle_status and \
-                 undo_inversions_to_previous) comes with task K.5"
-            );
-            if e_status == 1 || e_status == 3 {
+            if e_status == 2 {
+                // `splines_and_conics_swap_previous_inter` and `splines_and_conics_previous_eq_current` act only on
+                // splines and conics, as `splines_and_conics_inter_eq_current` of the other branch.
+                self.toggle_status(p);
+                self.undo_inversions_to_previous(p);
+                if self.partitions[p].last_e_status == 3 {
+                    self.toggle_to_inter_status(p);
+                    self.undo_inversions_to_inter(p);
+                } else {
+                    self.inter_eq_current(p);
+                    self.update_inversion_inter_caches(p);
+                }
+                self.partitions[p].e_status = 1;
+            } else if e_status == 1 || e_status == 3 {
                 self.inter_eq_current(p);
                 self.update_inversion_inter_caches(p);
                 self.partitions[p].e_status = 1;
@@ -791,13 +802,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "prepare_drag (0x436530) of an undone partition with no reset")]
-    fn prepare_drag_of_an_undone_partition_that_is_not_reset_stops() {
+    fn prepare_drag_of_an_undone_partition_toggles_the_statuses() {
         let (mut s, [g1, _]) = system();
         let p = s.partition_of(g1);
         s.partitions[p].last_command = 5;
         s.partitions[p].e_status = 2;
-        s.prepare_drag(p, &[drag(g1, 1.0)], 5);
+        s.g_nodes[g1].status = 7;
+        assert_eq!(s.prepare_drag(p, &[drag(g1, 1.0)], 5), Some(false));
+        assert_eq!(s.partitions[p].e_status, 1);
+        // `toggle_status` gives the stored status, then `inter_eq_current` copies the status into the inter status.
+        assert_eq!(s.g_nodes[g1].previous_status[0], s.g_nodes[g1].status);
     }
 
     #[test]
