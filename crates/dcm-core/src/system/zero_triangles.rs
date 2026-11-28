@@ -781,8 +781,14 @@ impl<F: Application> System<F> {
     /// [`Self::centre_point_on_line`] joins to its centre. For each active COINCIDENT of a point of the group to a line
     /// L, the points of the unknown list with an active COINCIDENT to C (or to a node of its identity class) and an
     /// active COINCIDENT to L (or to a node of its identity class) go to the side of the centre on L
-    /// ([`intersection_side`]). The classes of the original can only join more points, thus two points on one side of
-    /// the graph are two points on one side of the classes. O(c·n·b) for c circles, n points, and b bonds.
+    /// ([`intersection_side`]). Points of one identity class (+144, more than 0) count one time. The classes of the
+    /// original can only join more points, thus two points on one side of the graph are two points on one side of the
+    /// classes. O(c·n·b) for c circles, n points, and b bonds.
+    ///
+    /// In the generated models (seeds 0 to 19999, size 30) the guard stops 2 COMSOL and 6 CAD models. Measured with
+    /// `gdb` (breakpoints on 0xa24080 and on the return of its make, 0xa242c4), the original makes an IDENTICAL in 7
+    /// of them (1 to 10 makes), and not in `cad_12224_30`. Without the rule of the identity classes, the guard stopped
+    /// 287 models, and the sampled ones had no make.
     ///
     /// Measured with `gdb` in the COMSOL model of the seed 1496 (size 30), whose tables are not complete: in the second
     /// pass of the rules (the abort 4201), the stack of `prune_excess_intersection_points` (0xa24080) holds the points
@@ -837,14 +843,18 @@ impl<F: Application> System<F> {
                     continue;
                 };
                 let centre = self.position_value(c);
-                let mut sides = [0; 2];
+                // The identities of the points of each side: an IDENTICAL of two points of one identity class makes
+                // no change, thus such points count one time.
+                let mut sides: [std::collections::HashSet<Result<i32, Id<GNode>>>; 2] = Default::default();
                 for &x in &points {
                     if on(x, c) && on(x, line) {
-                        sides[intersection_side(centre, self.position_value(x), direction)] += 1;
+                        let class = self.g_nodes[x].identity_class;
+                        let identity = if class > 0 { Ok(class) } else { Err(x) };
+                        sides[intersection_side(centre, self.position_value(x), direction)].insert(identity);
                     }
                 }
                 assert!(
-                    sides.iter().all(|&n| n < 2),
+                    sides.iter().all(|side| side.len() < 2),
                     "prune_excess_intersection_points (0xa24080) of two points or more on one side of the centre of \
                      a circle in strip_zero_circle_line_point_triangle (0xa3d260) with types tables that are not \
                      complete comes with task B.5, part t"
@@ -1127,6 +1137,19 @@ mod tests {
     #[test]
     fn two_points_on_the_two_sides_of_the_centre_pass_the_guard_of_the_graph() {
         let s = two_points_on_a_circle_and_a_line_of_its_centre([-1.0, 0.0]);
+        s.guard_circle_line_points_of_graph(s.main);
+    }
+
+    #[test]
+    fn two_points_of_one_identity_class_on_one_side_pass_the_guard_of_the_graph() {
+        let mut s = two_points_on_a_circle_and_a_line_of_its_centre([1.0, 0.0]);
+        let points: Vec<_> = crate::model::list::nodes_of(&s.g_nodes, &s.g_lists, s.partitions[s.main].unknown)
+            .into_iter()
+            .filter(|&g| s.geometry(g).kind == crate::model::kinds::GeometryKind::POINT)
+            .collect();
+        for g in points {
+            s.g_nodes[g].identity_class = 4;
+        }
         s.guard_circle_line_points_of_graph(s.main);
     }
 
