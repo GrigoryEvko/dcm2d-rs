@@ -483,7 +483,10 @@ impl<F: Application> System<F> {
             "the restart of prune_overconstrained after DCM2_pattern_diamonds (0x7e2030) comes with task B.4"
         );
         self.aborts(1)?;
-        self.guard_identical_pattern_diamonds(p);
+        assert!(
+            !self.identical_pattern_diamonds(p),
+            "the restart of prune_overconstrained after DCM2_identical_pattern_diamonds (0x7dfe80) comes with task B.4"
+        );
         // `DCM2_prune_implied_circle_on_curve(unknown_list, system_dimension_list)` (line 1232) after the first of the
         // four tests.
         self.aborts(1)?;

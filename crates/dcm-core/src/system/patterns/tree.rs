@@ -21,8 +21,7 @@ use super::super::System;
 use super::super::nodes::{DNode, GNode};
 use super::super::pattern_star::PATTERN_STAR_D;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
-use crate::model::list::nodes_of;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 
 /// Bit 0 of d +296: an identity bond.
 const D_IDENTITY: u32 = 1;
@@ -44,8 +43,17 @@ pub(crate) struct TreeNode {
     sign: Option<i32>,
 }
 
-/// A `DCM2_pattern_tree` with the arguments `(pattern, true, true, false, null)`, as `DCM2_pattern_diamonds` (0x7e2030)
-/// makes it.
+/// The filter of a pattern tree (+88): a function of the geometry type of a g node. A node that the filter rejects does
+/// not go into the tree.
+pub(crate) type TreeFilter = fn(GeometryKind) -> bool;
+
+/// `only_points(g)` (0x7c11a0 and 0x362c10): the geometry type 0. O(1).
+pub(crate) fn only_points(kind: GeometryKind) -> bool {
+    kind == GeometryKind::POINT
+}
+
+/// A `DCM2_pattern_tree` with the arguments `(pattern, true, true, false, filter)`, as `DCM2_pattern_diamonds`
+/// (0x7e2030) makes it with no filter, and `DCM2_identical_pattern_diamonds` (0x7dfe80) with [`only_points`].
 ///
 /// The hash table at +64 has the identity class (+144) of a g node as its key. An insert goes to the head of its
 /// bucket. Thus `find` gives the last node with the key, because the port has no resize (refer to [`Self::insert`]).
@@ -53,6 +61,8 @@ pub(crate) struct TreeNode {
 pub(crate) struct PatternTree {
     /// The pattern node (+0)
     pub(crate) pattern: Id<GNode>,
+    /// The filter (+88), or `None` for a tree with no filter
+    filter: Option<TreeFilter>,
     /// The nodes in the sequence of the list from the head (+8)
     pub(crate) nodes: Vec<TreeNode>,
     /// The hash table (+64): for each key, the indices of its nodes in the sequence of the inserts
@@ -83,6 +93,17 @@ impl PatternTree {
         }
         let (a, b) = (self.find(ca)?, self.find(cb)?);
         (a.root == b.root).then(|| b.mult.wrapping_sub(a.mult))
+    }
+
+    /// `DCM2_pattern_tree::contains(g)` (0x7fe150) with the identity class `class` of g: the hash table has a node for
+    /// the key. O(1).
+    pub(crate) fn contains(&self, class: i32) -> bool {
+        self.find(class).is_some()
+    }
+
+    /// `true` if the filter of the tree takes a node of the type `kind`, or if the tree has no filter. O(1).
+    fn takes(&self, kind: GeometryKind) -> bool {
+        self.filter.is_none_or(|filter| filter(kind))
     }
 
     /// The alignment sign (+44) of the node of the key `class`. O(1).
@@ -132,25 +153,38 @@ fn sign_product(a: Option<i32>, b: Option<i32>) -> Option<i32> {
 type Neighbour = (Id<GNode>, i32, Option<i32>);
 
 impl<F: Application> System<F> {
-    /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, null)` (0x800080) with `generate` (0x7ffef0).
-    /// O(n + b) for the n nodes and b bonds of the trees.
-    ///
-    /// For each bond of the full bond list of `pattern` (+168, from the head) with a d node of the type 42, the star d
-    /// node must be a valid pattern (slot 304 `active_centre_component` and slot 303 `active_angle_component`). Then
-    /// the gact of the star gets `add_tree` if it is not in a tree. The goth then gets the same test.
+    /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, null)` (0x800080) with `generate` (0x7ffef0):
+    /// [`Self::pattern_tree_with`] with no filter. O(n + b) for the n nodes and b bonds of the trees.
     ///
     /// # Panics
     ///
-    /// For a goth that is not in a tree after the tree of its gact: no scenario gives it (task B.4).
+    /// As [`Self::pattern_tree_with`].
     pub(crate) fn pattern_tree(&self, pattern: Id<GNode>) -> PatternTree {
+        self.pattern_tree_with(pattern, None)
+    }
+
+    /// `DCM2_pattern_tree::DCM2_pattern_tree(pattern, true, true, false, filter)` (0x800080) with `generate`
+    /// (0x7ffef0). O(n + b) for the n nodes and b bonds of the trees.
+    ///
+    /// For each active bond of `pattern` (the first bonds of the full bond list +168, as many as its active count +16)
+    /// with a d node of the type 42, the star d node must be a valid pattern (slot 304 `active_centre_component` and
+    /// slot 303 `active_angle_component`), and the filter must take the gact of the star. Then the gact gets
+    /// `add_tree` if it is not in a tree. If the filter also takes the goth, the goth then gets the same test.
+    ///
+    /// # Panics
+    ///
+    /// For a goth that the filter takes and that is not in a tree after the tree of its gact: no scenario gives it
+    /// (task B.4).
+    pub(crate) fn pattern_tree_with(&self, pattern: Id<GNode>, filter: Option<TreeFilter>) -> PatternTree {
         let mut tree = PatternTree {
             pattern,
+            filter,
             nodes: Vec::new(),
             table: HashMap::new(),
             in_tree: HashSet::new(),
             pushed: HashSet::new(),
         };
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[pattern].bonds) {
+        for h in self.active_bonds(pattern) {
             let d = self.bonds[h].d_node;
             if !self.valid_tree_pattern(d) {
                 continue;
@@ -159,11 +193,15 @@ impl<F: Application> System<F> {
                 .pattern_star_of_d(d)
                 .expect("a d node of the type 42 is a star d node of a pattern star");
             let gact = self.gact_node(star);
+            if !tree.takes(self.geometry(gact).kind) {
+                continue;
+            }
             if !tree.in_tree.contains(&gact) {
                 self.add_tree(&mut tree, gact);
             }
+            let goth = self.goth_node(star);
             assert!(
-                tree.in_tree.contains(&self.goth_node(star)),
+                !tree.takes(self.geometry(goth).kind) || tree.in_tree.contains(&goth),
                 "add_tree (0x7ff730) of the goth of a pattern star in DCM2_pattern_tree::generate (0x7ffef0) comes with \
                  task B.4"
             );
@@ -209,13 +247,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::push_identicals(flagged)` (0x5ef0b0): put `g` into `set`, and through each identity bond (bit 0
-    /// of d +296) of the full bond list (+168), each other node that is not in `set` in the same way. O(n + b) in the
-    /// identicals.
+    /// of d +296) of the active bonds of `g` (the first bonds of the full bond list +168, as many as its active count
+    /// +16), each other node that is not in `set` in the same way. O(n + b) in the identicals.
     fn push_identicals(&self, g: Id<GNode>, set: &mut HashSet<Id<GNode>>) {
         if !set.insert(g) {
             return;
         }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY != 0 {
                 self.push_identicals(self.other_node(h), set);
             }
@@ -225,7 +263,7 @@ impl<F: Application> System<F> {
     /// `DCM2_pattern_tree::collect_neighbours(g, nodes, mults, signs)` (0x7fe710) of a tree with no filter and the
     /// byte +82 clear: the neighbours of `g` in the sequence of the pushes. O(b) in the bonds of `g`.
     ///
-    /// For each bond of the full bond list of `g` (+168, from the head):
+    /// For each active bond of `g` (the first bonds of the full bond list +168, as many as its active count +16):
     ///
     /// - An identity bond (bit 0 of d +296): the other node, the step 0, and `parallel_alignment_sign(g, other)`.
     /// - A PARALLEL with slot 113 of `g` (`angle_only`): a named panic.
@@ -233,18 +271,19 @@ impl<F: Application> System<F> {
     ///   the partner (`star_partner`), the step slot 293 (`pattern_multiplier(g, partner)`, the call at 0x7feaaa reads
     ///   the partner in rdx), and the sign −1 for the root 2 or 4 of the PATTERNED d node (+560 of the star), else 1.
     ///
-    /// A neighbour must also be new in the set +56 (`DCM2_flagged_nodes_base::push`).
+    /// The filter of the tree must take a neighbour, and a neighbour must also be new in the set +56
+    /// (`DCM2_flagged_nodes_base::push`).
     ///
     /// # Panics
     ///
     /// For a PARALLEL of a node with `angle_only`: no scenario gives it (task B.4).
     fn tree_neighbours(&self, tree: &mut PatternTree, g: Id<GNode>) -> Vec<Neighbour> {
         let mut out = Vec::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
             if self.d_nodes[d].flags & D_IDENTITY != 0 {
                 let other = self.other_node(h);
-                if tree.pushed.insert(other) {
+                if tree.takes(self.geometry(other).kind) && tree.pushed.insert(other) {
                     out.push((other, 0, self.tree_alignment_sign(g)));
                 }
                 continue;
@@ -263,7 +302,7 @@ impl<F: Application> System<F> {
             let partner = self
                 .star_partner_of(star, self.bonds[h].g_node)
                 .expect("an end of a pattern star has a partner (slot 277)");
-            if !tree.pushed.insert(partner) {
+            if !tree.takes(self.geometry(partner).kind) || !tree.pushed.insert(partner) {
                 continue;
             }
             let origin = self

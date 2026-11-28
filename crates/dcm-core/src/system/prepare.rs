@@ -888,6 +888,14 @@ impl<F: Application> System<F> {
             } else if node.symmetric_pair.is_some() {
                 // Slot 55 of a symmetric pair (0xae24c0) gives 1, thus slot 37 erases it (0xae2560).
                 self.erase_symmetric_pair(g);
+            } else if system && self.geometry(g).app.is_null() && self.g_nodes[g].pattern.is_some() {
+                // The internal linear pattern node of a directed distance with a dd alignment
+                // (`add_pattern_constraints`, 0x3bdbb0). Its erase is not measured: slot 21 and slot 44 (`on_erase`) of
+                // `DCM2_pattern_node`, its radius bond list (+176), and its directed r node.
+                panic!(
+                    "the erase of the internal pattern node of a directed distance (DCM2_pattern_node::erase, slot 21) in \
+                     clean_up (0x5fb440) comes with task B.4 (part t)"
+                );
             } else if system && self.geometry(g).app.is_null() {
                 // The only other internal node of the port with no application pointer: a drag partner. The bit 21
                 // of +488 is not a test, because `set_partner(null)` and `initialise` clear it.

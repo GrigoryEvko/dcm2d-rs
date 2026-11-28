@@ -96,7 +96,8 @@ impl<F: Application> System<F> {
     /// - Slot 316 (`part_parent`) gives the node itself. Thus a part child sends no transform.
     /// - The type (+24) is not 16 or 17 (the linear and the circular pattern, the test at 0x5dec04). Thus a pattern
     ///   node sends no transform, also if the solve turned it (`cad_7895_30`, measured with `gdb`: the original calls
-    ///   `DCM2_gm_apply_transform` for the types 0 and 1 only).
+    ///   `DCM2_gm_apply_transform` for the types 0 and 1 only). A second measurement in the CAD seed 16929 gives no call
+    ///   for a geometry of the type 16.
     fn apply_transform_output(&self, node: Id<GNode>) {
         let g = &self.g_nodes[node];
         let kind = self.geometries[g.geometry].kind;

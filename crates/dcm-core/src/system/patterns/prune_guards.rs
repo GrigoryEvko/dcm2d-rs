@@ -8,7 +8,7 @@
 //! A guard can stop also where the original does not act, because it does not do the last tests of the rule. Measured
 //! with `gdb`, the seven pattern rules have 223 calls in `x2_comsol_pattern` with the result 0, and no d node or g node
 //! is made, erased, or pruned in them (the calls include the returns at the entry tests). `DCM2_pattern_diamonds`
-//! (0x7e2030) has its port in `diamonds.rs`.
+//! (0x7e2030) has its port in `diamonds.rs`, and `DCM2_identical_pattern_diamonds` (0x7dfe80) in `identical.rs`.
 
 use dcm_frustum::app::Application;
 
@@ -23,15 +23,16 @@ use crate::model::list::nodes_of;
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
 
 impl<F: Application> System<F> {
-    /// The pattern nodes (the types 16 and 17) of `unknown_list` with the d nodes of the type 42 of their bond lists
-    /// (the walk of all bonds, from the head). O(n + b).
+    /// The pattern nodes (the types 16 and 17) of `unknown_list` with the d nodes of the type 42 of their active bonds:
+    /// the first bonds of the full bond list (+168), as many as its active count (+16), as `DCM2_imply_identical_patterns`
+    /// (0x7ea9a0, decompiled lines 234 thru 246) reads them. O(n + b).
     fn pattern_star_d_nodes(&self, p: Id<Partition>) -> Vec<(Id<GNode>, Id<DNode>)> {
         let unknown = self.partitions[p].unknown;
         nodes_of(&self.g_nodes, &self.g_lists, unknown)
             .into_iter()
             .filter(|&g| self.is_pattern_node(g))
             .flat_map(|g| {
-                nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+                self.active_bonds(g)
                     .into_iter()
                     .map(|h| self.bonds[h].d_node)
                     .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)
@@ -113,31 +114,6 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
-    }
-
-    /// The guard of `DCM2_identical_pattern_diamonds(unknown_list, patterned)` (0x7dfe80, decompiled line 1226 of
-    /// `prune_overconstrained`). O(n).
-    ///
-    /// The rule returns 0 at once if the count of the PATTERNED constraints is 1 or less. Else it collects the linear
-    /// and the circular pattern nodes of `unknown_list`, and compares each pair of the same type.
-    ///
-    /// # Panics
-    ///
-    /// For two PATTERNED constraints and two pattern nodes of the same type: task B.4.
-    pub(crate) fn guard_identical_pattern_diamonds(&self, p: Id<Partition>) {
-        let partition = &self.partitions[p];
-        if partition.global_data.patterned <= 1 {
-            return;
-        }
-        let kinds: Vec<GeometryKind> = nodes_of(&self.g_nodes, &self.g_lists, partition.unknown)
-            .into_iter()
-            .map(|g| self.geometry(g).kind)
-            .collect();
-        let count = |kind| kinds.iter().filter(|&&k| k == kind).count();
-        assert!(
-            count(GeometryKind::LINEAR_PATTERN) <= 1 && count(GeometryKind::CIRCULAR_PATTERN) <= 1,
-            "DCM2_identical_pattern_diamonds (0x7dfe80) comes with task B.4"
-        );
     }
 
     /// The guard of `DCM2_pattern_implies_coincident(unknown_list, list)` (0x7efb70). The decompiled line 1255 of
@@ -372,7 +348,7 @@ pub(super) mod tests {
     fn no_guard_stops_for_one_patterned_constraint_between_two_points() {
         let (s, _, d) = points();
         let main = s.main;
-        s.guard_identical_pattern_diamonds(main);
+        assert!(!s.identical_pattern_diamonds(main));
         s.guard_pattern_implies_coincident(main);
         s.guard_imply_identical_patterns(main);
         s.guard_symmetry_implies_pattern(main);
@@ -380,18 +356,6 @@ pub(super) mod tests {
         for x in star_d_nodes(&s, d) {
             s.guard_pattern_identical(x);
         }
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_identical_pattern_diamonds (0x7dfe80)")]
-    fn the_identical_pattern_diamonds_stop_at_two_linear_patterns() {
-        let (mut s, g, _) = points();
-        s.add_pattern(AppPtr::from_addr(11), g[0])
-            .expect("a second linear pattern");
-        s.guard_identical_pattern_diamonds(s.main);
-        let main = s.main;
-        s.partitions[main].global_data.patterned = 2;
-        s.guard_identical_pattern_diamonds(main);
     }
 
     #[test]
