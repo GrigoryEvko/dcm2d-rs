@@ -22,7 +22,7 @@
 use dcm_frustum::app::Application;
 
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::nodes::{Bond, DNode};
 use crate::system::{Partition, System};
@@ -31,10 +31,17 @@ use crate::system::{Partition, System};
 const AXIS_SYMMETRY: i32 = 41;
 /// The internal type 42: the star d node of a pattern star that `prune_patterns` (0xa59200) reads
 const PATTERN_STAR_D: i32 = 42;
+/// The internal type 40 (`SYMMETRY`): the star d node of a symmetry star on an end
+const SYMMETRY_D: i32 = 40;
+/// The geometry type of a linear pattern node (16)
+const LINEAR_PATTERN: i32 = 16;
 /// The geometry type of a spline (5)
 const SPLINE: i32 = 5;
 /// The geometry type of a conic (6)
 const CONIC: i32 = 6;
+/// The index of the table that `prune_self_sym_spline_tans` reads: the pointer +64 of the types tables (the tables
+/// start at +16), the mask 0x4001
+const SPLINE_SHAPE_TABLE: usize = 6;
 
 impl<F: Application> System<F> {
     /// The active type 41 d nodes of `list`, in its sequence. A d node is active if its first bond is not passive
@@ -113,40 +120,73 @@ impl<F: Application> System<F> {
     }
 
     /// The guard of `prune_self_sym_spline_tans(system)` (0xa52d40, the calls at 0xa8134b and 0xa815b5). The function
-    /// returns 0 without `use_type_classes`. Else its body needs a SYMMETRIC count (global data +52) more than 1, and
-    /// it reads the type classes of the types table of the global data (+272, the index +216) for a class whose
-    /// simplest node is a spline that `can_be_self_symmetric`. A partition with no spline (+28 is 0) has no such
-    /// class. In the measured calls, the body stops after the two option reads. O(1).
+    /// returns 0 without `use_type_classes`. Else its body needs a SYMMETRIC count (global data +52) more than 1. Then
+    /// it reads the classes of the table +64 of the types tables of the global data (+272 + 8·tt, with tt the dword
+    /// +216): the table of the index 6. For a class that is not empty and has no contradiction, slot 52 of the node
+    /// data of `simplest_node` tells if it is a spline. Only a spline goes on to `can_be_self_symmetric` and the rule.
+    /// The simplest node is a member of the class, thus the guard reads all members. O(k) for k members.
+    ///
+    /// Measured with `gdb`: in `x2_comsol_mirror` the body stops after the two option reads. In the generated CAD
+    /// models of the seeds 475, 1430, and 8749 (a SYMMETRIC count 3 and a spline), the loop reads 15 to 18 classes,
+    /// and slot 52 gives 0 for each. The port does not make all type classes of these models, thus the guard stops
+    /// there at the check of `tables_of`.
     ///
     /// # Panics
     ///
-    /// With a SYMMETRIC count more than 1 and a spline: the rule comes with task B.4.
+    /// For a class of the table 6 with a spline member: the rule comes with task B.4. Also as
+    /// `TypeClasses::tables_of` for incomplete classes.
     pub(in crate::system) fn guard_self_sym_spline_tans(&self, p: Id<Partition>) {
         let gd = &self.partitions[p].global_data;
-        assert!(
-            !(self.use_type_classes() && gd.symmetric > 1 && gd.splines != 0),
-            "prune_self_sym_spline_tans (0xa52d40) with splines comes with task B.4"
-        );
+        // With no spline in the partition (+28 is 0), no class has a spline member.
+        if !self.use_type_classes() || gd.symmetric <= 1 || gd.splines == 0 {
+            return;
+        }
+        let tt = u8::try_from(gd.types_table).expect("the types table index is 0 or 1");
+        let tables = self.type_classes.tables_of(p, tt);
+        for &c in &tables.classes[SPLINE_SHAPE_TABLE] {
+            let class = self.type_classes.class(c);
+            let spline = class
+                .members
+                .iter()
+                .any(|&g| self.geometry(g).kind == GeometryKind(SPLINE));
+            assert!(
+                class.members.is_empty() || class.includes_contradiction() || !spline,
+                "prune_self_sym_spline_tans (0xa52d40) of a class with a spline comes with task B.4"
+            );
+        }
     }
 
     /// The guard of `prune_patterns(local, gd)` (0xa59200, the calls at 0xa8135e, 0xa8150c, and 0xa815d0). The
-    /// function returns 0 if the PATTERNED count (global data +80) is 0. Else its body reads each active d node of the
-    /// type 42 of the local list. O(d).
+    /// function returns 0 if the PATTERNED count (global data +80) is 0. Else, for each active d node of the type 42
+    /// of the local list, it puts a flag on its pattern star (slot 291). Only for a linear pattern node (slot 290, the
+    /// geometry type 16) does it read on: slot 293 of gact and goth, and the active SYMMETRY bonds (the type 40) of
+    /// gact, which can find a pair to prune. O(d·b).
     ///
     /// # Panics
     ///
-    /// For such a d node: the rule comes with task B.4.
+    /// For an active type 42 d node of a linear pattern with an active SYMMETRY bond on gact: the rule comes with task
+    /// B.4.
     pub(in crate::system) fn guard_prune_patterns(&self, p: Id<Partition>, local: &[Id<DNode>]) {
         if self.partitions[p].global_data.patterned == 0 {
             return;
         }
-        let star = local
-            .iter()
-            .any(|&d| self.d_nodes[d].kind.0 == PATTERN_STAR_D && !self.bonds[self.d_nodes[d].bonds[0]].passive);
-        assert!(
-            !star,
-            "prune_patterns (0xa59200) of an active pattern star d node comes with task B.4"
-        );
+        for &d in local {
+            if self.d_nodes[d].kind.0 != PATTERN_STAR_D || self.bonds[self.d_nodes[d].bonds[0]].passive {
+                continue;
+            }
+            let star = self
+                .star_of_d(d)
+                .expect("a type 42 d node is a star d node of a pattern star");
+            if self.geometry(self.star_third_node(star)).kind != GeometryKind(LINEAR_PATTERN) {
+                continue;
+            }
+            let mut bonds = Vec::new();
+            self.store_active_bonds_of_kind(self.gact_node(star), ConstraintKind(SYMMETRY_D), None, &mut bonds);
+            assert!(
+                bonds.is_empty(),
+                "prune_patterns (0xa59200) of a linear pattern with a symmetric end comes with task B.4"
+            );
+        }
     }
 
     /// The guard of `prune_directed_distance_patterns(list)` (0xa51260, the calls at 0xa8136e and 0xa81528) with the

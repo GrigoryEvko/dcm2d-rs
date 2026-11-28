@@ -7,8 +7,8 @@
 //! from its tail. The rules of the function before the loop (`prune_spline_symmetries`, `DCM2_prune_spline_sym_sym`,
 //! `prune_symmetry_concentric_to_conic`) and after `prune_simple_constraints` (the rules of the type 41 d nodes, the
 //! pattern rules, `prune_symmetries`, `DCM2_prune_centre_part_symmetries`, `prune_extra_sym_case_1`, and
-//! `prune_misc_case_14`) have no port. The measure of task B.4, part u, sees no change from them in
-//! `x2_comsol_mirror` and `b4_comsol`. The caller does not read the result.
+//! `prune_misc_case_14`) are in the modules `symmetry_prune_rules`, `symmetry_self_rules`, and `symmetry_sym_sym`,
+//! with their measured paths and a named panic where a body can act. The caller does not read the result.
 //!
 //! # The path of `x2_comsol_mirror` (measured with `gdb`)
 //!
