@@ -638,6 +638,11 @@ pub fn spline_point_turning_points(
 ///
 /// Measured with `gdb` in `b3_comsol_spline` and `x2_comsol_spline`: e = 0.0, the target 0.0, and the result 1.
 ///
+/// Open: in `DCM2_dm_update_help_points` (0x395280) of step 168 of `x2_comsol_spline`, `gdb` measured for a spline
+/// and a point `help_parameter` with the bit 0 at 1, `DCM2_get_dimension_points` 3, and no `DCM2_dm_help_point` and
+/// no turning point. This function takes the label 42 (the turning point) in each case. The logs agree, but the path
+/// with the bit 0 at 1 (refer to [`point_spline_dimension_points`]) is not ported for this order.
+///
 /// # Panics
 ///
 /// With no agreement: the type bit 0x20 of a spline is in the mask 0xD0070, thus `check_ends` (task B.3) runs. Also
@@ -730,7 +735,9 @@ pub fn point_spline_dimension_points(
 /// two help points. If L > |e − target|, the result is 1. The two types have no radius (the mask 0x404), thus if L >
 /// |−e − target|, the result is −1. Each compare is `comisd` with `ja`: a NaN does not agree.
 ///
-/// `gdb` measured the call of [`point_spline_dimension_points`]: the result 1, and m = 0 in `DCM2_dm_distance`.
+/// `gdb` measured the call of [`point_spline_dimension_points`] from `DCM2_dm_distance` (the result 1, and m = 0) and
+/// from `DCM2_dm_update_help_points` (0x395280) in step 168 of `x2_comsol_spline`: `help_parameter` with the bit 0 at
+/// 1, the result 3, and the correction 1, with no `DCM2_dm_help_point` and no turning point.
 ///
 /// # Panics
 ///

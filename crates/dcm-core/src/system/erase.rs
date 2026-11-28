@@ -164,7 +164,8 @@ impl<F: Application> System<F> {
     /// points and the condition points of a spline, the spline of such a point, and the pattern nodes of a reference.
     /// The list +192 is empty in the port (refer to `erase_g_node`). `gdb` measured `isolated` in the 35
     /// erases of `x2_comsol_spline`: 0 for each spline (bonds of the internal d nodes) and for each point with a bond,
-    /// 1 for each other point after the erase of its spline.
+    /// 1 for each other point after the erase of its spline. No measured erase had application g links and no bond,
+    /// thus the test of the origins comes from reading.
     #[must_use]
     pub fn isolated(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];

@@ -15,12 +15,14 @@
 //! `gdb` measured the 35 erases of `x2_comsol_spline`: seven `INTERP` splines with four `G_COI` conditions each, and
 //! after each spline its four condition points.
 //!
-//! - The spline: `isolated` (0x603c50) gives 0, and the reset of `erase_node` (0x642642) erases the 10 internal d
-//!   nodes of the spline (`clean_up_nodes`, 0x640931). Then `DCM2_g_node::erase`, and `on_erase_g_node` from its first
-//!   call (the return address 0x5fb5c4). `clear_arrays(null)` reads 4 control points (+328) with no g node and 4
-//!   conditions (+344): 8 calls of `remove_application_g_node` (slot 155), for each condition in the list sequence
-//!   the spline loses the point, then the point loses the spline. Then the four `DCM2_ic_node::erase` (0x626db0) from
-//!   the head, each with null at +112 and +120. The spline sends only `erased_node(0, spline)`.
+//! - The spline: `isolated` (0x603c50) gives 0, and the reset of `erase_node` (0x642642) erases the internal d nodes
+//!   of the spline (`clean_up_nodes`, 0x640931; 10 d nodes in step 68). Then `DCM2_g_node::erase`, and
+//!   `on_erase_g_node` from its first call (the return address 0x5fb5c4). `clear_arrays(null)` reads 4 control points
+//!   (+328) with no g node and 4 conditions (+344): 8 calls of `remove_application_g_node` (slot 155), for each
+//!   condition in the list sequence the spline loses the point, then the point loses the spline. Then the four
+//!   `DCM2_ic_node::erase` (0x626db0) from the head, each with null at +112 and +120. In step 68 the spline sends only
+//!   `erased_node(0, spline)`. The splines of the later erases still have the bonds of their application d nodes
+//!   (for example the COINCIDENT 31) when `DCM2_g_node::erase` runs.
 //! - The point: `on_erase` (0x98cd00) has no call, because the spline went first. A point with no bond is isolated.
 
 use dcm_frustum::app::Application;
