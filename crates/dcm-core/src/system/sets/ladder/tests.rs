@@ -175,6 +175,47 @@ fn the_ladder_bonds_count_the_external_bonds_of_the_two_points() {
     );
 }
 
+/// The system of [`ladder_system`] without the DISTANCE 13: the two points have two external bonds, the two ends of
+/// the DISTANCE 10. The result is the system and the three g nodes.
+fn two_external_bonds() -> (System<TestApp>, Vec<Id<GNode>>) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Point([0.5, 1.0]));
+    s.app.shapes.insert(2, Shape::Point([1.0, -1.5]));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.dimensions.insert(10, (DType::Distance, 4.0));
+    s.app.dimensions.insert(11, (DType::Symmetric, 0.0));
+    let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+    let symmetric = s
+        .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+        .expect("two points and an axis");
+    s.fix(g[2]);
+    s.prepare_symmetric_for_resolve(symmetric, true);
+    (s, g)
+}
+
+#[test]
+fn two_external_bonds_with_a_partner_that_is_not_equivalent_give_zero() {
+    let (s, g) = two_external_bonds();
+    let (externals, ladders) = s.get_ladder_resolved_set_bonds(g[1], 1, 0);
+    assert_eq!((externals.len(), ladders.len()), (2, 1));
+    assert_eq!(
+        s.ladder_resolved_set_resolvable(g[1], 0, 1),
+        0,
+        "the concentric class 0 is not an equivalence"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "ladder_resolved_set_resolvable with two external bonds and an equivalent star partner (0x920002)"
+)]
+fn an_equivalent_star_partner_stops_by_name() {
+    let (mut s, g) = two_external_bonds();
+    s.g_nodes[g[0]].classes[1] = 5;
+    let _ = s.ladder_resolved_set_resolvable(g[1], 0, 1);
+}
+
 #[test]
 fn the_end_of_the_chain_stops_when_the_count_is_more_than_two() {
     let (s, g, _) = ladder_system();

@@ -387,7 +387,7 @@ impl<F: Application> System<F> {
     ///
     /// For two COINCIDENT bonds from a point to a line: `DCM2_g_node::parallel` and `fixed_direction` come with task
     /// B.4.
-    fn pair_coupled_angles(&self, stack: &[Id<Bond>]) -> bool {
+    pub(crate) fn pair_coupled_angles(&self, stack: &[Id<Bond>]) -> bool {
         let point_on_line = stack
             .iter()
             .filter(|&&h| {
