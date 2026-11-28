@@ -842,13 +842,21 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::erase` (slot 21, 0x414e70) of a between-fixed d node. O(bonds of the two g nodes).
     ///
-    /// The node is a system node, thus no `erased_node` callback occurs. The bond of g2 goes first, then the bond of
-    /// g1 (`DCM2_h_node::erase`, 0x61e200): each one subtracts 1 from the count of all bonds (+20) of its list, and
+    /// The node is a system node, thus no `erased_node` callback occurs. A PARAMETER_VALUE d node first releases its
+    /// p node (`release_parameter_value_p_node`, `system/p_node.rs`). The bond of g2 goes first, then the bond of
+    /// g1 (`DCM2_h_node::erase`, 0x61e200): the p node of the bond (+88) gets slot 21 (`erase_p_node`), the t node
+    /// (+80) has no port, and each bond subtracts 1 from the count of all bonds (+20) of its list, and
     /// an active bond (h +52 = 0, 0x61e253) also from the active count (+16). Then the bond leaves the list, and the
     /// d node leaves its list. The counter of the creation numbers does not change.
     pub(crate) fn erase_between_fixed(&mut self, d: Id<DNode>) {
+        let _ = self.release_parameter_value_p_node(d);
         let [h1, h2] = self.d_nodes[d].bonds;
         for h in [h2, h1] {
+            // Slot 21 of the p node of the bond (h +88). Measured with gdb in the reset of b3_comsol_spline: the
+            // second bond of each implied COINCIDENT of a clamped spline end erases its p node.
+            if let Some(&p) = self.p_nodes.by_bond.get(&h) {
+                self.erase_p_node(p);
+            }
             let g = self.bonds[h].g_node;
             let passive = self.bonds[h].passive;
             let counts = &mut self.g_nodes[g].bond_counts.0;

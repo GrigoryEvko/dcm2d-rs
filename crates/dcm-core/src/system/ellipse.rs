@@ -196,18 +196,18 @@ impl<F: Application> System<F> {
     /// 1. No such end: no change.
     /// 2. The readout bit of the data (the flag 0x40 of +122): [`Self::update_readout_help_points`].
     /// 3. Two geometries with a help vector (a point, a line, or a circle): [`Self::update_vector_help_points`].
-    /// 4. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2
-    ///    ([`crate::construct::ellipse::point_ellipse_correct_dimension_points`]). A result other than 0 goes to step 5.
-    /// 5. For each such end: `unlock_for_compute` (+32 of the help object = 0), then `set_help_point`. Unless +28 is 1,
-    ///    slot 28 of the help parameter (`set_value(DCM2_help_point *)`, 0x61aac0) writes `set_value(t)` with t =
-    ///    `parameter(true)` of h, with no map into the limits.
+    /// 4. Else, with `a1`: `DCM2_correct_dimension_points` with the target a2 gives the help points h1 and h2. A point
+    ///    and an ellipse use [`crate::construct::ellipse::point_ellipse_correct_dimension_points`], and a spline and a
+    ///    point use [`crate::construct::spline_root::spline_point_correct_dimension_points`]. A result other than 0
+    ///    goes to step 5.
+    /// 5. For each such end: [`Self::set_end_help_parameter`].
     ///
     /// # Panics
     ///
     /// For `a1` = `false` (`failed_dimension_points`, task B.3), for an end that is not a help vector and not the help
-    /// parameter of an ellipse at end 1 of a point and an ellipse (task B.3), and for the panics of
-    /// [`Self::update_readout_help_points`], [`Self::update_vector_help_points`], and
-    /// [`crate::construct::ellipse::point_ellipse_correct_dimension_points`].
+    /// parameter of an ellipse at end 1 of a point and an ellipse or of a spline at end 0 of a spline and a point (task
+    /// B.3), and for the panics of [`Self::update_readout_help_points`], [`Self::update_vector_help_points`], and the
+    /// two `correct_dimension_points` functions.
     pub(crate) fn update_help_data(&mut self, d: Id<DNode>, a1: bool, a2: f64) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
@@ -232,31 +232,60 @@ impl<F: Application> System<F> {
             self.update_vector_help_points(d, available, a2);
             return;
         }
+        use crate::model::kinds::GeometryKind;
         let (bg1, bg2) = (self.bond_geometry(g1), self.bond_geometry(g2));
-        let point_ellipse = bg1.kind == crate::model::kinds::GeometryKind::POINT
-            && bg2.kind == crate::model::kinds::GeometryKind::ELLIPSE
+        let point_ellipse = bg1.kind == GeometryKind::POINT
+            && bg2.kind == GeometryKind::ELLIPSE
             && available == [false, true]
             && data.parameters[1].is_some();
-        assert!(
-            point_ellipse,
-            "DCM2_dm_update_help_points (0x395280) of the types {} and {} comes with task B.3",
-            bg1.kind.0, bg2.kind.0
-        );
-        let view = self.bond_globals().view;
-        let linear = self.globals.resolutions.linear;
-        let (result, help) =
-            crate::construct::ellipse::point_ellipse_correct_dimension_points(&bg1, &bg2, &data, a2, &view, linear);
+        let spline_point = bg1.kind == GeometryKind::SPLINE
+            && bg2.kind == GeometryKind::POINT
+            && available == [true, false]
+            && data.parameters[0].is_some();
+        let (end, result, help) = if point_ellipse {
+            let view = self.bond_globals().view;
+            let linear = self.globals.resolutions.linear;
+            let (result, help) =
+                crate::construct::ellipse::point_ellipse_correct_dimension_points(&bg1, &bg2, &data, a2, &view, linear);
+            (1, result, help)
+        } else if spline_point {
+            let globals = self.bond_globals();
+            let (result, help) =
+                crate::construct::spline_root::spline_point_correct_dimension_points(&bg1, &bg2, &data, a2, &globals);
+            (0, result, help)
+        } else {
+            panic!(
+                "DCM2_dm_update_help_points (0x395280) of the types {} and {} comes with task B.3",
+                bg1.kind.0, bg2.kind.0
+            )
+        };
         assert!(
             result != 0,
             "DCM2_get_improved_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
         );
+        self.set_end_help_parameter(d, end, &help);
+    }
+
+    /// The write of one end in `DCM2_dm_update_help_points` (0x395280, the decompiled lines 70 to 79):
+    /// `DCM2_dimension_data::unlock_for_compute(end)` (0x386470) writes 0 into +32 of the help object, then
+    /// `DCM2_dimension_data::set_help_point(g, h)` (0x3864e0) calls `DCM2_dim_end::set_help_point` (0x389850). Unless
+    /// +28 or +32 is 1, slot 28 of the help parameter (`set_value(DCM2_help_point *)`, 0x61aac0) writes `set_value(t)`
+    /// with t = `parameter(true)` of `help`, with no map into the limits. O(1).
+    ///
+    /// Measured with `gdb` in `x2_comsol_spline`: a locked end (+28 = 1) does not change, and an end with +28 = 0 gets
+    /// the reset state 2.
+    ///
+    /// # Panics
+    ///
+    /// If the end `end` has no help parameter.
+    fn set_end_help_parameter(&mut self, d: Id<DNode>, end: usize, help: &crate::model::help_parameter::HelpParameter) {
         let state = self.globals.apply_state;
-        let Some(end) = self.d_nodes[d].data.parameters[1].as_mut() else {
-            unreachable!("end 1 has a help parameter")
+        let Some(e) = self.d_nodes[d].data.parameters[end].as_mut() else {
+            panic!("DCM2_dimension_data::set_help_point (0x3864e0) of an end with no help parameter")
         };
-        end.help.dword_32 = 0;
-        if end.help.dword_28 != 1 {
-            end.help.set_value(state, help.parameter(state, true));
+        e.help.dword_32 = 0;
+        if e.help.dword_28 != 1 {
+            e.help.set_value(state, help.parameter(state, true));
         }
     }
 

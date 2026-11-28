@@ -1243,10 +1243,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. The selector (+2820) gets `last`. The globals byte +248 is 1 (the default), thus the transforms of the
     ///    nodes that fail stay.
-    /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. The slice has no spline, conic, or
-    ///    parametric curve to regenerate or store. `fix_inverted_roots` on the dimension list and the system
-    ///    dimension list. Then each node of the resolved list for which slot 124 (`numerical_g_node`) is not null
-    ///    gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
+    /// 2. `process_statuses(0, 1, 1, 1)`, then `set_last_apply_transforms(state)`. Then the regenerate and the store of
+    ///    the splines (`tidy_up_regenerate` in `system/spline_regenerate.rs`). `fix_inverted_roots` on the dimension
+    ///    list and the system dimension list. Then each node of the resolved list for which slot 124
+    ///    (`numerical_g_node`) is not null gives its subdiagram to [`crate::numeric::subdiagram::Subdiagram::restore_num_occ_statuses`].
     /// 3. `process_statuses(1)` and `process_statuses(2)` while the result is `true` or `post_solve_satisfied` is
     ///    `false`. Option 17201 with `verify_support_statuses` and `post_solve_satisfied` false gives
     ///    `process_statuses(3)`. [`Self::post_solve_satisfied`] gives `false` only for a node that is not satisfied.
@@ -1273,6 +1273,7 @@ impl<F: Application> System<F> {
         self.partitions[p].selector = last;
         let mut again = self.process_statuses(p, 0);
         self.globals.last_apply_state = self.globals.apply_state;
+        let regenerated = self.tidy_up_regenerate(p);
         self.fix_inverted_roots(p);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -1280,7 +1281,8 @@ impl<F: Application> System<F> {
                 s.restore_num_occ_statuses();
             }
         }
-        let mut failed = false;
+        // v10 of the decompiled text: the negation of `regenerate_all_splines_and_conics`.
+        let mut failed = !regenerated;
         let mut pass = 0;
         loop {
             // The original uses a bitwise OR, thus `post_solve_satisfied` runs also when `again` is true.

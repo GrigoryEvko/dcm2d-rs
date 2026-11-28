@@ -29,7 +29,7 @@
 //! | `VARIABLE_ORDER` | 2 (removed) |
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
-//! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2 |
+//! | [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] | 2, then 4 |
 //! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
 //!
@@ -142,6 +142,10 @@
 //!   the measure with `DCM2_dimension_data::set_value` (0x3849a0). The port does it
 //!   (`System::activate_internal_distance_value`), and the 8 rows went away.
 //! - 2 rows of [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] in `x2_comsol_polygon` after the step 362.
+//! - 2 rows of [`EQUAL_DISTANCE_EFFECTIVE_VALUE`] in `g1_internal_equal_support_bond` after the step 748 (task T.3,
+//!   part a). Measured with `gdb` (breakpoints on `DCM2_dimension_data::set_value`, 0x3849a0, in the eighth solve):
+//!   `activate` (0x414c78) writes 0x40037b34b610ed0a, the value of the port, and `effective_value` (0x46eea1) then
+//!   writes the value of the equal size, 0x40039b95be081f51.
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
@@ -165,6 +169,10 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 /// the value of the equal size with `DCM2_dimension_data::set_value` (0x3849a0). Then `compute_size` (0x4803e0)
 /// writes only the hes node that is not the defining one. The port's `load_into_bond` does not write the dimension
 /// data, thus the defining d node keeps the length of `activate`.
+///
+/// The row of `x2_comsol_mirror` after the step 960 has the same cause (task B.4, part s): with a breakpoint on
+/// `set_value`, the two writes of 0x3fe8000000000000 (0.75) come from 0x46eea1 in `effective_value` at the abort
+/// count 3787, where the point cn 16 with the code 27 resolves. The port keeps the length 0.76 of `activate`.
 pub const EQUAL_DISTANCE_EFFECTIVE_VALUE: &str = "the original gives the value of the equal size to an internal \
     distance in DCM2_equal_distance_handler::effective_value, and the port does not write it (task B.4)";
 
@@ -186,7 +194,9 @@ pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step wr
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_polygon", "data_value after step 362, partition 0, list system_dimensions, position 3, node 0: original 0x3ff27c33a9f8db84, port 0x3ff23e2896280f23", EQUAL_DISTANCE_EFFECTIVE_VALUE),
+    ("g1_internal_equal_support_bond", "data_value after step 748, partition 0, list system_dimensions, position 1, node 0: original 0x40039b95be081f51, port 0x40037b34b610ed0a", EQUAL_DISTANCE_EFFECTIVE_VALUE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
+    ("x2_comsol_mirror", "data_value after step 960, partition 0, list system_dimensions, position 44, node 0: original 0x3fe8000000000000, port 0x3fe851eb851eb852", EQUAL_DISTANCE_EFFECTIVE_VALUE),
 ];
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
