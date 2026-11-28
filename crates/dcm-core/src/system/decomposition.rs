@@ -46,10 +46,10 @@ use dcm_frustum::app::Application;
 use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
 use super::{Partition, System};
 use crate::branch::jbe;
-use crate::measure::residual::{dm_measured_value, r_node_an_angle};
+use crate::measure::residual::r_node_an_angle;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::numeric::cache::a_dimension;
 use crate::numeric::params::SubResolvabilityParameters;
@@ -807,51 +807,28 @@ impl<F: Application> System<F> {
             || self.d_rows(d) == 0
     }
 
-    /// The measured value of `DCM2_d_node::measured_value(&v, null, null)` (slot 92, 0x409f90) that the scalable
-    /// search compares with L. O(1).
+    /// The measured value v of `DCM2_d_node::measured_value(&v, null, null)` (slot 92) that the scalable search
+    /// compares with L, or `None` if slot 92 gives `false`. O(1).
     ///
-    /// A DISTANCE with no help point and the circle root 0 at +244 goes to `DCM2_dm_distance` (0x395570), which
-    /// measures with `DCM2_m_1d`. The port does not have `DCM2_m_1d`: it uses [`dm_measured_value`] of the two ends in
-    /// the present view. For two points this is the length of the difference, and for a point and a line it is the
-    /// absolute distance. The search reads only `L > |v|`. A renormalised d node of the type 43 between two points
-    /// measures as a DISTANCE ([`Self::measured_kind`]). A DISTANCE between two lines goes to `DCM2_m_1d` with each
-    /// help point and each circle root ([`Self::two_lines`]).
+    /// The base class is [`Self::d_measured_value_in_present_state`] (0x409f90). A renormalised d node of the type 43
+    /// has the base slot 92 ([`Self::measured_kind`] stops for its circles). Measured in `c8_polygon` (step 87): a
+    /// DISTANCE between two lines with the circle root 1 gives the value 2 (the path of `DCM2_m_1d`).
     ///
     /// # Panics
     ///
-    /// For a value with |v| in [L/2, 2L]: the last bits of `DCM2_m_1d` can change the test there (task N.3). For an
-    /// offset tree (+296 bit 2), the types other than DISTANCE, a help point or a circle root that is not 0 for ends
-    /// that are not two lines, and the ends that are not points or lines (task N.3).
+    /// For the classes with their own slot 92: `DCM2_normal_d_node::measured_value` (type 18, 0x7405a0),
+    /// `DCM2_curve_length_d_node::measured_value` (type 25, 0x2f4150), and `DCM2_arc_length_d_node::measured_value`
+    /// (type 31, 0x284ab0). Also where [`Self::measured_kind`] and the base slot 92 panic.
     fn d_hit_measured_value(&self, d: Id<DNode>) -> Option<f64> {
-        let node = &self.d_nodes[d];
-        let kind = self.measured_kind(d);
-        let [h1, h2] = node.bonds;
-        assert!(
-            node.flags & 4 == 0
-                && kind == ConstraintKind::DISTANCE
-                && (self.two_lines(d) || (node.data.help_points == [false, false] && node.circle_roots[1] == 0)),
-            "the measured value (0x409f90) of the d node type {} in DCM2_scalable_search::d_hit comes with task N.3",
-            node.kind.0
-        );
-        let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
-        let v = dm_measured_value(kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
-        let linear = self.globals.resolutions.linear;
-        assert!(
-            !(v.abs() >= 0.5 * linear && v.abs() <= 2.0 * linear),
-            "the exact measured value of DCM2_m_1d near the linear resolution in DCM2_scalable_search::d_hit \
-             (0x26c070) comes with task N.3"
-        );
-        Some(v)
-    }
-
-    /// The test of `DCM2_dm_distance` (0x395570, decompiled line 30) for the path of `DCM2_m_1d`: the two geometries
-    /// of `d` are lines (the type +24 is 1). Then the help points and the circle root +244 do not change the path.
-    /// O(1).
-    ///
-    /// Measured in `c8_polygon` (step 87): a DISTANCE between two lines with the circle root 1 gives the value 2.
-    fn two_lines(&self, d: Id<DNode>) -> bool {
-        let line = |h: Id<super::nodes::Bond>| self.geometry(self.bonds[h].g_node).kind == GeometryKind::LINE;
-        self.d_nodes[d].bonds.into_iter().all(line)
+        match self.d_nodes[d].kind.0 {
+            18 => not_in_slice("DCM2_normal_d_node::measured_value in d_hit", 0x74_05a0, "N.3"),
+            CURVE_LENGTH => not_in_slice("DCM2_curve_length_d_node::measured_value in d_hit", 0x2f_4150, "B.3"),
+            31 => not_in_slice("DCM2_arc_length_d_node::measured_value in d_hit", 0x28_4ab0, "N.3"),
+            _ => {}
+        }
+        let _ = self.measured_kind(d);
+        let (measured, v) = self.d_measured_value_in_present_state(d);
+        measured.then_some(v)
     }
 
     /// The value of a point or a line in the present view: slot 169, and for a line slot 51 and slot 52 with `(true,
@@ -1090,11 +1067,13 @@ mod tests {
     }
 
     #[test]
-    fn only_the_angle_of_the_two_lines_is_between_two_lines() {
+    fn the_distances_measure_with_dm_m_1d_in_the_search() {
         let (s, _) = angle_lines(&[2, 1, 3, 4]);
-        let ids = d_ids(&s, &[10, 11, 12, 14]);
-        let lines: Vec<bool> = ids.iter().map(|&d| s.two_lines(d)).collect();
-        assert_eq!(lines, [true, false, false, false]);
+        let ids = d_ids(&s, &[12, 14]);
+        // The DISTANCE 12 of the point (1, 1) and the line 1 on the x axis, and the DISTANCE 14 of two points.
+        let values: Vec<Option<f64>> = ids.iter().map(|&d| s.d_hit_measured_value(d)).collect();
+        assert_eq!(values[0].map(f64::abs), Some(1.0));
+        assert_eq!(values[1], Some(d3u::geom::Vec2::new(1.0, 1.0).length()));
     }
 
     #[test]
