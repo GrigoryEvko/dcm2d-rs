@@ -569,8 +569,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::self_symmetric(axis, flag, &h)` (slot 261 and `DCM2_g_node_data::self_symmetric`, 0xade9f0):
     /// `Some(h)` if `g` is symmetric to itself about `axis`, with the bond of the test. O(b).
     ///
-    /// A line is symmetric to itself if it is perpendicular to the axis, or if it has the identity class of the axis
-    /// (more than 0), with no bond. A point uses `centre_on_line` ([`Self::ladder_centre_on_line`]).
+    /// A line uses [`Self::line_self_symmetric`], with no bond. A point uses `centre_on_line`
+    /// ([`Self::ladder_centre_on_line`]).
     ///
     /// # Panics
     ///
@@ -578,11 +578,7 @@ impl<F: Application> System<F> {
     fn ladder_self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>, flag: bool) -> Option<Option<Id<Bond>>> {
         match self.geometry(g).kind {
             GeometryKind::POINT => self.ladder_centre_on_line(g, axis, flag),
-            GeometryKind::LINE => {
-                let class = self.g_nodes[g].identity_class;
-                let on_axis = class > 0 && self.g_nodes[axis].identity_class == class;
-                (self.perpendicular(g, axis) || on_axis).then_some(None)
-            }
+            GeometryKind::LINE => self.line_self_symmetric(g, axis).then_some(None),
             kind => panic!("self_symmetric (0xade9f0) of a ladder side of the type {kind} comes with task B.4"),
         }
     }

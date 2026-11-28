@@ -24,6 +24,10 @@
 //!    COINCIDENT to A, whose class excludes it. Then the pair stops (`LABEL_199`), and the rule makes no constraint.
 //!
 //! The second call at the abort 3279 does no abort test for a star d node.
+//!
+//! In the solves 10 and 11 (the calls at the aborts 6952 and 7923), the star d node has one pair: A (class 14) and O
+//! (class 5) each have a COINCIDENT to the line P = Q (class 17), which the symmetry ladder made. The identity test of
+//! Q and P (0xa79b47) goes to the next pair (`LABEL_73`), and the slot 261 tests do not occur.
 
 use dcm_frustum::app::Application;
 
@@ -42,6 +46,8 @@ const PARAMETER_FLAG: u32 = 0x20;
 pub(crate) enum DiamondStop {
     /// The constraint type of the second bond is not the type of the first bond, or a DISTANCE has no class number
     Type,
+    /// P and Q are identical: Q has an identity class more than 0, and P has the same class (0xa79b47)
+    Identical,
     /// `another_symmetry_pair` finds no pair (`LABEL_199`)
     NoOtherPair,
 }
@@ -99,7 +105,8 @@ impl<F: Application> System<F> {
     ///    class number of the first d node is not 0, the two class numbers must agree.
     /// 2. The two d nodes must not both have the bit 0x20 of +296.
     /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type.
-    /// 4. The identity classes: refer to [`Self::diamond_identical`].
+    /// 4. The identity classes: if Q has a class more than 0 and P has the same class, the pair stops (`LABEL_73`).
+    ///    Else refer to [`Self::diamond_identical`].
     /// 5. `DCM2_g_node::symmetric(P, Q, X)`, then slot 261 of P and of Q, must give 0, and `sym_diamond_fixed_test`
     ///    must give 1. The t node of `ho` is null, as the t node of `ha`.
     /// 6. The count v167 is the freedoms of P (`DCM2_gm_degrees_of_freedom`, 0x5bf290), minus the rows of the first
@@ -117,8 +124,8 @@ impl<F: Application> System<F> {
     /// of `tests/port.rs`) sees only the stop at the step 1 and the path of `x2_comsol_mirror` to the stop at the
     /// step 9. Thus these branches stop:
     ///
-    /// - Two different class numbers, the p node test of the step 2 (0xa7a6cd), two different geometry types, and two
-    ///   excluded identity classes.
+    /// - Two different class numbers, the p node test of the step 2 (0xa7a6cd), two different geometry types, and a
+    ///   partner in the identity class of A or of O.
     /// - A `true` result of slot 261 of P or of Q.
     /// - A type that is not a COINCIDENT after the step 5.
     /// - v167 equal to 0 (0xa7b76b): the rule can make a SYMMETRIC.
@@ -151,9 +158,13 @@ impl<F: Application> System<F> {
             self.geometry(p).kind == self.geometry(q).kind,
             "two partners of different types in DCM2_symmetry_diamonds (0xa79b1a) come with task B.4"
         );
+        let (cp, cq) = (self.g_nodes[p].identity_class, self.g_nodes[q].identity_class);
+        if cq > 0 && cq == cp {
+            return DiamondStop::Identical;
+        }
         assert!(
             !self.diamond_identical([a, o, p, q]),
-            "two excluded identity classes in DCM2_symmetry_diamonds (0xa79b23) come with task B.4"
+            "a partner in the identity class of an end in DCM2_symmetry_diamonds (0xa79b23) comes with task B.4"
         );
         let symmetric = self.g_symmetric(p, q, axis) || self.self_symmetric(p, axis) || self.self_symmetric(q, axis);
         assert!(
@@ -331,10 +342,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "two excluded identity classes in DCM2_symmetry_diamonds")]
-    fn identical_partners_stop_the_pair() {
+    fn identical_partners_go_to_the_next_pair() {
         let (mut s, g, d3, _) = mirror();
         s.g_nodes[g[4]].identity_class = s.g_nodes[g[3]].identity_class;
+        assert_eq!(
+            sorted_stops(&s, d3),
+            [DiamondStop::Type, DiamondStop::Identical, DiamondStop::NoOtherPair]
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "a partner in the identity class of an end in DCM2_symmetry_diamonds")]
+    fn a_partner_in_the_class_of_an_end_stops_the_pair() {
+        let (mut s, g, d3, _) = mirror();
+        // P in the class of O. `store_all_active` of an end does not push a bond to a node in the class of that end.
+        s.g_nodes[g[3]].identity_class = s.g_nodes[g[1]].identity_class;
         s.symmetry_diamond_rules(d3);
     }
 
