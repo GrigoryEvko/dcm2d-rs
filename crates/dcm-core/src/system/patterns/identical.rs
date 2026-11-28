@@ -233,7 +233,7 @@ impl<F: Application> System<F> {
 /// # Panics
 ///
 /// For the states (2, 2) and (3, 3): the port does not keep the value of an internal freedom (task B.4).
-fn internal_freedoms_can_be_merged(a: &InternalFreedom, b: &InternalFreedom) -> bool {
+pub(crate) fn internal_freedoms_can_be_merged(a: &InternalFreedom, b: &InternalFreedom) -> bool {
     if a.scalar != b.scalar {
         return false;
     }

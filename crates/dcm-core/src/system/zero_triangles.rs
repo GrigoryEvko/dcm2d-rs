@@ -11,6 +11,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, GNode};
+use super::patterns::internal_freedoms_can_be_merged;
 use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
 use super::type_classes::{GComp, sub_class};
 use super::{Partition, System};
@@ -474,21 +475,26 @@ impl<F: Application> System<F> {
             .unwrap_or_else(|| panic!("zero_triangle (0xa261c0) reads a geometry with no value: task K.3"))
     }
 
-    /// `DCM2_g_node::causes_tc_contradiction(a1, IDENTICAL)` (0x5e6ac0) of `g` for two lines with no offset node. O(m)
-    /// in the items of the classes.
+    /// `DCM2_g_node::causes_tc_contradiction(a1, IDENTICAL)` (0x5e6ac0) of `g` for two different nodes with no offset
+    /// node. O(m) in the items of the classes.
     ///
     /// For the type 8, slot 13 (`offset_base`) of the node data (+120) of the two nodes must be the same node. The
-    /// node data of a plain g node gives the node itself, thus two different lines go to the loop of the sub classes:
-    /// for each sub class (the direction and the line), the classes of the two lines in `tt`. If the two classes exist
-    /// and slot 36 (`can_be_merged`) gives `false`, the result is `true`. The tail of the function (decompiled lines 133
-    /// to 160) acts only on the types 2, 3, and 12.
+    /// node data of a plain g node gives the node itself, thus two different nodes go to the loop of the sub classes:
+    /// for each sub class (for example the direction and the line of a line, the position and the circle of a circle),
+    /// the classes of the two nodes in `tt`. If the two classes exist and slot 36 (`can_be_merged`) gives `false`, the
+    /// result is `true`.
+    ///
+    /// The tail of the function (decompiled lines 133 to 160) acts only on the types 2, 3, and 12: if the two nodes
+    /// have the internal freedoms of the component 2 (the radius, `internal_freedom(2)`, 0x660910, the index 0) and
+    /// `DCM2_internal_freedom::can_be_merged` (0x65ebc0) gives `false`, the result is `true`. Else for an ellipse (3),
+    /// the internal freedoms of the component 4 (the index 1) give the result `!can_be_merged`.
     ///
     /// # Panics
     ///
-    /// For the errors of slot 36: task B.5.
-    fn causes_identical_contradiction(&self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
+    /// For the errors of slot 36: task B.5. As `internal_freedoms_can_be_merged` (the module `patterns::identical`).
+    pub(crate) fn causes_identical_contradiction(&self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
         let kind = self.geometry(g).kind;
-        (0..)
+        let classes = (0..)
             .map_while(|i| sub_class(kind, i))
             .filter_map(|comp| {
                 let this = self.type_classes.type_class(g, comp, tt)?;
@@ -499,12 +505,28 @@ impl<F: Application> System<F> {
                 !self
                     .can_be_merged(this, other)
                     .unwrap_or_else(|e| panic!("causes_tc_contradiction (0x5e6ac0) stops at {e}"))
-            })
+            });
+        if classes || !matches!(kind.0, 2 | 3 | 12) {
+            return classes;
+        }
+        let merged = |index: usize| -> Option<bool> {
+            let freedoms = &self.type_classes;
+            let this = freedoms.intf_nodes.get(&(g, tt, index))?;
+            let other = freedoms.intf_nodes.get(&(a1, tt, index))?;
+            Some(internal_freedoms_can_be_merged(
+                &freedoms.freedoms[*this],
+                &freedoms.freedoms[*other],
+            ))
+        };
+        if merged(0) == Some(false) {
+            return true;
+        }
+        kind == GeometryKind::ELLIPSE && merged(1) == Some(false)
     }
 
     /// `DCM2_g_node::make_constraint(IDENTICAL, g2, list, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0) on `g1`
-    /// for two points or two lines: the COINCIDENT of `g1` and `g2` at the head of `list`. The result is the new d
-    /// node. O(b) for b bonds of `g1`, plus the type classes.
+    /// for two points, two lines, or two circles: the COINCIDENT of `g1` and `g2` at the head of `list`. The result is
+    /// the new d node. O(b) for b bonds of `g1`, plus the type classes, plus O(n) for the ring of a circle.
     ///
     /// The type 8 calls `make_constraint(g1, g2, COINCIDENT, list, null, true, null, true, NOT_SPECIFIED, 3, false)`
     /// (0x5f0ff0): the d node constructor, slot 39 (`just_constructed`), and slot 51 (`initialise(0, true, false)`)
@@ -522,11 +544,17 @@ impl<F: Application> System<F> {
     ///   same, thus the walk changes nothing.
     /// - A line (1): `update_parallel_class(g1, +148 of g2)` (0x5e2850), which does not change a class that is the
     ///   class of `g2`.
+    /// - A circle (2): the concentric class (+152) and then the radius class (+156) of the ring of `g1`
+    ///   ([`Self::replace_class_on_ring`]). Slot 253 makes no PARALLEL, because the two ends are not lines. Measured
+    ///   with `gdb` in the 280 acts of `DCM2_prune_implied_identical_circles` (0xa3bd00) of 42 generated models: the
+    ///   two nodes are circles of the type 2.
+    /// - A fixed-radius circle (12), from reading: no class step. No measured act has such a node.
     ///
     /// # Panics
     ///
-    /// For a node that is not a point or a line, for a PARALLEL of slot 253, for two points with two different
-    /// concentric classes, and for a parallel class of `g1` that is not 0 and not the class of `g2`.
+    /// For two nodes that are not two points, two lines, or two circles of the type 2, for a PARALLEL of slot 253,
+    /// for two points with two different concentric classes, and for a parallel class of `g1` that is not 0 and not
+    /// the class of `g2`.
     pub(crate) fn make_identical(
         &mut self,
         p: Id<Partition>,
@@ -565,12 +593,38 @@ impl<F: Application> System<F> {
                 );
                 self.g_nodes[g1].classes[0] = class;
             }
+            [GeometryKind::CIRCLE, GeometryKind::CIRCLE] => {
+                let parallel = self.add_implied_parallel_with(d, list, false, true);
+                assert!(
+                    parallel.is_none(),
+                    "slot 253 (0x408890) makes no PARALLEL for two circles"
+                );
+                self.replace_class_on_ring(g1, 1, self.g_nodes[g2].classes[1]);
+                self.replace_class_on_ring(g1, 2, self.g_nodes[g2].classes[2]);
+            }
             _ => panic!(
-                "make_constraint (0x5f12d0) of the type 8 for a geometry that is not a point or a line comes with task \
-                 B.5"
+                "make_constraint (0x5f12d0) of the type 8 for two geometries that are not two points, two lines, or \
+                 two circles of the type 2 comes with task B.5"
             ),
         }
         d
+    }
+
+    /// The class step of `make_constraint(IDENTICAL)` (0x5f12d0, decompiled lines 102 to 144) for a circle `g1` (the
+    /// type 2): each node of the ring of `g1` (the next node +16, from `g1` back to `g1`) whose class `index` (1 for
+    /// the concentric class +152, 2 for the radius class +156) is the class of `g1` gets the class `class`. The walk
+    /// has no test for the class 0. O(n) for the n nodes of the list of `g1`.
+    fn replace_class_on_ring(&mut self, g1: Id<GNode>, index: usize, class: i32) {
+        let old = self.g_nodes[g1].classes[index];
+        let ring = self.g_nodes[g1]
+            .links
+            .list()
+            .map_or_else(|| vec![g1], |list| nodes_of(&self.g_nodes, &self.g_lists, list));
+        for g in ring {
+            if self.g_nodes[g].classes[index] == old {
+                self.g_nodes[g].classes[index] = class;
+            }
+        }
     }
 
     /// `DCM2_g_node::prune_identity_class(a1, false, d)` (0x48d470) of `g` with the new d node `d`, after

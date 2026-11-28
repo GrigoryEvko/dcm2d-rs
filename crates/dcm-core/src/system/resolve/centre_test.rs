@@ -70,21 +70,24 @@ impl<F: Application> System<F> {
 
     /// The order of the centre test (0x91618b thru 0x9164a6): the bond ho with the help point. O(1).
     ///
-    /// The code tries the bond of `e1` at `g` as hc and the bond of `e2` at `g` as ho, then the opposite order. An order
-    /// passes if `would_be_to_circle_centre(hc, g)` (0x61dd10) is true and the dimension end of ho (`dim_end`) has an
-    /// object at +24, a help point. The result is ho of the first order that passes, or `None`.
+    /// The code tries the bond of the stack of `e1` as hc and the bond of the stack of `e2` as ho, then the opposite
+    /// order. The bond of the stack ([`Self::stack_bond`]) can be on an identical of `g`. An order passes if
+    /// `would_be_to_circle_centre(hc, g)` (0x61dd10) is true and the dimension end of ho (`dim_end`) has an object at
+    /// +24, a help point. The result is ho of the first order that passes, or `None`.
+    ///
+    /// Measured with `gdb` in the generated COMSOL model of the seed 5201 (the circle app#14 at the thirteenth
+    /// `empty_unknown_list`): the DISTANCE 49 of the point app#19, an identical of the circle, and the circle app#1 has
+    /// its help point at the end of app#1. Its bond of the stack is the bond of app#19, with no help point. The first
+    /// order passes `would_be_to_circle_centre` but has no help point at the COINCIDENT 18, thus the compare at
+    /// 0x9162c1 does not occur, and the level is 1.
     fn centre_test_order(&self, g: Id<GNode>, e1: End, e2: End) -> Option<Id<Bond>> {
-        let bond_of = |e: End| {
-            let [h1, h2] = self.d_nodes[e.d].bonds;
-            if self.bonds[h1].g_node == g { h1 } else { h2 }
-        };
         let help_point = |h: Id<Bond>| {
             let d = self.bonds[h].d_node;
             let i = usize::from(self.d_nodes[d].bonds[0] != h);
             self.d_nodes[d].data.help_points[i]
         };
         [(e1, e2), (e2, e1)].into_iter().find_map(|(c, o)| {
-            let (hc, ho) = (bond_of(c), bond_of(o));
+            let (hc, ho) = (self.stack_bond(c), self.stack_bond(o));
             (self.would_be_to_circle_centre(hc, g) && help_point(ho)).then_some(ho)
         })
     }

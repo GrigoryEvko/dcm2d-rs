@@ -88,6 +88,10 @@ pub struct PlanState {
     /// nodes of the path between the two points and the new IDENTICAL. `clean_up_nodes` (0x640850) empties the loop
     /// list.
     pub concentric_point_loops: Vec<super::graph_rules::ConcentricPointLoop>,
+    /// The `DCM2_constraint_loop` objects ("DCM2_prune_implied_identical_circles") that
+    /// `DCM2_prune_implied_identical_circles` (0xa3bd00) puts into the loop list of the partition (+256): the calls on
+    /// each loop before the make and the new IDENTICAL. `clean_up_nodes` (0x640850) empties the loop list.
+    pub identical_circle_loops: Vec<super::graph_rules::IdenticalCircleLoop>,
     /// The `DCM2_constraint_loop` objects ("copy_bond") that `copy_bond` (0x9b52f0) puts into the loop list of the
     /// partition (+256): the splitting equivalence and its copy (the implied d node). `clean_up_nodes` (0x640850)
     /// empties the loop list.

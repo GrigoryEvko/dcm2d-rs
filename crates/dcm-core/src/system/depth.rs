@@ -281,7 +281,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the manager globals byte +19 (the localised modes, task K.5).
-    fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
+    pub(super) fn non_rigid_bond(&self, d: Id<DNode>) -> bool {
         assert!(
             !self.globals.use_best_code,
             "non_rigid_bond (0x40b3b0) with the manager globals byte +19 comes with task K.5"

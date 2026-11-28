@@ -1487,6 +1487,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_find_bonds_between_rigid_supports(e1, e2, g1, g2, &B)` (0x923db0, notes section 115.4). The result is r
     /// and the d nodes B. O(n²) in the supports.
+    ///
+    /// A bond goes into B if its d node is not an angle (slot 204 with 0) and not a non-rigid bond
+    /// (`DCM2_d_node::non_rigid_bond`, 0x40b3b0, [`Self::non_rigid_bond`]): thus an EQUAL_RADIUS does not go into B.
+    /// Measured with `gdb` in the first `empty_unknown_list` of the generated COMSOL model of the seed 5201: for the
+    /// point app#40 with a COINCIDENT to the circle app#1 and a DISTANCE to the point app#32, B is empty, although the
+    /// circle app#1 has an EQUAL_RADIUS to the circle app#27, which is concentric with app#32. Thus f is null, and the
+    /// level is 2 (`level_l443`), not 1.
     fn find_bonds_between_rigid_supports(
         &self,
         e1: Id<GNode>,
@@ -1528,8 +1535,7 @@ impl<F: Application> System<F> {
             for h in self.active_bonds(n) {
                 let d = self.bonds[h].d_node;
                 let m = self.other_node(h);
-                // `non_rigid_bond` is false: the slice has no non-rigid set.
-                if !self.d_angle(d) && (!c2 || in_class(m, g2)) && f2.contains(&m) {
+                if !self.d_angle(d) && !self.non_rigid_bond(d) && (!c2 || in_class(m, g2)) && f2.contains(&m) {
                     b.push(d);
                 }
             }
