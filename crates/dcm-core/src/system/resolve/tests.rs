@@ -83,6 +83,32 @@ fn the_default_case_filters_the_stack_of_the_caller() {
     assert!(stack.is_empty(), "the code 4 removes the EQUAL_RADIUS bond (0x908ab3)");
 }
 
+/// The loop of a line in `count_active` (0x923070) starts at the top of the stack of `stack_active` (0x922ab0), the
+/// last active bond of the list, and stops when D is more than 2. With the rows (1, 1, 2) in the sequence of the list,
+/// the loop reads 2 and then 1, thus D is 3. A loop from the head gives 4.
+#[test]
+fn the_loop_of_a_line_starts_at_the_last_active_bond() {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    for (i, x) in [(2, 0.0), (3, 1.0), (4, 2.0)] {
+        s.app.shapes.insert(i, Shape::Point([x, 0.0]));
+        s.app.dimensions.insert(i + 10, (DType::Coincident, 0.0));
+    }
+    let line = s.add_g(AppPtr::from_addr(1)).expect("a line");
+    for i in 2..=4 {
+        let point = s.add_g(AppPtr::from_addr(i)).expect("a point");
+        s.add_d(AppPtr::from_addr(i + 10), point, line).expect("a COINCIDENT");
+    }
+    let bonds = s.active_bonds(line);
+    assert_eq!(bonds.len(), 3, "the three COINCIDENT bonds are active");
+    for (i, &h) in bonds.iter().enumerate() {
+        let d = s.bonds[h].d_node;
+        s.d_nodes[d].rows = if i == 2 { 2 } else { 1 };
+    }
+    let u = s.resolving_util(line);
+    assert_eq!((u.d, u.ac), (3, 0));
+}
+
 /// An ellipse with its two radius nodes is internally resolvable, and `count_active` gives no count for it.
 #[test]
 fn an_ellipse_with_a_major_and_a_minor_radius_is_internally_resolvable() {

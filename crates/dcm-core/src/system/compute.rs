@@ -1787,14 +1787,29 @@ impl<F: Application> System<F> {
     ///
     /// The byte +2813 becomes 1. An empty `resolved_list` gives `true` with no abort test. Else the code stores
     /// the statuses and the hub data, runs `do_the_compute`, and does the abort test at the end. The slice has no
-    /// step handler (+345, +346), no event observer, and no PGM object, thus the steps of those objects and the
-    /// text "Jiggled compute failure" do not occur.
+    /// event observer and no PGM object, thus the steps of those objects and the text "Jiggled compute failure" do
+    /// not occur.
+    ///
+    /// The step handlers are not ported. The angle handler (+2768) that `is_needed` (slot 2) with `steps_off` false
+    /// sends the compute to `compute_in_steps` (0x64c620): the port stops there by name (the flag `angle_steps`
+    /// of [`Self::initialise_step_handlers`]). The distance handler (+2760), which can run `compute_in_steps` again
+    /// after a compute that is not complete, is open.
+    ///
+    /// # Panics
+    ///
+    /// With the flag `angle_steps` and `steps_off` false: `compute_in_steps` comes with task S.2.
     pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
-        let _ = steps_off;
         self.partitions[p].compute_complete = true;
         let list = self.partitions[p].resolved;
         if self.g_lists[list].is_empty() {
             return true;
+        }
+        if self.partitions[p].angle_steps && !steps_off {
+            not_ported(
+                "DCM2_idimension_system::compute_in_steps for an ANGLE that changes by pi/4 or more",
+                0x64_c620,
+                "S.2",
+            );
         }
         self.do_the_compute(p, jiggled, incremental);
         !self.user_abort(false)
