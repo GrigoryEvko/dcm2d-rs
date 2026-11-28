@@ -50,6 +50,7 @@ pub mod local_subdiagram;
 pub mod locks;
 pub mod manager;
 pub mod midpoint;
+pub mod midpoint_symmetry;
 pub mod multi_add;
 pub mod newton_1d;
 pub mod nl_equation;

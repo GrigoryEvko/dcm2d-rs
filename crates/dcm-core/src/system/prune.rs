@@ -511,10 +511,13 @@ impl<F: Application> System<F> {
             "the restart of prune_overconstrained after DCM2_identical_pattern_diamonds (0x7dfe80) comes with task B.4"
         );
         // `DCM2_prune_implied_circle_on_curve(unknown_list, system_dimension_list)` (line 1232) after the first of the
-        // four tests.
+        // four tests, then the test of the line 1240, `DCM2_replace_midpoints_with_symmetry` (line 1243, the module
+        // `midpoint_symmetry`), and the tests of the lines 1246 and 1252.
         self.aborts(1)?;
         again(self.prune_implied_circle_on_curve(p, true))?;
-        self.aborts(3)?;
+        self.aborts(1)?;
+        again(self.replace_midpoints_with_symmetry(p))?;
+        self.aborts(2)?;
         again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
         again(self.imply_identical_patterns(p))?;

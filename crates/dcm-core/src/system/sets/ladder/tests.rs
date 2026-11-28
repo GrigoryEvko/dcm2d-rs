@@ -175,6 +175,47 @@ fn the_ladder_bonds_count_the_external_bonds_of_the_two_points() {
     );
 }
 
+/// The system of [`ladder_system`] without the DISTANCE 13: the two points have two external bonds, the two ends of
+/// the DISTANCE 10. The result is the system and the three g nodes.
+fn two_external_bonds() -> (System<TestApp>, Vec<Id<GNode>>) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Point([0.5, 1.0]));
+    s.app.shapes.insert(2, Shape::Point([1.0, -1.5]));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.dimensions.insert(10, (DType::Distance, 4.0));
+    s.app.dimensions.insert(11, (DType::Symmetric, 0.0));
+    let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    s.add_d(AppPtr::from_addr(10), g[0], g[1]).expect("a distance");
+    let symmetric = s
+        .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+        .expect("two points and an axis");
+    s.fix(g[2]);
+    s.prepare_symmetric_for_resolve(symmetric, true);
+    (s, g)
+}
+
+#[test]
+fn two_external_bonds_with_a_partner_that_is_not_equivalent_give_zero() {
+    let (s, g) = two_external_bonds();
+    let (externals, ladders) = s.get_ladder_resolved_set_bonds(g[1], 1, 0);
+    assert_eq!((externals.len(), ladders.len()), (2, 1));
+    assert_eq!(
+        s.ladder_resolved_set_resolvable(g[1], 0, 1),
+        0,
+        "the concentric class 0 is not an equivalence"
+    );
+}
+
+#[test]
+#[should_panic(
+    expected = "ladder_resolved_set_resolvable with two external bonds and an equivalent star partner (0x920002)"
+)]
+fn an_equivalent_star_partner_stops_by_name() {
+    let (mut s, g) = two_external_bonds();
+    s.g_nodes[g[0]].classes[1] = 5;
+    let _ = s.ladder_resolved_set_resolvable(g[1], 0, 1);
+}
+
 #[test]
 fn the_end_of_the_chain_stops_when_the_count_is_more_than_two() {
     let (s, g, _) = ladder_system();
@@ -204,9 +245,9 @@ fn a_node_with_no_ladder_bond_is_no_end() {
     assert!(bonds.is_empty());
 }
 
-#[test]
-#[should_panic(expected = "the axes of a line in find_end_and_update_n_external_bonds (0x918240)")]
-fn a_line_with_a_ladder_bond_stops_at_its_axes() {
+/// The lines 1 and 2, symmetric about the line 3, with the star of the SYMMETRIC 11. The result is the system and the
+/// three g nodes.
+fn symmetric_lines() -> (System<TestApp>, Vec<Id<GNode>>) {
     let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
     s.app.shapes.insert(1, Shape::Line([0.0, 1.0], [0.6, 0.8]));
     s.app.shapes.insert(2, Shape::Line([0.0, -1.0], [0.6, -0.8]));
@@ -217,6 +258,38 @@ fn a_line_with_a_ladder_bond_stops_at_its_axes() {
         .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
         .expect("two lines and an axis");
     s.prepare_symmetric_for_resolve(symmetric, true);
+    (s, g)
+}
+
+#[test]
+fn a_line_with_one_ladder_bond_is_the_end_of_the_chain() {
+    let (s, g) = symmetric_lines();
+    let mut count = 0;
+    let (found, end, bonds) = s.find_end_and_update_n_external_bonds(g[1], 0, 3, &mut count);
+    assert_eq!(
+        (found, end),
+        (true, Some(g[1])),
+        "one bond gives true for each count of axes"
+    );
+    assert_eq!(kinds(&s, &bonds), [40]);
+}
+
+#[test]
+#[should_panic(
+    expected = "the count of the different axes of a line with more than one ladder bond in \
+                find_end_and_update_n_external_bonds (0x918450)"
+)]
+fn a_line_with_two_ladder_bonds_stops_at_the_count_of_its_axes() {
+    let (mut s, g) = symmetric_lines();
+    s.app.shapes.insert(4, Shape::Line([0.0, -3.0], [0.6, 0.8]));
+    s.app.shapes.insert(5, Shape::Line([0.0, -2.0], [1.0, 0.0]));
+    s.app.dimensions.insert(12, (DType::Symmetric, 0.0));
+    let g4 = s.add_g(AppPtr::from_addr(4)).unwrap();
+    let g5 = s.add_g(AppPtr::from_addr(5)).unwrap();
+    let second = s
+        .add_d3(AppPtr::from_addr(12), g[1], g4, g5)
+        .expect("two lines and an axis");
+    s.prepare_symmetric_for_resolve(second, true);
     let mut count = 0;
     let _ = s.find_end_and_update_n_external_bonds(g[1], 0, 3, &mut count);
 }

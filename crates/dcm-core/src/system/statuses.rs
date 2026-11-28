@@ -726,8 +726,9 @@ impl<F: Application> System<F> {
     ///
     /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also takes the worse status of
     /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
-    /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port has no such rule
-    /// (task B.4), thus it uses the base function. Measured in `b4_midpoint_points`: +328 is null.
+    /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port of the rule (the
+    /// module `midpoint_symmetry`) stops by name at `replace_star` (task B.4), thus it uses the base function. Measured
+    /// in `b4_midpoint_points`: +328 is null.
     ///
     /// Slot 43 of a `DCM2_copy_d_node` of `copy_bond` (`DCM2_copy_d_node::set_output_status`, 0x3fe390) calls slot 43
     /// of its original (+312) with the same arguments, and the copy does not change. Measured with `gdb` in
