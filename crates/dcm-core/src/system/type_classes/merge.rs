@@ -223,13 +223,21 @@ impl<F: Application> System<F> {
     ///    [`Self::constrained_by`]) or an ANGLE (`non_rigidly_constrained(a1, 1, true)`,
     ///    [`Self::non_rigidly_constrained`]) gives `false`.
     /// 4. `common_set` (0xb3b510) is null: a set marks the tables in the make.
-    /// 5. A fixed class (the state 3) and an active ANGLE of the other class: refer to the errors.
+    /// 5. If `this` is fixed (the state 3), the walk of the active items of `a1` from the head: an ANGLE with slot 145
+    ///    ([`Self::non_rigid_value`]) `true`, whose other end is in a fixed class, gives `false`. Then the same walk
+    ///    of the items of `this` if `a1` is fixed. The result is `true`.
+    ///
+    /// Measured with `gdb` in the generated models of the seeds 19053 (the profile `cad`, four calls with a fixed
+    /// `a1`) and 19491 (the profile `comsol`, one call): slot 145 of the ANGLE is 0x400ac0 and gives 1, and the class at
+    /// the other end has the state 0. In the 40000 generated models of the two profiles, each ANGLE of step 5 takes this
+    /// path.
     ///
     /// # Errors
     ///
     /// For a pos class: `DCM2_pos_type_class::can_be_merged` (0xb3c230) is not ported. For a scalar class:
-    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an active ANGLE of the other class of a
-    /// fixed class (slot 145 of the d node). For the errors of the steps.
+    /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an ANGLE of step 5 that is rigid, that
+    /// goes to a fixed class (the result `false`), or that has no partner (the original reads the null pointer +80):
+    /// no model reaches these paths. For the errors of the steps.
     pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
@@ -259,9 +267,16 @@ impl<F: Application> System<F> {
                 if self.type_classes.items[t].passive {
                     break;
                 }
-                if self.item_d_type(t) == ANGLE {
+                let d = self.bonds[self.type_classes.items[t].bond].d_node;
+                if self.d_nodes[d].kind.0 != ANGLE {
+                    continue;
+                }
+                let end = self.other_end_class(t);
+                let free_end = end.is_some_and(|c| classes[c].state != FcState::Fixed);
+                if !self.non_rigid_value(d) || !free_end {
                     return Err(
-                        "slot 145 of an ANGLE in DCM2_dir_type_class::can_be_merged (0xb3bec0) (task B.5, part u)"
+                        "step 5 of DCM2_dir_type_class::can_be_merged (0xb3bec0) with a rigid ANGLE, an ANGLE to a fixed \
+                         class, or an ANGLE item with no partner is not measured (task B.5, part u)"
                             .to_owned(),
                     );
                 }
@@ -466,12 +481,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_type_class::non_rigidly_constrained(a1, kind, true)` (0xb34dc0): the walk of the active items of `this`
-    /// from the head (up to the first passive item) for an item to `a1` with a d node of the type `kind`. O(b) for b
-    /// items.
+    /// from the head (up to the first passive item) for an item to `a1` with a d node of the type `kind`. O(b·n) for
+    /// b items and n g nodes (the variable test of slot 145).
+    ///
+    /// For such an item, slot 77 (`equal_size`, [`Self::equal_size_of_d`]) of the d node selects the step (from
+    /// reading). With an equal size, the walk of its hes nodes (`DCM2_equal_size_util::get_next_hes`) and the recursion
+    /// with `a3` false follow. With no equal size, slot 145 ([`Self::non_rigid_value`]) `true` gives the bond of the
+    /// item, and `false` goes to the next item. The result is `None` after the last active item.
     ///
     /// # Errors
     ///
-    /// For such an item: slot 77 (`equal_size`) and slot 145 of the d node are not ported.
+    /// For such an item: in the 40000 generated models of the two profiles, no call finds one, thus the three steps of
+    /// the item are not measured.
     pub(crate) fn non_rigidly_constrained(
         &self,
         this: Id<TypeClass>,
@@ -483,14 +504,33 @@ impl<F: Application> System<F> {
                 break;
             }
             if self.other_end_class(t) == Some(a1) && self.item_d_type(t) == kind {
-                return Err(
-                    "the equal size and slot 145 of DCM2_type_class::non_rigidly_constrained (0xb34dc0) (task B.5, part \
-                     u)"
-                    .to_owned(),
-                );
+                let d = self.bonds[self.type_classes.items[t].bond].d_node;
+                return Err(format!(
+                    "DCM2_type_class::non_rigidly_constrained (0xb34dc0) of an item of the type {kind} to the other \
+                     class (equal size {}, slot 145 {}) is not measured (task B.5, part u)",
+                    self.equal_size_of_d(d).is_some(),
+                    self.non_rigid_value(d)
+                ));
             }
         }
         Ok(None)
+    }
+
+    /// Slot 145 of a d node: `DCM2_d_node::non_rigid_value()` (0x400ac0). Read with `gdb` on the file: slot 145 (the
+    /// vtable offset 0x488) of each of the 50 vtables of the d node classes is 0x400ac0. O(n) in the g nodes (the
+    /// variable test).
+    ///
+    /// A helper object (+288, [`Self::an_internal_equal_dimension`]) gives `false`. A dimension (`a_dimension`) with no
+    /// variable (+128) gives `true` if it is not rigid (+232 bit 0). Each other d node gives `false`, for example a
+    /// PERPENDICULAR.
+    #[must_use]
+    pub(crate) fn non_rigid_value(&self, d: Id<crate::system::nodes::DNode>) -> bool {
+        if self.an_internal_equal_dimension(d) {
+            return false;
+        }
+        crate::numeric::cache::a_dimension(self.d_nodes[d].kind)
+            && !self.dimension_has_variable(d)
+            && !self.d_nodes[d].rigid
     }
 
     /// Slot 43 (`satisfied(true)`) of a class: `DCM2_dir_type_class::satisfied` (0xb30e40). O(m) for m members.
@@ -813,12 +853,16 @@ impl<F: Application> System<F> {
     ///
     /// For each item of `this` from the head, up to the first passive item: an item of a d node that is not `d`, of
     /// the type ANGLE or PERPENDICULAR, to a class C without the flag of `flagged`. A class C that is not fixed gets the
-    /// flag and the recursion (a `false` result goes to the next item). Then slot 145 of the d node (`signed_value`,
-    /// [`Self::signed_value_of`]): `true` gives `force_contradicted` of `this`. The result is then `true`.
+    /// flag and the recursion (a `false` result goes to the next item). Then slot 145 of the d node (the call at
+    /// 0x27afe9, [`Self::non_rigid_value`]): `true` gives `force_contradicted` of `this`. The result is then `true`.
+    ///
+    /// Measured with `gdb` in the generated model of the seed 2591 (the profile `comsol`): slot 145 is 0x400ac0 for a
+    /// PERPENDICULAR (the result 0) and for two non-rigid ANGLEs (the result 1), and `force_contradicted` runs two
+    /// times. The port takes the same path two times in that model.
     ///
     /// # Errors
     ///
-    /// Where [`Self::signed_value_of`] gives an error.
+    /// For a rigid ANGLE (slot 145 `false`): no generated model reaches it. Where the recursion gives an error.
     pub(crate) fn propagate_angles(
         &mut self,
         this: Id<TypeClass>,
@@ -845,30 +889,21 @@ impl<F: Application> System<F> {
                     continue;
                 }
             }
-            // `force_contradicted` (0xb32a30) for a signed value. The result is 1 in the two cases (0x27aff6).
-            if self.signed_value_of(item_d)? {
+            // `force_contradicted` (0xb32a30) for a non-rigid value. The result is 1 in the two cases (0x27aff6).
+            let non_rigid = self.non_rigid_value(item_d);
+            if kind == ANGLE && !non_rigid {
+                return Err(
+                    "slot 145 (0x400ac0) false for an ANGLE in DCM2_type_class::propagate_angles (0x27af20) is not \
+                     measured (task B.5, part u)"
+                        .to_owned(),
+                );
+            }
+            if non_rigid {
                 self.overdefine_class(this);
             }
             result = true;
         }
         Ok(result)
-    }
-
-    /// Slot 145 of a d node of the type ANGLE or PERPENDICULAR: `DCM2_d_node::signed_value()` (0x40e7a0). The base
-    /// function gives `false` for the type 5 (from reading: the port assumes that no d node class of a
-    /// PERPENDICULAR has its own slot 145). O(1).
-    ///
-    /// # Errors
-    ///
-    /// For an ANGLE: the port does not know the slot 145 of the ANGLE d nodes.
-    pub(crate) fn signed_value_of(&self, d: Id<crate::system::nodes::DNode>) -> Result<bool, String> {
-        let kind = self.d_nodes[d].kind.0;
-        if kind != PERPENDICULAR {
-            return Err(format!(
-                "slot 145 (signed_value, 0x40e7a0) of a d node of the type {kind} (task B.5, part u)"
-            ));
-        }
-        Ok(false)
     }
 
     /// The byte +52 of the table of `class`: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) wrote 1 into the table
@@ -1036,16 +1071,55 @@ mod tests {
     }
 
     #[test]
-    fn an_angle_between_the_classes_stops_at_the_equal_size() {
-        let (mut s, _, [a, b, _], d) = with_dir_classes();
+    fn an_angle_between_the_classes_is_a_named_stop() {
+        let (mut s, _, [a, b, c], d) = with_dir_classes();
         perpendicular(&mut s, d, a, b);
         s.d_nodes[d].kind = ConstraintKind(1);
-        let error = s.non_rigidly_constrained(a, b, 1).expect_err("an ANGLE");
-        assert!(error.contains("non_rigidly_constrained (0xb34dc0)"), "{error}");
+        let error = s.non_rigidly_constrained(a, b, 1).expect_err("an ANGLE to B");
+        assert!(error.contains("0xb34dc0") && error.contains("slot 145 true"), "{error}");
         assert_eq!(s.can_be_merged(a, b), Err(error));
-        let members = s.type_classes.class(a).members.clone();
-        assert!(s.include_base(a, b).is_err());
-        assert_eq!(s.type_classes.class(a).members, members, "no change before the error");
+        assert_eq!(s.non_rigidly_constrained(a, c, 1), Ok(None), "no item to C");
+        assert_eq!(s.non_rigidly_constrained(a, b, 0), Ok(None), "not a DISTANCE");
+        let [h1, _] = s.d_nodes[d].bonds;
+        s.passify_tc_item(s.type_classes.bond_items[&(h1, 0)]);
+        assert_eq!(
+            s.non_rigidly_constrained(a, b, 1),
+            Ok(None),
+            "the walk stops at a passive item"
+        );
+    }
+
+    #[test]
+    fn slot_145_is_true_only_for_a_non_rigid_dimension_with_no_variable() {
+        let (mut s, _, _, d) = with_dir_classes();
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::DISTANCE);
+        assert!(s.non_rigid_value(d));
+        s.d_nodes[d].rigid = true;
+        assert!(!s.non_rigid_value(d), "a rigid DISTANCE");
+        s.d_nodes[d].rigid = false;
+        s.d_nodes[d].kind = ConstraintKind::PERPENDICULAR;
+        assert!(!s.non_rigid_value(d), "a PERPENDICULAR is not a dimension");
+    }
+
+    /// A fixed class with a non-rigid ANGLE item of the other class to a free class: the walk of step 5 of
+    /// `can_be_merged` (0xb3bec0) goes to the next item, as `gdb` measured in the generated model of the seed 19053.
+    #[test]
+    fn a_fixed_class_and_an_angle_to_a_free_class_can_be_merged() {
+        let (mut s, _, [a, b, c], d) = with_dir_classes();
+        perpendicular(&mut s, d, a, b);
+        s.d_nodes[d].kind = ConstraintKind(1);
+        s.type_classes.classes[c].state = FcState::Fixed;
+        assert!(s.non_rigid_value(d));
+        assert_eq!(s.can_be_merged(c, a), Ok(true));
+        assert_eq!(s.can_be_merged(a, c), Ok(true));
+        s.d_nodes[d].rigid = true;
+        let error = s.can_be_merged(c, a).expect_err("a rigid ANGLE");
+        assert!(error.contains("step 5"), "{error}");
+        s.d_nodes[d].rigid = false;
+        // With B fixed, the walk of `between_fixed_consistent` (0xb32ac0) reads slot 144 of the ANGLE before step 5.
+        s.type_classes.classes[b].state = FcState::Fixed;
+        let error = s.can_be_merged(c, a).expect_err("slot 144 of a dimension");
+        assert!(error.contains("slot 144"), "{error}");
     }
 
     #[test]
@@ -1275,14 +1349,26 @@ mod tests {
         assert_eq!(
             s.propagate_angles(f, &mut flagged, None),
             Ok(true),
-            "a PERPENDICULAR has no signed value"
+            "a PERPENDICULAR has no non-rigid value"
         );
         assert_eq!(s.detect_contradicted_directions(main, 0), Ok(()));
         assert_eq!(s.type_classes.class(f).state, FcState::Fixed);
-        assert_eq!(s.signed_value_of(d), Ok(false));
+        assert!(!s.non_rigid_value(d));
         s.d_nodes[d].kind = ConstraintKind(1);
-        assert!(s.signed_value_of(d).is_err());
-        assert!(s.detect_contradicted_directions(main, 0).is_err(), "an ANGLE");
+        s.d_nodes[d].rigid = true;
+        assert!(!s.non_rigid_value(d), "a rigid ANGLE");
+        let error = s.detect_contradicted_directions(main, 0).expect_err("a rigid ANGLE");
+        assert!(error.contains("0x27af20"), "{error}");
+        assert_eq!(s.type_classes.class(a).state, FcState::Fixed);
+        s.d_nodes[d].rigid = false;
+        assert!(s.non_rigid_value(d), "an ANGLE");
+        // The table 0 has A before F: A becomes contradicted, and the walk of F then flags A, whose only item is the
+        // ANGLE of the recursion.
+        assert_eq!(s.type_classes.classes_of(main, 0, 0)[0], a);
+        assert_eq!(s.detect_contradicted_directions(main, 0), Ok(()));
+        assert_eq!(s.type_classes.class(a).state, FcState::Contradicted);
+        assert_eq!(s.type_classes.class(f).state, FcState::Fixed);
+        assert!(s.type_classes.tables_unchecked(main, 0).contradicted);
         assert_eq!(s.type_classes.class(b).state, FcState::Free);
     }
 
