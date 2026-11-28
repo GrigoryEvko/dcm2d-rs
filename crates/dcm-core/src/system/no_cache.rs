@@ -13,7 +13,6 @@
 //! [`System::send_frustum_reads`] sends the callbacks of the log, in their order, before the next callback of the
 //! system and at the end of a solve.
 
-use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::nodes::{FixedState, GNode};
@@ -171,47 +170,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The reads of `pseudo_fixed_lines_case_1` (0x9dcdc0) of `DCM2_imply_constraints_to_pseudo_fixed_lines`
-    /// (0x9e3900, decompiled line 918 of `prune_overconstrained`) for the part children of `p`. O(n).
-    ///
-    /// The first loop walks the unknown list from the head. Each fixed line reads `direction(true, true)` (slot 172,
-    /// 0x9dce5f), and the loop stops at the first direction that is parallel to (0, 1) (`DCM2_vec_2d::parallel`,
-    /// 0xb7fe90: `A > |d × (0, 1)|`). Then that line reads its direction again (0x9dcee8, the decompiled line 91), and
-    /// the second loop acts only on the lines that are not fixed (line 105). As for the other rules, the port uses
-    /// the result `false` for the rule. The scenario `k3d_shared_vertical_line` measures the two reads of a vertical
-    /// part child.
-    ///
-    /// # Panics
-    ///
-    /// If the loop stops, the list has a part child, and the list has a line that is not fixed: the second loop is
-    /// not ported (task K.3).
-    pub fn pseudo_fixed_line_reads(&self, p: Id<Partition>) {
-        let angular = self.globals.resolutions.angular;
-        let list = nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown);
-        for &g in &list {
-            if self.geometry(g).kind != GeometryKind::LINE || self.g_nodes[g].fixed != FixedState::FIXED {
-                continue;
-            }
-            self.record_line_reads(g, &[LineRead::Direction]);
-            let Some(GeometryValue::Line { direction, .. }) = self.read_value(g) else {
-                panic!("a fixed line of pseudo_fixed_lines_case_1 (0x9dcdc0) has a value");
-            };
-            let d = self.line_direction(g, direction);
-            if angular > d.cross(Vec2::new(0.0, 1.0)).abs() {
-                self.record_line_reads(g, &[LineRead::Direction]);
-                let child = list.iter().any(|&n| self.geometry(n).frustum_reads);
-                let free_line = list.iter().any(|&n| {
-                    self.geometry(n).kind == GeometryKind::LINE && self.g_nodes[n].fixed != FixedState::FIXED
-                });
-                assert!(
-                    !(child && free_line),
-                    "the second loop of pseudo_fixed_lines_case_1 (0x9dcdc0) with a part child: task K.3"
-                );
-                return;
-            }
-        }
-    }
-
     /// The guard of the reads of `DCM2_prune_constrained_to_fixed(unknown_list, D, system_dimension_list, false)`
     /// (0x4fc030, decompiled line 2026 of `prune_overconstrained`) for the part children of `p`. O(n).
     ///
@@ -351,6 +309,7 @@ mod tests {
     use crate::model::view::ApplyState;
     use crate::system::nodes::Geometry;
     use crate::system::test_app::{Shape, TestApp};
+    use d3u::geom::Vec2;
     use dcm_types::AppPtr;
 
     /// A system with the line 1 (point (1, 2), direction (3, 4)) and its plain copy with no cache.
@@ -459,11 +418,11 @@ mod tests {
         let (mut s, p1, p2, _) = shared_line();
         s.type_class_reads(p1);
         s.effectively_fixed_reads(p1, true);
-        s.pseudo_fixed_line_reads(p1);
+        assert!(!s.imply_constraints_to_pseudo_fixed_lines(p1));
         // The line in P2 has a cache: no callback.
         s.type_class_reads(p2);
         s.effectively_fixed_reads(p2, true);
-        s.pseudo_fixed_line_reads(p2);
+        assert!(!s.imply_constraints_to_pseudo_fixed_lines(p2));
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(

@@ -207,7 +207,8 @@ impl<F: Application> System<F> {
     /// 3. 18 tests (lines 679 to 939), [`Self::strip_zero_triangles`] (line 969), and 15 tests (lines 976 to 1106).
     ///    The reads of the part children in `DCM2_effectively_fixed::process` (line 787,
     ///    [`Self::effectively_fixed_reads`]) come after the third test, and the reads of
-    ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, [`Self::pseudo_fixed_line_reads`]) after the 17th.
+    ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, the module `graph_rules::pseudo_fixed_lines`) after
+    ///    the 17th.
     ///    The tests of [`Self::self_symmetry_triangles`] with `a3` true (line 1026) come after the fifth of the 15
     ///    tests.
     /// 4. Only with the manager globals byte +19 (`use_best_code`, lines 1142 to 1187): `DCM2_strip_zero_diamonds(..,
@@ -470,7 +471,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.imply_identical_concentric_points(p))?;
         self.aborts(7)?;
-        self.pseudo_fixed_line_reads(p);
+        again(self.imply_constraints_to_pseudo_fixed_lines(p))?;
         self.aborts(1)?;
         again(self.strip_zero_triangles(p, fixed_ne.list))?;
         // The tests of the lines 976 to 1020 with `DCM2_prune_imply_perpendiculars_from_circles_ellipses` (line 983)
