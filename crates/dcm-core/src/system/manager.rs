@@ -103,9 +103,18 @@ impl<F: Application> System<F> {
     /// partition, in stack order (notes section 97.1), with the g2 globals of the partition ([`Self::use_g2`]). O(n)
     /// nodes.
     ///
-    /// The refresh is serial also in the parallel mode of option 10400 (`FMULTITHREAD_PARTS_MODE`): the original calls
-    /// no `run_multiple_tasks` for it (measured in `cb_tasks`).
+    /// The refresh is serial also in the parallel mode 1 of option 10400 (`FMULTITHREAD_PARTS_MODE`): the original
+    /// calls no `run_multiple_tasks` for it in `evaluate` and `re_evaluate` (measured in `cb_tasks`).
+    ///
+    /// # Panics
+    ///
+    /// For an other value of the option than 0 and 1: the refresh of the size rule is not measured (task B.8).
     pub fn update_cache(&mut self, stack: &[Id<Partition>], call: ManagerCall, mask: u32) {
+        let mode = self.globals.options.get(keys::MULTITHREAD_PARTS_MODE);
+        assert!(
+            matches!(mode, 0 | 1),
+            "the refresh with the parallel mode {mode} of option 10400 comes with task B.8"
+        );
         self.send_frustum_reads();
         // `execute_in_serial` (0x796ea0) makes one `DCM2_flagged_nodes` for all the partitions, because the global
         // data of the first updater (0x796eb8) is not null. Its destructor clears the flags.
