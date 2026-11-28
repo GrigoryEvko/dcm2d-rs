@@ -37,6 +37,7 @@ mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
 mod parameter_bonds;
+mod part_pins;
 mod pin_prune;
 mod pins;
 mod prune_identical;

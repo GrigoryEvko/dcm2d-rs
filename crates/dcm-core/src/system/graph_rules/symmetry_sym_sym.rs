@@ -362,7 +362,7 @@ impl<F: Application> System<F> {
     ///
     /// This function is not `store_active_along` (0x5eb570): that function reads the active bonds only, with no type
     /// and no `ignore`.
-    fn store_bonds_along(&self, g: Id<GNode>, along: u32, kind: ConstraintKind) -> Vec<Id<Bond>> {
+    pub(super) fn store_bonds_along(&self, g: Id<GNode>, along: u32, kind: ConstraintKind) -> Vec<Id<Bond>> {
         let mut flagged = HashSet::new();
         let mut stack = Vec::new();
         self.store_bonds_along_walk(g, along, kind, &mut flagged, &mut stack);
