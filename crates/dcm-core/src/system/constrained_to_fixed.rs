@@ -56,16 +56,17 @@
 //! 2 does not occur: these are the open differences of task K.3.
 //!
 //! The measured paths, with `callgrind` (the instructions of the library in the calls of 0x4fc030) on 3051 runs of the
-//! original: the 14 seeds, 2587 generated models that agree (all 579 of the profile `cad`, 2008 of the profile
-//! `comsol`), and the 229 recorded scenarios (450 runs, with the query runs). Step 2 executes 4911 instructions of 48
-//! functions of `DCM2_constrained_to_fixed` and `DCM2_concentric_set_pruner` that have no port: 3379 in the seeds, 3326
-//! in the agreeing models, and 4664 in the recorded scenarios. The largest are `analyse_node` (0x4f60c0, 537),
-//! `solve_simultaneous_case` (0x4f2480, 356), `prune_redundant_constraints` (352), `sort_bonds_l_pp` (0x4d1610, 228),
-//! `analyse_coincident` (0x4e6da0, 231), `stack_nodes_to_analyse` (0x4f54b0, 221), `analyse_symmetry` (0x4ddc00, 191,
-//! not in the seeds), and `concentric_set_pruner::prune_stack` (0x4f48c0, 169). Their callees outside the class come in
-//! addition, for example `DCM2_t_c_cp_1d`, `DCM2_t_1d_1a`, `DCM2_rigid_set_g_g_compute`, `DCM2_d_node::satisfied`,
-//! the repeated constraint prunes, and the heap of `sort_bonds_in_importance`. The recorded scenarios also reach the
-//! pattern and set analyses (`analyse_pattern`, `analyse_set`, `jiggle_scalable_set`).
+//! original: the 14 seeds, 2579 generated models that agree (all 579 of the profile `cad`, and the first 2000 of the
+//! profile `comsol`, the seeds 0 thru 4723), and the 229 recorded scenarios (458 runs, with the query runs). Step 2
+//! executes 4911 instructions of 47 functions of `DCM2_constrained_to_fixed` and `DCM2_concentric_set_pruner` that have
+//! no port: 3337 in the seeds, 3284 in the agreeing models, and 4622 in the recorded scenarios. This union is a lower
+//! bound: it does not have the other 6491 agreeing models of the profile `comsol` and the models that stop at
+//! `constrained_to_fixed_reads`. The largest are `analyse_node` (0x4f60c0, 537), `solve_simultaneous_case` (0x4f2480,
+//! 372), `prune_redundant_constraints` (352), `analyse_coincident` (0x4e6da0, 272), `sort_bonds_l_pp` (0x4d1610, 228),
+//! `stack_nodes_to_analyse` (0x4f54b0, 221), and `analyse_symmetry` (0x4ddc00, 191, not in the seeds). Their callees
+//! outside the class come in addition, for example `DCM2_t_c_cp_1d`, `DCM2_t_1d_1a`, `DCM2_rigid_set_g_g_compute`,
+//! `DCM2_d_node::satisfied`, the repeated constraint prunes, and the heap of `sort_bonds_in_importance`. The recorded
+//! scenarios also reach the pattern and set analyses (`analyse_pattern`, `analyse_set`, `jiggle_scalable_set`).
 //!
 //! In the agreeing models step 2 has no effect on the callback log. Measured with `gdb` at the entry of
 //! `reset_geometries` in 979 agreeing models (the 579 of the profile `cad` and 400 of the profile `comsol`): no d node
@@ -73,22 +74,23 @@
 //! nodes with no help object in 410, but the destructor puts all of them back. With `callgrind`, no agreeing model calls
 //! `DCM2_constrained_to_fixed::prune` (0x4d8be0), `prune_without_t_nodes`, or `DCM2_h_node::passify` in the rule. The
 //! seeds mark a d node with a help object (all 14) and prune a COINCIDENT of two fixed geometries (12 of them, not 9140
-//! and 17703): `satisfied_with_parameter_constraints` (0x4d1cf0), then `prune` and `prune_without_t_nodes`. The
-//! recorded scenario `cb_autodim` prunes in 4 of its calls, but the port stops before (at
-//! `DCM_add_autodimension_mask`).
+//! and 17703): `satisfied_with_parameter_constraints` (0x4d1cf0), then `prune` and `prune_without_t_nodes` (20 prunes,
+//! all in step 2). The recorded scenario `cb_autodim` prunes in its calls 6, 8, 18, and 22 of the rule. The port makes 4
+//! calls, then stops at `DCM_add_autodimension_mask`.
 //!
 //! ## The part after the destructor
 //!
 //! After the destructor (0x4fc15e), the rule has a second part with no port: an analysis of each set node (the lists
 //! "g_pre_resolved", "g_done", and "g_ignore", if the global data has a set or a scalable set at +104 thru +116), then
-//! `fixed_occ_case_2` thru `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) on each node. It executes 2824 instructions of 15
-//! functions in the measured runs. Measured with `callgrind` and `gdb`: in the agreeing models and the seeds it calls no
-//! function that changes the graph (the prunes, the d node constructors, `make_constraint`, `passify`, `activate`, and
-//! `move_to_list`). The recorded set and spline scenarios call `passify`, `activate`, and `move_to_list` in it
-//! (`b3_spline_point` and `cb_splines`: 2, 2, and 8; the `cb_*scalable_set*` and `cb_equal_derivative_alignment*`
-//! scenarios: `move_to_list` only), but the port stops before the rule in them. The fixed occ cases also read the
-//! geometries (`DCM2_gm_distance_to_point`) and the parameter values (`DCM2_p_node::parameter_value`); for a part child
-//! such a read is a callback that the port does not send (not measured).
+//! `fixed_occ_case_2` thru `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) on each node. With the body of 0x4fc030, it
+//! executes 3082 instructions of 16 functions in the measured runs. Measured with `callgrind` (the agreeing models) and
+//! `gdb` (the 14 seeds): it calls no function that changes the graph (the prunes, the d node constructors,
+//! `make_constraint`, `passify`, `activate`, and `move_to_list`). The recorded set and spline scenarios call `passify`,
+//! `activate`, and `move_to_list` in it in the first call of the rule (`b3_spline_point` and `cb_splines`: 2, 2, and 8;
+//! the `cb_*scalable_set*` and `cb_equal_derivative_alignment*` scenarios: `move_to_list` only). The port stops before
+//! its first call of the rule in these 8 scenarios (at a spline, a set, or an equal derivative). The fixed occ cases
+//! also read the geometries (`DCM2_gm_distance_to_point`) and the parameter values (`DCM2_p_node::parameter_value`).
+//! For a part child such a read is a callback that the port does not send (not measured).
 
 mod equivalences;
 
