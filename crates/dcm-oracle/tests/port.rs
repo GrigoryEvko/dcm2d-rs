@@ -59,12 +59,15 @@ struct Compared {
     /// for the floor. An unfinished run of identical entries at the end of the log does not count either (refer to
     /// [`unfinished_run`]).
     count: usize,
+    /// The length of the log of the port, with an unfinished run at its end, or `None` if the variant has a known
+    /// difference (the entries after it are not checked). Refer to `dcm_oracle::floors::REACH`.
+    length: Option<usize>,
     /// Where the port stopped, in words
     stop: String,
 }
 
 /// Compare a scenario variant (refer to [`compare`]), and panic if the number of compared entries is less than the
-/// floor of the variant in `dcm_oracle::floors`.
+/// floor of the variant in `dcm_oracle::floors`, or if the log of the port is shorter than the reach of the variant.
 fn check(file: &str, queries: bool) {
     let compared = compare(file, queries);
     if let Err(message) = floors::check(
@@ -73,6 +76,11 @@ fn check(file: &str, queries: bool) {
         compared.count,
         &compared.stop,
     ) {
+        panic!("{message}");
+    }
+    if let Some(length) = compared.length
+        && let Err(message) = floors::check_reach(&compared.name, floors::reach(&compared.name), length, &compared.stop)
+    {
         panic!("{message}");
     }
 }
@@ -116,6 +124,7 @@ fn compare(file: &str, queries: bool) -> Compared {
     let difference = first_difference(&expected, &run.log);
     let known = KNOWN_DIFFERENCES.iter().find(|(name, ..)| *name == scenario.name);
     let mut count = run.log.entries.len() - tail;
+    let mut length = Some(run.log.entries.len());
     match (difference, known) {
         (None, None) => {}
         (Some(difference), Some(&(_, index, task))) if difference.index == index => {
@@ -124,6 +133,7 @@ fn compare(file: &str, queries: bool) -> Compared {
                 scenario.name
             );
             count = count.min(index);
+            length = None;
         }
         (Some(difference), _) => panic!(
             "{}: the port is different from the original. {stop}\n{difference}",
@@ -137,6 +147,7 @@ fn compare(file: &str, queries: bool) -> Compared {
     Compared {
         name: scenario.name,
         count,
+        length,
         stop,
     }
 }
@@ -368,10 +379,14 @@ fn write_the_floors() {
     };
     let exact = mode == "exact";
     let mut counts = BTreeMap::new();
+    let mut lengths = BTreeMap::new();
     for &file in TESTED {
         for queries in [false, true] {
             match std::panic::catch_unwind(|| compare(file, queries)) {
                 Ok(compared) => {
+                    if let Some(length) = compared.length {
+                        lengths.insert(compared.name.clone(), length);
+                    }
                     counts.insert(compared.name, compared.count);
                 }
                 Err(_) => eprintln!(
@@ -381,33 +396,42 @@ fn write_the_floors() {
             }
         }
     }
-    let (rows, changes) = if exact {
-        floors::reset(floors::FLOORS, &counts)
-    } else {
-        floors::merge(floors::FLOORS, &counts)
-    };
-    for change in &changes {
-        let verb = if change.new > change.previous {
-            "increased"
+    let update = |previous, values| {
+        if exact {
+            floors::reset(previous, values)
         } else {
-            "decreased"
-        };
-        eprintln!(
-            "{}: the floor {verb} from {} to {}",
-            change.scenario, change.previous, change.new
-        );
+            floors::merge(previous, values)
+        }
+    };
+    let (rows, changes) = update(floors::FLOORS, &counts);
+    let (reach_rows, reach_changes) = update(floors::REACH, &lengths);
+    for (what, list) in [("floor", &changes), ("reach", &reach_changes)] {
+        for change in list {
+            let verb = if change.new > change.previous {
+                "increased"
+            } else {
+                "decreased"
+            };
+            eprintln!(
+                "{}: the {what} {verb} from {} to {}",
+                change.scenario, change.previous, change.new
+            );
+        }
     }
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("src").join("floors.rs");
     let source =
         std::fs::read_to_string(&path).unwrap_or_else(|error| panic!("cannot read {}: {error}", path.display()));
     let text = floors::replace_table(&source, &rows)
-        .unwrap_or_else(|error| panic!("cannot write the table in {}: {error}", path.display()));
+        .and_then(|text| floors::replace_reach_table(&text, &reach_rows))
+        .unwrap_or_else(|error| panic!("cannot write the tables in {}: {error}", path.display()));
     std::fs::write(&path, text).unwrap_or_else(|error| panic!("cannot write {}: {error}", path.display()));
     eprintln!(
-        "{}: rows {}, changed rows {}, the sum of the floors {}",
+        "{}: rows {}, changed rows {}, the sum of the floors {}; reach rows {}, changed reach rows {}",
         path.display(),
         rows.len(),
         changes.len(),
-        rows.values().sum::<usize>()
+        rows.values().sum::<usize>(),
+        reach_rows.len(),
+        reach_changes.len()
     );
 }

@@ -466,7 +466,10 @@ impl<F: Application> System<F> {
         abort_if(self.self_symmetry_triangles(p, false))?;
         self.aborts(1)?;
         // The pattern rules of the lines 1219 to 1261, each after its abort test.
-        self.guard_pattern_diamonds(p);
+        assert!(
+            !self.pattern_diamonds(p),
+            "the restart of prune_overconstrained after DCM2_pattern_diamonds (0x7e2030) comes with task B.4"
+        );
         self.aborts(1)?;
         self.guard_identical_pattern_diamonds(p);
         // `DCM2_prune_implied_circle_on_curve(unknown_list, system_dimension_list)` (line 1232) after the first of the

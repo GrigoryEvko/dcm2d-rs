@@ -4,9 +4,12 @@
 //! - `cargo xtask gen --check`: make sure that the generated files agree with `spec/*.json`
 //! - `cargo xtask coverage [--original PATH]`: compare the exports of the C library with the
 //!   specification, and with the original library if you give its path.
+//! - `cargo xtask coverage --out DIR [OPTIONS] SCENARIO...`: measure which code of the original library the
+//!   scenarios execute. Refer to the module `executed` for the options.
 
 mod codegen;
 mod coverage;
+mod executed;
 mod spec;
 mod types;
 
@@ -90,7 +93,11 @@ fn main() -> ExitCode {
         ["coverage", "--original", path] => {
             spec::Spec::load(&root.join("spec")).and_then(|s| coverage::run(&root, &s, Some(Path::new(path))))
         }
-        _ => Err("usage: cargo xtask gen [--check] | cargo xtask coverage [--original PATH]".to_owned()),
+        ["coverage", rest @ ..] => executed::run(&root, rest),
+        _ => Err(format!(
+            "usage: cargo xtask gen [--check] | cargo xtask coverage [--original PATH] | {}",
+            executed::USAGE
+        )),
     };
     match result {
         Ok(true) => ExitCode::SUCCESS,
