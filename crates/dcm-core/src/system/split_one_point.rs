@@ -222,6 +222,10 @@ impl<F: Application> System<F> {
             self.split_nodes.parent.remove(&g);
             if let Some(children) = self.split_nodes.children.get_mut(&parent) {
                 children.retain(|&x| x != g);
+                // The erase of a parent before its children (a drag partner) leaves the list of a node that is gone.
+                if children.is_empty() && !self.g_nodes.contains(parent) {
+                    self.split_nodes.children.remove(&parent);
+                }
             }
             self.erase_plain_g_node(g);
             return true;
@@ -230,8 +234,21 @@ impl<F: Application> System<F> {
             self.erase_plain_g_node(g);
             return true;
         }
-        if self.split_nodes.markers.contains_key(&g) {
-            not_ported("DCM2_g_node::clean_up of a two-point marker", 0x5f_b440);
+        if let Some(m) = self.split_nodes.markers.remove(&g) {
+            // Step 2 of `clean_up_nodes` erased the two renormalised d nodes of the marker with the system dimension
+            // list. The marker has no bond, and `DCM2_split_marker_g_node::system` (0x9b0710) gives 1.
+            let partner = self.split_nodes.renormalised.get(&m.split).map(|r| r.partner);
+            for d in [Some(m.split), partner].into_iter().flatten() {
+                if self.d_nodes.contains(d) {
+                    not_ported(
+                        "DCM2_g_node::clean_up of a two-point marker with its d nodes",
+                        0x5f_b440,
+                    );
+                }
+                self.split_nodes.renormalised.remove(&d);
+            }
+            self.erase_plain_g_node(g);
+            return true;
         }
         false
     }

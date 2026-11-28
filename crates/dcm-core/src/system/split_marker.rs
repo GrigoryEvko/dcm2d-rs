@@ -721,6 +721,17 @@ mod tests {
     }
 
     #[test]
+    fn the_clean_up_of_a_two_point_marker_erases_it_after_its_renormalised_d_nodes() {
+        let (mut s, p) = square();
+        let (_, marker) = split_square(&mut s, p, SplitKind::WithAngles);
+        let main = s.main;
+        s.erase_system_dimensions(main);
+        assert!(s.clean_up_split_node(marker));
+        assert!(!s.g_nodes.contains(marker));
+        assert!(s.split_nodes.markers.is_empty() && s.split_nodes.renormalised.is_empty());
+    }
+
+    #[test]
     fn the_compute_of_a_one_point_marker_moves_the_tail_back_onto_the_cut_vertex() {
         let (mut s, p) = bowtie();
         let mut split = bowtie_split(&mut s, p);

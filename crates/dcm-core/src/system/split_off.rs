@@ -1685,6 +1685,7 @@ impl<F: Application> System<F> {
         let node = self.g_nodes.remove(g).expect("the node is in the arena");
         self.bond_lists.remove(list);
         self.geometries.remove(node.geometry);
+        self.split_nodes.positioned.remove(&g);
     }
 
     /// The members of the ring of the renormalised d node `d` (+312) whose byte +320 is set, from `start` until the

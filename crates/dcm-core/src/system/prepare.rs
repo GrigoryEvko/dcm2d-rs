@@ -861,6 +861,13 @@ impl<F: Application> System<F> {
                 slots.rigid = None;
                 slots.rigid_copy = None;
             }
+            // A child of `make_split_child` and a one-point marker give 1 from their own `system` (0x5e4610 reads the
+            // split data, and 0x9b0710 gives 1). The copy geometry of a child can read the geometry of its parent,
+            // which an erase before it can free (measured with `gdb` in `x2_comsol_polygon`: the drag partner cn 22
+            // goes before its child), thus the test of a split node comes first.
+            if self.clean_up_split_node(g) {
+                continue;
+            }
             // `system(true)` (0x5e4610): bit 0 of +492 selects bit 1 of +492, else slot 6 of the geometry.
             let flags = self.g_nodes[g].flags_492;
             let system = if flags & 1 != 0 {
@@ -868,9 +875,6 @@ impl<F: Application> System<F> {
             } else {
                 self.geometry_internal(g)
             };
-            if self.clean_up_split_node(g) {
-                continue;
-            }
             let node = &self.g_nodes[g];
             if node.original.is_some() {
                 self.erase_split_child(g);
