@@ -394,7 +394,9 @@ impl<F: Application> System<F> {
     /// at once. `gdb` measured two calls with an object at +136 in the output of each `re_evaluate` of
     /// `b3_comsol_spline` (the spline ends of the implied COINCIDENT nodes), and the record has no callback there.
     /// Else the function compares the parameter of the
-    /// application (`ellipse_dimension_parameter`) with `parameter(true)` of the help object. The two values go into
+    /// application with `parameter(true)` of the help object: `frustum_dimension_parameter` (0x386860) gives the
+    /// callback `dimension_parameter` for a parametric curve (slot 84, a spline, [`Self::curve_dimension_parameter`])
+    /// and `ellipse_dimension_parameter` for an ellipse. The two values go into
     /// the period first, unless the geometry has limits or the parameter is unmapped. A difference more than the
     /// parameter accuracy of the geometry ([`ParametricLimits::accuracy`]) sends `dimension_parameter_update` with
     /// `parameter(true)` (`frustum_output_dimension_parameter`, 0x385fc0). Then `update_some_caches_post_evaluation`
@@ -428,23 +430,32 @@ impl<F: Application> System<F> {
             );
             let g = self.end_g_node(v, i);
             let geometry = self.geometry(g);
-            assert!(
-                is_ellipse_type(geometry.kind) && !in_mask(geometry.kind, PARAMETER_TYPES),
-                "output_help_point_status (0x389420) of a help parameter on the type {} comes with task B.3",
-                geometry.kind.0
-            );
-            let g_app = geometry.app;
+            let (kind, g_app) = (geometry.kind, geometry.app);
             let ad = match v {
                 VNode::D(d) => self.d_nodes[d].app,
                 VNode::R(r) => self.r_nodes[r].app,
             };
-            let (answer, app_t) = self.app.ellipse_dimension_parameter(ad, g_app);
-            assert!(
-                answer.0 != 1,
-                "the VECTOR answer of ellipse_dimension_parameter in output_help_point_status (0x389420) comes with \
-                 task B.3"
-            );
-            let limits = ParametricLimits::ELLIPSE;
+            let (app_t, limits) = if in_mask(kind, PARAMETER_TYPES) {
+                // Slot 84 is true: the callback `dimension_parameter` of `frustum_dimension_parameter` (0x386860).
+                assert!(
+                    data.kind != ConstraintKind::EQUAL_DISTANCE,
+                    "equal_distance_dimension_parameter in output_help_point_status (0x389420) comes with task B.4"
+                );
+                self.curve_dimension_parameter(ad, g)
+            } else {
+                assert!(
+                    is_ellipse_type(kind),
+                    "output_help_point_status (0x389420) of a help parameter on the type {} comes with task B.3",
+                    kind.0
+                );
+                let (answer, app_t) = self.app.ellipse_dimension_parameter(ad, g_app);
+                assert!(
+                    answer.0 != 1,
+                    "the VECTOR answer of ellipse_dimension_parameter in output_help_point_status (0x389420) comes \
+                     with task B.3"
+                );
+                (app_t, ParametricLimits::ELLIPSE)
+            };
             let tol = self.globals.resolutions.relative;
             let t = help.parameter(state, true);
             let (a, b) = if limits.limited || help.unmapped {

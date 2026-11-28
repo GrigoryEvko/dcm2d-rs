@@ -38,8 +38,8 @@ pub enum Nr1Limits {
         unmapped: bool,
     },
     /// The handler of a parametric curve with limits and no extension: `DCM2_parametric::bounds_handler` (slot 199,
-    /// 0x76d300) gives the handler at +456 (a `DCM2_gen_bound_handler`) with the two limits of the curve as the
-    /// bounds. The fields hold the bits of lo and hi, because the type derives `Eq`. Refer to
+    /// 0x76d300) gives the handler at +456 with the two limits of the curve as the bounds. `gdb` measured a
+    /// `DCM2_para_limits` for a spline (`x2_comsol_spline`, step 151). The fields hold the bits of lo and hi, because the type derives `Eq`. Refer to
     /// [`crate::construct::spline_root`].
     Curve {
         /// The bits of the lower limit
@@ -429,16 +429,26 @@ impl Newton1d {
     /// 1. The zero derivative flag (+176): |r|·relative is not less than |d|.
     /// 2. The offset h is `relative` when the interface has no geometry (`DCM2_solve_1_var::geom` gives null), else the
     ///    parametric accuracy of the geometry (slot 187).
-    /// 3. In the first iteration, an x nearer to a bound than h stops (the bound path).
+    /// 3. The bound path: in the first iteration, an x nearer to a bound than h (`comisd` with `ja`, 0x74940a and
+    ///    0x74941c) reads the limits (slot 6 of the limit handler +48) and the range w = |upper − lower|. The flag b is
+    ///    "the limits give 0 and h is not more than w" (`setnbe`, thus a NaN sets it). With b, the derivative is zero
+    ///    if |r|/|d| (the maximum double for |d| not more than `relative`) is more than 10·w (`comisd` with `jbe`).
     /// 4. The function at x − h (x + h if x − h is below the lower bound): if |d(x − h) − d|·0.5 + |r|·relative is
     ///    not less than |d|, the derivative is zero.
     /// 5. With a derivative that is not zero: n = |d|·x − s·r with s = 1 for d ≥ 0 (and a NaN), else −1. If n is in
-    ///    (lower·|d|, upper·|d|), the step is (−r)/d. An angle variable limits the step to ±π/2.
+    ///    (lower·|d|, upper·|d|), the step is (−r)/d. An angle variable limits the step to ±π/2. The flag b of step 3
+    ///    has no effect on this path.
+    ///
+    /// The limits of step 3 are `DCM2_limit_handler::BH_limits` (0x2b9a00): the slot 6 of `DCM2_limit_handler`,
+    /// `DCM2_ellipse_limits`, and `DCM2_para_limits`. It writes the two bound values into the locals and gives 0.
+    /// `gdb` measured the bound path in the add of the COINCIDENT 31 of `x2_comsol_spline` (step 151, a point on a
+    /// spline with the help parameter 0): x = 0 at the lower limit, h = 1e-11, the handler `DCM2_para_limits`, w = 1,
+    /// |r|/|d| = 0.34, and then the Newton step 0.34055223072714103 (0x3fd5cb9b956362fe).
     ///
     /// # Panics
     ///
-    /// For an x near a bound, for a zero derivative (`fake_derivative`, 0x748200), and for a Newton step that goes
-    /// past a bound (`DCM2_step_action::get_step`), task B.2 (the bounds of the 1-D solve).
+    /// For a zero derivative (`fake_derivative`, 0x748200, or with the flag b the step of a bound), and for a Newton
+    /// step that goes past a bound (`DCM2_step_action::get_step`), task B.2 (the bounds of the 1-D solve).
     fn generate_step(&mut self, si: &mut impl Nr1Interface, iteration: i32, angular: f64, relative: f64) -> bool {
         let _ = angular;
         let r_abs = self.residual.abs();
@@ -450,11 +460,19 @@ impl Newton1d {
         let h = si.geometry().map_or(relative, |g| g.accuracy);
         let near_lower = self.lower + h;
         let near_upper = self.upper - h;
-        assert!(
-            iteration != 0 || !(near_lower > self.x || self.x > near_upper),
-            "the bound path of DCM2_newtraph_1D::generate_step (0x749300) comes with task B.2 (the bounds of the 1-D \
-             solve)"
-        );
+        let mut bound_step = false;
+        if iteration == 0 && (near_lower > self.x || self.x > near_upper) {
+            // `BH_limits` (0x2b9a00) of each handler of the port gives 0.
+            let range = (self.upper - self.lower).abs();
+            // `setnbe` of `comisd h, w`, then the `xor 1`: the flag is `jbe(h, w)`.
+            bound_step = crate::branch::jbe(h, range);
+            if bound_step {
+                let ratio = if d_abs > relative { r_abs / d_abs } else { f64::MAX };
+                if ratio > range * 10.0 {
+                    self.zero_derivative = true;
+                }
+            }
+        }
         if !self.zero_derivative {
             let mut probe = self.x - h;
             if self.lower > probe {
@@ -471,9 +489,14 @@ impl Newton1d {
             }
         }
         assert!(
-            !self.zero_derivative,
+            !self.zero_derivative || bound_step,
             "the zero derivative of DCM2_newtraph_1D::generate_step (fake_derivative, 0x748200) comes with task B.2 \
              (the zero derivative of the 1-D solve)"
+        );
+        assert!(
+            !self.zero_derivative,
+            "the zero derivative at a bound of DCM2_newtraph_1D::generate_step (0x7496a4 with the bound flag, the step \
+             of DCM2_step_action::get_step) comes with task B.2 (the bounds of the 1-D solve)"
         );
         let sign = if self.derivative < 0.0 { -1.0 } else { 1.0 };
         let n = d_abs * self.x - sign * self.residual;
@@ -675,6 +698,69 @@ mod tests {
             max: None,
         };
         let _ = Newton1d::default().run_solver(&mut f, 1.0, false, 0, ANGULAR, RELATIVE);
+    }
+
+    /// The solver in the first iteration at the lower bound 0 of the bounds [0, 1], with r = 1.2 and the derivative
+    /// `d`.
+    fn at_the_lower_bound(d: f64) -> Newton1d {
+        Newton1d {
+            status: ITERATING,
+            x: 0.0,
+            residual: 1.2,
+            derivative: d,
+            lower: 0.0,
+            upper: 1.0,
+            ..Newton1d::default()
+        }
+    }
+
+    #[test]
+    fn the_bound_path_with_a_small_ratio_takes_the_newton_step() {
+        // The affine function r = 1.2 − 3.5 x of the spline point of `x2_comsol_spline` (|r|/|d| = 0.34).
+        let mut f = Affine {
+            c: 1.2,
+            k: -3.5,
+            xs: Vec::new(),
+            max: None,
+        };
+        let mut solver = at_the_lower_bound(-3.5);
+        assert!(solver.generate_step(&mut f, 0, ANGULAR, RELATIVE));
+        // The probe x − h is below the lower bound, thus it is x + h.
+        assert_eq!(f.xs, [RELATIVE]);
+        assert_eq!(solver.step, -1.2 / -3.5);
+        assert!(!solver.zero_derivative);
+    }
+
+    #[test]
+    #[should_panic(expected = "the zero derivative at a bound")]
+    fn the_bound_path_with_a_large_ratio_stops() {
+        // |r|/|d| = 12 is more than 10 times the range 1: the derivative is zero, with no probe.
+        let mut f = Affine {
+            c: 1.2,
+            k: -0.1,
+            xs: Vec::new(),
+            max: None,
+        };
+        let _ = at_the_lower_bound(-0.1).generate_step(&mut f, 0, ANGULAR, RELATIVE);
+    }
+
+    #[test]
+    fn the_bound_path_is_only_for_the_first_iteration() {
+        let mut f = Affine {
+            c: 1.2,
+            k: -0.1,
+            xs: Vec::new(),
+            max: None,
+        };
+        let mut solver = at_the_lower_bound(-0.1);
+        // The Newton step 12 goes past the upper bound: the bound path of a later iteration does not apply, and the
+        // step check stops.
+        let text = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            solver.generate_step(&mut f, 1, ANGULAR, RELATIVE);
+        }))
+        .expect_err("the step past the bound stops");
+        let text = text.downcast_ref::<&str>().copied().unwrap_or_default();
+        assert!(text.contains("DCM2_step_action::get_step"), "{text}");
     }
 
     #[test]

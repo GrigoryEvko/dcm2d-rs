@@ -348,10 +348,14 @@ impl Nr1Interface for ParaPointData<'_> {
     }
 }
 
-/// `DCM2_gen_bound_handler::BH_bracket_parameter` (0x2bb1e0) of the limits of a spline in
-/// `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the solver become lo and hi. The result is `true`. O(1).
+/// `BH_bracket_parameter` of the limits of a spline in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
+/// solver become lo and hi. The result is `true`. O(1).
 ///
-/// `gdb` measured the bounds 0 and 1 in `check_parameters` for the spline of `b3_comsol_spline`.
+/// `gdb` measured the bounds 0 and 1 in `check_parameters` for the spline of `b3_comsol_spline`. In the add of the
+/// COINCIDENT 31 of `x2_comsol_spline`, `gdb` measured the handler: a `DCM2_para_limits`, whose slot 7 is the base
+/// `DCM2_limit_handler::BH_bracket_parameter` (0x2b9b00), not `DCM2_gen_bound_handler::BH_bracket_parameter`
+/// (0x2bb1e0). The base moves an x outside the bounds by more than the accuracy to the bound. The port stops for an x
+/// outside the bounds, thus the two agree on each path that does not stop.
 ///
 /// # Panics
 ///
@@ -662,6 +666,99 @@ pub fn spline_point_correct_dimension_points(
     (result, h1)
 }
 
+/// The decompiled lines 404 thru 423 of `DCM2_get_dimension_points(g1, g2, data, root, h1, h2)` (0x38dea0) for a point
+/// g1 with no help object and a spline g2 with a help parameter at end 1 that a solve wrote (the bit 0 of the flag word
+/// +36 is 1). The result is the result of the original (3), the point h1, and the help parameter h2. O(p²) in the
+/// degree of the spline.
+///
+/// 1. `help_point_available` is `false` for the point and `true` for the spline.
+/// 2. The new help point v of the spline (`DCM2_new_help_point` with the `unmapped` byte of h2, 0) is not locked, thus
+///    `DCM2_dimension_data::help_parameter(false, &t)` (slot 15, 0x37fdf0) of end 1: with the manager globals byte
+///    +146 at 0, `frustum_dimension_parameter` (0x386340) gives t = `parameter(true)` of the help object, and the
+///    result is the bit 0 of +36. With the result 1, v and h2 get `new_parameter(t)`.
+/// 3. The two sides (slot 11 of the data) are 2, thus no discontinuity.
+/// 4. The point has no help point, and the type bits of the point are in the mask 0x405: h2 gets a copy of v (slot 6),
+///    and h1 gets `DCM2_gm_projected_point` of `vector(true)` of v onto the point, which is the point (slot 169) and
+///    does not fail. The result is 3.
+///
+/// `gdb` measured the call from `satisfied` of the COINCIDENT 31 of the point 16 and the spline 30 of
+/// `x2_comsol_spline` (step 168): the bit 0 at 1, the byte +146 at 0, t = 0.40063145171301889, no callback, and the
+/// result 3.
+///
+/// # Panics
+///
+/// For a help object at the end of the point, for no help parameter at the end of the spline, for the bit 0 at 0 (the
+/// path of `DCM2_dm_help_point` and the turning points), and for a specified discontinuity side (task B.3). Also for
+/// the panics of [`help_parameter_point`].
+#[must_use]
+pub fn point_spline_dimension_points(
+    point: &BondGeometry,
+    spline: &BondGeometry,
+    data: &DimensionData,
+    globals: &BondGlobals,
+) -> (i32, Vec2, HelpParameter) {
+    let ctx = &globals.view;
+    assert!(
+        data.parameters[0].is_none() && data.vectors[0].is_none(),
+        "DCM2_get_dimension_points (0x38dea0) of a point with a help object and a spline comes with task B.3"
+    );
+    let Some(end) = data.parameters[1] else {
+        panic!(
+            "DCM2_get_dimension_points (0x38dea0) of a point and a spline with no help parameter comes with task B.3"
+        )
+    };
+    assert!(
+        end.mask & 1 != 0,
+        "DCM2_get_dimension_points (0x38dea0) of a point and a spline with a help parameter that no solve wrote (the \
+         bit 0 of +36 is 0) comes with task B.3"
+    );
+    assert!(
+        end.mask & 0x10 == 0,
+        "get_dim_pts_at_discon in DCM2_get_dimension_points (0x38dea0) of a point and a spline comes with task B.3"
+    );
+    let t = end.help.parameter(ctx.state, true);
+    let mut h2 = HelpParameter::new(false);
+    h2.new_parameter(t, spline.spline_limits(), globals.epsilon);
+    (3, point.value(ctx), h2)
+}
+
+/// `DCM2_correct_dimension_points(g1, g2, data, root, target, h1, h2)` (0x38f3c0) for a point g1 and a spline g2 with a
+/// help parameter at end 1. The result is the result of the original and the help parameter h2. O(p²) in the degree of
+/// the spline.
+///
+/// [`point_spline_dimension_points`] gives the result 3, thus s = 1.0 and e = |w1 − w2|·s, with `vector(true)` of the
+/// two help points. If L > |e − target|, the result is 1. The two types have no radius (the mask 0x404), thus if L >
+/// |−e − target|, the result is −1. Each compare is `comisd` with `ja`: a NaN does not agree.
+///
+/// `gdb` measured the call of [`point_spline_dimension_points`]: the result 1, and m = 0 in `DCM2_dm_distance`.
+///
+/// # Panics
+///
+/// With no agreement: the type bit 0x20 of a spline is in the mask 0xD0070, thus `check_ends` (task B.3) runs. Also
+/// for the panics of [`point_spline_dimension_points`].
+#[must_use]
+pub fn point_spline_correct_dimension_points(
+    point: &BondGeometry,
+    spline: &BondGeometry,
+    data: &DimensionData,
+    target: f64,
+    globals: &BondGlobals,
+) -> (i32, HelpParameter) {
+    let ctx = &globals.view;
+    let (_, w1, h2) = point_spline_dimension_points(point, spline, data, globals);
+    let w2 = help_parameter_point(spline, &h2, ctx);
+    let e = (w1 - w2).length() * 1.0;
+    let agrees = |e: f64| !crate::branch::jbe(globals.linear, (e - target).abs());
+    let result = if agrees(e) {
+        1
+    } else if agrees(-e) {
+        -1
+    } else {
+        panic!("check_ends of DCM2_correct_dimension_points (0x38f3c0) of a point and a spline comes with task B.3")
+    };
+    (result, h2)
+}
+
 /// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a spline and a point (end 0 is g1, end 1 is
 /// g2). The result is `true` if the help parameter of the spline gives the near point of the point. O(k) in the
 /// iterations of the projection.
@@ -883,6 +980,38 @@ mod tests {
             assert!(data.data(&mut r, &mut d, f64::from_bits(x)));
             assert_eq!((r.to_bits(), d.to_bits()), (r_bits, d_bits), "x = {x:#x}");
         }
+    }
+
+    #[test]
+    fn a_point_on_a_spline_with_a_solved_help_parameter_gives_the_point_and_the_parameter() {
+        let g = globals();
+        let mut data = coincident(1, 0.25);
+        // The cubic at 0.5 is (2, 1.5): the help parameter of a solve (the bit 0) at 0.5.
+        let end = data.parameters[1].as_mut().expect("the spline end");
+        end.help.new_parameter(0.5, UNIT, g.epsilon);
+        end.mask |= 1;
+        let on = point(2.0, 1.5);
+        let (result, w1, h2) = point_spline_dimension_points(&on, &cubic(), &data, &g);
+        assert_eq!((result, w1), (3, Vec2::new(2.0, 1.5)));
+        assert_eq!(h2.parameter(g.view.state, true), 0.5);
+        let (corrected, help) = point_spline_correct_dimension_points(&on, &cubic(), &data, 0.0, &g);
+        assert_eq!((corrected, help.parameter(g.view.state, true)), (1, 0.5));
+    }
+
+    #[test]
+    #[should_panic(expected = "a help parameter that no solve wrote")]
+    fn a_point_on_a_spline_with_a_help_parameter_that_no_solve_wrote_stops() {
+        let g = globals();
+        let _ = point_spline_dimension_points(&point(2.0, 1.5), &cubic(), &coincident(1, 0.5), &g);
+    }
+
+    #[test]
+    #[should_panic(expected = "check_ends of DCM2_correct_dimension_points (0x38f3c0) of a point and a spline")]
+    fn a_point_off_a_spline_stops_at_check_ends() {
+        let g = globals();
+        let mut data = coincident(1, 0.5);
+        data.parameters[1].as_mut().expect("the spline end").mask |= 1;
+        let _ = point_spline_correct_dimension_points(&point(2.0, 3.0), &cubic(), &data, 0.0, &g);
     }
 
     #[test]

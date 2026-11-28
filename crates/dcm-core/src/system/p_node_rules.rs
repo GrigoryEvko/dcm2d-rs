@@ -339,7 +339,10 @@ impl<F: Application> System<F> {
     /// 1. Each node of the geometry type 4 to 6 (a parametric curve, a spline, or a conic) walks its COINCIDENT bonds
     ///    to points (`store_all_bonds(6)`). A passive bond to a dependee, or an active bond with the bit 0x20 or 0x40
     ///    of d +296, gets `enquire_help_parameter`, and the active COINCIDENT bonds of the point to lines get
-    ///    `tangent_to`. With no such line, nothing changes.
+    ///    `tangent_to` (0x5f2d20) of the curve and the line. With no such line, or with `tangent_to` false, nothing
+    ///    changes. `gdb` measured the fifth `re_evaluate` of `x2_comsol_spline` (step 302): four
+    ///    `enquire_help_parameter` calls of walk 1, one `tangent_to` of the spline and the line 2 with the result 0, and
+    ///    no `make_constraint`.
     /// 2. Each node whose offset base has the alias 3 gets `add_implied_equal_para` (0x467500). For an ellipse, it
     ///    first needs two active TANGENT bonds. Then each COINCIDENT bond of the bond list (+168, also the passive
     ///    bonds) to a point walks the active TANGENT bonds of the node. A set walks its members.
@@ -357,7 +360,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where a walk can act: a line on a point of walk 1, an ellipse with two active TANGENT bonds, a node with an
+    /// Where a walk can act: a curve tangent to a line on a point of walk 1, an ellipse with two active TANGENT bonds, a node with an
     /// active TANGENT and a COINCIDENT to a point in walk 2, a set in walk 2, and an equal parameter bond in walk 3
     /// (also a passive one, because the port does not test for a dependee).
     pub fn process_equal_parameters(&self, p: Id<Partition>) {
@@ -381,13 +384,15 @@ impl<F: Application> System<F> {
             let mut coincidents = Vec::new();
             self.store_all_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut coincidents);
             for &h in coincidents.iter().filter(|&&h| point(self, h)) {
-                let on_line = self
+                // Only a line that the curve is tangent to (`tangent_to`, 0x46ca67) has a step.
+                let tangent_line = self
                     .active_of_kind(self.other_node(h), ConstraintKind::COINCIDENT)
                     .into_iter()
-                    .any(|k| self.geometry(self.other_node(k)).kind == GeometryKind::LINE);
-                if on_line {
+                    .map(|k| self.other_node(k))
+                    .any(|line| self.geometry(line).kind == GeometryKind::LINE && self.tangent_to(g, line));
+                if tangent_line {
                     not_ported(
-                        "the tangent_to of a point on a line in walk 1 of DCM2_process_equal_parameters",
+                        "the walk of a curve tangent to a line of a point in walk 1 of DCM2_process_equal_parameters",
                         0x46_c5d0,
                     );
                 }
