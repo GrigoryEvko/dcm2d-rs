@@ -101,7 +101,16 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
             }
             // `DCM2_ellipse::value(true)` (0x43eb00): the centre, with no transform in the state 0.
             GeometryValue::Ellipse { centre, .. } => centre,
-            GeometryValue::Spline => panic!("the position of a spline in the order of a set comes with task B.3"),
+            // `DCM2_spline::value(true)` (slot 169 of the vtable 0xdaad28, 0x5dd270): the start point of the curve,
+            // with no transform in the state 0.
+            GeometryValue::Spline => {
+                let spline = self
+                    .geometry(*n)
+                    .spline
+                    .as_deref()
+                    .expect("a spline geometry has its curve");
+                super::spline_measure::spline_start(&spline.curve)
+            }
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
             }
