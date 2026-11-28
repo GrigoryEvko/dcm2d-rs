@@ -717,23 +717,90 @@ fn the_directed_vector_of_a_renormalised_d_node_measures_its_active_partner() {
     assert_eq!(s.d_directed_vector(d2, false), Vec2::new(0.5, 0.25));
 }
 
-#[test]
-#[should_panic(
-    expected = "DCM2_renormalise_d_node::compute_dimension_data (0x401180, slot 170) and effective_value \
-                           (0x403ae0, slot 156) in load_into_bond (0x682450) come with task B.4"
-)]
-fn the_data_of_a_renormalised_d_node_stops_load_into_bond() {
+/// A ring of two renormalised DISTANCE d nodes with the bytes +320 `active`: d1 between the points (1, 2) and (4, 6),
+/// and d2 between (0, 0) and (0.5, 0.25). The value of the data of d2 is 7.
+fn renormalised_ring(active: [bool; 2]) -> (System<TestApp>, [Id<DNode>; 2]) {
     let mut s = system();
     let a = add(&mut s, 1, Shape::Point([1.0, 2.0]));
     let b = add(&mut s, 2, Shape::Point([4.0, 6.0]));
-    let d = constrain(&mut s, 11, a, b, DType::Distance, 0.0);
-    // The d node with no renormalised data loads with no stop.
-    let _ = s.load_into_bond(s.d_nodes[d].bonds[0], true);
-    let data = crate::system::split_off::Renormalised {
-        partner: d,
+    let c = add(&mut s, 3, Shape::Point([0.0, 0.0]));
+    let e = add(&mut s, 4, Shape::Point([0.5, 0.25]));
+    let d1 = constrain(&mut s, 11, a, b, DType::Distance, 0.0);
+    let d2 = constrain(&mut s, 12, c, e, DType::Distance, 7.0);
+    let ring = |partner, active| crate::system::split_off::Renormalised {
+        partner,
         marker: None,
-        active: true,
+        active,
     };
-    s.split_nodes.renormalised.insert(d, data);
-    let _ = s.load_into_bond(s.d_nodes[d].bonds[0], true);
+    s.split_nodes.renormalised.insert(d1, ring(d2, active[0]));
+    s.split_nodes.renormalised.insert(d2, ring(d1, active[1]));
+    (s, [d1, d2])
+}
+
+#[test]
+fn the_loader_of_a_renormalised_d_node_gives_the_data_and_the_measure_of_its_active_partner() {
+    let (mut s, [d1, d2]) = renormalised_ring([false, true]);
+    let h = s.d_nodes[d1].bonds[0];
+    // Without a value, the bond has the own data (the dimension end +8), and there is no write.
+    let (b, ok) = s.load_into_bond(h, false);
+    assert!(ok);
+    assert_eq!(b.dimension, Some(s.d_nodes[d1].data));
+    assert_eq!(s.dimension_data_owner(d1), d2);
+    let w = s.load_into_bond_writes(h, true);
+    let (b, ok) = s.load_written_into_bond(h, true, &w);
+    assert!(ok);
+    // Slot 156 measures the ends of the active d2, and slot 170 gives the data of d2.
+    assert_eq!(b.value.to_bits(), Vec2::new(0.5, 0.25).length().to_bits());
+    assert_eq!(b.dimension, Some(s.d_nodes[d2].data));
+    assert_eq!(b.dimension.map(|data| data.value()), Some(7.0));
+    assert_eq!(s.compute_dimension_data(d1), d2);
+    assert_eq!(s.compute_dimension_data(d2), d2);
+}
+
+#[test]
+#[should_panic(expected = "writes the system: the caller must use load_into_bond_writes (task B.4, part r)")]
+fn the_loader_of_a_renormalised_d_node_with_a_value_and_no_writes_stops() {
+    let (s, [d1, _]) = renormalised_ring([false, true]);
+    let _ = s.load_into_bond(s.d_nodes[d1].bonds[0], true);
+}
+
+#[test]
+fn the_effective_value_of_a_renormalised_d_node_measures_the_partner_if_the_partner_is_active() {
+    let (s, [d1, d2]) = renormalised_ring([true, true]);
+    let partner = Vec2::new(0.5, 0.25).length();
+    assert_eq!(s.renormalised_effective_value(d1), (true, partner));
+    assert_eq!(s.renormalised_effective_value(d2), (true, 5.0));
+    let (s, [d1, _]) = renormalised_ring([true, false]);
+    assert_eq!(s.renormalised_effective_value(d1), (true, 5.0));
+    assert_eq!(s.d_effective_value(d1), (true, 5.0));
+}
+
+#[test]
+#[should_panic(expected = "whose ring has no active member (0x403c08) comes with task B.4")]
+fn the_effective_value_of_a_ring_with_no_active_member_stops() {
+    let (s, [d1, _]) = renormalised_ring([false, false]);
+    let _ = s.renormalised_effective_value(d1);
+}
+
+#[test]
+#[should_panic(expected = "a write changed the dimension data of slot 170")]
+fn a_write_between_the_loader_writes_and_the_load_stops() {
+    let (mut s, [d1, d2]) = renormalised_ring([false, true]);
+    let h = s.d_nodes[d1].bonds[0];
+    let w = s.load_into_bond_writes(h, true);
+    s.d_nodes[d2].data.value = 1.0;
+    let _ = s.load_written_into_bond(h, true, &w);
+}
+
+#[test]
+fn the_dynamic_root_update_of_a_renormalised_d_node_copies_the_roots_of_its_active_partner() {
+    let (mut s, [d1, d2]) = renormalised_ring([false, true]);
+    s.d_nodes[d1].data.set_root(1, true, 0);
+    s.d_nodes[d1].data.set_root(0, true, 1);
+    s.d_nodes[d2].data.set_root(0, true, 1);
+    s.d_dynamic_root_update(d1);
+    // Steps 1 and 2 act on the data of slot 170 (d2, after its root write), and the own data of d1 does not change.
+    let data = s.d_nodes[d2].data;
+    assert_eq!(data.root(1), data.root(0));
+    assert_eq!((s.d_nodes[d1].data.root(0), s.d_nodes[d1].data.root(1)), (1, 0));
 }
