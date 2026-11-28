@@ -42,6 +42,11 @@ impl<F: Application> System<F> {
         if self.geometry(g).kind != GeometryKind::CIRCLE {
             return true;
         }
+        // Slot 209 of a renormalised d node (`DCM2_renormalise_d_node::to_circle_centre`, 0x3fe3d0) gives `true` for
+        // the types 2 and 12.
+        if self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node) {
+            return true;
+        }
         match self.d_nodes[self.bonds[h].d_node].kind.0 {
             2 => true,
             40..=64 => not_in_slice("DCM2_d_node::to_circle_centre of a star type", 0x40_0d40, "B.4"),

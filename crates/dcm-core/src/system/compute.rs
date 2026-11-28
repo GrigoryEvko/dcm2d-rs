@@ -308,6 +308,10 @@ impl<F: Application> System<F> {
             self.marker_restore_graph(g);
             return;
         }
+        if self.is_radius_freedom(g) {
+            self.radius_freedom_restore_graph(g);
+            return;
+        }
         if self.g_nodes[g].symmetric_pair.is_some() {
             self.pair_restore_graph(g);
             return;
@@ -1426,6 +1430,10 @@ impl<F: Application> System<F> {
         // Slot 185 of a split marker is `DCM2_split_marker_g_node::compute` (0x9b0740).
         if self.is_split_marker(g) {
             return self.split_marker_compute(g, args);
+        }
+        // Slot 185 of a radius freedom is `DCM2_radius_freedom::compute` (0x93f820).
+        if self.is_radius_freedom(g) {
+            return self.radius_freedom_compute(g);
         }
         if !args.status_only {
             self.restore_subgraphs(g);

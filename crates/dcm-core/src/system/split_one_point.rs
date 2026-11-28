@@ -204,6 +204,9 @@ impl<F: Application> System<F> {
     /// - `DCM2_g_node::system` (0x5e4610) of a child: slot 2 of its split data (`DCM2_split_child_data`, +112) is not
     ///   null.
     /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a marker (slot 55 of the vtable 0xe18358) gives 1.
+    /// - `DCM2_radius_freedom::system` (0x93deb0) of a radius freedom gives 1. Its slot 21
+    ///   ([`Self::erase_radius_freedom`]) finds an empty hren list: step 2 erased its renormalise r nodes with the
+    ///   system radius list.
     ///
     /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the root of its parents. The child leaves the
     /// children of its parent. Step 2 erased the two renormalised d nodes of a two-point marker with the system
@@ -218,6 +221,12 @@ impl<F: Application> System<F> {
     /// For a child with children, for a two-point marker whose renormalised d nodes are still there, and for a node
     /// with a bond: task B.5.
     pub(crate) fn clean_up_split_node(&mut self, g: Id<GNode>) -> bool {
+        if self.is_radius_freedom(g) {
+            // `DCM2_radius_freedom::system` (0x93deb0) gives 1, thus slot 37 erases it (slot 21, 0x943d60). Step 2
+            // erased its renormalise r nodes with the system radius list.
+            self.erase_radius_freedom(g);
+            return true;
+        }
         if let Some(&parent) = self.split_nodes.parent.get(&g) {
             if self.split_nodes.children.get(&g).is_some_and(|c| !c.is_empty()) {
                 not_ported("DCM2_g_node::clean_up of a split child with children", 0x5f_b440);

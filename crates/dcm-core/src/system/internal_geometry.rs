@@ -80,7 +80,10 @@ impl<F: Application> System<F> {
     ///    parent, `DCM2_geometry::update_transforms` (0x5bc0b0). No scenario measures this step.
     /// 2. The copy has no frustum bits (+32 = 0), thus slot 48 (`parent`) follows (0x5ee038). A parent with the fixed
     ///    state 0 (+140) gives `update_transforms` (0x5ee0bf): the five transform slots of the copy get the slots of
-    ///    its original (slot 177, the copy +392), the geometry of the parent.
+    ///    its original (slot 177, the copy +392). That is the geometry of the parent, or the root geometry of the
+    ///    parents for a child of a child ([`Geometry::copy_of`]).
+    ///
+    /// [`Geometry::copy_of`]: super::nodes::Geometry::copy_of
     /// 3. Slot 42 of the copy (`update_system_geometry`, 0x5b0460) has no body.
     ///
     /// Measured with `gdb` in `gen_471_30` (a watchpoint on the slot 0 of the copy geometries cn 25 and cn 26): the
