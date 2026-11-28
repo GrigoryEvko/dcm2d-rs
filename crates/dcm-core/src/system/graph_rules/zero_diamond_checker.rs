@@ -1,0 +1,478 @@
+//! `DCM2_pp_distanced_checker` of `implied_pp_min_dist_static` (0x378b90): the test of `analyse_diamond` (0x378ce0)
+//! that a distance of the start and the end of a zero diamond is implied (task G.7).
+//!
+//! `implied_pp_min_dist_static` makes a new checker for each call, thus no cache of the checker goes from one call to
+//! the next. The checker keeps its bond stacks and fixed sets in caches by identity class (+1112, +1128, +1160, and
+//! +1176). The port keeps the fixed sets by class, and makes each bond stack again: the stacks of one class do not
+//! change during one call.
+//!
+//! Measured with `gdb` (a census of the calls inside `analyse_diamond`) in 22 generated COMSOL models: 91 calls of
+//! `implied_pp_min_dist_core`. `implied_pp_min_dist_test1` gives 0 (89 calls), `radius_implies_pp_distance` gives 0
+//! (168 calls), `fixed_path_implies_pp_distance` gives 1 (14 calls) or 0 (154 calls), `zero_diamond_misc_case_11`,
+//! `effectively_distanced_via_coi_lines`, and `pattern_implies_pp_distance` give 0 (77 calls each). No call of
+//! `effectively_distanced`, `symmetry_implies_pp_distance`, `midpoint_implies_pp_distance`, `distanced_from`, or
+//! `implied_non_zero_radius` occurs.
+
+use std::collections::HashMap;
+
+use dcm_frustum::app::Application;
+
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::system::System;
+use crate::system::failure::rig;
+use crate::system::nodes::{Bond, DNode, GNode};
+
+/// Bit 0 of the d node flag word +296: an identity d node (`identity_dnode`, 0x5ead40)
+const D_IDENTITY: u32 = 1;
+/// The type bits (+28) of a node that the coincident filters of the checker do not take
+const PARAMETRIC_TYPE_BITS: u32 = 0x000D_0070;
+/// The d node type 42: the bond of a pattern node, which `stack_pattern_nodes` (0x375660) reads
+const PATTERN_BOND: ConstraintKind = ConstraintKind(42);
+
+/// Panic with the name and the address of a function of this module that is not ported.
+fn not_ported(function: &str, address: u32) -> ! {
+    panic!("{function} ({address:#x}) comes with task G.7")
+}
+
+/// The filters of the bond stacks of the checker (`store_all_active<filter>`).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Filter {
+    /// `DCM2_pp_coincident` (0x36ee20): a COINCIDENT to a node with no type bit of 0xD0070
+    Coincident,
+    /// `DCM2_pp_coi_or_dist_no_equal_dist` (0x36f7f0): `Coincident`, or a DISTANCE that is not an internal equal
+    /// dimension
+    CoincidentOrDistance,
+    /// `DCM2_pp_dimension_type<0>` (0x36bcf0): a DISTANCE
+    Distance,
+    /// `DCM2_pp_dist_no_equal_dist` (0x36e4d0): a DISTANCE that is not an internal equal dimension
+    DistanceNoEqual,
+}
+
+/// The state of one `DCM2_pp_distanced_checker` (constructor 0x3748b0).
+pub(super) struct Checker {
+    /// The byte +1096: the global data counts DISTANCE constraints (+40 is more than 0)
+    any_distances: bool,
+    /// The fixed sets (+1176) of the identity classes
+    fixed_sets: HashMap<i32, Option<Id<GNode>>>,
+}
+
+impl<F: Application> System<F> {
+    /// `implied_pp_min_dist_static(a1, a2, a3, a4, stack)` (0x378b90, static): a new checker for the global data of
+    /// `a1`, and its `implied_pp_min_dist_core` ([`Self::implied_pp_min_dist_core`]). O(b³) in the bonds near the
+    /// four nodes.
+    pub(super) fn implied_pp_min_dist_static(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        a3: Id<GNode>,
+        a4: Id<GNode>,
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let p = self.partition_of(a1);
+        let mut checker = Checker {
+            any_distances: self.partitions[p].global_data.distances > 0,
+            fixed_sets: HashMap::new(),
+        };
+        self.implied_pp_min_dist_core(&mut checker, [a1, a2, a3, a4], stack)
+    }
+
+    /// `DCM2_pp_distanced_checker::fixed_set(g)` (0x370bc0): `DCM2_g_node::fixed_set` with the cache of the identity
+    /// class of `g`. O(n + b) for the first node of a class.
+    fn checker_fixed_set(&self, c: &mut Checker, g: Id<GNode>) -> Option<Id<GNode>> {
+        let class = self.g_nodes[g].identity_class;
+        if class <= 0 {
+            return self.fixed_set_node(g, None);
+        }
+        *c.fixed_sets
+            .entry(class)
+            .or_insert_with(|| self.fixed_set_node(g, None))
+    }
+
+    /// `DCM2_pp_distanced_checker::implied_pp_min_dist_core(a1, a2, a3, a4, stack)` (0x377720). O(b³).
+    ///
+    /// 1. The fixed sets F1 of `a1` and F2 of `a2`. Two fixed sets that are not identical
+    ///    (`DCM2_geometry::identical(F1, F2, L, A, false)`) give 1.
+    /// 2. With the DISTANCE count of the global data, `implied_pp_min_dist_test1(x, y)` gives 1 for the result 1,
+    ///    with y = `a2` if `a2` has a fixed set, else y = `a1` (and x the other node).
+    /// 3. Else `implied_pp_distance(a1, a2, a3, a4, stack)` ([`Self::implied_pp_distance`]).
+    fn implied_pp_min_dist_core(
+        &self,
+        c: &mut Checker,
+        [a1, a2, a3, a4]: [Id<GNode>; 4],
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let f1 = self.checker_fixed_set(c, a1);
+        let f2 = self.checker_fixed_set(c, a2);
+        if let (Some(f1), Some(f2)) = (f1, f2) {
+            let view = self.bond_globals().view;
+            let r = self.globals.resolutions;
+            if !rig::identical(
+                &self.bond_geometry(f1),
+                &self.bond_geometry(f2),
+                r.linear,
+                r.angular,
+                &view,
+            ) {
+                return 1;
+            }
+        }
+        let (x, y) = if f2.is_some() { (a1, a2) } else { (a2, a1) };
+        if c.any_distances && self.implied_pp_min_dist_test1(c, x, y) == 1 {
+            return 1;
+        }
+        self.implied_pp_distance(c, [a1, a2, a3, a4], stack)
+    }
+
+    /// `DCM2_pp_distanced_checker::implied_pp_distance(a1, a2, a3, a4, stack)` (0x3775c0, with a new flag and a
+    /// stack of g nodes for 0x3768e0): the first test with a result that is not 0. O(b³).
+    ///
+    /// The tests: `radius_implies_pp_distance(a1, a2)`, `fixed_path_implies_pp_distance(a1, a2, a3, a4)`,
+    /// `zero_diamond_misc_case_11(a1, a2)` (the result 1), `effectively_distanced_via_coi_lines(a1, a2)`,
+    /// `fixed_path_implies_pp_distance(a2, a1, a3, a4)`, `radius_implies_pp_distance(a2, a1)`, then
+    /// `symmetry_implies_pp_distance` with the SYMMETRIC count of the global data (+52), `midpoint_implies_pp_distance`
+    /// of (`a1`, `a2`) and of (`a2`, `a1`) with the count of the midpoint stars (+92), and last
+    /// `pattern_implies_pp_distance(a1, a2)`.
+    ///
+    /// # Panics
+    ///
+    /// At `symmetry_implies_pp_distance` and `midpoint_implies_pp_distance`, and for the panics of the tests.
+    fn implied_pp_distance(
+        &self,
+        c: &mut Checker,
+        [a1, a2, a3, a4]: [Id<GNode>; 4],
+        mut stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let r = self.radius_implies_pp_distance(a1, a2);
+        if r != 0 {
+            return r;
+        }
+        let r = self.fixed_path_implies_pp_distance(c, [a1, a2, a3, a4], stack.as_deref_mut());
+        if r != 0 {
+            return r;
+        }
+        if self.zero_diamond_misc_case_11(c, a1, a2) {
+            return 1;
+        }
+        let r = self.effectively_distanced_via_coi_lines(a1, a2, stack.as_deref_mut());
+        if r != 0 {
+            return r;
+        }
+        let r = self.fixed_path_implies_pp_distance(c, [a2, a1, a3, a4], stack);
+        if r != 0 {
+            return r;
+        }
+        let r = self.radius_implies_pp_distance(a2, a1);
+        if r != 0 {
+            return r;
+        }
+        let gd = &self.partitions[self.partition_of(a1)].global_data;
+        if gd.symmetric != 0 {
+            not_ported(
+                "DCM2_pp_distanced_checker::symmetry_implies_pp_distance in implied_pp_distance",
+                0x37_75a0,
+            );
+        }
+        if gd.midstar_centres != 0 {
+            not_ported(
+                "DCM2_pp_distanced_checker::midpoint_implies_pp_distance in implied_pp_distance",
+                0x37_17e0,
+            );
+        }
+        i32::from(self.pattern_implies_pp_distance(a1, a2))
+    }
+
+    /// The bonds of `store_all_active<filter>(g, stack, from)` in the push order. O(n + b) in the identicals of `g`.
+    ///
+    /// Each active bond of `g` from the head, except the bonds of the d node `from`: an identity d node (bit 0 of +296)
+    /// takes the walk to the other node, without that d node. Each other bond that the filter takes goes onto the
+    /// stack, if the identity class (+144) of `g` is not more than 0 or is not the class of the other node.
+    fn checker_store(&self, g: Id<GNode>, filter: Filter, from: Option<Id<DNode>>, stack: &mut Vec<Id<Bond>>) {
+        let class = self.g_nodes[g].identity_class;
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from {
+                continue;
+            }
+            let other = self.other_node(h);
+            if self.d_nodes[d].flags & D_IDENTITY != 0 {
+                self.checker_store(other, filter, Some(d), stack);
+                continue;
+            }
+            let kind = self.d_nodes[d].kind;
+            let coincident =
+                kind == ConstraintKind::COINCIDENT && self.geometry(other).kind.type_bit() & PARAMETRIC_TYPE_BITS == 0;
+            let distance = kind == ConstraintKind::DISTANCE;
+            let taken = match filter {
+                Filter::Coincident => coincident,
+                Filter::CoincidentOrDistance => coincident || (distance && !self.an_internal_equal_dimension(d)),
+                Filter::Distance => distance,
+                Filter::DistanceNoEqual => distance && !self.an_internal_equal_dimension(d),
+            };
+            if taken && (class <= 0 || class != self.g_nodes[other].identity_class) {
+                stack.push(h);
+            }
+        }
+    }
+
+    /// The stack of [`Self::checker_store`] from the top (the last push first). O(n + b).
+    fn checker_stack(&self, g: Id<GNode>, filter: Filter) -> Vec<Id<Bond>> {
+        let mut stack = Vec::new();
+        self.checker_store(g, filter, None, &mut stack);
+        stack.reverse();
+        stack
+    }
+
+    /// `DCM2_pp_distanced_checker::implied_pp_min_dist_test1(a1, a2)` (0x371800). O(b³).
+    ///
+    /// For each bond of the COINCIDENT or DISTANCE stack of `a1` (the cache +1160), from the top, with the other
+    /// node N:
+    ///
+    /// - A COINCIDENT, or a DISTANCE with a variable, to a line N: a definitely non-zero DISTANCE of N to `a2`
+    ///   ([`Self::definitely_non_zero_distance_bond_between`]) gives 1.
+    /// - A DISTANCE with no variable to a line N, with the value v (slot 95): for |v| more than the linear resolution
+    ///   L, N coincident to `a2` gives 1; else a definitely non-zero DISTANCE of N to `a2` gives 1. Then with fixed sets
+    ///   of `a2` and of N, `|v − dist(a2, N)|` more than L gives 1 (`DCM2_gm_distance_to_point` of the value of `a2`).
+    /// - A DISTANCE with no variable to a point N: another DISTANCE of N (the stack of no equal distances, the cache
+    ///   +1128) to a node of the identity class of `a2` gives 1.
+    ///
+    /// Else the result is 0.
+    fn implied_pp_min_dist_test1(&self, c: &mut Checker, a1: Id<GNode>, a2: Id<GNode>) -> i32 {
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        for h in self.checker_stack(a1, Filter::CoincidentOrDistance) {
+            let d = self.bonds[h].d_node;
+            let n = self.other_node(h);
+            let line = self.geometry(n).kind == GeometryKind::LINE;
+            if self.d_nodes[d].kind != ConstraintKind::DISTANCE || self.dimension_has_variable(d) {
+                if line && self.definitely_non_zero_distance_bond_between(n, a2).is_some() {
+                    return 1;
+                }
+                continue;
+            }
+            if !line {
+                if self.geometry(n).kind != GeometryKind::POINT {
+                    continue;
+                }
+                let class = self.g_nodes[a2].identity_class;
+                let found = self.checker_stack(n, Filter::DistanceNoEqual).into_iter().any(|k| {
+                    let other = self.g_nodes[self.other_node(k)].identity_class;
+                    self.bonds[k].d_node != d && other > 0 && other == class
+                });
+                if found {
+                    return 1;
+                }
+                continue;
+            }
+            let v = self.solved_value(d);
+            if v.abs() > linear {
+                if self.coincident_to(n, a2) {
+                    return 1;
+                }
+            } else if self.definitely_non_zero_distance_bond_between(n, a2).is_some() {
+                return 1;
+            }
+            if self.checker_fixed_set(c, a2).is_some() && self.checker_fixed_set(c, n).is_some() {
+                let p = self.bond_geometry(a2).value(&view);
+                let distance = crate::system::star::gm_distance_to_point(p, &self.bond_geometry(n), &view);
+                if (v - distance).abs() > linear {
+                    return 1;
+                }
+            }
+        }
+        0
+    }
+
+    /// `DCM2_pp_distanced_checker::fixed_path_implies_pp_distance(a1, a2, a3, a4, stack)` (0x370cd0). O(b) in the
+    /// COINCIDENT and DISTANCE bonds of `a1`, plus the fixed sets.
+    ///
+    /// With F2 the fixed set of `a2`, each bond of the COINCIDENT or DISTANCE stack of `a1` (the cache +1160) from the
+    /// top, with the other node N:
+    ///
+    /// - N in the identity class of `a2` gives 1, and the bond goes onto `stack`.
+    /// - A COINCIDENT with F2, where N is not identical to `a3` or `a4`, and N has a fixed set that is not coincident
+    ///   to F2 (`DCM2_geometries_coincident`), gives 1.
+    ///
+    /// Else the result is 0.
+    fn fixed_path_implies_pp_distance(
+        &self,
+        c: &mut Checker,
+        [a1, a2, a3, a4]: [Id<GNode>; 4],
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let bonds = self.checker_stack(a1, Filter::CoincidentOrDistance);
+        let f2 = self.checker_fixed_set(c, a2);
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        for h in bonds {
+            let n = self.other_node(h);
+            let k = class(n);
+            if k > 0 && class(a2) == k {
+                if let Some(stack) = stack {
+                    stack.push(h);
+                }
+                return 1;
+            }
+            let Some(f2) = f2 else {
+                continue;
+            };
+            if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
+                continue;
+            }
+            if k > 0 && (k == class(a3) || k == class(a4)) {
+                continue;
+            }
+            if let Some(fixed) = self.checker_fixed_set(c, n)
+                && !self.geometries_coincident(fixed, f2)
+            {
+                return 1;
+            }
+        }
+        0
+    }
+
+    /// `DCM2_geometries_coincident(g1, g2, L, A)` (0x5c4ab0) of the geometries of two nodes. O(1).
+    ///
+    /// Two geometries of the same type give `DCM2_geometry::identical(g1, g2, L, A, false)`. Else the geometry of the
+    /// smaller type must be a point (else `false`): L is more than its distance to the other geometry
+    /// (`DCM2_gm_distance_to_point` for a line, a circle, and the type 12).
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse or an offset ellipse at a point.
+    fn geometries_coincident(&self, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
+        if t1 == t2 {
+            return rig::identical(
+                &self.bond_geometry(g1),
+                &self.bond_geometry(g2),
+                r.linear,
+                r.angular,
+                &view,
+            );
+        }
+        let (point, other, t) = if t1 > t2 { (g2, g1, t2) } else { (g1, g2, t1) };
+        if t != 0 {
+            return false;
+        }
+        let p = self.bond_geometry(point).value(&view);
+        let distance = match self.geometry(other).kind.0 {
+            1 | 2 | 12 => crate::system::star::gm_distance_to_point(p, &self.bond_geometry(other), &view),
+            3 | 19 => not_ported(
+                "the ellipse distance of DCM2_geometries_coincident in fixed_path_implies_pp_distance",
+                0x5c_4ab0,
+            ),
+            _ => 999.0,
+        };
+        r.linear > distance
+    }
+
+    /// `DCM2_pp_distanced_checker::radius_implies_pp_distance(a1, a2, stack)` (0x371fa0): 0 if no radial bond of
+    /// `a1` goes to a node concentric to `a2` ([`Self::radius_implied_node`]). O(b⁴).
+    ///
+    /// # Panics
+    ///
+    /// For such a node: `implied_non_zero_radius` and the stack of the result.
+    fn radius_implies_pp_distance(&self, a1: Id<GNode>, a2: Id<GNode>) -> i32 {
+        if self.radius_implied_node(a1, a2).is_some() {
+            not_ported(
+                "radius_implies_pp_distance of a radial node concentric to the other end in analyse_diamond",
+                0x37_1fa0,
+            );
+        }
+        0
+    }
+
+    /// `DCM2_pp_distanced_checker::zero_diamond_misc_case_11(a1, a2)` (0x372720). O(b²).
+    ///
+    /// Without the DISTANCE count of the global data, the result is `false`. Else each line L of the COINCIDENT
+    /// stack of `a1` (the cache +1112) from the top, and each DISTANCE of L (the cache +1120) from the top to a line,
+    /// with a class number (`DCM2_d_node::class_number`, the equal distance object +288) go to the tests of
+    /// `is_distanced`. With no such DISTANCE, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a DISTANCE with a class number: `is_distanced` and the tests that follow.
+    fn zero_diamond_misc_case_11(&self, c: &Checker, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let _ = a2;
+        if !c.any_distances {
+            return false;
+        }
+        for h in self.checker_stack(a1, Filter::Coincident) {
+            let line = self.other_node(h);
+            if self.geometry(line).kind != GeometryKind::LINE {
+                continue;
+            }
+            for k in self.checker_stack(line, Filter::Distance) {
+                let d = self.bonds[k].d_node;
+                if self.d_nodes[d].equal.is_some() && self.geometry(self.other_node(k)).kind == GeometryKind::LINE {
+                    not_ported(
+                        "the equal distance classes (is_distanced) of zero_diamond_misc_case_11",
+                        0x37_2720,
+                    );
+                }
+            }
+        }
+        false
+    }
+
+    /// `DCM2_pp_distanced_checker::effectively_distanced_via_coi_lines(a1, a2, stack)` (0x374980) and its
+    /// `effectively_distanced_via_coi_lines_inner` (0x373e10). The cache of the result by the concentric classes
+    /// (+152) of two points or circles has no effect, because the checker is new for each call. O(b²).
+    ///
+    /// The lines of the COINCIDENT stack of `a1` (from the top) go into `DCM2_zd_parallels` by their parallel class
+    /// (+148). Then each line M of the COINCIDENT stack of `a2` (from the top), and each line L of the same parallel
+    /// class (the last addition first) that is not M: `effectively_distanced(L, M)` gives 1, and the two bonds go
+    /// onto `stack`. Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// At `DCM2_pp_distanced_checker::effectively_distanced` (0x373700).
+    fn effectively_distanced_via_coi_lines(
+        &self,
+        a1: Id<GNode>,
+        a2: Id<GNode>,
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let _ = stack;
+        let line = |h: Id<Bond>| {
+            let g = self.other_node(h);
+            (self.geometry(g).kind == GeometryKind::LINE).then_some(g)
+        };
+        let mut parallels: HashMap<i32, Vec<Id<GNode>>> = HashMap::new();
+        for l in self.checker_stack(a1, Filter::Coincident).into_iter().filter_map(line) {
+            parallels.entry(self.g_nodes[l].classes[0]).or_default().push(l);
+        }
+        for m in self.checker_stack(a2, Filter::Coincident).into_iter().filter_map(line) {
+            let Some(lines) = parallels.get(&self.g_nodes[m].classes[0]) else {
+                continue;
+            };
+            if lines.iter().rev().any(|&l| l != m) {
+                not_ported(
+                    "DCM2_pp_distanced_checker::effectively_distanced of two coincident lines of one parallel class",
+                    0x37_3700,
+                );
+            }
+        }
+        0
+    }
+
+    /// `pattern_implies_pp_distance(a1, a2)` (0x375af0, static): `false` if `a1` or `a2` has no pattern node
+    /// (`stack_pattern_nodes`, 0x375660: the active bonds of the type 42). O(b).
+    ///
+    /// # Panics
+    ///
+    /// For two nodes with pattern nodes: the pattern trees.
+    fn pattern_implies_pp_distance(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        let has_pattern = |g: Id<GNode>| {
+            let mut bonds = Vec::new();
+            self.store_active_bonds_of_kind(g, PATTERN_BOND, None, &mut bonds);
+            !bonds.is_empty()
+        };
+        if has_pattern(a1) && has_pattern(a2) {
+            not_ported("the pattern trees of pattern_implies_pp_distance", 0x37_5af0);
+        }
+        false
+    }
+}

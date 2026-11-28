@@ -947,27 +947,6 @@ impl<F: Application> System<F> {
         (v.length() > self.globals.resolutions.linear).then(|| v.normalised())
     }
 
-    /// `implied_pp_min_dist_static(a1, a2, a3, a4, stack)` (0x378b90, static): a new `DCM2_pp_distanced_checker` and
-    /// its `implied_pp_min_dist_core` (0x377720). O(1).
-    ///
-    /// # Panics
-    ///
-    /// At the entry of `implied_pp_min_dist_core`, which comes with task G.7.
-    pub(super) fn implied_pp_min_dist_static(
-        &self,
-        a1: Id<GNode>,
-        a2: Id<GNode>,
-        a3: Id<GNode>,
-        a4: Id<GNode>,
-        stack: Option<&mut Vec<Id<Bond>>>,
-    ) -> i32 {
-        let _ = (a1, a2, a3, a4, stack);
-        not_ported(
-            "DCM2_pp_distanced_checker::implied_pp_min_dist_core of analyse_diamond",
-            0x37_7720,
-        )
-    }
-
     /// The TANGENT test of step 2 of [`Self::analyse_diamond_fixed_sets`] (decompiled lines 1365 thru 1432): a circle
     /// (the type 2 or 12) with a radius bond (the list +176 with a count, its +16) at a TANGENT of `a5`, and a circle
     /// with a radius bond and another identity class at a TANGENT of `a7`, that are concentric (+152). Each stack is
@@ -1282,7 +1261,7 @@ mod tests {
 
     use crate::model::arena::Id;
     use crate::system::System;
-    use crate::system::nodes::GNode;
+    use crate::system::nodes::{Bond, GNode};
     use crate::system::test_app::{Shape, TestApp};
 
     /// The zero diamond of the generated model of the seed 3638: the points 1 and 2 are each on the two lines 3 and 4,
@@ -1325,11 +1304,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "implied_pp_min_dist_core of analyse_diamond (0x377720)")]
-    fn two_lines_that_are_not_parallel_go_thru_the_angle_path_to_the_distance_checker() {
+    fn two_lines_that_are_not_parallel_go_thru_the_angle_path_and_the_distance_checker() {
         let (mut s, g) = points();
-        let main = s.main;
-        s.find_all_diamonds(main, &g, false);
+        s.g_nodes[g[2]].classes[0] = 3;
+        s.g_nodes[g[3]].classes[0] = 4;
+        let (bonds, nodes) = diamond(&s, &g);
+        let analysis = s.analyse_diamond(bonds, nodes);
+        assert!(analysis.result);
+        assert_eq!(analysis.kind, 0);
+        assert!(!analysis.over_defined && analysis.path.is_empty());
+    }
+
+    /// The four bonds and the four nodes of the one diamond of the model [`points`], as the impose gives them to
+    /// `analyse_diamond`: the lines M1 and M2, the start S, and the end E.
+    fn diamond(s: &System<TestApp>, g: &[Id<GNode>]) -> ([Id<Bond>; 4], [Id<GNode>; 4]) {
+        let zd = s.find_zero_diamonds(g);
+        let bonds = [0, 1, 2, 3].map(|j| zd.stacks[j][0]);
+        let m1 = s.bonds[bonds[0]].g_node;
+        let start = s.other_node(bonds[0]);
+        let m2 = s.other_node(bonds[1]);
+        let end = s.bonds[bonds[3]].g_node;
+        (bonds, [m1, start, m2, end])
     }
 
     #[test]
@@ -1364,7 +1359,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "implied_pp_min_dist_core of analyse_diamond (0x377720)")]
+    #[should_panic(expected = "effectively_distanced of two coincident lines of one parallel class (0x373700)")]
     fn two_parallel_lines_stop_at_the_distance_checker() {
         let (mut s, g) = points();
         for &line in &g[2..] {

@@ -460,7 +460,7 @@ impl<F: Application> System<F> {
     /// `definitely_non_zero_distance_bond_between(a1, a2)` (0x364180, static): the d node of the first DISTANCE of
     /// `a1` from the top to a node of the identity class of `a2` (more than 0) that is definitely not zero
     /// ([`Self::diamond_test_definitely_non_zero_distance`]). O(b).
-    fn definitely_non_zero_distance_bond_between(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<DNode>> {
+    pub(super) fn definitely_non_zero_distance_bond_between(&self, a1: Id<GNode>, a2: Id<GNode>) -> Option<Id<DNode>> {
         let class = self.g_nodes[a2].identity_class;
         self.top_first(a1, DISTANCE).into_iter().find_map(|h| {
             let c = self.g_nodes[self.other_node(h)].identity_class;
