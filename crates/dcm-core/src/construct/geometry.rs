@@ -263,13 +263,16 @@ impl BondGeometry<'_> {
 
     /// The position in the present view: slot 169, `value(true)` (`DCM2_geometry::value`, 0x5b0f50).
     ///
-    /// A point gives `point_value(true)` (0x5b7a20), a line gives `line_base_point(true)` (slot 51), and a circle
-    /// gives `circle_centre(true)`. The state 0 gives the cached value with no transform.
+    /// A point gives `point_value(true)` (0x5b7a20), a line gives `line_base_point(true)` (slot 51), a circle
+    /// gives `circle_centre(true)`, and an ellipse gives `ellipse_centre(true)` (slot 55). The state 0 gives the cached
+    /// value with no transform. The ellipse is measured with `gdb` in `b3_cad_concentric_ellipse`: the calls of
+    /// `DCM2_t_make_concentric` (state 1) and of `DCM2_t_p_p_dd` through `DCM2_copy_geometry::value` (states 4 and 12)
+    /// give the cached centre.
     ///
     /// # Panics
     ///
-    /// For a type other than a point, a line, or a circle (the curves come with task B.3), or if the cached
-    /// value does not agree with the type.
+    /// For a type other than a point, a line, a circle, an ellipse, or a pattern (the other curves come with task
+    /// B.3), or if the cached value does not agree with the type.
     #[must_use]
     pub fn value(&self, ctx: &ViewContext) -> Vec2 {
         let raw = match (self.kind, self.value) {
@@ -279,6 +282,9 @@ impl BondGeometry<'_> {
                 point
             }
             (GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE, GeometryValue::Circle { centre, .. }) => centre,
+            // `DCM2_ellipse::value` (0x43eb00) is slot 55, `ellipse_centre(true)` (0x43ea70): the centre (+536) with the
+            // transform of the state.
+            (GeometryKind::ELLIPSE, GeometryValue::Ellipse { .. }) => return self.ellipse_centre(ctx, true),
             // The type 16 is the default case: (0.0, 0.0) with no transform.
             (GeometryKind::LINEAR_PATTERN, GeometryValue::Pattern { .. }) => return Vec2::ZERO,
             // The type 17 gives slot 95, `pattern_centre(true)` (0x5b77e0): the centre (+408) with the transform.
@@ -503,6 +509,24 @@ mod tests {
         g.slots.slots[0].offset_1 = 0.5;
         assert_eq!(g.radius(&ctx(0)), 2.0);
         assert_eq!(g.radius(&ctx(1)), 2.5);
+    }
+
+    #[test]
+    fn the_value_of_an_ellipse_is_its_centre_in_the_present_view() {
+        let mut g = BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(1.0, 2.0),
+                direction: Vec2::new(0.6, 0.8),
+                major_radius: 3.0,
+                minor_radius: 1.0,
+            },
+        );
+        g.slots.slots[0].set_translation(Vec2::new(5.0, 0.0));
+        g.slots.slots[0].offset_1 = 0.5;
+        assert_eq!(g.value(&ctx(0)), Vec2::new(1.0, 2.0));
+        assert_eq!(g.value(&ctx(1)), Vec2::new(6.0, 2.0));
+        assert_eq!(g.value(&ctx(1)), g.ellipse_centre(&ctx(1), true));
     }
 
     #[test]

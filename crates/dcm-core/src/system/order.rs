@@ -99,9 +99,8 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
             GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
                 unreachable!("a cached pattern value (task B.4)")
             }
-            GeometryValue::Ellipse { .. } => {
-                panic!("the position of an ellipse in the order of a set comes with task B.3")
-            }
+            // `DCM2_ellipse::value(true)` (0x43eb00): the centre, with no transform in the state 0.
+            GeometryValue::Ellipse { centre, .. } => centre,
             GeometryValue::Spline => panic!("the position of a spline in the order of a set comes with task B.3"),
             GeometryValue::RelativeTransform { .. } => {
                 panic!("the position of a relative transform in the order of a set comes with task B.4")
@@ -117,11 +116,23 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
             other => unreachable!("radius of {other:?}"),
         }
     }
-    fn ellipse_radii(&self, _: &Id<GNode>) -> (f64, f64) {
-        unreachable!("no ellipse reaches the order of the slice: task B.3")
+    fn ellipse_radii(&self, n: &Id<GNode>) -> (f64, f64) {
+        // Slots 57 and 58 with `true` (0x43ef80, 0x43f0a0): the cached radii in the state 0.
+        match self.cached(*n) {
+            GeometryValue::Ellipse {
+                major_radius,
+                minor_radius,
+                ..
+            } => (major_radius, minor_radius),
+            other => unreachable!("ellipse_radii of {other:?}"),
+        }
     }
-    fn ellipse_direction(&self, _: &Id<GNode>) -> Vec2 {
-        unreachable!("no ellipse reaches the order of the slice: task B.3")
+    fn ellipse_direction(&self, n: &Id<GNode>) -> Vec2 {
+        // Slot 56 with `(true, true)` (0x43eca0): the state 0 applies no rotation, then `D3U_normalise`.
+        match self.cached(*n) {
+            GeometryValue::Ellipse { direction, .. } => direction.normalised(),
+            other => unreachable!("ellipse_direction of {other:?}"),
+        }
     }
 }
 
