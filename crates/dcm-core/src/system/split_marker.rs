@@ -552,7 +552,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node in a set, a d node with a variable, an internal equal dimension, a curve length on one node, and an
+    /// For a d node in a set with no variable, an internal equal dimension, a curve length on one node, and an
     /// r node with a variable (task B.5).
     fn point_walk(
         &mut self,
@@ -572,7 +572,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             let d = self.bonds[h].d_node;
-            if self.internal_to_set(d) {
+            // The original tests slot 262 (`internal_to_set`) only for a d node with no cf node (+128).
+            let variable = self.v_variable_g(VNode::D(d)).is_some();
+            if !variable && self.internal_to_set(d) {
                 not_ported("all_con_hn of a d node in a set", 0x5d_f770);
             }
             if !self.point_d_hit(data, h) {
@@ -585,9 +587,11 @@ impl<F: Application> System<F> {
             } else if self.d_nodes[d].kind.0 == CURVE_LENGTH {
                 not_ported("all_con_hn of a curve length on one node", 0x5d_f770);
             }
-            if self.v_variable_g(VNode::D(d)).is_some() {
-                not_ported("v_hit of a d node with a variable in all_con_hn", 0x5d_f770);
-            }
+            // The cf node (+128) of a d node with a variable: `v_hit` of a point data (0x269dd0, 0x269e20) needs slot
+            // 309 (`variable_g`) of the node of the cf node to be null. That node is a variable g node, and its slot
+            // 309 (0x287b90) gives the node itself. Thus `v_hit` gives `false`, and the walk does not go to it. The
+            // original then skips the equal dimension step below, which has no effect in the port.
+            //
             // An internal equal dimension takes the walk to its equal size (slot 77) with its hes node (slot 76).
             // `DCM2_equal_size::all_connected` (0x269950) then stops in `second_visit` (0x269860): a flagged equal
             // size stops, and else `hes_hit` gives 0, because `DCM2_equal_size::equal_derivative` (slot 374,

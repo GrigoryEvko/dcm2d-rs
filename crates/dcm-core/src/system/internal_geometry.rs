@@ -77,7 +77,8 @@ impl<F: Application> System<F> {
     /// parent. O(1).
     ///
     /// 1. Slot 113 (`angle_only`, `DCM2_split_child_data::angle_only`, 0x9aeed0): with a position-only partner of the
-    ///    parent, `DCM2_geometry::update_transforms` (0x5bc0b0). No scenario measures this step.
+    ///    parent (slot 59), `DCM2_geometry::update_transforms` (0x5bc0b0). That function copies the five transform
+    ///    slots of the original (slot 177) into the copy, as step 2 does. The copy is the same after a second call.
     /// 2. The copy has no frustum bits (+32 = 0), thus slot 48 (`parent`) follows (0x5ee038). A parent with the fixed
     ///    state 0 (+140) gives `update_transforms` (0x5ee0bf): the five transform slots of the copy get the slots of
     ///    its original (slot 177, the copy +392). That is the geometry of the parent, or the root geometry of the
@@ -90,21 +91,12 @@ impl<F: Application> System<F> {
     /// output of the first `DCM_re_evaluate` writes the identity of the fixed parent into the slot 0 of the two
     /// children through the call at 0x5ee0bf. A child of a free parent (cn 30) keeps its slots. Thus the next
     /// `DCM_re_evaluate` aligns the children from the position of the parent.
-    ///
-    /// # Panics
-    ///
-    /// For a child with a position-only partner (step 1, task B.5).
     fn split_child_update_internal_geometry(&mut self, g: Id<GNode>, parent: Id<GNode>) {
         let original = self
             .geometry(g)
             .original
             .expect("the geometry of a split child is a DCM2_copy_geometry (make_split_child, 0x9c06d0)");
-        assert!(
-            !self.angle_only(g),
-            "update_internal_geometry (0x5edfd0) of a split child with a position-only partner (angle_only, 0x9aeed0) \
-             comes with task B.5"
-        );
-        if self.g_nodes[parent].fixed == FixedState::FIXED {
+        if self.angle_only(g) || self.g_nodes[parent].fixed == FixedState::FIXED {
             let slots = self.geometries[original].slots.slots;
             self.geometry_mut(g).slots.slots = slots;
         }

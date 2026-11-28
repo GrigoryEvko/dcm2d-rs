@@ -156,7 +156,9 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the bonds on the one-point child of the point 1
     /// go back to the point 1. Measured with `gdb` on `DCM2_d_node::clean_up` in `x2_comsol_polygon` (the abort count
     /// 2928): the bond of a COINCIDENT on the child cn 40 of the child cn 26 of the point cn 3 has the reference cn 3.
-    /// Thus the initial node of a bond on a child of a child is the root of the chain of parents. O(d) in the depth.
+    /// Thus the initial node of a bond on a child of a child is the root of the chain of parents. The chain can mix
+    /// the two types of parents: a radius child of a one-point child has the reference of the parent of the one-point
+    /// child (an application d node of the generated COMSOL model 61). O(d) in the depth.
     ///
     /// # Panics
     ///
@@ -173,22 +175,21 @@ impl<F: Application> System<F> {
         {
             return g;
         }
-        if let Some(parent) = self.g_nodes[g].original {
-            return parent;
-        }
-        let Some(&parent) = self.split_nodes.parent.get(&g) else {
-            return g;
-        };
-        assert!(
-            !self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node),
-            "DCM2_d_node::clean_up (0x414c90) of a renormalised d node on a split child comes with task B.5"
-        );
         // A nested split moves the bond again with no `replace_ref`, thus the reference is the root of the parents.
-        let mut root = parent;
-        while let Some(&up) = self.split_nodes.parent.get(&root) {
-            root = up;
+        let mut root = g;
+        loop {
+            if let Some(parent) = self.g_nodes[root].original {
+                root = parent;
+            } else if let Some(&parent) = self.split_nodes.parent.get(&root) {
+                assert!(
+                    !self.split_nodes.renormalised.contains_key(&d),
+                    "DCM2_d_node::clean_up (0x414c90) of a renormalised d node on a split child comes with task B.5"
+                );
+                root = parent;
+            } else {
+                return root;
+            }
         }
-        root
     }
 
     /// The references d +256 and +264 of `d`: the initial g nodes of its two bonds ([`Self::initial_g_node`]). O(1).
