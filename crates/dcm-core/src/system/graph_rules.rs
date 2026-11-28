@@ -22,6 +22,8 @@
 //!   (0xa3f4e0) and `DCM2_id_pruner::do_prune` (0xa3e740).
 //! - `symmetry_diamonds`: the diamond rule of `DCM2_symmetry_diamonds` (0xa79340, decompiled line 1199), with the
 //!   symmetry tests of the g nodes in `symmetry_tests`.
+//! - `pins`: `DCM2_constraints_implied_by_pin` (0x84ea50, decompiled line 1038) with `DCM2_concentric_pins`,
+//!   `DCM2_tangent_pins`, and the pin ladder of `imply_simple_constraints` (0x84c9c0).
 //! - `zero_diamonds`: the search of `DCM2_zero_diamonds::find_all_diamonds` (0x37cfa0) in `DCM2_strip_zero_diamonds`
 //!   (0x37d230, decompiled lines 1142 and 1189), with its abort tests and the measured path of its rules.
 
@@ -31,6 +33,7 @@ mod implied_coincidences;
 mod implied_parallels;
 mod implied_perpendiculars;
 mod parameter_bonds;
+mod pins;
 mod prune_identical;
 mod spline_controls;
 mod symmetry_diamonds;
