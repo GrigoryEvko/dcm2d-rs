@@ -40,10 +40,13 @@
 //!
 //! A make function writes its transform into slot S(state) (geometry slot 38), and a read in the present view
 //! (`value(true)`, slot 169) applies the transform of the state. Measured with `gdb` at the entry of the rule in 114
-//! generated models (the 14 seeds, 60 COMSOL and 40 CAD models that agree): each of the 428 calls of the original and
-//! of the port runs in the state 1, thus each read sees slot 0, which each write changes. In seed 1737,
-//! `make_identical` moves the point 25 onto the fixed point 33 (slot 0 gets the translation (0.00654, −0.01563)), and
-//! `DCM2_t_make_concentric` of the next walk gives the translation 0: its read sees the new position. In the state 0,
+//! generated models (the 14 seeds, 60 COMSOL and 40 CAD models that agree): each of the 428 calls of the original runs
+//! in the state 1, thus each read sees slot 0, which each write changes. The port gives the same state in each of its
+//! calls. It has the same calls in the 100 agreeing models, and fewer calls in 7 of the seeds, which differ before the
+//! later calls. In seed 1737, `make_identical` moves the point 25 onto the fixed point 33 (slot 0 gets the
+//! translation (0.00654, −0.01563)), and `DCM2_t_make_concentric` of the next walk gives the translation 0: its read
+//! sees the new position. After the constructor, slot 0 of the three moved points has the same bits in the port. In
+//! the state 0,
 //! `DCM2_point::value(true)` (0x5b7a20) reads the cached value with no transform, and so does the port (only read, not
 //! measured: no analysis runs in the state 0).
 //!
