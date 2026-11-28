@@ -3914,10 +3914,12 @@ mod tests {
     fn a_call_of_a_stub_stops_the_port_before_the_call() {
         let scenario = Scenario::from_json(
             r#"{ "name": "t",
+                 "callbacks": [ "deduced_class", "deduced_constraint", "deduced_constraint4" ],
                  "geometry": [ { "id": 1, "point": [0.0, 0.0] }, { "id": 2, "point": [1.0, 0.0] } ],
                  "dimensions": [ { "id": 3, "type": "DCM_DISTANCE", "value": 1.0, "geometry": [1, 2] } ],
                  "steps": [ { "op": "add_all" },
-                            { "op": "call", "function": "DCM_change_chirality", "args": [ { "node": 3 }, { "node": 1 } ] },
+                            { "op": "call", "function": "DCM_deduce_constraints0",
+                              "args": [ { "f64": 0.1 }, { "f64": 0.1 }, { "enum": "DCM_PARALLEL" } ] },
                             { "op": "fix", "id": 1 } ] }"#,
         )
         .expect("read the scenario");
@@ -3925,7 +3927,7 @@ mod tests {
         let stop = run.stop.expect("the port stops at the stub");
         assert_eq!((stop.index, stop.op), (1, "call"));
         assert!(
-            stop.cause.starts_with("DCM_change_chirality has no port"),
+            stop.cause.starts_with("DCM_deduce_constraints0 has no port"),
             "{}",
             stop.cause
         );
@@ -3934,7 +3936,7 @@ mod tests {
                 .entries
                 .iter()
                 .any(|entry| matches!(entry, Entry::Call { name, .. }
-                if name == "DCM_change_chirality" || name == "DCM_fix")),
+                if name == "DCM_deduce_constraints0" || name == "DCM_fix")),
             "the log has no entry of the stub or of a step after it"
         );
         assert!(

@@ -1505,6 +1505,7 @@ mod tests {
     #[should_panic(expected = "in the apply state 0 is not measured")]
     fn the_copy_of_a_direction_needs_the_apply_state_1() {
         let (mut s, g, [a, b, _], _) = with_dir_classes();
+        s.globals.apply_state = ApplyState(0);
         fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
         fixed_line(&mut s, b, g[1], Vec2::new(1.0, 0.0));
         let _ = s.freedoms_can_be_merged(a, b);

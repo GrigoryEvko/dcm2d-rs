@@ -204,6 +204,8 @@ macro_rules! for_each_scenario {
             s5_erase_line_with_dimensions,
             s5_erase_radius,
             t4_enquiries,
+            t4_freedoms,
+            t4_help_chirality,
             t4_move_chirality,
             t4_p_nodes,
             t4_patterns,

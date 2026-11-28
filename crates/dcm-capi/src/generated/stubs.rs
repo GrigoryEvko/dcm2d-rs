@@ -192,41 +192,6 @@ pub unsafe extern "C" fn DCM_autodimension2(
 ) -> ffi::DCM_autodim_status {
     crate::not_implemented("DCM_autodimension2")
 }
-/// `DCM_change_chirality` calls `dimension_system::change_chirality(d_node *, g_node *, g_node *)`.
-///
-/// Fixed values: argument 3 is null.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_change_chirality(
-    ds: *mut ffi::dimension_system,
-    dn: *mut ffi::d_node,
-    gn: *mut ffi::g_node,
-) -> ffi::DCM_chirality_status {
-    crate::not_implemented("DCM_change_chirality")
-}
-/// `DCM_change_chirality_ex` calls `dimension_system::change_chirality(d_node *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_change_chirality_ex(
-    ds: *mut ffi::dimension_system,
-    dn: *mut ffi::d_node,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-) -> ffi::DCM_chirality_status {
-    crate::not_implemented("DCM_change_chirality_ex")
-}
 /// `DCM_check_dimension` calls `dimension_system::check(void *, g_node *, g_node *, g_node *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -262,25 +227,6 @@ pub unsafe extern "C" fn DCM_check_directed(
     values: *mut f64,
 ) -> ffi::DCM_check_result {
     crate::not_implemented("DCM_check_directed")
-}
-/// `DCM_check_type` calls `dimension_system::check(DCM_d_type, g_node *, g_node *, g_node *, g_node *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_check_type(
-    ds: *mut ffi::dimension_system,
-    d_type: ffi::DCM_d_type,
-    gn1: *mut ffi::g_node,
-    gn2: *mut ffi::g_node,
-    gn3: *mut ffi::g_node,
-    gn4: *mut ffi::g_node,
-) -> ffi::DCM_check_result {
-    crate::not_implemented("DCM_check_type")
 }
 /// `DCM_conic_evaluator` calls `dimension_system::conic_evaluator(g_node *, double, int, double *)`.
 ///
@@ -463,23 +409,6 @@ pub unsafe extern "C" fn DCM_equal_distance_help_point(
 ) {
     crate::not_implemented("DCM_equal_distance_help_point")
 }
-/// `DCM_help_point` calls `dimension_system::help_point(g_node *, d_node *, double *)`.
-///
-/// - Return type: the wrapper returns no value
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_help_point(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    dn: *mut ffi::d_node,
-    values: *mut f64,
-) {
-    crate::not_implemented("DCM_help_point")
-}
 /// `DCM_move_to_set` calls `dimension_system::move_to_set(g_node *, g_node *)`.
 ///
 /// - Return type: the wrapped method: the MSVC name of the same method in the DLL
@@ -577,29 +506,6 @@ pub unsafe extern "C" fn DCM_transform_spline(
     mat: *mut [f64; 3],
 ) -> ffi::DCM_bs_status {
     crate::not_implemented("DCM_transform_spline")
-}
-/// `DCM_underdefined_dof` calls `dimension_system::underdefined_dof(g_node *, int *, int *, int *, int *, DCM_dof_info_type *, double *, DCM_dof_info_type *, double *)`.
-///
-/// - Return type: the wrapped method: the MSVC name of the same method in the DLL
-/// - Argument order: single class: the System V order is the position order
-///
-/// # Safety
-///
-/// Each pointer argument must be valid in the contract of the original library.
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn DCM_underdefined_dof(
-    ds: *mut ffi::dimension_system,
-    gn: *mut ffi::g_node,
-    counts1: *mut core::ffi::c_int,
-    counts2: *mut core::ffi::c_int,
-    counts3: *mut core::ffi::c_int,
-    counts4: *mut core::ffi::c_int,
-    dof_info_type1: *mut ffi::DCM_dof_info_type,
-    values1: *mut f64,
-    dof_info_type2: *mut ffi::DCM_dof_info_type,
-    values2: *mut f64,
-) -> ffi::DCM_dof_result_status {
-    crate::not_implemented("DCM_underdefined_dof")
 }
 /// `DCM_update_conic` calls `dimension_system::update_conic(g_node *, DCM_conic_data *)`.
 ///

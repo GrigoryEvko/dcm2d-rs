@@ -846,8 +846,9 @@ pub struct Prepared {
     outputs: Vec<Output>,
 }
 
-/// The double that each output buffer holds at the start.
-const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
+/// The double that each output buffer holds at the start. A value that the function does not write shows in the log as
+/// this value.
+pub const DOUBLE_SENTINEL: f64 = OUT_SENTINEL as f64;
 
 /// Make the arguments of a call of `spec` with the arguments `args` of a valid step (refer to [`validate`]).
 /// `node(id, letter)` gives the node pointer of a scenario id, and `value(pointer)` gives the log value of a pointer.
@@ -1118,8 +1119,9 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_change_chirality"));
+        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_autodimension"));
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
+        assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));
         assert!(stubs.len() > 20, "{stubs:?}");
         assert!(is_capi_stub("DCM_autoconstrain") && !is_capi_stub("DCM_evaluate"));

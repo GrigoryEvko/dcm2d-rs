@@ -550,6 +550,7 @@ pub(crate) mod tests {
     #[test]
     fn the_state_0_reads_the_cached_point_and_keeps_the_transform() {
         let (mut s, g, points) = comsol();
+        s.globals.apply_state = ApplyState(0);
         s.geometry_mut(points[1]).slots.slots[0] = translation(0.5, 0.0);
         s.geometry_mut(g).slots.slots[0] = translation(9.0, 9.0);
         assert!(s.regenerate_during_compute(g, true, false));

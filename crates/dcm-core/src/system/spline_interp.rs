@@ -1777,6 +1777,7 @@ mod tests {
         let point = c.g_node.expect("a G_COI condition");
         let position = s.control_point_position(point);
         // The state 0: `compute_vector` reads the point, and `vector` reads the saved vector.
+        s.globals.apply_state = ApplyState(0);
         assert_eq!(s.interp_vector(&c, true), position);
         assert_eq!(s.interp_vector(&c, false), [9.0, 9.0]);
         // The state 5: the two forms apply the transform of the point.
