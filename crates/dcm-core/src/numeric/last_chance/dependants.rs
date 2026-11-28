@@ -27,6 +27,7 @@ use dcm_frustum::app::Application;
 
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::directed::DirectedClass;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
@@ -503,8 +504,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with a variable or a star, and for a minimum d node, which writes the drag mode (task N.6,
-    /// part b).
+    /// For a d node with a variable, a d node of a class that is not measured ([`Self::lc_d_walk_class`]), and a
+    /// minimum d node, which writes the drag mode (task N.6, part b).
     fn lc_d_hit(&self, w: &mut LcWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -520,6 +521,7 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             );
         }
+        self.lc_d_walk_class(d);
         if !self.d_directed(d) {
             let [first, second] = self.d_nodes[d].bonds;
             if self.bonds[first].passive && self.bonds[second].passive {
@@ -538,13 +540,6 @@ impl<F: Application> System<F> {
         if !accepted {
             return false;
         }
-        if self.d_nodes[d].star.is_some() {
-            not_ported(
-                "d_hit of DCM2_last_chance_data of a star d node",
-                0x67_5e20,
-                "N.6 (part b)",
-            );
-        }
         if w.flags.a_d.insert(d) {
             if self.d_directed(d) {
                 w.stacks.d.push(d);
@@ -560,6 +555,25 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// Stop for a d node of a class whose slots 82, 106, 119, 122, and 279 are not measured. The measured classes
+    /// (read with `gdb` in the vtables): `DCM2_d_node`, `DCM2_copy_d_node`, `DCM2_renormalise_d_node`, and
+    /// `DCM2_equal_distance_d_node`. `DCM2_directed_d_node` replaces only slot 166 (refer to [`Self::d_directed`]).
+    /// The other classes: a midpoint or a symmetric d node (a star), a `DCM2_directed_support_d_node`, and a d node
+    /// with a third geometry that is not an EQUAL_DISTANCE. O(1).
+    fn lc_d_walk_class(&self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        let other = node.star.is_some()
+            || matches!(node.directed_class, Some(DirectedClass::Support { .. }))
+            || (node.extra.iter().any(Option::is_some) && node.kind != ConstraintKind::EQUAL_DISTANCE);
+        if other {
+            not_ported(
+                "d_hit of DCM2_last_chance_data of a d node class",
+                0x67_5e20,
+                "N.6 (part b)",
+            );
+        }
     }
 
     /// Slot 58 (`computing_object_type`) of a g node: 5 for a resolved set (0x9136c0), else slot 58 of the computing
