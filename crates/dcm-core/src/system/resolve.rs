@@ -1229,9 +1229,9 @@ impl<F: Application> System<F> {
             not_in_slice("level_0_tangent_supports", 0x91_4d58, "K.5");
         }
         let (r, b) = self.find_bonds_between_rigid_supports(g, g, g1, g2);
-        // The loop reads B from the top (0x914f01), thus f is the last push.
-        let first = b.last().copied();
-        for &d in b.iter().rev() {
+        let kept = self.read_bonds_between_supports(&b);
+        let first = kept.first().copied();
+        for &d in &kept {
             if self.tangent_tests(g, d, e1, e2) {
                 self.set_s_index_case(g, SIndexCase(4));
                 return 1;
@@ -1251,6 +1251,24 @@ impl<F: Application> System<F> {
             return 1;
         }
         self.level_l443(g, e1, e2, !b.is_empty())
+    }
+
+    /// The d nodes B of `DCM2_find_bonds_between_rigid_supports` that the GEN path of `resolve_level` (0x9141f0) reads
+    /// after the call at 0x914eda, in the read order. O(b) in B, plus the variable tests.
+    ///
+    /// The loop reads B from the top (0x914f01). It skips a d node with a variable (d +128, the test at 0x914f0c) and
+    /// an internal equal dimension (`an_internal_equal_dimension` at 0x91680a). The first d node of the result is f
+    /// (`cmovz` at 0x91681a), and only the d nodes of the result get the tangent tests.
+    ///
+    /// Measured with `gdb` in the generated model of the seed 2093 (the scenario `g1_internal_equal_support_bond`): in
+    /// the first `empty_unknown_list` of the eighth solve, B of two lines with two COINCIDENT points has one d node, an
+    /// internal equal DISTANCE. Thus f is null, and the level of each line is 3 (`level_l443`), not 2 and 1.
+    pub(crate) fn read_bonds_between_supports(&self, b: &[Id<DNode>]) -> Vec<Id<DNode>> {
+        b.iter()
+            .rev()
+            .copied()
+            .filter(|&d| !self.dimension_has_variable(d) && !self.an_internal_equal_dimension(d))
+            .collect()
     }
 
     /// The identity class test of LINE2 of `resolve_level` for a line with two partners that are not equivalent
