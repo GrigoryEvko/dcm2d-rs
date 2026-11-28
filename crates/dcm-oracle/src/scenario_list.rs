@@ -46,6 +46,7 @@ macro_rules! for_each_scenario {
             cb_inequalities,
             cb_offset_ellipse,
             cb_offset_inside,
+            cb_p_node_discon_side,
             cb_parametric_closed,
             cb_parametric_extensions,
             cb_parametric_open,
