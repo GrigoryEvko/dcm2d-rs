@@ -228,9 +228,9 @@ impl<F: Application> System<F> {
     /// 2111, 3969, 4881, 4922, 8290, 9140, 16236, 17037, 17703, and 18807): each read comes from the destructor of
     /// `DCM2_constrained_to_fixed` (0x4d3c00, from 0x4fc15e). Its `reset_geometries` (0x4d3950) calls slot 17 of the
     /// dimension data (`update_hp_cache`, 0x386960) for each node of the dimension list of the system (+104) with an
-    /// integer +48 that is not 0, in the sequence of the list. The analysis writes these marks:
-    /// `mark_single_bond_used` (0x4d4180) for each bond that solves a geometry, and bit 3 in `analyse_coincident`
-    /// (0x4e6da0). Thus each d node with a help point that the analysis uses reads its help point. In seed 1737
+    /// integer +48 that is not 0, in the sequence of the list. Among other writers of the integer, the analysis writes
+    /// these marks: `mark_single_bond_used` (0x4d4180) for each bond that solves a geometry, and bit 3 in
+    /// `analyse_coincident` (0x4e6da0). Thus each d node with a help point that the analysis uses reads its help point. In seed 1737
     /// `analyse_coincident` uses the COINCIDENT of the point 9 and the circle 2 (`DCM2_t_c_cp_1d`: the centre of the
     /// circle and the point are fixed), and `solve_simultaneous_case` uses the COINCIDENT constraints of the points 13
     /// and 15 (each point is on the fixed circle and on a fixed line). The reads are the dimensions 14, 16, and 10.
