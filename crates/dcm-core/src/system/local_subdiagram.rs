@@ -535,7 +535,7 @@ impl<F: Application> System<F> {
             s.equation_row_after.clear();
         }
         while let Some(&at) = s.equation_slots.get(*next) {
-            if at != slot {
+            if at > slot {
                 break;
             }
             let kind = self.e_nodes[s.equations[*next]].equation.kind;

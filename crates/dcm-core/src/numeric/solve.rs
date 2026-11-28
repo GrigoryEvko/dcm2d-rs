@@ -107,7 +107,7 @@ impl Subdiagram {
         let (mut m, mut removed, mut next) = (0, 0, 0);
         let count = self.rows.len();
         for i in 0..=count {
-            while self.equation_row_after.get(next) == Some(&i) {
+            while self.equation_row_after.get(next).is_some_and(|&at| at <= i) {
                 if keep(RowRef::Equation(next)) {
                     self.nl_rows[next] = m;
                     m += 1;

@@ -427,7 +427,7 @@ impl Subdiagram {
         let mut out = Vec::with_capacity(self.v.len() + self.equations.len());
         let mut next = 0;
         for j in 0..=self.v.len() {
-            while self.equation_slots.get(next) == Some(&j) {
+            while self.equation_slots.get(next).is_some_and(|&at| at <= j) {
                 out.push(VRecord::E(self.equations[next]));
                 next += 1;
             }

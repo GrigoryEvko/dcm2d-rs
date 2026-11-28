@@ -463,8 +463,8 @@ impl<F: Application> System<F> {
     /// 4. `DCM2_d_node_list::reset_for_compute(a1)` on the dimension list and the system dimension list: slot 189 of
     ///    each d node, that is the help points (`reset_dimension_help_points`) or the slot of EQUAL_DISTANCE, and the
     ///    reset of the d status (refer to [`Self::reset_d_status`]). Then `DCM2_r_node_list::reset_status` on the radius list
-    ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]). The e lists of the drag scenarios
-    ///    are empty.
+    ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]), and `DCM2_e_node_list::reset_status`
+    ///    on the e node list (+184) and the system e node list (+200, which the port does not have).
     /// 5. `reset_drag_status` on each drag, then the abort test.
     /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` on the
     ///    resolved list ([`Self::passify_transient_bonds_of_list`]), `reset_all_splines_and_conics` (0x636100,
@@ -505,6 +505,9 @@ impl<F: Application> System<F> {
             }
         }
         self.reset_r_statuses(p);
+        // `DCM2_e_node_list::reset_status` (0x72f330) on the e node list (+184) and the system e node list (+200),
+        // which the port does not have.
+        self.reset_e_statuses(p);
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         for (g, kind) in pairs {
