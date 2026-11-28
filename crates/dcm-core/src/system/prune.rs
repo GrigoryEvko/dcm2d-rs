@@ -509,7 +509,7 @@ impl<F: Application> System<F> {
         self.aborts(3)?;
         again(self.pattern_implies_coincident(p, true))?;
         self.aborts(1)?;
-        self.guard_imply_identical_patterns(p);
+        again(self.imply_identical_patterns(p))?;
         self.aborts(1)?;
         // `DCM2_simplify_2d_patterns` (line 1267), then the tests of the lines 1275 to 1496, with
         // `DCM2_symmetry_implies_pattern` (line 1277) and `DCM2_imply_equal_radius_pattern_diamonds` (line 1425).

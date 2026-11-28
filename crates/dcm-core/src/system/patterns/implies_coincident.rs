@@ -337,7 +337,7 @@ impl<F: Application> System<F> {
 
     /// The stack of `store_all_active(kind, stack, null)` (0x5ea880) of `g`, from its top: the opposite sequence of
     /// the pushes. O(n + b) in the identicals of `g`.
-    fn stack_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<Bond>> {
+    pub(super) fn stack_of_kind(&self, g: Id<GNode>, kind: ConstraintKind) -> Vec<Id<Bond>> {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(g, kind, None, &mut bonds);
         bonds.reverse();
@@ -345,13 +345,13 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if the geometry of `g` is a line (the type 1). O(1).
-    fn is_line(&self, g: Id<GNode>) -> bool {
+    pub(super) fn is_line(&self, g: Id<GNode>) -> bool {
         self.geometry(g).kind == GeometryKind::LINE
     }
 
     /// The +540 of a circular pattern node (slot 138, `circular_pattern_node`, gives the node), or `None` for each
     /// other node. O(1).
-    fn circular_pattern_int_540(&self, g: Id<GNode>) -> Option<i32> {
+    pub(super) fn circular_pattern_int_540(&self, g: Id<GNode>) -> Option<i32> {
         (self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN)
             .then(|| self.g_nodes[g].pattern.as_ref().map_or(0, |data| data.int_540))
     }
@@ -363,7 +363,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the other node of `h` is not a pattern star.
-    fn star_bond_pattern(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(super) fn star_bond_pattern(&self, h: Id<Bond>) -> Id<GNode> {
         self.bond_pattern_node(h)
             .expect("the d node of a bond of store_all_active(42) has the type 42")
     }
@@ -371,7 +371,7 @@ impl<F: Application> System<F> {
     /// `DCM2_h_node::star_partner()` (0x61dd70) of the star bond `h`: slot 277 of its d node with the g node of `h`.
     /// For a star d node of a pattern star, that is `DCM2_star_node::partner` (0x9ccee0,
     /// [`Self::star_partner_of`]). The base d node gives null. O(1).
-    fn bond_star_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+    pub(super) fn bond_star_partner(&self, h: Id<Bond>) -> Option<Id<GNode>> {
         let star = self.pattern_star_of_d(self.bonds[h].d_node)?;
         self.star_partner_of(star, self.bonds[h].g_node)
     }
