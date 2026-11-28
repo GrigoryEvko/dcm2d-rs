@@ -100,21 +100,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a fixed geometry with no cached value (a part child), for an identical pair in `partition()` (the byte +32
-    /// of the object is 1: not measured), and for the panics of [`Self::identity_finder`], [`Self::stack_identical`],
+    /// For an identical pair in `partition()` (the byte +32 of the object is 1: not measured), and for the panics of [`Self::identity_finder`], [`Self::stack_identical`],
     /// and [`Self::make_fixed_identical`].
     pub(super) fn add_identicals_of_list(&mut self, b: BetweenFixed, list: Id<NodeList<GNode>>) {
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         if nodes.len() <= 1 {
             return;
         }
-        // The reads of a part child call the application (0x5b4110): `filter` (0x48a8d0) and `initialise` (0x48ac20)
-        // read each measure, and then each query reads its geometry again. The sequence of those reads is not ported.
-        assert!(
-            nodes.iter().all(|&g| self.cached_value(g).is_some()),
-            "a fixed geometry with no cached value in the identity finder of add_identicals (0x259230) is not \
-             ported: task K.3"
-        );
         let finder = self.identity_finder(&nodes);
         let mut flagged = HashSet::new();
         let mut pushed = Vec::with_capacity(nodes.len());
@@ -206,6 +198,11 @@ impl<F: Application> System<F> {
     /// Then `initialise(stack)` (0x48ac20) gives the entry i to the node i from the top, with its measure, and sorts
     /// the entries with `D3U_heapsort` and [`value_sort`]. Thus the index is the position from the head.
     ///
+    /// A part child (a geometry with no cache, 0x5b4110) calls the application at each read: `filter` and `initialise`
+    /// read its measure two times (`DCM2_ln_projected_point`: the base point, then the direction), and each query of
+    /// [`Self::stack_identical`] reads it again. Measured with `gdb` in the generated CAD model of the seed 154 (the
+    /// size 30), for two part children in the identity finders of `partition()` and of `prune_overconstrained`.
+    ///
     /// A spline gets no entry if it is the only spline of the list. Its measure needs the evaluation of the curve, and it
     /// cannot be identical to a geometry of a different type: `DCM2_splines_identical` (0x5c1400) gives 0 if the second
     /// geometry is not a spline, and `identical` gives `false` for two different types. The bands of the other entries
@@ -229,6 +226,13 @@ impl<F: Application> System<F> {
             splines < 2,
             "DCM2_splines_identical (0x5c1400) of two fixed splines in add_identicals (0x259230) comes with task B.3"
         );
+        // `filter` reads the measure of each node from the top, and `initialise` reads it again. A geometry with a cache
+        // gives the same value two times. A part child calls the application at each read (0x5b4110).
+        for &g in &held {
+            if self.geometry(g).kind != GeometryKind::SPLINE && self.geometry(g).frustum_reads {
+                let _ = self.equivalence_measure(g);
+            }
+        }
         let mut entries = Vec::with_capacity(held.len());
         for (i, &g) in held.iter().enumerate() {
             let index = i32::try_from(i).expect("the finder count fits in an int");
@@ -485,12 +489,26 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a fixed geometry with no cached value in the identity finder of add_identicals")]
-    fn a_fixed_geometry_with_no_cache_stops_the_finder() {
-        let (mut s, g, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([0.0, 2.0], [1.0, 0.0])]);
-        let geometry = s.g_nodes[g[1]].geometry;
-        s.geometries[geometry].cached = None;
+    fn the_finder_reads_a_part_child_at_each_measure_and_each_test() {
+        use crate::system::nodes::Geometry;
+        // The line 1 at the measure 1, and the part child of the line 2 (the line x = 1) at the same measure.
+        let (mut s, g, list, b) = fixed(&[Shape::Line([0.0, 1.0], [1.0, 0.0]), Shape::Line([1.0, 3.0], [0.0, 1.0])]);
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let child = s.insert_g_node(Geometry::part_copy_of(s.geometry(g[1])), bonds);
+        s.g_nodes[child].part_parent = Some(g[1]);
+        s.g_nodes[g[1]].part_children.push(child);
+        s.g_nodes[child].fixed = s.g_nodes[g[1]].fixed;
+        let temp = s.temporary_list();
+        s.ph(g[1], temp);
+        s.ph(child, list);
+        s.app.take_log();
         s.add_identicals_of_list(b, list);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(2)", "line_direction(2)");
+        // The list is [child, line 1]. `filter` and `initialise` (two measures), the query of the child (its measure,
+        // then its direction in `DCM2_geometries_parallel`), then the query of the line 1 (the direction of the child).
+        assert_eq!(s.app.take_log(), [p, d, p, d, p, d, d, d]);
+        s.assert_no_frustum_reads();
     }
 
     #[test]

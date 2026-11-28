@@ -25,23 +25,28 @@ impl<F: Application> System<F> {
     /// Add a constraint on three geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, g3, false)` (0x68ea70) and
     /// the partition `add_d` (0x642db0). O(n) in the nodes of the merged partitions.
     ///
-    /// The manager reads the partitions of g3, g2, and g1 (in this sequence, with no side effect), merges them, and
-    /// adds the d node in the merged partition. The directed distance test after the add gives no merge, because
-    /// these types have no directed record. Then the manager deletes the two checkers, also after a null result.
+    /// The manager replaces the g nodes with `DCM2_part_replacement(g1, g2, g3, null)` (0x797290,
+    /// `part_replacements`). It reads the partitions of g3, g2, and g1 (in this sequence, with no side effect),
+    /// merges them, and adds the d node in the merged partition. The directed distance test after the add gives no
+    /// merge, because these types have no directed record. Then the manager deletes the two checkers, also after a
+    /// null result.
     pub fn add_d3(&mut self, ad: AppPtr, g1: Id<GNode>, g2: Id<GNode>, g3: Id<GNode>) -> Option<Id<DNode>> {
+        let [g1, g2, g3] = self.part_replacements([g1, g2, g3]);
         let (p3, p2, p1) = (self.partition_of(g3), self.partition_of(g2), self.partition_of(g1));
         let target = self.merge_many(p1, p2, Some(p3), None);
         let d = self.add_d3_to_partition(target, ad, g1, g2, g3);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
+        self.send_frustum_reads();
         d
     }
 
     /// Add a constraint on four geometries: `DCM2_idim_sys_manager::add_d(ad, g1, g2, g3, g4, false)` (0x68ece0) and
     /// the partition `add_d` (0x465250). O(n) in the nodes of the merged partitions.
     ///
-    /// The manager reads the partitions of g4, g3, g2, and g1, merges them, and adds the d node in the merged
-    /// partition. Then it deletes the two checkers.
+    /// The manager replaces the g nodes with `DCM2_part_replacement(g1, g2, g3, g4)` (0x797290,
+    /// `part_replacements`). It reads the partitions of g4, g3, g2, and g1, merges them, and adds the d node in
+    /// the merged partition. Then it deletes the two checkers.
     pub fn add_d4(
         &mut self,
         ad: AppPtr,
@@ -50,12 +55,14 @@ impl<F: Application> System<F> {
         g3: Id<GNode>,
         g4: Id<GNode>,
     ) -> Option<Id<DNode>> {
+        let [g1, g2, g3, g4] = self.part_replacements([g1, g2, g3, g4]);
         let (p4, p3) = (self.partition_of(g4), self.partition_of(g3));
         let (p2, p1) = (self.partition_of(g2), self.partition_of(g1));
         let target = self.merge_many(p1, p2, Some(p3), Some(p4));
         let d = self.add_d4_to_partition(target, ad, [g1, g2, g3, g4]);
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
+        self.send_frustum_reads();
         d
     }
 

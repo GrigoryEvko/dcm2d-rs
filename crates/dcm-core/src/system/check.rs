@@ -118,4 +118,27 @@ impl<F: Application> System<F> {
         }
         g
     }
+
+    /// The replacements of the g nodes `nodes` (one to four, the first is g1) of a manager `add_d` (0x68e830, 0x68ea70,
+    /// and 0x68ece0): [`Self::part_replacement`], then `DCM2_part_replacement::replacement(g)` (0x797400) of each
+    /// node. `replacement` gives the replacement of the first place that holds the node, thus two places with one node
+    /// give one replacement. O(c·n) in the part children.
+    ///
+    /// # Panics
+    ///
+    /// If `nodes` has more than four nodes.
+    pub(super) fn part_replacements<const N: usize>(&self, nodes: [Id<GNode>; N]) -> [Id<GNode>; N] {
+        assert!(N <= 4, "DCM2_part_replacement (0x797290) takes four g nodes or less");
+        let mut g = [None; 4];
+        for (place, &node) in g.iter_mut().zip(&nodes) {
+            *place = Some(node);
+        }
+        let out = self.part_replacement(g);
+        nodes.map(|node| {
+            let place = g.iter().position(|&x| x == Some(node));
+            place
+                .and_then(|i| out[i])
+                .expect("DCM2_part_replacement (0x797290) gives a replacement for each g node that is not null")
+        })
+    }
 }
