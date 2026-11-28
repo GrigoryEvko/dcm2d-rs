@@ -327,7 +327,7 @@ impl<F: Application> System<F> {
     ///
     /// The slice uses these values of the d node slots: `is_a_minimum` (slot 122, 0x68275d) is
     /// [`Self::is_a_minimum`], `compute_dimension_data` (slot 170) gives the dimension data, and `directed_vector`
-    /// (slot 157) gives (0, 0).
+    /// (slot 157) is [`Self::d_directed_vector`]. A renormalised d node stops (`stop_at_renormalised_data`).
     ///
     /// # Panics
     ///

@@ -883,6 +883,84 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// Three lines: the fixed line 1, its split child 2, and the line 3 with a PARALLEL (10) to the line 2. The lines
+    /// 2 and 3 are in the resolved list, the line 3 at the head. The result is the system and the three lines.
+    fn split_child_of_a_fixed_line() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (3, Shape::Line([0.0, 1.0], [1.0, 0.0])),
+        ]);
+        app.dimensions.insert(10, (dcm_types::enums::DType::Parallel, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        s.add_d(AppPtr::from_addr(10), g[1], g[2]).expect("a parallel");
+        s.split_nodes.parent.insert(g[1], g[0]);
+        s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(0);
+        let main = s.main;
+        let resolved = s.partitions[main].resolved;
+        for x in [g[1], g[2]] {
+            crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, x, Some(resolved), None);
+        }
+        s.app.take_log();
+        (s, g)
+    }
+
+    #[test]
+    fn a_line_parallel_to_a_split_child_of_a_fixed_line_jiggles_with_no_rotation() {
+        let (mut s, g) = split_child_of_a_fixed_line();
+        // The bond of the line 3 is passive, thus the line step of `DCM2_jiggle_misc` does not read it. The walk of
+        // the flag pass reads all bonds.
+        let h = s.bond_lists[s.g_nodes[g[2]].bonds]
+            .head()
+            .expect("the bond of the line 3");
+        s.passify_bond(h);
+        s.globals.apply_state = ApplyState(12);
+        s.jiggle_resolved_list(s.main, 1.0);
+        for x in [g[1], g[2]] {
+            let t = s.geometry(x).slots.slots[2];
+            assert_eq!((t.c, t.s), (1.0, 0.0));
+            assert_ne!((t.tx, t.ty), (0.0, 0.0));
+        }
+        // Without a fixed parent, the two lines turn.
+        let (mut s, g) = split_child_of_a_fixed_line();
+        let h = s.bond_lists[s.g_nodes[g[2]].bonds]
+            .head()
+            .expect("the bond of the line 3");
+        s.passify_bond(h);
+        s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(2);
+        s.globals.apply_state = ApplyState(12);
+        s.jiggle_resolved_list(s.main, 1.0);
+        for x in [g[1], g[2]] {
+            assert_ne!(s.geometry(x).slots.slots[2].c, 1.0);
+        }
+    }
+
+    #[test]
+    fn the_line_step_of_jiggle_misc_reads_the_parent_of_a_parallel_line() {
+        // The parent of the split child is not fixed or frozen (+140 = 2): no jiggle, as measured in
+        // `x2_comsol_polygon`.
+        let (mut s, g) = split_child_of_a_fixed_line();
+        s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(2);
+        s.jiggle_misc_line(g[2]);
+        // A line in another list gives no test.
+        s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(0);
+        let unknown = s.partitions[s.main].unknown;
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g[1], Some(unknown), None);
+        s.jiggle_misc_line(g[2]);
+    }
+
+    #[test]
+    #[should_panic(
+        expected = "the jiggle of a split child of a fixed or frozen line in DCM2_jiggle_misc (0x664f50) comes with \
+                    task G.7"
+    )]
+    fn a_parallel_to_a_split_child_of_a_fixed_line_stops_the_line_step() {
+        let (s, g) = split_child_of_a_fixed_line();
+        s.jiggle_misc_line(g[2]);
+    }
+
     #[test]
     fn the_resolved_list_resets_the_member_jiggler_and_keeps_the_count() {
         let (mut s, ids) = system(&[(1, Shape::Point([1.0, 2.0])), (2, Shape::Point([3.0, 0.0]))]);
