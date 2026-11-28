@@ -37,7 +37,7 @@ const CHANGED_NOT_KNOWN: i32 = 4;
 
 /// `DCM2_g_node_origins::remove_application_v_node` (0x279550): remove the first entry `node` from `list`, and keep
 /// the order of the other entries. No entry gives no change. O(n) in the entries.
-fn remove_first<T: PartialEq>(list: &mut Vec<T>, node: &T) {
+pub(super) fn remove_first<T: PartialEq>(list: &mut Vec<T>, node: &T) {
     if let Some(index) = list.iter().position(|entry| entry == node) {
         list.remove(index);
     }
@@ -61,7 +61,6 @@ impl<F: Application> System<F> {
     /// For the paths with equations that have no port (refer to `stop_at_erase_of_a_term`).
     pub fn erase_g(&mut self, g: Id<GNode>) {
         self.stop_at_erase_of_a_term(g);
-        self.stop_at_spline_erase(g);
         while let Some(&c) = self.g_nodes[g].part_children.first() {
             let p = self.partition_of(c);
             self.set_requires_partitioning(p);
@@ -157,18 +156,31 @@ impl<F: Application> System<F> {
     ///
     /// The original reads slot 156 (`get_g`), slot 157 (`get_d`), slot 158 (`get_r`), slot 159 (`get_e`), slot 162
     /// (`get_s`), `my_set`, and the count of the bond list (+168). The two lists of the application v nodes
-    /// ([`GNode::app_d_nodes`] and [`GNode::app_r_nodes`]) give `get_d` and `get_r`. The port has no e node and no set,
-    /// and each relation through `get_g` also has a bond.
+    /// ([`GNode::app_d_nodes`] and [`GNode::app_r_nodes`]) give `get_d` and `get_r`. The port has no e node and no set.
+    ///
+    /// `get_g` (the overload 0x287e10 with a new flag, then slot 156, the node data `get_g` 0x287f50) counts the g nodes
+    /// of the list +192 of the node and of its children, then `DCM2_g_node_origins::get_g` (0x2798d0) counts each g
+    /// node of the application g list of the origins (+40 thru +48), which [`GNode::app_g_nodes`] holds: the control
+    /// points and the condition points of a spline, the spline of such a point, and the pattern nodes of a reference.
+    /// The list +192 is empty in the port (refer to `erase_g_node`). `gdb` measured `isolated` in the 35
+    /// erases of `x2_comsol_spline`: 0 for each spline (bonds of the internal d nodes) and for each point with a bond,
+    /// 1 for each other point after the erase of its spline.
     #[must_use]
     pub fn isolated(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        node.app_d_nodes.is_empty() && node.app_r_nodes.is_empty() && self.bond_lists[node.bonds].is_empty()
+        node.app_d_nodes.is_empty()
+            && node.app_r_nodes.is_empty()
+            && node.app_g_nodes.is_empty()
+            && self.bond_lists[node.bonds].is_empty()
     }
 
     /// Slot 21 of an application g node: `DCM2_g_node::erase` (0x5fb5b0). O(k) in the bonds and the radius bonds.
     ///
     /// The steps that have a state in the port, in the order of the original:
     ///
+    /// 0. Slot 67 of the node data (`on_erase_g_node`): a spline removes its links ([`Self::spline_on_erase_g_node`]).
+    ///    Then the origins step: each g node of the application g list gets `on_erase` (slot 44) with the node. For a
+    ///    spline that links the node, that call erases the spline ([`Self::stop_at_spline_on_erase`]).
     /// 1. Each d node of the bond list (+168), from the head, gets slot 21 ([`Self::erase_d_node`]). Each erase removes
     ///    the bond at the head. Then the bond list goes.
     /// 2. Each r node of the list of the radius bonds (+176), from the head, gets slot 21 ([`Self::erase_r_node`]).
@@ -187,6 +199,10 @@ impl<F: Application> System<F> {
     ///
     /// If a d node with three or four geometries has the node (its list +432 of hx nodes, or a bond): task B.4.
     fn erase_g_node(&mut self, g: Id<GNode>) {
+        // Slot 67 of the node data, the first call of `DCM2_g_node::erase`: `on_erase_g_node` of a spline.
+        self.spline_on_erase_g_node(g);
+        // The origins step: `on_erase` (slot 44) of each g node of the application g list.
+        self.stop_at_spline_on_erase(g);
         // `DCM2_pattern_node::erase` (slot 21, 0x79db80): the reference loses the pattern node (its slot 155).
         if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
             remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);

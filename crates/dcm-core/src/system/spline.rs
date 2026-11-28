@@ -1093,30 +1093,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Stop the erase of a spline, of a control g node of a spline, or of the g node of an interpolation condition.
-    /// O(n) in the geometries.
-    ///
-    /// # Panics
-    ///
-    /// For a spline (`DCM2_spline_g_node_data::on_erase`, 0x98cd00), and for a control g node or a condition g node
-    /// (`DCM2_spline_g_node_data::on_erase_g_node`, 0x98ceb0): the erase of the links comes with task B.3.
-    pub(crate) fn stop_at_spline_erase(&self, g: Id<GNode>) {
-        assert!(
-            self.geometry(g).spline.is_none(),
-            "DCM2_spline_g_node_data::on_erase (0x98cd00) of a spline comes with task B.3"
-        );
-        let control = self.geometries.iter().any(|(_, geometry)| {
-            geometry.spline.as_ref().is_some_and(|spline| {
-                spline.control_nodes.contains(&Some(g)) || spline.conditions.iter().any(|c| c.g_node == Some(g))
-            })
-        });
-        assert!(
-            !control,
-            "DCM2_spline_g_node_data::on_erase_g_node (0x98ceb0) of a control point or a condition point comes with \
-             task B.3"
-        );
-    }
-
     /// The position of a control g node: slot 50 (`value(1)`) of its geometry, the cached point.
     ///
     /// # Panics
@@ -1608,10 +1584,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "on_erase_g_node (0x98ceb0) of a control point")]
+    #[should_panic(expected = "DCM2_spline_g_node_data::on_erase (0x98cd00) of the spline")]
     fn the_erase_of_a_control_point_stops() {
         let (mut s, _, first) = linked();
         s.erase_g(first);
+    }
+
+    #[test]
+    fn the_erase_of_a_spline_removes_its_links_and_keeps_its_control_points() {
+        let (mut s, g, p) = comsol();
+        s.erase_g(g);
+        assert_eq!(s.app.take_log(), ["erased_node(0, 5)"]);
+        assert!(!s.g_nodes.contains(g));
+        assert!(
+            p.iter()
+                .all(|&cp| s.g_nodes[cp].app_g_nodes.is_empty() && s.isolated(cp))
+        );
+        // The points stay in the system, and the next erase of a point has no spline to erase.
+        s.erase_g(p[1]);
+        assert_eq!(s.app.take_log(), ["erased_node(0, 2)"]);
     }
 
     /// A spline of control vectors in its partition. Return the system, the spline, and the unknown list.
