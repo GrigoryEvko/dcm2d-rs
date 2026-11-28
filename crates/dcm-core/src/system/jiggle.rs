@@ -575,7 +575,7 @@ impl<F: Application> System<F> {
             if !partner_is_line {
                 return;
             }
-            if self.symmetry_with_perpendicular_axis() {
+            if self.symmetry_with_perpendicular_axis(g, partner) {
                 self.gm_jiggle(g, 0.5, size, true, false);
             }
         }
@@ -610,10 +610,44 @@ impl<F: Application> System<F> {
         Some((self.bonds[h].d_node, self.bonds[pair].g_node))
     }
 
-    /// `symmetry_with_perpendicular_axis(point, line)` (0x664e90): `true` only through a d node of the type 40
-    /// perpendicular to the line. The walk follows the bonds whose d node has the mask 1 at +296. The slice has no
-    /// d node of the type 40, thus the result is `false`.
-    fn symmetry_with_perpendicular_axis(&self) -> bool {
+    /// `symmetry_with_perpendicular_axis(point, line)` (0x664e90): `true` if a symmetry star d node of `point` has an
+    /// axis that is perpendicular to `line`. O(b) in the bonds of the walk.
+    ///
+    /// The walk reads the bonds of `point` from the head. It skips a bond that is not passive (+52 is not 1), and a
+    /// bond whose pair bond is passive (+52 of the pair is not 0). For a d node with the mask 1 at +296 (a
+    /// coincidence), the walk recurses on the node of the pair bond. For a d node of the type 40, the result is
+    /// `perpendicular(axis, line)` with the axis of slot 287 (`symmetry_axis`, the third node of the star), if it is
+    /// `true`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_mirror` (n = 5410, the jiggle of the step 1441): the point cn 4, with one
+    /// COINCIDENT to the line cn 5, gets the jiggle of the factor 0.5 at 0x6653ec.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the type 40 that is not a star d node of a symmetry star.
+    fn symmetry_with_perpendicular_axis(&self, point: Id<GNode>, line: Id<GNode>) -> bool {
+        let node = &self.g_nodes[point];
+        for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds) {
+            let Some(pair) = self.bonds[h].pair else {
+                continue;
+            };
+            if !self.bonds[h].passive || self.bonds[pair].passive {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].flags & 1 != 0 {
+                if self.symmetry_with_perpendicular_axis(self.bonds[pair].g_node, line) {
+                    return true;
+                }
+            } else if self.d_nodes[d].kind.0 == 40 {
+                let star = self
+                    .symmetry_star_of_d(d)
+                    .expect("a d node of the type 40 is a star d node of a symmetry star");
+                if self.perpendicular(self.star_third_node(star), line) {
+                    return true;
+                }
+            }
+        }
         false
     }
 
@@ -1162,5 +1196,33 @@ mod tests {
         let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
         assert_eq!(s.geometry(order[0]).slots.slots[2].offset_1, 0.0);
         assert_eq!(s.geometry(order[1]).slots.slots[2].offset_1, w);
+    }
+
+    /// A passive bond of the symmetry star d node on the point, with an active pair bond, gives `true` for a line
+    /// perpendicular to the axis, and `false` for a line parallel to the axis or for an active bond.
+    #[test]
+    fn a_symmetry_star_with_a_perpendicular_axis_is_found_through_a_passive_bond() {
+        use dcm_types::enums::DType;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Point([0.5, 1.0]));
+        s.app.shapes.insert(2, Shape::Point([0.5, -1.0]));
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(4, Shape::Line([0.5, 0.0], [0.0, 1.0]));
+        s.app.shapes.insert(5, Shape::Line([0.0, 2.0], [1.0, 0.0]));
+        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let g: Vec<_> = (1..=5).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a SYMMETRIC");
+        s.activate(d);
+        s.g_nodes[g[2]].classes[0] = 2;
+        s.g_nodes[g[3]].classes[0] = -2;
+        s.g_nodes[g[4]].classes[0] = 2;
+        let h = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[g[0]].bonds)
+            .into_iter()
+            .find(|&h| s.d_nodes[s.bonds[h].d_node].kind.0 == 40)
+            .expect("the star d node of the point 1");
+        assert!(!s.symmetry_with_perpendicular_axis(g[0], g[3]), "an active bond");
+        s.bonds[h].passive = true;
+        assert!(s.symmetry_with_perpendicular_axis(g[0], g[3]));
+        assert!(!s.symmetry_with_perpendicular_axis(g[0], g[4]));
     }
 }

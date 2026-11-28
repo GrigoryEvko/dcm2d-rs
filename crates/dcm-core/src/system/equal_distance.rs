@@ -1091,9 +1091,14 @@ impl<F: Application> System<F> {
     /// shared end, three free ends, and an active COINCIDENT from each end to the same line. O(h·b) in the hes nodes
     /// and the bonds of their ends.
     ///
-    /// The other bonds of an end are the internal distances of `g`, a passive EQUAL_DISTANCE, SYMMETRIC, or symmetry
+    /// The other bonds of an end are the internal distances of `g`, a passive EQUAL_DISTANCE or SYMMETRIC, a symmetry
     /// star d node (40), and an active DISTANCE that is not internal. Such a DISTANCE goes from the shared end to a
     /// circle, or from one of the two other ends to the other.
+    ///
+    /// In the prune of the step 1931, the symmetry star d node of one end (the point cn 4) is active, after the
+    /// COINCIDENT 88 of the point 44 and the fixed point 87 (the step 1893). The measure of
+    /// [`Self::assert_measured_equal_size`] finds no change of the graph from the equal distance rules in the steps
+    /// 1931 and 2183.
     fn midpoint_equal_size(&self, g: Id<GNode>) -> bool {
         let (Some(ends), Some(middle)) = (self.point_pair_ends(g), self.shared_equal_end(g)) else {
             return false;
@@ -1125,9 +1130,10 @@ impl<F: Application> System<F> {
                     } else {
                         partner != middle && ends.contains(&partner)
                     };
-                    if self.bonds[h].passive {
+                    if kind.0 == SYMMETRY_STAR_D {
+                        true
+                    } else if self.bonds[h].passive {
                         matches!(kind, ConstraintKind::EQUAL_DISTANCE | ConstraintKind::SYMMETRIC)
-                            || kind.0 == SYMMETRY_STAR_D
                     } else if self.an_internal_equal_distance(d) {
                         self.equal_size_of_d(d) == Some(g)
                     } else {
