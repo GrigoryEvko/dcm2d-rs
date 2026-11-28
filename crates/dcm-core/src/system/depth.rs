@@ -129,8 +129,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At the recursion budget (+2672), for a variable g node (0xb7fb60), a set g node (0x95cbd0), a d node with a
-    /// variable (+128), a parameter node (type 46 or bit 4 of +296), and for a dragged node in a partition with an
-    /// EQUAL_DISTANCE (task K.5).
+    /// variable (+128), a p node with terms (the list +136) on the pair of a bond, and for a dragged node in a partition
+    /// with an EQUAL_DISTANCE (task K.5).
     pub fn set_depth(
         &mut self,
         g: Id<GNode>,
