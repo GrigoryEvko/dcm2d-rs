@@ -98,9 +98,12 @@ impl<F: Application> System<F> {
     /// `circle_allow_zero_radius`. The pattern star (type 15) and the linear pattern (type 16) go to the default of the
     /// switch, as a point and a line: no minimum.
     ///
+    /// The case 3 (an ellipse): the major radius (the component 3, slot 57 with `true`) and the minor radius (the
+    /// component 4, slot 58 with `true`) have the minimum L. The other components have no minimum.
+    ///
     /// # Panics
     ///
-    /// For the types other than 0 to 2, 15, and 16, which can have their own cases.
+    /// For the types other than 0 to 3, 15, and 16, which can have their own cases.
     #[must_use]
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
@@ -113,6 +116,17 @@ impl<F: Application> System<F> {
                 Some((value, self.globals.resolutions.linear))
             }
             2 => None,
+            3 if matches!(c, 3 | 4) => {
+                let view = self.bond_globals().view;
+                let bond = self.bond_geometry(g);
+                let value = if c == 3 {
+                    bond.ellipse_major_radius(&view, true)
+                } else {
+                    bond.ellipse_minor_radius(&view, true)
+                };
+                Some((value, self.globals.resolutions.linear))
+            }
+            3 => None,
             other => panic!("variable_has_minimum (0x75cf20) of the type {other} is not in the slice"),
         }
     }
@@ -159,7 +173,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `step_data` (the step data of `is_last_chance`, task N.4), for linear inequalities, and for a member with
-    /// bounds of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
+    /// bounds of a type other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
     pub fn jiggle_and_restart(&mut self, s: &mut Subdiagram, factor: f64, step_data: bool) -> bool {
         if self.globals.options.get(X2D_BEHAVIOUR) != 0 {
             return false;
@@ -190,7 +204,7 @@ impl<F: Application> System<F> {
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
             // (`t_value_g_node`, 0x270bf0) gives null.
             assert!(
-                matches!(kind.0, 0..=2 | 13 | 15 | 16),
+                matches!(kind.0, 0..=3 | 13 | 15 | 16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -237,7 +251,8 @@ impl<F: Application> System<F> {
     /// update.
     pub fn modify_geometries(&mut self, s: &mut Subdiagram, v: &[f64]) {
         s.modified = true;
-        for r in &s.g {
+        for i in 0..s.g.len() {
+            let r = &s.g[i];
             let k = r.columns.len();
             if k == 0 {
                 continue;
@@ -267,6 +282,12 @@ impl<F: Application> System<F> {
                 increments[a] = -increments[a];
             }
             self.canonical_modify(r, &increments);
+            // The case 3 of `DCM2_gm_canonical_modify` (0x5c5d90) moves the reference point (+8) of the numeric
+            // geometry with the translation.
+            if self.geometry(s.g[i].node).kind == GeometryKind::ELLIPSE {
+                let r = &mut s.g[i];
+                r.reference = r.reference + Vec2::new(increments[0], increments[1]);
+            }
         }
         assert!(
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
@@ -292,6 +313,7 @@ impl<F: Application> System<F> {
     ///   tolerances L, A, and E of the manager globals (0x5ba9b0).
     /// - A circle (type 2): `then_translate((u0, u1))`. Then, for k ≠ 2, `then_offset_1(δ)` (0xb18ac0) of the slot of
     ///   the present state with `δ = (r + u2) − r`, and r is `circle_radius(true)` (slot 432) after the translation.
+    /// - An ellipse (type 3): refer to [`Self::ellipse_canonical_modify`].
     /// - A linear pattern (type 16): refer to [`Self::pattern_canonical_modify`].
     ///
     /// The geometry functions change the slot of the present state, outside the state 4 with the rigid flag.
@@ -336,10 +358,58 @@ impl<F: Application> System<F> {
                 let delta = sum - self.circle_radius(r.node, true);
                 self.then_offset_1(r.node, delta);
             }
+            3 => self.ellipse_canonical_modify(r, increments),
             16 => self.pattern_canonical_modify(r, increments),
             13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
+    }
+
+    /// The case 3 of `DCM2_gm_canonical_modify(ng, increments, k)` (0x5c5d90) for an ellipse record with k = 5
+    /// components. O(1).
+    ///
+    /// 1. `sincos(u2/L)` with L the angle scale (+40), and `then_rotate` around the reference point (+8), as for a
+    ///    line.
+    /// 2. `then_offset_1(δ)` with `δ = (a + u3) − a`, then `then_offset_2(δ)` with `δ = (b + u4) − b`. a is the major
+    ///    radius (slot 57 with `true`) and b the minor radius (slot 58 with `true`), each read two times after the
+    ///    step before.
+    /// 3. `then_translate((u0, u1))`. The reference point of the record then gets `+ (u0, u1)`: refer to
+    ///    [`Self::modify_geometries`].
+    ///
+    /// The offsets use the slot of the present state and the tolerance E (g2 globals +104).
+    ///
+    /// # Panics
+    ///
+    /// For an ellipse record with 3 components or fewer (the paths with no rotation or with no radius).
+    pub fn ellipse_canonical_modify(&mut self, r: &NumericG, increments: &[f64; MAX_COMPONENTS]) {
+        assert!(
+            r.columns.len() > 3,
+            "DCM2_gm_canonical_modify (0x5c5d90) of an ellipse with {} components is not in the slice",
+            r.columns.len()
+        );
+        let res = self.globals.resolutions;
+        let k = self.globals.apply_state.slot();
+        let (sin, cos) = maths::sincos(increments[2] / r.angle_scale);
+        self.geometry_mut(r.node).slots.slots[k].then_rotate_composed(
+            r.reference,
+            sin,
+            cos,
+            res.linear,
+            res.angular,
+            res.relative,
+        );
+        let view = self.bond_globals().view;
+        let major = |s: &Self| s.bond_geometry(r.node).ellipse_major_radius(&view, true);
+        let sum = major(self) + increments[3];
+        let delta = sum - major(self);
+        self.then_offset_1(r.node, delta);
+        let view = self.bond_globals().view;
+        let minor = |s: &Self| s.bond_geometry(r.node).ellipse_minor_radius(&view, true);
+        let sum = minor(self) + increments[4];
+        let delta = sum - minor(self);
+        self.then_offset_2(r.node, delta);
+        let t = Vec2::new(increments[0], increments[1]);
+        self.geometry_mut(r.node).slots.slots[k].then_translate(t);
     }
 
     /// `DCM2_variable_g_node::canonical_modify_ng(ng, increments, k)` (slot 248, 0xb7de90) of a public variable, with
