@@ -671,9 +671,12 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
                 continue;
             }
+            // A public variable (the type 13) has no bond, `a_resolved_set` (slot 120) and `system(false)` (slot 55)
+            // are false, and `glist` (slot 26) and `numerical_g_node` (slot 124) are null. Thus only the d node of the
+            // cf node of a dimension variable (`cf_of_variable_v`) is asked, with the same assumption.
             let kind = self.geometry(g).kind.0;
             assert!(
-                matches!(kind, 0..=3),
+                matches!(kind, 0..=3) || (kind == 13 && self.is_public_variable(g)),
                 "failing_constraints (0x4359f0) of the geometry type {kind} comes with task K.5"
             );
         }
