@@ -1,0 +1,377 @@
+//! The construction of a point with a point distance and a distance to a parametric curve: `DCM2_t_pp_ppa(A, B,
+//! root, T)` (0x78dc90), with its two interfaces of the 1-D Newton solve, `DCM2_pp_ppa_data` (vtable 0xdfaf48) and
+//! `DCM2_pp_ppa_t_data` (vtable 0xdfaec8).
+//!
+//! A is the bond to the point partner F with the distance dA (+64). B is the bond to the curve C with the offset v
+//! (+64, with the sign of the root of B). The point P(t) + v·n(t) of the offset curve, with n = (T.y, −T.x), must be
+//! at the distance dA from F. The vector w(t) = P(t) + v·n(t) + (pA − pB) − F, with pA and pB the positions of the
+//! geometry that moves in the two bonds (the same geometry in the two bonds of one node, thus pA − pB is 0).
+//!
+//! The slots of the two vtables that differ from the base `DCM2_parasolve_NR1D`: 2 (`NR1_solved`), 3
+//! (`NR1_solved_low`), 5 (`NR1_solved_at_g1_dcon`, 0x7868d0, only `DCM2_pp_ppa_data`), and 13 (`get_data`). Slot 5 is
+//! for a discontinuity of the curve, which a spline of the port does not have. Thus the byte +16 and the point +80 of
+//! `DCM2_pp_ppa_data`, which only slot 5 writes, stay 0.
+
+use d3u::geom::Vec2;
+use d3u::maths;
+
+use crate::construct::bond::{BondData, BondGlobals};
+use crate::construct::ellipse::{dm_get_parameter, dm_set_help_parameter, pn_discon_side_f};
+use crate::construct::geometry::BondGeometry;
+use crate::construct::spline_root::{PN_DEFAULT, improve_curve_solution, parametric_derivatives, parametric_point};
+use crate::model::status::TStatus;
+use crate::model::transform::Transform2d;
+use crate::system::newton_1d::{Newton1d, Nr1Geometry, Nr1Interface, Nr1Limits};
+
+/// The normal (v.y, −v.x) of a vector: `D3U_vec2(v.y, −v.x)` (the `xorpd` of the sign bit).
+fn normal(v: Vec2) -> Vec2 {
+    Vec2::new(v.y, -v.x)
+}
+
+/// `maxsd a, b`: a if a > b, else b (also for a NaN operand).
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
+/// The limits of the 1-D solve of a curve: `DCM2_parasolve_NR1D::NR1_bounds` (0x76d3b0), slot 199 of the curve.
+fn curve_limits(curve: &BondGeometry) -> Nr1Limits {
+    let limits = curve.spline_limits();
+    Nr1Limits::Curve {
+        lo: limits.lo.to_bits(),
+        hi: limits.hi.to_bits(),
+    }
+}
+
+/// The geometry of the 1-D solve of a curve: `DCM2_parasolve_NR1D::geom` (0x2e1430).
+fn curve_geometry(curve: &BondGeometry, globals: &BondGlobals) -> Nr1Geometry {
+    Nr1Geometry {
+        kind: curve.kind,
+        accuracy: curve.spline_limits().accuracy(globals.epsilon),
+    }
+}
+
+/// `DCM2_pp_ppa_data` (vtable 0xdfaf48): the residual |w|² − dA² of the offset point of the curve. The fields give
+/// their offsets.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PpPpaData<'a> {
+    /// The curve C (+8)
+    pub curve: BondGeometry<'a>,
+    /// The point partner F of A (+24): slot 169 of the partner of A, with `true`
+    pub point: Vec2,
+    /// pA − pB (+40)
+    pub offset: Vec2,
+    /// dA (+64), the value of A
+    pub distance: f64,
+    /// v (+72), the signed value of B
+    pub value: f64,
+    /// The tolerance of `NR1_solved` (+96): `maxsd(Lg², 2Lg·dA)`, with Lg of the g2 globals of the partner of A (its
+    /// +8)
+    pub tolerance: f64,
+    /// The tolerance of `NR1_solved_low` (+104): `maxsd(L², 2L·dA)`, with L of the manager globals of the partner of A
+    /// (its +16)
+    pub tolerance_low: f64,
+    /// The byte +112: `get_data` found a point where w is almost perpendicular to the curve
+    pub turning: bool,
+    /// The byte +113: `get_data` found a point of the curve at F with an offset v of almost 0
+    pub at_point: bool,
+    /// The parameter +120 of the first point of +112 or +113
+    pub kept: f64,
+    /// The globals of the curve: L (manager +88), Lg (g2 +88), and ε₁₀ (manager +104)
+    pub globals: BondGlobals,
+}
+
+impl Nr1Interface for PpPpaData<'_> {
+    /// `DCM2_parasolve_NR1D::NR1_data(r, d, x)` (0x76e870) and `DCM2_pp_ppa_data::get_data` (0x787d60) with the curve
+    /// data at x and the side `DCM_PN_DEFAULT`. O(p²) in the degree.
+    ///
+    /// With the derivatives of [`parametric_derivatives`]: w = P + v·(T.y, −T.x) + (pA − pB) − F, r = w·w − dA², and
+    /// d = (2·w)·(P′ + v·(T′.y, −T′.x)). Then:
+    ///
+    /// - If Lg > |P − F| and Lg > |v| (`comisd` with `ja`), the byte +113 and +120 = x, and the result `false`. Lg is
+    ///   +88 of the g2 globals of the curve (its +8).
+    /// - Else k = √(2L), divided by √(|P″| + |w|) if that sum is more than L. L is +88 of the manager globals of the
+    ///   curve (its +16). If the byte +112 is clear and k > |T · normalise(w)|, the byte +112 and +120 = x. The result
+    ///   is `true`.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
+        let w = e.point + normal(e.tangent) * self.value + self.offset - self.point;
+        *r = w.dot(w) - self.distance * self.distance;
+        let derivative = e.first + normal(e.tangent_derivative) * self.value;
+        *d = (w * 2.0).dot(derivative);
+        let lg = self.globals.accuracy;
+        if lg > (e.point - self.point).length() && lg > self.value.abs() {
+            self.at_point = true;
+            self.kept = x;
+            return false;
+        }
+        let linear = self.globals.linear;
+        let sum = e.second.length() + w.length();
+        let mut k = maths::sqrt(linear + linear);
+        if sum > linear {
+            k /= maths::sqrt(sum);
+        }
+        if !self.turning && k > e.tangent.dot(w.normalised()).abs() {
+            self.turning = true;
+            self.kept = x;
+        }
+        true
+    }
+
+    /// `DCM2_pp_ppa_data::NR1_solved(r)` (0x788b20): +96 > |r| if the byte +112 is clear, else slot 3.
+    fn solved(&self, r: f64) -> bool {
+        if self.turning {
+            self.solved_low(r)
+        } else {
+            self.tolerance > r.abs()
+        }
+    }
+
+    /// `DCM2_pp_ppa_data::NR1_solved_low(r)` (0x7853a0): +104 > |r|.
+    fn solved_low(&self, r: f64) -> bool {
+        self.tolerance_low > r.abs()
+    }
+
+    /// `DCM2_parasolve_NR1D::NR1_max_step` (0x76d3d0): π/2 only for the type 3, thus no maximum for a spline.
+    fn max_step(&self) -> Option<f64> {
+        None
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        curve_limits(&self.curve)
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(curve_geometry(&self.curve, &self.globals))
+    }
+
+    /// `DCM2_newtraph_1D::improve_solution()` (0x747980): [`improve_curve_solution`]. O(p²) in the degree.
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        improve_curve_solution(&self.curve, &self.globals, solver);
+    }
+}
+
+/// `DCM2_pp_ppa_t_data` (vtable 0xdfaec8): the residual w·T of the turning point, with w = P + (pA − pB) − F.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PpPpaTData<'a> {
+    /// The curve C (+8)
+    pub curve: BondGeometry<'a>,
+    /// The point partner F of A (+24): `gm_value_f(A)`
+    pub point: Vec2,
+    /// pA − pB (+40)
+    pub offset: Vec2,
+    /// The globals of the curve: L (manager +88) and Lg (g2 +88)
+    pub globals: BondGlobals,
+}
+
+impl Nr1Interface for PpPpaTData<'_> {
+    /// `NR1_data` (0x76e870) and `DCM2_pp_ppa_t_data::get_data` (0x785900): r = w·T and d = w·T′ + P′·T. The result
+    /// is `true`. O(p²) in the degree.
+    fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+        let e = parametric_derivatives(&self.curve, x, PN_DEFAULT, &self.globals);
+        let w = e.point + self.offset - self.point;
+        *r = w.dot(e.tangent);
+        let along = e.first.dot(e.tangent);
+        *d = w.dot(e.tangent_derivative) + along;
+        true
+    }
+
+    /// `DCM2_pp_ppa_t_data::NR1_solved(r)` (0x793a00): Lg > |r| (the g2 globals of the curve, its +8).
+    fn solved(&self, r: f64) -> bool {
+        self.globals.accuracy > r.abs()
+    }
+
+    /// `DCM2_pp_ppa_t_data::NR1_solved_low(r)` (0x793a20): L > |r| (the manager globals of the curve, its +16).
+    fn solved_low(&self, r: f64) -> bool {
+        self.globals.linear > r.abs()
+    }
+
+    fn max_step(&self) -> Option<f64> {
+        None
+    }
+
+    fn limits(&self) -> Nr1Limits {
+        curve_limits(&self.curve)
+    }
+
+    fn geometry(&self) -> Option<Nr1Geometry> {
+        Some(curve_geometry(&self.curve, &self.globals))
+    }
+
+    fn improve_solution(&mut self, solver: &mut Newton1d) {
+        improve_curve_solution(&self.curve, &self.globals, solver);
+    }
+}
+
+/// Panic for a branch of [`t_pp_ppa`] that has no port.
+#[cold]
+fn stop(what: &str, address: u32) -> ! {
+    panic!("{what} ({address:#x}) of DCM2_t_pp_ppa (0x78dc90) comes with task G.7")
+}
+
+/// `pp_ppa_constraints_solved(C, t, side, v, F, dA)` (0x785e70, static).
+///
+/// # Panics
+///
+/// Always: the function has no port.
+fn pp_ppa_constraints_solved() -> i32 {
+    stop("pp_ppa_constraints_solved", 0x78_5e70)
+}
+
+/// The construction `DCM2_t_pp_ppa(A, B, root, T)` (0x78dc90) of a point with the point bond `a` and the curve bond
+/// `b`. The result is [`TStatus::Exact`], [`TStatus::Resolution`], or [`TStatus::Failed`]. O(k) in the iterations of
+/// the solves.
+///
+/// 1. v = +64 of B. With r the root of B (`DCM2_dimension_data::root(1)`, or +56 with no data), s = r − 1. If v < 0,
+///    v = −v and s = 1 − s. If s > 0, v = −v.
+/// 2. The data of [`PpPpaData`] and t0 of `dm_get_parameter` on the end of the curve (with no `nr_info`). Then the
+///    solve from t0 (`run_solver` with the option 10120 and the mode 0). The status s is 2.
+/// 3. A converged solve with no byte +112 and no byte +113: the residual at the result (`NR1_data`, which can set
+///    the byte +112), and s = 1 if the tolerance (+104 with the byte +112, else +96) is not more than |r|
+///    (`cmova`, thus a NaN gives 1).
+/// 4. A byte +112: the solve of [`PpPpaTData`] with the same solver from the parameter +120, then
+///    `pp_ppa_constraints_solved`. A failure of that path gives the result 0 if the first solve failed.
+/// 5. The point at the result t (slot 61 with `true` and the side of `pn_discon_side_f(B)`). If ε₁₀ > |P′|
+///    (`comisd` with `ja`), the result is 0. Else u = P′/|P′|, q = P + v·(u.y, −u.x), and the move m = q − pB.
+/// 6. The root of `pp_ppa_root(pA + m, F, u, A, L)` (0x785440). If it and the root argument are 1 or 2 and are
+///    different (0x78e24b thru 0x78e8c6), the original looks for the other solution.
+/// 7. `then_translate(m)`, and `DCM2_dm_set_help_parameter` of the curve end of B with t. The result is s.
+///
+/// # Panics
+///
+/// For a failed first solve with no byte (`pp_ppa_constraints_solved`), for the byte +113 (the start at the point,
+/// slot 199 of the curve with its bound handler), for the search of the other solution of step 6
+/// (`DCM2_parametric_projected_point`, `DCM2_gm_distance_to_point`, and `current_parameter_f`), and for the panics of
+/// `run_solver`, of `dm_get_parameter`, and of the evaluator.
+pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
+    let globals = b.globals;
+    let ctx = globals.view;
+    let distance = a.value;
+    let mut value = b.value;
+    let mut side = b.kept_root() - 1;
+    if value < 0.0 {
+        value = -value;
+        side = 1 - side;
+    }
+    if side > 0 {
+        value = -value;
+    }
+    let pa = a.gm_value();
+    let pb = b.gm_value();
+    let f = a.gm_value_f();
+    let offset = pa - pb;
+    let discon_side = pn_discon_side_f(b);
+    let curve = *b.fixed();
+    let linear = a.globals.linear;
+    let accuracy = a.globals.accuracy;
+    let mut data = PpPpaData {
+        curve,
+        point: a.fixed().value(&a.globals.view),
+        offset,
+        distance,
+        value,
+        tolerance: maxsd(accuracy * accuracy, (accuracy + accuracy) * distance),
+        tolerance_low: maxsd(linear * linear, (linear + linear) * distance),
+        turning: false,
+        at_point: false,
+        kept: 0.0,
+        globals,
+    };
+    let dimension = b
+        .dimension
+        .expect("DCM2_t_pp_ppa (0x78dc90) of a bond with no dimension data reads a null dimension end (+24)");
+    let (_, t0) = dm_get_parameter(&dimension, !b.order, &curve, b.moving(), &globals);
+    let mut solver = Newton1d::default();
+    let option = globals.minimize_help_parameter_change;
+    let (ok, solved) = solver.run_solver(&mut data, t0, option, 0, globals.angular, globals.epsilon);
+    let mut parameter = solved.unwrap_or(t0);
+    let mut status = 2;
+    if !ok && !data.turning {
+        if data.at_point {
+            stop("the start at the point (the byte +113)", 0x78_e338);
+        }
+        // 0x78e2b9: the parameter of the constraints is the field +264 of the `nr_info` of the solve.
+        status = pp_ppa_constraints_solved();
+    }
+    if data.turning {
+        // 0x78dfe7: the second solve reuses the solver. A failure fails the function only if the first solve failed
+        // (r12b at 0x78e099).
+        let mut turning = PpPpaTData {
+            curve,
+            point: f,
+            offset,
+            globals,
+        };
+        let (second, value) = solver.run_solver(&mut turning, data.kept, option, 0, globals.angular, globals.epsilon);
+        let constraints = if second { pp_ppa_constraints_solved() } else { 0 };
+        if constraints != 0 {
+            status = constraints;
+            parameter = value.unwrap_or(data.kept);
+        } else if !ok {
+            return TStatus::Failed;
+        }
+    } else {
+        if data.at_point {
+            stop("the start at the point (the byte +113)", 0x78_e338);
+        }
+        // 0x78e760: the residual at the parameter, which can set the byte +112, and `cmova` (a NaN gives 1).
+        let (mut r, mut d) = (0.0, 0.0);
+        let _ = data.data(&mut r, &mut d, parameter);
+        let tolerance = if data.turning {
+            data.tolerance_low
+        } else {
+            data.tolerance
+        };
+        status = if tolerance > r.abs() { status } else { 1 };
+    }
+    let (point, first) = parametric_point(&curve, &ctx, parameter, discon_side);
+    let len = first.length();
+    if globals.epsilon > len {
+        return TStatus::Failed;
+    }
+    let u = Vec2::new(first.x / len, first.y / len);
+    let q = point + normal(u) * value;
+    let m = q - pb;
+    let found = pp_ppa_root(pa + m, f, u, a.globals.angular, a.globals.linear);
+    if ((found - 1) | (root - 1)) & 2 == 0 && found != root {
+        stop(
+            "the search for the other solution (DCM2_parametric_projected_point, DCM2_gm_distance_to_point, and \
+             current_parameter_f)",
+            0x78_e8cc,
+        );
+    }
+    t.then_translate(m);
+    if let Some(d) = b.dimension.as_mut() {
+        dm_set_help_parameter(d, !b.order, curve.kind, parameter, ctx.state);
+    }
+    match status {
+        2 => TStatus::Exact,
+        1 => TStatus::Resolution,
+        _ => TStatus::Failed,
+    }
+}
+
+/// `pp_ppa_root(p, q, P′, A, L)` (0x785440, static): refer to [`super::two_bonds`]. The result is 1 to 4. O(1).
+fn pp_ppa_root(p: Vec2, q: Vec2, first: Vec2, angular: f64, linear: f64) -> i32 {
+    super::two_bonds::pp_ppa_root(p, q, first, angular, linear)
+}
+
+#[cfg(test)]
+mod tests {
+    use d3u::geom::Vec2;
+
+    use super::{maxsd, normal};
+
+    #[test]
+    fn maxsd_takes_the_second_operand_for_a_nan() {
+        assert_eq!(maxsd(2.0, 1.0), 2.0);
+        assert_eq!(maxsd(1.0, 2.0), 2.0);
+        assert_eq!(maxsd(f64::NAN, 3.0), 3.0);
+        assert!(maxsd(3.0, f64::NAN).is_nan());
+    }
+
+    #[test]
+    fn the_normal_turns_the_tangent_clockwise() {
+        assert_eq!(normal(Vec2::new(1.0, 0.0)), Vec2::new(0.0, -1.0));
+        assert_eq!(normal(Vec2::new(0.0, 1.0)), Vec2::new(1.0, 0.0));
+    }
+}

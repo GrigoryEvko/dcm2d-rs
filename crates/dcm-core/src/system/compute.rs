@@ -1166,6 +1166,11 @@ impl<F: Application> System<F> {
         solver.root = root;
         solver.translate_only = tr;
         let r = solver.compute(t);
+        // The bonds of the original point to the dimension data of the d nodes (+16). Thus the help parameters that a
+        // construction writes (`DCM2_dm_set_help_parameter` in `DCM2_t_pp_ppa`) go to the d nodes.
+        let (data1, data2) = (solver.bonds[0].dimension, solver.bonds[1].dimension);
+        self.store_bond_help_parameters(h1, data1);
+        self.store_bond_help_parameters(h2, data2);
         for d in [d1, d2] {
             self.root_update_after_flag_0x1000(d);
         }

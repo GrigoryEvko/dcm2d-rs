@@ -221,7 +221,7 @@ fn r_pp_ppa(a: &BondData, b: &BondData) -> i32 {
 /// If L > |p − q| (`comisd` with `ja`, thus a NaN continues), the result is 3. Else with u = `D3U_normalise(p − q)`
 /// and n = `D3U_normalise(P′)`, the bit b is u·n > −A (`setnbe`, thus a NaN gives 0). The result is b + 3 if A > |u·n|
 /// (`cmova`), else b + 1.
-fn pp_ppa_root(p: Vec2, q: Vec2, first: Vec2, angular: f64, linear: f64) -> i32 {
+pub(super) fn pp_ppa_root(p: Vec2, q: Vec2, first: Vec2, angular: f64, linear: f64) -> i32 {
     let w = p - q;
     if linear > w.length() {
         return 3;
@@ -466,8 +466,8 @@ pub fn r_1d_1a(d: &BondData, a: &BondData, flag: Option<&mut bool>) -> i32 {
 ///
 /// For the curve sub-cases (tasks G.7 and B.3), and in the sub-cases that panic.
 pub fn t_2d(
-    a: &BondData,
-    b: &BondData,
+    a: &mut BondData,
+    b: &mut BondData,
     root: i32,
     t: &mut Transform2d,
     translate: bool,
@@ -490,8 +490,8 @@ pub fn t_2d(
         4 => t_pp_pl(b, a, root, t),
         0x0C if ellipse(a) => t_pp_pel_not_ported(),
         0x30 if ellipse(b) => t_pp_pel_not_ported(),
-        0x0C => curve_form("DCM2_t_pp_ppa", a, 0x78_dc90),
-        0x30 => curve_form("DCM2_t_pp_ppa", b, 0x78_dc90),
+        0x0C => super::pp_ppa::t_pp_ppa(b, a, root, t),
+        0x30 => super::pp_ppa::t_pp_ppa(a, b, root, t),
         0x0D => curve_form("DCM2_t_ll_ppa", a, 0x79_0460),
         0x31 => curve_form("DCM2_t_ll_ppa", b, 0x79_0460),
         0x1C => curve_form("DCM2_t_pp_lpa", a, 0x78_ee10),
@@ -1229,13 +1229,13 @@ mod tests {
         let mut b = bond(p, point(3.0, -3.0), ConstraintKind::DISTANCE, 5.0);
         let root = r_2d(&mut a, &mut b, false, None);
         let mut t = Transform2d::IDENTITY;
-        assert_eq!(t_2d(&a, &b, root, &mut t, false, None), TStatus::Exact);
+        assert_eq!(t_2d(&mut a, &mut b, root, &mut t, false, None), TStatus::Exact);
         assert_eq!(t.apply(Vec2::new(0.0, 1.0)), Vec2::new(0.0, 1.0));
         // One point moves, thus the offset is zero and the side bit (bit 1) selects. The other side gives the
         // mirror point (0, −7).
         let other = ((root - 1) ^ 2) + 1;
         let mut t = Transform2d::IDENTITY;
-        t_2d(&a, &b, other, &mut t, false, None);
+        t_2d(&mut a, &mut b, other, &mut t, false, None);
         assert_eq!(t.apply(Vec2::new(0.0, 1.0)), Vec2::new(0.0, -7.0));
     }
 
@@ -1297,7 +1297,7 @@ mod tests {
         r_p_l_root(&mut b);
         let root = r_2d(&mut a, &mut b, false, None);
         let mut t = Transform2d::IDENTITY;
-        let status = t_2d(&a, &b, root, &mut t, false, None);
+        let status = t_2d(&mut a, &mut b, root, &mut t, false, None);
         assert_eq!(status, TStatus::Exact);
         let moved = t.apply(Vec2::new(4.0, 3.5));
         assert_eq!(moved.y.abs(), 3.0);
@@ -1320,7 +1320,7 @@ mod tests {
         let root = r_2d(&mut a, &mut b, false, None);
         assert_eq!(root, 1);
         let mut t = Transform2d::IDENTITY;
-        assert_ne!(t_2d(&a, &b, root, &mut t, false, None), TStatus::Failed);
+        assert_ne!(t_2d(&mut a, &mut b, root, &mut t, false, None), TStatus::Failed);
         let moved = t.apply(Vec2::new(2.0, 3.0));
         assert_eq!((moved.x.abs(), moved.y.abs()), (1.0, 1.0));
     }
@@ -1335,7 +1335,7 @@ mod tests {
         super::super::r_l_p(&mut b);
         let root = r_2d(&mut a, &mut b, false, None);
         let mut t = Transform2d::IDENTITY;
-        assert_ne!(t_2d(&a, &b, root, &mut t, false, None), TStatus::Failed);
+        assert_ne!(t_2d(&mut a, &mut b, root, &mut t, false, None), TStatus::Failed);
         let q0 = t.apply(Vec2::new(0.0, 1.0));
         let q1 = t.apply(Vec2::new(1.0, 1.0));
         let d = (q1 - q0).normalised();
@@ -1503,7 +1503,7 @@ mod tests {
         assert_eq!(t.apply(Vec2::new(2.0, 3.0)), Vec2::new(1.0, 1.0));
         // The other form gives the same point.
         let mut u = Transform2d::IDENTITY;
-        t_2d(&a, &b, 1, &mut u, false, None);
+        t_2d(&mut a, &mut b, 1, &mut u, false, None);
         assert_eq!(u.apply(Vec2::new(2.0, 3.0)), Vec2::new(1.0, 1.0));
     }
 

@@ -575,7 +575,6 @@ impl<'a> GeometrySolver<'a> {
         let (ba, bb) = pair(&mut self.bonds, a, b);
         ba.convert_from_midpoint();
         bb.convert_from_midpoint();
-        let (ba, bb) = (&*ba, &*bb);
         match two_bond_index(ba, bb) {
             0 => {
                 if ba.moving_kind == GeometryKind::POINT && bb.moving_kind == GeometryKind::POINT {
