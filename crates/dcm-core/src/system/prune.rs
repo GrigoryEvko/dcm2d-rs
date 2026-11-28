@@ -464,7 +464,7 @@ impl<F: Application> System<F> {
         self.aborts(2)?;
         again(self.prune_implied_identical_circles(p))?;
         self.aborts(1)?;
-        self.guard_imply_identical_ellipses(p);
+        again(self.imply_identical_ellipses(p))?;
         // The abort tests of the lines 831 and 840, `DCM2_imply_identical_concentric_points` (line 843), and the tests
         // of the lines 846 to 914.
         self.aborts(2)?;

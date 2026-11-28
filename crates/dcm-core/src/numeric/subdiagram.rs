@@ -104,6 +104,9 @@ pub struct NumericG {
     /// The record +104: the record that this record is perpendicular to (the angle step of
     /// `remove_equivalence_with`, 0xac0da0), as its index (+64). 0 for the null pointer, which `initialise` writes.
     pub perpendicular_to: i32,
+    /// The parameter scale of the numeric geometry (+136, its +48): `set_parameter_scale` (0xaad050) writes it for a
+    /// parametric record (an ellipse). The constructor of `DCM2_numeric_geometry` (0x74dca0) writes 1.0.
+    pub parameter_scale: f64,
 }
 
 impl NumericG {
@@ -128,6 +131,7 @@ impl NumericG {
             concentric_set: 0,
             parallel_to: 0,
             perpendicular_to: 0,
+            parameter_scale: 1.0,
         }
     }
 }

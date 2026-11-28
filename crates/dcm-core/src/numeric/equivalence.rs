@@ -155,6 +155,8 @@ impl<F: Application> System<F> {
         match self.numeric_geometry(&NumericG::new(g)).value {
             GeometryValue::Point { position } => position,
             GeometryValue::Circle { centre, .. } => centre,
+            // Slot 169 of an ellipse (`DCM2_ellipse::value`, 0x43eb00) is `ellipse_centre(true)` (0x43ea70).
+            GeometryValue::Ellipse { centre, .. } => centre,
             value => panic!("value(true) of {value:?} (DCM2_t_make_concentric, 0xb1f370) is not in the slice"),
         }
     }
