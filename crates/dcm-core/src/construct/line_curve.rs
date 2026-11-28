@@ -22,8 +22,9 @@
 //! changer (refer to `System::spline_update_int`), thus no start shape.
 
 use super::bond::BondData;
-use super::ellipse::{dm_get_parameter, pn_discon_side_f};
+use super::ellipse::{current_parameter_f, dm_get_parameter, pn_discon_side_f};
 use super::spline_root::{PN_DEFAULT, parametric_point};
+use crate::model::dimension::flags;
 use crate::model::kinds::GeometryKind;
 
 /// The root of a line that moves with a parametric partner: `DCM2_r_l_pa(b)` (0x78a6e0). The result is 0. O(k) in the
@@ -38,16 +39,24 @@ use crate::model::kinds::GeometryKind;
 ///    has no effect with no start shape.
 /// 4. v = (P − p) × D (`D3U_vec2::operator*`), and the root is 2 if v > 0 (`comisd` with `setnbe`, thus a NaN gives
 ///    1), else 1.
-/// 5. With no specified alignment (0x40 of the data), `set_alignment_on_dim_data(P′·D ≥ 0, true)`
-///    (`D3U_vec2::operator%`, `comisd` with `jnb`, thus a NaN gives `false`).
+/// 5. With no specified alignment (0x40 of the data), the side is P′·D ≥ 0 (`D3U_vec2::operator%`, `comisd` with
+///    `jnb`, thus a NaN gives `false`).
+/// 6. With a specified alignment and the flag 0x80 of the data clear, the side is `false` if −A > P′·D (`comisd`
+///    with `ja`, thus a NaN gives `true`), with A the angular resolution (manager +96). With the flag 0x80, the side
+///    is the flag 0x10 of the data (0x78a806 thru 0x78a93a).
+/// 7. `set_alignment_on_dim_data(side, true)`.
+///
+/// The sides other than 2 give t of [`current_parameter_f`] of the end of the partner (0x78a74f). The measured calls
+/// do not take that path or the path of step 6. The path of a discontinuity of the `nr_info` (the
+/// `DCM2_discontinuity_checker` at 0x78a8d8) does not occur: the discontinuity maps of the port hold no
+/// discontinuity.
 ///
 /// # Panics
 ///
-/// - For a partner that is not a spline or an ellipse, and for a bond with no dimension data.
-/// - For a side other than 2 (`current_parameter_f` and `discon_evaluator`), for a discontinuity of the `nr_info`
-///   (`DCM2_discontinuity_checker::deriv`), and for a specified alignment (the tolerance −A, and the flags 0x80 and
-///   0x10 of the data, 0x78a806 thru 0x78a93a): no scenario reaches them, task G.7.
-/// - For the panics of [`dm_get_parameter`]: an ellipse partner stops at the turning point of an ellipse and a line
+/// - For a partner that is not a spline or an ellipse, and for a bond with no dimension data (the original reads a
+///   null dimension end).
+/// - For the panics of [`dm_get_parameter`], [`current_parameter_f`], and of the evaluator (a spline with a side other
+///   than 2 stops at `discon_evaluator`). An ellipse partner stops at the turning point of an ellipse and a line
 ///   (task B.3).
 pub fn r_l_pa(b: &mut BondData) -> i32 {
     let globals = b.globals;
@@ -65,19 +74,30 @@ pub fn r_l_pa(b: &mut BondData) -> i32 {
         .expect("DCM2_r_l_pa (0x78a6e0) of a bond with no dimension data reads a null dimension end (+24)");
     let partner_first = !b.order;
     let side = pn_discon_side_f(b);
-    assert!(
-        side == PN_DEFAULT,
-        "the side {side} of the end of the partner in DCM2_r_l_pa (0x78a74f, current_parameter_f) comes with task G.7"
-    );
-    let (_, t) = dm_get_parameter(&data, partner_first, &curve, b.moving(), &globals);
+    let t = if side == PN_DEFAULT {
+        // The discontinuity of the `nr_info` is null for a spline and an ellipse of the port.
+        dm_get_parameter(&data, partner_first, &curve, b.moving(), &globals).1
+    } else {
+        current_parameter_f(&data, partner_first, &ctx)
+    };
     let (point, first) = parametric_point(&curve, &ctx, t, side);
     let v = (point - p).cross(direction);
     b.set_root(i32::from(v > 0.0) + 1);
-    assert!(
-        !b.alignment_specified(),
-        "a specified alignment in DCM2_r_l_pa (0x78a806 thru 0x78a93a) comes with task G.7"
-    );
-    b.set_alignment_on_dim_data(first.dot(direction) >= 0.0, true);
+    let side = if b.alignment_specified() {
+        let f = b
+            .dimension
+            .expect("a specified alignment needs the dimension data")
+            .flags;
+        if f & flags::ALIGNMENT_LOCKED == 0 {
+            // `comisd` with `ja` to the side `false` (0x78a930).
+            crate::branch::jbe(-globals.angular, first.dot(direction))
+        } else {
+            f & flags::MEASURED_SIDE != 0
+        }
+    } else {
+        first.dot(direction) >= 0.0
+    };
+    b.set_alignment_on_dim_data(side, true);
     0
 }
 
@@ -179,16 +199,23 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a specified alignment in DCM2_r_l_pa (0x78a806 thru 0x78a93a)")]
-    fn a_specified_alignment_stops() {
+    fn a_specified_alignment_uses_the_tolerance_or_the_locked_side() {
+        // P′·D = 4.5 is not less than −A: the side is `true`.
         let mut b = tangent((0.0, 1.0), (1.0, 0.0), 0.4);
         b.dimension.as_mut().expect("the data").flags |= flags::ALIGNMENT_SPECIFIED;
-        let _ = r_l_pa(&mut b);
+        assert_eq!(r_l_pa(&mut b), 0);
+        assert!(b.dimension.expect("the data").flags & flags::MEASURED_SIDE != 0);
+        // A locked alignment keeps the measured side of the data, here `false`.
+        let mut b = tangent((0.0, 1.0), (1.0, 0.0), 0.4);
+        b.dimension.as_mut().expect("the data").flags |= flags::ALIGNMENT_SPECIFIED | flags::ALIGNMENT_LOCKED;
+        assert_eq!(r_l_pa(&mut b), 0);
+        assert_eq!(b.dimension.expect("the data").flags & flags::MEASURED_SIDE, 0);
+        assert!(!b.alignment);
     }
 
     #[test]
-    #[should_panic(expected = "the side 1 of the end of the partner in DCM2_r_l_pa")]
-    fn a_side_of_a_discontinuity_stops() {
+    #[should_panic(expected = "DCM2_parametric::discon_evaluator of a spline with the side 1")]
+    fn a_side_of_a_discontinuity_stops_at_the_evaluator() {
         let mut b = tangent((0.0, 1.0), (1.0, 0.0), 0.4);
         b.dimension.as_mut().expect("the data").parameters[1]
             .as_mut()

@@ -470,34 +470,35 @@ pub fn parametric_projected_line(
 }
 
 /// The case of a line (the type 1) of `DCM2_parametric_turning_point(g, hg, line, hl, hg′, hl′, nr_info)` (0x781de0)
-/// for a spline g. The result is the success and the new help parameter hg′. O(k) in the iterations of the solve.
+/// for a spline g. The result is the new help parameter hg′ and the new help vector hl′, or `None` for a failed solve.
+/// O(k) in the iterations of the solve.
 ///
 /// 1. D = slot 52 of the line with `(true, true)`, then q = slot 51 with `true`.
 /// 2. [`parametric_projected_line`] from `parameter(true)` of hg. A failure gives the result 0, and hg′ and hl′ get
 ///    no value.
 /// 3. hg′ gets `new_parameter(t)`. Then hl′ gets `new_vector` of `DCM2_ln_projected_point` (0x5c2d40) of
-///    `vector(true)` of hg′. No caller of the port reads hl′, but the projection reads the line again (slots 51 and
-///    52), which a line with no cache logs.
+///    `vector(true)` of hg′: the point of the line nearest to the tangent point. The projection reads the line again
+///    (slots 51 and 52), which a line with no cache logs.
+///
+/// hg′ gets the `unmapped` byte of hg. In `DCM2_dm_like_minimum_distance` hg′ is hg, and hl′ is hl.
 ///
 /// # Panics
 ///
-/// For a failed solve (the stops of `DCM2_dm_relax_parameter`, task B.3), and for the panics of
-/// [`parametric_projected_line`] and [`help_parameter_point`].
+/// For the panics of [`parametric_projected_line`] and [`help_parameter_point`].
 #[must_use]
 pub fn parametric_line_turning_point(
     curve: &BondGeometry,
     hg: &HelpParameter,
     line: &BondGeometry,
     globals: &BondGlobals,
-) -> HelpParameter {
+) -> Option<(HelpParameter, HelpVector)> {
     let ctx = &globals.view;
     let direction = line.line_direction(ctx, true, true);
     let q = line.line_base_point(ctx);
     let (ok, _, t) = parametric_projected_line(q, direction, hg.parameter(ctx.state, true), curve, globals);
-    assert!(
-        ok,
-        "the failed turning point of a spline and a line in DCM2_dm_relax_parameter (0x391ac0) comes with task B.3"
-    );
+    if !ok {
+        return None;
+    }
     let mut hg_out = HelpParameter::new(hg.unmapped);
     hg_out.new_parameter(t, curve.spline_limits(), globals.epsilon);
     let mut hl_out = HelpVector::default();
@@ -506,7 +507,7 @@ pub fn parametric_line_turning_point(
         line,
         ctx,
     ));
-    hg_out
+    Some((hg_out, hl_out))
 }
 
 /// `BH_bracket_parameter` of the limits of a spline in `DCM2_newtraph_1D::initialise` (0x7468e0): the bounds of the
@@ -633,7 +634,11 @@ pub fn dm_relax_parameter(
         "DCM2_parametric_normal_tp in DCM2_dm_relax_parameter (0x391ac0) of a spline comes with task B.3"
     );
     if other.kind == GeometryKind::LINE {
-        let he_out = parametric_line_turning_point(curve, &he, other, globals);
+        let Some((he_out, _)) = parametric_line_turning_point(curve, &he, other, globals) else {
+            panic!(
+                "the failed turning point of a spline and a line in DCM2_dm_relax_parameter (0x391ac0) comes with task B.3"
+            )
+        };
         return (true, he_out.parameter(state, true));
     }
     assert!(
@@ -932,24 +937,30 @@ pub fn point_spline_correct_dimension_points(
     (result, h2)
 }
 
-/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a spline and a point (end 0 is g1, end 1 is
-/// g2). The result is `true` if the help parameter of the spline gives the near point of the point. O(k) in the
-/// iterations of the projection.
+/// `DCM2_dm_like_minimum_distance(g1, g2, root, data)` (0x391440) for a spline and a point or a line (end 0 is g1,
+/// end 1 is g2). The result is `true` if the help parameter of the spline gives the near point of the point, or the
+/// tangent point that touches the line. O(k) in the iterations of the solve.
 ///
-/// The two types are not circles, thus the root has no effect. The larger type is 5, and the other type is 0 (not
-/// more than 1). The type bit 0x20 is in the mask 0xD0070. Thus:
+/// The two types are not circles, thus the root has no effect. The larger type is 5, and the other type is 0 or 1
+/// (not more than 1). The type bit 0x20 is in the mask 0xD0070. Thus:
 ///
-/// 1. The help points of the two ends (`dm_help_point`): the parameter of the end of the spline, and the point.
-/// 2. `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, null)` (0x5cf0e0): a point g1 goes to `point_turning_point`
-///    (0x5cf2e0), which calls it again with the spline first. Then the case of a point of
-///    `DCM2_parametric_turning_point` (0x781de0): the help vector gets the point, and [`parametric_projected_point`]
-///    from the parameter of the help point of the spline writes the help parameter with `new_parameter`.
-/// 3. The result is `true` if the projection succeeds and L > |h1 − h2|, with `vector(true)` of each help point.
+/// 1. The help points of the two ends (`dm_help_point`), end 0 first: the parameter of the end of the spline, and the
+///    value of the point or the line.
+/// 2. `DCM2_gm_turning_point(g1, h1, g2, h2, h1, h2, null)` (0x5cf0e0): a point or a line g1 calls it again with the
+///    spline first (`point_turning_point`, 0x5cf2e0, and the case 1 of the switch). Then
+///    `DCM2_parametric_turning_point` (0x781de0). Its case of a point: the help vector gets the point, and
+///    [`parametric_projected_point`] from the parameter of the help point of the spline writes the help parameter
+///    with `new_parameter`. Its case of a line: [`parametric_line_turning_point`], which writes the two help points.
+/// 3. The result is `true` if the solve succeeds and L > |h1 − h2|, with `vector(true)` of each help point.
+///
+/// `gdb` measured the 6 calls of the TANGENT 56 of the line 2 (g1) and the spline 53 of `x2_comsol_spline` from
+/// `DCM2_d_node::classify_help_point_type` (0x40b020): the solve of [`parametric_line_turning_point`] of the same
+/// bits as in `DCM2_r_l_pa`, then the results 0, 0, 0, 1, 1, and 1.
 ///
 /// # Panics
 ///
-/// For two types that are not a spline and a point, for an end of the spline with no help parameter (task G.7), and
-/// for the panics of [`parametric_projected_point`] and [`help_parameter_point`].
+/// For two types that are not a spline and a point or a line, for an end of the spline with no help parameter (task
+/// G.7), and for the panics of the two solves and of [`help_parameter_point`].
 #[must_use]
 pub fn dm_like_minimum_distance(
     g1: &BondGeometry,
@@ -957,9 +968,9 @@ pub fn dm_like_minimum_distance(
     data: &DimensionData,
     globals: &BondGlobals,
 ) -> bool {
-    let (spline_first, curve, point) = match (g1.kind, g2.kind) {
-        (GeometryKind::SPLINE, GeometryKind::POINT) => (true, g1, g2),
-        (GeometryKind::POINT, GeometryKind::SPLINE) => (false, g2, g1),
+    let (spline_first, curve, other) = match (g1.kind, g2.kind) {
+        (GeometryKind::SPLINE, GeometryKind::POINT | GeometryKind::LINE) => (true, g1, g2),
+        (GeometryKind::POINT | GeometryKind::LINE, GeometryKind::SPLINE) => (false, g2, g1),
         (k1, k2) => panic!(
             "DCM2_dm_like_minimum_distance (0x391440) of the types {} and {} comes with task B.3",
             k1.0, k2.0
@@ -969,10 +980,30 @@ pub fn dm_like_minimum_distance(
     let state = ctx.state;
     let limits = curve.spline_limits();
     let mut he = HelpParameter::new(false);
-    spline_end_help_point(data, spline_first, &mut he, limits, globals);
-    let mut hp = plain_end_help_point(data, !spline_first, point, ctx);
+    // The help points in the order of the two ends: a line with no cache logs the read of its value.
+    let mut hp = if spline_first {
+        spline_end_help_point(data, true, &mut he, limits, globals);
+        plain_end_help_point(data, false, other, ctx)
+    } else {
+        let hp = plain_end_help_point(data, true, other, ctx);
+        spline_end_help_point(data, false, &mut he, limits, globals);
+        hp
+    };
     let t0 = he.parameter(state, true);
-    hp.new_vector(point.value(ctx));
+    if other.kind == GeometryKind::LINE {
+        let Some((he, hp)) = parametric_line_turning_point(curve, &he, other, globals) else {
+            return false;
+        };
+        let on_curve = help_parameter_point(curve, &he, ctx);
+        let on_line = hp.vector(state, true);
+        let w = if spline_first {
+            on_curve - on_line
+        } else {
+            on_line - on_curve
+        };
+        return globals.linear > w.length();
+    }
+    hp.new_vector(other.value(ctx));
     let p = hp.vector(state, true);
     let (ok, _, t) = parametric_projected_point(p, t0, curve, globals);
     he.new_parameter(t, limits, globals.epsilon);
