@@ -44,6 +44,11 @@ fn fix(s: &mut System<TestApp>, g: Id<GNode>) {
     s.g_nodes[g].s_status = [FIXED; 3];
 }
 
+/// The first collect of `lc` in the main partition, with the argument byte +25 (`build`) of the first `execute`.
+fn collect(s: &System<TestApp>, lc: &mut LastChance) -> bool {
+    s.lc_collect(s.main, lc, true, &mut LcReturn::default())
+}
+
 /// The model of `o4_not_consistent` with its nodes a, b, c and its d nodes a–c, b–c.
 fn o4() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
     let mut s = system();
@@ -62,7 +67,7 @@ fn o4() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
 fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
     let (s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
-    assert!(!s.lc_collect(s.main, &mut lc));
+    assert!(!collect(&s, &mut lc));
     assert_eq!(lc.members, [c]);
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
@@ -80,7 +85,7 @@ fn the_collect_of_a_minimum_d_node_stops_with_a_named_panic() {
     let (mut s, [.., c], [d1, _]) = o4();
     s.minimum_d_nodes.insert(d1);
     let mut lc = LastChance::new(c);
-    s.lc_collect(s.main, &mut lc);
+    collect(&s, &mut lc);
 }
 
 #[test]
@@ -154,7 +159,7 @@ fn a_free_resolved_support_is_illegal_and_stops_the_collect() {
     let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
     distance(&mut s, 12, e, c);
     let mut lc = LastChance::new(c);
-    assert!(!s.lc_collect(s.main, &mut lc));
+    assert!(!collect(&s, &mut lc));
     assert!(!lc.members.contains(&e) && !lc.fixed.contains(&e));
     assert!(s.lc_illegal_support(e));
     // A fixed node is a legal support. A free node with the status 6 or 13 is illegal or legal by its status.
@@ -174,7 +179,7 @@ fn a_bond_that_points_away_from_the_root_adds_no_support() {
     let d = distance(&mut s, 12, c, e);
     assert_eq!(s.d_towards_this(s.d_nodes[d].bonds[0]), -1);
     let mut lc = LastChance::new(c);
-    assert!(!s.lc_collect(s.main, &mut lc));
+    assert!(!collect(&s, &mut lc));
     assert_eq!(lc.members, [c]);
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
@@ -345,12 +350,129 @@ fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
     assert!(s.lc_a_resolved_set(r) && !s.lc_a_resolved_set(c));
 }
 
+/// The collect of a resolved set root does not ask `wont_solve`. Each d node of c points to c from a fixed node,
+/// thus `add_dependants` adds nothing and does not set +21769, and the collect stops at `add_fixed_supports`.
 #[test]
-#[should_panic(expected = "DCM2_last_chance_subdiag::collect after add_supports (0x67b623)")]
+#[should_panic(expected = "DCM2_last_chance_subdiag::add_fixed_supports (0x66f8e0)")]
 fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
     let (s, r, _) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
-    let _ = s.lc_collect(s.main, &mut lc);
+    let _ = collect(&s, &mut lc);
+}
+
+#[test]
+fn add_dependants_does_not_follow_a_d_node_that_points_to_the_member() {
+    let (s, r, c) = o4_with_a_set_root();
+    let mut lc = LastChance::new(r);
+    assert!(s.enter_lc_subdiag(r, &mut lc, true));
+    let mut stacks = LcStacks::copy_of(&lc);
+    let mut flags = LcFlags::of(&stacks);
+    assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+    assert_eq!(stacks.g, [c]);
+    assert!(stacks.v.is_empty() && stacks.d.is_empty() && stacks.fixed.is_empty());
+    assert!(!lc.flag_21768 && !lc.flag_21769);
+    // `g_hit` gave c the flag B.
+    assert!(flags.b_g.contains(&c));
+}
+
+/// The point e depends on c: the bond of c is passive, thus the d node c–e points to e. An under-defined e (status
+/// 13) is a dependant: `d_hit` pushes the d node, and `g_hit` pushes e. A resolved e is not a dependant.
+#[test]
+fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
+    let (mut s, [.., c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    let d = distance(&mut s, 12, c, e);
+    let run = |s: &System<TestApp>| {
+        let mut lc = LastChance::new(c);
+        lc.members.push(c);
+        let mut stacks = LcStacks::copy_of(&lc);
+        let mut flags = LcFlags::of(&stacks);
+        assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+        stacks
+    };
+    let resolved = run(&s);
+    assert_eq!(resolved.g, [c]);
+    assert!(resolved.v.is_empty());
+    s.g_nodes[e].s_status = [13; 3];
+    let under = run(&s);
+    assert_eq!(under.g, [c, e]);
+    assert_eq!(under.v, [d]);
+    assert!(under.fixed.is_empty() && under.d.is_empty());
+}
+
+#[test]
+#[should_panic(expected = "DCM2_equal_size::enter_lc_subdiag (0x670ef0) comes with task N.6")]
+fn an_equal_size_root_stops() {
+    let (mut s, ..) = o4();
+    let p = s.main;
+    let e = s.new_equal_dist(p, 1);
+    let mut lc = LastChance::new(e);
+    let _ = s.enter_lc_subdiag(e, &mut lc, true);
+}
+
+#[test]
+#[should_panic(expected = "lc_stack_as_support of a resolved set or an equal size (0x6744e0) comes with task N.6")]
+fn an_equal_size_support_stops() {
+    let (mut s, [.., c], _) = o4();
+    let p = s.main;
+    let e = s.new_equal_dist(p, 1);
+    let mut lc = LastChance::new(c);
+    let _ = s.lc_g_stack_as_support(p, e, &mut lc);
+}
+
+/// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144.
+#[test]
+#[should_panic(expected = "add_dependants after a walk that sets the byte +144 (the code 3 of execute) (0x6701f0)")]
+fn a_walk_to_a_not_consistent_child_stops() {
+    let (mut s, [.., c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    s.g_nodes[e].s_status = [6; 3];
+    s.split_nodes.children.insert(c, vec![e]);
+    s.split_nodes.parent.insert(e, c);
+    let mut lc = LastChance::new(c);
+    lc.members.push(c);
+    let mut stacks = LcStacks::copy_of(&lc);
+    let mut flags = LcFlags::of(&stacks);
+    let _ = s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags);
+}
+
+#[test]
+fn constrain_circle_radii_of_points_gives_false() {
+    let (s, [a, b, c], _) = o4();
+    let stacks = LcStacks {
+        g: vec![a, b, c],
+        ..LcStacks::default()
+    };
+    assert!(!s.lc_constrain_circle_radii(&stacks));
+}
+
+#[test]
+#[should_panic(expected = "constrain_circle_radii of a circle (0x67af30) comes with task N.6")]
+fn constrain_circle_radii_of_a_circle_stops() {
+    let mut s = system();
+    let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
+    let stacks = LcStacks {
+        g: vec![c],
+        ..LcStacks::default()
+    };
+    let _ = s.lc_constrain_circle_radii(&stacks);
+}
+
+#[test]
+fn the_copies_of_the_stacks_have_the_reverse_order_and_the_flag_a() {
+    let (s, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    lc.members.extend([a, c]);
+    lc.fixed.push(b);
+    lc.dimensions.extend([d1, d2]);
+    let stacks = LcStacks::copy_of(&lc);
+    assert_eq!(stacks.g, [c, a]);
+    assert_eq!(stacks.v, [d2, d1]);
+    assert_eq!(stacks.fixed, [b]);
+    let flags = LcFlags::of(&stacks);
+    assert!([a, b, c].iter().all(|g| flags.a_g.contains(g)));
+    assert!(flags.a_d.contains(&d1) && flags.a_d.contains(&d2) && flags.b_g.is_empty());
+    let _ = s;
 }
 
 #[test]

@@ -2,7 +2,7 @@
 //!
 //! `try_last_chance` (0x64ab50) makes a last-chance subdiagram on the stack for a node that failed in the walk, and
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
-//! solves the stacks numerically. The port has the path up to the end of the first `add_supports`:
+//! solves the stacks numerically. The port has the path up to `DCM2_lc_sub_dependants::build` of the first collect:
 //!
 //! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
 //!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
@@ -10,6 +10,9 @@
 //! 2. `collect` (0x67b480): `enter_lc_subdiag` (g node slot 221) of the root, then `add_supports` (0x66f690).
 //! 3. `add_supports`: `lc_stack_immediate_supports` (g node slot 219) of each new member, then `wont_solve` (0x66f2f0)
 //!    in the first collect. A `wont_solve` that gives `true` stops the collect, and `execute` gives the code 3.
+//! 4. The copies of the four stacks, and `add_dependants` (0x6701f0) one or two times (the submodule
+//!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result. Then the port stops by
+//!    name at `DCM2_lc_sub_dependants::build` (0x671b30).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -17,11 +20,14 @@
 //! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
 //! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
 //!
-//! The steps of `execute` after a collect that gives `true` (the numeric solve of the subdiagram, the dependants,
-//! and `lc_compute_flagged`) come with task N.6, part b.
+//! The steps of `collect` after `build` (`process`, 0x67a4b0, `flag_extra`, 0x66fb30, and the arrays of the
+//! subdiagram) and the steps of `execute` after a collect that gives `true` (`estimate_size`, the numeric solve of
+//! the subdiagram, 0x678490, `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`)
+//! come with task N.6, part b.
 
 use dcm_frustum::app::Application;
 
+pub use self::dependants::{LcFlags, LcStacks};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::nodes::{Bond, DNode, GNode};
@@ -37,6 +43,10 @@ const STAR: i32 = 15;
 const RESOLVED_SET: i32 = 23;
 /// The start value of the cost limit (+26060)
 const COST_LIMIT: i32 = 2_000_000;
+/// The geometry type 2 (a circle): `constrain_circle_radii` reads only such nodes
+const CIRCLE: i32 = 2;
+/// The geometry type 22 (a chain, `DCM2_chain_g_node`): `collect` sets the stop byte of the result for it
+const CHAIN: i32 = 22;
 
 /// Stop for a function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -112,6 +122,14 @@ pub struct LastChance {
     /// The seed of the subdiagram (+40). The constructor of `DCM2_subdiagram` (0xabd7d0) writes the root. The first
     /// `enter_lc_subdiag` (slot 221) writes the root again, or the node of the first support of a resolved set.
     pub seed: Id<GNode>,
+    /// The byte +21768: a walk of `add_dependants` went to a split child, a split parent, or a renormalised partner.
+    /// The constructor writes 0.
+    pub flag_21768: bool,
+    /// The byte +21769: a walk of `add_dependants` went to a node of a split. Then the walks also follow the d nodes
+    /// that point to the walked node, and `collect` calls `add_dependants` a second time. The constructor writes 0.
+    pub flag_21769: bool,
+    /// The byte +21770: `execute` sets it for an inequality variable of the fixed records. The constructor writes 0.
+    pub flag_21770: bool,
 }
 
 impl LastChance {
@@ -138,6 +156,9 @@ impl LastChance {
             first: true,
             repeat: false,
             dragged: Vec::new(),
+            flag_21768: false,
+            flag_21769: false,
+            flag_21770: false,
         }
     }
 
@@ -174,7 +195,6 @@ impl<F: Application> System<F> {
         flags: [bool; 4],
         result: &mut LcReturn,
     ) {
-        let _ = flags;
         let mut lc = LastChance::new(root);
         self.lc_add_internal_bonds(p);
         self.lc_flag_sympatt_res_sets(p);
@@ -184,7 +204,7 @@ impl<F: Application> System<F> {
             return;
         }
         lc.added = false;
-        if !self.lc_collect(p, &mut lc) {
+        if !self.lc_collect(p, &mut lc, flags[3], result) {
             result.code = 3;
             return;
         }
@@ -346,11 +366,20 @@ impl<F: Application> System<F> {
     /// The drag mode 2 calls `change_drag_configuration`. The second collect after an added support only writes the
     /// byte of the argument. Each other collect calls `add_supports`, and a `false` gives `false`.
     ///
+    /// After `add_supports`, the four stacks get copies, and the dependants go onto the copies
+    /// ([`Self::lc_collect_dependants`]). The first collect asks `constrain_circle_radii`
+    /// ([`Self::lc_constrain_circle_radii`]), and a `true` sets the byte +40 of the argument. A node of the g stack
+    /// with chains (+248) or of the type 22 (a chain) sets the byte `stop` of `result` (the argument +32). Then the
+    /// argument byte +25 (`build`, the fourth argument of `execute`) selects `DCM2_lc_sub_dependants::build` (0x671b30),
+    /// or `build_empty` (0x673120) without it.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): `constrain_circle_radii` gives 0, and `build` occurs.
+    ///
     /// # Panics
     ///
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// and after an `add_supports` that gives `true` (task N.6, part b).
-    pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance) -> bool {
+    /// for `build_empty`, and at `build` (task N.6, part b).
+    pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
             return false;
@@ -368,11 +397,86 @@ impl<F: Application> System<F> {
         if !self.lc_add_supports(p, lc) {
             return false;
         }
-        not_ported(
-            "DCM2_last_chance_subdiag::collect after add_supports",
-            0x67_b623,
-            "N.6 (part b)",
-        )
+        let mut stacks = LcStacks::copy_of(lc);
+        let mut flags = LcFlags::of(&stacks);
+        if !self.lc_collect_dependants(p, lc, &mut stacks, &mut flags) {
+            return false;
+        }
+        if lc.collects == 1 && self.lc_constrain_circle_radii(&stacks) {
+            lc.repeat = true;
+        }
+        let chained = |g: &Id<GNode>| !self.g_nodes[*g].chains.is_empty() || self.geometry(*g).kind.0 == CHAIN;
+        if stacks.g.iter().any(chained) {
+            result.stop = true;
+        }
+        if !build {
+            not_ported("DCM2_lc_sub_dependants::build_empty", 0x67_3120, "N.6 (part b)");
+        }
+        not_ported("DCM2_lc_sub_dependants::build", 0x67_1b30, "N.6 (part b)")
+    }
+
+    /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
+    /// items.
+    ///
+    /// The function reads only the circles of the type 2 of the g stack (the type 12 goes to the next item). With no
+    /// such circle, the result is `false` and nothing changes. Measured with `gdb` in `x2_comsol_polygon` (step 633):
+    /// the stack has no circle, and the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For a circle of the type 2 on the g stack: the tests of its radius (slot 115, `effectively_fixed_radius`) and
+    /// the radius constraint of the subdiagram come with task N.6, part b.
+    fn lc_constrain_circle_radii(&self, stacks: &LcStacks) -> bool {
+        if stacks.g.iter().any(|&g| self.geometry(g).kind.0 == CIRCLE) {
+            not_ported(
+                "DCM2_last_chance_subdiag::constrain_circle_radii of a circle",
+                0x67_af30,
+                "N.6 (part b)",
+            );
+        }
+        false
+    }
+
+    /// The dependants of `collect` (0x67b480, decompiled lines 490 thru 551): `add_dependants`, and a second
+    /// `add_dependants` if the first one set the byte +21769. Before the second call, the members and the fixed
+    /// supports of the stacks lose the flag B. The result is `false` if an `add_dependants` gives `false`. O(n·b) in
+    /// the nodes and the bonds of the walks.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the aborts 473 and 577): the first call gives 18
+    /// members, 9 d nodes, 10 renormalised d nodes, and 2 fixed supports, with the bytes +21768 and +21769 set. The
+    /// second call gives 22 members and 18 d nodes. The port gives the same stacks in the same sequence.
+    ///
+    /// # Panics
+    ///
+    /// For a first call that does not set +21769: `add_fixed_supports` (0x66f8e0) comes with task N.6, part b. Also
+    /// where `add_dependants` panics.
+    fn lc_collect_dependants(
+        &self,
+        p: Id<Partition>,
+        lc: &mut LastChance,
+        stacks: &mut LcStacks,
+        flags: &mut LcFlags,
+    ) -> bool {
+        let before = lc.flag_21769;
+        if !self.lc_add_dependants(p, lc, stacks, flags) {
+            return false;
+        }
+        if lc.flag_21769 && !before {
+            for g in stacks.g.iter().chain(&stacks.fixed) {
+                flags.b_g.remove(g);
+            }
+            if !self.lc_add_dependants(p, lc, stacks, flags) {
+                return false;
+            }
+        }
+        if !lc.flag_21769 {
+            not_ported(
+                "DCM2_last_chance_subdiag::add_fixed_supports",
+                0x66_f8e0,
+                "N.6 (part b)",
+            );
+        }
+        true
     }
 
     /// `DCM2_last_chance_subdiag::add_supports(arg)` (0x66f690). O(m·b) in the members and their bonds.
@@ -483,10 +587,16 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
+    /// A resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`, 0x489cd0) give 1
+    /// (measured with `gdb` in the vtables).
+    ///
     /// # Panics
     ///
     /// For a node of a different class (task N.6, part b).
     fn lc_ok(&self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
+            return true;
+        }
         self.lc_plain(g, "ok_for_last_chance_subdiag of a node class", 0x67_1670);
         self.geometry(g).kind.0 != RESOLVED_SET
     }
@@ -494,7 +604,9 @@ impl<F: Application> System<F> {
     /// `DCM2_lc_util::lc_fixed(g)` (0x675290 and its part 0x66e280): unmovable (slot 94), or the part. O(1).
     ///
     /// The part: slot 26 (`glist`, 0x5f0fd0) of a plain node gives null, `my_set` gives null in the port, and slot 310
-    /// (`variable_g`, 0x60e5f0) of a plain node gives null. Thus the part gives `false` for a plain node.
+    /// (`variable_g`, 0x60e5f0) of a plain node gives null. Thus the part gives `false` for a plain node. A resolved
+    /// set and an equal size have the same base slots 26 and 310 (measured with `gdb` in the vtables), thus the part
+    /// also gives `false` for them.
     ///
     /// # Panics
     ///
@@ -503,6 +615,9 @@ impl<F: Application> System<F> {
     pub(crate) fn lc_fixed(&self, g: Id<GNode>) -> bool {
         if self.unmovable(g) {
             return true;
+        }
+        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
+            return false;
         }
         self.lc_plain(g, "lc_fixed of a node class", 0x66_e280);
         assert!(
@@ -572,7 +687,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a two-point marker, and for a node of a different class (task N.6, part b).
+    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), and a node of a
+    /// different class (task N.6, part b).
     pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
@@ -582,6 +698,9 @@ impl<F: Application> System<F> {
         }
         if lc.g_flagged(g) {
             return true;
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            not_ported("DCM2_equal_size::enter_lc_subdiag", 0x67_0ef0, "N.6 (part b)");
         }
         if !self.lc_ok(g) || self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g) {
             return false;
@@ -780,11 +899,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a star (type 15), an equal size (slot 267), the argument byte +40, and the drag marks of a point, a
-    /// circle, or the type 12 in a drag (the last commands 3 and 5): task N.6, part b.
+    /// For a resolved set and an equal size (slot 220 of these classes is not read), a star (type 15), an equal size
+    /// (slot 267), the argument byte +40, and the drag marks of a point, a circle, or the type 12 in a drag (the last
+    /// commands 3 and 5): task N.6, part b.
     fn lc_g_stack_as_support(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut LastChance) -> bool {
         if lc.g_flagged(g) {
             return true;
+        }
+        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
+            not_ported(
+                "lc_stack_as_support of a resolved set or an equal size",
+                0x67_44e0,
+                "N.6 (part b)",
+            );
         }
         if !self.lc_ok(g) || self.lc_illegal_support(g) {
             return false;
@@ -832,6 +959,8 @@ impl<F: Application> System<F> {
         (self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g), false)
     }
 }
+
+mod dependants;
 
 #[cfg(test)]
 mod tests;
