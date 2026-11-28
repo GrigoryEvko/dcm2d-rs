@@ -1,0 +1,31 @@
+{
+  "name": "cb_autocon",
+  "description": "CB.A5 to CB.A9: the auto-constrain, through the step call, with the tolerances 0.001 and the mask 1023 (all ten types). The first list has the geometries to constrain, and the fourth list has the symmetry axis, the line 1. The weights come from the answers: the point 4 gives -1 to autocon_weight, thus the original refuses the point 4 on the line 1. The points 10 and 11 give 4 to autocon_weight3, and the original proposes them symmetric about the line 1 with automatic_constraint3. The points 12 and 13 give -2, and the original refuses them. The other answers are the default weight 1. automatic_constraint gives the fixed point 7 on the line 1, the perpendicular lines, and the tangents of the circle 5 with their help points. automatic_class gives the parallel lines 1 and 2 and the equal radii of the circles 5 and 6. The solve then moves the point 8.",
+  "callbacks": ["autocon_weight", "autocon_weight3", "automatic_class", "automatic_constraint", "automatic_constraint3"],
+  "geometry": [
+    { "id": 1, "line": { "point": [0.0, 0.0], "direction": [1.0, 0.0] } },
+    { "id": 2, "line": { "point": [0.0, 2.0], "direction": [1.0, 0.0001] }, "answers": { "autocon_weight": 3 } },
+    { "id": 3, "line": { "point": [5.0, 0.0], "direction": [0.0001, 1.0] } },
+    { "id": 4, "point": [2.0, 0.00001], "answers": { "autocon_weight": -1 } },
+    { "id": 5, "circle": { "center": [8.0, 1.00001], "radius": 1.0 } },
+    { "id": 6, "circle": { "center": [12.0, 5.0], "radius": 1.000001 } },
+    { "id": 7, "point": [20.0, 0.0] },
+    { "id": 8, "point": [24.0, 3.0] },
+    { "id": 10, "point": [30.0, 1.0] },
+    { "id": 11, "point": [30.0, -1.00001], "answers": { "autocon_weight3": 4 } },
+    { "id": 12, "point": [40.0, 1.0] },
+    { "id": 13, "point": [40.0, -1.00001], "answers": { "autocon_weight3": -2 } }
+  ],
+  "dimensions": [
+    { "id": 9, "type": "DCM_DISTANCE", "value": 6.0, "geometry": [7, 8] }
+  ],
+  "steps": [
+    { "op": "add_all" },
+    { "op": "fix", "id": 7 },
+    { "op": "call", "function": "DCM_autoconstrain", "args": [ { "f64": 0.001 }, { "f64": 0.001 }, { "int": 1023 },
+      { "nodes": [1, 2, 3, 4, 5, 6, 10, 11, 12, 13] }, { "nodes": [] }, { "nodes": [] }, { "nodes": [1] }, { "nodes": [] },
+      { "nodes": [] } ] },
+    { "op": "re_evaluate" },
+    { "op": "snapshot" }
+  ]
+}

@@ -502,7 +502,10 @@ pub(crate) fn validate_steps(scenario: &Scenario, model: &Model) -> Result<(), E
             Step::Satisfied { id: Some(id), .. } => need(*id, Accept::Nodes, "satisfied")?,
             Step::Freeze { id } => need(*id, Accept::Geometry, "freeze")?,
             Step::UnderdefinedStatus { id: Some(id) } => need(*id, Accept::Nodes, "underdefined_status")?,
-            Step::Call { function, args } => crate::calls::validate(function, args, model)?,
+            Step::Call { function, args } => {
+                crate::calls::validate(function, args, model)?;
+                crate::calls::validate_callbacks(function, |name| scenario.registers(name))?;
+            }
             _ => {}
         }
     }
