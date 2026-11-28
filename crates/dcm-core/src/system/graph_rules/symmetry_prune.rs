@@ -80,6 +80,14 @@ impl<F: Application> System<F> {
         if self.partitions[p].global_data.symmetric == 0 {
             return;
         }
+        let q = &self.partitions[p];
+        let (unknown, dimensions) = (q.unknown, q.dimensions);
+        let mut local = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions);
+        local.reverse();
+        // The guards give 0, thus v51 is the result of the loop only.
+        self.guard_spline_symmetries(p, &local);
+        self.guard_symmetry_concentric_to_conic(p, &local);
+        let mut changed = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, fixed_ne) {
             if self.bonds[self.d_nodes[d].bonds[0]].passive {
                 continue;
@@ -91,14 +99,11 @@ impl<F: Application> System<F> {
                 _ => self.simple_constraint(d),
             };
             if ladder {
-                self.prune_symmetry_ladder(d, false);
+                changed |= self.prune_symmetry_ladder(d, false);
             }
         }
-        let q = &self.partitions[p];
-        let (unknown, dimensions) = (q.unknown, q.dimensions);
-        let mut local = nodes_of(&self.d_nodes, &self.d_lists, q.system_dimensions);
-        local.reverse();
-        self.prune_simple_constraints(unknown, dimensions, &local);
+        let simple = self.prune_simple_constraints(unknown, dimensions, &local);
+        let _ = self.symmetry_rules_after_simple(p, &local, changed, simple);
     }
 
     /// The static `prune_simple_constraints(unknown, dimensions, local, ...)` (0xa55ee0). The result is `true` if a
