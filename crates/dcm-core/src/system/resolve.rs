@@ -15,6 +15,7 @@ use dcm_frustum::app::Application;
 
 use super::edit::status_slot;
 use super::nodes::{Bond, DNode, FixedState, GNode};
+use super::rigid_star::RigidStarData;
 use super::{Partition, System};
 use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::model::arena::Id;
@@ -260,6 +261,41 @@ impl<F: Application> System<F> {
         matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
     }
 
+    /// The data of the rigid star of a star d node: the star g node at the other end of the d node (the slots 279 and
+    /// 280, `star_node` and `rigid_star_node`), if it is a rigid star (a symmetry, pattern, 2D pattern, or equal
+    /// relative transform star). `None` for each other d node, also for a star d node of a midpoint star. O(1).
+    fn rigid_star_data_of_d(&self, d: Id<DNode>) -> Option<RigidStarData> {
+        self.star_of_d(d).and_then(|star| self.g_nodes[star].rigid_star)
+    }
+
+    /// Slot 204 (`angle(false)`) of a d node. O(1).
+    ///
+    /// The star d nodes of the four rigid stars have `DCM2_rigid_star_d_node::angle` (0x9cb970): the result is `true`
+    /// if `an_angular_geometry(false)` (0x5913e0) of the g node of the first bond is `true` and the component of the
+    /// star (+552) is 2 (the angle only). Each other d node has the base function ([`Self::d_angle`], 0x3fe120), also
+    /// the star d node of a midpoint star (its vtable 0xdf3be0 does not override slot 204).
+    pub(super) fn slot_204_angle(&self, d: Id<DNode>) -> bool {
+        match self.rigid_star_data_of_d(d) {
+            Some(rigid) => {
+                let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                self.an_angular_geometry(first) && rigid.component == 2
+            }
+            None => self.d_angle(d),
+        }
+    }
+
+    /// Slot 303 (`active_angle_component`) of a d node. O(1).
+    ///
+    /// The star d nodes of the four rigid stars have `DCM2_rigid_star_d_node::active_angle_component` (0x9cb510):
+    /// `DCM2_rigid_star_node::active_angle` (0x9318f0) of the star, the component 2 or 3. Each other d node has the
+    /// base function (0x3fe240), which gives `false`.
+    ///
+    /// Measured with `gdb` in the generated model of the seed 19491 (the profile `comsol`): slot 303 of the
+    /// AXIS_SYMMETRY (41) d node of a symmetry star (vtable 0xe1da40) is 0x9cb510.
+    pub(super) fn active_angle_component(&self, d: Id<DNode>) -> bool {
+        self.rigid_star_data_of_d(d).is_some_and(RigidStarData::active_angle)
+    }
+
     /// `DCM2_d_node::effective_type()` (slot 155, 0x3ff0d0): `DCM2_dm_effective_type` of the dimension data.
     pub(super) fn d_effective_type(&self, d: Id<DNode>) -> ConstraintKind {
         crate::measure::residual::effective_type(self.d_nodes[d].kind)
@@ -415,7 +451,12 @@ impl<F: Application> System<F> {
             self.count_active_curve(&mut u);
             return u;
         }
-        for &h in &u.bonds.clone() {
+        // `stack_active` (0x922ab0) pushes each bond below the last one (the top pointer +1040 decreases), and
+        // `count_active` reads the array from the top pointer. Thus the loop starts at the top of the stack: the last
+        // active bond of the list. The order changes the counts of a line, whose loop can stop early. Measured with
+        // `gdb` in the seed 19491 (the profile `comsol`): the list (PARALLEL, AXIS_SYMMETRY) gives the array
+        // (AXIS_SYMMETRY, PARALLEL).
+        for &h in u.bonds.clone().iter().rev() {
             let d = self.bonds[h].d_node;
             let t = self.d_nodes[d].kind.0;
             match (kind.0, t) {
@@ -441,9 +482,13 @@ impl<F: Application> System<F> {
                 (1, 75) => u.c75 += 1,
                 (1, 73) => u.ac += 1,
                 (1, _) => {
-                    // Slot 303 (`prune_angle_component`, 0x3fe240) gives 0 for a d node.
-                    if self.d_angle(d) {
+                    // Slot 204 (`angle(false)`) first, then slot 303 (`active_angle_component`, LABEL_67 of the
+                    // decompiled text): an active angle component counts in Ac, and the other rows in D.
+                    if self.slot_204_angle(d) {
                         u.ac += 1;
+                    } else if self.active_angle_component(d) {
+                        u.ac += 1;
+                        u.d += self.d_rows(d) - 1;
                     } else {
                         u.d += self.d_rows(d);
                     }
@@ -460,23 +505,24 @@ impl<F: Application> System<F> {
     /// The loop of `count_active` (0x923070, decompiled lines 80 to 201) for a curve: the types of the mask 0x3C0070
     /// (4 to 6 and 18 to 21). O(n) in the bonds of the util.
     ///
-    /// For each bond, from the start of the array: slot 204 (`angle(false)`) gives Ac + 1, the types 15, 24, and 55
-    /// give Dep + 1, and the other types give D + `n_constraints` (slot 64). After each bond, the loop stops when D is
-    /// more than dof (+1080, the freedoms +136 of the node), or when D is dof and Ac is more than 0.
+    /// For each bond, from the top of the stack (the last active bond of the list, as in the loop of a line): slot 204
+    /// (`angle(false)`, [`Self::slot_204_angle`]) gives Ac + 1, the types 15, 24, and 55 give Dep + 1, and the other
+    /// types give D + `n_constraints` (slot 64). After each bond, the loop stops when D is more than dof (+1080, the
+    /// freedoms +136 of the node), or when D is dof and Ac is more than 0.
     ///
     /// # Panics
     ///
     /// For the types 73 to 80 (c73, c75, c80, and c7x), 46 (p1, p2, e1, e2, and t46), 66 (c66), and 71 (a t star):
     /// no scenario gives such a bond to a curve (task B.3).
     fn count_active_curve(&self, u: &mut ResolvingUtil) {
-        for &h in &u.bonds {
+        for &h in u.bonds.iter().rev() {
             let d = self.bonds[h].d_node;
             let t = self.d_nodes[d].kind.0;
             match t {
                 73..=80 => not_in_slice("count_active of a curve with a type 73 to 80", 0x92_3070, "B.3"),
                 46 => not_in_slice("count_active of a curve with a PARAMETER_VALUE", 0x92_3070, "B.3"),
                 66 | 71 => not_in_slice("count_active of a curve with the type 66 or 71", 0x92_3070, "B.3"),
-                _ if self.d_angle(d) => u.ac += 1,
+                _ if self.slot_204_angle(d) => u.ac += 1,
                 15 | 24 | 55 => u.dep += 1,
                 _ => u.d += self.d_rows(d),
             }

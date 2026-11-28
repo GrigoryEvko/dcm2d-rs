@@ -208,6 +208,19 @@ fn aligned() -> (System<TestApp>, Id<DNode>, [Id<GNode>; 2]) {
     (s, d, points)
 }
 
+/// The clean-up of a partition (the reset of the next full solve) stops at the internal pattern node of the dd
+/// alignment, after the erase of the system dimension list and of the system radius list.
+#[test]
+#[should_panic(
+    expected = "the erase of the internal pattern node of a directed distance (DCM2_pattern_node::erase, slot 21) in \
+                clean_up (0x5fb440)"
+)]
+fn the_clean_up_of_a_dd_alignment_stops_at_the_internal_pattern_node() {
+    let (mut s, _, _) = aligned();
+    let main = s.main;
+    s.clean_up_nodes(main);
+}
+
 /// Without option 1038100, the plain constructor takes a dd alignment, and its slot 2 follows the PERPENDICULAR of F and
 /// L1: the nodes of `add_pattern_constraints` in the sequence that `gdb` measured in `x2_comsol_pattern`.
 #[test]

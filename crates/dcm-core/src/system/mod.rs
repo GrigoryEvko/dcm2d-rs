@@ -84,6 +84,7 @@ pub mod satisfied;
 pub mod sets;
 pub mod spline;
 pub mod spline_balance;
+pub mod spline_fast;
 pub mod spline_interp;
 pub mod spline_process;
 pub mod spline_regenerate;
@@ -287,6 +288,10 @@ pub struct Partition {
     pub second_jiggler_active: bool,
     /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
     pub compute_complete: bool,
+    /// The angle step handler (+2768) is needed: `initialise_step_handlers(true)` (0x635df0) made a
+    /// `DCM2_angle_step_handler` with a stepper (refer to `System::angle_steps_needed`). The port has no step
+    /// handler, thus `compute_resolved` stops at this flag.
+    pub angle_steps: bool,
     /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
     pub solved_statuses_set: bool,
     /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
@@ -392,6 +397,7 @@ impl Partition {
             second_jiggler: None,
             second_jiggler_active: false,
             compute_complete: false,
+            angle_steps: false,
             solved_statuses_set: false,
             stale: false,
             evaluated: false,

@@ -8,11 +8,13 @@
 //! points, the lines, the circles, and the relative transform nodes, the scalar classes of the variable g nodes
 //! ([`System::make_new_scalar_type_class`]), the internal freedoms of the circles (module
 //! `type_classes/internal_freedom.rs`), and the bond items of the plain d nodes and of the rigid stars, with the merges
-//! of module `type_classes/merge.rs`. At the first other case (for example a pattern, a set, or a drag), the port
-//! writes the name of that case into the types tables ([`super::TypesTables::unported`]) and continues the walk,
-//! because the walk also sends the geometry reads of the part children. Each reader of the classes panics with that
-//! name (refer to [`super::TypeClasses::assert_complete`]). Thus a model whose classes the prune does not read gives
-//! the same callbacks as before.
+//! of module `type_classes/merge.rs`. At each other case, the port stops at once with the name of that case
+//! ([`System::mark_type_classes_unported`]), except at the cases of [`DEFERRED_MARKS`]. For these cases, `gdb` on the
+//! original measured no callback and no change of the graph from the case to the end of the make, except the reads of
+//! a part child with no cache. Thus, in a partition with no such part child, the port writes the name of the case into
+//! the types tables ([`super::TypesTables::unported`]) and continues the walk. Each reader of the classes then panics
+//! with that name (refer to [`super::TypeClasses::assert_complete`]), and a model whose classes the prune does not
+//! read gives the same callbacks as the original.
 
 use dcm_frustum::app::Application;
 
@@ -44,6 +46,48 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
     1, 2, 2, 3, 2, 2, 2, 1, 0, 0, 1, 1, 2, 1, 1, 0, 2, 2, 3, 4, 3, 3, 0, 0, 0, 1, 1, 1,
 ];
 
+/// The starts of the texts of the cases of the make whose mark waits for a reader
+/// ([`System::mark_type_classes_unported`]). Each other case stops the port at once.
+///
+/// Measured with `gdb` on the original (2026-11-28): the probe breaks at the case, then at each callback of the
+/// application and at each graph function (the d node constructors, `make_passive` of the d nodes and the r nodes,
+/// `set_status` of the d, g, r, and s nodes, `DCM2_d_node::prune`, the three `make_constraint`, and
+/// `force_contradicted`), up to the return of the outermost make function (`update_type_classes_from_constraints`
+/// 0x280d90, slot 210 0x2802a0, 0x27d0c0, 0x27d350, and `DCM2_internal_freedom_list::prune` 0x65ffb0). The models
+/// are the recorded scenarios and the generated models that reach the case:
+///
+/// - An ellipse (0xb392e0 with the type 3): no hit in the four `b3` ellipse scenarios, `e2_p_node_term`, and six of
+///   the nine CAD models with a difference. In `cad_5293_30`, `cad_7636_30`, and `cad_10069_30`, 12 to 25 reads of
+///   `line_direction` of part children in `DCM2_dir_type_class::satisfied`.
+/// - A spline (the type 5): no hit in `b3_comsol_spline`, `x2_comsol_spline`, and three CAD models.
+/// - A circular pattern (the type 17): no hit in `p4_circular_pattern`.
+/// - A midpoint star d node (0x27d0c0): no hit in the six recorded midpoint scenarios and 41 generated models, with
+///   the two that have a difference (`cad_125_30` and `gen_11320_30`). The function only makes two
+///   `DCM2_tc_star_h_node` items (0xb39e40).
+/// - The measured value of a geometry that does not move (0x6610a0): no hit in the 15 recorded scenarios and two CAD
+///   models, also in `DCM2_internal_freedom::prune` (0x65ed10). The internal freedom of the original then has the
+///   state 3 (the constructor 0x303b50 writes +32 = 3), and the port keeps the state 0. Refer to
+///   [`System::merge_internal_freedom_list`] and [`System::prune_internal_freedom_list`] for the two readers of the
+///   state.
+/// - `merge_point_dependent_classes` (0x27ff60) of slot 210 with the first argument `true`: no hit in `k3b_centre_order`
+///   and `k3b_point_at_fixed_centre`.
+/// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
+///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
+/// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`.
+pub(crate) const DEFERRED_MARKS: [&str; 8] = [
+    "the type classes of the geometry type 3 (",
+    "the type classes of the geometry type 5 (",
+    "the type classes of the geometry type 17 (",
+    "DCM2_star_d_node::update_type_classes (0x27d0c0) of a midpoint",
+    "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
+    "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true",
+    super::merge::IDENTICAL_GEOMETRIES_MARK,
+    "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80)",
+];
+
+/// The start of the text of the mark of the measured value of [`DEFERRED_MARKS`]
+pub(crate) const MEASURED_VALUE_MARK: &str = DEFERRED_MARKS[4];
+
 impl<F: Application> System<F> {
     /// The gate of `update_type_classes_from_constraints` (0x280d90) and of `DCM2_manager_globals::use_type_classes`
     /// (0x62fa30) with its caller: the manager globals byte +16 (0 in the port), option 1038100, or option 10510 above
@@ -74,11 +118,35 @@ impl<F: Application> System<F> {
         self.partitions[p].plan.types_table_status = status.0;
     }
 
-    /// Write a case that the port does not have into the types tables of `p` and `tt`: the first case goes into
-    /// [`super::TypesTables::unported`], and each different case goes into [`super::TypesTables::marks`]. O(m) for m
-    /// cases.
+    /// A case of the make that the port does not have, in the types tables of `p` and `tt`. O(n) in the g nodes, plus
+    /// O(m) for m cases.
+    ///
+    /// A case of [`DEFERRED_MARKS`] in a partition with no part child that has no cache goes into the tables
+    /// ([`Self::write_type_classes_mark`]), and the make continues.
+    ///
+    /// # Panics
+    ///
+    /// At each other case: from that case to the end of the make, the original can send a callback or change the
+    /// graph, and the port cannot. A part child with no cache (`frustum_reads`) also stops the port, because the
+    /// original can read it through the frustum after the case (measured for an ellipse, refer to [`DEFERRED_MARKS`]).
     pub(crate) fn mark_type_classes_unported(&mut self, p: Id<Partition>, tt: u8, reason: impl Into<String>) {
         let reason = reason.into();
+        assert!(
+            DEFERRED_MARKS.iter().any(|m| reason.starts_with(m)),
+            "the make of the type classes stops at {reason}"
+        );
+        assert!(
+            !self.partition_has_part_child_reads(p),
+            "the make of the type classes stops at {reason}: a part child with no cache is in the partition, and the \
+             original can read it through the frustum after this case"
+        );
+        self.write_type_classes_mark(p, tt, reason);
+    }
+
+    /// Write a case that the port does not have into the types tables of `p` and `tt`, with no check: the first case
+    /// goes into [`super::TypesTables::unported`], and each different case goes into [`super::TypesTables::marks`].
+    /// [`Self::mark_type_classes_unported`] and the unit tests use it. O(m) for m cases.
+    pub(crate) fn write_type_classes_mark(&mut self, p: Id<Partition>, tt: u8, reason: String) {
         let tables = self.type_classes.tables.entry((p, tt)).or_default();
         if tables.unported.is_none() {
             tables.unported = Some(reason.clone());
@@ -91,10 +159,31 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Write a case of the direction alignment table of `p` and `tt` that the port does not have into
-    /// [`super::TypesTables::alignment_marks`]. This mark does not stop a reader of the type classes. O(m) for m
-    /// cases.
+    /// `true` if a g node of a list of `p` has the geometry of a part child with no cache
+    /// ([`crate::system::nodes::Geometry::frustum_reads`]). O(n) in the g nodes.
+    fn partition_has_part_child_reads(&self, p: Id<Partition>) -> bool {
+        self.g_nodes.iter().any(|(g, node)| {
+            self.geometry(g).frustum_reads && node.links.list_field().and_then(|l| self.owner.get(&l)) == Some(&p)
+        })
+    }
+
+    /// A case of the direction alignment table of `p` and `tt` that the port does not have. O(1).
+    ///
+    /// # Panics
+    ///
+    /// Always. No recorded scenario and no generated model of the profiles `comsol` and `cad` (seeds 0 thru 19999,
+    /// size 30) reaches such a case, thus no measure shows that the original does no callback after it.
+    /// [`Self::write_alignment_mark`] writes the mark for the unit tests.
     pub(crate) fn mark_alignment_unported(&mut self, p: Id<Partition>, tt: u8, reason: &str) {
+        let _ = (p, tt);
+        panic!("the make of the direction alignment classes stops at {reason}");
+    }
+
+    /// Write a case of the direction alignment table of `p` and `tt` that the port does not have into
+    /// [`super::TypesTables::alignment_marks`], with no check. This mark does not stop a reader of the type classes.
+    /// O(m) for m cases.
+    #[cfg(test)]
+    pub(crate) fn write_alignment_mark(&mut self, p: Id<Partition>, tt: u8, reason: &str) {
         let tables = self.type_classes.tables.entry((p, tt)).or_default();
         if !tables.alignment_marks.iter().any(|m| m == reason) {
             tables.alignment_marks.push(reason.to_owned());
@@ -455,23 +544,20 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node_list::update_type_classes(false, true)` (0x27e4f0). O(d) for d d nodes, plus slot 210.
     ///
     /// For each d node from the head: slot 263 (`within_set`) is `false` in a partition with no set (a set marks the
-    /// tables in [`Self::create_new_type_classes_of_list`]). A d node with `a_trans_only_line_bond` (a geometry that
-    /// the drag moves, `being_dragged_directly`) marks the tables. A passive d node (the two bonds +52 = 1) and a
-    /// resolved d node (`DCM2_s_node::resolved`, 0x9d6ff0) go to the next node. The others get slot 210
+    /// tables in [`Self::create_new_type_classes_of_list`]). `DCM2_d_node::a_trans_only_line_bond` (0x412c30) is
+    /// `false` in the port, thus no d node goes to the next node for a drag: the d node must be the translation-only
+    /// line bond (`DCM2_g_node::trans_only_line_bond(true)`, 0x42fe00) of its dragged first geometry, or of the
+    /// dragged original set of that geometry (`my_original_set`, 0x5e3d20). The bond is a PARALLEL of the
+    /// translation-only line of the drag data (+328 → +24), and only `make_trans_only_line` (0x4325c0) writes that
+    /// line: the port stops there ([`Self::prepare_drag_nodes`], task K.5). The port has no set
+    /// ([`Self::my_set`]). Measured with `gdb`: 0x412c30 gives 0 in each of its calls in `cad_3089_30` (19 calls),
+    /// `cad_2088_30` (252), `cad_1981_30` (49), `cad_10488_30` (40), `c8_fillet` (18), `c8_polygon` (52),
+    /// `c8_over_defined` (17), and `j3_c8_drag_journal` (12). A passive d node (the two bonds +52 = 1) and a resolved
+    /// d node (`DCM2_s_node::resolved`, 0x9d6ff0) go to the next node. The others get slot 210
     /// ([`Self::update_type_classes_of_d`]).
     pub fn update_type_classes_of_d_list(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let [h1, h2] = self.d_nodes[d].bonds;
-            if self.being_dragged_directly(self.bonds[h1].g_node, false) {
-                let tt = self.active_tt(p);
-                self.mark_type_classes_unported(
-                    p,
-                    tt,
-                    "a_trans_only_line_bond (0x412c30) of a dragged geometry in DCM2_d_node_list::update_type_classes \
-                     (0x27e4f0, task B.5, part t)",
-                );
-                continue;
-            }
             if (self.bonds[h1].passive && self.bonds[h2].passive) || self.d_resolved(d) {
                 continue;
             }
@@ -1233,8 +1319,46 @@ pub(crate) mod tests {
             .and_then(|x| x.d_nodes[0])
             .expect("a star d node");
         assert_eq!(s.star_of_d(star_d), Some(star));
-        s.update_type_classes_of_new_d(main, star_d);
-        assert!(s.type_classes.marks(main, 0)[1].contains("new star d node"));
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.update_type_classes_of_new_d(main, star_d);
+        }));
+        let text = *stop
+            .expect_err("a case that no model reaches stops at once")
+            .downcast::<String>()
+            .expect("a text");
+        assert!(text.contains("new star d node"), "{text}");
+    }
+
+    #[test]
+    fn a_case_that_no_measure_shows_stops_at_once() {
+        let (mut s, ..) = with_classes();
+        let main = s.main;
+        let text = |stop: std::thread::Result<()>| -> String {
+            *stop.expect_err("a stop").downcast::<String>().expect("a text")
+        };
+        let other = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.mark_type_classes_unported(main, 0, "a case of the test");
+        }));
+        assert_eq!(text(other), "the make of the type classes stops at a case of the test");
+        let deferred = format!("{} of the test", super::DEFERRED_MARKS[3]);
+        s.mark_type_classes_unported(main, 0, deferred.clone());
+        assert_eq!(s.type_classes.marks(main, 0), std::slice::from_ref(&deferred));
+        let alignment = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.mark_alignment_unported(main, 0, "an alignment case");
+        }));
+        assert!(text(alignment).contains("an alignment case"));
+        let child = s
+            .g_nodes
+            .iter()
+            .map(|(g, _)| g)
+            .find(|&g| s.geometry(g).kind == GeometryKind::POINT)
+            .expect("a point");
+        let geometry = s.g_nodes[child].geometry;
+        s.geometries[geometry].frustum_reads = true;
+        let part = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.mark_type_classes_unported(main, 0, deferred.clone());
+        }));
+        assert!(text(part).contains("a part child with no cache"));
     }
 
     #[test]
@@ -1246,9 +1370,9 @@ pub(crate) mod tests {
             .type_class(g[0], GComp::POSITION, 0)
             .expect("the point 1");
         let item = s.type_classes.class(class).items[0];
-        s.mark_type_classes_unported(main, 0, "the first case");
-        s.mark_type_classes_unported(main, 0, "the second case");
-        s.mark_type_classes_unported(main, 0, "the first case");
+        s.write_type_classes_mark(main, 0, "the first case".to_owned());
+        s.write_type_classes_mark(main, 0, "the second case".to_owned());
+        s.write_type_classes_mark(main, 0, "the first case".to_owned());
         assert_eq!(s.type_classes.marks(main, 0), ["the first case", "the second case"]);
         let tc = &s.type_classes;
         let texts: Vec<String> = [
@@ -1284,17 +1408,12 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn an_equal_size_with_the_classes_marks_the_tables() {
+    fn an_equal_size_with_the_classes_stops_at_once() {
         let (mut s, ..) = with_classes();
         let main = s.main;
-        s.mark_scalar_type_classes(main);
-        let reason = s.type_classes.tables_unchecked(main, 0).unported;
-        assert!(reason.is_some_and(|r| r.contains("0x614b40")));
-        assert_eq!(
-            s.type_classes.tables_unchecked(main, 1).unported,
-            None,
-            "the tt 1 has the status 0"
-        );
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.mark_scalar_type_classes(main)));
+        let text = *stop.expect_err("a stop").downcast::<String>().expect("a text");
+        assert!(text.contains("0x614b40"), "{text}");
         s.clean_up_type_classes(main);
         s.mark_scalar_type_classes(main);
         assert_eq!(
@@ -1326,7 +1445,7 @@ pub(crate) mod tests {
     }
 
     /// A free variable gets a scalar class of the scalar type 3 in the table of the index 17, with no mark. A fixed
-    /// variable marks the tables, because its excitation (0xb3d6c0) is not ported.
+    /// variable stops the port, because its excitation (0xb3d6c0) is not ported.
     #[test]
     fn a_variable_gets_a_scalar_class() {
         use crate::system::System;
@@ -1352,14 +1471,11 @@ pub(crate) mod tests {
         let q = s.partition_of(w);
         s.set_types_status(q, TtStatus::MODIFY);
         s.g_nodes[w].fixed = crate::system::nodes::FixedState::FIXED;
-        s.create_new_type_classes_of_node(q, w, 0);
-        assert_eq!(
-            s.type_classes.census(),
-            [
-                "DCM2_scalar_type_class::set_fixed_excitation (0xb3d6c0) and set_frozen_excitation (0xb3d7b0) of a fixed \
-              variable (task B.5, part t)"
-            ]
-        );
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.create_new_type_classes_of_node(q, w, 0);
+        }));
+        let text = *stop.expect_err("a stop").downcast::<String>().expect("a text");
+        assert!(text.contains("0xb3d6c0"), "{text}");
     }
 
     /// The case of `x2_comsol_fillet`: two variables of two DISTANCE d nodes in one partition get the scalar type 0

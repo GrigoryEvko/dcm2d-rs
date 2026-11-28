@@ -34,7 +34,6 @@ pub use internal_freedom::{
     merge_constrained_values, n_constrainable_internal_freedoms,
 };
 pub use make::sub_class;
-pub use merge::geometries_can_be_merged;
 
 /// The count of the types tables of one `DCM2_types_tables` (+16 thru +168): one for each index of
 /// [`GComp::index`].
@@ -289,7 +288,8 @@ pub struct TypesTables {
     /// have (refer to the module `type_classes/alignment.rs`). From reading: the functions of that table write only the direction alignment
     /// classes and nodes, and the byte +100 (`set_not_resolvable`), not the 20 tables and not the bond items. Thus
     /// these cases do not stop a reader of the type classes. A reader of the direction alignment classes
-    /// (`relative_alignment`, 0x3b9700) stops at them.
+    /// (`relative_alignment`, 0x3b9700) stops at them. No model reaches such a case, thus the make stops at once
+    /// (`mark_alignment_unported`), and only the unit tests write this list.
     pub alignment_marks: Vec<String>,
     /// The byte +52 of the table of the index 0: `DCM2_types_table::tidy_perpendiculars` (0xb35b00) writes 1 at the
     /// end of the make. Then an include or a PERPENDICULAR tidies the perpendicular links at once.
@@ -326,10 +326,13 @@ impl Default for TypesTables {
 ///
 /// # The check of the readers
 ///
-/// The make of the classes continues after a case that the port does not have, and writes the name of that case into
-/// the tables ([`TypesTables::unported`]). Thus the fields are crate-private, and each public reader of the classes
-/// panics with that name ([`Self::assert_complete`]): no public reader can read incomplete tables. The make itself,
-/// and the unit tests that read incomplete tables on purpose, use the readers with `unchecked` in their names.
+/// At a case that the port does not have, the make of the classes stops at once, except at a case of
+/// `make::DEFERRED_MARKS` in a partition with no part child that has no cache. For these cases, `gdb` on the original
+/// measured no callback and no change of the graph from the case to the end of the make. The make then continues, and
+/// writes the name of the case into the tables ([`TypesTables::unported`]). Thus the fields are crate-private, and
+/// each public reader of the classes panics with that name ([`Self::assert_complete`]): no public reader can read
+/// incomplete tables. The make itself, and the unit tests that read incomplete tables on purpose, use the readers with
+/// `unchecked` in their names.
 #[derive(Debug, Default)]
 pub struct TypeClasses {
     /// The classes

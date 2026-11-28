@@ -79,6 +79,10 @@ pub(crate) struct RuleFlags {
     /// 253 (line 709) to the end of the loop. If it is set, the pass does not do the loop of slot 253 and its abort
     /// test (the `jnz` at 0x644db1 goes to 0x644f01).
     pub(crate) last_result: bool,
+    /// The fixed infos of `DCM2_effectively_fixed::process` (0x4cbb00, line 787) exist: a pass after the first pass
+    /// of one prune reads only the second round of a part child (refer to `System::effectively_fixed_reads`). A start
+    /// again does not change it.
+    pub(crate) fixed_infos: bool,
 }
 
 impl RuleFlags {
@@ -348,7 +352,17 @@ impl<F: Application> System<F> {
             return false;
         }
         self.constrained_to_fixed_reads(p);
-        if self.abort_tests(4 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
+        // `DCM2_some_preprocessing::prune_between_parametric_bonds` on the dimension list (line 2071) comes after the
+        // test of the line 2064, and on the system dimension list (line 2075) after the test of the line 2073.
+        if self.abort_tests(4 + usize::from(!best) + 1) {
+            return false;
+        }
+        self.guard_prune_between_parametric_bonds(self.partitions[p].dimensions);
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_prune_between_parametric_bonds(self.partitions[p].system_dimensions);
+        if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);
@@ -427,7 +441,8 @@ impl<F: Application> System<F> {
             again(self.implied_parallels_of_the_prune(p))?;
             self.aborts(1)?;
         }
-        self.effectively_fixed_reads(p);
+        self.effectively_fixed_reads(p, !flags.fixed_infos);
+        flags.fixed_infos = true;
         // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
         flags.last_result = false;
         // The tests of the lines 795 to 825 with `DCM2_add_implied_line_point_coincidences` (line 804) after the
@@ -483,7 +498,10 @@ impl<F: Application> System<F> {
             "the restart of prune_overconstrained after DCM2_pattern_diamonds (0x7e2030) comes with task B.4"
         );
         self.aborts(1)?;
-        self.guard_identical_pattern_diamonds(p);
+        assert!(
+            !self.identical_pattern_diamonds(p),
+            "the restart of prune_overconstrained after DCM2_identical_pattern_diamonds (0x7dfe80) comes with task B.4"
+        );
         // `DCM2_prune_implied_circle_on_curve(unknown_list, system_dimension_list)` (line 1232) after the first of the
         // four tests.
         self.aborts(1)?;
@@ -1469,7 +1487,11 @@ mod tests {
         let mut handler = PpAlignmentHandler::default();
         assert!(s.rule_pass(p, eq, ne, &mut flags, &mut handler).is_ok());
         let first = abort_count(&mut s);
-        assert_eq!(flags, RuleFlags::default());
+        let made = RuleFlags {
+            fixed_infos: true,
+            ..RuleFlags::default()
+        };
+        assert_eq!(flags, made, "the first pass makes the fixed infos");
         // The first pass does `alignment_specified_stage`. With no pp alignment, it writes only the stage byte.
         let staged = PpAlignmentHandler {
             specified_stage: true,
@@ -1482,6 +1504,7 @@ mod tests {
             alignments: true,
             equivalents: true,
             last_result: true,
+            fixed_infos: true,
         };
         assert_eq!(flags, all);
         handler = PpAlignmentHandler::default();
@@ -1496,6 +1519,7 @@ mod tests {
         // `DCM2_identities_implied_by_equal_distances`. The byte of the alignments stays.
         let after = RuleFlags {
             alignments: true,
+            fixed_infos: true,
             ..RuleFlags::default()
         };
         assert_eq!(flags, after);

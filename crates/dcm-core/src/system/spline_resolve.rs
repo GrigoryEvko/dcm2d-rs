@@ -313,12 +313,28 @@ mod tests {
     #[test]
     fn the_loop_of_a_curve_stops_when_d_is_more_than_the_freedoms() {
         let (mut s, _, g, _) = processed(3);
-        let first = s.active_bonds(g)[0];
-        let d = s.bonds[first].d_node;
+        let bonds = s.active_bonds(g);
+        // The loop starts at the top of the stack of `stack_active` (0x922ab0): the last active bond of the list.
+        let last = *bonds.last().expect("the active bonds of the curve");
+        let d = s.bonds[last].d_node;
         s.d_nodes[d].kind = ConstraintKind(0);
         s.g_nodes[g].freedoms = 0;
         let u = s.resolving_util(g);
-        assert_eq!((u.d, u.dep), (1, 0), "the loop stops after the first bond");
+        assert_eq!(
+            (u.d, u.dep),
+            (1, 0),
+            "the loop stops after the first bond that it reads"
+        );
+        let first = s.bonds[bonds[0]].d_node;
+        s.d_nodes[d].kind = s.d_nodes[first].kind;
+        s.d_nodes[first].kind = ConstraintKind(0);
+        let u = s.resolving_util(g);
+        let n = i32::try_from(bonds.len()).expect("a small count");
+        assert_eq!(
+            (u.d, u.dep),
+            (1, n - 1),
+            "the head of the list is the last bond of the loop"
+        );
     }
 
     #[test]

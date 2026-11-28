@@ -26,7 +26,9 @@
 use dcm_frustum::app::Application;
 
 use super::{FcState, GComp, TypeClass};
+use crate::branch::jbe;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::cache::a_dimension;
 use crate::system::nodes::{FixedState, GNode, RNode};
@@ -233,7 +235,7 @@ impl<F: Application> System<F> {
     /// For a geometry in a set or a geometry that does not move: the port does not keep the value. And the errors of
     /// [`Self::add_r_node_to_internal_freedom`].
     pub fn add_to_internal_freedom(&mut self, f: Id<InternalFreedom>, g: Id<GNode>, dim: i32) -> Result<(), String> {
-        if self.my_set(g).is_some() || self.unmovable_without_dragged(g) {
+        if self.measured(g) {
             return Err(
                 "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470) of a geometry that does not \
                  move in DCM2_internal_freedom::add (0x6610a0, task B.5, part t)"
@@ -255,6 +257,22 @@ impl<F: Application> System<F> {
             i += 1;
         }
         Ok(())
+    }
+
+    /// `true` if `DCM2_internal_freedom::add(g, d)` (0x6610a0) measures the internal freedom of `g`: a geometry in a
+    /// set (`my_set(g, true)`), or a geometry that does not move ([`Self::unmovable_without_dragged`]). O(1).
+    #[must_use]
+    pub fn measured(&self, g: Id<GNode>) -> bool {
+        self.my_set(g).is_some() || self.unmovable_without_dragged(g)
+    }
+
+    /// `true` if the types tables of `p` and `tt` have the mark of the measured value of a geometry that does not move
+    /// (`make::MEASURED_VALUE_MARK`). O(m) for m marks.
+    fn has_measured_value_mark(&self, p: Id<Partition>, tt: u8) -> bool {
+        self.type_classes
+            .marks(p, tt)
+            .iter()
+            .any(|m| m.starts_with(super::make::MEASURED_VALUE_MARK))
     }
 
     /// `DCM2_internal_freedom::add(r)` (0x660bd0) of an r node of the port. O(1).
@@ -427,10 +445,58 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For a list of two internal freedoms or more with the state 2 or 3.
+    ///
+    /// After the mark of the measured value of a geometry that does not move (`make::MEASURED_VALUE_MARK`),
+    /// the original gives the internal freedom of that geometry the state 3 and its measured value, and the port keeps
+    /// the state 0. The original makes an equal radius (`make_constraint`) for two such internal freedoms whose members
+    /// have constraints (the sum of slot 199 `n_constraints(true)` minus slot 200 `n_internal_constraints` is not 0)
+    /// and whose values can merge (`DCM2_constrained_value::can_be_merged`, 0x303e80, the states 3 and 3: the tolerance
+    /// +56, the linear resolution for the scalar type 0, is more than the absolute difference). For a circle, the
+    /// measured RADIUS is the radius of the cache.
+    ///
+    /// # Panics
+    ///
+    /// After the mark of the measured value: for two internal freedoms with values that can merge (the equal radius
+    /// is not ported), and for a measured member that is not a circle with a cache.
     pub fn merge_internal_freedom_list(&self, p: Id<Partition>, tt: u8) -> Result<(), String> {
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return Ok(());
         };
+        if self.has_measured_value_mark(p, tt) {
+            let mut values = Vec::new();
+            for &f in &list.freedoms {
+                let members = &self.type_classes.freedoms[f].members;
+                let Some(measured) = members.iter().find(|m| self.measured(m.g)) else {
+                    continue;
+                };
+                let constraints: i32 = members
+                    .iter()
+                    .map(|m| self.n_constraints(m.g, true) - self.n_internal_constraints(m.g))
+                    .sum();
+                if constraints == 0 {
+                    continue;
+                }
+                let Some(GeometryValue::Circle { radius, .. }) =
+                    self.cached_value(measured.g).filter(|_| measured.dim == RADIUS)
+                else {
+                    panic!(
+                        "the measured value of the dimension type {} of the geometry type {} in \
+                         DCM2_internal_freedom_list::merge (0x660050) comes with task B.5, part t",
+                        measured.dim,
+                        self.geometry(measured.g).kind.0
+                    );
+                };
+                values.push(radius);
+            }
+            let linear = self.globals.resolutions.linear;
+            for (i, a) in values.iter().enumerate() {
+                assert!(
+                    values[i + 1..].iter().all(|b| jbe(linear, (a - b).abs())),
+                    "the equal radius of DCM2_internal_freedom_list::merge (0x660050) between two measured values comes \
+                     with task B.5, part t"
+                );
+            }
+        }
         let defined = list
             .freedoms
             .iter()
@@ -450,14 +516,37 @@ impl<F: Application> System<F> {
     /// unless its state is 3. The state 3 does not occur in the port (refer to the module text). O(f) for f internal
     /// freedoms.
     ///
+    /// After the mark of the measured value of a geometry that does not move (`make::MEASURED_VALUE_MARK`),
+    /// the internal freedom of that geometry has the state 3 in the original, and the port keeps the state 0. Its
+    /// prune changes the graph only with two members or more with a value (the measured value, or the value of a
+    /// rigid RADIUS: `set_status(14)` or `force_contradicted`), or with a circular pattern member
+    /// (`prune_circular_pattern_angles`). An internal freedom gets a second member only from an equal radius (the d
+    /// node types 12, 44, and 45). Measured with `gdb`: in 15 recorded scenarios with this mark, each internal freedom
+    /// with the state 3 has one member, and its prune changes nothing.
+    ///
     /// # Panics
     ///
-    /// For an internal freedom with the state 3: its prune comes with task B.5, part t.
+    /// For an internal freedom with the state 3: its prune comes with task B.5, part t. And after the mark of the
+    /// measured value, for a partition with an equal radius or a circular pattern.
     pub fn prune_internal_freedom_list(&self, p: Id<Partition>) {
         let tt = self.active_tt(p);
         let Some(list) = self.type_classes.freedom_lists.get(&(p, tt)) else {
             return;
         };
+        if self.has_measured_value_mark(p, tt) {
+            let equal_radius = self.d_nodes.iter().any(|(_, d)| {
+                matches!(d.kind.0, 12 | 44 | 45) && d.links.list_field().and_then(|l| self.d_owner.get(&l)) == Some(&p)
+            });
+            let pattern = self.g_nodes.iter().any(|(g, node)| {
+                self.geometry(g).kind == GeometryKind::CIRCULAR_PATTERN
+                    && node.links.list_field().and_then(|l| self.owner.get(&l)) == Some(&p)
+            });
+            assert!(
+                !equal_radius && !pattern,
+                "DCM2_internal_freedom::prune (0x65ed10) of the measured value of a geometry that does not move, with an \
+                 equal radius or a circular pattern, comes with task B.5, part t"
+            );
+        }
         for &f in &list.freedoms {
             assert!(
                 self.type_classes.freedoms[f].state != FcState::Fixed,

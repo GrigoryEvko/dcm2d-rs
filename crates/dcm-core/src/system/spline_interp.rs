@@ -28,13 +28,13 @@ use crate::system::prepare::{maxsd, minsd};
 /// `DCM_BS_ITYPE_COI`
 const COI: i32 = 0;
 /// `DCM_BS_ITYPE_G_COI`
-const G_COI: i32 = 1;
+pub(crate) const G_COI: i32 = 1;
 /// `DCM_BS_IDURATION_ALWAYS`
 const ALWAYS: i32 = 1;
 
 /// `DCM2_idim_sys_manager::splines_450` (manager globals byte +249). Only the backdoor call `DCM2_set_splines_450`
 /// (0x2ae680) sets it, and the port has no such call. `gdb` measured 0 in `x2_comsol_spline`.
-const SPLINES_450: bool = false;
+pub(crate) const SPLINES_450: bool = false;
 
 /// One interpolation condition: the fields of a `DCM2_ic_node` (0xe8 bytes, vtable 0xDE2DA8) that the port reads.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -56,9 +56,13 @@ pub struct InterpCondition {
     /// The `DCM_bs_istatus` (+200): the constructor (0x61fe70) writes 0, and `solve_interp_conditions` (0x990e80)
     /// writes the status of the solve
     pub status: i32,
-    /// The bond of the DEPENDENCE of the condition (+152): `depg` (the g node of its other bond) and `compute_vector`
-    /// read it. The add writes null, and the port makes no such bond yet (task B.3).
+    /// The first bond (on the spline) of the DEPENDENCE of the condition (+152): `depg` (the g node of its other bond)
+    /// and `compute_vector` read it. The add writes null, `process_interp_dependent` (0x627ab0) writes the bond, and
+    /// `DCM2_ic_node::clean_up` (0x622410) writes null again
     pub dependence: Option<Id<super::nodes::Bond>>,
+    /// The first bond (on the spline) of the COINCIDENT of a `G_COI` condition (+176): `process_interp_dependent`
+    /// writes it, and `clean_up` writes null
+    pub coincidence: Option<Id<super::nodes::Bond>>,
     /// The two dwords +204 and +208: [`Self::initialise`] copies +212 into them in the PGM solve iteration 1. The
     /// constructor writes 0
     pub previous_statuses: [i32; 2],
@@ -72,7 +76,7 @@ pub struct InterpCondition {
 impl InterpCondition {
     /// The data of a new condition in `update_interpolation_conditions` (0x98e670): `DCM2_interp_data(kind, 0.0, (0,
     /// 0), null, null, null, 1.0, ALWAYS)` (0x625b40).
-    const fn new(index: i32, kind: i32) -> Self {
+    pub(crate) const fn new(index: i32, kind: i32) -> Self {
         Self {
             index,
             kind,
@@ -83,6 +87,7 @@ impl InterpCondition {
             duration: ALWAYS,
             status: 0,
             dependence: None,
+            coincidence: None,
             previous_statuses: [0, 0],
             solve_status: 0,
             last_command_9: false,
@@ -666,6 +671,25 @@ impl<F: Application> System<F> {
     }
 }
 
+/// The array +360 of `DCM2_spline_g_node_data::order_interpolation_conditions()` (0x98c950): the indices of the
+/// conditions (in the sequence of the list) in the sequence of their types `COI` thru `DERIV1_LEN`, and in the
+/// sequence of the list for one type. `ic_node(i, true)` (0x988d60) reads this array. O(m) in the m conditions.
+///
+/// The original counts the types 0 thru 5, and then writes each condition at the next position of its type. A type
+/// that is not 0 thru 6 gets no position.
+#[must_use]
+pub fn interpolation_order(conditions: &[InterpCondition]) -> Vec<usize> {
+    (0..=6)
+        .flat_map(|kind| {
+            conditions
+                .iter()
+                .enumerate()
+                .filter(move |(_, c)| c.kind == kind)
+                .map(|(i, _)| i)
+        })
+        .collect()
+}
+
 /// `DCM2_spline_update_rules::interppolation_conditions_update(mask)` (0x9995c0): the bit 0x10000 of the update mask
 /// if a condition of the list is not `G_COI`. O(m) in the conditions.
 #[must_use]
@@ -986,6 +1010,7 @@ mod tests {
     use dcm_types::enums::BsStatus;
 
     use super::*;
+    use crate::model::kinds::GeometryKind;
     use crate::system::spline::InterpInput;
     use crate::system::test_app::{Shape, TestApp};
 
@@ -1246,6 +1271,80 @@ mod tests {
             .expect("a spline");
         let p = s.partition_of(g);
         (s, g, p)
+    }
+
+    #[test]
+    fn the_process_of_an_interpolating_spline_makes_the_nodes_of_each_condition() {
+        // Measured with gdb in x2_comsol_spline: for each condition from the head of the list, a DEPENDENCE (15) and a
+        // COINCIDENT (6), and at the two ends the PARAMETER_VALUE (46) of the fixed parameter. Four rows of the fast
+        // solver.
+        let (mut s, g, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        assert!(s.process_spline_g_nodes(p));
+        let list = s.partitions[p].system_dimensions;
+        let d = crate::model::list::nodes_of(&s.d_nodes, &s.d_lists, list);
+        let kinds: Vec<i32> = d.iter().rev().map(|&x| s.d_nodes[x].kind.0).collect();
+        assert_eq!(kinds, [15, 6, 46, 15, 6, 15, 6, 15, 6, 46]);
+        let numbers: Vec<_> = d.iter().rev().map(|&x| s.d_nodes[x].creation_number).collect();
+        assert!(numbers.windows(2).all(|w| w[1] == w[0] + 1));
+        let spline = s.spline(g);
+        for c in &spline.conditions {
+            let point = c.g_node.expect("a G_COI condition");
+            let dependence = c.dependence.expect("a DEPENDENCE");
+            let coincidence = c.coincidence.expect("a COINCIDENT");
+            for h in [dependence, coincidence] {
+                assert_eq!(s.bonds[h].g_node, g, "the first bond is on the spline");
+                assert_eq!(s.other_node(h), point);
+            }
+            let end = s.d_nodes[s.bonds[coincidence].d_node].data.parameters[0].expect("a help parameter");
+            assert_eq!(
+                end.help.base.to_bits(),
+                c.parameter.to_bits(),
+                "the base is the parameter"
+            );
+        }
+        assert_eq!(spline.condition_order, [0, 1, 2, 3]);
+        let rows = &spline.fast_solver.as_ref().expect("a fast solver").rows;
+        assert_eq!(rows.len(), 4);
+        assert!(s.control_point(g, 0).is_none());
+        // The clean up of the node data writes null into the bonds of the conditions.
+        s.spline_clean_up(g);
+        let spline = s.spline(g);
+        assert!(
+            spline
+                .conditions
+                .iter()
+                .all(|c| c.dependence.is_none() && c.coincidence.is_none())
+        );
+        assert!(spline.condition_order.is_empty() && spline.fast_solver.is_some());
+    }
+
+    #[test]
+    fn the_conditions_go_into_the_order_of_their_types() {
+        let mut c = conditions(&points([0.0, 0.0]), &[0.0, 0.35, 0.65, 1.0]);
+        c[0].kind = 2;
+        c[2].kind = COI;
+        assert_eq!(interpolation_order(&c), [2, 1, 3, 0]);
+        c[1].kind = 9;
+        assert_eq!(interpolation_order(&c), [2, 3, 0]);
+    }
+
+    #[test]
+    #[should_panic(expected = "process_interp_dependent (0x627ab0) of a condition of the type 0")]
+    fn a_coi_condition_in_the_process_stops() {
+        let (mut s, g, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        s.spline_mut(g).conditions[1].kind = COI;
+        s.process_spline_g_nodes(p);
+    }
+
+    #[test]
+    #[should_panic(expected = "the internal condition of add_internal_interpolation_conditions (0x99fbe0)")]
+    fn an_odd_number_of_freedoms_at_one_parameter_stops() {
+        let (mut s, g, p) = added();
+        s.partitions[p].global_data.count_geometry(GeometryKind::SPLINE);
+        s.spline_mut(g).conditions[1].kind = 5;
+        s.process_spline_g_nodes(p);
     }
 
     #[test]

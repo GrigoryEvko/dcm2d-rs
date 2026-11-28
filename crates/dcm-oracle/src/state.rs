@@ -125,6 +125,47 @@ pub struct NodeState {
     /// The help object of each end of the dimension data of a v node: the `DCM2_dim_end` at +32 and +40, and its help
     /// object at +24. `None` for an end with no help object, and for a g node.
     pub help: [Option<HelpState>; 2],
+    /// The stars of a pattern node (the geometry types 16, 17, and 25), or `None` for another node
+    pub pattern: Option<PatternState>,
+}
+
+/// The stars of a pattern node. `DCM2_pattern_diamonds` (0x7e2030) reads the d nodes of the type 42 in the first
+/// bonds of the full bond list (+168), as many as the active count (+16), and slot 290 of each star gives the pattern
+/// node that `DCM2_g_node_util::directed_distance_pattern` (0x609a50) tests.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct PatternState {
+    /// `DCM2_g_node_util::directed_distance_pattern(g)` (0x609a50): a linear pattern node that is a system node, with
+    /// the active count 2, and with an active radius bond (slot 370, `value_dimensioned`)
+    pub directed: bool,
+    /// The active count (+16) and the count of all bonds (+20) of the full bond list (+168)
+    pub bond_counts: [i32; 2],
+    /// The count of the star d nodes (the types 42 and 62, `DCM2_pattern_d_node` and the star d node of a 2D pattern)
+    /// in the active bonds (the first bonds of the list, as many as the active count) and in all bonds of the list
+    pub stars: [i32; 2],
+}
+
+/// The type of the star d node of a pattern star (`DCM2_pattern_d_node`, +236 = 42)
+pub const PATTERN_STAR_D: i32 = 42;
+
+/// The type of the star d node of a 2D pattern star (`PATT2D_INT`, +236 = 62)
+pub const PATTERN_2D_STAR_D: i32 = 62;
+
+/// Return `true` for the geometry type of a pattern node: 16 (linear), 17 (circular), or 25 (2D).
+const fn is_pattern(kind: i32) -> bool {
+    matches!(kind, 16 | 17 | 25)
+}
+
+/// Return the counts of [`PatternState::stars`] for the types of the d nodes of a bond list, from the head, and the
+/// active count `active`. O(n) in the bonds.
+fn star_counts(kinds: impl IntoIterator<Item = i32>, active: i32) -> [i32; 2] {
+    let mut stars = [0, 0];
+    for (position, kind) in (0..).zip(kinds) {
+        if matches!(kind, PATTERN_STAR_D | PATTERN_2D_STAR_D) {
+            stars[0] += i32::from(position < active);
+            stars[1] += 1;
+        }
+    }
+    stars
 }
 
 /// The class of a help object: the vtable of the original (the constructor stores the address 0xDE2520 or 0xDE26A0).
@@ -214,6 +255,12 @@ pub enum Field {
     HelpVector,
     /// The values of a help parameter ([`HelpState::values`])
     HelpParameter,
+    /// The star d nodes of a pattern node ([`PatternState::stars`])
+    PatternStars,
+    /// [`PatternState::directed`]
+    DirectedPattern,
+    /// [`PatternState::bond_counts`]
+    PatternBonds,
 }
 
 impl Field {
@@ -242,6 +289,9 @@ impl Field {
             Self::HelpPoint => "help_point",
             Self::HelpVector => "help_vector",
             Self::HelpParameter => "help_parameter",
+            Self::PatternStars => "pattern_stars",
+            Self::DirectedPattern => "directed_pattern",
+            Self::PatternBonds => "pattern_bonds",
         }
     }
 }
@@ -410,7 +460,26 @@ fn compare_nodes(a: &NodeState, b: &NodeState, location: Location, first: &mut F
         (Field::DataValue, bits(a, 0), bits(b, 0)),
         (Field::DataOffset, bits(a, 1), bits(b, 1)),
     ];
-    for (field, x, y) in fields.into_iter().chain(more) {
+    let pattern =
+        |n: &NodeState, f: fn(&PatternState) -> String| n.pattern.as_ref().map_or_else(|| "none".to_owned(), f);
+    let patterns = [
+        (
+            Field::PatternStars,
+            pattern(a, |p| format!("{:?}", p.stars)),
+            pattern(b, |p| format!("{:?}", p.stars)),
+        ),
+        (
+            Field::DirectedPattern,
+            pattern(a, |p| p.directed.to_string()),
+            pattern(b, |p| p.directed.to_string()),
+        ),
+        (
+            Field::PatternBonds,
+            pattern(a, |p| format!("{:?}", p.bond_counts)),
+            pattern(b, |p| format!("{:?}", p.bond_counts)),
+        ),
+    ];
+    for (field, x, y) in fields.into_iter().chain(more).chain(patterns) {
         if x != y {
             add(first, field, location, x, y);
         }
@@ -455,13 +524,19 @@ fn compare_help(
 /// The mangled name of `DCM2_g_node::creation_number() const` (slot 22, 0x5e5290).
 const CREATION_NUMBER: &str = "_ZNK11DCM2_g_node15creation_numberEv";
 
-/// The reader of the state of the original. It calls one function of the original: the getter of the creation number
-/// of a g node, which reads geometry +36 for a geometry and calls slot 310 (`variable_g`) for a node that is not a
-/// geometry. A raw read of +36 is not correct for such a node.
+/// The mangled name of `DCM2_g_node_util::directed_distance_pattern(DCM2_g_node*)` (0x609a50).
+const DIRECTED_DISTANCE_PATTERN: &str = "_ZN16DCM2_g_node_util25directed_distance_patternEP11DCM2_g_node";
+
+/// The reader of the state of the original. It calls two functions of the original. The getter of the creation number
+/// of a g node reads geometry +36 for a geometry and calls slot 310 (`variable_g`) for a node that is not a geometry. A
+/// raw read of +36 is not correct for such a node. The test of a directed distance pattern calls three virtual
+/// functions of the pattern node (slots 55, 137, and 370), which only read the node.
 #[derive(Clone, Copy, Debug)]
 pub struct StateReader {
     /// [`CREATION_NUMBER`]
     creation_number: unsafe extern "C" fn(*const c_void) -> i32,
+    /// [`DIRECTED_DISTANCE_PATTERN`]. `DCM2_pattern_diamonds` (0x7e2030) reads the low byte of the result.
+    directed_distance_pattern: unsafe extern "C" fn(*const c_void) -> u8,
     /// The loaded addresses of the vtables of a help vector ([`VECTOR_VTABLE`]) and of a help parameter
     /// ([`PARAMETER_VTABLE`])
     help_vtables: [usize; 2],
@@ -507,6 +582,7 @@ impl StateReader {
         unsafe {
             Ok(Self {
                 creation_number: l.function(CREATION_NUMBER)?,
+                directed_distance_pattern: l.function(DIRECTED_DISTANCE_PATTERN)?,
                 help_vtables: [base + VECTOR_VTABLE, base + PARAMETER_VTABLE],
             })
         }
@@ -561,9 +637,10 @@ impl StateReader {
             } else {
                 field(freedom, 40)
             };
+            let kind = dword(geometry, 24);
             NodeState {
                 id: scenario_id(added, app),
-                kind: dword(geometry, 24),
+                kind,
                 creation_number: (self.creation_number)(g.cast()),
                 application: !app.is_null(),
                 s_status: s_status(g),
@@ -575,6 +652,34 @@ impl StateReader {
                 data_roots: None,
                 data_values: None,
                 help: [None, None],
+                pattern: is_pattern(kind).then(|| self.pattern_state(g)),
+            }
+        }
+    }
+
+    /// Read the stars of a pattern node of the original. O(n) in the bonds.
+    ///
+    /// The full bond list (+168) holds the active count at +16 and the count of all bonds at +20. Each h node of the
+    /// list holds its d node at +56, and the next h node at +16. The d node holds its type at +236.
+    ///
+    /// # Safety
+    ///
+    /// `g` must be an active pattern node of the original.
+    unsafe fn pattern_state(&self, g: *const u8) -> PatternState {
+        // SAFETY: the caller guarantees the node. Its bond list is null or an active list, and each h node of the list
+        // holds an active d node.
+        unsafe {
+            let list = field(g, 168);
+            let bond_counts = if list.is_null() {
+                [0, 0]
+            } else {
+                [dword(list, 16), dword(list, 20)]
+            };
+            let kinds = walk(list).into_iter().map(|h| dword(field(h, 56), 236));
+            PatternState {
+                directed: (self.directed_distance_pattern)(g.cast()) != 0,
+                bond_counts,
+                stars: star_counts(kinds, bond_counts[0]),
             }
         }
     }
@@ -612,6 +717,7 @@ impl StateReader {
                 data_roots: Some([dword(data, 100), dword(data, 104)]),
                 data_values: Some([qword(data, 48), qword(data, 112)]),
                 help: [self.help_state(field(data, 32)), self.help_state(field(data, 40))],
+                pattern: None,
             }
         }
     }
@@ -780,6 +886,19 @@ fn port_id(app: dcm_types::AppPtr) -> u32 {
     app_id(std::ptr::without_provenance(app.addr())).unwrap_or(NO_ID)
 }
 
+/// Return the stars of a pattern node of the port, with the fields of [`PatternState`]. O(n) in the bonds.
+fn port_pattern_state(system: &System<PortApp>, g: Id<GNode>) -> PatternState {
+    let bond_counts = system.g_nodes[g].bond_counts.0;
+    let kinds = nodes_of(&system.bonds, &system.bond_lists, system.g_nodes[g].bonds)
+        .into_iter()
+        .map(|h| system.d_nodes[system.bonds[h].d_node].kind.0);
+    PatternState {
+        directed: system.directed_distance_pattern(g),
+        bond_counts,
+        stars: star_counts(kinds, bond_counts[0]),
+    }
+}
+
 /// Return the state of a g node of the port.
 fn port_g_state(system: &System<PortApp>, g: Id<GNode>) -> NodeState {
     let node = &system.g_nodes[g];
@@ -798,6 +917,7 @@ fn port_g_state(system: &System<PortApp>, g: Id<GNode>) -> NodeState {
         data_roots: None,
         data_values: None,
         help: [None, None],
+        pattern: is_pattern(geometry.kind.0).then(|| port_pattern_state(system, g)),
     }
 }
 
@@ -819,6 +939,7 @@ fn port_d_state(system: &System<PortApp>, d: Id<DNode>) -> NodeState {
         data_roots,
         data_values,
         help,
+        pattern: None,
     }
 }
 
@@ -840,6 +961,7 @@ fn port_r_state(system: &System<PortApp>, r: Id<RNode>) -> NodeState {
         data_roots,
         data_values,
         help,
+        pattern: None,
     }
 }
 
@@ -926,6 +1048,7 @@ mod tests {
             data_roots: Some([0, 0]),
             data_values: Some([0; 2]),
             help: [None, None],
+            pattern: None,
         }
     }
 
@@ -1021,6 +1144,41 @@ mod tests {
     }
 
     #[test]
+    fn the_star_counts_read_the_active_bonds_from_the_head() {
+        assert_eq!(star_counts([42, 4, 42, 62, 42], 3), [2, 4]);
+        assert_eq!(star_counts([4, 16], 2), [0, 0]);
+        assert_eq!(star_counts([42, 42], 0), [0, 2]);
+        assert!(is_pattern(16) && is_pattern(17) && is_pattern(25) && !is_pattern(15));
+    }
+
+    #[test]
+    fn a_pattern_node_gives_its_stars_and_the_directed_distance_test() {
+        let pattern = PatternState {
+            directed: false,
+            bond_counts: [1, 8],
+            stars: [1, 8],
+        };
+        let mut original = node(5, 72);
+        original.pattern = Some(PatternState {
+            directed: true,
+            bond_counts: [2, 2],
+            stars: [1, 1],
+        });
+        let mut port = original;
+        port.pattern = Some(pattern);
+        let mut first = FirstDifferences::new();
+        compare(1219, &system(vec![original]), &system(vec![port]), &mut first);
+        let text = |field: Field| (first[&field].original.clone(), first[&field].port.clone());
+        assert_eq!(text(Field::PatternStars), ("[1, 1]".to_owned(), "[1, 8]".to_owned()));
+        assert_eq!(text(Field::DirectedPattern), ("true".to_owned(), "false".to_owned()));
+        assert_eq!(text(Field::PatternBonds), ("[2, 2]".to_owned(), "[1, 8]".to_owned()));
+        port.pattern = None;
+        let mut first = FirstDifferences::new();
+        compare(0, &system(vec![original]), &system(vec![port]), &mut first);
+        assert_eq!(first[&Field::PatternStars].port, "none");
+    }
+
+    #[test]
     fn an_order_difference_stops_the_comparison_of_its_list() {
         let original = system(vec![node(7, 1), node(8, 2), node(9, 3)]);
         let mut port = system(vec![node(7, 1), node(9, 30)]);
@@ -1102,6 +1260,9 @@ mod tests {
             Field::HelpPoint,
             Field::HelpVector,
             Field::HelpParameter,
+            Field::PatternStars,
+            Field::DirectedPattern,
+            Field::PatternBonds,
         ];
         let mut names: Vec<&str> = fields.iter().map(|f| f.name()).collect();
         names.sort_unstable();

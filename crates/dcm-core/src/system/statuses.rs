@@ -837,19 +837,33 @@ impl<F: Application> System<F> {
 
     /// The status part of the incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106; notes
     /// section 118.3): for an undone partition (`e_status` 2), [`Self::toggle_status`] first (the decompiled lines 53
-    /// thru 62). `splines_and_conics_undo_control_points` acts only on splines and conics. Then `inter_eq_current` on
-    /// the unresolved, the resolved, and the unknown list, on the dimension list, on the radius list, and on the e node
-    /// list, and `re_initialise` on the resolved, the unknown, and the unresolved list in the state 0. The system
-    /// equation list and the high-level PGM list are empty in the port. The result is the selector (+2820) that
-    /// `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the command is 2. O(n).
+    /// thru 62), then `splines_and_conics_undo_control_points(false)` on the unresolved and the resolved list
+    /// (`System::splines_undo_control_points`). Then `inter_eq_current` on the unresolved, the resolved, and the unknown
+    /// list, on the dimension list, on the radius list, and on the e node list. If the spline count or the conic count
+    /// of the global data (+28, +32) is not 0, `splines_and_conics_inter_eq_current` on the unknown, the resolved, and
+    /// the unresolved list (`System::splines_inter_eq_current`). Then `re_initialise` on the resolved, the unknown, and
+    /// the unresolved list in the state 0. The system equation list and the high-level PGM list are empty in the port.
+    /// The result is the selector (+2820) that `tidy_up` writes: `true` if `e_status` is 1, or if it is 3 and the
+    /// command is 2. O(n).
     pub fn incremental_statuses(&mut self, p: Id<Partition>, command: i32) -> bool {
         let e_status = self.partitions[p].e_status;
-        if e_status == 2 {
-            self.toggle_status(p);
-        }
-        self.inter_eq_current(p);
         let partition = &self.partitions[p];
         let (unknown, resolved, unresolved) = (partition.unknown, partition.resolved, partition.unresolved);
+        for list in [unresolved, resolved, unknown] {
+            self.check_incremental_splines(list);
+        }
+        if e_status == 2 {
+            self.toggle_status(p);
+            self.splines_undo_control_points(unresolved);
+            self.splines_undo_control_points(resolved);
+        }
+        self.inter_eq_current(p);
+        let counts = &self.partitions[p].global_data;
+        if counts.splines != 0 || counts.conics != 0 {
+            for list in [unknown, resolved, unresolved] {
+                self.splines_inter_eq_current(list);
+            }
+        }
         let state = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         for list in [resolved, unknown, unresolved] {
