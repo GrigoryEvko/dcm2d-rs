@@ -146,14 +146,9 @@ impl<F: Application> Level1Nodes<Id<GNode>> for Facts<'_, F> {
     fn worst_depth(&self, node: &Id<GNode>) -> i32 {
         self.system.g_nodes[*node].depth
     }
-    /// `draggable_index` (0x5eec70) reads bonds only for the codes 6, 8, and 9. The slice gives 1.
+    /// `draggable_index` (0x5eec70): refer to [`System::draggable_index`].
     fn draggable_index(&self, node: &Id<GNode>) -> i32 {
-        let code = self.system.g_nodes[*node].resolvable_type;
-        assert!(
-            !matches!(code, 6 | 8 | 9),
-            "the draggable index of the codes 6, 8, and 9 comes with task K.5"
-        );
-        1
+        self.system.draggable_index(*node)
     }
     fn geometry_kind(&self, node: &Id<GNode>) -> GeometryKind {
         self.system.geometry(*node).kind
@@ -947,6 +942,69 @@ impl<F: Application> System<F> {
             }
         }
     }
+
+    /// `DCM2_g_node::draggable_index()` (0x5eec70): the index of the level-1 comparison of a node with the code
+    /// (+288) 6, 8, or 9. The other codes give 1. O(b) in the bonds of the stack.
+    ///
+    /// 1. The stack: for the code 8, `get_symmetric_pair_bonds(stack, null, false, false)`, and for the code 9 the
+    ///    same with `true` as the third argument. For the code 6, a node that is not a variable radius set
+    ///    (`variable_radius_set(+292)`) gives 1, else `get_active_bonds` gives the stack.
+    /// 2. A stack with 2 bonds or less gives 1. Else the three bonds from the top go to the pattern of
+    ///    [`crate::resolve::level1::draggable_index`]: the types 48 and 47, or a bond to a partner with its type
+    ///    bits, its alias (geometry slot 3), and `would_be_to_circle_centre(bond, node)`.
+    ///
+    /// The original stops at the first partner that is not a geometry (a type bit of 0xA703800) or has an alias more
+    /// than 1, thus `would_be_to_circle_centre` of the next bonds does not run.
+    ///
+    /// # Panics
+    ///
+    /// Where `get_symmetric_pair_bonds`, `variable_radius_set`, `get_active_bonds`, and
+    /// `would_be_to_circle_centre` panic.
+    #[must_use]
+    pub fn draggable_index(&self, g: Id<GNode>) -> i32 {
+        use crate::resolve::level1::DragBond;
+        let node = &self.g_nodes[g];
+        let stack = match node.resolvable_type {
+            8 => self.get_symmetric_pair_bonds(g, false, false).0,
+            9 => self.get_symmetric_pair_bonds(g, true, false).0,
+            6 if self.variable_radius_set(g, node.set_bond_type) => self.get_active_bonds(g),
+            _ => return 1,
+        };
+        if stack.len() <= 2 {
+            return 1;
+        }
+        let mut bonds = Vec::with_capacity(3);
+        for &h in stack.iter().rev().take(3) {
+            let bond = match self.d_nodes[self.bonds[h].d_node].kind.0 {
+                48 => DragBond::MidstarCentre,
+                47 => DragBond::MidstarEnd,
+                _ => {
+                    let other = self.geometry(self.other_node(h));
+                    let not_ranked = other.type_bit & crate::resolve::rank::NOT_RANKED_MASK != 0;
+                    let alias = other.kind.class_alias();
+                    if not_ranked || !matches!(alias.0, 0 | 1) {
+                        bonds.push(DragBond::Partner {
+                            not_ranked,
+                            alias,
+                            to_circle_centre: false,
+                        });
+                        break;
+                    }
+                    DragBond::Partner {
+                        not_ranked,
+                        alias,
+                        to_circle_centre: self.would_be_to_circle_centre(h, g),
+                    }
+                }
+            };
+            bonds.push(bond);
+        }
+        // A partner that stops the walk gives 1, also with less than three bonds in the vector.
+        if bonds.len() < 3 {
+            return 1;
+        }
+        crate::resolve::level1::draggable_index(self.geometry(g).kind, &bonds)
+    }
 }
 
 #[cfg(test)]
@@ -1065,6 +1123,16 @@ mod tests {
         let geometry = if swapped { [f, p2, p1] } else { [f, p1, p2] };
         let dims = [(10, DType::Distance, 2.0, 1, 2), (11, DType::Distance, 2.0, 1, 3)];
         Model::new(&geometry, &dims, &[1])
+    }
+
+    /// The codes other than 6, 8, and 9, and the code 6 of a node that is not a variable radius set, give 1.
+    #[test]
+    fn the_draggable_index_of_a_plain_node_is_1() {
+        let mut m = star(false);
+        let g = m.ids[&2];
+        assert_eq!(m.s.draggable_index(g), 1);
+        m.s.g_nodes[g].resolvable_type = 6;
+        assert_eq!(m.s.draggable_index(g), 1);
     }
 
     /// The star: the facts that do not depend on the order of P1 and P2.
