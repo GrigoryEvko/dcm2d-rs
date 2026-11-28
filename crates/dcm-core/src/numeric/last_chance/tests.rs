@@ -342,11 +342,12 @@ fn o4_with_a_set_root() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
 fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
     let (s, r, c) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
-    assert_eq!(lc.seed, r);
+    assert_eq!(lc.sub.seed, r);
+    assert!(!lc.sub.single);
     assert!(s.enter_lc_subdiag(r, &mut lc, true));
     // The second support has the same node, which has the flag: no second push.
     assert_eq!(lc.members, [c]);
-    assert_eq!(lc.seed, c);
+    assert_eq!(lc.sub.seed, c);
     assert!(s.lc_a_resolved_set(r) && !s.lc_a_resolved_set(c));
 }
 
@@ -616,6 +617,107 @@ fn renormalised_on_the_d_stack() -> (System<TestApp>, LcStacks, Id<DNode>) {
         ..LcStacks::default()
     };
     (s, stacks, other)
+}
+
+/// The record `i` of each array is the item `i` from the top of the related stack of `process`.
+#[test]
+fn the_arrays_of_the_subdiagram_get_the_items_from_the_top_of_the_stacks() {
+    let (_, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    let records = LcRecords {
+        g: vec![a, c],
+        v: vec![d1, d2],
+        fixed: vec![b],
+    };
+    System::<TestApp>::lc_initialise_arrays(&mut lc, &records);
+    let g: Vec<Id<GNode>> = lc.sub.g.iter().map(|r| r.node).collect();
+    let v: Vec<VNode> = lc.sub.v.iter().map(|r| r.node).collect();
+    assert_eq!(g, [c, a]);
+    assert_eq!(v, [VNode::D(d2), VNode::D(d1)]);
+    assert_eq!(lc.sub.fixed, [NumericG::new(b)]);
+    assert!(lc.sub.v.iter().all(|r| r.statuses == [NumericV::NEW_ROW]));
+}
+
+/// An identity d node between two members makes one member of the count.
+#[test]
+fn the_count_of_execute_counts_the_identical_members_one_time() {
+    let (mut s, [a, b, c], [d1, _]) = o4();
+    let mut lc = LastChance::new(c);
+    lc.sub.g = [c, a, b].map(NumericG::new).to_vec();
+    assert_eq!(s.lc_identical_members(&lc), 3);
+    // The bond of c is active, thus the walk from c goes to a.
+    s.d_nodes[d1].flags |= D_IDENTITY;
+    assert_eq!(s.lc_identical_members(&lc), 2);
+    // The record of a is first: with no active bond of a, the record of c counts again.
+    lc.sub.g = [a, c, b].map(NumericG::new).to_vec();
+    s.g_nodes[a].bond_counts.0[0] = 0;
+    assert!(s.active_bonds(a).is_empty());
+    assert_eq!(s.lc_identical_members(&lc), 3);
+}
+
+/// The two-point marker of a resolved split has the status 11 and is not the root: `flag_extra` gives `true` and
+/// pushes nothing.
+#[test]
+fn flag_extra_skips_a_resolved_split_marker() {
+    let (mut s, marker) = split_square_in_resolved();
+    let resolved = s.partitions[s.main].resolved;
+    crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, marker, Some(resolved), None);
+    s.g_nodes[marker].s_status = [RESOLVED; 3];
+    let root = s.split_nodes.markers[&marker].a;
+    let lc = LastChance::new(root);
+    assert!(s.lc_flag_extra(s.main, &lc, &LcFlags::default()));
+    assert!(lc.extra.is_empty());
+}
+
+/// A split marker that is the root goes to the branch of the child and the parent, which stops by name.
+#[test]
+#[should_panic(expected = "flag_extra of a split marker that is not resolved, or that is the root (0x66fbd7)")]
+fn flag_extra_stops_at_a_split_marker_that_is_the_root() {
+    let (mut s, marker) = split_square_in_resolved();
+    let resolved = s.partitions[s.main].resolved;
+    crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, marker, Some(resolved), None);
+    s.g_nodes[marker].s_status = [RESOLVED; 3];
+    let lc = LastChance::new(marker);
+    s.lc_flag_extra(s.main, &lc, &LcFlags::default());
+}
+
+/// `activate_passive` reads the v stack from the top and makes each passive bond active. `passify_active` makes the
+/// same bonds passive again.
+#[test]
+fn activate_passive_and_passify_active_change_the_same_bonds() {
+    let (mut s, [.., c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    lc.v_stack = vec![VNode::D(d1), VNode::D(d2)];
+    let codes = s.lc_activate_passive(&lc);
+    // The first bond of each d node is passive, and the second one is active: the code 3.
+    assert_eq!(codes.v, [(d2, 3), (d1, 3)]);
+    let [h1, h2] = [d1, d2].map(|d| s.d_nodes[d].bonds[0]);
+    assert!(!s.bonds[h1].passive && !s.bonds[h2].passive);
+    s.lc_passify_active(&codes);
+    assert!(s.bonds[h1].passive && s.bonds[h2].passive);
+    let other = s.d_nodes[d1].bonds[1];
+    assert!(!s.bonds[other].passive);
+}
+
+/// The subdiagram of the last chance has the slots of the last chance, and the compute of the port stops at its
+/// slot 6.
+#[test]
+#[should_panic(expected = "DCM2_last_chance_subdiag::lc_modify_transforms (0x679c70)")]
+fn the_compute_of_a_last_chance_subdiagram_stops_at_lc_modify_transforms() {
+    let (mut s, [a, b, c], [d1, d2]) = o4();
+    let mut lc = LastChance::new(c);
+    assert!(lc.sub.last_chance && !lc.sub.single);
+    System::<TestApp>::lc_initialise_arrays(
+        &mut lc,
+        &LcRecords {
+            g: vec![c],
+            v: vec![d1, d2],
+            fixed: vec![a, b],
+        },
+    );
+    s.estimate_size(&mut lc.sub);
+    let p = s.main;
+    s.lc_compute(p, &mut lc, true, false, false);
 }
 
 /// Write the partner (slot 162) and the byte +320 of the renormalised d node of `stacks`.

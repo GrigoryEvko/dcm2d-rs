@@ -145,6 +145,15 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
             "regenerate_scalable_parametrics (compute, 0x762f50) is not in the slice"
         );
+        // Slot 6 (+48) of a last-chance subdiagram is `DCM2_last_chance_subdiag::lc_modify_transforms` (0x679c70).
+        // Its body (the jiggle of the members with the flag `fl_jig`, `apply_move_transforms`, and the sets of the
+        // root) is not ported. The reads of the other slots of the last chance in the passes (`is_last_chance`,
+        // `set_roots`, `removed_components`, `update_last_chance_cost`, and `allowed_to_overwrite_status`) come with
+        // it.
+        assert!(
+            !s.last_chance,
+            "DCM2_last_chance_subdiag::lc_modify_transforms (0x679c70) comes with task N.6 (part b)"
+        );
         let size_origin = s.size.map(|x| x.size_origin);
         assert!(
             !s.linear_inequalities,

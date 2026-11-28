@@ -73,7 +73,9 @@ impl<F: Application> System<F> {
     /// 3. Each v record gets slot 232 with `min(status, 11)`, then `set_p_node_compute_statuses` (0x8563d0), which
     ///    changes nothing for a d node with no parameter node.
     ///
-    /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status.
+    /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status. For a
+    /// last-chance subdiagram, the slot is `DCM2_last_chance_subdiag::allowed_to_overwrite_status` (0x66d400): a
+    /// member or a v node with the status 1 or 2 keeps its status (`status − 1 > 1`, unsigned).
     ///
     /// # Panics
     ///
@@ -83,8 +85,12 @@ impl<F: Application> System<F> {
             !(6..=9).contains(&status),
             "DCM2_subdiagram::set_status (0xaaa2d0) of a not consistent status is not in the slice"
         );
+        let allowed = |old: i32| !s.last_chance || !matches!(old, 1 | 2);
         for r in &s.g {
             let g = r.node;
+            if !allowed(self.s_status(g)) {
+                continue;
+            }
             assert!(
                 !SET_TYPES.contains(&self.geometry(g).kind.0),
                 "set_member_statuses (slot 96) of a set in DCM2_subdiagram::set_status (0xaaa2d0) is not in the slice"
@@ -95,7 +101,18 @@ impl<F: Application> System<F> {
             }
         }
         for v in &s.v {
-            self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
+            if allowed(self.v_node_status(v.node)) {
+                self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
+            }
+        }
+    }
+
+    /// The status of a v node in the present state (`DCM2_s_node::status`). O(1).
+    fn v_node_status(&self, v: VNode) -> i32 {
+        let k = status_slot(self.globals.apply_state.0);
+        match v {
+            VNode::D(d) => self.d_nodes[d].s_status[k],
+            VNode::R(r) => self.r_nodes[r].s_status[k],
         }
     }
 

@@ -325,9 +325,24 @@ pub struct Subdiagram {
     /// the walk of `collect_members` (slot 96, 0x686440). `None` for the constructor 0x683910, which writes 3 for a
     /// line seed and 1 for each other seed, and for each other subdiagram.
     pub local_kind: Option<i32>,
+    /// `true` for the subdiagram of a `DCM2_last_chance_subdiag` (vtable slots 0 thru 16 read with `gdb`): slot 14
+    /// (`is_last_chance`, 0x67d270) gives 1. The class also replaces the slots 0 (`init_numerics`, 0x677a50), 3
+    /// (`removed_components`), 4 (`update_last_chance_cost`), 6 (`lc_modify_transforms`, 0x679c70), 7 (`set_roots`,
+    /// gives 1), 8 (`is_last_chance_with_created_min_dist`), 15 (`allowed_to_overwrite_status`, 0x66d400), and 16
+    /// (`should_use_homotopy`, gives 0).
+    pub last_chance: bool,
 }
 
 impl Subdiagram {
+    /// The subdiagram part of `DCM2_last_chance_subdiag(system, root)` (0x676810): `DCM2_subdiagram(system, root,
+    /// false)` with the vtable of the last chance.
+    #[must_use]
+    pub const fn new_last_chance(root: Id<GNode>) -> Self {
+        let mut s = Self::new(root, false);
+        s.last_chance = true;
+        s
+    }
+
     /// `DCM2_subdiagram::DCM2_subdiagram(system, seed, flag)` (0xabd7d0): a subdiagram with no members. The constructor
     /// writes the seed at +40 and `flag` at +176.
     #[must_use]
@@ -383,6 +398,7 @@ impl Subdiagram {
             min_rows: Vec::new(),
             flag_359: false,
             local_kind: None,
+            last_chance: false,
         }
     }
 
