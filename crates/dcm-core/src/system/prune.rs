@@ -409,7 +409,7 @@ impl<F: Application> System<F> {
         self.aborts(6)?;
         self.guard_process_zero_distance_rigid(p);
         self.imply_ellipse_cardinal_points(p);
-        self.guard_prune_reflexive(p);
+        self.prune_reflexive(p);
         self.aborts(1)?;
         if !flags.simple_constraints {
             self.add_simple_constraints(fixed_ne);

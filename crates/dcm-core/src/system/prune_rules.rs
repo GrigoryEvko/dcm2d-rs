@@ -276,6 +276,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
+use crate::model::status::NodeStatus;
 use crate::options::keys::X2D_BEHAVIOUR;
 
 /// The key of option 10510 (`FEQUIVALENCE_PROCESSING`).
@@ -286,6 +287,8 @@ const PATTERN_STAR_D: i32 = 42;
 const SYMMETRY_STAR_D: i32 = 40;
 /// The index of the types table of the scalars (the mask 0x40000): the list +152 of `DCM2_types_tables`.
 const SCALAR_TABLE: usize = 17;
+/// The bit 1 of d node +296: a d node between two fixed geometries, with its own slot 58.
+const D_BETWEEN_FIXED: u32 = 2;
 
 impl<F: Application> System<F> {
     /// The d nodes of `dimension_list` and then of `system_dimension_list` of `p`, each list from its head. O(d).
@@ -410,30 +413,49 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `DCM2_prune_reflexive(dimension_list, system_dimension_list)` (0xa2e4c0, decompiled line 589 of
+    /// `DCM2_prune_reflexive(dimension_list, system_dimension_list)` (0xa2e4c0, decompiled line 589 of
     /// `prune_overconstrained`). O(d).
     ///
-    /// The static `prune_reflexive` (0xa297c0) reads each d node with an active first bond, in `dimension_list` and
-    /// then in `system_dimension_list`. The ends of the first bond and of the second bond (or the star partner of
-    /// slot 277 for a star d node) have the identity classes (+144) c1 and c2. With c1 more than 0 and c1 equal to
-    /// c2, the rule acts:
+    /// The rule calls the static `prune_reflexive` (0xa297c0) on each d node with an active first bond (+120, +52),
+    /// in `dimension_list` and then in `system_dimension_list`. The ends of the first bond and of its pair bond (or
+    /// the star partner of slot 277 for a star d node) have the identity classes (+144) c1 and c2. With c1 more than
+    /// 0 and c1 equal to c2, the rule acts:
     ///
-    /// - A TANGENT or an EQUAL_RADIUS: `prune(15)` (slot 58).
+    /// - A TANGENT (7) or an EQUAL_RADIUS (12): `prune(15)` (slot 58, 0xa29908), refer to
+    ///   [`Self::prune_reflexive_d`].
     /// - A star d node of a symmetry star (40): the rules of a geometry that is symmetric to itself.
     /// - A star d node of a pattern star (42): `DCM2_pattern_node::collapse` for a linear pattern.
     ///
+    /// Only the prune of the types 7 and 12 changes no list: the acts of the types 40 and 42 add a d node to
+    /// `system_dimension_list`, which the walk of the original reads after the act. The port stops at these acts, thus
+    /// the walk of one copy of the two lists is correct.
+    ///
+    /// Measured with `gdb` in the 42 generated models (size 30) of `DCM2_prune_implied_identical_circles`: 208 acts in
+    /// 26 models (20 CAD and 6 COMSOL, for example 5 in `cad_1227_30`), each on an EQUAL_RADIUS between two circles
+    /// (the type 2) of one identity class. These are the 26 models of path 1 of that rule, and its IDENTICAL puts the
+    /// two circles of an EQUAL_RADIUS into one class. The class of each d node is `DCM2_d_node`, slot 58 is 0x4145f0,
+    /// +288 is null, +296 is 0, the two bonds are active, and they have no t node (+80). TANGENT d nodes get to the
+    /// rule in 7 models and star d nodes of the types 40 and 42 in 6 models, but none of them gets to its act.
+    ///
     /// # Panics
     ///
-    /// Where the rule can act: task B.4.
-    pub(crate) fn guard_prune_reflexive(&self, p: Id<Partition>) {
+    /// For an act on a TANGENT or a star d node (task B.4), and as [`Self::prune_reflexive_d`].
+    pub(crate) fn prune_reflexive(&mut self, p: Id<Partition>) {
         for d in self.prune_d_nodes(p) {
             let node = &self.d_nodes[d];
-            if self.bonds[node.bonds[0]].passive {
+            let first_bond = node.bonds[0];
+            if self.bonds[first_bond].passive {
                 continue;
             }
-            let first = self.bonds[node.bonds[0]].g_node;
-            let second = match node.kind.0 {
-                7 | 12 => Some(self.bonds[node.bonds[1]].g_node),
+            let first = self.bonds[first_bond].g_node;
+            let kind = node.kind;
+            let second = match kind.0 {
+                7 | 12 => {
+                    let pair = self.bonds[first_bond]
+                        .pair
+                        .expect("a bond of a d node has a pair (+64)");
+                    Some(self.bonds[pair].g_node)
+                }
                 SYMMETRY_STAR_D | PATTERN_STAR_D => self
                     .symmetry_star_of_d(d)
                     .or_else(|| self.pattern_star_of_d(d))
@@ -441,13 +463,36 @@ impl<F: Application> System<F> {
                 _ => None,
             };
             let class = self.g_nodes[first].identity_class;
+            let reflexive = second.is_some_and(|g| class > 0 && self.g_nodes[g].identity_class == class);
+            if !reflexive {
+                continue;
+            }
             assert!(
-                second.is_none_or(|g| class <= 0 || self.g_nodes[g].identity_class != class),
+                kind == ConstraintKind::EQUAL_RADIUS,
                 "DCM2_prune_reflexive (0xa2e4c0) for a d node of the type {} between two geometries of one identity \
                  class comes with task B.4",
-                node.kind.0
+                kind.0
             );
+            self.prune_reflexive_d(d);
         }
+    }
+
+    /// Slot 58 of a reflexive EQUAL_RADIUS `d` in `prune_reflexive` (0xa29908): `DCM2_d_node::prune(15)` (0x4145f0).
+    /// With no helper object (+288) and no t node at the bonds (+80), that function is `prune_without_t_nodes(15)`
+    /// (0x4144f0): the status 15 and two passive bonds. O(1), plus the moves of the bonds.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a helper object, or of a between-fixed list (bit 1 of +296, a d node with its own slot 58):
+    /// task B.4.
+    fn prune_reflexive_d(&mut self, d: Id<DNode>) {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.equal.is_none() && node.flags & D_BETWEEN_FIXED == 0,
+            "DCM2_d_node::prune (0x4145f0) of a reflexive EQUAL_RADIUS with a helper object (+288) or between two \
+             fixed geometries in DCM2_prune_reflexive (0xa2e4c0) comes with task B.4"
+        );
+        let _ = self.prune_without_t_nodes(d, NodeStatus::Redundant);
     }
 
     /// The guard of `DCM2_imply_equal_radii_from_rigid_radii(system)` (0x8dd550, decompiled line 635 of
@@ -749,11 +794,11 @@ mod tests {
         );
         s.g_nodes[g[0]].identity_class = 3;
         s.g_nodes[g[1]].identity_class = 3;
-        s.guard_prune_reflexive(s.main);
+        s.prune_reflexive(s.main);
     }
 
     #[test]
-    fn a_tangent_between_two_identity_classes_passes_the_reflexive_guard() {
+    fn a_tangent_between_two_identity_classes_passes_the_reflexive_rule() {
         let (mut s, g, d) = two_with_dimension(
             &[Shape::Circle([0.0, 0.0], 1.0), Shape::Circle([2.0, 0.0], 1.0)],
             DType::Tangent,
@@ -761,12 +806,52 @@ mod tests {
         );
         s.g_nodes[g[0]].identity_class = 3;
         s.g_nodes[g[1]].identity_class = 4;
-        s.guard_prune_reflexive(s.main);
+        s.prune_reflexive(s.main);
         // A passive first bond gives no test, also in one class.
         s.g_nodes[g[1]].identity_class = 3;
         let first = s.d_nodes[d].bonds[0];
         s.bonds[first].passive = true;
-        s.guard_prune_reflexive(s.main);
+        s.prune_reflexive(s.main);
+    }
+
+    /// The circles 1 and 2 with an EQUAL_RADIUS (application pointer 10), and the identity classes `classes`. Return
+    /// the system and the d node.
+    fn equal_radius_in_classes(classes: [i32; 2]) -> (System<TestApp>, Id<DNode>) {
+        let (mut s, g, d) = two_with_dimension(
+            &[Shape::Circle([0.0, 0.0], 1.0), Shape::Circle([0.0, 0.0], 1.0)],
+            DType::EqualRadius,
+            0.0,
+        );
+        for (&x, class) in g.iter().zip(classes) {
+            s.g_nodes[x].identity_class = class;
+        }
+        (s, d)
+    }
+
+    #[test]
+    fn a_reflexive_equal_radius_gets_the_status_15_and_two_passive_bonds() {
+        let (mut s, d) = equal_radius_in_classes([5, 5]);
+        assert!(s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive));
+        s.prune_reflexive(s.main);
+        assert_eq!(s.d_status(d), NodeStatus::Redundant as i32);
+        assert!(s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive));
+    }
+
+    #[test]
+    fn an_equal_radius_of_two_classes_or_of_no_class_stays_active() {
+        for classes in [[5, 6], [0, 0], [-1, -1]] {
+            let (mut s, d) = equal_radius_in_classes(classes);
+            s.prune_reflexive(s.main);
+            assert!(s.d_nodes[d].bonds.iter().all(|&h| !s.bonds[h].passive), "{classes:?}");
+        }
+    }
+
+    #[test]
+    #[should_panic(expected = "DCM2_d_node::prune (0x4145f0) of a reflexive EQUAL_RADIUS")]
+    fn a_reflexive_equal_radius_between_fixed_geometries_stops_at_its_slot_58() {
+        let (mut s, d) = equal_radius_in_classes([5, 5]);
+        s.d_nodes[d].flags |= D_BETWEEN_FIXED;
+        s.prune_reflexive(s.main);
     }
 
     #[test]

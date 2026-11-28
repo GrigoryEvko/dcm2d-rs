@@ -88,6 +88,32 @@ fn a_coincident_identity_of_two_points_uses_the_measure_with_no_help_points() {
 }
 
 #[test]
+fn a_coincident_identity_of_two_circles_uses_the_identical_test() {
+    // The IDENTICAL of `make_constraint` gives its COINCIDENT of two circles the bits 0x101.
+    let circle = Shape::Circle([2.0, 1.0], 0.5);
+    let cases = [
+        (circle, true),
+        (Shape::Circle([2.0, 1.0], 0.5 + 1.0e-9), true),
+        (Shape::Circle([2.0, 1.0], 0.6), false),
+        (Shape::Circle([2.0, 1.1], 0.5), false),
+    ];
+    for (other, expected) in cases {
+        let (mut s, d) = model(circle, other, DType::Coincident, 0.0);
+        s.d_nodes[d].flags |= 0x101;
+        assert_eq!(s.d_node_satisfied(d), expected, "{other:?}");
+    }
+}
+
+#[test]
+#[should_panic(expected = "measure_dimension (0x415ac0) of an identity COINCIDENT with the offset bit")]
+fn a_coincident_identity_with_the_offset_bit_stops() {
+    let circle = Shape::Circle([2.0, 1.0], 0.5);
+    let (mut s, d) = model(circle, circle, DType::Coincident, 0.0);
+    s.d_nodes[d].flags |= 0x105;
+    let _ = s.d_node_satisfied(d);
+}
+
+#[test]
 #[should_panic(expected = "parametric_coincident_satisfied (0x40aa70)")]
 fn a_coincident_identity_with_a_parametric_end_stops() {
     let (mut s, d) = model(
