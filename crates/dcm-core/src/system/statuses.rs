@@ -1010,17 +1010,7 @@ impl<F: Application> System<F> {
         let resolved = self.partitions[p].resolved;
         self.passify_transient_bonds_of_list(resolved);
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-            if self.g_nodes[g].set.is_some() {
-                self.set_activate_transient_bonds(g);
-            } else if self.g_nodes[g].symmetric_pair.is_some() {
-                self.pair_activate_transient_bonds(g);
-            } else if self.is_public_variable(g) {
-                self.public_variable_activate_transient_bonds(g);
-            } else if self.g_nodes[g].variable.is_some() {
-                self.chain_variable_activate_transient_bonds(g);
-            } else {
-                self.g_activate_transient_bonds(g);
-            }
+            self.activate_transient_bonds_of_node(g);
             if self.s_status(g) == super::failure::NOT_CONSISTENT_PENDING {
                 self.set_uncomputed_statuses(g, true);
             }

@@ -763,6 +763,32 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The slot 214 of each node of the resolved list: `DCM2_g_node_list::activate_transient_bonds` (0x72a980), the
+    /// opposite walk of [`Self::passify_transient_bonds_of_list`]. O(n · b) in the nodes and their bonds.
+    pub fn activate_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            self.activate_transient_bonds_of_node(g);
+        }
+    }
+
+    /// Slot 214 (`activate_transient_bonds`) of one node. A resolved set activates its supports
+    /// ([`Self::set_activate_transient_bonds`]), and a symmetric pair and a variable g node have their own slot. The
+    /// slot of each other node ([`Self::g_activate_transient_bonds`]) changes only the bonds of an internal equal
+    /// distance. O(b) in the bonds of the node.
+    pub fn activate_transient_bonds_of_node(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_activate_transient_bonds(g);
+        } else if self.g_nodes[g].symmetric_pair.is_some() {
+            self.pair_activate_transient_bonds(g);
+        } else if self.is_public_variable(g) {
+            self.public_variable_activate_transient_bonds(g);
+        } else if self.g_nodes[g].variable.is_some() {
+            self.chain_variable_activate_transient_bonds(g);
+        } else {
+            self.g_activate_transient_bonds(g);
+        }
+    }
+
     /// `DCM2_resolved_set::resolve_set_internal(keep)` (0x912570). O(n) in the supports.
     ///
     /// For each support (the last loop of 0x912570): the d node gets the status `RESOLVED` (slot 29), the bond of the
