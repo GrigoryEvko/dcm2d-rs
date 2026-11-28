@@ -626,9 +626,16 @@ impl<F: Application> System<F> {
             }
             // The type class step. With option 10510 (`FEQUIVALENCE_PROCESSING`, 1 by default) the original reads
             // `DCM2_h_node::type_class` of the two ends (measured: not null in `k5_drag_line`). A dimension of the
-            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77,
-            // 0x401e80) has the byte +548. `equal_size` reads the equal handler (+288), which the port does not make.
-            // Thus the step changes nothing in the port. TODO(N.3): port the type classes with the equal handlers.
+            // class of the second end with no variable makes the search not valid only if its `equal_size` (slot 77)
+            // has the byte +548 (the zero mark of `mark_zero_valued_equal_sizes`). With no equal size that has the
+            // mark, the step changes nothing.
+            if self.zero_valued_equal_size() {
+                not_in_slice(
+                    "the type class step of DCM2_scalable_search::d_hit with a zero-valued equal size",
+                    0x26_c070,
+                    "N.3",
+                );
+            }
             assert!(
                 !search.count,
                 "the rows of DCM2_scalable_search::d_hit (0x26c070) in a localised mode come with task K.5"
@@ -760,6 +767,14 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `true` if an equal size has the byte +548 (`zero_value`, [`super::equal_distance::EqualSize::zero`]). O(n) in
+    /// the g nodes.
+    fn zero_valued_equal_size(&self) -> bool {
+        self.g_nodes
+            .iter()
+            .any(|(_, node)| node.equal_size.as_ref().is_some_and(|size| size.zero == Some(true)))
+    }
+
     /// `DCM2_d_node::affine_invariant()` (0x4083b0): the types 4 and 6. O(1).
     #[must_use]
     pub fn affine_invariant(&self, d: Id<DNode>) -> bool {
@@ -769,14 +784,24 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::scale_invariant()` (slot 108, 0x401b60) for each d node type.
     ///
     /// A d node with a variable (the cf node at +128), a d node that is not a dimension (`a_dimension`, 0xb86360), the
-    /// type 73, an angle (slot 204), and a d node with an equal handler (+288) are scale invariant. Else a d node with
-    /// no rows is scale invariant. The port keeps no equal handler, and only the variable g node of a chain gives a d
-    /// node a variable. O(n) in the g nodes: the port finds the variable g node of the d node.
+    /// type 73, an angle (slot 204), and a d node with an equal handler (+288, an internal distance of an
+    /// EQUAL_DISTANCE: [`Self::an_internal_equal_dimension`]) are scale invariant. Else a d node with no rows is scale
+    /// invariant. Only the variable g node of a chain gives a d node a variable. O(n) in the g nodes: the port finds
+    /// the variable g node of the d node.
+    ///
+    /// Measured with `gdb` in `gen_13980_30`: the scalable search of `DCM2_scale_or_affine` (0x95a4d0) from the
+    /// child cn 18 does not count the two internal distances of an EQUAL_DISTANCE, thus it counts one d node and
+    /// `progress` gives 1.
     #[must_use]
     pub fn d_scale_invariant(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind;
         let variable = self.dimension_has_variable(d);
-        variable || !a_dimension(kind) || kind.0 == 73 || self.d_angle(d) || self.d_rows(d) == 0
+        variable
+            || !a_dimension(kind)
+            || kind.0 == 73
+            || self.d_angle(d)
+            || self.an_internal_equal_dimension(d)
+            || self.d_rows(d) == 0
     }
 
     /// The measured value of `DCM2_d_node::measured_value(&v, null, null)` (slot 92, 0x409f90) that the scalable
