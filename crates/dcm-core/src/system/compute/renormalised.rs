@@ -229,6 +229,26 @@ impl<F: Application> System<F> {
         (ev.valid, ev.value)
     }
 
+    /// D node slot 156 (`effective_value(&t, &v, null, null)`) of `d` with its writes: the result and the value.
+    /// [`Self::equal_distance_effective_value`] (0x46edb0) for a d node with an equal distance handler (+288) that is
+    /// not renormalised, else [`Self::d_effective_value`]. O(log n) in the renormalised d nodes, plus the handler.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with its own loader (`has_own_loader`: a MIDPOINT or a star d node), whose slot 156 the
+    /// port does not have (task B.4), and for the panics of the two slots.
+    pub fn d_effective_value_writes(&mut self, d: Id<DNode>) -> (bool, f64) {
+        assert!(
+            !self.has_own_loader(d),
+            "d node slot 156 (effective_value) of a MIDPOINT or of a star d node comes with task B.4"
+        );
+        if self.an_internal_equal_dimension(d) && !self.split_nodes.renormalised.contains_key(&d) {
+            self.equal_distance_effective_value(d)
+        } else {
+            self.d_effective_value(d)
+        }
+    }
+
     /// The result of the loader of `h` with no write: slot 156 with no write ([`Self::d_effective_value`]) and the own
     /// data for +16. O(log n) in the renormalised d nodes.
     ///
@@ -287,11 +307,7 @@ impl<F: Application> System<F> {
             !no_cache,
             "the writes of the loader (0x682450) of a d node with an end with no cache (0x5b4110) come with task K.3"
         );
-        let effective = if self.an_internal_equal_dimension(d) && !self.split_nodes.renormalised.contains_key(&d) {
-            self.equal_distance_effective_value(d)
-        } else {
-            self.d_effective_value(d)
-        };
+        let effective = self.d_effective_value_writes(d);
         let own = self.d_nodes[d].data;
         let owner = self.compute_dimension_data(d);
         LoaderWrites {

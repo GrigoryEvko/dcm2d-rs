@@ -296,8 +296,8 @@ impl<F: Application> System<F> {
     ///    for the slice, and slot 228 (`set_gnode`, 0x2834d0) of a g node is null.
     /// 5. `process_simple_dependence_constraints` does nothing for the slice ([`Self::guard_simple_dependence_constraints`]
     ///    stops for a SIMPLE_DEPENDENCE). The apply-transforms state 2,
-    ///    `reset_geometry_for_compute` on the unknown list. `reset_positioned` and the d node `reset_transform` have
-    ///    no state in the port.
+    ///    `reset_geometry_for_compute` and `reset_positioned` on the unknown list. The d node `reset_transform` has no
+    ///    state in the port.
     /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained(false)`, and the
     ///    moves of the pre-resolve lists (+120, +128) back to the dimension lists (0x64d8f4 and 0x64d907).
     /// 7. The abort test without a reset. An abort gives `clean_up_abort` and the result `false`.
@@ -358,6 +358,7 @@ impl<F: Application> System<F> {
         self.globals.apply_state = ApplyState(2);
         for &g in &nodes {
             self.reset_geometry_for_compute(g);
+            self.reset_positioned(g);
         }
         self.pre_process_constraints(p);
         self.pre_resolve(p);

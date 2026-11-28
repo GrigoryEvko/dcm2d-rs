@@ -946,6 +946,10 @@ impl<F: Application> System<F> {
         let dn = &self.d_nodes[d];
         let (e1, e2) = (self.bonds[dn.bonds[0]].g_node, self.bonds[dn.bonds[1]].g_node);
         let globals = self.bond_globals();
+        assert!(
+            !self.loader_writes(d),
+            "slot 156 of a renormalised d node or an internal equal distance in pair_one_support comes with task B.5"
+        );
         let ev = d_node_effective_value(
             &dn.data,
             CircleRoot(dn.circle_roots[1]),

@@ -86,8 +86,14 @@ impl<F: Application> System<F> {
             return;
         };
         let d = self.bonds[h].d_node;
+        let renormalised = self.split_nodes.renormalised.contains_key(&d);
         let node = &mut self.d_nodes[d].data;
         if node.parameters.iter().any(Option::is_some) {
+            // The bond of a renormalised d node holds the data of the owner of slot 170, which can be its partner.
+            assert!(
+                !renormalised,
+                "the help parameters of a renormalised d node (the owner of slot 170, 0x401180) come with task B.5"
+            );
             node.parameters = data.parameters;
         }
     }

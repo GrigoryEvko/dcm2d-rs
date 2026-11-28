@@ -71,6 +71,9 @@ pub struct SplitNodes {
     /// makes. The vtable 0xdb8a70 overrides only slot 43 (`set_output_status`, 0x3fe390) and slot 160 (`original`,
     /// 0x3fe380). Refer to [`System::d_original`].
     pub copies: BTreeMap<Id<DNode>, Id<DNode>>,
+    /// The split children with the positioned byte (+32 of `DCM2_split_child_data`): slot 186 of a marker sets it,
+    /// and `reset_positioned` clears it (`split_marker.rs`)
+    pub positioned: BTreeSet<Id<GNode>>,
 }
 
 /// The state of one top-level call of `split_all_equivalent` (0x9c0cd0): the nodes of the path, which have the flag
@@ -1682,6 +1685,7 @@ impl<F: Application> System<F> {
         let node = self.g_nodes.remove(g).expect("the node is in the arena");
         self.bond_lists.remove(list);
         self.geometries.remove(node.geometry);
+        self.split_nodes.positioned.remove(&g);
     }
 
     /// The members of the ring of the renormalised d node `d` (+312) whose byte +320 is set, from `start` until the
@@ -1778,7 +1782,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -1793,7 +1797,7 @@ mod tests {
     /// A square of four points: the fixed corners 1 and 4, the free corners 2 and 3, and the distances 10 (1, 2), 11
     /// (2, 4), 12 (1, 3), and 13 (3, 4). The corners 1 and 4 are a separation pair. The result is the system after
     /// `prepare_for_resolve` and the four points.
-    fn square() -> (System<TestApp>, [Id<GNode>; 4]) {
+    pub(crate) fn square() -> (System<TestApp>, [Id<GNode>; 4]) {
         let mut app = TestApp::default();
         app.shapes.extend([
             (1, Shape::Point([0.0, 0.0])),
@@ -2236,7 +2240,7 @@ mod tests {
     }
 
     /// The square after `split_off_components` of the object `kind`: the split, its marker, and the flags.
-    fn split_square(s: &mut System<TestApp>, p: [Id<GNode>; 4], kind: SplitKind) -> (Split, Id<GNode>) {
+    pub(crate) fn split_square(s: &mut System<TestApp>, p: [Id<GNode>; 4], kind: SplitKind) -> (Split, Id<GNode>) {
         let main = s.main;
         let mut split = square_split(s, p, kind);
         split.partition = Some(main);

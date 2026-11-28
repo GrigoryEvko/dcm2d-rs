@@ -537,7 +537,13 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_util::constrained_by_type(a, kind, b, class)` (0x608980): the active bond of `a` of the type `kind`
     /// (`store_all_active`, from the last push) with the class number `class` whose other end has the positive
     /// identity class of `b`. O(n + b) in the identicals of `a`.
-    fn constrained_by_type(&self, a: Id<GNode>, kind: ConstraintKind, b: Id<GNode>, class: i32) -> Option<Id<Bond>> {
+    pub(super) fn constrained_by_type(
+        &self,
+        a: Id<GNode>,
+        kind: ConstraintKind,
+        b: Id<GNode>,
+        class: i32,
+    ) -> Option<Id<Bond>> {
         let mut bonds = Vec::new();
         self.store_active_bonds_of_kind(a, kind, None, &mut bonds);
         let target = self.g_nodes[b].identity_class;
@@ -551,7 +557,7 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::equivalent_by_type(b, kind)` (0x48cf10) of `a`: the parallel class (+148) for PARALLEL (4), the
     /// opposite parallel class for PERPENDICULAR (5), and the concentric class (+152) for CONCENTRIC (2). A class of 0
     /// and each other type give `false`. O(1).
-    fn equivalent_by_type(&self, a: Id<GNode>, b: Id<GNode>, kind: ConstraintKind) -> bool {
+    pub(super) fn equivalent_by_type(&self, a: Id<GNode>, b: Id<GNode>, kind: ConstraintKind) -> bool {
         let (x, y) = (self.g_nodes[a].classes, self.g_nodes[b].classes);
         match kind.0 {
             4 => x[0] != 0 && y[0] == x[0],

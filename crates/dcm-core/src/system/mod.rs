@@ -94,6 +94,7 @@ pub mod spline_solver;
 pub mod spline_supports;
 pub mod split;
 pub mod split_line_set;
+pub mod split_marker;
 pub mod split_off;
 pub mod split_one_point;
 pub mod star;

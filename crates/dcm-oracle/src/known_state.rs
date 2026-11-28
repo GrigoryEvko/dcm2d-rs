@@ -30,7 +30,7 @@
 //! | `DATA_ROOTS_RESET` | 6 (removed) |
 //! | `EQUAL_DISTANCE_START_VALUE` | 8 (removed) |
 //! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4, then 6 (removed) |
-//! | [`SPLIT_MARKER_COMPUTE`] | 4 |
+//! | `SPLIT_MARKER_COMPUTE` | 4 (removed) |
 //! | [`EQUAL_DISTANCE_MEASURE`] | 2 (from `NOT_MEASURED`) |
 //! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0 |
 //!
@@ -153,7 +153,11 @@
 //!   `activate` (0x414c78) writes 0x40037b34b610ed0a, and `effective_value` then writes 0x40039b95be081f51. The port of
 //!   0x46edb0 (task B.4, part r) removed the 6 rows: the loader of a bond writes the size into the internal distances
 //!   (`System::load_into_bond_writes` of `dcm-core`). Then `x2_comsol_polygon` goes through the step 538, and the 4
-//!   rows of [`SPLIT_MARKER_COMPUTE`] show (2 for each variant).
+//!   rows of `SPLIT_MARKER_COMPUTE` show (2 for each variant).
+//! - 4 rows of `SPLIT_MARKER_COMPUTE` in `x2_comsol_polygon` after the step 538: the s status and the under-defined
+//!   bits of the node at the position 2 of the resolved list. The port computed a split marker as a plain node. The
+//!   port of `DCM2_split_marker_g_node::compute` (0x9b0740) and of `position_subdiagram` (0x9b4000 and 0x9b3710, task
+//!   B.5, part j) removed the 4 rows (`System::split_marker_compute` of `dcm-core`).
 //! - 2 rows of the value of `b4_equal_distance`: 4 less one unit in the last place in the original, and 4 in the
 //!   port. The cause is measured (task B.4, part w): refer to [`EQUAL_DISTANCE_MEASURE`].
 //! - 4 rows of the flag word +36 of the dim end of a help parameter in `b3_ellipse_point_radii` and
@@ -169,14 +173,6 @@ const QUERIES_SUFFIX: &str = "_with_queries";
 
 /// The cause of a row that the task X.6 did not measure.
 pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
-
-/// The s status and the under-defined bits of the node at the position 2 of the resolved list of `x2_comsol_polygon`
-/// after the step 538. The port computes the split markers as plain nodes (refer to the rows of `x2_comsol_polygon`
-/// in `dcm_oracle::known`), thus the compute of the step does not move the members of the split. The node is not
-/// measured, thus the cause is probable.
-pub const SPLIT_MARKER_COMPUTE: &str = "the port computes a split marker as a plain node: \
-    DCM2_split_marker_g_node::compute (0x9b0740) and DCM2_two_point_marker::position_subdiagram (0x9b4000) come with \
-    task B.5 (probable)";
 
 /// The value (+48) of the internal distance of the pair (3, 4) of `b4_equal_distance` after the step 3: the original
 /// 4 less one unit in the last place, the port 4. Measured with `gdb` (breakpoints on `DCM2_dimension_data::set_value`,
@@ -195,8 +191,6 @@ pub const EQUAL_DISTANCE_MEASURE: &str = "the second compute_size of the step wr
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
-    ("x2_comsol_polygon", "s_status after step 538, partition 0, list resolved, position 2, node 0: original [12, 13, 11], port [13, 13, 11]", SPLIT_MARKER_COMPUTE),
-    ("x2_comsol_polygon", "underdefined after step 538, partition 0, list resolved, position 2, node 0: original Some(0), port Some(16)", SPLIT_MARKER_COMPUTE),
     ("b4_equal_distance", "data_value after step 3, partition 0, list system_dimensions, position 0, node 0: original 0x400fffffffffffff, port 0x4010000000000000", EQUAL_DISTANCE_MEASURE),
 ];
 

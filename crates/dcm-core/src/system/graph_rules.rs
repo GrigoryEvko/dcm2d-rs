@@ -37,6 +37,7 @@ mod pins;
 mod prune_identical;
 mod spline_controls;
 mod symmetry_diamonds;
+mod symmetry_ladder;
 mod symmetry_tests;
 mod zero_diamonds;
 
