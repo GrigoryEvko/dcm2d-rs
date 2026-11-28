@@ -716,3 +716,24 @@ fn the_directed_vector_of_a_renormalised_d_node_measures_its_active_partner() {
     s.split_nodes.renormalised.insert(d2, renormalised(d1, true));
     assert_eq!(s.d_directed_vector(d2, false), Vec2::new(0.5, 0.25));
 }
+
+#[test]
+#[should_panic(
+    expected = "DCM2_renormalise_d_node::compute_dimension_data (0x401180, slot 170) and effective_value \
+                           (0x403ae0, slot 156) in load_into_bond (0x682450) come with task B.4"
+)]
+fn the_data_of_a_renormalised_d_node_stops_load_into_bond() {
+    let mut s = system();
+    let a = add(&mut s, 1, Shape::Point([1.0, 2.0]));
+    let b = add(&mut s, 2, Shape::Point([4.0, 6.0]));
+    let d = constrain(&mut s, 11, a, b, DType::Distance, 0.0);
+    // The d node with no renormalised data loads with no stop.
+    let _ = s.load_into_bond(s.d_nodes[d].bonds[0], true);
+    let data = crate::system::split_off::Renormalised {
+        partner: d,
+        marker: None,
+        active: true,
+    };
+    s.split_nodes.renormalised.insert(d, data);
+    let _ = s.load_into_bond(s.d_nodes[d].bonds[0], true);
+}

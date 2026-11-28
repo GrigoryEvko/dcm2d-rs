@@ -355,6 +355,7 @@ impl<F: Application> System<F> {
             return self.load_ert_star_into_bond(h, with_value);
         }
         self.stop_at_override(d, 326);
+        self.stop_at_renormalised_data(d, "load_into_bond (0x682450)");
         let dn = &self.d_nodes[d];
         let globals = self.bond_globals();
         let (e1, e2) = (self.bonds[dn.bonds[0]].g_node, self.bonds[dn.bonds[1]].g_node);
@@ -421,6 +422,33 @@ impl<F: Application> System<F> {
         }
         b.offset_offset = dn.flags & 4 != 0;
         (b, ok)
+    }
+
+    /// The stop of a reader of the dimension data of a `DCM2_renormalise_d_node` that reads the data of the d node.
+    /// O(log n) in the renormalised d nodes.
+    ///
+    /// The class overrides slot 170 (`compute_dimension_data`, 0x401180): the data of the d node if +320 is set, else
+    /// of its partner (+312) if the partner has +320, else of the d node. For the first two cases, without bit 2 of
+    /// d node +296, `DCM2_g_g_root` (0x613cd0) on the first bond of that d node writes its roots first. The class also
+    /// overrides slot 156 (`effective_value`, 0x403ae0): the own value (+336) with the byte +344, else
+    /// `DCM2_dm_measured_value` between the ends of the partner (or of the d node, if only the d node has +320).
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 538): the five pairs (90, 89), (82, 81), (75, 74), (70, 69),
+    /// and (66, 65), with +344 = 0 and bit 2 of +296 clear. `DCM2_dynamic_root_update` (from `reset_for_compute` at
+    /// abort 2750 and from `compute_node`) and `load_into_bond` (from `DCM2_rigid_set_g_compute` at abort 2789) call
+    /// slot 170. At abort 2795 the DISTANCE cn 65 (+320 = 0) gives the target of the point cn 5: the measured
+    /// distance of the ends cn 24 and cn 25 of cn 66. With the data of cn 65 (the value 0), the port moved the point
+    /// onto cn 9.
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node (task B.4).
+    pub(crate) fn stop_at_renormalised_data(&self, d: Id<DNode>, reader: &str) {
+        assert!(
+            !self.split_nodes.renormalised.contains_key(&d),
+            "DCM2_renormalise_d_node::compute_dimension_data (0x401180, slot 170) and effective_value (0x403ae0, slot \
+             156) in {reader} come with task B.4"
+        );
     }
 
     /// `directed_vector(order)` (d node slot 157) of `d`, which `load_into_bond` writes into the bond data +96 with
