@@ -274,7 +274,67 @@ impl Parametrics for PortApp {
     }
 }
 
-impl Offsets for PortApp {}
+impl Offsets for PortApp {
+    fn offset_orientation(&self, offset: AppPtr, parent: AppPtr) -> ffi::DCM_offset_side {
+        let none = ffi::DCM_offset_side(0);
+        self.callback(
+            "offset_orientation",
+            || none,
+            none,
+            |state| {
+                let pointers = [offset.as_raw().cast_const(), parent.as_raw().cast_const()];
+                let (_, spec) = crate::parametric::offset_of(&state.model, pointers, "offset_orientation")?;
+                let side = spec
+                    .side
+                    .resolve_int("DCM_offset_side")
+                    .map_err(|error| error.to_string())?;
+                let args = vec![state.pointer(offset), state.pointer(parent)];
+                Ok((
+                    (args, Vec::new(), Some(Value::Int(side.into()))),
+                    ffi::DCM_offset_side(side),
+                ))
+            },
+        )
+    }
+
+    fn offset_distance(&self, offset: AppPtr, parent: AppPtr) -> f64 {
+        self.callback(
+            "offset_distance",
+            || 0.0,
+            0.0,
+            |state| {
+                let pointers = [offset.as_raw().cast_const(), parent.as_raw().cast_const()];
+                let (_, spec) = crate::parametric::offset_of(&state.model, pointers, "offset_distance")?;
+                let distance = spec.distance;
+                let args = vec![state.pointer(offset), state.pointer(parent)];
+                Ok(((args, Vec::new(), Some(Value::F64(distance.into()))), distance))
+            },
+        )
+    }
+
+    fn update_offset_data(&self, offset: AppPtr, parent: AppPtr, side: ffi::DCM_offset_side, distance: f64, n: i32) {
+        self.callback(
+            "update_offset_data",
+            || (),
+            (),
+            |state| {
+                let pointers = [offset.as_raw().cast_const(), parent.as_raw().cast_const()];
+                let (id, _) = crate::parametric::offset_of(&state.model, pointers, "update_offset_data")?;
+                if let Shape::Offset(spec) = state.model.shape_mut(id)? {
+                    spec.side = crate::scenario::EnumValue::Int(side.0.into());
+                    spec.distance = distance;
+                }
+                let mut args = vec![state.pointer(offset), state.pointer(parent)];
+                args.extend([
+                    Value::Int(side.0.into()),
+                    Value::F64(distance.into()),
+                    Value::Int(n.into()),
+                ]);
+                Ok(((args, Vec::new(), None), ()))
+            },
+        );
+    }
+}
 
 #[cfg(test)]
 mod tests {

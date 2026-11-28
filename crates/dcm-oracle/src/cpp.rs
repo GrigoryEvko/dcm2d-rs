@@ -345,6 +345,7 @@ impl DcmApi {
             add_pattern_2d: method!(library, c"_ZN16dimension_system14add_pattern_2dEPvP6g_nodeS2_"),
             add_relative_transform: method!(library, c"_ZN16dimension_system22add_relative_transformEPv"),
             add_copy_g: method!(library, c"_ZN16dimension_system10add_copy_gEPvP6g_node"),
+            add_offset_g: method!(library, c"_ZN16dimension_system12add_offset_gEPvP6g_node"),
             constraint_balance: method!(library, c"_ZN16dimension_system18constraint_balanceEPiS0_S0_"),
             add_spline_g: method!(
                 library,

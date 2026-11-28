@@ -963,12 +963,7 @@ impl Play<'_> {
             );
             return;
         };
-        if self.stop_at_stubs && calls::is_capi_stub(function) {
-            push(Entry::Error {
-                context: OP.to_owned(),
-                text: format!("{}. The runner stops before the call", calls::stub_cause(function)),
-            });
-            self.stopped = true;
+        if self.stop_before_stub(OP, function) {
             return;
         }
         let Some(address) = self.calls.get(function) else {
@@ -1020,6 +1015,20 @@ impl Play<'_> {
         }
     }
 
+    /// Stop the run before a call of `function` in the step `op`, if the runner stops at stubs and `function` is a stub
+    /// of `dcm-capi`, and return `true`. The stub stops the process, thus the C path and the C++ path do not call it.
+    fn stop_before_stub(&mut self, op: &str, function: &str) -> bool {
+        if !(self.stop_at_stubs && calls::is_capi_stub(function)) {
+            return false;
+        }
+        push(Entry::Error {
+            context: op.to_owned(),
+            text: format!("{}. The runner stops before the call", calls::stub_cause(function)),
+        });
+        self.stopped = true;
+        true
+    }
+
     /// Add the node `id`: a geometry, or a dimension on one, two, three, or four geometries.
     fn add(&mut self, id: u32) {
         let api = self.api;
@@ -1039,6 +1048,19 @@ impl Play<'_> {
                     self.nodes.insert(id, NodePtr::G(node));
                 }
                 return;
+            }
+            Some(Node::Geometry(Shape::Offset(offset))) => {
+                let Some(parent) = self.g_node(offset.parent, "add") else {
+                    return;
+                };
+                if self.stop_before_stub("add", "DCM_add_offset_g") {
+                    return;
+                }
+                let args = vec![Value::App(id), pointer_value(parent.cast())];
+                NodePtr::G(self.call("DCM_add_offset_g", args, || {
+                    // SAFETY: `ds` is active, `parent` is an active g node of it, and the application pointer is opaque.
+                    unsafe { (api.add_offset_g)(ds, app, parent) }
+                }))
             }
             Some(Node::Geometry(_)) => NodePtr::G(self.call("DCM_add_g", vec![Value::App(id)], || {
                 // SAFETY: `ds` is active, and the application pointer is opaque to the library.

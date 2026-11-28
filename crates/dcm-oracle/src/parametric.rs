@@ -92,6 +92,25 @@ pub struct ExtensionSpec {
     pub parameters: [f64; 2],
 }
 
+/// An offset curve (`DCM_add_offset_g`) of a different curve of the scenario: the answers of `offset_distance` and
+/// `offset_orientation`. `update_offset_data` writes the new side and distance into it.
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct OffsetSpec {
+    /// The id of the curve of the offset: an ellipse, a spline, or a parametric curve that comes before the offset
+    pub parent: u32,
+    /// The distance of the offset from its curve
+    pub distance: f64,
+    /// The `DCM_offset_side` of the offset
+    #[serde(default = "left_side")]
+    pub side: EnumValue,
+}
+
+/// The default of [`OffsetSpec::side`].
+fn left_side() -> EnumValue {
+    EnumValue::Name("DCM_OFFSET_LEFT".to_owned())
+}
+
 /// The point and the first two derivatives of a curve at one parameter.
 pub type CurveValues = [[f64; 2]; 3];
 
@@ -272,6 +291,28 @@ pub fn regenerate(model: &mut crate::model::Model, id: u32) -> Result<(), String
 /// If `id` is not a parametric curve.
 pub fn undo_regenerate(model: &mut crate::model::Model, id: u32) -> Result<bool, String> {
     Ok(curve_mut(model, id)?.undo_regenerate())
+}
+
+/// Return the id and the data of the offset curve among the two application pointers of an offset callback: the first
+/// pointer that is an offset curve of the model. The library gives the offset first and its curve second (measured in
+/// `cb_offset_ellipse`). O(1).
+///
+/// # Errors
+///
+/// If no pointer is an offset curve of the model.
+pub fn offset_of<'a>(
+    model: &'a crate::model::Model,
+    pointers: [*const std::ffi::c_void; 2],
+    name: &str,
+) -> Result<(u32, &'a OffsetSpec), String> {
+    pointers
+        .into_iter()
+        .filter_map(crate::model::app_id)
+        .find_map(|id| match model.shape(id) {
+            Ok(crate::scenario::Shape::Offset(offset)) => Some((id, offset)),
+            _ => None,
+        })
+        .ok_or_else(|| format!("{name} got no application pointer of an offset curve"))
 }
 
 /// Return the curve `id` of the model.

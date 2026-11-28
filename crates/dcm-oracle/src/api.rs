@@ -168,6 +168,8 @@ api_table! {
         fn(*mut ffi::dimension_system, *mut c_void) -> *mut ffi::g_node;
     /// `DCM_add_copy_g(ds, app_ptr, g)`: a copy of the geometry `g`
     add_copy_g = c"DCM_add_copy_g": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node) -> *mut ffi::g_node;
+    /// `DCM_add_offset_g(ds, app_ptr, g)`: an offset curve of the curve `g`
+    add_offset_g = c"DCM_add_offset_g": fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::g_node) -> *mut ffi::g_node;
     /// `DCM_constraint_balance(ds, &n1, &n2, &n3)`: the freedoms, the constraints, and the rigid freedoms
     constraint_balance = c"DCM_constraint_balance": fn(
         *mut ffi::dimension_system,

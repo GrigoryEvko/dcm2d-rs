@@ -37,6 +37,8 @@ macro_rules! for_each_scenario {
             c8_polygon,
             c8_radius_drag,
             c8_rectangle,
+            cb_offset_ellipse,
+            cb_offset_inside,
             cb_parametric_closed,
             cb_parametric_extensions,
             cb_parametric_open,

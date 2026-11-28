@@ -32,6 +32,7 @@ use crate::log::{Entry, Value};
 use crate::model::{Model, app_id};
 use crate::scenario::{Profile, Shape};
 
+mod offset;
 mod parametric;
 
 unsafe extern "C" {
@@ -379,6 +380,7 @@ unsafe extern "C" fn g_identify(pointer: *mut c_void) -> ffi::DCM_g_type {
             Shape::Ellipse { .. } => ffi::DCM_g_type::DCM_ELLIPSE,
             Shape::Spline(_) => ffi::DCM_g_type::DCM_SPLINE,
             Shape::Parametric(_) => ffi::DCM_g_type::DCM_PARAMETRIC,
+            Shape::Offset(_) => return Err(format!("app#{id} is an offset curve, which has no g_identify")),
         };
         Ok((
             Record::args(vec![Value::App(id)]).result(Value::Int(kind.0.into())),
@@ -1942,6 +1944,22 @@ pub const CALLBACKS: &[CallbackInfo] = &[
         name: "spline_changed",
         optional: true,
         install: |t| t.spline_changed = Some(spline_changed),
+    },
+    // The offset curves (fields 87 to 89): refer to `frustum/offset.rs`.
+    CallbackInfo {
+        name: "offset_orientation",
+        optional: true,
+        install: |t| t.offset_orientation = Some(offset::offset_orientation),
+    },
+    CallbackInfo {
+        name: "offset_distance",
+        optional: true,
+        install: |t| t.offset_distance = Some(offset::offset_distance),
+    },
+    CallbackInfo {
+        name: "update_offset_data",
+        optional: true,
+        install: |t| t.update_offset_data = Some(offset::update_offset_data),
     },
     CallbackInfo {
         name: "variable_start_value",
