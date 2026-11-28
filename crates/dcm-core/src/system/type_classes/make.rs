@@ -544,13 +544,13 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node_list::update_type_classes(false, true)` (0x27e4f0). O(d) for d d nodes, plus slot 210.
     ///
     /// For each d node from the head: slot 263 (`within_set`) is `false` in a partition with no set (a set marks the
-    /// tables in [`Self::create_new_type_classes_of_list`]). `DCM2_d_node::a_trans_only_line_bond` (0x412c30) is
-    /// `false` in the port, thus no d node goes to the next node for a drag: the d node must be the translation-only
-    /// line bond (`DCM2_g_node::trans_only_line_bond(true)`, 0x42fe00) of its dragged first geometry, or of the
-    /// dragged original set of that geometry (`my_original_set`, 0x5e3d20). The bond is a PARALLEL of the
-    /// translation-only line of the drag data (+328 → +24), and only `make_trans_only_line` (0x4325c0) writes that
-    /// line: the port stops there ([`Self::prepare_drag_nodes`], task K.5). The port has no set
-    /// ([`Self::my_set`]). Measured with `gdb`: 0x412c30 gives 0 in each of its calls in `cad_3089_30` (19 calls),
+    /// tables in [`Self::create_new_type_classes_of_list`]). A d node for which
+    /// [`Self::a_trans_only_line_bond`] (0x412c30) gives `true` goes to the next node: the d node is the
+    /// translation-only line bond (`DCM2_g_node::trans_only_line_bond(true)`, 0x42fe00) of its dragged first
+    /// geometry, or of the dragged original set of that geometry (`my_original_set`, 0x5e3d20). The bond is a PARALLEL
+    /// of the translation-only line of the drag data (+328 → +24), which only `make_trans_only_line` (0x4325c0)
+    /// writes. The port has no set ([`Self::my_set`]). Measured with `gdb`: 0x412c30 gives 0 in each of its calls in
+    /// `cad_3089_30` (19 calls),
     /// `cad_2088_30` (252), `cad_1981_30` (49), `cad_10488_30` (40), `c8_fillet` (18), `c8_polygon` (52),
     /// `c8_over_defined` (17), and `j3_c8_drag_journal` (12). A passive d node (the two bonds +52 = 1) and a resolved
     /// d node (`DCM2_s_node::resolved`, 0x9d6ff0) go to the next node. The others get slot 210
@@ -558,7 +558,10 @@ impl<F: Application> System<F> {
     pub fn update_type_classes_of_d_list(&mut self, p: Id<Partition>, list: Id<NodeList<DNode>>) {
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let [h1, h2] = self.d_nodes[d].bonds;
-            if (self.bonds[h1].passive && self.bonds[h2].passive) || self.d_resolved(d) {
+            if self.a_trans_only_line_bond(d)
+                || (self.bonds[h1].passive && self.bonds[h2].passive)
+                || self.d_resolved(d)
+            {
                 continue;
             }
             self.update_type_classes_of_d(p, d);

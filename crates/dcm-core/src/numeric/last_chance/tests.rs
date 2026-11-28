@@ -203,9 +203,7 @@ fn a_dragged_root_stops() {
         kind: 0,
         status: 1,
         position: d3u::geom::Vec2::new(0.0, 0.0),
-        partner: None,
-        splittable: 0,
-        pos_only_allowed: false,
+        ..crate::system::drag_plan::DragData::NEW
     });
     let mut lc = LastChance::new(c);
     let _ = s.enter_lc_subdiag(c, &mut lc, true);

@@ -32,6 +32,7 @@ pub mod drag_compute;
 pub mod drag_partner;
 pub mod drag_plan;
 pub mod drag_radius;
+pub mod drag_trans_only;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;

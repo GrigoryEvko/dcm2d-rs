@@ -59,9 +59,10 @@ const CIRCLE_TYPE_BITS: u32 = 0x404;
 
 /// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
 ///
-/// The constructor writes the type 9, the status 0, and zero into the other fields. Only `make_drag_partner`
-/// (0x432c20) of a line writes the drag partner (refer to `drag_partner`). The translation-only line (+24) and the
-/// rotating line (+40) stay null. `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
+/// The constructor writes the type 9, the status 0, and zero into the other fields. `make_drag_partner` (0x432c20)
+/// writes the drag partner (refer to `drag_partner`), and `make_trans_only_line` (0x4325c0) writes the
+/// translation-only line (+24, refer to `drag_trans_only`). The rotating line (+40) stays null.
+/// `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DragData {
     /// The drag type (+0)
@@ -77,6 +78,12 @@ pub struct DragData {
     pub splittable: i32,
     /// The byte +49: `DCM2_g_node::set_pos_only_allowed` (0x42de80) writes it. The reader is not known.
     pub pos_only_allowed: bool,
+    /// The translation-only line (+24): `make_trans_only_line` (0x4325c0) writes it, and
+    /// `DCM2_g_node::drag_trans_only_line` (0x42de20) reads it
+    pub trans_only: Option<Id<GNode>>,
+    /// The fixed set (+32): `make_trans_only_line` (0x4325c0) writes the result of `fixed_set(3, true)` there when
+    /// that result is not null. The reader is not known.
+    pub fixed_set: Option<Id<GNode>>,
 }
 
 impl DragData {
@@ -88,6 +95,8 @@ impl DragData {
         partner: None,
         splittable: 0,
         pos_only_allowed: false,
+        trans_only: None,
+        fixed_set: None,
     };
 }
 
@@ -316,23 +325,29 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::prepare_drag(type, status)` (0x432920) on each dragged node: step 2 of `prepare_for_resolve`
     /// (0x64eaf0) with the status `2 − byte +2592`. O(n) in the drags.
     ///
-    /// The node gets the drag status. A translation drag (type 1) of a geometry with angular freedoms whose global
-    /// fixed state is 2 makes a translation-only line (`make_trans_only_line`). The other types change nothing more.
+    /// The node gets the drag status. A translation drag (type 1) of a geometry with angular freedoms (slot 83) whose
+    /// global fixed state is 2 makes a translation-only line ([`Self::make_trans_only_line`] with `(false, false)`),
+    /// if the node has no set or its set is not fixed (+140 of the set is not 0). The other types change nothing
+    /// more.
     ///
     /// # Panics
     ///
-    /// For the translation drag of a line (`make_trans_only_line`, task K.5): [`Self::general_drag`] gives `false`
-    /// for the type 1 of a geometry with angular freedoms.
+    /// Where [`Self::make_trans_only_line`] panics.
     pub fn prepare_drag_nodes(&mut self, p: Id<Partition>) {
         let status = 2 - i32::from(self.partitions[p].drag_a8);
         let arrays = &self.partitions[p].drag_arrays;
         let pairs: Vec<(Id<GNode>, i32)> = arrays.nodes.iter().copied().zip(arrays.types.iter().copied()).collect();
         for (g, kind) in pairs {
             self.set_drag_status(g, status);
-            assert!(
-                kind != DRAG_TRANSLATION || self.general_drag(g, kind),
-                "make_trans_only_line in DCM2_g_node::prepare_drag (0x432920) comes with task K.5"
-            );
+            let translation = kind == DRAG_TRANSLATION && angular_freedoms(self.geometry(g).kind.0) > 0;
+            if translation
+                && self.global_fixed_state(g) == 2
+                && self
+                    .my_set(g)
+                    .is_none_or(|set| self.g_nodes[set].fixed != FixedState::FIXED)
+            {
+                self.make_trans_only_line(g, false, false);
+            }
         }
     }
 
@@ -354,14 +369,14 @@ impl<F: Application> System<F> {
     /// A node with a type bit of 0xA703800 does not change. A node that cannot move (slot 94, `unmovable`) gets the
     /// drag status 4. Else the status 3 and the switch on the drag type: for the types 0 and 1 with no angular freedom
     /// (slot 83), [`Self::set_drag_position`]. For the type 0 with angular freedoms, [`Self::set_drag_rotate`]. For
-    /// the type 2, [`Self::set_drag_radius`] and the bit 0x800000 of +488. The temporary view mode 0 of the original
-    /// changes the view only with the manager globals byte +19, which the mode 0 does not set.
+    /// the type 1 with angular freedoms, [`Self::set_drag_translate`]. For the type 2, [`Self::set_drag_radius`] and
+    /// the bit 0x800000 of +488. The temporary view mode 0 of the original changes the view only with the manager
+    /// globals byte +19, which the mode 0 does not set.
     ///
     /// # Panics
     ///
-    /// For a drag type other than 0, 1, and 2, and for the type 1 with angular freedoms (`set_drag_translate`,
-    /// 0x433e70, task K.5). Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`], and
-    /// [`Self::set_drag_radius`] panic.
+    /// For a drag type other than 0, 1, and 2. Also where [`Self::set_drag_position`], [`Self::set_drag_rotate`],
+    /// [`Self::set_drag_translate`], and [`Self::set_drag_radius`] panic.
     pub fn apply_drag(&mut self, g: Id<GNode>, kind: i32) {
         if self.geometry(g).is_not_geometry() {
             return;
@@ -375,7 +390,7 @@ impl<F: Application> System<F> {
         match kind {
             DRAG_GENERAL | DRAG_TRANSLATION if !angular => self.set_drag_position(g, kind),
             DRAG_GENERAL => self.set_drag_rotate(g),
-            DRAG_TRANSLATION => panic!("set_drag_translate (0x433e70) in apply_drag (0x433fe0) comes with task K.5"),
+            DRAG_TRANSLATION => self.set_drag_translate(g),
             DRAG_RADIUS => {
                 self.set_drag_radius(g, kind);
                 self.g_nodes[g].flags |= G_DRAG_VALUE;
@@ -442,7 +457,8 @@ impl<F: Application> System<F> {
     /// 1, or 2.
     ///
     /// A node with the drag status 4 gives 0. Else the switch on the geometry type: a point gets
-    /// `unfix_point_position`. A line with a drag type other than 1 and 9 gets `unfix_line_rotate`. A circle (the
+    /// `unfix_point_position`. A line with the drag type 1 gets [`Self::unfix_line_translate`], and with a drag type
+    /// other than 1 and 9 `unfix_line_rotate`. A circle (the
     /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
     /// 8 [`Self::unfix_circle_position`] with `last`. Slot 92 (`update_unmovable_status`) at the end changes nothing
     /// for a node of a partition list.
@@ -456,7 +472,8 @@ impl<F: Application> System<F> {
         }
         match (self.geometry(g).kind.0, kind) {
             (0, _) => self.unfix_point_position(g, last, unknown),
-            (1, k) if k != DRAG_TRANSLATION && k != 9 => self.unfix_line_rotate(g, unknown),
+            (1, DRAG_TRANSLATION) => self.unfix_line_translate(g, unknown),
+            (1, k) if k != 9 => self.unfix_line_rotate(g, unknown),
             (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
             (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
             (geometry_kind, _) => panic!(
@@ -647,28 +664,36 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::reset_drag(type)` (0x42ff00) for the drag types 0, 1, 8, and 9 (`type & ~9` is 0) and a node with
-    /// no drag partner: the abort path of `drag` (0x438850). O(1).
+    /// `DCM2_g_node::reset_drag(type)` (0x42ff00) for the drag types 0, 1, and 9: the abort path of `drag` (0x438850).
+    /// O(b) in the active bonds of the drag partner and of the translation-only line.
     ///
     /// A node with the status 3 and the fixed state 0 becomes free (`set_fixed_state(2, 0)`). A node with the status 3
-    /// or 4 then gets the status 5. `reset_drag_children` acts only on the split children, which the port does not
-    /// have.
+    /// that is not fixed: each active bond of the drag partner, then of the translation-only line, gets
+    /// `DCM2_d_node::make_passive` (0x4077b0). The port has no rotating line, which the original walks two times. A
+    /// node with the status 3 or 4 then gets the status 5. `reset_drag_children` acts only on the split children,
+    /// which the port does not have.
     ///
     /// # Panics
     ///
-    /// For the status 3 of a node that is not fixed: the passive bonds of the drag partner come with task K.5.
+    /// For the status 3 with a drag type other than 0, 1, and 9: the radius bonds of the types 2, 3, 4, and 8 come
+    /// with task K.5.
     pub fn reset_drag(&mut self, g: Id<GNode>, kind: i32) {
         let status = self.drag_status(g);
         if status == DRAG_APPLIED {
             assert!(
-                kind & !9 == 0,
+                matches!(kind, 0 | 1 | 9),
                 "reset_drag (0x42ff00) of the drag type {kind} comes with task K.5"
             );
-            assert!(
-                self.g_nodes[g].fixed == FixedState::FIXED,
-                "reset_drag (0x42ff00) of a node with a drag partner comes with task K.5"
-            );
-            self.set_fixed_state(g, FixedState::FREE, 0);
+            if self.g_nodes[g].fixed == FixedState::FIXED {
+                self.set_fixed_state(g, FixedState::FREE, 0);
+            } else {
+                let helpers = [self.drag_partner(g), self.drag_trans_only_line(g)];
+                for helper in helpers.into_iter().flatten() {
+                    for h in self.active_bonds(helper) {
+                        self.make_passive(self.bonds[h].d_node);
+                    }
+                }
+            }
         }
         if matches!(self.drag_status(g), DRAG_APPLIED | DRAG_NOT_APPLIED) {
             self.set_drag_status(g, DRAG_RESET);
@@ -843,13 +868,21 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_drag_translate (0x433e70)")]
-    fn the_translation_of_a_line_stops_in_apply_drag() {
+    fn the_translation_of_a_line_gets_a_partner_and_keeps_the_line_free() {
         let (mut s, _) = system();
         s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
         let line = s.add_g(AppPtr::from_addr(3)).expect("a line");
-        s.init_drag(line, DRAG_TRANSLATION);
+        let p = s.partition_of(line);
+        let drag = Drag {
+            transformation: DRAG_TRANSLATION,
+            ..drag(line, 1.0)
+        };
+        s.prepare_drag(p, &[drag], 5);
+        s.prepare_drag_nodes(p);
+        assert!(s.drag_trans_only_line(line).is_some());
         s.apply_drag(line, DRAG_TRANSLATION);
+        assert_eq!(s.g_nodes[line].fixed, FixedState::FREE);
+        assert!(s.drag_partner(line).is_some());
     }
 
     #[test]
