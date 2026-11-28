@@ -388,6 +388,7 @@ impl<F: Application> System<F> {
     }
 
     /// `set_dimension_properties()` (slot 41, 0x406850): the flag bits that select the query callbacks.
+    ///
     pub(crate) fn set_dimension_properties(&mut self, d: Id<DNode>) {
         let (k1, k2) = self.end_kinds(d);
         let t = self.d_nodes[d].kind.0;
@@ -571,8 +572,23 @@ impl<F: Application> System<F> {
                 );
                 self.data_mut(v).alignments[0] = 0;
             } else if f & flags::READ_PP_ALIGNMENT != 0 {
+                let circular = matches!(v, VNode::D(d) if self.patterned_d(d).is_some_and(|x| x.circular));
                 let filtered = if t == 9 {
                     self.symmetry_alignment_of(ad, f)
+                } else if circular {
+                    // `DCM2_frustum_wrapper::dimension_alignment` (0x55d590): slot 5 of the data is
+                    // `is_circular_pattern` (0x388f20, the byte +148 of a `DCM2_patterned_dimension_data`, and 0 in the
+                    // base 0x3124e0). For a circular pattern the wrapper asks slot 95 of the frustum (+760,
+                    // `circular_pattern_alignment`) with the dimension. A result that is not 1 thru 3 gives 0.
+                    // Measured in the record of `x2_comsol_pattern`: the d nodes of the linear patterns ask
+                    // `dimension_alignment`, and the d node 143 of a circular pattern asks no callback.
+                    assert!(
+                        f & flags::VALUE_ARGUMENT == 0,
+                        "the alignment of a patterned dimension from the object at manager globals +344 (slot 87, \
+                         0x55d590) comes with task B.4"
+                    );
+                    let a = self.app.circular_pattern_alignment(ad).0;
+                    if (1..=3).contains(&a) { a } else { 0 }
                 } else {
                     let a = self.app.dimension_alignment(ad).0;
                     match t {

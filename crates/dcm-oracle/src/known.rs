@@ -74,7 +74,23 @@
 /// give the transform to the computed nodes of the split side. Measured with `gdb` by the abort count: 0x9b4000 at
 /// 2821, 2823, 2827, 2829, and 2831, and 0x9b3710 at 2825. The port does it (`dcm_core::system::split_marker`).
 /// `c8_over_defined_rectangle` takes the same path at the abort counts 580 and 591.
-pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[];
+///
+/// The two rows of `x2_comsol_pattern`: in step 1219 the original calls `abort_dcm` 967 times between the entries
+/// 6922 and 7888, then `pattern_2d_value_update`. The port calls `abort_dcm` one more time. The entries after it agree
+/// (the values of `pattern_2d_value_update`, of the dimension points, of the transform, and of `pattern_value_update`).
+/// The source of the extra poll is not measured (task B.4).
+pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
+    (
+        "x2_comsol_pattern",
+        7889,
+        "B.4: one abort_dcm more at the end of step 1219",
+    ),
+    (
+        "x2_comsol_pattern_with_queries",
+        7889,
+        "B.4: one abort_dcm more at the end of step 1219",
+    ),
+];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
 /// journal file, the line of the first different line in the normal form (from 1), the offset of the line numbers

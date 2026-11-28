@@ -38,12 +38,11 @@ pub use self::dependants::{LcFlags, LcStacks};
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::{Partition, System};
 
-/// The type bits that are not a geometry (0xA703800): `wont_solve` gives `true` for a member with one of them.
-const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 /// The node status `RESOLVED` (11)
 const RESOLVED: i32 = 11;
 /// The geometry type 15 (a star): `d_towards_this` points a bond to it
@@ -711,37 +710,110 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_last_chance_subdiag::wont_solve(members, fixed)` (0x66f2f0): `true` if a numeric solve of the stacks
-    /// cannot do better than the construction. O(1).
+    /// cannot do better than the construction. O(b) in the bonds of the top member.
     ///
     /// A root for which slot 49 (`a_midstar_node`, the base 0x5e4600 gives null) is not null gives `false`. The roots
-    /// of the port are plain nodes ([`Self::lc_plain`]). A top member of the type 4, 5, 6, or 27 gives `false`. One
-    /// member that is a point or has a type bit of 0xA703800 gives `true`.
+    /// of the port are plain nodes ([`Self::lc_plain`]). A top member of the type 4, 5, 6, or 27 gives `false`. The
+    /// item 0 of a stack is its top, and the item 1 is the item under the top.
+    ///
+    /// - One member: `true` for a point or a type bit of 0xA703800. Else `true` if the two extensions of the geometry
+    ///   (slots 108 and 109) are null.
+    /// - More members: `false` if the seed of the subdiagram (+40) is not the root (+3680).
+    /// - Two members and no fixed support: `false` if a member has the type 13. `true` if a member is not a circle
+    ///   or an ellipse (the types 2 and 3), or has an active radius bond (the count +16 of the list +176 is more than
+    ///   0). Else the bonds of the top member to the other member that are not both passive (+52) and whose d node is
+    ///   a DISTANCE (+236 is 0) are counted, and the result is `true` if the count is not 2.
+    /// - Three nodes (three members, or two members and one fixed support): the pair is the top member and the item
+    ///   1 of the members, or the top fixed support. Each of the two must have a type of 2 or less, and a circle must
+    ///   be unmovable (slot 94), `lc_fixed`, or have a radius bond (the count +16 is not 0). Then the first bond of the
+    ///   top member to the other node that is not both passive, whose d node has no variable, and whose type is 0, 2,
+    ///   5, 6, or 7 gives the result: with a circle, `true` if the type is not 0, else `true`. Each other case gives
+    ///   `false`.
+    /// - Each other count gives `false`.
+    ///
+    /// The port makes no extension of a curve (`DCM_update_extensions` is a stub, and the slice has no callback of
+    /// the extension data), thus slots 108 and 109 give null for each type.
     ///
     /// # Panics
     ///
-    /// For no member, for two members or more, and for one member that is not a point with no type bit (geometry
-    /// slots 108 and 109): task N.6, part b.
+    /// For no member: the original reads the type of the null top item (`ds:0xd0`, 0x66f378), task N.6 (part b).
     #[must_use]
     pub(crate) fn lc_wont_solve(&self, lc: &LastChance) -> bool {
         let Some(&top) = lc.members.last() else {
-            not_ported("wont_solve with no member", 0x66_f2f0, "N.6 (part b)")
+            not_ported(
+                "wont_solve with no member (the read of the null top item)",
+                0x66_f378,
+                "N.6 (part b)",
+            )
         };
-        let geometry = self.geometry(top);
-        let kind = geometry.kind.0;
+        let kind_of = |g: Id<GNode>| self.geometry(g).kind.0;
+        let kind = kind_of(top);
         if (4..=6).contains(&kind) || kind == 27 {
             return false;
         }
-        if lc.members.len() == 1 {
-            if kind == 0 || geometry.type_bit & NOT_GEOMETRY_BITS != 0 {
+        let (members, fixed) = (lc.members.len(), lc.fixed.len());
+        if members == 1 {
+            // A point or a type bit of 0xA703800 gives `true`. Each other geometry also gives `true`, because its
+            // two extensions (slots 108 and 109) are null in the port.
+            return true;
+        }
+        if lc.sub.seed != lc.root {
+            return false;
+        }
+        let radius_bonds = |g: Id<GNode>| self.g_nodes[g].radius_bond_counts.0[0];
+        let both_passive = |h: Id<Bond>, pair: Id<Bond>| self.bonds[h].passive && self.bonds[pair].passive;
+        let bonds_to = |other: Id<GNode>| {
+            nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[top].bonds)
+                .into_iter()
+                .filter(move |&h| {
+                    let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                    self.bonds[pair].g_node == other && !both_passive(h, pair)
+                })
+        };
+        if members == 2 && fixed == 0 {
+            let other = lc.member_from_top(1);
+            let (ka, kb) = (kind, kind_of(other));
+            if ka == 13 || kb == 13 {
+                return false;
+            }
+            if !(2..=3).contains(&ka) || !(2..=3).contains(&kb) {
                 return true;
             }
-            not_ported(
-                "wont_solve of one member (geometry slots 108 and 109)",
-                0x66_f2f0,
-                "N.6 (part b)",
-            );
+            if radius_bonds(top) > 0 || radius_bonds(other) > 0 {
+                return true;
+            }
+            let distances = bonds_to(other)
+                .filter(|&h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::DISTANCE)
+                .count();
+            return distances != 2;
         }
-        not_ported("wont_solve of two members or more", 0x66_f2f0, "N.6 (part b)")
+        if members + fixed != 3 {
+            return false;
+        }
+        let other = if members == 2 {
+            *lc.fixed
+                .last()
+                .expect("two members and three nodes give one fixed support")
+        } else {
+            lc.member_from_top(1)
+        };
+        let (ka, kb) = (kind, kind_of(other));
+        let movable_circle =
+            |g: Id<GNode>, k: i32| k == 2 && !self.unmovable(g) && !self.lc_fixed(g) && radius_bonds(g) == 0;
+        if ka > 2 || kb > 2 || movable_circle(top, ka) || movable_circle(other, kb) {
+            return false;
+        }
+        for h in bonds_to(other) {
+            let d = self.bonds[h].d_node;
+            if self.dimension_has_variable(d) {
+                continue;
+            }
+            let t = self.d_nodes[d].kind.0;
+            if matches!(t, 0 | 2 | 5..=7) {
+                return if ka == 2 || kb == 2 { t != 0 } else { true };
+            }
+        }
+        false
     }
 
     /// Stop for a node of a class that the last chance of the port does not have. Each class with data in the node

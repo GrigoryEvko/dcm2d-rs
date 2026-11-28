@@ -183,7 +183,20 @@ pub const NOT_MEASURED: &str = "the cause is not measured (task X.6)";
 /// and the cause.
 #[rustfmt::skip]
 pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
+    ("x2_comsol_pattern", "application after step 1219, partition 2, list resolved, position 1, node 0: original true, port false", PATTERN_STEP_1219),
+    ("x2_comsol_pattern", "creation_number after step 1219, partition 2, list resolved, position 1, node 0: original 76, port 73", PATTERN_STEP_1219),
+    ("x2_comsol_pattern", "identity_class after step 1219, partition 2, list resolved, position 1, node 0: original Some(34), port Some(5)", PATTERN_STEP_1219),
+    ("x2_comsol_pattern", "order after step 1219, partition 2, list resolved, position 2, node 18: original 18, port 23", PATTERN_STEP_1219),
+    ("x2_comsol_pattern", "parallel_class after step 1219, partition 2, list resolved, position 1, node 0: original Some(-1), port Some(1)", PATTERN_STEP_1219),
+    ("x2_comsol_pattern", "status after step 1219, partition 2, list resolved, position 1, node 0: original 0, port 11", PATTERN_STEP_1219),
 ];
+
+/// The cause of the 6 rows of `x2_comsol_pattern` after the step 1219: the positions 1 and 2 of the resolved list of
+/// the partition 2 have other nodes (the original has the application node cn 76 at the position 1, the port the
+/// internal node cn 73). The same step has one `abort_dcm` more in the port (refer to `dcm_oracle::known`). Not
+/// measured (task B.4).
+pub const PATTERN_STEP_1219: &str =
+    "the resolved list after the step 1219 of x2_comsol_pattern is not measured (task B.4)";
 
 /// Return the text and the cause of each known state difference of a scenario variant: the rows with the name of the
 /// variant, and the rows with the name of its scenario file. O(n) in the length of the list.

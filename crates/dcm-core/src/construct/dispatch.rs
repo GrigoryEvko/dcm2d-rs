@@ -347,10 +347,11 @@ impl<'a> GeometrySolver<'a> {
     ///
     /// If the solver has no bond, and for the cases of other tasks in the table.
     pub fn compute_from_one(&mut self, t: &mut Transform2d) -> TStatus {
+        let apply = self.apply;
         let b = &mut self.bonds[0];
         b.convert_from_midpoint();
         if b.third.is_some() {
-            return super::three_ended::compute_from_one_three_ended(b, t);
+            return super::three_ended::compute_from_one_three_ended(b, t, apply);
         }
         if b.offset_offset {
             not_ported("DCM2_c_offset_offset", 0x76_9450, "B.3");
@@ -556,7 +557,8 @@ impl<'a> GeometrySolver<'a> {
     /// | 42 | `DCM2_t_1ax_1dx` gives 2 and does not change T, if one bond is an angle. Else 0 |
     /// | 28 | the same angle flags: 0 if A +144 is not 0, else 0 (`DCM2_t_2ds`) or `DCM2_t_2as` (task B.4). Different flags: `DCM2_t_1as_1ds` (task B.4) |
     /// | 3, 39 | 0 if the class-3 bond is not an angle, else `DCM2_t_1ax_1d` (task B.4) |
-    /// | 18, 19, 66, 79 | 0 if the class-1 bond is an angle, else the construction of task B.4 |
+    /// | 18, 66 | 0 if the class-5 bond is an angle, else `DCM2_t_1gp_1a` with the class-5 bond first ([`super::pattern_star::t_1gp_1a`]) |
+    /// | 19, 79 | 0 if the class-6 bond is an angle, else `DCM2_t_1np_1a` (task B.4) |
     /// | 70 | 0 unless the angle and distance bytes pair, else `DCM2_t_1ap_1cp` (task B.4) |
     /// | 9, 117 | `DCM2_t_1d_1mind` (0xb245a0) with the distance first ([`t_1d_1mind`]) |
     /// | 2, 26, 5, 65, 6, 78, 7, 91, 15, 27, 16, 40, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
@@ -600,7 +602,8 @@ impl<'a> GeometrySolver<'a> {
             16 | 40 => not_ported("DCM2_t_1x_1a", 0xb2_ce70, "B.4"),
             18 | 19 if bb.angle() => TStatus::Failed,
             66 | 79 if ba.angle() => TStatus::Failed,
-            18 | 66 => not_ported("DCM2_t_1gp_1a", 0x7b_ca10, "B.4"),
+            18 => super::pattern_star::t_1gp_1a(bb, ba, t),
+            66 => super::pattern_star::t_1gp_1a(ba, bb, t),
             19 | 79 => not_ported("DCM2_t_1np_1a", 0x7b_d630, "B.4"),
             20 | 92 => not_ported("DCM2_t_1rte_1a", 0x94_9e30, "B.4"),
             28 => {

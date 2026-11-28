@@ -320,13 +320,14 @@ fn a_last_chance_that_wont_solve_clears_the_byte_and_gives_false() {
 }
 
 #[test]
-#[should_panic(expected = "task N.6")]
-fn a_last_chance_on_a_line_stops_in_wont_solve() {
+fn a_last_chance_on_a_lone_line_wont_solve() {
+    // The two extensions of a line (geometry slots 108 and 109) are null, thus `wont_solve` gives `true`.
     let mut s = system();
     let a = add(&mut s, 1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
     let p = s.main;
     s.partitions[p].last_command = 1;
-    s.try_last_chance(p, a, [false, false, false]);
+    assert!(!s.try_last_chance(p, a, [false, false, false]));
+    assert!(s.app.take_log().iter().all(|line| !line.contains("abort")));
 }
 
 #[test]

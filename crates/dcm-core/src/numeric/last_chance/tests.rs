@@ -219,13 +219,27 @@ fn wont_solve_gives_true_for_one_point() {
     assert!(s.lc_wont_solve(&lc));
 }
 
+/// Two points give `true`, and a seed that is not the root gives `false`. Three nodes with a DISTANCE from the top
+/// member to the other node give `true`, and three nodes with no such bond give `false`.
 #[test]
-#[should_panic(expected = "wont_solve of two members or more (0x66f2f0) comes with task N.6")]
-fn wont_solve_of_two_members_stops() {
-    let (s, [a, _, c], _) = o4();
+fn wont_solve_of_more_members() {
+    let (s, [a, b, c], _) = o4();
     let mut lc = LastChance::new(c);
     lc.members.extend([a, c]);
-    let _ = s.lc_wont_solve(&lc);
+    assert!(s.lc_wont_solve(&lc), "two points");
+    lc.sub.seed = a;
+    assert!(!s.lc_wont_solve(&lc), "a seed that is not the root");
+    lc.sub.seed = c;
+    lc.fixed.push(b);
+    assert!(s.lc_wont_solve(&lc), "the DISTANCE from c to b");
+    let mut lc = LastChance::new(c);
+    lc.members.extend([b, a, c]);
+    assert!(s.lc_wont_solve(&lc), "the item 1 is a: the DISTANCE from c to a");
+    let mut lc = LastChance::new(b);
+    lc.members.extend([c, a, b]);
+    assert!(!s.lc_wont_solve(&lc), "no bond from b to a");
+    lc.members.push(c);
+    assert!(!s.lc_wont_solve(&lc), "four members");
 }
 
 #[test]
