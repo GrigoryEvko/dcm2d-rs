@@ -320,8 +320,13 @@ impl<F: Application> System<F> {
             return false;
         }
         self.rt_spider(p);
-        // `DCM2_prune_part_symmetries` (line 1915) comes after the seventh of the eight tests.
-        if self.abort_tests(7) {
+        // `DCM2_prune_implied_by_symmetry` (line 1863) comes after the first of the eight tests, and
+        // `DCM2_prune_part_symmetries` (line 1915) after the seventh.
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_prune_implied_by_symmetry(p, fixed_ne.list);
+        if self.abort_tests(6) {
             return false;
         }
         let _ = self.prune_part_symmetries(p);
@@ -444,6 +449,7 @@ impl<F: Application> System<F> {
         again(self.equal_para_imply(p))?;
         self.aborts(2)?;
         abort_if(self.self_symmetry_triangles(p, true))?;
+        again(self.symmetry_ladder_implies(p))?;
         self.aborts(1)?;
         again(self.constraints_implied_by_pin(p))?;
         // `DCM2_imply_spline_control_constraints(unknown_list, system_dimension_list, false)` (line 1061) comes after

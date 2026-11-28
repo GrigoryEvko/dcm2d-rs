@@ -1256,7 +1256,8 @@ impl<F: Application> System<F> {
     /// Each support with no bit 1 in d node +296 adds the t status of its partner to the status of the supports.
     /// A support of a positioning type goes to the list of the dispatch. A fifth one gives 0 with no
     /// `adjust_compute`. The dispatch counts are 1 (`DCM2_g_g_compute`) and 2 (`DCM2_g_g_g_compute`). The result is
-    /// the worse of the dispatch and the status of the supports.
+    /// the worse of the dispatch and the status of the supports. Three positioning bonds go to `DCM2_g_g_g_g_compute`
+    /// ([`Self::g_g_g_g_compute`]).
     ///
     /// `adjust_compute` (0x266750) moves a node to a pattern centre. A plain node has no pattern.
     ///
@@ -1269,8 +1270,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the radius types 44, 45, and 75 (task B.3), the type 71 (task B.3), and for three or four positioning
-    /// bonds (tasks G.7 and B.3).
+    /// For the radius types 44, 45, and 75 (task B.3), the type 71 (task B.3), for four positioning bonds
+    /// (`DCM2_5g_compute`, 0x561800, task G.7), and where [`Self::g_g_g_g_compute`] panics.
     pub fn compute_root(&mut self, g: Id<GNode>, supports: &[Id<Bond>], prop: bool) -> TStatus {
         let not_variable_circle = !self.a_variable_circle(g);
         let mut partners = TStatus::Exact;
@@ -1321,7 +1322,8 @@ impl<F: Application> System<F> {
             [] => TStatus::Exact,
             [h] => self.g_g_compute(h, prop, not_variable_circle),
             [h1, h2] => self.g_g_g_compute(h1, h2, prop, not_variable_circle),
-            _ => not_ported("DCM2_g_g_g_g_compute and DCM2_5g_compute", 0x56_1610, "G.7"),
+            [h1, h2, h3] => self.g_g_g_g_compute([h1, h2, h3], prop),
+            _ => not_ported("DCM2_5g_compute", 0x56_1800, "G.7"),
         };
         r.worse(supports_status)
     }
