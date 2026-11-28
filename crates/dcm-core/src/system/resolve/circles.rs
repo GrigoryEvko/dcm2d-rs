@@ -673,7 +673,7 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the root of a node with 3 support bonds")]
+    #[should_panic(expected = "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type 2")]
     fn update_ambiguous_roots_needs_the_root_of_three_bonds() {
         let (mut s, c) = circle_with_bonds(3);
         s.g_nodes[c].root_number = 0x201;

@@ -1592,7 +1592,7 @@ impl<F: Application> System<F> {
         if !keep {
             self.clear_undo_for_dynamic(stack);
         }
-        self.resolve_coupled_equal_distances(stack);
+        self.resolve_coupled_equal_distances_in(p, stack, unknown);
         let resolved = self.partitions[p].resolved;
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(resolved), None);
         let partition = &mut self.partitions[p];
@@ -1764,7 +1764,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For 3 or 4 support bonds: `DCM2_g_g_g_g_root` and `DCM2_5g_root` come with tasks G.6 and G.7. For an
+    /// For 4 support bonds: `DCM2_5g_root` comes with tasks G.6 and G.7. For 3 support bonds: where
+    /// [`Self::g_g_g_g_root_keep`] panics. For an
     /// `allowed` value other than 0 and 2: no caller of the slice gives it.
     pub fn calculate_roots(&mut self, g: Id<GNode>, allowed: i32) -> bool {
         self.calculate_roots_keep(g, allowed, None)
@@ -1798,8 +1799,9 @@ impl<F: Application> System<F> {
             _ if kept.len() > 4 || (kept.len() > 2 && self.g_nodes[g].resolvable_type == 31) => -1,
             [h] => self.g_g_root_keep(h, keep),
             [h1, h2] => self.g_g_g_root_keep(h1, h2, keep),
+            [h1, h2, h3] => self.g_g_g_g_root_keep([h1, h2, h3], keep),
             _ => panic!(
-                "the root of a node with {} support bonds (DCM2_g_g_g_g_root, DCM2_5g_root) comes with tasks G.6 and G.7",
+                "the root of a node with {} support bonds (DCM2_5g_root) comes with tasks G.6 and G.7",
                 kept.len()
             ),
         };

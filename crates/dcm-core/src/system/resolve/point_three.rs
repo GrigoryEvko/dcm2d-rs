@@ -9,13 +9,16 @@
 //! `line_through_points(cn 6, cn 4)` gives the line cn 5, which is not perpendicular to the line cn 5. The levels
 //! of P3 are 2, 2, 1, 1, 1, and 1.
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::{End, ResolvingUtil, not_in_slice};
 use crate::construct::bond::BondData;
 use crate::construct::midstar::make_midstar_axis;
+use crate::construct::points_lines::two_bonds::r_2d;
 use crate::construct::s_index::singular_index;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::nodes::{Bond, GNode};
@@ -112,7 +115,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an equal size with identicals: task B.4.
-    fn equal_size_util_counts(&self, size: Id<GNode>) -> EqualSizeCounts {
+    pub(crate) fn equal_size_util_counts(&self, size: Id<GNode>) -> EqualSizeCounts {
         let identical = self
             .active_bonds(size)
             .iter()
@@ -260,17 +263,142 @@ impl<F: Application> System<F> {
         let (second, _) = self.load_into_bond(c, true);
         singular_index(&first, &second).value
     }
+
+    /// `DCM2_resolving_util::two_equal_d_plus_one(&a, &b, &c)` (0x924580) of a util with the three bonds `array`,
+    /// from the index 0. The result is the split ([`Self::split_equal_plus_one`]) if the original gives 1: a, b, and
+    /// c are not null, the class numbers (`class_number`, 0x40b820) of the d nodes of a and b are equal, the partners
+    /// of a and b are two different points, and the partner of c has the geometry type 0, 1, 2, or 12. O(1).
+    pub(crate) fn two_equal_d_plus_one(&self, array: [Id<Bond>; 3]) -> Option<EqualPlusOne> {
+        let split = self.split_equal_plus_one(array);
+        let (a, b, c) = (split.first?, split.second?, split.other?);
+        if self.class_number(self.bonds[a].d_node) != self.class_number(self.bonds[b].d_node) {
+            return None;
+        }
+        let (pa, pb) = (self.other_node(a), self.other_node(b));
+        if pa == pb {
+            return None;
+        }
+        let points = self.geometry(pa).kind == GeometryKind::POINT && self.geometry(pb).kind == GeometryKind::POINT;
+        let t = self.geometry(self.other_node(c)).kind.0;
+        (points && (t == 12 || (0..=2).contains(&t))).then_some(split)
+    }
+
+    /// The root of a node with three support bonds: `DCM2_g_g_g_g_root(h1, h2, h3, ok)` (0x614640), with the flag
+    /// `keep` of the caller as `ok`. O(1) plus the root function.
+    ///
+    /// The type of the node of `h1` selects the function: an ellipse (3) `DCM2_ellipse_set_g_g_g_root`, a point (0)
+    /// [`Self::two_equal_d_plus_one_root`], a variable circle `DCM2_variable_circle_set_g_g_g_root`, and each other
+    /// node −1.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a point (task G.7): no scenario has one.
+    pub fn g_g_g_g_root_keep(&mut self, h: [Id<Bond>; 3], keep: Option<&mut bool>) -> i32 {
+        let g = self.bonds[h[0]].g_node;
+        let kind = self.geometry(g).kind;
+        assert!(
+            kind == GeometryKind::POINT,
+            "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type {} (DCM2_ellipse_set_g_g_g_root, \
+             DCM2_variable_circle_set_g_g_g_root, or the root -1) comes with task G.7",
+            kind.0
+        );
+        self.two_equal_d_plus_one_root(h, keep)
+    }
+
+    /// `DCM2_2_equal_d_plus_1_root(h1, h2, h3, ok, g2, mg)` (0x614450): the root of a point with two internal
+    /// distances of one equal size and a third bond. O(1) plus `DCM2_r_2d`.
+    ///
+    /// `DCM2_2_equal_d_plus_1_bond_data(h1, h2, h3, &line, &b1, &b2, false)` (0x613f80) makes the two bonds:
+    ///
+    /// 1. `DCM2_resolving_util(h1, h2, h3)` puts h3, h2, and h1 at the indices 0, 1, and 2. Then
+    ///    `two_equal_d_plus_one` (0x924580) gives a, b, and c. A result 0 gives the root 0.
+    /// 2. With A and B the positions of the partners of a and b (geometry slot 50, `point_value(true)`): if the
+    ///    linear resolution is more than |A − B| (`comisd` with `ja` at 0x6140db), the function makes one bond only.
+    /// 3. Else b1 is `DCM2_bond_data_for_2ed_hs` (0x904c90): the bond of the geometry of the point to the midstar
+    ///    axis of the two partners (`DCM2_make_midstar_axis(A, B, 1)`). b2 is `DCM2_bond_data(g, f, data, first,
+    ///    value, null)` (0x2bbcb0) of c: g is the geometry of the end of c, f the geometry of its partner, data the
+    ///    dimension data of its d node (slot 40), first is `true` if c is the first bond of the d node (+120), and the
+    ///    value is `circle_root(1)` (+244) of the d node.
+    ///
+    /// The root is `DCM2_r_2d(b1, b2, false, ok)` (0xb24020, [`r_2d`]). The dimension data of b2 goes back to the d
+    /// node of c.
+    ///
+    /// # Measured (`gdb` in `x2_comsol_mirror`, n = 5367)
+    ///
+    /// The point cn 16 (the code 27) has the support bonds of the internal distances cn 294 and cn 293 and of the
+    /// COINCIDENT cn 105. `DCM2_g_g_g_g_root` gives 1.
+    ///
+    /// # Panics
+    ///
+    /// For a result 0 of `two_equal_d_plus_one`, and for the one bond of two partners nearer than the linear
+    /// resolution (`DCM2_r_p_l` or `DCM2_r_p_p` at 0x614504): task G.7. Also where [`r_2d`] panics.
+    pub fn two_equal_d_plus_one_root(&mut self, h: [Id<Bond>; 3], keep: Option<&mut bool>) -> i32 {
+        let Some(split) = self.two_equal_d_plus_one([h[2], h[1], h[0]]) else {
+            panic!(
+                "DCM2_2_equal_d_plus_1_root (0x614450) of bonds that are not two internal distances and a third bond \
+                 (the root 0) comes with task G.7"
+            );
+        };
+        let (Some(a), Some(b), Some(c)) = (split.first, split.second, split.other) else {
+            unreachable!("two_equal_d_plus_one gives three bonds")
+        };
+        let (pa, pb) = (self.other_node(a), self.other_node(b));
+        let difference = self.slot_50_point(pa) - self.slot_50_point(pb);
+        let globals = self.bond_globals();
+        let near = globals.linear > difference.length();
+        assert!(
+            !near,
+            "the one bond of DCM2_2_equal_d_plus_1_bond_data for two partners nearer than the linear resolution \
+             (DCM2_r_p_l or DCM2_r_p_p at 0x614504) comes with task G.7"
+        );
+        let g = self.bonds[a].g_node;
+        let axis = make_midstar_axis(&self.bond_geometry(pa), &self.bond_geometry(pb), 1, &globals.view);
+        let d = self.bonds[c].d_node;
+        let first = self.d_nodes[d].bonds[0] == c;
+        let value = f64::from(self.d_nodes[d].circle_roots[1]);
+        let data = self.d_nodes[d].data;
+        let (root, data) = {
+            let mut b1 = BondData::new(Some(self.bond_geometry(g)), Some(axis), None, true, 0.0, None, globals);
+            let mut b2 = BondData::new(
+                Some(self.bond_geometry(self.bonds[c].g_node)),
+                Some(self.bond_geometry(self.other_node(c))),
+                Some(data),
+                first,
+                value,
+                None,
+                globals,
+            );
+            (r_2d(&mut b1, &mut b2, false, keep), b2.dimension)
+        };
+        if let Some(data) = data {
+            self.d_nodes[d].data = data;
+        }
+        root
+    }
+
+    /// The position of the point `g` in the present apply-transforms state: geometry slot 50
+    /// (`point_value(true)`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not a point, or with no value.
+    fn slot_50_point(&self, g: Id<GNode>) -> Vec2 {
+        match self.read_value(g) {
+            Some(GeometryValue::Point { position }) => self.transformed_position(g, position),
+            other => panic!("slot 50 (point_value) of {g:?} with the value {other:?} needs a point"),
+        }
+    }
 }
 
 /// The counts of `DCM2_equal_size_util` (0x486770) that the port reads.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct EqualSizeCounts {
+pub(crate) struct EqualSizeCounts {
     /// The sum of the active hes nodes (+1064)
-    active_hes: usize,
+    pub(crate) active_hes: usize,
     /// The sum of the active radius bonds (+1068)
-    active_radius: i32,
+    pub(crate) active_radius: i32,
     /// All nodes are free (+1076)
-    free: bool,
+    pub(crate) free: bool,
 }
 
 #[cfg(test)]
@@ -398,6 +526,75 @@ mod tests {
         s.g_nodes[k].classes[0] = -2;
         assert_eq!(s.point_three_level(m, e, false), 0);
         assert_eq!(s.point_three_level(m, e, true), 0);
+    }
+
+    /// `two_equal_d_plus_one` needs two point partners of the internal distances.
+    #[test]
+    fn two_equal_d_plus_one_needs_two_point_partners() {
+        let (mut s, [m, p, ..], own) = midpoint(false);
+        let active = s.active_bonds(m);
+        let array = [active[0], active[1], active[2]];
+        let split = s
+            .two_equal_d_plus_one(array)
+            .expect("two internal distances and a COINCIDENT");
+        assert_eq!(split.other.map(|h| s.bonds[h].d_node), Some(own));
+        s.geometry_mut(p).kind = crate::model::kinds::GeometryKind::LINE;
+        assert_eq!(s.two_equal_d_plus_one(array), None);
+    }
+
+    /// The root of m with the axis x = 0 of p and q and the COINCIDENT to the line y = 0 is the root of
+    /// `DCM2_r_2d`, in each sequence of the three support bonds.
+    #[test]
+    fn the_root_of_three_support_bonds_of_the_code_27_is_the_root_of_the_axis_and_the_third_bond() {
+        let (mut s, [m, ..], _) = midpoint(false);
+        let active = s.active_bonds(m);
+        let root = s.g_g_g_g_root_keep([active[0], active[1], active[2]], None);
+        assert_eq!(root, 1);
+        let mut keep = true;
+        assert_eq!(
+            s.g_g_g_g_root_keep([active[2], active[0], active[1]], Some(&mut keep)),
+            1
+        );
+    }
+
+    /// The two internal distances of m resolve their equal size: the array +536 gets the two hes nodes, and the
+    /// status becomes 11. A second call does not change it.
+    #[test]
+    fn two_coupled_internal_distances_resolve_their_equal_size() {
+        let (mut s, [m, ..], own) = midpoint(false);
+        let stack = s.active_bonds(m);
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let h = stack
+            .iter()
+            .copied()
+            .find(|&h| s.bonds[h].d_node != own)
+            .expect("an internal distance");
+        let size = s.equal_size_of_d(s.bonds[h].d_node).expect("its equal size");
+        s.resolve_coupled_equal_distances_in(main, &stack, unknown);
+        assert_eq!(s.s_status(size), super::super::RESOLVED);
+        assert_eq!(s.equal_size(size).defining.as_ref().map(Vec::len), Some(2));
+        let sequence = s.g_nodes[size].sequence;
+        s.resolve_coupled_equal_distances_in(main, &stack, unknown);
+        assert_eq!(s.g_nodes[size].sequence, sequence);
+    }
+
+    /// One internal distance in the stack does not resolve the equal size.
+    #[test]
+    fn one_internal_distance_does_not_resolve_its_equal_size() {
+        let (mut s, [m, ..], own) = midpoint(false);
+        let stack: Vec<_> = s
+            .active_bonds(m)
+            .into_iter()
+            .filter(|&h| s.bonds[h].d_node != own)
+            .take(1)
+            .collect();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let size = s.equal_size_of_d(s.bonds[stack[0]].d_node).expect("its equal size");
+        s.resolve_coupled_equal_distances_in(main, &stack, unknown);
+        assert_ne!(s.s_status(size), super::super::RESOLVED);
+        assert_eq!(s.equal_size(size).defining, None);
     }
 
     /// The s index of m on the line y = 0, with the axis x = 0 of p and q, is the s index of two perpendicular lines.
