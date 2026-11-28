@@ -27,8 +27,14 @@
 //!
 //! ## What the port has
 //!
-//! The port has the steps 1 and 3. The marks of step 1 agree with the original, measured with `gdb` at the return of
-//! the constructor. Without "use best code" (the manager globals byte +19), the flagged node lists +80 and +1176 stay
+//! The port has the steps 1 and 3. The marks of step 1 were compared with the original (`gdb` at the return of the
+//! constructor) in 2344 models: the 55 generated models that differ, the 229 recorded scenarios, the 560 CAD models and
+//! 1500 COMSOL models of the generator that agree. They agree in 2335 models. The other 9 are CAD models that differ
+//! before the rule. The compare used a build before three changes: `make_concentric` reads the centres in the present
+//! view, and the stops of `solve_parameter_values` and `solve_pattern_centres` became narrower. In the 31 CAD models
+//! and the 2 recorded scenarios that stopped in the constructor of that build, only the calls before the stop were
+//! compared. Open (task K.3): in the unit test, the second walk sees the position before the move of the first walk;
+//! the view of a read and the slot that `gm_transform` writes must agree before step 2 can use the positions. Without "use best code" (the manager globals byte +19), the flagged node lists +80 and +1176 stay
 //! empty, thus the destructor regenerates no node. No measured model sets the byte (the branch at 0x4d3965).
 //!
 //! The port skips step 2, as it skipped the full body before (refer to the row of 0x4fc030 in the weight table of
@@ -92,8 +98,10 @@ pub(crate) struct Ctf {
     /// The unknown list (+40)
     pub unknown: Id<NodeList<GNode>>,
     /// The d lists whose integers +48 the constructor and the destructor write 0 into: the dimension list (+104),
-    /// the system dimension list (+144), and the lists "d_fixed_eq" and "d_fixed_ne" of `prune_overconstrained` (the
-    /// partition array +2368 with the count +2376)
+    /// the system dimension list (+144), and the lists "d_fixed_eq" and "d_fixed_ne" of `prune_overconstrained`.
+    /// The original also resets the lists of the partition array +2368 (the count +2376): measured in seed 1737,
+    /// three lists on the stack of `prune_overconstrained`, all empty. Interpretation, not measured: two of them are
+    /// "d_fixed_eq" and "d_fixed_ne". The third list is not identified, and the port does not reset it.
     pub d_lists: [Id<NodeList<DNode>>; 4],
 }
 

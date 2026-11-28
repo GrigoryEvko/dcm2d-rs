@@ -126,8 +126,8 @@ impl<F: Application> System<F> {
     /// 2. If its integer +48 has the component, the result is 0. Else the result is 1, the node goes on `stack` (if
     ///    there is one), and its integer gets the component. `my_set(g)` is null for each node of the port.
     /// 3. Each of the active bonds, from the head, except the bond of `d`: an ANGLE carries the bond type 3 only if it
-    ///    is rigid (with the manager globals byte +235) or has the property bit 3. The other d nodes carry the bond
-    ///    types of their property bits (+284). A directed `g` and a PARALLEL or a PERPENDICULAR need
+    ///    is rigid (with the manager globals byte +235) or has the property bit 3. In each other case, the d node
+    ///    carries the bond types of its property bits (+284). A directed `g` and a PARALLEL or a PERPENDICULAR need
     ///    `alignment_specified(g, partner, d is not a PERPENDICULAR)`. A partner that is not visited and is free
     ///    moves onto `g` (`make`), and the walk continues from it. A walk with a result marks its d node.
     #[allow(clippy::too_many_arguments)]
@@ -156,8 +156,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             let node = &self.d_nodes[e];
-            let carries = if node.kind == ConstraintKind::ANGLE {
-                kind == bond_type::ANGLED && ((RIGID_DIMENSIONS && node.rigid) || node.properties & 8 != 0)
+            // 0x4da2b3 and 0x4da2bc: only an ANGLE with the bond type 3 takes the rigid test. Each other case goes to
+            // the test of the property bit (0x4da288).
+            let carries = if node.kind == ConstraintKind::ANGLE && kind == bond_type::ANGLED {
+                (RIGID_DIMENSIONS && node.rigid) || node.properties & 8 != 0
             } else {
                 (node.properties >> kind) & 1 != 0
             };
