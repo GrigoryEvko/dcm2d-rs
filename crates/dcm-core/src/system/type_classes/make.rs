@@ -73,10 +73,8 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 ///   and `k3b_point_at_fixed_centre`.
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
-/// - Slot 144 (`DCM2_d_node::exciting`, 0x402650) in `between_fixed_consistent`: no hit in
-///   `g1_zero_triangle_class_test` and three generated models.
 /// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`.
-pub(crate) const DEFERRED_MARKS: [&str; 9] = [
+pub(crate) const DEFERRED_MARKS: [&str; 8] = [
     "the type classes of the geometry type 3 (",
     "the type classes of the geometry type 5 (",
     "the type classes of the geometry type 17 (",
@@ -84,7 +82,6 @@ pub(crate) const DEFERRED_MARKS: [&str; 9] = [
     "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
     "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true",
     super::merge::IDENTICAL_GEOMETRIES_MARK,
-    "slot 144 (DCM2_d_node::exciting, 0x402650)",
     "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80)",
 ];
 
