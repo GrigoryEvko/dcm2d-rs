@@ -81,6 +81,9 @@ pub struct LastChance {
     pub fixed: Vec<Id<GNode>>,
     /// The d nodes (the stack +5800)
     pub dimensions: Vec<Id<DNode>>,
+    /// The renormalised d nodes (the stack +6856): `DCM2_v_node::lc_stack_as_support` (0x66d580) pushes slot 65
+    /// (`actual_d_node`) of a renormalised d node there, not onto the stack +5800
+    pub renormalised: Vec<Id<DNode>>,
     /// The g nodes with the flag of the auto-reset flag +17416
     pub flagged_g: Vec<Id<GNode>>,
     /// The d nodes with the flag of the auto-reset flag +17416
@@ -106,6 +109,9 @@ pub struct LastChance {
     pub repeat: bool,
     /// The g nodes of the auto-reset flag `fl_dragged` of `execute` (rsp+0x4E0). Only a drag adds nodes.
     pub dragged: Vec<Id<GNode>>,
+    /// The seed of the subdiagram (+40). The constructor of `DCM2_subdiagram` (0xabd7d0) writes the root. The first
+    /// `enter_lc_subdiag` (slot 221) writes the root again, or the node of the first support of a resolved set.
+    pub seed: Id<GNode>,
 }
 
 impl LastChance {
@@ -115,9 +121,11 @@ impl LastChance {
     pub const fn new(root: Id<GNode>) -> Self {
         Self {
             root,
+            seed: root,
             members: Vec::new(),
             fixed: Vec::new(),
             dimensions: Vec::new(),
+            renormalised: Vec::new(),
             flagged_g: Vec::new(),
             flagged_d: Vec::new(),
             collects: 0,
@@ -326,7 +334,13 @@ impl<F: Application> System<F> {
     /// and their bonds.
     ///
     /// The flags of the stack +22800 reset (the stack is empty on the first collect). The collect count +21760
-    /// increases. The first collect calls `enter_lc_subdiag` (slot 221) of the root, and a `false` gives `false`.
+    /// increases. The first collect calls `enter_lc_subdiag` (slot 221) of the root with the seed (+40), and a `false`
+    /// gives `false`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the aborts 473 and 577) after `add_supports`: four
+    /// members (the two nodes of the supports of the resolved set root, then one support of each), no fixed support,
+    /// no d node on the stack +5800, three renormalised d nodes on the stack +6856, and the seed is the node of the
+    /// first support. The port has the same stacks in the same sequence.
     /// The drag mode 2 calls `change_drag_configuration`. The second collect after an added support only writes the
     /// byte of the argument. Each other collect calls `add_supports`, and a `false` gives `false`.
     ///
@@ -336,7 +350,7 @@ impl<F: Application> System<F> {
     /// and after an `add_supports` that gives `true` (task N.6, part b).
     pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance) -> bool {
         lc.collects += 1;
-        if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc) {
+        if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
             return false;
         }
         if lc.drag_mode == 2 {
@@ -404,11 +418,10 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::a_resolved_set()` (slot 120): the base (0x277290) gives null. The roots of the port are plain
-    /// nodes ([`Self::lc_plain`]), thus the result is `false`. O(1).
-    const fn lc_a_resolved_set(&self, g: Id<GNode>) -> bool {
-        let _ = g;
-        false
+    /// `DCM2_g_node::a_resolved_set()` (slot 120): the base (0x277290) gives null, and `DCM2_resolved_set` (0x9136b0)
+    /// gives the set. O(1).
+    fn lc_a_resolved_set(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].set.is_some()
     }
 
     /// `DCM2_last_chance_subdiag::wont_solve(members, fixed)` (0x66f2f0): `true` if a numeric solve of the stacks
@@ -549,13 +562,19 @@ impl<F: Application> System<F> {
     /// the flag. Else a node for which `ok_for_last_chance_subdiag` is `true`, and that is not fixed and not dragged,
     /// goes onto the members with the flag, if its status is not 1, 2, 3, 10, or 6 thru 9. O(1).
     ///
-    /// A two-point marker has its own slot 221 (`DCM2_two_point_marker::enter_lc_subdiag`, 0x6711c0). A one-point marker
-    /// has the base slot 221, and the type 23 of its geometry makes `ok_for_last_chance_subdiag` give `false`.
+    /// With `seed`, a node that goes onto the members becomes the seed of the subdiagram (the third argument, +40).
+    ///
+    /// A resolved set has its own slot 221 ([`Self::lc_enter_resolved_set`]). A two-point marker has its own slot 221
+    /// too (`DCM2_two_point_marker::enter_lc_subdiag`, 0x6711c0). A one-point marker has the base slot 221, and the
+    /// type 23 of its geometry makes `ok_for_last_chance_subdiag` give `false`.
     ///
     /// # Panics
     ///
     /// For a two-point marker, and for a node of a different class (task N.6, part b).
-    pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance) -> bool {
+    pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
+        if self.g_nodes[g].set.is_some() {
+            return self.lc_enter_resolved_set(g, lc);
+        }
         if self.split_nodes.markers.contains_key(&g) {
             not_ported("DCM2_two_point_marker::enter_lc_subdiag", 0x67_11c0, "N.6 (part b)");
         }
@@ -571,7 +590,38 @@ impl<F: Application> System<F> {
         }
         lc.members.push(g);
         lc.flagged_g.push(g);
+        if seed {
+            lc.seed = g;
+        }
         true
+    }
+
+    /// `DCM2_resolved_set::enter_lc_subdiag(flag, stack, seed)` (0x670c70) of the set `set`. O(s) in the supports.
+    ///
+    /// The node of the first support (+528, the g node of the h node) becomes the seed. Then slot 221 of the node of
+    /// each support, from the first, with no seed. The first `false` gives `false`. The members of the set that have
+    /// no support do not enter.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the root is a resolved set (vtable 0xe0d6b8), and slot
+    /// 221 of the base (0x673bb0) occurs two times, one time for each support.
+    ///
+    /// # Panics
+    ///
+    /// For a set with no support: the original reads the first item of the empty array. Also where slot 221 of a
+    /// node of a support panics.
+    fn lc_enter_resolved_set(&self, set: Id<GNode>, lc: &mut LastChance) -> bool {
+        let supports = &self.set_data(set).supports;
+        let Some(&first) = supports.first() else {
+            not_ported(
+                "DCM2_resolved_set::enter_lc_subdiag of a set with no support",
+                0x67_0c70,
+                "N.6 (part b)",
+            )
+        };
+        lc.seed = self.bonds[first].g_node;
+        supports
+            .iter()
+            .all(|&h| self.enter_lc_subdiag(self.bonds[h].g_node, lc, false))
     }
 
     /// `DCM2_h_node::d_towards_this()` (0x671680): 1 if the d node points to the g node of the bond `h`, −1 if it
@@ -662,17 +712,22 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::lc_stack_as_support(arg)` (slot 120, 0x674d90) of a plain d node, with
     /// `DCM2_v_node::lc_stack_as_support` (0x66d820 and its part 0x66d580). O(1).
     ///
-    /// `ok_for_last_chance_subdiag` (slot 119, 0x66d390) gives `true`. A d node with no flag that is not directed
-    /// goes onto the stack +5800 with the flag, and the byte `added` becomes `true`. Then the part 0x66d580 reads slot
-    /// 122 (`is_a_minimum`). For a minimum d node, the dword at the pointer of the argument +88 becomes 1 if it is 0.
-    /// Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts the address of the drag mode
-    /// (+26056, [`LastChance::drag_mode`]) into the collect argument, and the argument +88 holds that address.
+    /// `ok_for_last_chance_subdiag` (slot 119, 0x66d390) gives `true`. A d node with no flag goes onto a stack with
+    /// the flag, and the byte `added` becomes `true`. The stack is +5800 ([`LastChance::dimensions`]) if slot 82
+    /// (`renormalised`, [`Self::d_directed`]) is `false` or slot 7 (`an_r_node`, 0xb85550) is `true`. Else slot 65
+    /// (`actual_d_node`, 0x287640: the d node itself) goes onto the stack +6856 ([`LastChance::renormalised`]). Then
+    /// the part 0x66d580 reads slot 122 (`is_a_minimum`). For a minimum d node, the dword at the pointer of the
+    /// argument +88 becomes 1 if it is 0. Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts
+    /// the address of the drag mode (+26056, [`LastChance::drag_mode`]) into the collect argument, and the argument
+    /// +88 holds that address.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the three d nodes of the supports are renormalised d
+    /// nodes (vtable 0xdbbea0), with slot 82 0x3fe3a0, slot 7 0xb85550, and slot 65 0x287640.
     ///
     /// # Panics
     ///
-    /// For a d node with a variable, a d node with an equal link (`equal_para_pnode`, `equal_size`), and a directed d
-    /// node (task N.6, part b). For a minimum d node, because the target of the pointer +88 is not verified (task
-    /// N.6, part b).
+    /// For a d node with a variable and a d node with an equal link (`equal_para_pnode`, `equal_size`): task N.6,
+    /// part b. For a minimum d node, because the target of the pointer +88 is not verified (task N.6, part b).
     fn lc_d_stack_as_support(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut LastChance) -> bool {
         let _ = p;
         let node = &self.d_nodes[d];
@@ -688,9 +743,10 @@ impl<F: Application> System<F> {
         }
         if !lc.d_flagged(d) {
             if self.d_directed(d) {
-                not_ported("lc_stack_as_support of a directed d node", 0x66_d580, "N.6 (part b)");
+                lc.renormalised.push(d);
+            } else {
+                lc.dimensions.push(d);
             }
-            lc.dimensions.push(d);
             lc.added = true;
             lc.flagged_d.push(d);
             if self.is_a_minimum(d) {
