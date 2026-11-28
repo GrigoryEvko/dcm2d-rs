@@ -210,10 +210,11 @@ impl<F: Application> System<F> {
     /// Only the steps after the tests of step 1 and step 2 give the flag +18520 and push the stacks +8936 and +9992.
     /// Thus no d node has the flag in the port, and the two stacks stay empty.
     ///
-    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the calls at the aborts 473 and 577): slot 82 gives
-    /// `true` at eight bonds of five renormalised d nodes, and the original set of the original of g is null at each
-    /// one. The resolved list has seven markers: six two-point markers and one one-point marker, whose child has no
-    /// set. `make_constraint` and `identity_path_between` do not occur.
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the calls at the aborts 473 and 577): in each call, slot
+    /// 82 gives `true` at twenty bonds, the two bonds of each of ten renormalised d nodes. Each one gets to the test of
+    /// the original set, and the original set of the original of g is null each time. The resolved list has seven
+    /// markers: six two-point markers and one one-point marker, whose child has no set. `make_constraint` and
+    /// `identity_path_between` do not occur.
     ///
     /// # Panics
     ///
@@ -322,8 +323,9 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::my_ladder_resolved_set()` (slot 122): the base (0x2772b0) gives null, and only
-    /// `DCM2_ladder_resolved_set` (0xae7ef0) gives a set. The port makes no ladder resolved set, thus the result is
-    /// `false`. O(1).
+    /// `DCM2_ladder_resolved_set` (0xae7ef0) gives a set. The port makes no ladder resolved set: its resolvable test
+    /// (`ladder_resolved_set_resolvable`, 0x91fc90, in `system/sets/ladder.rs`) stops by name before the set is made.
+    /// Thus the result is `false`. O(1).
     #[must_use]
     pub(crate) const fn lc_ladder_resolved_set(&self, g: Id<GNode>) -> bool {
         let _ = g;
@@ -427,9 +429,9 @@ impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::wont_solve(members, fixed)` (0x66f2f0): `true` if a numeric solve of the stacks
     /// cannot do better than the construction. O(1).
     ///
-    /// A root with a marker (slot 49, base 0x5e4600 gives null) gives `false`. Only `DCM2_split_marker_g_node` has a
-    /// marker, and the slice has none. A top member of the type 4, 5, 6, or 27 gives `false`. One member that is a
-    /// point or has a type bit of 0xA703800 gives `true`.
+    /// A root for which slot 49 (`a_midstar_node`, the base 0x5e4600 gives null) is not null gives `false`. The roots
+    /// of the port are plain nodes ([`Self::lc_plain`]). A top member of the type 4, 5, 6, or 27 gives `false`. One
+    /// member that is a point or has a type bit of 0xA703800 gives `true`.
     ///
     /// # Panics
     ///
@@ -660,6 +662,9 @@ impl<F: Application> System<F> {
     /// calls slot 120 of the d node (`lc_stack_as_support`) and slot 220 of the other end, and a `false` gives
     /// `false`. Then the variable of the d node (`variable_g`) adds its supports, but a d node with a variable stops
     /// in slot 120. The constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
+    ///
+    /// A renormalised d node has the same slot 263 (`DCM2_d_node::within_set`, 0x400a40) and slot 120 (0x674d90) as
+    /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it.
     ///
     /// # Panics
     ///
