@@ -1476,12 +1476,50 @@ impl<F: Application> System<F> {
     /// ends in one set (slot 251, task B.5).
     pub fn split_propagate_down(&self, h: Id<Bond>, a2: bool) -> bool {
         let d = self.bonds[h].d_node;
+        if !self.split_walkable(d, "propagate_down (0x9b4da0)") {
+            return false;
+        }
+        a2 || !self.bonds[self.split_partner(h).0].passive
+    }
+
+    /// `DCM2_split::propagate_along(d, angles)` (0x9b81d0): the walk of a marker compute goes through `d`. O(1).
+    ///
+    /// The tests of [`Self::split_propagate_down`] for the d node, then with `angles` an angle (`DCM2_d_node::angle`,
+    /// slot 204, with `false`) gives `false`. Measured with `gdb` in `x2_comsol_polygon` (step 538): a PARALLEL gives 0
+    /// for a marker with the byte +528 and 1 for a marker without it.
+    ///
+    /// # Panics
+    ///
+    /// For the t nodes (slot 206, task B.5), and where [`Self::split_propagate_down`] panics.
+    #[must_use]
+    pub fn split_propagate_along(&self, d: Id<DNode>, angles: bool) -> bool {
+        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        assert!(
+            !self.use_t_nodes(self.partition_of(first)),
+            "propagate_along (0x9b81d0) with t nodes comes with task B.5"
+        );
+        if !self.split_walkable(d, "propagate_along (0x9b81d0)") {
+            return false;
+        }
+        !angles || !self.d_angle(d)
+    }
+
+    /// The tests of `propagate_down` (0x9b4da0) and `propagate_along` (0x9b81d0) for the d node `d` with no t node and
+    /// the manager globals byte +19 clear. The types 12, 25, and 66, a shaping constraint (0x406250) with its two
+    /// ends on one geometry, slot 251 (`unresolvable_renormalised_bond`), and the bit 2 of +296 without a splitting
+    /// equivalence give `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the manager globals byte +19 (`correct_non_rigid_bond`, 0x40b500), and for a d node with its two ends in
+    /// one set (slot 251), with the name `function` (task B.5).
+    fn split_walkable(&self, d: Id<DNode>, function: &str) -> bool {
         let kind = self.d_nodes[d].kind.0;
         let [b1, b2] = self.d_nodes[d].bonds;
         let same_geometry = self.bonds[b1].g_node == self.bonds[b2].g_node;
         assert!(
             !self.globals.use_best_code,
-            "propagate_down (0x9b4da0) with the manager globals byte +19 comes with task B.5"
+            "{function} with the manager globals byte +19 comes with task B.5"
         );
         if matches!(kind, 12 | 25 | 66) || (Self::shaping_constraint(kind) && same_geometry) {
             return false;
@@ -1491,10 +1529,7 @@ impl<F: Application> System<F> {
             set.is_none() || set != self.my_set(self.bonds[b2].g_node),
             "unresolvable_renormalised_bond (slot 251) of a d node in one set comes with task B.5"
         );
-        if self.d_nodes[d].flags & 2 != 0 && !self.splitting_equivalence(d) {
-            return false;
-        }
-        a2 || !self.bonds[self.split_partner(h).0].passive
+        self.d_nodes[d].flags & 2 == 0 || self.splitting_equivalence(d)
     }
 
     /// `DCM2_d_node::shaping_constraint()` (0x406250): the types 49 to 54 and 56 to 59. O(1).
@@ -1505,7 +1540,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::non_rigid_bond()` (0x40b3b0) with the manager globals byte +19 clear and no equal derivative
     /// handler (+288): the types 12, 25, 44, 45, and 75. O(1).
-    fn split_non_rigid_bond(&self, d: Id<DNode>) -> bool {
+    pub(super) fn split_non_rigid_bond(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind.0;
         (12..=75).contains(&kind) && (0x8000_0003_0000_2001_u64 >> (kind - 12)) & 1 != 0
     }

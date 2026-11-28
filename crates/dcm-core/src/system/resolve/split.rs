@@ -149,7 +149,9 @@ impl<F: Application> System<F> {
     /// (0x9c06d0, `split_nodes.parent`). O(1).
     ///
     /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the bonds on the one-point child of the point 1
-    /// go back to the point 1.
+    /// go back to the point 1. Measured with `gdb` on `DCM2_d_node::clean_up` in `x2_comsol_polygon` (the abort count
+    /// 2928): the bond of a COINCIDENT on the child cn 40 of the child cn 26 of the point cn 3 has the reference cn 3.
+    /// Thus the initial node of a bond on a child of a child is the root of the chain of parents. O(d) in the depth.
     ///
     /// # Panics
     ///
@@ -176,7 +178,12 @@ impl<F: Application> System<F> {
             !self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node),
             "DCM2_d_node::clean_up (0x414c90) of a renormalised d node on a split child comes with task B.5"
         );
-        parent
+        // A nested split moves the bond again with no `replace_ref`, thus the reference is the root of the parents.
+        let mut root = parent;
+        while let Some(&up) = self.split_nodes.parent.get(&root) {
+            root = up;
+        }
+        root
     }
 
     /// The references d +256 and +264 of `d`: the initial g nodes of its two bonds ([`Self::initial_g_node`]). O(1).

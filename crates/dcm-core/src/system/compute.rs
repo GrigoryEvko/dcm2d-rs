@@ -16,7 +16,6 @@
 //! These steps of the original have no stop, because each one would stop each compute. They are open items:
 //!
 //! - The solve statistic 8 of a failed node (`DCM2_solve_statuses::private_increment`, task K.2).
-//! - `reset_positioned` of `reset_for_compute`: the port does not keep the positioning data.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -279,10 +278,15 @@ impl<F: Application> System<F> {
     /// Then [`Self::set_p_node_compute_statuses`] (0x8563d0) with `UNDER_DEF` and `false` writes the status of the
     /// parameter nodes of the bonds. `DCM2_g_node::compute` has an inline copy of these two steps.
     ///
-    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040).
+    /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040), and of a split marker
+    /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0).
     pub fn restore_graph(&mut self, g: Id<GNode>) {
         if self.g_nodes[g].set.is_some() {
             self.set_restore_graph(g);
+            return;
+        }
+        if self.is_split_marker(g) {
+            self.marker_restore_graph(g);
             return;
         }
         if self.g_nodes[g].symmetric_pair.is_some() {
@@ -1400,6 +1404,10 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].pattern.is_some() {
             return self.pattern_node_compute(g, args);
         }
+        // Slot 185 of a split marker is `DCM2_split_marker_g_node::compute` (0x9b0740).
+        if self.is_split_marker(g) {
+            return self.split_marker_compute(g, args);
+        }
         if !args.status_only {
             self.restore_subgraphs(g);
         }
@@ -1720,8 +1728,8 @@ impl<F: Application> System<F> {
     ///    `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
     ///    `system_dimension_list` (+144): each d node gets [`Self::reset_d_status`] and the help points.
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
-    ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned` changes data
-    ///    that the port does not keep.
+    ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned`
+    ///    ([`Self::reset_positioned`]) clears the positioned byte of a split child.
     /// 4. Outside the states 12 and 13 (0x638466): [`Self::dynamic_root_update_lists`]. Before it,
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
@@ -1763,6 +1771,7 @@ impl<F: Application> System<F> {
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
                 self.reset_geometry_for_compute(g);
+                self.reset_positioned(g);
             }
         }
         if !matches!(self.globals.apply_state.0, 12 | 13) {

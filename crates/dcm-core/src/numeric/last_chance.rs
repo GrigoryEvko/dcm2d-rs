@@ -221,12 +221,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::split_marker()` (slot 50): the base (0x277150) gives null. Only `DCM2_marker_g_node` (0x655f30)
-    /// and `DCM2_split_marker_g_node` (0x9b49e0) give a marker, and the port makes neither. Thus the result is
-    /// `false`. O(1).
+    /// and `DCM2_split_marker_g_node` (0x9b49e0) give a marker. The port makes no instance marker, thus the result is
+    /// `true` for a two-point or a one-point marker of the split. O(log n).
     #[must_use]
-    pub(crate) const fn lc_split_marker(&self, g: Id<GNode>) -> bool {
-        let _ = g;
-        false
+    pub(crate) fn lc_split_marker(&self, g: Id<GNode>) -> bool {
+        self.is_split_marker(g)
     }
 
     /// Slot 82 (+656) of a d node: `renormalised() const`. The port name `d_directed` comes from the symbol of the

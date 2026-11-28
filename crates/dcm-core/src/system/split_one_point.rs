@@ -197,23 +197,26 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Step 5 of `clean_up_nodes` (0x640850) for a node of `split_off_one_point`: slot 37 (`DCM2_g_node::clean_up`,
-    /// 0x5fb440) erases a child of `make_split_child` and a one-point marker (slot 21, `DCM2_g_node::erase`,
-    /// 0x5fb5b0), because slot 55 gives 1. The result is `true` for such a node. O(1).
+    /// Step 5 of `clean_up_nodes` (0x640850) for a node of the split-off steps: slot 37 (`DCM2_g_node::clean_up`,
+    /// 0x5fb440) erases a child of `make_split_child` and a marker (slot 21, `DCM2_g_node::erase`, 0x5fb5b0), because
+    /// slot 55 gives 1. The result is `true` for such a node. O(log n).
     ///
     /// - `DCM2_g_node::system` (0x5e4610) of a child: slot 2 of its split data (`DCM2_split_child_data`, +112) is not
     ///   null.
-    /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a one-point marker (slot 55 of the vtable 0xe18358) gives 1.
+    /// - `DCM2_split_marker_g_node::system` (0x9b0710) of a marker (slot 55 of the vtable 0xe18358) gives 1.
     ///
-    /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the parent. The child leaves the children of
-    /// its parent. No `erasing` notice and no `erased_node` callback occur.
+    /// Step 3 of `clean_up_nodes` moved the bonds of the child back to the root of its parents. The child leaves the
+    /// children of its parent. Step 2 erased the two renormalised d nodes of a two-point marker with the system
+    /// dimension list. No `erasing` notice and no `erased_node` callback occur.
     ///
     /// Measured with `gdb` in step 87 of `c8_over_defined_rectangle`: the reset of `erase_node` erases the one-point
-    /// child of the point 1 (the creation number 9) and then its marker (the creation number 0).
+    /// child of the point 1 (the creation number 9) and then its marker (the creation number 0). In `x2_comsol_polygon`
+    /// (the abort count 2928) the erase of each split child occurs with an empty bond list.
     ///
     /// # Panics
     ///
-    /// For a child with children, for a two-point marker, and for a node with a bond: task B.5.
+    /// For a child with children, for a two-point marker whose renormalised d nodes are still there, and for a node
+    /// with a bond: task B.5.
     pub(crate) fn clean_up_split_node(&mut self, g: Id<GNode>) -> bool {
         if let Some(&parent) = self.split_nodes.parent.get(&g) {
             if self.split_nodes.children.get(&g).is_some_and(|c| !c.is_empty()) {
@@ -222,6 +225,10 @@ impl<F: Application> System<F> {
             self.split_nodes.parent.remove(&g);
             if let Some(children) = self.split_nodes.children.get_mut(&parent) {
                 children.retain(|&x| x != g);
+                // The erase of a parent before its children (a drag partner) leaves the list of a node that is gone.
+                if children.is_empty() && !self.g_nodes.contains(parent) {
+                    self.split_nodes.children.remove(&parent);
+                }
             }
             self.erase_plain_g_node(g);
             return true;
@@ -230,8 +237,21 @@ impl<F: Application> System<F> {
             self.erase_plain_g_node(g);
             return true;
         }
-        if self.split_nodes.markers.contains_key(&g) {
-            not_ported("DCM2_g_node::clean_up of a two-point marker", 0x5f_b440);
+        if let Some(m) = self.split_nodes.markers.remove(&g) {
+            // Step 2 of `clean_up_nodes` erased the two renormalised d nodes of the marker with the system dimension
+            // list. The marker has no bond, and `DCM2_split_marker_g_node::system` (0x9b0710) gives 1.
+            let partner = self.split_nodes.renormalised.get(&m.split).map(|r| r.partner);
+            for d in [Some(m.split), partner].into_iter().flatten() {
+                if self.d_nodes.contains(d) {
+                    not_ported(
+                        "DCM2_g_node::clean_up of a two-point marker with its d nodes",
+                        0x5f_b440,
+                    );
+                }
+                self.split_nodes.renormalised.remove(&d);
+            }
+            self.erase_plain_g_node(g);
+            return true;
         }
         false
     }
@@ -277,7 +297,7 @@ fn cut_vertex(s: &Split, c: ComponentId) -> usize {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -291,7 +311,7 @@ mod tests {
     /// Two triangles of points with the fixed point 1 as their common corner: 1, 2, 3 with the distances 10, 11, 12,
     /// and 1, 4, 5 with the distances 13, 14, 15. The point 1 is a cut vertex. The result is the system after
     /// `prepare_for_resolve` and the five points.
-    fn bowtie() -> (System<TestApp>, [Id<GNode>; 5]) {
+    pub(crate) fn bowtie() -> (System<TestApp>, [Id<GNode>; 5]) {
         let mut app = TestApp::default();
         app.shapes.extend([
             (1, Shape::Point([0.0, 0.0])),
@@ -337,7 +357,7 @@ mod tests {
     /// The split graph of the bowtie for the object 1: the vertices 0 to 4 for the points 1 to 5. The tail (type 0)
     /// has the edges 5–1, 4–5, and 1–4 on its top. The head (type 2) has the edges 3–1, 2–3, and 1–2, and the edge
     /// 1–2 is the father edge of the tail. The split has its partition and its list g_new.
-    fn bowtie_split(s: &mut System<TestApp>, p: [Id<GNode>; 5]) -> Split {
+    pub(crate) fn bowtie_split(s: &mut System<TestApp>, p: [Id<GNode>; 5]) -> Split {
         let mut split = Split::new(SplitKind::WithAngles);
         for &g in &p {
             split.new_vertex(g);

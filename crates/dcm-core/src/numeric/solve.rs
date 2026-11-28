@@ -469,6 +469,10 @@ impl<F: Application> System<F> {
             let (measure, target) = if internal {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else {
+                assert!(
+                    !self.loader_writes(d_id),
+                    "slot 156 of a renormalised d node in write_residual (0x719da0) comes with task B.5"
+                );
                 let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
                 (measure, RowTarget::Effective(target))
             };
