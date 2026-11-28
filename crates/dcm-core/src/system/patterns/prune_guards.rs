@@ -5,10 +5,10 @@
 //! does not have. If the tests agree, the rule can act, and the guard stops with a named panic. Thus the port never
 //! ignores a rule silently.
 //!
-//! A guard can stop also where the original does not act, because it does not do the last tests of the rule. In
-//! `x2_comsol_pattern`, the guard of `DCM2_pattern_diamonds` stops at its diamond search (step 1219). Measured with
-//! `gdb`, the seven rules of these guards have 223 calls in that scenario with the result 0, and no d node or g node
-//! is made, erased, or pruned in them (the calls include the returns at the entry tests).
+//! A guard can stop also where the original does not act, because it does not do the last tests of the rule. Measured
+//! with `gdb`, the seven pattern rules have 223 calls in `x2_comsol_pattern` with the result 0, and no d node or g node
+//! is made, erased, or pruned in them (the calls include the returns at the entry tests). `DCM2_pattern_diamonds`
+//! (0x7e2030) has its port in `diamonds.rs`.
 
 use dcm_frustum::app::Application;
 
@@ -19,9 +19,6 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
-/// The constraint types that the diamond search of `DCM2_pattern_diamonds` (0x7e2030) accepts: the type 0 (with a
-/// class number) and the types 2 to 7 with the byte 1 in `CSWTCH_4636` (0xba2b60, the bytes 1 0 1 1 1 1).
-const DIAMOND_KINDS: [i32; 6] = [0, 2, 4, 5, 6, 7];
 /// The internal type 40: the d node of a symmetry star.
 const SYMMETRY_STAR_D: ConstraintKind = ConstraintKind(40);
 
@@ -116,100 +113,6 @@ impl<F: Application> System<F> {
             }
             _ => false,
         }
-    }
-
-    /// The guard of `DCM2_pattern_diamonds(unknown_list, dimension_list, system_dimension_list, patterned)` (0x7e2030,
-    /// decompiled line 1219 of `prune_overconstrained`). O(n + b).
-    ///
-    /// The rule returns 0 at once if the count of the PATTERNED constraints (global data +80) is 0. Else it takes each
-    /// pattern node of `unknown_list` and each d node of the type 42 of its bond list. For each such d node, these
-    /// steps can write:
-    ///
-    /// 1. Slot 253 (`DCM2_pattern_d_node::add_implied_parallel(system_dimension_list, false, null, true, 0, false)`,
-    ///    0x7be2d0, the call at 0x7e241c), always. The guard does the tests of the port of slot 253
-    ///    ([`Self::pattern_implied_parallel_ends`]). The rule does not read its result.
-    /// 2. The diamond search, if gact is a point or a line: an active bond of gact and an active bond of goth that pass
-    ///    the first tests of the search (refer to [`Self::pattern_diamond_candidate`]) can give an implied PATTERNED
-    ///    (`make_pattern_constraint`) after the tests of the pattern grid and the pattern tree.
-    /// 3. The tail, for each point of the pattern tree: a COINCIDENT to a circle (the type 2) with more than 5 active
-    ///    COINCIDENT bonds can give a CONCENTRIC.
-    ///
-    /// Measured with `gdb` in `x2_comsol_pattern`: 9 calls with a PATTERNED count, 2 thru 5 calls of slot 253 in each
-    /// with the result 0, no d node, and the result 0. The port stops in step 2 at the first call (abort 4327 of the
-    /// record), because it has no pattern grid and no pattern tree.
-    ///
-    /// # Panics
-    ///
-    /// Where one of the three steps can write: task B.4.
-    pub(crate) fn guard_pattern_diamonds(&self, p: Id<Partition>) {
-        if self.partitions[p].global_data.patterned == 0 {
-            return;
-        }
-        let stars = self.pattern_star_d_nodes(p);
-        for &(pattern, d) in &stars {
-            let (gact, goth) = self.pattern_star_ends(d);
-            assert!(
-                self.pattern_implied_parallel_ends(d).is_none(),
-                "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds \
-                 (0x7e2030) comes with task B.4"
-            );
-            if !matches!(self.geometry(gact).kind, GeometryKind::POINT | GeometryKind::LINE) {
-                continue;
-            }
-            assert!(
-                !self.pattern_diamond_candidate(pattern, gact, goth),
-                "DCM2_pattern_grid::grid_number and DCM2_pattern_tree::mult of the diamond search of \
-                 DCM2_pattern_diamonds (0x7e2030) come with task B.4"
-            );
-        }
-        assert!(
-            stars.is_empty() || !self.point_on_circle_with_coincidents(p, &[GeometryKind::CIRCLE], 5),
-            "the circles of the pattern tree of DCM2_pattern_diamonds (0x7e2030) come with task B.4"
-        );
-    }
-
-    /// The tests of the diamond search of `DCM2_pattern_diamonds` (0x7e2030, decompiled lines 401 to 467) up to the
-    /// first test that the port does not have: `true` if an active bond hx of `gact` and an active bond hy of `goth`
-    /// pass them. O(a·b) for the active bonds a of `gact` and b of `goth`.
-    ///
-    /// The type of hx must be in [`DIAMOND_KINDS`] (the type 0 with a class number). Its other end X must not be in
-    /// the positive identity class of `gact` or `goth`, must not be self-patterned, and must be a point or a line.
-    /// hy must have the same type and, if hx has a class number, the same class number. Its other end Y must not be in
-    /// the positive identity class of X, `gact`, or `goth`, must have the type of X, and must not be self-patterned.
-    /// Then the original reads the pattern grid (`grid_number`) and the pattern tree (`mult`), which the port does not
-    /// have.
-    fn pattern_diamond_candidate(&self, pattern: Id<GNode>, gact: Id<GNode>, goth: Id<GNode>) -> bool {
-        let diamond = |d: Id<DNode>| {
-            let kind = self.d_nodes[d].kind.0;
-            DIAMOND_KINDS.contains(&kind) && (kind != 0 || self.class_number(d) != 0)
-        };
-        let other_class =
-            |c: i32, nodes: &[Id<GNode>]| c > 0 && nodes.iter().any(|&g| self.g_nodes[g].identity_class == c);
-        let (mut a, mut b) = (Vec::new(), Vec::new());
-        self.store_active_bonds(gact, None, &mut a);
-        self.store_active_bonds(goth, None, &mut b);
-        a.into_iter().any(|hx| {
-            let dx = self.bonds[hx].d_node;
-            let x = self.other_node(hx);
-            if !diamond(dx)
-                || other_class(self.g_nodes[x].identity_class, &[gact, goth])
-                || self.self_patterned(x, pattern)
-                || self.geometry(x).kind.0 > 1
-            {
-                return false;
-            }
-            b.iter().any(|&hy| {
-                let dy = self.bonds[hy].d_node;
-                let y = self.other_node(hy);
-                let class = self.class_number(dx);
-                self.d_nodes[dy].kind == self.d_nodes[dx].kind
-                    && diamond(dy)
-                    && (class == 0 || class == self.class_number(dy))
-                    && !other_class(self.g_nodes[y].identity_class, &[x, gact, goth])
-                    && self.geometry(y).kind == self.geometry(x).kind
-                    && !self.self_patterned(y, pattern)
-            })
-        })
     }
 
     /// The guard of `DCM2_identical_pattern_diamonds(unknown_list, patterned)` (0x7dfe80, decompiled line 1226 of
@@ -409,7 +312,7 @@ impl<F: Application> System<F> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
@@ -419,7 +322,7 @@ mod tests {
     /// A system with the line 1, the points 2 and 3, a linear pattern of the line, and a PATTERNED d node of the points
     /// with its pattern star, as the recorded scenarios. The result also gives the nodes 1 to 3, the pattern node, and
     /// the PATTERNED d node.
-    fn points() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+    pub(in crate::system::patterns) fn points() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
         s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
@@ -440,7 +343,7 @@ mod tests {
 
     /// The system of [`points`] with two lines as the ends of the star. The port has no root function for a pattern
     /// star of two lines, thus the ends get the type of a line after the star is made.
-    fn lines() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
+    pub(in crate::system::patterns) fn lines() -> (System<TestApp>, Vec<Id<GNode>>, Id<DNode>) {
         let (mut s, g, d) = points();
         s.geometry_mut(g[1]).kind = GeometryKind::LINE;
         s.geometry_mut(g[2]).kind = GeometryKind::LINE;
@@ -448,7 +351,12 @@ mod tests {
     }
 
     /// Add an active constraint of the type `kind` between `a` and `b` in the system dimension list.
-    fn constrain(s: &mut System<TestApp>, a: Id<GNode>, b: Id<GNode>, kind: ConstraintKind) -> Id<DNode> {
+    pub(in crate::system::patterns) fn constrain(
+        s: &mut System<TestApp>,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        kind: ConstraintKind,
+    ) -> Id<DNode> {
         let list = s.partitions[s.main].system_dimensions;
         let d = s.make_unpruned_constraint(a, b, kind, list);
         s.activate(d);
@@ -464,7 +372,6 @@ mod tests {
     fn no_guard_stops_for_one_patterned_constraint_between_two_points() {
         let (s, _, d) = points();
         let main = s.main;
-        s.guard_pattern_diamonds(main);
         s.guard_identical_pattern_diamonds(main);
         s.guard_pattern_implies_coincident(main);
         s.guard_imply_identical_patterns(main);
@@ -473,45 +380,6 @@ mod tests {
         for x in star_d_nodes(&s, d) {
             s.guard_pattern_identical(x);
         }
-    }
-
-    #[test]
-    #[should_panic(
-        expected = "the PARALLEL of DCM2_pattern_d_node::add_implied_parallel (0x7be2d0) in DCM2_pattern_diamonds"
-    )]
-    fn the_pattern_diamonds_stop_at_the_implied_parallel_of_two_lines() {
-        let (s, _, _) = lines();
-        s.guard_pattern_diamonds(s.main);
-    }
-
-    #[test]
-    #[should_panic(expected = "DCM2_pattern_grid::grid_number and DCM2_pattern_tree::mult of the diamond search")]
-    fn the_pattern_diamonds_stop_at_two_ends_with_a_coincident_to_two_other_lines() {
-        let (mut s, g, [x, y]) = diamond_lines();
-        constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
-        constrain(&mut s, g[2], y, ConstraintKind::COINCIDENT);
-        s.guard_pattern_diamonds(s.main);
-    }
-
-    /// The model of [`points`] with the lines 4 and 5, a DISTANCE of each point to the line 4, and a COINCIDENT of the
-    /// point 2 and the line 4.
-    fn diamond_lines() -> (System<TestApp>, Vec<Id<GNode>>, [Id<GNode>; 2]) {
-        let (mut s, g, _) = points();
-        s.app.shapes.insert(4, Shape::Line([5.0, 5.0], [0.0, 1.0]));
-        s.app.shapes.insert(5, Shape::Line([6.0, 5.0], [0.0, 1.0]));
-        let x = s.add_g(AppPtr::from_addr(4)).expect("the line 4");
-        let y = s.add_g(AppPtr::from_addr(5)).expect("the line 5");
-        constrain(&mut s, g[1], x, ConstraintKind::DISTANCE);
-        constrain(&mut s, g[2], x, ConstraintKind::DISTANCE);
-        (s, g, [x, y])
-    }
-
-    #[test]
-    fn a_distance_with_no_class_number_and_one_coincident_are_not_a_pattern_diamond() {
-        let (mut s, g, [x, _]) = diamond_lines();
-        s.guard_pattern_diamonds(s.main);
-        constrain(&mut s, g[1], x, ConstraintKind::COINCIDENT);
-        s.guard_pattern_diamonds(s.main);
     }
 
     #[test]

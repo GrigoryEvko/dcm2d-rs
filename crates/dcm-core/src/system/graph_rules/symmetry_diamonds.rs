@@ -84,7 +84,10 @@ impl<F: Application> System<F> {
     }
 
     /// `true` for a d node of the types of the diamond rule: 2, 4 to 7, and 0 with a class number. O(1).
-    fn diamond_type(&self, d: Id<DNode>) -> bool {
+    ///
+    /// `DCM2_pattern_diamonds` (0x7e2030) and `another_pattern_pair` (0x7cc960) have the same test with the table
+    /// `CSWTCH_4636` (0xba2b60, the bytes 1 0 1 1 1 1 for the types 2 to 7).
+    pub(crate) fn diamond_type(&self, d: Id<DNode>) -> bool {
         let kind = self.d_nodes[d].kind.0;
         kind == 2 || (4..=7).contains(&kind) || (kind == 0 && self.class_number(d) != 0)
     }
