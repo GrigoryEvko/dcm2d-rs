@@ -36,9 +36,10 @@ const MAX_COMPONENTS: usize = 6;
 /// Return the d node of a row whose vtable offset 368 (slot 46) is `DCM2_dimension_row::update_bonds` (0x6d0df0):
 /// the dynamic root update of that d node. Else `None`. O(1).
 ///
-/// Only a dimension row (vtable 0xde8f90) has that function. The offset 368 of a radius row (0xde9250), of a
-/// singular tangent row (0xdea860), of a pattern row (0xdea2e0), and of a `DCM2_pp_on_l_row` (0xdeab20) is
-/// `DCM2_matrix_row::lock_parameters` (0x6cf370, one `retn`), measured in the relocations of the vtables.
+/// Only a dimension row (vtable 0xde8f90) and a `DCM2_parametric_row` (0xdeb0a0) have that function. The offset 368
+/// of a radius row (0xde9250), of a singular tangent row (0xdea860), of a pattern row (0xdea2e0), and of a
+/// `DCM2_pp_on_l_row` (0xdeab20) is `DCM2_matrix_row::lock_parameters` (0x6cf370, one `retn`), measured in the
+/// relocations of the vtables.
 #[must_use]
 pub(crate) fn update_bonds_d_node(row: &MatrixRow) -> Option<Id<DNode>> {
     match row.d {
@@ -142,8 +143,9 @@ impl<F: Application> System<F> {
     /// 1. The result is `false` if the g2 globals byte +104 (first-order analysis) is set, or if the partition +3280
     ///    asks for it, or if option 1038100 is on. The port has no first-order analysis and no object at +3280.
     /// 2. [`jiggle_vector`] with n unknowns (+148) and the size S (+240).
-    /// 3. Slot 376 of each row (`correct_jiggle_sign`). For a `DCM2_dimension_row` and for a radius row (vtable
-    ///    0xde9250) it is the empty 0x6cf0f0.
+    /// 3. Slot 376 of each row from the head (`correct_jiggle_sign`). For a `DCM2_dimension_row` and for a radius row
+    ///    (vtable 0xde9250) it is the empty 0x6cf0f0. A parametric row corrects the jiggle of its help parameters
+    ///    ([`Self::parametric_correct_jiggle_sign`]).
     /// 4. For each member with no children (+60) and a type other than 27: a rho variable (slot 2488, 0 for a plain
     ///    g node) and a variable g node with t nodes (slot 2472, null) change the sign of the component 0. Then each
     ///    free component changes its sign at a bound of its variable (`variable_has_maximum`, 0x75d750, and
@@ -168,6 +170,11 @@ impl<F: Application> System<F> {
             .size;
         let n = usize::try_from(s.n).expect("n is not negative");
         let mut v = jiggle_vector(n, factor, size);
+        for row in s.rows.iter().rev() {
+            if let Some(p) = &row.parametric {
+                self.parametric_correct_jiggle_sign(s, p, &mut v);
+            }
+        }
         assert!(
             !s.linear_inequalities,
             "the inequality rows of jiggle_and_restart (0x761b90) are not in the slice"
@@ -218,9 +225,11 @@ impl<F: Application> System<F> {
     ///    angle component. Then `canonical_modify` (slot 1984, [`Self::canonical_modify`]).
     /// 3. The linear accuracy (g2 +88) becomes min(Lg, E·S_o) for the regeneration of the members with active
     ///    dependees (the types 4 to 6, not in the slice), and then gets its old value back.
-    /// 4. For each row from the head of the list: the vtable offsets 640 and 352 (empty for each row class), and the
-    ///    offset 368. For a dimension row, the offset 368 is `update_bonds` (0x6d0df0): `DCM2_dynamic_root_update` of
-    ///    the d node of the row. For the other row classes, it is the empty `lock_parameters` (0x6cf370).
+    /// 4. For each row from the head of the list: the vtable offsets 640 and 352, and the offset 368. The offsets 640
+    ///    and 352 are empty for each row class except the offset 352 of a parametric row (`update_variables`,
+    ///    [`Self::parametric_update_variables`]). For a dimension row and a parametric row, the offset 368 is
+    ///    `update_bonds` (0x6d0df0): `DCM2_dynamic_root_update` of the d node of the row. For the other row classes, it
+    ///    is the empty `lock_parameters` (0x6cf370).
     ///
     /// # Panics
     ///
@@ -263,8 +272,11 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
             "safe_regenerate in modify_geometries (0x761600) is not in the slice"
         );
-        for row in s.rows.iter().rev() {
-            if let Some(d) = update_bonds_d_node(row) {
+        for index in (0..s.rows.len()).rev() {
+            if s.rows[index].parametric.is_some() {
+                self.parametric_update_variables(s, index, v);
+            }
+            if let Some(d) = update_bonds_d_node(&s.rows[index]) {
                 self.d_dynamic_root_update(d);
             }
         }

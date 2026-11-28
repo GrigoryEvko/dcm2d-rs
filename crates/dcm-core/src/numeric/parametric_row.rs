@@ -1,0 +1,786 @@
+//! `DCM2_parametric_row` (vtable 0xdeb0a0, constructor 0x6e02d0): the row of a d node with an end on a parametric
+//! geometry, and its help parameters `DCM2_subdiagram_parameter` (vtable 0xd99d70, constructor 0xacf030) with their
+//! `DCM2_numeric_parameter` (0x70 bytes, constructor 0x74f680).
+//!
+//! The row has one dimension row (the measure at the contact points of the two help parameters) and one more row for
+//! each help parameter that `allocate_parameter_row` (0xacf5b0) accepts. Each help parameter of an alias parametric
+//! end (an ellipse) is an unknown of the subdiagram (`allocate_variable`, 0xacf770), with the column after the
+//! unknowns of the members.
+//!
+//! # The measured path (`gdb` in the generated CAD model of seed 11949)
+//!
+//! The COINCIDENT 5 of the point 4 and the ellipse 2 goes through `special_parametric_row`, which gives 0, to the
+//! constructor. Each of the four `resolvable` calls of the run then calls, in this order:
+//!
+//! 1. `make_subdiagram_parameters`: two `DCM2_subdiagram_parameter`s, two `allocate_parameter_row`s, and
+//!    `initialise_parameters` of the first one, with two `set_value`s. Then `process_fixed_end_tangent`.
+//! 2. `verify_row_numbers` (from `DCM2_subdiagram::verify_row_numbers`) and `type` (slot 52, 11).
+//! 3. `allocate_variables` with one `allocate_variable` (the ellipse end).
+//! 4. `n_numeric_parameters` and `numeric_parameter` (`DCM2_subdiagram_state_cache::save_parameters`).
+//! 5. `correct_jiggle_sign` and `update_variables` (`jiggle_and_restart` and `modify_geometries`).
+//! 6. `write_derivative` (`matrix_rank`), with `dm_parametric_derivatives`, `write_parameter_derivative`, and
+//!    `write_2nd_parameter_row_derivatives` with `parametric_derivative`.
+//! 7. `reset_variables` (the end of `resolvable`) and the destructor.
+//!
+//! The other seeds of that class (12361, 6196, 869, 7326, 13618, 1914) also call `write_residual`,
+//! `dm_parametric_residual`, `solved`, `check_step`, and `post_iteration_check`, and some the second derivatives of
+//! `minimise` (`dm_parametric_2nd_derivatives`).
+
+use dcm_frustum::app::Application;
+
+use super::children::Record;
+use super::process::MatrixRow;
+use super::subdiagram::Subdiagram;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::system::System;
+use crate::system::nodes::{Bond, DNode, GNode};
+
+/// The type of a parametric row: slot 52 (`DCM2_parametric_row::type`, 0x6cee90) gives 11.
+pub const PARAMETRIC_ROW_TYPE: i32 = 11;
+
+/// The number of rows that the base constructor `DCM2_matrix_row(v, first, list, flags, 3)` (0x6da2b0) gives to the
+/// v record (`set_nrows(3)`).
+const BASE_ROWS: usize = 3;
+
+/// The fixed status 1 of a numeric parameter (`DCM2_num_par_fixed`, +52): the parameter is fixed.
+pub const PARAMETER_FIXED: i32 = 1;
+
+/// The fixed status 2 of a numeric parameter (+52): the parameter is fixed during the solve.
+pub const PARAMETER_FIXED_DURING_SOLVE: i32 = 2;
+
+/// The discontinuity side 2 (`DCM_pn_discon_side`): no side.
+pub const NO_DISCON_SIDE: i32 = 2;
+
+/// A `DCM2_numeric_parameter` (0x70 bytes): the value of a help parameter in a numeric solve.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct NumericParameter {
+    /// The value (+8): `set_value` (0x74f6f0) writes it
+    pub value: f64,
+    /// The byte +16: `DCM2_dimension_data::unmapped(g)` (0x384bd0) of the end
+    pub unmapped: bool,
+    /// The discontinuity side (+20): slot 10 of the dimension data, `pn_discon_side(g)` (0x382930)
+    pub side: i32,
+    /// The byte +24: the parameter is locked at a discontinuity (`set_locked_dcon`, 0x74fa20)
+    pub locked: bool,
+    /// The byte +48 (`allow_fixed`, 0x74f750): `DCM2_mr_util::allow_parameter_to_be_fixed` (0x71f750). `None` for an
+    /// alias parametric end, whose value the port does not compute (refer to [`NumericParameter::allow_fixed`]).
+    pub allow_fixed: Option<bool>,
+    /// The fixed status (+52, `DCM2_num_par_fixed`): 0 free, 1 fixed ([`PARAMETER_FIXED`]), 2 fixed during the solve
+    pub fixed: i32,
+    /// The column of the unknown (+88): −1 with no unknown, −2 for an auxiliary freedom
+    pub column: i32,
+    /// The dword +92: the limit (1 for the upper, 2 for the lower) of a parameter that is fixed during the solve
+    pub limit: i32,
+}
+
+impl NumericParameter {
+    /// `DCM2_numeric_parameter(g, fixed, allow_fixed, unmapped, side)` (0x74f680): the value 0.0, the column −1, and
+    /// the fixed status 1 if `fixed`, else 0. O(1).
+    #[must_use]
+    pub const fn new(fixed: bool, allow_fixed: Option<bool>, unmapped: bool, side: i32) -> Self {
+        Self {
+            value: 0.0,
+            unmapped,
+            side,
+            locked: false,
+            allow_fixed,
+            fixed: if fixed { PARAMETER_FIXED } else { 0 },
+            column: -1,
+            limit: 0,
+        }
+    }
+
+    /// `DCM2_numeric_parameter::fixed_or_fixed_during_solve()` (0x74f710): the status is 1 or 2. O(1).
+    #[must_use]
+    pub const fn fixed_or_fixed_during_solve(&self) -> bool {
+        matches!(self.fixed, PARAMETER_FIXED | PARAMETER_FIXED_DURING_SOLVE)
+    }
+
+    /// `DCM2_numeric_parameter::allow_fixed()` (0x74f750): the byte +48. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an alias parametric end: `DCM2_mr_util::allow_parameter_to_be_fixed` (0x71f750) reads the equal d nodes, the
+    /// p nodes, and the equations of the end (task N.3).
+    #[must_use]
+    pub fn allow_fixed(&self) -> bool {
+        self.allow_fixed.expect(
+            "DCM2_mr_util::allow_parameter_to_be_fixed (0x71f750) of an alias parametric end comes with task N.3",
+        )
+    }
+}
+
+/// A `DCM2_subdiagram_parameter` (0x58 bytes): a help parameter of a parametric row.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SubdiagramParameter {
+    /// The bond (+32): the h node of the end
+    pub bond: Id<Bond>,
+    /// The g node of the end (+40)
+    pub g: Id<GNode>,
+    /// The record of the end (+24, `DCM2_subdiagram::numeric_geom`)
+    pub record: Record,
+    /// The end of the dimension data of the d node (+56): 0 for the first bond of the d node (+120), 1 for its pair
+    pub end: usize,
+    /// The byte +72: `DCM2_g_node::an_alias_parametric` of the end
+    pub alias: bool,
+    /// The byte +73: a temporary t node (`DCM2_subdiagram::temporary_t_node`). The port has no t node.
+    pub temporary_t: bool,
+    /// The numeric parameter (+80)
+    pub numeric: NumericParameter,
+}
+
+impl SubdiagramParameter {
+    /// `DCM2_subdiagram_parameter::allocate_parameter_row()` (0xacf5b0) without t nodes: the fixed status of the
+    /// numeric parameter is not 1. O(1).
+    #[must_use]
+    pub const fn allocate_parameter_row(&self) -> bool {
+        self.numeric.fixed != PARAMETER_FIXED
+    }
+
+    /// `DCM2_subdiagram_parameter::write_row()` (0xacf650): slot 2 of the object +64, which is
+    /// `DCM2_evaluation_row_write_permissions::is_row_writable` (0xace4c0): the byte +73, or with no t node (+48) a
+    /// fixed status other than 1. O(1).
+    #[must_use]
+    pub const fn write_row(&self) -> bool {
+        self.temporary_t || self.numeric.fixed != PARAMETER_FIXED
+    }
+}
+
+/// A `DCM2_parametric_row` (vtable 0xdeb0a0): the fields after the `DCM2_dimension_row` (+72 is the d node).
+#[derive(Clone, PartialEq, Debug)]
+pub struct ParametricRow {
+    /// The d node (+72)
+    pub d: Id<DNode>,
+    /// The two help parameters: the first (+80) of the first bond of the d node, the second (+88) of its pair
+    pub parameters: [SubdiagramParameter; 2],
+    /// The byte +96: `process_fixed_end_tangent` (0x6ded60) found a valid fixed end tangent
+    pub fixed_end_tangent: bool,
+    /// The byte +97: `verify_row_numbers` (0x6d6430) fixed the second parameter
+    pub byte_97: bool,
+    /// The byte +98: `DCM2_subdiagram::zero_curvature_line_tangent` (0xac5db0)
+    pub zero_curvature: bool,
+    /// The number of rows (+64)
+    pub count: usize,
+}
+
+impl ParametricRow {
+    /// `DCM2_parametric_row::n_numeric_parameters()` (0x6cf9f0): one for each help parameter (+80 and +88 are not
+    /// null). O(1).
+    #[must_use]
+    pub const fn n_numeric_parameters(&self) -> usize {
+        2
+    }
+}
+
+/// The alias of a geometry type (slot 3 of the geometry): 3 for a parametric geometry, and 0 for a circle (refer to
+/// `an_alias_parametric`). O(1).
+const fn alias_kind(kind: GeometryKind) -> i32 {
+    match kind.0 {
+        2 | 12 => 0,
+        4..=6 | 18..=21 => 3,
+        other => other,
+    }
+}
+
+/// `DCM2_dim_end::pn_discon_side()` (0x389700) of the flag word +36 of a dimension end: with the bit 0x10, 1 if the
+/// bit 0x20 is clear and 0 if it is set. Else 2. O(1).
+#[must_use]
+pub const fn end_discon_side(mask: u32) -> i32 {
+    if mask & 0x10 == 0 {
+        NO_DISCON_SIDE
+    } else if mask & 0x20 == 0 {
+        1
+    } else {
+        0
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::special_parametric_row(first, d, list, &row)` (0x458080): the special rows of a d node with a
+    /// parametric end. The result is `true` if one of them made a row. O(1) for the types of the port.
+    ///
+    /// The four tests, in this order: `possible_common_dependee_tangent_row` (0xac63b0), `possible_end_tangent_row`
+    /// (0x457bb0), `possible_fixed_sing_tang_row` (0xac3c30), and `possible_cp_parametric_row` (0xabe3c0). Each test
+    /// starts with its gates, which give 0 with no side effect (the out row becomes null):
+    ///
+    /// - `possible_common_dependee_tangent_row`: a TANGENT (type 7) with the bit 0x20 of +296 and two ends of the types
+    ///   4 to 6.
+    /// - `possible_end_tangent_row`: no t nodes, the bytes +368 and +448 clear, a TANGENT, and an alias parametric
+    ///   end. Then slot 66 (`parametric_limits`) of the alias ends must give limits. An ellipse has no limits.
+    /// - `possible_fixed_sing_tang_row`: the byte +448 clear, a TANGENT without the bit 0x20, no fixed parameter of the
+    ///   two bonds, no t node, and an end of the types 4 to 6.
+    /// - `possible_cp_parametric_row`: the byte +376 clear, a TANGENT without the bit 0x20, and a first end of the types
+    ///   4 to 6.
+    ///
+    /// The bytes +368, +376 (`use_t_nodes`), and +448 of the subdiagram are clear in the port: only the t nodes, the
+    /// first-order analysis (`process_for_foa`), the fixed help point pass, and the homotopy write them.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 11949: the four tests run and give 0 for the COINCIDENT
+    /// of a point and an ellipse.
+    ///
+    /// # Panics
+    ///
+    /// At the body of a test after its gates (task N.3), and for the limits of an alias parametric end of a TANGENT
+    /// other than an ellipse.
+    pub fn special_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let _ = s;
+        let node = &self.d_nodes[d];
+        if node.kind != ConstraintKind::TANGENT {
+            return false;
+        }
+        let [g1, g2] = self.d_ends(d);
+        let regenerated = |g: Id<GNode>| (4..=6).contains(&self.geometry(g).kind.0);
+        assert!(
+            node.flags & 0x20 == 0 || !(regenerated(g1) && regenerated(g2)),
+            "the body of possible_common_dependee_tangent_row (0xac63b0) comes with task N.3"
+        );
+        // `possible_end_tangent_row`: slot 66 of an alias end. An ellipse with no extension has no limits.
+        assert!(
+            [g1, g2]
+                .iter()
+                .all(|&g| !self.an_alias_parametric(g) || self.geometry(g).kind == GeometryKind::ELLIPSE),
+            "the limits of possible_end_tangent_row (0x457bb0) of a parametric geometry other than an ellipse come \
+             with task N.3"
+        );
+        assert!(
+            node.flags & 0x20 != 0 || !(regenerated(g1) || regenerated(g2)),
+            "the body of possible_fixed_sing_tang_row (0xac3c30) comes with task N.3"
+        );
+        false
+    }
+
+    /// `DCM2_parametric_row::DCM2_parametric_row(first, d, list)` (0x6e02d0) without the row numbers: the fields of the
+    /// row. O(1).
+    ///
+    /// 1. The base `DCM2_dimension_row` calls `regenerate_if_necessary` (0x6df180) for the two ends. It acts only for a
+    ///    regenerated parametric (the types 4 to 6) with active dependees, which the port does not have.
+    /// 2. +96 and +97 become 0, +64 becomes 1, and +98 gets `zero_curvature_line_tangent` (0xac5db0).
+    /// 3. `make_subdiagram_parameters` (0x6dac50): a help parameter for the first bond (+120) and one for its pair
+    ///    ([`Self::make_subdiagram_parameter`]), each with the other as its partner (+16). Without +98, +64 gets one
+    ///    more row for each help parameter whose `allocate_parameter_row` is `true`. Then slot 6 of the first help
+    ///    parameter ([`Self::initialise_parameters`]).
+    /// 4. `process_fixed_end_tangent` (0x6ded60) acts only for a TANGENT with the bit 0x10 of +296.
+    ///
+    /// # Panics
+    ///
+    /// For a TANGENT with the bit 0x10 of +296 (`process_fixed_end_tangent`, task N.3), and for the panics of the steps.
+    pub fn make_parametric_row(&self, s: &Subdiagram, d: Id<DNode>) -> ParametricRow {
+        let zero_curvature = self.zero_curvature_line_tangent(d);
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let mut parameters = [
+            self.make_subdiagram_parameter(s, h1, 0, zero_curvature),
+            self.make_subdiagram_parameter(s, h2, 1, zero_curvature),
+        ];
+        let mut count = 1;
+        if !zero_curvature {
+            count += parameters.iter().filter(|p| p.allocate_parameter_row()).count();
+        }
+        self.initialise_parameters(s, d, &mut parameters);
+        let node = &self.d_nodes[d];
+        assert!(
+            !(node.kind == ConstraintKind::TANGENT && node.flags & 0x10 != 0),
+            "process_fixed_end_tangent (0x6ded60) of a TANGENT with the bit 0x10 of +296 comes with task N.3"
+        );
+        ParametricRow {
+            d,
+            parameters,
+            fixed_end_tangent: false,
+            byte_97: false,
+            zero_curvature,
+            count,
+        }
+    }
+
+    /// `DCM2_subdiagram_parameter(h, ng, zero_curvature, subdiagram)` (0xacf030) for the bond `h` of the end `end` of
+    /// its d node. O(1).
+    ///
+    /// 1. +72 gets `an_alias_parametric` of the g node of the bond.
+    /// 2. With no t node (+80 of the bond, which the port does not have), `allow` is
+    ///    `DCM2_mr_util::allow_parameter_to_be_fixed(h, subdiagram)` (0x71f750). The parameter is fixed if `allow`
+    ///    and `zero_curvature`, or if the end is not an alias parametric.
+    /// 3. The numeric parameter gets `DCM2_dimension_data::unmapped(g)` (0x384bd0) and slot 10 of the data
+    ///    (`pn_discon_side(g)`, 0x382930) of the end.
+    ///
+    /// `allow_parameter_to_be_fixed` gives 1 at once for an end that is not an alias parametric. For an alias
+    /// parametric end, the port keeps no value (refer to [`NumericParameter::allow_fixed`]).
+    ///
+    /// # Panics
+    ///
+    /// For an alias parametric end with `zero_curvature`, which needs `allow_parameter_to_be_fixed`, and for the
+    /// dimension data of a renormalised d node.
+    pub fn make_subdiagram_parameter(
+        &self,
+        s: &Subdiagram,
+        h: Id<Bond>,
+        end: usize,
+        zero_curvature: bool,
+    ) -> SubdiagramParameter {
+        let g = self.bonds[h].g_node;
+        let d = self.bonds[h].d_node;
+        assert!(
+            !self.split_nodes.renormalised.contains_key(&d),
+            "slot 170 (dimension_data) of a renormalised d node in DCM2_subdiagram_parameter (0xacf030) comes with task B.5"
+        );
+        let alias = self.an_alias_parametric(g);
+        let allow_fixed = (!alias).then_some(true);
+        let fixed = if alias {
+            assert!(
+                !zero_curvature,
+                "DCM2_mr_util::allow_parameter_to_be_fixed (0x71f750) of an alias parametric end comes with task N.3"
+            );
+            false
+        } else {
+            true
+        };
+        let data = &self.d_nodes[d].data;
+        let help = data.parameters[end];
+        let unmapped = help.is_some_and(|e| e.help.unmapped);
+        let side = help.map_or(NO_DISCON_SIDE, |e| end_discon_side(e.mask));
+        SubdiagramParameter {
+            bond: h,
+            g,
+            record: self.use_numericg(s, g),
+            end,
+            alias,
+            temporary_t: false,
+            numeric: NumericParameter::new(fixed, allow_fixed, unmapped, side),
+        }
+    }
+
+    /// `DCM2_subdiagram_parameter::initialise_parameters()` (0xace5b0) of the first help parameter: the values of the
+    /// two numeric parameters. O(1).
+    ///
+    /// `DCM2_dim_end::dm_init_parameter_values(end, ng1, ng2, &t1, &t2, true)` (0x3ece30) with the end of the first
+    /// bond, the records of the two ends, and the present values (0.0 after the constructors). For each end whose
+    /// record has the alias 3 (the first end, then the other end), `dm_parametric_dimension_point` (0x38bd40) gives
+    /// the value: with a help object (+24 of the end), `snapped_parameter` (slot 227, no effect for an ellipse) of
+    /// slot 4 of the help object (`parameter(true)`). With no t node, the two values then go to `set_value`.
+    ///
+    /// # Panics
+    ///
+    /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
+    /// an alias parametric other than an ellipse (`snapped_parameter`).
+    pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
+        let _ = s;
+        let state = self.globals.apply_state;
+        let data = &self.d_nodes[d].data;
+        for p in parameters.iter_mut() {
+            if alias_kind(self.geometry(p.g).kind) != 3 {
+                continue;
+            }
+            assert!(
+                self.geometry(p.g).kind == GeometryKind::ELLIPSE,
+                "snapped_parameter (slot 227) of a parametric geometry other than an ellipse in \
+                 dm_parametric_dimension_point (0x38bd40) comes with task N.3"
+            );
+            let Some(e) = data.parameters[p.end] else {
+                panic!(
+                    "dm_get_parameters and DCM2_ellipse_near_point of dm_parametric_dimension_point (0x38bd40) come \
+                     with task N.3"
+                )
+            };
+            p.numeric.value = e.help.parameter(state, true);
+        }
+    }
+
+    /// The row of a `DCM2_parametric_row` in the v record `j`, with the first row number `first`: the end of the
+    /// constructor (0x6e02d0). O(k).
+    ///
+    /// The base constructor (0x6da2b0) calls `set_nrows(3)` of the record. Then each row i < +64 with the status 2 or
+    /// 3 gets `first + i`, and the other rows get −1. Thus a row number can skip a number: `verify_row_numbers`
+    /// ([`Self::parametric_verify_row_numbers`]) closes the gaps.
+    pub fn parametric_matrix_row(s: &mut Subdiagram, j: usize, row: ParametricRow, first: i32) -> MatrixRow {
+        s.v[j].set_nrows(BASE_ROWS);
+        let mut matrix = MatrixRow::of_record(j, &s.v[j], first);
+        matrix.numbers = (0..row.count)
+            .map(|i| {
+                let i32_i = i32::try_from(i).unwrap_or(i32::MAX);
+                if matches!(s.v[j].statuses[i], 2 | 3) {
+                    first + i32_i
+                } else {
+                    -1
+                }
+            })
+            .collect();
+        matrix.parametric = Some(Box::new(row));
+        matrix
+    }
+
+    /// `DCM2_parametric_row::verify_row_numbers(flag, first)` (slot 33, 0x6d6430) for a d node without the flag: the
+    /// active rows get the numbers from `first` in their order, and the result is the count of the active rows. O(k).
+    ///
+    /// `DCM2_subdiagram::verify_row_numbers` (0xaad650) makes a new flag and gives it to slot 32 of each row, which
+    /// is the empty 0x6cf0f0 for each row class of the port. Thus no d node has the flag, and the path of the flag
+    /// (the help parameters that `set_fixed_parameter` fixes) does not run.
+    pub fn parametric_verify_row_numbers(row: &mut MatrixRow, first: i32) -> i32 {
+        let mut next = first;
+        for number in &mut row.numbers {
+            if *number >= 0 {
+                *number = next;
+                next += 1;
+            }
+        }
+        next - first
+    }
+
+    /// `DCM2_subdiagram::allocate_row_variables(list, null, null)` (the loop of `process_for_resolve`, 0xac7e40,
+    /// decompiled lines 620 to 633): slot 34 (`allocate_variables(n, null, null)`) of each row from the head of the
+    /// list +304, and n (+148) adds the result. Only a parametric row gives a result other than 0. O(m).
+    pub fn allocate_row_variables(s: &mut Subdiagram) {
+        let mut n = s.n;
+        for row in s.rows.iter_mut().rev() {
+            if let Some(p) = row.parametric.as_deref_mut() {
+                n += Self::parametric_allocate_variables(p, n);
+            }
+        }
+        s.n = n;
+    }
+
+    /// Stop by name for a parametric geometry other than an ellipse: the slots 225 to 227 (`mapped_parameter`,
+    /// `unmapped_parameter`, and `snapped_parameter`) of an ellipse are the identity, because its discontinuity map
+    /// (+448) has no entry (the byte +48 of the map is clear), and slot 66 gives no limits. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than an ellipse (task N.3).
+    fn assert_ellipse_parameter(&self, g: Id<GNode>, reader: &str) {
+        assert!(
+            self.geometry(g).kind == GeometryKind::ELLIPSE,
+            "{reader} of a help parameter on the geometry type {} comes with task N.3",
+            self.geometry(g).kind.0
+        );
+    }
+
+    /// `DCM2_g_misc::zero_curvature(g, t)` (0x5d5a70) of an ellipse: `|P″(t)| ≤ 10·L`, with P″ of slot 61 (`true`
+    /// and the side 2) and L the linear accuracy of the g2 globals (+88). O(1).
+    #[must_use]
+    pub fn zero_curvature(&self, g: Id<GNode>, t: f64) -> bool {
+        let view = self.bond_globals().view;
+        let second = self.bond_geometry(g).ellipse_evaluator(&view, t, true).second;
+        second.length() <= 10.0 * self.globals.linear_accuracy
+    }
+
+    /// `DCM2_parametric_row::correct_jiggle_sign(v)` (slot 47, 0x6d0e00): `DCM2_subdiagram_parameter::
+    /// correct_jiggle_sign(v)` (0xad0340) of the first, then of the second help parameter. O(1).
+    ///
+    /// For a parameter that is not fixed (+52 is not 1) with a column c ≥ 0, with t the value, S the parameter scale
+    /// (+48 of the record), x = v\[c\] / S, and u = t + x (the slots 225 and 226 are the identity for an ellipse):
+    ///
+    /// 1. With limits (slot 66), a value u out of the limits uses w = t − x.
+    /// 2. Else, with the side 2 or no discontinuity at t (`DCM2_geometry::is_discon`, 0x774ae0, which gives `false`
+    ///    for an ellipse), v\[c\] becomes (u − t)·S, unless the curvature is zero at u
+    ///    ([`Self::zero_curvature`]) and not at w = t − x (with w in the limits). Then v\[c\] becomes (w − t)·S.
+    /// 3. With a discontinuity and a side 0 or 1, w = t + |x| (side 0) or t − |x| (side 1).
+    ///
+    /// # Panics
+    ///
+    /// For a parameter on a geometry other than an ellipse.
+    pub fn parametric_correct_jiggle_sign(&self, s: &Subdiagram, row: &ParametricRow, v: &mut [f64]) {
+        for p in &row.parameters {
+            let Ok(c) = usize::try_from(p.numeric.column) else {
+                continue;
+            };
+            if p.numeric.fixed == PARAMETER_FIXED {
+                continue;
+            }
+            let g = s.record(p.record).node;
+            self.assert_ellipse_parameter(g, "correct_jiggle_sign (0xad0340)");
+            let scale = s.record(p.record).parameter_scale;
+            let t = p.numeric.value;
+            let x = v[c] / scale;
+            let u = t + x;
+            // No limits and no discontinuity of an ellipse.
+            let w = if self.zero_curvature(g, u) {
+                let w = t - x;
+                if self.zero_curvature(g, w) { u } else { w }
+            } else {
+                u
+            };
+            v[c] = (w - t) * scale;
+        }
+    }
+
+    /// `DCM2_parametric_row::update_variables(v)` (slot 44, 0x6cf300): slot 9 of the first, then of the second help
+    /// parameter, `DCM2_subdiagram_parameter::update_variables(v)` (0xace960). O(1).
+    ///
+    /// For a help parameter with the byte +72 (an alias parametric end):
+    ///
+    /// 1. If the parameter is not fixed (`fixed_or_fixed_during_solve`), not locked (+24), and has a column c ≥ 0,
+    ///    the value becomes v\[c\] / S + t, with S the parameter scale (+48 of the record).
+    /// 2. Slot 69 (`effective_limits`) of an ellipse gives no limits. Thus, with no t node,
+    ///    `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0): if the data has a help point at the end of g
+    ///    (`help_point_available`, 0x386220), `DCM2_dim_end::set_help_parameter(t, null)` (0x389860) of that end. An
+    ///    end that is not locked (+28 and +32 of the help parameter are not 1) gets `set_value(t)` (slot 30), the bit
+    ///    0 of +36, and the status 2 (+32).
+    ///
+    /// # Panics
+    ///
+    /// For a parameter on a geometry other than an ellipse.
+    pub fn parametric_update_variables(&mut self, s: &mut Subdiagram, index: usize, v: &[f64]) {
+        let state = self.globals.apply_state;
+        for i in 0..2 {
+            let p = s.rows[index]
+                .parametric
+                .as_deref()
+                .expect("a parametric row")
+                .parameters[i];
+            if !p.alias {
+                continue;
+            }
+            let g = s.record(p.record).node;
+            self.assert_ellipse_parameter(g, "update_variables (0xace960)");
+            let mut t = p.numeric.value;
+            if !p.numeric.fixed_or_fixed_during_solve()
+                && !p.numeric.locked
+                && let Ok(c) = usize::try_from(p.numeric.column)
+            {
+                t += v[c] / s.record(p.record).parameter_scale;
+                s.rows[index]
+                    .parametric
+                    .as_deref_mut()
+                    .expect("a parametric row")
+                    .parameters[i]
+                    .numeric
+                    .value = t;
+            }
+            let d = self.bonds[p.bond].d_node;
+            let kind = self.g_kind(g);
+            let data = &mut self.d_nodes[d].data;
+            if !crate::measure::dimension_points::help_point_available(data, kind) || !data.help_points[p.end] {
+                continue;
+            }
+            let Some(end) = data.parameters[p.end].as_mut() else {
+                continue;
+            };
+            if end.help.dword_28 == 1 || end.help.dword_32 == 1 {
+                continue;
+            }
+            end.help.set_value(state, t);
+            end.mask |= 1;
+            end.status = 2;
+        }
+    }
+
+    /// `DCM2_parametric_row::reset_variables()` (slot 50, 0x6cf830): slot 11 of the first, then of the second help
+    /// parameter, `DCM2_subdiagram_parameter::reset_variables()` (0xace8d0). O(1).
+    ///
+    /// For a parameter that is not fixed (+52 is not 1) with a help point of the data at the end of its geometry
+    /// (`help_point_available`): `DCM2_dimension_data::reset_transform(g, true)` (0x387120). The end with a help
+    /// object that is not locked (+28 and +32 are not 1) gets slot 24 of the help object,
+    /// `DCM2_help_parameter::reset_transform(true)` (0x61a9d0).
+    pub fn parametric_reset_variables(&mut self, s: &Subdiagram, row: &ParametricRow) {
+        let state = self.globals.apply_state;
+        for p in &row.parameters {
+            if p.numeric.fixed == PARAMETER_FIXED {
+                continue;
+            }
+            let g = s.record(p.record).node;
+            let kind = self.g_kind(g);
+            let d = self.bonds[p.bond].d_node;
+            let data = &mut self.d_nodes[d].data;
+            if !crate::measure::dimension_points::help_point_available(data, kind) || !data.help_points[p.end] {
+                continue;
+            }
+            let Some(end) = data.parameters[p.end].as_mut() else {
+                panic!("DCM2_dimension_data::reset_transform (0x387120) of a help vector of a parametric row")
+            };
+            if end.help.dword_28 != 1 && end.help.dword_32 != 1 {
+                end.help.reset_transform(state, true);
+            }
+        }
+    }
+
+    /// `DCM2_parametric_row::solved(r, tol1, tol2)` (slot 48, 0x6cf5a0). O(1).
+    ///
+    /// Each test is `comisd |r|, tol` with `ja` (or `setbe` for the third row), thus a NaN residual is solved.
+    ///
+    /// 1. Row 0 (if active): |r| must not be more than `tol1`.
+    /// 2. If an end of the d node is a line (type 1), `tol1` becomes `tol2`. With +64 ≤ 1 the row is solved.
+    /// 3. Row 1 (if active): |r| must not be more than `tol1`. With +64 = 2 the row is solved.
+    /// 4. Row 2 (if active): |r| must not be more than `tol2`.
+    #[must_use]
+    pub fn parametric_row_solved(&self, row: &MatrixRow, p: &ParametricRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+        let within =
+            |number: i32, tol: f64| usize::try_from(number).map_or(true, |k| crate::branch::jbe(r[k].abs(), tol));
+        if !within(row.numbers[0], tol1) {
+            return false;
+        }
+        let [g1, g2] = self.d_ends(p.d);
+        let line = self.g_kind(g1) == GeometryKind::LINE || self.g_kind(g2) == GeometryKind::LINE;
+        let tol1 = if line { tol2 } else { tol1 };
+        if p.count <= 1 {
+            return true;
+        }
+        if !within(row.numbers[1], tol1) {
+            return false;
+        }
+        p.count == 2 || within(row.numbers[2], tol2)
+    }
+
+    /// Stop by name at a slot of a parametric row that the port does not have: `slots` names the slots and their
+    /// addresses. O(m) in the rows.
+    ///
+    /// # Panics
+    ///
+    /// If a row of `s` is a parametric row (task N.3).
+    pub fn assert_no_parametric_slot(s: &Subdiagram, slots: &str) {
+        assert!(
+            s.rows.iter().all(|row| row.parametric.is_none()),
+            "{slots} of DCM2_parametric_row (vtable 0xdeb0a0) comes with task N.3"
+        );
+    }
+
+    /// The type of a g node (+24 of its geometry). O(1).
+    fn g_kind(&self, g: Id<GNode>) -> GeometryKind {
+        self.geometry(g).kind
+    }
+
+    /// `DCM2_parametric_row::allocate_variables(first, null, null)` (slot 34, 0x6d0220): `allocate_variable` of each
+    /// help parameter with the byte +72, the second with the next column if the first gave one. The result is the
+    /// number of new unknowns. O(1).
+    ///
+    /// `DCM2_subdiagram_parameter::allocate_variable(c, null, null)` (0xacf770) without a t node (the port has none):
+    /// an end that is not an alias parametric gives 0. Else a fixed status 1 gives 0, and the other parameters get the
+    /// column c (+88) and give 1.
+    fn parametric_allocate_variables(row: &mut ParametricRow, first: i32) -> i32 {
+        let mut next = first;
+        for p in &mut row.parameters {
+            if !p.alias || p.numeric.fixed == PARAMETER_FIXED {
+                continue;
+            }
+            p.numeric.column = next;
+            next += 1;
+        }
+        next - first
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    /// The free ellipse 1 and the fixed point 2 with the COINCIDENT 9 (the help parameter 0.5 on the ellipse): the
+    /// subdiagram of the ellipse with its sizes.
+    fn point_on_ellipse() -> (System<TestApp>, Subdiagram, [Id<GNode>; 2]) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Ellipse([2.0, 1.0], [0.6, 0.8], 3.0, 2.0));
+        app.shapes.insert(2, Shape::Point([3.0, 3.0]));
+        app.dimensions.insert(9, (DType::Coincident, 0.0));
+        app.help_parameters.borrow_mut().insert((9, 1), 0.5);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let e = s.add_g(AppPtr::from_addr(1)).expect("an ellipse");
+        let p = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        s.add_d(AppPtr::from_addr(9), p, e).expect("a coincident");
+        s.fix(p);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(e, false);
+        sub.params_374 = true;
+        s.collect_members(&mut sub);
+        s.estimate_size(&mut sub);
+        // `re_order_nodes` of an ellipse stops at `DCM2_gm_distance_to_point` (task N.3). The records keep the order
+        // of the collection.
+        (s, sub, [e, p])
+    }
+
+    /// The COINCIDENT of a point and an ellipse gets a parametric row with the dimension row and the row of the
+    /// ellipse parameter. The point parameter is fixed, and the ellipse parameter gets the unknown after the members,
+    /// with the value of the help parameter.
+    #[test]
+    fn a_point_on_an_ellipse_gets_a_parametric_row_and_one_more_unknown() {
+        let (mut s, mut sub, [e, _]) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let row = sub
+            .rows
+            .iter()
+            .find(|r| r.parametric.is_some())
+            .expect("a parametric row");
+        let p = row.parametric.as_deref().expect("a parametric row");
+        assert_eq!(p.count, 2);
+        assert_eq!(row.numbers.len(), 2);
+        assert_eq!(sub.v[row.v].statuses.len(), BASE_ROWS);
+        let [first, second] = p.parameters;
+        assert_eq!(
+            (first.alias, first.numeric.fixed, first.numeric.column),
+            (false, PARAMETER_FIXED, -1)
+        );
+        assert_eq!((second.alias, second.numeric.fixed), (true, 0));
+        assert_eq!(second.numeric.column, sub.n - 1);
+        assert_eq!(second.numeric.value, 0.5);
+        assert_eq!(s.geometry(sub.record(second.record).node).kind, s.geometry(e).kind);
+        assert_eq!(first.numeric.allow_fixed, Some(true));
+    }
+
+    /// The jiggle sign of a help parameter on an ellipse with no zero curvature gives (u − t)·S, and
+    /// `update_variables` adds v / S to the value and writes the help parameter of the data.
+    #[test]
+    fn the_jiggle_and_the_update_of_the_ellipse_parameter() {
+        let (mut s, mut sub, _) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let index = sub
+            .rows
+            .iter()
+            .position(|r| r.parametric.is_some())
+            .expect("a parametric row");
+        let p = sub.rows[index].parametric.as_deref().expect("a parametric row").clone();
+        let second = p.parameters[1];
+        let c = usize::try_from(second.numeric.column).expect("a column");
+        let scale = sub.record(second.record).parameter_scale;
+        let mut v = vec![0.0; usize::try_from(sub.n).expect("n")];
+        v[c] = 0.25;
+        s.parametric_correct_jiggle_sign(&sub, &p, &mut v);
+        let t = 0.5;
+        assert_eq!(v[c].to_bits(), (((t + 0.25 / scale) - t) * scale).to_bits());
+        s.parametric_update_variables(&mut sub, index, &v);
+        let value = sub.rows[index]
+            .parametric
+            .as_deref()
+            .expect("a parametric row")
+            .parameters[1]
+            .numeric
+            .value;
+        assert_eq!(value.to_bits(), (v[c] / scale + t).to_bits());
+        let d = s.bonds[second.bond].d_node;
+        let end = s.d_nodes[d].data.parameters[second.end].expect("the help parameter of the ellipse");
+        assert_eq!(
+            end.help.parameter(s.globals.apply_state, true).to_bits(),
+            value.to_bits()
+        );
+        assert_eq!((end.status, end.mask & 1), (2, 1));
+    }
+
+    /// `solved` tests the first two rows with `tol1` and a third row with `tol2`. A NaN residual is solved.
+    #[test]
+    fn solved_tests_the_rows_with_the_two_tolerances() {
+        let (mut s, mut sub, _) = point_on_ellipse();
+        assert!(s.process_for_resolve(&mut sub, false));
+        let row = sub
+            .rows
+            .iter()
+            .find(|r| r.parametric.is_some())
+            .expect("a parametric row")
+            .clone();
+        let p = row.parametric.as_deref().expect("a parametric row");
+        let mut r = vec![0.0; 4];
+        let [a, b] = [row.numbers[0], row.numbers[1]].map(|k| usize::try_from(k).expect("an active row"));
+        r[a] = 0.5;
+        assert!(s.parametric_row_solved(&row, p, &r, 1.0, 0.1));
+        assert!(!s.parametric_row_solved(&row, p, &r, 0.4, 1.0));
+        r[a] = f64::NAN;
+        r[b] = 0.2;
+        assert!(s.parametric_row_solved(&row, p, &r, 0.3, 0.1));
+        assert!(!s.parametric_row_solved(&row, p, &r, 0.1, 0.3));
+    }
+
+    /// The side of a dimension end follows the bits 0x10 and 0x20 of its flag word.
+    #[test]
+    fn the_discontinuity_side_of_an_end() {
+        assert_eq!(end_discon_side(0), NO_DISCON_SIDE);
+        assert_eq!(end_discon_side(0x10), 1);
+        assert_eq!(end_discon_side(0x30), 0);
+    }
+}

@@ -84,6 +84,8 @@ pub struct SingularRowState {
     pub flagged: Vec<Id<DNode>>,
     /// The row of the last d node, if `check_singular_tangent_row` (0x97a920) made one
     pub made: Option<SingularTangentRow>,
+    /// The row of the last d node, if `d_node_overdef_row` (0xac5090) made a `DCM2_parametric_row`
+    pub parametric: Option<super::parametric_row::ParametricRow>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
@@ -277,6 +279,7 @@ impl<F: Application> System<F> {
             pp_on_l: None,
             singular: Some(row),
             pattern: None,
+            parametric: None,
         }
     }
 

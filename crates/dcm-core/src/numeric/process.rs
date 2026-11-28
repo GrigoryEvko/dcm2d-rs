@@ -32,6 +32,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::children::Record;
+use super::parametric_row::ParametricRow;
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::measure::residual::effective_type;
@@ -78,7 +79,7 @@ const CONSTRAINING_TYPES: u32 = 0x8005;
 /// A matrix row of the row list at +304: in the slice, a `DCM2_dimension_row` (vtable 0xde8f90) that
 /// `DCM2_subdiagram::d_node_row` makes for a d node, or a `DCM2_radius_row` (vtable 0xde9250, constructor 0x6da440)
 /// for an r node.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct MatrixRow {
     /// The index of the v record of the row
     pub v: usize,
@@ -95,6 +96,9 @@ pub struct MatrixRow {
     /// d node of its own (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v
     /// record.
     pub pattern: Option<Id<GNode>>,
+    /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
+    /// the row (slot 656 is the `my_dnode` of a dimension row).
+    pub parametric: Option<Box<ParametricRow>>,
 }
 
 impl MatrixRow {
@@ -122,6 +126,7 @@ impl MatrixRow {
             pp_on_l: None,
             singular: None,
             pattern: None,
+            parametric: None,
         }
     }
 
@@ -129,10 +134,14 @@ impl MatrixRow {
     ///
     /// # Panics
     ///
-    /// For a radius row, a singular tangent row, and a pattern row. `reader` names the function of the original that
-    /// reads the row, with its address.
+    /// For a radius row, a singular tangent row, a pattern row, and a parametric row. `reader` names the function of
+    /// the original that reads the row, with its address.
     #[must_use]
     pub fn d_node(&self, reader: &str) -> Id<DNode> {
+        assert!(
+            self.parametric.is_none(),
+            "{reader} of a parametric row: the slot of DCM2_parametric_row (vtable 0xdeb0a0) comes with task N.3"
+        );
         assert!(
             self.singular.is_none(),
             "{reader} of a singular tangent row (vtable 0xdea860) comes with task N.3 (part s)"
@@ -209,8 +218,9 @@ impl<F: Application> System<F> {
     ///    the fixed type of the owner ([`Self::find_dof`]).
     /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set, else `d_node_diag_row`).
     /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
-    /// 7. A free scaling freedom asks [`Self::scale_row_allowed`]. Then +156 gets m, +164 gets max(m, n), and +168
-    ///    gets the number of negative columns.
+    /// 7. Slot 272 of each row ([`Self::allocate_row_variables`]): the help parameters of a parametric row get the
+    ///    next unknowns. A free scaling freedom asks [`Self::scale_row_allowed`]. Then +156 gets m, +164 gets max(m,
+    ///    n), and +168 gets the number of negative columns.
     ///
     /// # Panics
     ///
@@ -296,6 +306,9 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
+        // Slot 432 of each row gives 1. Then slot 272 (`allocate_variables`) of each row gives the help parameters
+        // their unknowns after the unknowns of the members.
+        Self::allocate_row_variables(s);
         if !scaling_fixed && self.scale_row_allowed(s) {
             self.make_scale_row(s, "process_for_resolve", 0xac_8c8b);
         }
@@ -925,8 +938,11 @@ impl<F: Application> System<F> {
     /// The constructor of the matrix row (0x6da2b0) calls `set_nrows(k)` of the record. The steps after the rows
     /// change nothing in the slice: `recalculate_scales` (0x75a400), the flags of the rows, `verify_row_numbers`
     /// (0xaad650, the rows have the numbers 0 to m − 1 in their order), the dragged rows (type 45),
-    /// `assign_offset_freedoms` (+358 is clear), `assign_copy_freedoms` (no copy), and slot 272 of each row (no
-    /// unknown of a row).
+    /// `assign_offset_freedoms` (+358 is clear), and `assign_copy_freedoms` (no copy). Slot 272 of each row comes
+    /// after the angle scales of `process_for_resolve`.
+    ///
+    /// A d node with an alias parametric end and the effective type DISTANCE gets a `DCM2_parametric_row`
+    /// ([`Self::make_parametric_row`], [`Self::parametric_matrix_row`]).
     ///
     /// With `compute`, the rows are those of `process_for_compute` (0xac8e20): [`Self::d_node_compute_row`] makes
     /// each row.
@@ -974,6 +990,19 @@ impl<F: Application> System<F> {
                 let row = self.singular_matrix_row(s, made, s.m);
                 self.store_singular_iq(s, row.singular.as_ref().expect("a singular tangent row"));
                 s.m += row.n_active_rows();
+                s.rows.push(row);
+                continue;
+            }
+            if let Some(parametric) = state.parametric.take() {
+                assert!(
+                    !minimum,
+                    "the parametric row of a minimum d node (d_node_row, 0xab1720) is not in the slice"
+                );
+                // `DCM2_subdiagram::verify_row_numbers` (0xaad650) after the rows: refer to
+                // `parametric_verify_row_numbers`. The rows of the port are in the order of their first numbers.
+                let mut row = Self::parametric_matrix_row(s, j, parametric, s.m);
+                let active = Self::parametric_verify_row_numbers(&mut row, s.m);
+                s.m += active;
                 s.rows.push(row);
                 continue;
             }
@@ -1206,17 +1235,16 @@ impl<F: Application> System<F> {
         );
         let kind = node.kind;
         let parametric = effective_type(kind) == ConstraintKind::DISTANCE
+            && node.flags & 4 == 0
             && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2));
         if kind.0 == 7 {
             if self.tangent_row_tests(s, d, state) {
                 return Some(1);
             }
             // LABEL_17 and LABEL_18: the effective type of a TANGENT is DISTANCE.
-            assert!(
-                !parametric,
-                "special_parametric_row (0x458080) and DCM2_parametric_row (0x6e02d0) of a TANGENT in \
-                 d_node_overdef_row (0xac5090) come with task N.3"
-            );
+            if parametric {
+                return Some(self.parametric_or_special_row(s, d, state));
+            }
             return Some(self.d_node_row(d));
         }
         assert!(
@@ -1254,12 +1282,28 @@ impl<F: Application> System<F> {
         // of seed 12361: the COINCIDENT of a point and an ellipse goes from `d_node_diag_row` (0xac4b50) to
         // `special_parametric_row`, which gives 0 after `possible_cp_parametric_row` (0xabe3c0), and then to the
         // constructor of `DCM2_parametric_row` (0x6e02d0).
-        assert!(
-            !parametric,
-            "special_parametric_row (0x458080) and DCM2_parametric_row (0x6e02d0) of d_node_overdef_row (0xac5090) \
-             come with task N.3"
-        );
+        if parametric {
+            return Some(self.parametric_or_special_row(s, d, state));
+        }
         Some(self.d_node_row(d))
+    }
+
+    /// LABEL_18 of `d_node_overdef_row` (0xac5090) for a d node with an alias parametric end: the row of
+    /// [`Self::special_parametric_row`], else a new `DCM2_parametric_row` ([`Self::make_parametric_row`]) in
+    /// `state`. The result is the number of rows (+64). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the two functions.
+    fn parametric_or_special_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> usize {
+        assert!(
+            !self.special_parametric_row(s, d),
+            "the rows of special_parametric_row (0x458080) come with task N.3"
+        );
+        let row = self.make_parametric_row(s, d);
+        let count = row.count;
+        state.parametric = Some(row);
+        count
     }
 
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
