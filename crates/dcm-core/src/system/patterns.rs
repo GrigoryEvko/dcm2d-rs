@@ -16,6 +16,7 @@ mod artificially_fixed;
 mod circular;
 mod diamonds;
 mod grid;
+mod identical;
 pub mod pattern_2d;
 mod pattern_2d_solve;
 mod pattern_2d_star;
