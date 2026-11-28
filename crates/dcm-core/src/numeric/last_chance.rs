@@ -687,7 +687,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a two-point marker, and for a node of a different class (task N.6, part b).
+    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), and a node of a
+    /// different class (task N.6, part b).
     pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
@@ -697,6 +698,9 @@ impl<F: Application> System<F> {
         }
         if lc.g_flagged(g) {
             return true;
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            not_ported("DCM2_equal_size::enter_lc_subdiag", 0x67_0ef0, "N.6 (part b)");
         }
         if !self.lc_ok(g) || self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g) {
             return false;
@@ -895,11 +899,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a star (type 15), an equal size (slot 267), the argument byte +40, and the drag marks of a point, a
-    /// circle, or the type 12 in a drag (the last commands 3 and 5): task N.6, part b.
+    /// For a resolved set and an equal size (slot 220 of these classes is not read), a star (type 15), an equal size
+    /// (slot 267), the argument byte +40, and the drag marks of a point, a circle, or the type 12 in a drag (the last
+    /// commands 3 and 5): task N.6, part b.
     fn lc_g_stack_as_support(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut LastChance) -> bool {
         if lc.g_flagged(g) {
             return true;
+        }
+        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
+            not_ported(
+                "lc_stack_as_support of a resolved set or an equal size",
+                0x67_44e0,
+                "N.6 (part b)",
+            );
         }
         if !self.lc_ok(g) || self.lc_illegal_support(g) {
             return false;

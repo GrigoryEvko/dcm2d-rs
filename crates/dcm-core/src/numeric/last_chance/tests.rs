@@ -401,6 +401,42 @@ fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
 }
 
 #[test]
+#[should_panic(expected = "DCM2_equal_size::enter_lc_subdiag (0x670ef0) comes with task N.6")]
+fn an_equal_size_root_stops() {
+    let (mut s, ..) = o4();
+    let p = s.main;
+    let e = s.new_equal_dist(p, 1);
+    let mut lc = LastChance::new(e);
+    let _ = s.enter_lc_subdiag(e, &mut lc, true);
+}
+
+#[test]
+#[should_panic(expected = "lc_stack_as_support of a resolved set or an equal size (0x6744e0) comes with task N.6")]
+fn an_equal_size_support_stops() {
+    let (mut s, [.., c], _) = o4();
+    let p = s.main;
+    let e = s.new_equal_dist(p, 1);
+    let mut lc = LastChance::new(c);
+    let _ = s.lc_g_stack_as_support(p, e, &mut lc);
+}
+
+/// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144.
+#[test]
+#[should_panic(expected = "add_dependants after a walk that sets the byte +144 (the code 3 of execute) (0x6701f0)")]
+fn a_walk_to_a_not_consistent_child_stops() {
+    let (mut s, [.., c], _) = o4();
+    let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
+    s.g_nodes[e].s_status = [6; 3];
+    s.split_nodes.children.insert(c, vec![e]);
+    s.split_nodes.parent.insert(e, c);
+    let mut lc = LastChance::new(c);
+    lc.members.push(c);
+    let mut stacks = LcStacks::copy_of(&lc);
+    let mut flags = LcFlags::of(&stacks);
+    let _ = s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags);
+}
+
+#[test]
 fn constrain_circle_radii_of_points_gives_false() {
     let (s, [a, b, c], _) = o4();
     let stacks = LcStacks {

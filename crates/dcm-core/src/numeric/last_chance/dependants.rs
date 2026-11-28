@@ -140,8 +140,8 @@ struct LcWalk<'a> {
 
 impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::add_dependants(g, v, d, fixed, A, B, fl_dragged, first, af, drag_mode)` (0x6701f0).
-    /// The result is `false` if a walk found a node that the last chance cannot solve. O(n·b) in the nodes and the
-    /// bonds that the walks get to.
+    /// In the original, the result is `false` if a walk found a node that the last chance cannot solve. O(n·b) in the
+    /// nodes and the bonds that the walks get to.
     ///
     /// The loop goes from the top of the g stack to its bottom, through the items that were on the stack at the
     /// start: the walk pushes each new node at the top, and the loop index increases by the number of new nodes. A
@@ -149,9 +149,12 @@ impl<F: Application> System<F> {
     /// visitor. After a walk with no failure, the byte +145 sets +21768 and +21769, the byte +146 sets +21768, and
     /// the byte +149 sets the byte `af` of the collect argument.
     ///
+    /// A walk that sets the byte +144 makes the original give `false`, and then `execute` gives the code 3. No
+    /// scenario was measured on that path, thus the port stops there by name. Thus the port result is always `true`.
+    ///
     /// # Panics
     ///
-    /// Where the hits of the walk panic.
+    /// For a walk that sets the byte +144 (task N.6, part b), and where the hits of the walk panic.
     pub(crate) fn lc_add_dependants(
         &self,
         p: Id<Partition>,
@@ -180,7 +183,11 @@ impl<F: Application> System<F> {
             };
             self.lc_next(&mut walk, g, None);
             if walk.fail {
-                return false;
+                not_ported(
+                    "add_dependants after a walk that sets the byte +144 (the code 3 of execute)",
+                    0x67_01f0,
+                    "N.6 (part b)",
+                );
             }
             if walk.split {
                 lc.flag_21768 = true;
