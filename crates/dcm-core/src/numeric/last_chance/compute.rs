@@ -2,7 +2,8 @@
 //! the last chance, and its helpers `activate_passive` (0x66f030), `passify_active` (0x66f1e0), and
 //! `lc_not_resolvable` (0x677cc0).
 //!
-//! Measured with `gdb` in `x2_comsol_polygon` (step 633, the calls at the aborts 3401 and 3505): the stacks +15272,
+//! Measured with `gdb` in `x2_comsol_polygon` (step 633, the call at the abort 3401; the call at the abort 3505 was
+//! measured only for `lc_not_resolvable`, the result 3, and the 6 aborts): the stacks +15272,
 //! +16328, +17384, +11048, and +8936 are empty at the start, and +96, +356, and +372 are 0. `activate_passive` makes
 //! the bonds of the v records active, and each activation moves the bond to the head of its list. Thus the bonds of
 //! the node 8 change from 8 43 7 (all passive) to 43 8 7, and `passify_active` gives 7 8 43 (all passive). That is the
@@ -36,7 +37,11 @@ impl<F: Application> System<F> {
     /// solve), or 2 (a v record is not satisfied). O(n + m) and the cost of the numeric solve.
     ///
     /// 1. The stack of the members (+24944) gets the node of each g record from the record 0, and the stack +26000
-    ///    gets the cf nodes of the list +344 of each member. The port makes no cf node, thus that stack stays empty.
+    ///    gets the cf nodes of the list +344 of each member. In the port only a public variable has a cf list, and
+    ///    such a member stops by name. Thus the stack stays empty.
+    ///
+    /// `lc_not_resolvable` stops by name for the types 4 to 6: `DCM2_g_node::active_dependees` (0x795e50) gives
+    /// `false` for each other type.
     /// 2. The stack of the v nodes (+23888) gets the node of each v record from the record 0. A d node of the type 7
     ///    with a circle end (the types 2 and 12) keeps its circle root (`set_circle_root`). If the root changes, the
     ///    two ends get the flag +19600.
@@ -50,7 +55,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an r node record, for a circle root of step 2 and step 3, for an active dependee of
+    /// For a member with a cf list, for an r node record, for a circle root of step 2 and step 3, for an active dependee of
     /// `lc_not_resolvable`, for the result 0 of the compute (the loop of the removed components), and at the slot 107
     /// (`satisfied`) of the v records after a solve: task N.6, part b. Also where the compute panics.
     pub(crate) fn lc_compute(
@@ -63,6 +68,15 @@ impl<F: Application> System<F> {
     ) -> i32 {
         let _ = incremental;
         lc.member_stack = lc.sub.g.iter().map(|r| r.node).collect();
+        // Only a public variable has a cf list (+344) in the port (`PublicVariable::equations` and the cf node of a
+        // dimension variable).
+        if lc.member_stack.iter().any(|&g| self.is_public_variable(g)) {
+            not_ported(
+                "the cf nodes (the list +344) of a member in the compute of the last chance (the stack +26000)",
+                0x67_856f,
+                "N.6 (part b)",
+            );
+        }
         lc.v_stack = lc.sub.v.iter().map(|r| r.node).collect();
         for &v in &lc.v_stack {
             let VNode::D(d) = v else {
@@ -191,8 +205,9 @@ impl<F: Application> System<F> {
     /// `true` and whose slot 303 has the flag gives `true`. With "use best code" or with no v record, the v records
     /// give no `true`.
     ///
-    /// `DCM2_g_node::active_dependees` is not null only for the regenerated parametric types 4 to 6 in the port
-    /// (refer to `g_has_active_dependees`). With no flag, the result is `false`.
+    /// `DCM2_g_node::active_dependees` (0x795e50) gives `false` for a type that is not 4, 5, or 6. For these types it
+    /// looks for a bond of a d node of the type 15 or 24 whose first bond is on the node. With no flag, the result is
+    /// `false`.
     ///
     /// # Panics
     ///

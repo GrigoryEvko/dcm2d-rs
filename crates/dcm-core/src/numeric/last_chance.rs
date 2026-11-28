@@ -547,10 +547,10 @@ impl<F: Application> System<F> {
     /// 3. Each other marker reads its child (slot 373) and the parent of the child (slot 48 or slot 316) with the flag
     ///    A, and can call `check_repos_ok` and push the marker.
     ///
-    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the four calls of `flag_extra` at the aborts 3401, 3505,
-    /// 4046, and 4692): no node of the list is a variable g node, and the seven markers (six two-point markers and
-    /// one one-point marker) have the status 11. No marker is the root. Thus the result is 1, and the stack stays
-    /// empty.
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the call at the abort 3401): no node of the list is a
+    /// variable g node, and the seven markers (six two-point markers and one one-point marker) have the status 11.
+    /// No marker is the root. Thus the result is 1, and the stack stays empty. The calls at the aborts 3505, 4046,
+    /// and 4692 also give 1 with an empty stack (their branches were not traced).
     ///
     /// # Panics
     ///
