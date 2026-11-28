@@ -974,6 +974,7 @@ impl Importer {
             id,
             shape: shape.clone(),
             answers: BTreeMap::new(),
+            values: BTreeMap::new(),
         });
         self.shapes.insert(id, shape);
         for (name, value) in answers {

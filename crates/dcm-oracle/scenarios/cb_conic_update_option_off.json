@@ -1,0 +1,26 @@
+{
+  "name": "cb_conic_update_option_off",
+  "description": "CB.C1: the conic of cb_conic_update with the option 17701 FV77_CP_VECTORS off. Then DCM2_conic_g_node_data::initialise (0x30e840) calls conic_update for the reason 0 in the solve, because the conic is flexible (will_call_application_conic_update, 0x30e5e0). allowed_mask (0x30e4b0) gives only 0x8 (BEZIER_RHO), because the option is off.",
+  "callbacks": [
+    "conic_update",
+    "conic_changed"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 10, "conic": { "rigidity": "DCM_CONIC_RIGIDITY_FLEXIBLE", "rho": 0.5,
+      "control_points": [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]] } }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] }
+  ],
+  "steps": [
+    { "op": "set_option2", "key": 17701, "value": 0 },
+    { "op": "add", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 }, { "op": "add", "id": 3 },
+    { "op": "add", "id": 10 }, { "op": "status", "id": 10 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "snapshot" }
+  ]
+}

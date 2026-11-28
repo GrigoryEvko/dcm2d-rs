@@ -1,0 +1,25 @@
+{
+  "name": "cb_conic_update",
+  "description": "CB.C1: a flexible Bezier conic 10 (DCM_add_conic_g, the internal geometry type 6) of three control vectors, with a fixed point 1 and a free point 2 at a distance 10. The solve calls conic_update with the mask 0x48 (CP_VECTORS and BEZIER_RHO): DCM2_conic_g_node_data::update_cache (0x30f160) calls conic_update (0x30e6d0) for the reason 2, because the option 17701 FV77_CP_VECTORS is on, and allowed_mask (0x30e4b0) gives 0x48 for a Bezier conic of vectors. The test application calls nothing in the callback, as the default 0x541140.",
+  "callbacks": [
+    "conic_update",
+    "conic_changed"
+  ],
+  "geometry": [
+    { "id": 1, "point": [0.0, 0.0] },
+    { "id": 2, "point": [3.0, 4.0] },
+    { "id": 10, "conic": { "rigidity": "DCM_CONIC_RIGIDITY_FLEXIBLE", "rho": 0.5,
+      "control_points": [[0.0, 0.0], [1.0, 1.0], [2.0, 0.0]] } }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 10.0, "geometry": [1, 2] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 2 }, { "op": "add", "id": 3 },
+    { "op": "add", "id": 10 }, { "op": "status", "id": 10 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "snapshot" }
+  ]
+}

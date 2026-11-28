@@ -554,11 +554,14 @@ impl GeometryOutput for CApp {
         }
     }
 
+    /// The original has no default for this field. `DCM2_application_frustum::size_transform` (0x550770) does nothing
+    /// if the option 1038200 is set, if the pointer is null, or if the byte +32 of the manager globals is set. Else,
+    /// with a null field, it sends "unregistered frustum function" and then calls the null field. Thus this method
+    /// stops by name with a null field. The core must apply the three conditions before the call.
     fn size_transform(&self, g: AppPtr, value: f64) {
-        if let Some(f) = self.table.size_transform {
-            // SAFETY: the application registered `f` with the C signature of the field.
-            unsafe { f(g.as_raw(), value) };
-        }
+        let f = self.required(self.table.size_transform, c"DCM_size_transform");
+        // SAFETY: the application registered `f` with the C signature of the field.
+        unsafe { f(g.as_raw(), value) };
     }
 }
 

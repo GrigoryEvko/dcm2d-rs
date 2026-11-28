@@ -512,6 +512,8 @@ calls! {
     DCM_transform_spline(g: p = N('g'), matrix: p = Param::Matrix) -> Int;
     /// `DCM_update_extensions(ds, g)`
     DCM_update_extensions(g: p = N('g')) -> Unsigned;
+    /// `DCM_move_to_set(ds, g, set)` (0x39a8c0): put the geometry `g` into the set `set` (the geometry types 7 thru 10)
+    DCM_move_to_set(g: p = N('g'), set: p = N('g')) -> Int;
 }
 
 /// The rows of [`CALLS`] that call a frustum function with no default, which the recording application of

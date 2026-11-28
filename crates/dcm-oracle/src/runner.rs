@@ -13,13 +13,14 @@ use dcm_types::ffi;
 
 use crate::api::{DcmApi, Nodes};
 use crate::calls::{self, Arg, CallAddresses};
-use crate::curves::{SplineArrays, add_spline_args, spline_args, spline_values};
+use crate::curves::{ConicArrays, SplineArrays, add_spline_args, conic_args, spline_args, spline_values};
 use crate::frustum::{self, ActiveSession, Session, ValueReader, with_session};
 use crate::loader::{Error, Library, Oracle};
 use crate::log::{Entry, F64, Log, Value};
 use crate::model::{Model, Node, Pattern, Term, app_pointer};
 use crate::scenario::{
-    Drag, EnumValue, OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER, WALK_BUFFER,
+    ConicSpec, Drag, EnumValue, OUT_SENTINEL, PatternKind, Scenario, Shape, SplineSpec, Step, VERSION_BUFFER,
+    WALK_BUFFER,
 };
 
 /// A node of the library, by the kind of its pointer.
@@ -211,6 +212,14 @@ impl<'a> Runner<'a> {
         with_session(|session| {
             session.values = Some(ValueReader {
                 value,
+                ds,
+                nodes: HashMap::new(),
+            });
+        });
+        let update_conic = self.api.update_conic;
+        with_session(|session| {
+            session.conics = Some(frustum::misc::ConicUpdater {
+                update: update_conic,
                 ds,
                 nodes: HashMap::new(),
             });
@@ -1066,6 +1075,12 @@ impl Play<'_> {
                 }
                 return;
             }
+            Some(Node::Geometry(Shape::Conic(conic))) => {
+                if let Some(node) = self.add_conic(id, &conic) {
+                    self.nodes.insert(id, NodePtr::G(node));
+                }
+                return;
+            }
             Some(Node::Geometry(Shape::Offset(offset))) => {
                 let Some(parent) = self.g_node(offset.parent, "add") else {
                     return;
@@ -1213,6 +1228,48 @@ impl Play<'_> {
         });
         // The lifetime rule of the arrays: the library must not read them after the add.
         arrays.poison();
+        self.finish_return(
+            Some(pointer_value(node.cast())),
+            vec![int(status.0), Value::Int(data.bad_mask.into())],
+        );
+        Some(node)
+    }
+
+    /// Call `DCM_add_conic_g` with the `DCM_conic_data` of the conic `id`, record the call and its return, and return
+    /// the g node. The return gives the status and the mask of the bad fields (offset 4) as out values. Return `None`,
+    /// and record the cause, if a control node is not in the system or if the runner stops before the stub of
+    /// `dcm-capi`. O(n) in the control points.
+    fn add_conic(&mut self, id: u32, conic: &ConicSpec) -> Option<*mut ffi::g_node> {
+        let (api, ds) = (self.api, self.ds);
+        let mut nodes = Vec::with_capacity(conic.control_nodes.len());
+        for g in &conic.control_nodes {
+            nodes.push(self.g_node(*g, "add")?);
+        }
+        if self.stop_before_stub("add", "DCM_add_conic_g") {
+            return None;
+        }
+        let values = nodes.iter().map(|node| pointer_value(node.cast())).collect();
+        let mut arrays = ConicArrays::new(conic, nodes);
+        let (args, mut data) = match (conic_args(id, conic, values), arrays.data(conic)) {
+            (Ok(args), Ok(data)) => (args, data),
+            (Err(error), _) | (_, Err(error)) => {
+                not_done("add", error.to_string());
+                return None;
+            }
+        };
+        // The library writes no status on some paths. -1 shows that case in the log.
+        let mut status = ffi::DCM_conic_status(-1);
+        let app = app_pointer(id);
+        let node = self.call("DCM_add_conic_g", args, || {
+            // SAFETY: `ds` is active, `data` is a 112-byte `DCM_conic_data` whose arrays live in `arrays` during the
+            // call, and `status` is one writable `DCM_conic_status`.
+            unsafe { (api.add_conic_g)(ds, app, (&raw mut data).cast(), &raw mut status) }
+        });
+        // The original copies the control points into its `DCM2_conic` during the add (`update_conic`, 0x30ae40).
+        arrays.poison();
+        if !node.is_null() {
+            with_session(|session| session.conics.as_mut().map(|conics| conics.nodes.insert(id, node)));
+        }
         self.finish_return(
             Some(pointer_value(node.cast())),
             vec![int(status.0), Value::Int(data.bad_mask.into())],
@@ -1438,6 +1495,12 @@ impl Play<'_> {
                 reader.nodes.remove(&id);
                 for erased in &erased {
                     reader.nodes.remove(erased);
+                }
+            }
+            if let Some(conics) = session.conics.as_mut() {
+                conics.nodes.remove(&id);
+                for erased in &erased {
+                    conics.nodes.remove(erased);
                 }
             }
         });

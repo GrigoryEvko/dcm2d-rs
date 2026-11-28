@@ -70,6 +70,7 @@ fn geometry(id: u32, shape: Shape) -> GeometrySpec {
         id,
         shape,
         answers: BTreeMap::new(),
+        values: BTreeMap::new(),
     }
 }
 
@@ -99,6 +100,9 @@ fn shape_name(shape: &Shape) -> &'static str {
         Shape::Spline(_) => "spline",
         Shape::Parametric(_) => "parametric",
         Shape::Offset(_) => "offset",
+        Shape::Conic(_) => "conic",
+        Shape::Set(_) => "set",
+        Shape::Size(_) => "size",
     }
 }
 
@@ -538,11 +542,21 @@ fn near(shape: Shape, other: &Shape, delta: f64) -> Shape {
         | Shape::Ellipse { center: p, .. } => *p,
         Shape::Spline(spline) => spline.control_points.first().copied().unwrap_or_default(),
         Shape::Parametric(curve) => curve.origin,
-        Shape::Offset(_) => [0.0, 0.0],
+        Shape::Offset(_) | Shape::Set(_) | Shape::Size(_) => [0.0, 0.0],
+        Shape::Conic(conic) => conic.control_points.first().copied().unwrap_or_default(),
     };
     let moved = [anchor[0] + delta, anchor[1] - delta];
     match (shape, other) {
-        (shape @ (Shape::Ellipse { .. } | Shape::Spline(_) | Shape::Parametric(_) | Shape::Offset(_)), _) => shape,
+        (
+            shape @ (Shape::Ellipse { .. }
+            | Shape::Spline(_)
+            | Shape::Parametric(_)
+            | Shape::Offset(_)
+            | Shape::Conic(_)
+            | Shape::Set(_)
+            | Shape::Size(_)),
+            _,
+        ) => shape,
         (Shape::Line { .. }, Shape::Line { direction, .. }) => Shape::Line {
             point: moved,
             direction: [-direction[0], direction[1] + delta],

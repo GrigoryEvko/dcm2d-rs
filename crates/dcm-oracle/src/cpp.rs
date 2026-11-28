@@ -351,6 +351,11 @@ impl DcmApi {
                 library,
                 c"_ZN16dimension_system12add_spline_gEPvP11DCM_bs_dataP13DCM_bs_status"
             ),
+            add_conic_g: method!(
+                library,
+                c"_ZN16dimension_system11add_conic_gEPvP14DCM_conic_dataP16DCM_conic_status"
+            ),
+            update_conic: method!(library, c"_ZN16dimension_system12update_conicEP6g_nodeP14DCM_conic_data"),
             help_parameter: method!(library, c"_ZN16dimension_system14help_parameterEP6g_nodeP6d_node"),
             help_parameters: method!(library, c"_ZN16dimension_system15help_parametersEP6d_nodePd"),
             spline_evaluator: method!(

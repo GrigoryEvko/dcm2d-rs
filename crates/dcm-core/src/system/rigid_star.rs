@@ -742,6 +742,46 @@ mod tests {
         );
     }
 
+    /// The AXIS_SYMMETRY (41) bond of the axis: slot 303 (`active_angle_component`, 0x9cb510) is `true` for the
+    /// component 3, thus `count_active` (0x923070) of the line counts it in Ac and its other rows in D, as `gdb`
+    /// measured in the seed 19491 (D = 1 and Ac = 2 with a PARALLEL).
+    #[test]
+    fn the_axis_bond_of_a_symmetry_star_counts_one_angle_row() {
+        let (mut s, g, d) = symmetric_points();
+        s.prepare_symmetric_for_resolve(d, true);
+        let axis_bonds: Vec<_> = s
+            .active_bonds(g[2])
+            .into_iter()
+            .map(|h| s.bonds[h].d_node)
+            .filter(|&x| s.d_nodes[x].kind.0 == 41)
+            .collect();
+        let [axis] = axis_bonds[..] else {
+            panic!("the axis has one active AXIS_SYMMETRY bond: {axis_bonds:?}");
+        };
+        let star = s.star_of_d(axis).expect("the star at the other end");
+        assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(3));
+        assert!(s.active_angle_component(axis));
+        assert!(!s.slot_204_angle(axis), "the component 3 is not the angle only");
+        let rows = s.d_nodes[axis].rows;
+        let u = s.resolving_util(g[2]);
+        assert_eq!((u.ac, u.d), (1, rows - 1));
+        if let Some(rigid) = s.g_nodes[star].rigid_star.as_mut() {
+            rigid.component = 2;
+        }
+        assert!(s.slot_204_angle(axis), "the angle only, and the axis is a line");
+        let u = s.resolving_util(g[2]);
+        assert_eq!((u.ac, u.d), (1, 0));
+        if let Some(rigid) = s.g_nodes[star].rigid_star.as_mut() {
+            rigid.component = 1;
+        }
+        assert!(
+            !s.active_angle_component(axis) && !s.slot_204_angle(axis),
+            "the centre only"
+        );
+        let u = s.resolving_util(g[2]);
+        assert_eq!((u.ac, u.d), (0, rows));
+    }
+
     #[test]
     fn two_points_get_no_equal_radius() {
         let (mut s, _, d) = symmetric_points();

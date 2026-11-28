@@ -1,0 +1,29 @@
+{
+  "name": "cb_conic_changed",
+  "description": "CB.C2: a flexible Bezier conic 10 on the control points 4, 5, and 6 (CP_G_NODES). The points 4 and 5 are fixed, and a distance 1.5 from the fixed point 1 moves the point 6. The solve calls conic_update with the mask 0x8 (BEZIER_RHO, allowed_mask 0x30e4b0 for a conic of g nodes). Then DCM2_g_node_list::output_changed_conics (0x729bb0) finds the moved control point (output_changed_conic, 0x30fa70), and DCM2_gm_apply_shape_change (0x5c89d0) calls conic_changed (the frustum slot 56) for the geometry type 6.",
+  "callbacks": [
+    "conic_update",
+    "conic_changed"
+  ],
+  "geometry": [
+    { "id": 1, "point": [4.0, 0.0] },
+    { "id": 4, "point": [0.0, 0.0] },
+    { "id": 5, "point": [1.0, 1.0] },
+    { "id": 6, "point": [2.0, 0.0] },
+    { "id": 10, "conic": { "rigidity": "DCM_CONIC_RIGIDITY_FLEXIBLE", "rho": 0.5, "control_nodes": [4, 5, 6] } }
+  ],
+  "dimensions": [
+    { "id": 3, "type": "DCM_DISTANCE", "value": 1.5, "geometry": [1, 6] }
+  ],
+  "steps": [
+    { "op": "add", "id": 1 }, { "op": "fix", "id": 1 },
+    { "op": "add", "id": 4 }, { "op": "fix", "id": 4 },
+    { "op": "add", "id": 5 }, { "op": "fix", "id": 5 },
+    { "op": "add", "id": 6 },
+    { "op": "add", "id": 3 },
+    { "op": "add", "id": 10 }, { "op": "status", "id": 10 },
+    { "op": "re_evaluate" },
+    { "op": "status", "id": 10 },
+    { "op": "snapshot" }
+  ]
+}

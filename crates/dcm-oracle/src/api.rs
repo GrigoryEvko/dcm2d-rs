@@ -181,6 +181,18 @@ api_table! {
     /// [`crate::curves::BsData`])
     add_spline_g = c"DCM_add_spline_g":
         fn(*mut ffi::dimension_system, *mut c_void, *mut ffi::DCM_bs_data, *mut ffi::DCM_bs_status) -> *mut ffi::g_node;
+    /// `DCM_add_conic_g(ds, app_ptr, data, status)`: a conic from a `DCM_conic_data` (the struct
+    /// [`crate::curves::ConicData`])
+    add_conic_g = c"DCM_add_conic_g": fn(
+        *mut ffi::dimension_system,
+        *mut c_void,
+        *mut ffi::DCM_conic_data,
+        *mut ffi::DCM_conic_status
+    ) -> *mut ffi::g_node;
+    /// `DCM_update_conic(ds, g, data)`: change the fields of the mask of `data` on the conic `g`. The callback
+    /// `conic_update` of the test application calls it as its answer
+    update_conic = c"DCM_update_conic":
+        fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::DCM_conic_data) -> ffi::DCM_conic_status;
     /// `DCM_help_parameter(ds, g, d)`: the help parameter of the dimension `d` on the geometry `g`
     help_parameter = c"DCM_help_parameter": fn(*mut ffi::dimension_system, *mut ffi::g_node, *mut ffi::d_node) -> f64;
     /// `DCM_help_parameters(ds, d, values)`: the two help parameters of the dimension `d`

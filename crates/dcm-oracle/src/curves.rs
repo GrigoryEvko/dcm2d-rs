@@ -1,7 +1,8 @@
-//! The C data of the curves of the scenarios: the `DCM_bs_data` of a B-spline.
+//! The C data of the curves of the scenarios: the `DCM_bs_data` of a B-spline and the `DCM_conic_data` of a conic.
 //!
 //! `ffi::DCM_bs_data` is opaque. [`BsData`] gives the 184 bytes with the offsets of the journal writer (0x669930) and
-//! of the COMSOL frame (notes, sections 8 and 123.1).
+//! of the COMSOL frame (notes, sections 8 and 123.1). `ffi::DCM_conic_data` is also opaque, and [`ConicData`] gives
+//! its 112 bytes.
 
 use std::ffi::{c_int, c_void};
 use std::ptr;
@@ -10,7 +11,7 @@ use dcm_types::ffi;
 
 use crate::loader::Error;
 use crate::log::Value;
-use crate::scenario::SplineSpec;
+use crate::scenario::{ConicSpec, SplineSpec};
 
 /// The C struct `DCM_bs_data`: 184 bytes. The fields after `cp_freedoms` are the interpolation fields. For an
 /// interpolating spline, the runner gives the g nodes, the v nodes, the vectors, the parameters, the types, and the
@@ -57,6 +58,160 @@ pub struct BsData {
 }
 
 const _: () = assert!(size_of::<BsData>() == 184);
+
+/// The C struct `DCM_conic_data`: 112 bytes, with the offsets of the journal writer (0x66a7b0, notes, section 8).
+/// The fields after `cp_vectors` are outputs of `DCM_enquire_conic`: the runner gives zeros.
+#[repr(C)]
+#[derive(Debug)]
+pub struct ConicData {
+    /// The `DCM_conic_data_mask` of the given fields (offset 0)
+    pub mask: u32,
+    /// An output of the library: the mask bits of the bad fields (offset 4). `DCM2_idim_sys_manager::add_conic_g`
+    /// (0x68df80) writes it
+    pub bad_mask: u32,
+    /// The `DCM_conic_type` (offset 8)
+    pub kind: c_int,
+    /// The `DCM_conic_shape` (offset 12)
+    pub shape: c_int,
+    /// The `DCM_conic_rigidity` (offset 16)
+    pub rigidity: c_int,
+    /// The rho of the Bezier form (offset 24)
+    pub rho: f64,
+    /// The number of control points (offset 32)
+    pub cp_n: c_int,
+    /// The control points as g nodes (offset 40)
+    pub cp_g_nodes: *mut *mut ffi::g_node,
+    /// The control points as vectors, (x, y) for each point (offset 48)
+    pub cp_vectors: *mut f64,
+    /// The direction of the axis (offset 56)
+    pub axis_direction: [f64; 2],
+    /// The eccentricity (offset 72)
+    pub eccentricity: f64,
+    /// The vertex near the control points (offset 80)
+    pub near_vertex: [f64; 2],
+    /// The focus near the control points (offset 96)
+    pub near_focus: [f64; 2],
+}
+
+/// The mask bit BEZIER_RHO of `DCM_conic_data_mask`.
+pub const BEZIER_RHO: u32 = 0x8;
+
+impl ConicData {
+    /// Return the data of a change of the rho only: the mask BEZIER_RHO, the rho, and zeros and null pointers in the
+    /// other fields.
+    #[must_use]
+    pub const fn with_rho(rho: f64) -> Self {
+        Self {
+            mask: BEZIER_RHO,
+            bad_mask: 0,
+            kind: 0,
+            shape: 0,
+            rigidity: 0,
+            rho,
+            cp_n: 0,
+            cp_g_nodes: ptr::null_mut(),
+            cp_vectors: ptr::null_mut(),
+            axis_direction: [0.0; 2],
+            eccentricity: 0.0,
+            near_vertex: [0.0; 2],
+            near_focus: [0.0; 2],
+        }
+    }
+}
+
+const _: () = assert!(size_of::<ConicData>() == 112);
+const _: () = assert!(std::mem::offset_of!(ConicData, rho) == 24);
+const _: () = assert!(std::mem::offset_of!(ConicData, cp_g_nodes) == 40);
+
+/// Return the log arguments of `DCM_add_conic_g`: the application pointer, the mask, the type, the shape, the
+/// rigidity, the rho, the control points, and then the log values of the control g nodes. A field that the conic does
+/// not give is −1 (an enum) or an empty list (the rho). O(n) in the control points.
+///
+/// # Errors
+///
+/// If an enum value of the data is not a member of its enum.
+pub fn conic_args(id: u32, conic: &ConicSpec, nodes: Vec<Value>) -> Result<Vec<Value>, Error> {
+    let shape = conic
+        .shape
+        .as_ref()
+        .map_or(Ok(-1), |shape| shape.resolve_int("DCM_conic_shape"))?;
+    let mut args = vec![
+        Value::App(id),
+        Value::Int(conic.mask().into()),
+        Value::Int(conic.kind.resolve_int("DCM_conic_type")?.into()),
+        Value::Int(shape.into()),
+        Value::Int(conic.rigidity.resolve_int("DCM_conic_rigidity")?.into()),
+        Value::doubles(conic.rho.as_slice()),
+        Value::doubles(conic.control_points.as_flattened()),
+    ];
+    args.extend(nodes);
+    Ok(args)
+}
+
+/// The arrays of one `DCM_conic_data`. The struct points into them, thus they must live while the library reads it.
+#[derive(Debug)]
+pub struct ConicArrays {
+    /// The control points, (x, y) for each point
+    vectors: Vec<f64>,
+    /// The control g nodes
+    nodes: Vec<*mut ffi::g_node>,
+}
+
+impl ConicArrays {
+    /// Make the arrays of a conic. `nodes` gives the g nodes of the control nodes, in their sequence. O(n) in the
+    /// control points.
+    #[must_use]
+    pub fn new(conic: &ConicSpec, nodes: Vec<*mut ffi::g_node>) -> Self {
+        Self {
+            vectors: conic.control_points.as_flattened().to_vec(),
+            nodes,
+        }
+    }
+
+    /// Write NaN into each value and null into each g node, as [`SplineArrays::poison`] does after the add. O(n) in
+    /// the control points.
+    pub fn poison(&mut self) {
+        self.vectors.fill(f64::NAN);
+        self.nodes.fill(ptr::null_mut());
+    }
+
+    /// Return the `DCM_conic_data` of the conic. The pointers of the result point into `self`. An empty array gives a
+    /// null pointer. A shape or a rho that the conic does not give is 0.
+    ///
+    /// # Errors
+    ///
+    /// If an enum value of the data is not a member of its enum, or if the count is not a C `int`.
+    pub fn data(&mut self, conic: &ConicSpec) -> Result<ConicData, Error> {
+        fn pointer<T>(values: &mut [T]) -> *mut T {
+            if values.is_empty() {
+                ptr::null_mut()
+            } else {
+                values.as_mut_ptr()
+            }
+        }
+        let cp_n = c_int::try_from(conic.control_count())
+            .map_err(|_| Error::new("the conic has more control points than a C int can count"))?;
+        let shape = conic
+            .shape
+            .as_ref()
+            .map_or(Ok(0), |shape| shape.resolve_int("DCM_conic_shape"))?;
+        Ok(ConicData {
+            mask: conic.mask(),
+            bad_mask: 0,
+            kind: conic.kind.resolve_int("DCM_conic_type")?,
+            shape,
+            rigidity: conic.rigidity.resolve_int("DCM_conic_rigidity")?,
+            rho: conic.rho.unwrap_or(0.0),
+            cp_n,
+            cp_g_nodes: pointer(&mut self.nodes),
+            cp_vectors: pointer(&mut self.vectors),
+            axis_direction: [0.0; 2],
+            eccentricity: 0.0,
+            near_vertex: [0.0; 2],
+            near_focus: [0.0; 2],
+        })
+    }
+}
 
 /// The names of the pointers of [`BsData::interp`], in their sequence (notes, section 8).
 pub const INTERP_FIELDS: [&str; 10] = [
@@ -322,6 +477,24 @@ mod tests {
                 .all(|node| node.is_null())
         );
         assert_eq!((arrays.interp_types[0], arrays.interp_durations[0]), (-1, -1));
+    }
+
+    #[test]
+    fn the_data_of_a_conic_has_its_mask_and_its_arrays() {
+        let text = r#"{ "rigidity": "DCM_CONIC_RIGIDITY_FLEXIBLE", "rho": 0.5,
+            "control_points": [[0, 0], [1, 1], [2, 0]] }"#;
+        let conic: ConicSpec = serde_json::from_str(text).unwrap();
+        let mut arrays = ConicArrays::new(&conic, Vec::new());
+        let data = arrays.data(&conic).unwrap();
+        assert_eq!((data.mask, data.kind, data.rigidity, data.cp_n), (0x5d, 0, 2, 3));
+        assert!(data.cp_g_nodes.is_null() && !data.cp_vectors.is_null());
+        assert_eq!(data.rho.to_bits(), 0.5_f64.to_bits());
+        let args = conic_args(10, &conic, Vec::new()).unwrap();
+        assert_eq!(args[3], Value::Int(-1), "no shape");
+        arrays.poison();
+        assert!(arrays.vectors.iter().all(|v| v.is_nan()));
+        let update = ConicData::with_rho(0.3);
+        assert_eq!((update.mask, update.cp_n), (BEZIER_RHO, 0));
     }
 
     /// An interpolating spline of two conditions, as COMSOL gives it for an `InterpolationCurve`.
