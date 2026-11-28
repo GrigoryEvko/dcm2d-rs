@@ -457,7 +457,10 @@ impl<F: Application> System<F> {
         if !self.reset_for_compute_for_drag(p, false) {
             return false;
         }
+        let resolved = self.partitions[p].resolved;
+        self.activate_transient_bonds_of_list(resolved);
         self.jiggle_dragged_geometries(p, true, false);
+        self.passify_transient_bonds_of_list(resolved);
         self.set_incrementals(p, false);
         if !self.compute_resolved(p, false, true, false) {
             return false;

@@ -465,9 +465,11 @@ impl<F: Application> System<F> {
     ///    (+160) and the system radius list (+152) ([`Self::reset_r_statuses`]). The e lists of the drag scenarios
     ///    are empty.
     /// 5. `reset_drag_status` on each drag, then the abort test.
-    /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` (the port
-    ///    does not keep the activity of a transient bond), `reset_all_splines_and_conics`, and the snap position
-    ///    (manager globals byte +28, 0).
+    /// 6. `process_unresolved` (no change), [`Self::process_chirality_changes`], `passify_transient_bonds` on the
+    ///    resolved list ([`Self::passify_transient_bonds_of_list`]), `reset_all_splines_and_conics`, and the snap
+    ///    position (manager globals byte +28, 0). The passify makes the supports of a resolved set passive again
+    ///    after the `restore_graph` of the last compute (measured with `gdb` in `cad_11622_30`: the support count of
+    ///    a point of the set stays 1 between the full compute and the incremental compute of a drag).
     /// 7. [`Self::reset_inversions_to_inter`], then [`Self::dynamic_root_update_lists`].
     pub fn reset_for_compute_for_drag(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let q = &self.partitions[p];
@@ -511,6 +513,7 @@ impl<F: Application> System<F> {
         if !self.process_chirality_changes(p) {
             return false;
         }
+        self.passify_transient_bonds_of_list(resolved);
         self.reset_inversions_to_inter(p);
         self.dynamic_root_update_lists(p);
         true
@@ -538,12 +541,16 @@ impl<F: Application> System<F> {
     /// drag to the first: a node with the status 11 or a node that cannot move gets [`Self::set_drag_transform`] with
     /// its target transform, its value, and `a4` = `true`. If that node then has the drag status 6, each earlier entry
     /// of the same node gives it the status 5 again. The test does not run for the first drag. The transient bonds
-    /// of the resolved list are active during the call.
+    /// of the resolved list are active during the call: `activate_transient_bonds` comes first, and each of the three
+    /// exits calls `passify_transient_bonds` ([`Self::activate_transient_bonds_of_list`] and
+    /// [`Self::passify_transient_bonds_of_list`]).
     ///
     /// # Panics
     ///
     /// For a parametric curve (task B.3).
     pub fn prepare_dragged_geometries_for_compute(&mut self, p: Id<Partition>) {
+        let resolved = self.partitions[p].resolved;
+        self.activate_transient_bonds_of_list(resolved);
         let arrays = self.partitions[p].drag_arrays.clone();
         for &g in arrays.nodes.iter().rev() {
             let kind = self.geometry(g).kind.0;
@@ -569,6 +576,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        self.passify_transient_bonds_of_list(resolved);
     }
 
     /// `DCM2_idimension_system::compute_incremental_core()` (0x65a900). The result is `false` after an abort. O(n) in
@@ -615,8 +623,9 @@ impl<F: Application> System<F> {
     /// calls [`Self::clean_up_abort`]. O(n), plus the compute.
     ///
     /// After [`Self::compute_incremental_core`], `failing_non_incremental_constraints` tests the constraints of the
-    /// nodes that the walk did not compute. With a failure, each resolved node gets the status 11 and the incremental
-    /// bit, and the core runs again.
+    /// nodes that the walk did not compute. With a failure, each resolved node gets the status 11,
+    /// `passify_transient_bonds` walks the resolved list, each resolved node gets the incremental bit, and the core
+    /// runs again.
     pub fn compute_incrementally(&mut self, p: Id<Partition>) -> bool {
         if self.compute_incremental_core(p) {
             if !self.failing_non_incremental_constraints(p) {
@@ -625,6 +634,9 @@ impl<F: Application> System<F> {
             let resolved = self.partitions[p].resolved;
             for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
                 self.set_g_status(g, RESOLVED);
+            }
+            self.passify_transient_bonds_of_list(resolved);
+            for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
                 self.mark_incremental(g);
             }
             if self.compute_incremental_core(p) {
