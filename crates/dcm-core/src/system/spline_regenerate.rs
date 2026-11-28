@@ -123,21 +123,15 @@ impl<F: Application> System<F> {
     /// control points.
     ///
     /// 1. `save_interp_vectors(false)` (0x98e450) calls `DCM2_ic_node::save_vector` on each interpolation condition
-    ///    (the list +344).
+    ///    (the list +344, from the head): refer to [`Self::save_interp_vectors`].
     /// 2. If `a_regenerated_parametric(false)` is `false`, the result is `true`.
     /// 3. Else [`Self::apply_external_shape_change`] of the original of `g` (slot 62, then slot 59 of its node data).
     ///
     /// # Panics
     ///
-    /// For a spline with interpolation conditions (`save_vector`, task B.3), and for the stops of
-    /// [`Self::apply_external_shape_change`].
+    /// For the stops of [`Self::save_interp_vectors`] and [`Self::apply_external_shape_change`].
     pub(crate) fn spline_regenerate_spline_or_conic(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
-        if !self.spline(g).conditions.is_empty() {
-            not_ported(
-                "DCM2_ic_node::save_vector in DCM2_spline_g_node_data::save_interp_vectors",
-                0x98_e450,
-            );
-        }
+        self.save_interp_vectors(g);
         if !self.a_regenerated_parametric(g, false) {
             return true;
         }
@@ -145,15 +139,49 @@ impl<F: Application> System<F> {
         self.apply_external_shape_change(original, a1, a2)
     }
 
-    /// `DCM2_spline_g_node_data::apply_external_shape_change(a1, a2)` (0x99be20) of the spline `g`. The result is
-    /// `true`. O(n) in the control points and the p nodes of `g`.
+    /// `DCM2_spline_g_node_data::save_interp_vectors(false)` (0x98e450) of the spline `g`: `DCM2_ic_node::save_vector
+    /// (false)` (0x6228b0) on each condition, in the sequence of the list. O(m) in the m conditions.
+    ///
+    /// A condition with a g node (+104) gets the vector +80 from slot 50 (`value(1)`) of the g node: the cached
+    /// position with the transform of the apply state. A condition with no g node and the duration 2 gets
+    /// `DCM2_ic_node::measured_vector` (0x620410). Each other condition does not change.
+    ///
+    /// `gdb` measured the regenerate of `x2_comsol_spline` in the state 4: the vectors of the four conditions are the
+    /// positions of their points.
+    ///
+    /// # Panics
+    ///
+    /// For a condition with no g node and the duration 2 (`measured_vector`, task B.3).
+    pub(crate) fn save_interp_vectors(&mut self, g: Id<GNode>) {
+        let n = self.spline(g).conditions.len();
+        for i in 0..n {
+            let c = self.spline(g).conditions[i];
+            let Some(ic) = c.g_node else {
+                assert!(
+                    c.duration != 2,
+                    "DCM2_ic_node::measured_vector (0x620410) in save_vector (0x6228b0) comes with task B.3"
+                );
+                continue;
+            };
+            let [x, y] = self.control_point_position(ic);
+            let p = self.transformed_position(ic, Vec2::new(x, y));
+            self.spline_mut(g).conditions[i].vector = [p.x, p.y];
+        }
+    }
+
+    /// `DCM2_spline_g_node_data::apply_external_shape_change(a1, a2)` (0x99be20) of the spline `g`. O(n) in the
+    /// control points and the p nodes of `g`, plus the solve of an INTERP spline.
     ///
     /// 1. `my_set(false)` gives no set in the port (refer to [`Self::my_set`]), thus the transform path of a spline in
     ///    a set (the decompiled label 25) does not occur.
     /// 2. Slot 52 (`an_interp_dependent_spline`) is the base function. The dependence CP (+40 is not 1) takes the
     ///    decompiled label 5: each control point (slot 33, [`Self::control_point`]) that is not null gives its
     ///    position with slot 169 (`value(true)`, [`Self::transformed_position`]), and slot 145 of the spline
-    ///    ([`Self::spline_update_control_point`]) writes it into the curve.
+    ///    ([`Self::spline_update_control_point`]) writes it into the curve. The result is `true`.
+    /// 3. The dependence `INTERP` takes the decompiled label 39: [`Self::new_parameterisation`]. With `a1` the result
+    ///    is `true`. Else [`Self::solve_interp_shape`] with `linear` false, and slot 145 writes each solved control
+    ///    point into the curve with no test of the result. The result is `true` if the solve does not give
+    ///    `NOT_SOLVED` (4).
     /// 3. In an apply state other than 0: `DCM2_g_node::zero_transforms(flag, true, true)` (0x8fd790), refer to
     ///    [`Self::zero_all_transforms`].
     /// 4. With `a2`: `update_scale_direction_from_set(true)` (0x9978d0) acts only on a spline in a set, then
@@ -165,39 +193,42 @@ impl<F: Application> System<F> {
     /// `gdb` measured `b3_comsol_spline` (the abort counts 246 and 692): `a1` false, `a2` true, the state 4, the
     /// dependence 0, four control points, `zero_transforms(true, true)` with `zero_transform(true)` of the spline,
     /// one `DCM_spline_changed`, slot 45 of the spline, and two `update_locked_hp`. The return with `a2` false and the
-    /// apply state 0 are from reading only.
+    /// apply state 0 are from reading only. `gdb` measured the INTERP spline of `x2_comsol_spline` and of the CAD
+    /// model of the seed 14025: `a1` false, `a2` true, the state 4, and the result 0 of the solve.
     ///
     /// # Panics
     ///
-    /// For the dependence `INTERP` (`new_parameterisation` and `solve_interp_conditions`, the decompiled label 39),
-    /// for a split spline, and for the stops of the called functions.
+    /// For a split spline, and for the stops of the called functions.
     pub(crate) fn apply_external_shape_change(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> bool {
-        // `a1` is read only in the path of the interpolation conditions.
-        let _ = a1;
-        if self.spline(g).dependence == 1 {
-            not_ported(
-                "new_parameterisation (0x99b050) and solve_interp_conditions (0x990e80) of an INTERP spline in \
-                 apply_external_shape_change",
-                0x99_c207,
-            );
-        }
         if self.split_original(g) != g || self.split_child(g).is_some() {
             not_ported("apply_external_shape_change of a split spline", 0x99_be20);
         }
-        let n = self.spline(g).control_nodes.len();
-        for i in 0..n {
-            let Some(cp) = self.control_point(g, i) else {
-                continue;
-            };
-            let [x, y] = self.control_point_position(cp);
-            let p = self.transformed_position(cp, Vec2::new(x, y));
-            self.spline_update_control_point(g, i, [p.x, p.y]);
+        let mut result = true;
+        if self.spline(g).dependence == 1 {
+            self.new_parameterisation(g);
+            if !a1 {
+                let (solved, points) = self.solve_interp_shape(g, false);
+                result = solved != super::spline_solver::NOT_SOLVED;
+                for (i, p) in points.into_iter().enumerate() {
+                    self.spline_update_control_point(g, i, p);
+                }
+            }
+        } else {
+            let n = self.spline(g).control_nodes.len();
+            for i in 0..n {
+                let Some(cp) = self.control_point(g, i) else {
+                    continue;
+                };
+                let [x, y] = self.control_point_position(cp);
+                let p = self.transformed_position(cp, Vec2::new(x, y));
+                self.spline_update_control_point(g, i, [p.x, p.y]);
+            }
         }
         if self.globals.apply_state.0 != 0 {
             self.zero_all_transforms(g);
         }
         if !a2 {
-            return true;
+            return result;
         }
         let _ = self.output_changed_spline(g);
         self.update_g_cache(g, true, 0);
@@ -208,7 +239,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        true
+        result
     }
 
     /// `DCM2_g_node::zero_transforms(flag, true, true)` (0x8fd790 and its part 0x8fc980) of the spline `g` with a new
@@ -251,9 +282,12 @@ impl<F: Application> System<F> {
     /// [`Self::gm_apply_shape_change`]. The callout puts a descriptor on the system (+2728) for the time of the call,
     /// which only a call of the application from its callback reads.
     ///
-    /// If all the transforms are the identity, and the spline has the dependence CP (the decompiled label 20): with n
-    /// control points that is not 0, the control points of the curve are compared with the control points of a
-    /// reference curve ([`Self::control_points_moved`]). The states 4, 5, 8, and 13 (the mask 0x2130) use "inter"
+    /// The dependence `INTERP` (slot 52) then tests the g node (`DCM2_ic_node::gnode`, +104) of each condition
+    /// `ic_node(i)`, from 0, in the same way: a transform that is not the identity gives the callout.
+    ///
+    /// If all the transforms are the identity (the decompiled label 20): with n control points that is not 0, the
+    /// control points of the curve are compared with the control points of a reference curve
+    /// ([`Self::control_points_moved`]). The states 4, 5, 8, and 13 (the mask 0x2130) use "inter"
     /// (+2104, its plain control points at +2488), because the g2 globals byte +136 is 0 in the port. The other states
     /// use "previous" (+2816, its plain control points at +3200). A moved control point gives the callout, else no
     /// callback occurs.
@@ -266,8 +300,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the dependence `INTERP` with the identity transforms (the transforms of the interpolation conditions, task
-    /// B.3), and for the stops of [`Self::control_points_moved`].
+    /// For the stops of [`Self::control_points_moved`].
     ///
     /// The original gives no result. The result of the port is `true` if the callout ran.
     pub(crate) fn output_changed_spline(&mut self, g: Id<GNode>) -> bool {
@@ -283,13 +316,19 @@ impl<F: Application> System<F> {
                     .am_i_identity(r.relative, lg)
             })
         });
-        let moved = transformed || {
-            if self.spline(g).dependence == 1 {
-                not_ported(
-                    "the transforms of the interpolation conditions in output_changed_spline",
-                    0x99_0660,
-                );
-            }
+        let conditions_transformed = || {
+            self.spline(g).dependence == 1
+                && (0..self.spline(g).conditions.len()).any(|i| {
+                    self.ic_node(g, i).g_node.is_some_and(|ic| {
+                        !self
+                            .geometry(ic)
+                            .slots
+                            .read(state, r.angular, r.relative)
+                            .am_i_identity(r.relative, lg)
+                    })
+                })
+        };
+        let moved = transformed || conditions_transformed() || {
             let spline = self.spline(g);
             let reference = if matches!(state.0, 4 | 5 | 8 | 13) {
                 &spline.inter
@@ -470,14 +509,6 @@ mod tests {
         s.spline_mut(g).inter.points[0][2] = 2.0;
         let reference = s.spline(g).inter.clone();
         let _ = s.control_points_moved(g, &reference);
-    }
-
-    #[test]
-    #[should_panic(expected = "an INTERP spline in apply_external_shape_change (0x99c207)")]
-    fn the_external_shape_change_of_an_interp_spline_stops() {
-        let (mut s, g, _) = comsol();
-        s.spline_mut(g).dependence = 1;
-        let _ = s.apply_external_shape_change(g, false, true);
     }
 
     #[test]

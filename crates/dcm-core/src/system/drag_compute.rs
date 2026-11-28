@@ -59,20 +59,37 @@ impl<F: Application> System<F> {
         self.partitions[p].incremental_status = status;
     }
 
-    /// `DCM2_g_node::mark_incremental()` (0x5f3fa0) for a geometry that is not a parametric curve (the types 4 to 6)
-    /// and not a set: bit 0 of +488.
+    /// `DCM2_g_node::mark_incremental()` (0x5f3fa0): bit 0 of +488. O(n) in the resolved list for a parametric curve
+    /// or a set, else O(1).
+    ///
+    /// A parametric curve (the types 4 to 6), and a set (a type bit of 0x4000380) that is not the type 10, then walk
+    /// the resolved list (+72) of the partition of the node (slot 28, `idim_sys`) from the head: each node with no bit
+    /// 0 gets this function. Thus each node of the resolved list gets the bit.
+    ///
+    /// `gdb` measured `b3_comsol_spline` (the step 30) and the CAD model of the seed 100: the mark of the spline marks
+    /// the points of the resolved list that do not have the bit, in the sequence of the list.
     ///
     /// # Panics
     ///
-    /// For the types 4 to 6 and the sets: the walk of the resolved list comes with task K.5.
+    /// For a set: no scenario reaches its walk (task K.5).
     pub fn mark_incremental(&mut self, g: Id<GNode>) {
         self.g_nodes[g].flags |= G_INCREMENTAL;
         let geometry = self.geometry(g);
         let kind = geometry.kind.0;
+        let set = geometry.type_bit & SET_TYPE_BITS != 0 && kind != 10;
+        if !(4..=6).contains(&kind) && !set {
+            return;
+        }
         assert!(
-            !(4..=6).contains(&kind) && (geometry.type_bit & SET_TYPE_BITS == 0 || kind == 10),
-            "mark_incremental (0x5f3fa0) of the geometry type {kind} comes with task K.5"
+            !set,
+            "the walk of the resolved list in mark_incremental (0x5f3fa0) of a set comes with task K.5"
         );
+        let p = self.partition_of(g);
+        for node in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].resolved) {
+            if self.g_nodes[node].flags & G_INCREMENTAL == 0 {
+                self.mark_incremental(node);
+            }
+        }
     }
 
     /// `DCM2_idimension_system::set_incrementals(on)` (0x65a410): with `on`, [`Self::mark_incremental`] on each node
