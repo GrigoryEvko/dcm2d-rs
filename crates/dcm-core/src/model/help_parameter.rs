@@ -177,6 +177,26 @@ impl HelpParameter {
     pub fn reset_for_compute(&mut self, state: ApplyState) {
         reset_slots_for_compute(&mut self.slots, &mut self.reset_state, self.undo_for_dynamic, state);
     }
+
+    /// `undo()` (slot 25, 0x61a6f0) in the apply-transforms state `state`: the parameter of the slot of the state
+    /// becomes its negative. The states 4, 5, 8, and 13 then write 0.0 into slot 1 (the label 8 of the decompiled
+    /// text). +72 becomes 2. O(1).
+    pub fn undo(&mut self, state: ApplyState) {
+        undo_slot(&mut self.slots, state);
+        if state.composes_with_slot_1() {
+            self.slots[1] = 0.0;
+        }
+        self.reset_state = 2;
+    }
+
+    /// `undo_to_last_step()` (slot 26, 0x61acb0) in the apply-transforms state `state`: in the states 4, 5, 8, and 13
+    /// the slot of the state gets the negative of slot 1, and slot 1 gets the negative of that slot. +72 becomes 2 if
+    /// the state acts. O(1).
+    pub fn undo_to_last_step(&mut self, state: ApplyState) {
+        if undo_slots_to_last_step(&mut self.slots, state) {
+            self.reset_state = 2;
+        }
+    }
 }
 
 /// The slot write of `set_value` of a help point, for a help parameter (slot 30, 0x61a7e0) and for a help vector
@@ -189,6 +209,47 @@ where
     let k = state.slot();
     let v = v - base;
     slots[k] = if state.composes_with_slot_1() { v - slots[1] } else { v };
+}
+
+/// The slot change of `undo` of a help point, for a help parameter (slot 25, 0x61a6f0) and for a help vector (slot
+/// 25, 0x61a610): the slot of the state becomes its negative (`xorpd`, `operator-(D3U_vec2 const&)`). O(1).
+pub(crate) fn undo_slot<T>(slots: &mut [T; 5], state: ApplyState)
+where
+    T: Copy + core::ops::Neg<Output = T>,
+{
+    let k = state.slot();
+    slots[k] = -slots[k];
+}
+
+/// The slot change of `undo_to_last_step` of a help point, for a help parameter (slot 26, 0x61acb0) and for a help
+/// vector (slot 26, 0x61aeb0). Only the states 4, 5, 8, and 13 act: the two negatives come first, then slot k of the
+/// state gets −slot 1 and slot 1 gets −slot k. Return `true` if the state acts. O(1).
+pub(crate) fn undo_slots_to_last_step<T>(slots: &mut [T; 5], state: ApplyState) -> bool
+where
+    T: Copy + core::ops::Neg<Output = T>,
+{
+    if !state.composes_with_slot_1() {
+        return false;
+    }
+    let k = state.slot();
+    let (old_k, old_1) = (-slots[k], -slots[1]);
+    slots[k] = old_1;
+    slots[1] = old_k;
+    true
+}
+
+/// `DCM2_dim_end::undo()` (0x389760) on the flag word +36 of an end with a help object: bit 0 and bit 2 change
+/// places. O(1).
+#[must_use]
+pub const fn undo_end_mask(mask: u32) -> u32 {
+    (mask & !0b101) | ((mask & 0b100) >> 2) | ((mask & 1) << 2)
+}
+
+/// `DCM2_dim_end::undo_to_last_step()` (0x3897a0) on the flag word +36 of an end with a help object: bit 0 and bit 1
+/// change places. O(1).
+#[must_use]
+pub const fn undo_end_mask_last_step(mask: u32) -> u32 {
+    (mask & !0b11) | ((mask & 0b10) >> 1) | ((mask & 1) << 1)
 }
 
 /// The slot reset of `reset_for_compute` of a help point, for a help parameter (slot 23, 0x61bcf0) and for a help
@@ -276,11 +337,51 @@ impl ParameterEnd {
         self.status = 0;
         self.mask = initialised_end_mask(self.mask);
     }
+
+    /// `DCM2_dim_end::undo()` (0x389760): slot 25 of the help object ([`HelpParameter::undo`]), then
+    /// [`undo_end_mask`]. O(1).
+    pub fn undo(&mut self, state: ApplyState) {
+        self.help.undo(state);
+        self.mask = undo_end_mask(self.mask);
+    }
+
+    /// `DCM2_dim_end::undo_to_last_step()` (0x3897a0): slot 26 of the help object
+    /// ([`HelpParameter::undo_to_last_step`]), then [`undo_end_mask_last_step`]. O(1).
+    pub fn undo_to_last_step(&mut self, state: ApplyState) {
+        self.help.undo_to_last_step(state);
+        self.mask = undo_end_mask_last_step(self.mask);
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_undo_of_an_end_exchanges_the_bits_of_the_mask() {
+        assert_eq!(undo_end_mask(0b1001), 0b1100);
+        assert_eq!(undo_end_mask(0b0100), 0b0001);
+        assert_eq!(undo_end_mask(0b0101), 0b0101);
+        assert_eq!(undo_end_mask_last_step(0b1001), 0b1010);
+        assert_eq!(undo_end_mask_last_step(0b0110), 0b0101);
+    }
+
+    #[test]
+    fn the_undo_of_a_help_parameter_negates_the_slot_of_the_state() {
+        let mut h = HelpParameter::new(false);
+        h.slots = [1.0, 2.0, 3.0, 4.0, 5.0];
+        h.undo(ApplyState(1));
+        assert_eq!(h.slots, [-1.0, 2.0, 3.0, 4.0, 5.0]);
+        assert_eq!(h.reset_state, 2);
+        h.undo(ApplyState(5));
+        assert_eq!(h.slots, [-1.0, 0.0, -3.0, 4.0, 5.0]);
+        h.slots = [1.0, 2.0, 3.0, 4.0, 5.0];
+        h.reset_state = 3;
+        h.undo_to_last_step(ApplyState(1));
+        assert_eq!((h.slots, h.reset_state), ([1.0, 2.0, 3.0, 4.0, 5.0], 3));
+        h.undo_to_last_step(ApplyState(4));
+        assert_eq!((h.slots, h.reset_state), ([-2.0, -1.0, 3.0, 4.0, 5.0], 2));
+    }
 
     #[test]
     fn map_to_period_puts_a_parameter_into_the_period_of_an_ellipse() {

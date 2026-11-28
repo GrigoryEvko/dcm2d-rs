@@ -14,12 +14,17 @@
 //! | 7 | `new_vector` (0x619b30) |
 //! | 22 | `initialise` (0x619fc0) |
 //! | 23 | `reset_for_compute` (0x61bf80) |
+//! | 25 | `undo` (0x61a610) |
+//! | 26 | `undo_to_last_step` (0x61aeb0) |
 //! | 29 | `set_value(const DCM2_vec_2d&)` (0x61a8c0) |
 //! | 31 | `jiggle` (0x619b60), which is empty |
 
 use d3u::geom::Vec2;
 
-use super::help_parameter::{initialised_end_mask, reset_slots_for_compute, set_slot_value};
+use super::help_parameter::{
+    initialised_end_mask, reset_slots_for_compute, set_slot_value, undo_end_mask, undo_end_mask_last_step, undo_slot,
+    undo_slots_to_last_step,
+};
 use super::kinds::GeometryKind;
 use super::view::ApplyState;
 use crate::measure::dimension_points::HelpVector;
@@ -125,6 +130,25 @@ impl VectorEnd {
         self.status = 0;
         self.mask = initialised_end_mask(self.mask);
     }
+
+    /// `DCM2_dim_end::undo()` (0x389760): slot 25 of the help object (`DCM2_help_vector::undo`, 0x61a610: the vector
+    /// of the slot of the state becomes its negative, and +160 becomes 2), then [`undo_end_mask`]. O(1).
+    pub fn undo(&mut self, state: ApplyState) {
+        undo_slot(&mut self.help.slots, state);
+        self.reset_state = 2;
+        self.mask = undo_end_mask(self.mask);
+    }
+
+    /// `DCM2_dim_end::undo_to_last_step()` (0x3897a0): slot 26 of the help object
+    /// (`DCM2_help_vector::undo_to_last_step`, 0x61aeb0: in the states 4, 5, 8, and 13 the slot of the state gets the
+    /// negative of slot 1 and slot 1 gets the negative of that slot, and +160 becomes 2 if
+    /// the state acts), then [`undo_end_mask_last_step`]. O(1).
+    pub fn undo_to_last_step(&mut self, state: ApplyState) {
+        if undo_slots_to_last_step(&mut self.help.slots, state) {
+            self.reset_state = 2;
+        }
+        self.mask = undo_end_mask_last_step(self.mask);
+    }
 }
 
 #[cfg(test)]
@@ -229,5 +253,24 @@ mod tests {
         assert_eq!(end.mask, 0);
         end.dword_32 = 1;
         assert!(end.locked());
+    }
+
+    #[test]
+    fn the_undo_negates_the_slot_of_the_state_and_the_last_step_exchanges_two_slots() {
+        let mut end = solved();
+        end.mask = 1;
+        end.undo(ApplyState(1));
+        assert_eq!(end.help.slots[0], Vec2::new(-1.0, 1.0));
+        assert_eq!((end.reset_state, end.mask), (2, 4));
+        let mut end = solved();
+        end.mask = 2;
+        end.undo_to_last_step(ApplyState(4));
+        assert_eq!(end.help.slots[0], Vec2::new(-2.0, 2.0));
+        assert_eq!(end.help.slots[1], Vec2::new(-1.0, 1.0));
+        assert_eq!((end.reset_state, end.mask), (2, 1));
+        let mut end = solved();
+        end.reset_state = 3;
+        end.undo_to_last_step(ApplyState(1));
+        assert_eq!((end.help.slots, end.reset_state), (solved().help.slots, 3));
     }
 }
