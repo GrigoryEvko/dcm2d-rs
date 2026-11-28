@@ -29,9 +29,55 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{FRAC_PI_2, TAU};
 
+use d3u::maths;
+
+use serde::{Deserialize, Serialize};
+
 use crate::scenario::{DimensionSpec, EnumValue, GeometrySpec, Profile, Scenario, Shape, Step};
 
+pub mod cad;
+pub mod host;
 pub mod run;
+
+/// The kind of session that the generator makes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GeneratorProfile {
+    /// The calls of COMSOL in batch mode (refer to the module documentation)
+    #[default]
+    Comsol,
+    /// The calls of a CAD sketcher (refer to [`cad`])
+    Cad,
+}
+
+impl GeneratorProfile {
+    /// The profiles, in the sequence of their names.
+    pub const ALL: [Self; 2] = [Self::Comsol, Self::Cad];
+
+    /// Return the name of the profile, as the JSON and the driver give it.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Comsol => "comsol",
+            Self::Cad => "cad",
+        }
+    }
+
+    /// Return the profile of a name, or `None` for a name that is not known.
+    #[must_use]
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|profile| profile.name() == text)
+    }
+
+    /// Return the application profile of the scenarios of this profile.
+    #[must_use]
+    pub const fn application(self) -> Profile {
+        match self {
+            Self::Comsol => Profile::ComsolBatch,
+            Self::Cad => Profile::Oracle,
+        }
+    }
+}
 
 /// The minimum number of geometries of a model.
 pub const MIN_GEOMETRIES: usize = 3;
@@ -157,12 +203,8 @@ fn cross(a: Vec2, b: Vec2) -> f64 {
 }
 
 /// Return the length of a. The square root is correctly rounded on each platform.
-// The generator only makes the values of a scenario. Their bits need not agree with a function of the original, thus
-// the maths functions of `d3u::maths` are not necessary here. The three functions of this module with this allow are
-// the only maths calls of the generator.
-#[allow(clippy::disallowed_methods)]
 fn norm(a: Vec2) -> f64 {
-    dot(a, a).sqrt()
+    maths::sqrt(dot(a, a))
 }
 
 /// Return the distance between a and b.
@@ -176,7 +218,6 @@ fn middle(a: Vec2, b: Vec2) -> Vec2 {
 }
 
 /// Return the unit vector at an angle in degrees. The result is exact at the multiples of 90 degrees.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn unit_at(degrees: f64) -> Vec2 {
     let d = degrees.rem_euclid(360.0);
     let near = |target: f64| (d - target).abs() < 1e-12;
@@ -189,15 +230,13 @@ fn unit_at(degrees: f64) -> Vec2 {
     } else if near(270.0) {
         [0.0, -1.0]
     } else {
-        let (sin, cos) = d.to_radians().sin_cos();
-        [cos, sin]
+        direction_at(d.to_radians())
     }
 }
 
 /// Return the counterclockwise angle from the direction a to the direction b in radians, in [0, 2π).
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn angle_between(a: Vec2, b: Vec2) -> f64 {
-    cross(a, b).atan2(dot(a, b)).rem_euclid(TAU)
+    maths::atan2(cross(a, b), dot(a, b)).rem_euclid(TAU)
 }
 
 /// Return the angle of a vector in degrees, in [0, 360).
@@ -304,9 +343,8 @@ const INDEPENDENT: f64 = 1e-6;
 const CONDITIONED: f64 = 0.1;
 
 /// Return the unit direction at the angle `theta` in radians.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
 fn direction_at(theta: f64) -> Vec2 {
-    [theta.cos(), theta.sin()]
+    [maths::cos(theta), maths::sin(theta)]
 }
 
 /// The kind of the parameters of a geometry in [`Rank`].
@@ -318,6 +356,12 @@ enum Parameters {
     Line,
     /// A circle: the x and y of the center, and the radius
     Circle,
+    /// An ellipse: the x and y of the center, the angle θ of the major axis, the major radius, and the minor radius
+    Ellipse,
+    /// A pattern node: the value of the pattern
+    Pattern,
+    /// A node with no parameters in the rank, for example a spline that its control points give
+    None,
 }
 
 /// The rank of the Jacobian of the constraints at the design, which gives the exact degrees of freedom of a model and
@@ -338,6 +382,8 @@ struct Rank {
     gauges: usize,
     /// An orthonormal basis of the rows
     basis: Vec<Vec<f64>>,
+    /// The line and the multiplier of each pattern node, for the residual of its `DCM_PATTERNED` dimension
+    patterns: BTreeMap<u32, (u32, f64)>,
 }
 
 impl Rank {
@@ -359,9 +405,28 @@ impl Rank {
                 self.params.extend_from_slice(&[center[0], center[1], *radius]);
                 Parameters::Circle
             }
-            _ => return,
+            Shape::Ellipse {
+                center,
+                direction,
+                major_radius,
+                minor_radius,
+            } => {
+                let theta = angle_between([1.0, 0.0], *direction);
+                self.params
+                    .extend_from_slice(&[center[0], center[1], theta, *major_radius, *minor_radius]);
+                Parameters::Ellipse
+            }
+            Shape::Spline(_) => return,
         };
         self.offsets.insert(id, (offset, kind));
+    }
+
+    /// Add the parameter of a pattern node: the value of the pattern at the design. `line` gives the direction of the
+    /// pattern, and the multiplier is the multiplier of the one `DCM_PATTERNED` dimension of the node.
+    fn add_pattern(&mut self, id: u32, value: f64, line: u32, multiplier: f64) {
+        self.offsets.insert(id, (self.params.len(), Parameters::Pattern));
+        self.params.push(value);
+        self.patterns.insert(id, (line, multiplier));
     }
 
     /// Return the degrees of freedom.
@@ -369,15 +434,50 @@ impl Rank {
         self.params.len() as i64 - self.gauges as i64 - self.basis.len() as i64
     }
 
-    /// Return the first parameter, the number of parameters, and the kind of a geometry.
+    /// Return the first parameter, the number of parameters, and the kind of a geometry. A node that the rank does
+    /// not know has no parameters.
     fn of(&self, id: u32) -> (usize, usize, Parameters) {
-        let (offset, kind) = self.offsets.get(&id).copied().unwrap_or((0, Parameters::Point));
-        let count = if kind == Parameters::Point { 2 } else { 3 };
+        let (offset, kind) = self.offsets.get(&id).copied().unwrap_or((0, Parameters::None));
+        let count = match kind {
+            Parameters::Point => 2,
+            Parameters::Line | Parameters::Circle => 3,
+            Parameters::Ellipse => 5,
+            Parameters::Pattern => 1,
+            Parameters::None => 0,
+        };
         (offset, count, kind)
     }
 
-    /// Return the residuals of a constraint for the parameter values `x`. An angle uses the value `angle`. A type or a
-    /// combination of geometries that the generator does not make gives no residual.
+    /// Return the rows that fix a geometry: the unit rows of its parameters. A fixed line gets the row of its angle and
+    /// the row of a move along its normal, because a move along the line is its gauge freedom. O(p).
+    fn fix_rows(&self, id: u32) -> Vec<Vec<f64>> {
+        let (offset, _, kind) = self.of(id);
+        if kind != Parameters::Line {
+            return self.unit_rows(id, 0);
+        }
+        let mut rows = self.unit_rows(id, 2);
+        let along = direction_at(self.params[offset + 2]);
+        let mut normal = vec![0.0; self.params.len()];
+        normal[offset] = -along[1];
+        normal[offset + 1] = along[0];
+        rows.push(normal);
+        rows
+    }
+
+    /// Return a row with the coefficients `values` on the first parameters of the geometry `id`. O(p).
+    fn row_on(&self, id: u32, values: &[f64]) -> Vec<f64> {
+        let (offset, count, _) = self.of(id);
+        let mut row = vec![0.0; self.params.len()];
+        for (j, value) in values.iter().take(count).enumerate() {
+            row[offset + j] = *value;
+        }
+        row
+    }
+
+    /// Return the residuals of a constraint for the parameter values `x`. An angle uses the value `angle`, and the
+    /// internal relation `GEN_RATIO` (the length of the first two points, minus `angle` times the length of the last
+    /// two points) uses it as the ratio. A type or a combination of geometries that the generator does not make, or a
+    /// node with no parameters, gives no residual.
     fn residuals(&self, x: &[f64], kind: &str, geometry: &[u32], angle: f64) -> Vec<f64> {
         let point = |id: u32| {
             let (o, ..) = self.of(id);
@@ -389,9 +489,37 @@ impl Rank {
         };
         let radius = |id: u32| x[self.of(id).0 + 2];
         let kinds: Vec<Parameters> = geometry.iter().map(|g| self.of(*g).2).collect();
+        if kinds.contains(&Parameters::None) {
+            return Vec::new();
+        }
         let on_line = |p: Vec2, (q, d): (Vec2, Vec2)| cross(d, sub(p, q));
-        use Parameters::{Circle, Line, Point};
+        use Parameters::{Circle, Ellipse, Line, Pattern, Point};
         match (kind, kinds.as_slice()) {
+            ("DCM_COINCIDENT", [Point, Ellipse]) => {
+                let (o, ..) = self.of(geometry[1]);
+                let d = sub(point(geometry[0]), [x[o], x[o + 1]]);
+                let u = direction_at(x[o + 2]);
+                let (along, across) = (dot(d, u) / x[o + 3], cross(u, d) / x[o + 4]);
+                vec![along * along + across * across - 1.0]
+            }
+            ("DCM_MAJOR_RADIUS", [Ellipse]) => vec![x[self.of(geometry[0]).0 + 3]],
+            ("DCM_MINOR_RADIUS", [Ellipse]) => vec![x[self.of(geometry[0]).0 + 4]],
+            ("DCM_PATTERN_VALUE", [Pattern]) => vec![x[self.of(geometry[0]).0]],
+            ("DCM_PATTERNED", [Point, Point, Pattern]) => {
+                let Some(&(line, multiplier)) = self.patterns.get(&geometry[2]) else {
+                    return Vec::new();
+                };
+                let step = scale(
+                    direction_at(x[self.of(line).0 + 2]),
+                    multiplier * x[self.of(geometry[2]).0],
+                );
+                let d = sub(sub(point(geometry[1]), point(geometry[0])), step);
+                vec![d[0], d[1]]
+            }
+            ("GEN_RATIO", [Point, Point, Point, Point]) => vec![
+                distance(point(geometry[0]), point(geometry[1]))
+                    - angle * distance(point(geometry[2]), point(geometry[3])),
+            ],
             ("DCM_COINCIDENT" | "DCM_CONCENTRIC", [Line, Line]) => {
                 let ((p1, d1), (p2, d2)) = (line(geometry[0]), line(geometry[1]));
                 vec![cross(d1, d2), on_line(p2, (p1, d1))]
@@ -473,6 +601,12 @@ impl Rank {
         } else {
             0.0
         };
+        self.rows_with(kind, geometry, angle)
+    }
+
+    /// Return the rows of the Jacobian of a constraint at the design for the angle or the ratio `angle` of
+    /// [`Rank::residuals`], by central differences. O(p) in the parameters of the model.
+    fn rows_with(&self, kind: &str, geometry: &[u32], angle: f64) -> Vec<Vec<f64>> {
         let count = self.residuals(&self.params, kind, geometry, angle).len();
         let mut rows = vec![vec![0.0; self.params.len()]; count];
         let mut x = self.params.clone();
@@ -552,10 +686,9 @@ impl Rank {
     }
 }
 
-/// Return the length of a vector of any dimension.
-#[allow(clippy::disallowed_methods)] // Refer to `norm`.
+/// Return the length of a vector of any dimension. O(n) in the values.
 fn norm_of(v: &[f64]) -> f64 {
-    v.iter().map(|x| x * x).sum::<f64>().sqrt()
+    maths::sqrt(v.iter().map(|x| x * x).sum::<f64>())
 }
 
 /// A line segment of COMSOL: the line and its two end points.
@@ -634,6 +767,8 @@ enum Feature {
     Radius(usize),
     /// Angle: two segments
     Angle(usize, usize),
+    /// A feature of the CAD profile only
+    Cad(cad::CadFeature),
 }
 
 /// How many constraints a model gets.
@@ -726,6 +861,10 @@ struct Sketch {
     rank: Rank,
     /// The number of solves
     solves: usize,
+    /// The kind of session
+    profile: GeneratorProfile,
+    /// The nodes and the state of the CAD profile
+    cad: cad::State,
 }
 
 /// Return the kind of a feature as a number, for the set of used features.
@@ -751,6 +890,7 @@ const fn tag(feature: &Feature) -> u8 {
         Feature::PointCircleDistance(..) => 17,
         Feature::Radius(_) => 18,
         Feature::Angle(..) => 19,
+        Feature::Cad(feature) => 20 + feature.tag(),
     }
 }
 
@@ -791,6 +931,8 @@ impl Sketch {
             fixed: 0,
             rank: Rank::default(),
             solves: 0,
+            profile: GeneratorProfile::Comsol,
+            cad: cad::State::default(),
         }
     }
 
@@ -817,7 +959,8 @@ impl Sketch {
         }
     }
 
-    /// Add a geometry with its exact shape and its drawn shape, and ask for its status, as COMSOL does.
+    /// Add a geometry with its exact shape and its drawn shape. In the COMSOL profile, also ask for its status, as
+    /// COMSOL does.
     fn geometry(&mut self, design: Shape, drawn: Shape) -> u32 {
         let id = self.id();
         self.geometry.push(GeometrySpec {
@@ -829,7 +972,9 @@ impl Sketch {
         self.design.insert(id, design);
         self.drawn.insert(id, drawn);
         self.steps.push(Step::Add { id });
-        self.steps.push(Step::Status { id });
+        if self.profile == GeneratorProfile::Comsol {
+            self.steps.push(Step::Status { id });
+        }
         self.live_g.push(id);
         id
     }
@@ -870,6 +1015,22 @@ impl Sketch {
         answers: &[(&str, &str)],
         help: &[(u32, Vec2)],
     ) -> u32 {
+        let id = self.unranked(kind, geometry, value, answers, help);
+        let rows = self.rank.rows(kind, geometry);
+        self.rank.commit(&rows);
+        id
+    }
+
+    /// Add a dimension or a constraint with no rows in the rank, for a dimension that a variable frees. A coincidence
+    /// or a concentric constraint of two geometries bonds them, and a coincidence of two points joins their classes.
+    fn unranked(
+        &mut self,
+        kind: &str,
+        geometry: &[u32],
+        value: f64,
+        answers: &[(&str, &str)],
+        help: &[(u32, Vec2)],
+    ) -> u32 {
         let id = self.id();
         self.dimensions.push(DimensionSpec {
             id,
@@ -888,8 +1049,6 @@ impl Sketch {
         });
         self.steps.push(Step::Add { id });
         self.live_d.push(id);
-        let rows = self.rank.rows(kind, geometry);
-        self.rank.commit(&rows);
         if let [a, b] = geometry
             && matches!(kind, "DCM_COINCIDENT" | "DCM_CONCENTRIC")
         {
@@ -1038,6 +1197,14 @@ impl Sketch {
         self.solves += 1;
     }
 
+    /// Add a solve of the profile: [`Sketch::build`] for COMSOL, or [`Sketch::cad_solve`]. O(n) in the nodes.
+    fn solve(&mut self) {
+        match self.profile {
+            GeneratorProfile::Comsol => self.build(),
+            GeneratorProfile::Cad => self.cad_solve(),
+        }
+    }
+
     /// Ask for the status of each geometry in the system, and of each dimension if `dimensions` is set. O(n) in the
     /// nodes.
     fn statuses(&mut self, dimensions: bool) {
@@ -1112,13 +1279,17 @@ impl Sketch {
 
     /// Add a Circle of COMSOL: the center, the circle, a concentric constraint, two axis lines with a rigid right
     /// angle, four quadrant points on the circle and on the axes, and a frame line with a locked direction and a rigid
-    /// zero angle to the first axis.
+    /// zero angle to the first axis. The CAD profile adds only the center, the circle, and the concentric constraint.
     fn add_circle(&mut self, c: Vec2, r: f64) {
         let dc = self.jitter(c);
         let dr = self.jitter_radius(r);
         let center = self.point(c, dc);
         let circle = self.circle((c, r), (dc, dr));
         self.dimension("DCM_CONCENTRIC", &[center, circle], 0.0, &[], &[]);
+        if self.profile == GeneratorProfile::Cad {
+            self.rounds.push(Round { circle, center });
+            return;
+        }
         let axis = |p: Vec2, d: Vec2| Shape::Line { point: p, direction: d };
         let ax = self.geometry(axis(c, [r, 0.0]), axis(dc, [dr, 0.0]));
         self.coincident(ax, center);
@@ -1147,7 +1318,7 @@ impl Sketch {
 
     /// Add a CircularArc of COMSOL from the angle `from` to the angle `to` in degrees: the circle, the two end points
     /// with a coincidence each, the center with a concentric constraint, and two radial lines from the center to the
-    /// end points.
+    /// end points. The CAD profile adds no radial lines.
     fn add_arc(&mut self, c: Vec2, r: f64, from: f64, to: f64) {
         let dc = self.jitter(c);
         let dr = self.jitter_radius(r);
@@ -1167,6 +1338,10 @@ impl Sketch {
         self.coincident(circle, end);
         let center = self.point(c, dc);
         self.dimension("DCM_CONCENTRIC", &[circle, center], 0.0, &[], &[]);
+        if self.profile == GeneratorProfile::Cad {
+            self.rounds.push(Round { circle, center });
+            return;
+        }
         for (p, dp) in [(a, da), (b, db)] {
             let radial = self.line((c, p), (dc, dp));
             self.coincident(radial, center);
@@ -1637,6 +1812,9 @@ impl Sketch {
             }
             group(&mut list, mirrors, 0.6);
         }
+        if self.profile == GeneratorProfile::Cad {
+            self.cad_candidates(&mut list, strict, room);
+        }
         list
     }
 
@@ -1647,6 +1825,20 @@ impl Sketch {
             dimensions: Vec::new(),
         };
         let key = match feature {
+            Feature::Position(p) if self.profile == GeneratorProfile::Cad => {
+                self.fix(p);
+                (p, p)
+            }
+            Feature::Horizontal(s) | Feature::Vertical(s) if self.cad.frame.is_some() => {
+                let line = self.segments[s].line;
+                let axis = self.frame_axis(matches!(feature, Feature::Horizontal(_)));
+                record
+                    .dimensions
+                    .push(self.dimension("DCM_PARALLEL", &[line, axis], 0.0, &[NOT_SPECIFIED], &[]));
+                self.angles.join(line, FRAME);
+                (line, line)
+            }
+            Feature::Cad(cad) => self.apply_cad(cad, &mut record),
             Feature::Position(p) => {
                 let at = self.design_point(p);
                 let fixed = self.geometry(Shape::Point(at), Shape::Point(at));
@@ -1954,6 +2146,7 @@ impl Sketch {
             | Feature::Angle(s1, s2) => (line(s1), line(s2)),
             Feature::TangentLine(s, r) => (line(s), circle(r)),
             Feature::Radius(r) => (circle(r), circle(r)),
+            Feature::Cad(cad) => self.cad_key(cad),
         };
         let (a, b) = pair(a, b);
         (tag(&feature), a, b)
@@ -1966,6 +2159,7 @@ impl Sketch {
         let line = |s: usize| self.segments[s].line;
         let circle = |r: usize| self.rounds[r].circle;
         let (kind, geometry): (&str, Vec<u32>) = match feature {
+            Feature::Cad(cad) => return self.cad_rows(cad),
             Feature::Position(p) => return Some(self.rank.unit_rows(p, 0)),
             Feature::Horizontal(s) | Feature::Vertical(s) => return Some(self.rank.unit_rows(line(s), 2)),
             Feature::Midpoint(_) | Feature::Mirror(..) => return None,
@@ -2019,30 +2213,46 @@ impl Sketch {
             } else {
                 break;
             };
-            let candidates = self.candidates(strict);
-            if candidates.is_empty() {
-                break;
+            match self.try_feature(strict) {
+                None => break,
+                Some(true) => added += 1,
+                Some(false) => rejected += 1,
             }
-            let weights: Vec<f64> = candidates.iter().map(|(_, weight)| *weight).collect();
-            let feature = candidates[self.rng.weighted(&weights)].0;
-            if strict
-                && let Some(rows) = self.test_rows(feature)
-                && self.rank.independent(&rows, CONDITIONED) < rows.len()
-            {
-                self.used.insert(self.key(feature));
-                rejected += 1;
-                continue;
-            }
-            self.apply(feature);
-            added += 1;
-            let solve = match self.knobs.builds {
-                Builds::EachFeature => true,
-                Builds::Some => self.rng.chance(0.4),
-                Builds::Once => false,
-            };
-            if solve {
-                self.build();
-            }
+        }
+    }
+
+    /// Select a candidate feature and add it, with a solve if the knobs give one. In the strict phase, a feature that
+    /// the rank finds redundant is not added, and it is not a candidate again. Return `None` if no feature is a
+    /// candidate, `Some(true)` for an added feature, and `Some(false)` for a rejected feature. O(n²) in the
+    /// geometries.
+    fn try_feature(&mut self, strict: bool) -> Option<bool> {
+        let candidates = self.candidates(strict);
+        if candidates.is_empty() {
+            return None;
+        }
+        let weights: Vec<f64> = candidates.iter().map(|(_, weight)| *weight).collect();
+        let feature = candidates[self.rng.weighted(&weights)].0;
+        if strict
+            && let Some(rows) = self.test_rows(feature)
+            && self.rank.independent(&rows, CONDITIONED) < rows.len()
+        {
+            self.used.insert(self.key(feature));
+            return Some(false);
+        }
+        self.apply(feature);
+        if self.solve_now() {
+            self.solve();
+        }
+        Some(true)
+    }
+
+    /// Return `true` if the knobs give a solve after an add: always, with the probability 0.4, or never. Only
+    /// [`Builds::Some`] uses a random number.
+    fn solve_now(&mut self) -> bool {
+        match self.knobs.builds {
+            Builds::EachFeature => true,
+            Builds::Some => self.rng.chance(0.4),
+            Builds::Once => false,
         }
     }
 
@@ -2258,16 +2468,95 @@ pub fn generate_exact(seed: u64, size: usize) -> Scenario {
     make(seed, size, true)
 }
 
+/// Return the generated model of a seed in a profile. [`GeneratorProfile::Comsol`] gives [`generate`], and
+/// [`GeneratorProfile::Cad`] gives a CAD session (refer to [`cad`]). The same profile, seed, and size give the same
+/// scenario. O(n³) in the geometries.
+#[must_use]
+pub fn generate_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
+    match profile {
+        GeneratorProfile::Comsol => make(seed, size, false),
+        GeneratorProfile::Cad => cad::make(seed, size, false),
+    }
+}
+
+/// Return the exact variant of the model of a seed in a profile (refer to [`generate_exact`]). O(n³) in the
+/// geometries.
+#[must_use]
+pub fn generate_exact_with(profile: GeneratorProfile, seed: u64, size: usize) -> Scenario {
+    match profile {
+        GeneratorProfile::Comsol => make(seed, size, true),
+        GeneratorProfile::Cad => cad::make(seed, size, true),
+    }
+}
+
 /// Return the number of geometries that a dimension refers to, for its type.
 fn arity(kind: &str) -> Option<usize> {
     Some(match kind {
-        "DCM_RADIUS" | "DCM_LOCK_DIRECTION" => 1,
+        "DCM_RADIUS" | "DCM_LOCK_DIRECTION" | "DCM_MAJOR_RADIUS" | "DCM_MINOR_RADIUS" | "DCM_PATTERN_VALUE" => 1,
         "DCM_COINCIDENT" | "DCM_CONCENTRIC" | "DCM_PARALLEL" | "DCM_PERPENDICULAR" | "DCM_TANGENT" | "DCM_DISTANCE"
         | "DCM_ANGLE" | "DCM_EQUAL_RADIUS" => 2,
-        "DCM_SYMMETRIC" | "DCM_MIDPOINT" => 3,
+        "DCM_SYMMETRIC" | "DCM_MIDPOINT" | "DCM_PATTERNED" => 3,
         "DCM_EQUAL_DISTANCE" => 4,
         _ => return None,
     })
+}
+
+/// Return the ids that a node needs in the system when a step adds it: the geometries of a dimension, the control
+/// nodes and the interpolation nodes of a spline, the reference geometries of a pattern node, the dimension of a
+/// variable, and the equation and the node of a term. O(n) in the nodes of the scenario.
+fn needs(scenario: &Scenario, id: u32) -> Vec<u32> {
+    if let Some(spec) = scenario.dimensions.iter().find(|d| d.id == id) {
+        return spec.geometry.clone();
+    }
+    if let Some(spec) = scenario.geometry.iter().find(|g| g.id == id) {
+        let Shape::Spline(spline) = &spec.shape else {
+            return Vec::new();
+        };
+        let mut ids = spline.control_nodes.clone();
+        ids.extend(spline.interpolation.iter().filter_map(|condition| condition.node));
+        return ids;
+    }
+    if let Some(spec) = scenario.patterns.iter().find(|p| p.id == id) {
+        return spec.geometry.clone();
+    }
+    if let Some(spec) = scenario.variables.iter().find(|v| v.id == id) {
+        return spec.dimension.into_iter().collect();
+    }
+    for equation in &scenario.equations {
+        if let Some(term) = equation.terms.iter().find(|t| t.id == id) {
+            return vec![equation.id, term.node];
+        }
+    }
+    Vec::new()
+}
+
+/// Return the ids of the nodes that a step reads or changes, other than an add or an erase.
+fn step_ids(step: &Step) -> Vec<u32> {
+    match step {
+        Step::Status { id }
+        | Step::Fix { id }
+        | Step::SetShape { id, .. }
+        | Step::SetValue { id, .. }
+        | Step::Freeze { id }
+        | Step::Value { id }
+        | Step::SetConstant { id, .. } => vec![*id],
+        Step::DynamicEvaluate { drags, .. } => drags.iter().map(|drag| drag.id).collect(),
+        Step::HelpParameter { geometry, dimension } => vec![*geometry, *dimension],
+        Step::SplineEvaluator { geometry, .. } => vec![*geometry],
+        Step::MeasuredValue { id, .. }
+        | Step::UnderdefinedStatus { id }
+        | Step::Satisfied { id, .. }
+        | Step::LastEvaluationType { id } => id.iter().copied().collect(),
+        Step::Call { args, .. } => args
+            .iter()
+            .flat_map(|arg| match arg {
+                crate::calls::Arg::Node(id) => vec![*id],
+                crate::calls::Arg::Nodes(ids) => ids.clone(),
+                _ => Vec::new(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    }
 }
 
 /// Check a generated scenario: each id is unique, each value is finite, each dimension has its number of
@@ -2293,6 +2582,17 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
             Shape::Circle { radius, .. } if *radius <= 0.0 => {
                 return Err(format!("the circle {} has the radius {radius}", spec.id));
             }
+            Shape::Ellipse {
+                direction,
+                major_radius,
+                minor_radius,
+                ..
+            } if norm(*direction) == 0.0 || *minor_radius <= 0.0 || major_radius < minor_radius => {
+                return Err(format!(
+                    "the ellipse {} has the radii {major_radius} and {minor_radius}",
+                    spec.id
+                ));
+            }
             _ => {}
         }
         geometry.insert(spec.id, spec);
@@ -2313,7 +2613,8 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
         if !spec.value.is_finite() || spec.help_points.values().any(|p| !finite(p)) {
             return Err(format!("the dimension {} has a value that is not finite", spec.id));
         }
-        if let Some(g) = spec.geometry.iter().find(|g| !geometry.contains_key(g)) {
+        let pattern = |g: &u32| scenario.patterns.iter().any(|p| p.id == *g);
+        if let Some(g) = spec.geometry.iter().find(|g| !geometry.contains_key(g) && !pattern(g)) {
             return Err(format!(
                 "the dimension {} refers to {g}, which is not a geometry",
                 spec.id
@@ -2337,9 +2638,7 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
                 if live.contains(id) {
                     return Err(format!("the step {index} adds {id} again"));
                 }
-                if let Some(spec) = dimensions.get(id) {
-                    spec.geometry.iter().try_for_each(need)?;
-                }
+                needs(scenario, *id).iter().try_for_each(need)?;
                 live.insert(*id);
             }
             Step::Erase { id } => {
@@ -2357,10 +2656,17 @@ pub fn validate(scenario: &Scenario) -> Result<(), String> {
             Step::SetShape { shape, .. } if !finite(&shape.values()) => {
                 return Err(format!("the step {index} gives a shape that is not finite"));
             }
-            Step::Status { id } | Step::Fix { id } | Step::SetShape { id, .. } | Step::SetValue { id, .. } => {
-                need(id)?;
+            Step::SetConstant { value, .. } if !value.is_finite() => {
+                return Err(format!("the step {index} gives a constant that is not finite"));
             }
-            _ => {}
+            Step::DynamicEvaluate { drags, .. }
+                if drags
+                    .iter()
+                    .any(|drag| !finite(drag.matrix.as_flattened()) || !drag.value.is_finite()) =>
+            {
+                return Err(format!("the step {index} gives a drag that is not finite"));
+            }
+            other => step_ids(other).iter().try_for_each(need)?,
         }
     }
     Ok(())
@@ -2665,6 +2971,48 @@ mod tests {
         );
         assert!(total(&|s| s.geometry.len() < 10) > 20, "small models");
         assert!(total(&|s| s.geometry.len() > 20) > 20, "large models");
+    }
+
+    /// Add the bytes of a text to an FNV-1a hash. O(n) in the bytes.
+    fn fnv1a(hash: u64, text: &str) -> u64 {
+        text.bytes()
+            .fold(hash, |h, byte| (h ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3))
+    }
+
+    /// The JSON of the COMSOL models of 200 seeds in 3 sizes, and of their exact variants, has the hash of the
+    /// generator of main a19103b. Thus a change of the generator does not change a COMSOL model.
+    #[test]
+    fn the_comsol_models_are_the_models_of_main() {
+        let mut hash = 0xcbf2_9ce4_8422_2325;
+        for seed in 0..200 {
+            for size in [3, 8, 30] {
+                for scenario in [generate(seed, size), generate_exact(seed, size)] {
+                    hash = fnv1a(hash, &serde_json::to_string(&scenario).unwrap());
+                }
+            }
+        }
+        assert_eq!(hash, 0x33c4_0aae_736d_eaa3, "the hash is {hash:#018x}");
+    }
+
+    #[test]
+    fn each_profile_has_a_name_and_an_application() {
+        for profile in GeneratorProfile::ALL {
+            assert_eq!(GeneratorProfile::parse(profile.name()), Some(profile));
+            assert_eq!(
+                serde_json::to_string(&profile).unwrap(),
+                format!("\"{}\"", profile.name())
+            );
+            assert_eq!(generate_with(profile, 3, 12).profile, profile.application());
+        }
+        assert_eq!(GeneratorProfile::parse("solidworks"), None);
+        assert_eq!(GeneratorProfile::default(), GeneratorProfile::Comsol);
+        assert_eq!(GeneratorProfile::Comsol.application(), Profile::ComsolBatch);
+        assert_eq!(GeneratorProfile::Cad.application(), Profile::Oracle);
+        assert_eq!(generate_with(GeneratorProfile::Comsol, 3, 12), generate(3, 12));
+        assert_eq!(
+            generate_exact_with(GeneratorProfile::Comsol, 3, 12),
+            generate_exact(3, 12)
+        );
     }
 
     #[test]

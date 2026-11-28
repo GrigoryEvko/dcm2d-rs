@@ -176,7 +176,7 @@ impl<F: Application> System<F> {
 
     /// The number of active radius bonds of the pattern node `g` (+176): `DCM2_pattern_node::value_dimensioned`
     /// (slot 370, 0x79da70) gives it, or 0 with no radius bond list. O(1).
-    fn pattern_value_dimensioned(&self, g: Id<GNode>) -> i32 {
+    pub(super) fn pattern_value_dimensioned(&self, g: Id<GNode>) -> i32 {
         let node = &self.g_nodes[g];
         node.radius_bonds.map_or(0, |_| node.radius_bond_counts.0[0])
     }
@@ -192,7 +192,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a star d node of a pattern star.
-    fn pattern_d_components(&self, d: Id<DNode>) -> (bool, bool) {
+    pub(super) fn pattern_d_components(&self, d: Id<DNode>) -> (bool, bool) {
         let star = self
             .pattern_star_of_d(d)
             .unwrap_or_else(|| panic!("the components (0x9cb510) of the d node {d:?}, which has no pattern star"));
