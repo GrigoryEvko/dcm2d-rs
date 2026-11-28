@@ -20,11 +20,10 @@
 //! - The other calls before step 1682 have the count 0, or an empty unknown list, and return at once.
 //!
 //! The circular pattern of step 1682 and the circular pattern of `p4_circular_pattern` go into the steps of the type
-//! 17 (refer to [`System::circular_pattern_with_list`] and [`System::circular_pattern_without_list`]). The port does
-//! not have two callees of these steps, `process_patterned_rigid_sets` (0x7ccde0) and
-//! `pattern_imply_prune_angle_case_one` (0x7e4f00). Their guard is the interpretation of the previous guard of the
-//! rule, and it stops where they can act. Each branch that makes a constraint is a named panic. Thus the result of the
-//! port is always `false`.
+//! 17 (refer to [`System::circular_pattern_with_list`] and [`System::circular_pattern_without_list`]). Their two
+//! callees, `process_patterned_rigid_sets` (0x7ccde0) and `pattern_imply_prune_angle_case_one` (0x7e4f00), have their
+//! port in `patterned_sets.rs`. Each branch that makes a constraint is a named panic. Thus the result of the port is
+//! always `false`.
 //!
 //! Each `DCM2_g_node::store_all_active` (0x5ea880) fills a stack. The rule reads the stack from index 0, which is its
 //! top: the opposite sequence of the pushes.
@@ -105,8 +104,8 @@ impl<F: Application> System<F> {
     /// (`pattern_node`) gives the node itself. O(b) in the bonds of the node and of the ends of its stars, plus
     /// `concentric_point`.
     ///
-    /// 1. `process_patterned_rigid_sets(pattern, list, unknown_list, true, true)` (0x7ccde0). The port does not have
-    ///    it: [`Self::guard_circular_pattern_callees`] stops where it can act.
+    /// 1. `process_patterned_rigid_sets(pattern, list, unknown_list, true, true)` (0x7ccde0,
+    ///    [`Self::process_patterned_rigid_sets`]).
     /// 2. With C = `concentric_point(pattern, false)` (0x5ffc30) not null: for each active star bond of the type 42 of
     ///    the pattern node, from the top of the stack, if the gact of its pattern star is a line and C is
     ///    `coincident_to` the gact, `imply_coincidents(gact, pattern, C, ..)` (0x7cd700).
@@ -122,9 +121,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `imply_coincidents`, at the tree of step 3, and where the guard of step 1 stops (task B.4).
+    /// At `imply_coincidents`, at the tree of step 3, and where step 1 panics (task B.4).
     fn circular_pattern_with_list(&self, p: Id<Partition>, pattern: Id<GNode>) {
-        self.guard_circular_pattern_callees(pattern, "process_patterned_rigid_sets (0x7ccde0)");
+        let _ = self.process_patterned_rigid_sets(pattern);
         if let Some(centre) = self.concentric_point(pattern, false) {
             for h in self.stack_of_kind(pattern, PATTERN_STAR_D) {
                 let Some(star) = self.pattern_star_of_d(self.bonds[h].d_node) else {
@@ -143,50 +142,6 @@ impl<F: Application> System<F> {
             self.partitions[p].global_data.circles <= 2 || int_540 == 0,
             "the tree of the circles of a circular pattern in DCM2_pattern_implies_coincident (0x7efb70, decompiled \
              lines 486 to 684) comes with task B.4"
-        );
-    }
-
-    /// The guard of the two callees of the circular pattern node `pattern` that the port does not have:
-    /// `process_patterned_rigid_sets` (0x7ccde0) in the branch with a list, and `pattern_imply_prune_angle_case_one`
-    /// (0x7e4f00) in the branch with no list. O(b) in the bonds of the node and of the ends of its stars.
-    ///
-    /// Interpretation from the reading of the previous guard of the rule (not a port): `generate_trees` (0x805cd0)
-    /// makes a tree only for two bonds of the type 42 on the node, or for ends in the point class of the node, and
-    /// `pattern_imply_prune_angle_case_one` acts only if `collect_patterned_set` (0x7c0db0) of a point gact gives more
-    /// than two nodes. Thus the guard lets the node pass only if its +540 is 0, its full bond list has one star d node
-    /// of the type 42 or none, and each end of that star is a point that is not concentric with the node (the
-    /// concentric class +152 in place of the point class) and that has only active bonds of the type 42.
-    ///
-    /// # Panics
-    ///
-    /// If the node does not pass: `callee` comes with task B.4.
-    fn guard_circular_pattern_callees(&self, pattern: Id<GNode>, callee: &str) {
-        let int_540 = self.circular_pattern_int_540(pattern).unwrap_or(0);
-        let stars: Vec<_> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[pattern].bonds)
-            .into_iter()
-            .map(|h| self.bonds[h].d_node)
-            .filter(|&d| self.d_nodes[d].kind == PATTERN_STAR_D)
-            .collect();
-        let simple_end = |end: Id<GNode>| {
-            let mut bonds = Vec::new();
-            self.store_active_bonds(end, None, &mut bonds);
-            self.geometry(end).kind == GeometryKind::POINT
-                && !self.concentric(end, pattern)
-                && bonds
-                    .iter()
-                    .all(|&h| self.d_nodes[self.bonds[h].d_node].kind == PATTERN_STAR_D)
-        };
-        let passes = int_540 == 0
-            && stars.len() <= 1
-            && stars.iter().all(|&d| {
-                let star = self
-                    .pattern_star_of_d(d)
-                    .expect("a d node of the type 42 is a star d node of a pattern star");
-                simple_end(self.gact_node(star)) && simple_end(self.goth_node(star))
-            });
-        assert!(
-            passes,
-            "{callee} of the circular pattern node in DCM2_pattern_implies_coincident (0x7efb70) comes with task B.4"
         );
     }
 
@@ -258,8 +213,7 @@ impl<F: Application> System<F> {
     /// The steps of a circular pattern node in the branch with no list (decompiled lines 834 to 1009). O(b) in the
     /// bonds of the node and of the ends of its stars, plus `concentric_point`.
     ///
-    /// 1. `pattern_imply_prune_angle_case_one(pattern, null)` (0x7e4f00). The port does not have it:
-    ///    [`Self::guard_circular_pattern_callees`] stops where it can act.
+    /// 1. `pattern_imply_prune_angle_case_one(pattern, null)` (0x7e4f00, [`Self::pattern_imply_prune_angle_case_one`]).
     /// 2. The node goes to the next node if its byte +536 is set, if its reference (slot 369, `pattern_reference`) is
     ///    not a point and has no `concentric_point(false)`, or if its +540 is 0 or not a multiple of 4.
     /// 3. Else the pattern tree of the node, and a `DCM2_constraint_loop` "prune_closed_circular_pattern_coi_points"
@@ -271,9 +225,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At the pattern tree of step 3, and where the guard of step 1 stops (task B.4).
+    /// At the pattern tree of step 3, and where step 1 panics (task B.4).
     fn circular_pattern_without_list(&self, pattern: Id<GNode>) {
-        self.guard_circular_pattern_callees(pattern, "pattern_imply_prune_angle_case_one (0x7e4f00)");
+        let _ = self.pattern_imply_prune_angle_case_one(pattern);
         let data = self.g_nodes[pattern]
             .pattern
             .as_ref()
@@ -447,15 +401,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "process_patterned_rigid_sets (0x7ccde0) of the circular pattern node")]
-    fn an_odd_int_540_stops_at_process_patterned_rigid_sets() {
+    fn an_odd_int_540_with_no_star_gives_false_with_a_list() {
         let s = circular(3);
-        s.pattern_implies_coincident(s.main, true);
+        assert!(!s.pattern_implies_coincident(s.main, true));
     }
 
     #[test]
-    #[should_panic(expected = "pattern_imply_prune_angle_case_one (0x7e4f00) of the circular pattern node")]
-    fn an_int_540_stops_at_pattern_imply_prune_angle_case_one() {
+    #[should_panic(
+        expected = "the closed circular pattern of DCM2_pattern_implies_coincident (0x7efb70, decompiled \
+                               lines 855"
+    )]
+    fn an_int_540_of_a_multiple_of_4_stops_the_branch_with_no_list() {
         let s = circular(4);
         s.pattern_implies_coincident(s.main, false);
     }
