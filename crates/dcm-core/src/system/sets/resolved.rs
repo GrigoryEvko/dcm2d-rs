@@ -259,13 +259,18 @@ impl<F: Application> System<F> {
     ///
     /// 1. A set of the type 0 does not resolve. A negative root ([`Self::set_calculate_roots`]) does not resolve.
     /// 2. `resolve_set_internal(keep)` ([`Self::resolve_set_internal`]), with the flag `keep` of step 1.
-    /// 3. For each support: `move_dependent` of the d node does nothing without a variable. The member of the support
-    ///    moves to the head of U (slot 202). The partner goes to U if it is resolvable now (slot 177).
+    /// 3. For each support (the loop 0x912e10 thru 0x912e66): slot 63 of the d node (`move_dependent`, the call at
+    ///    0x912e29, [`Self::d_move_dependent`]). The member of the support moves to the head of U (slot 202). The
+    ///    partner goes to U if it is resolvable now (slot 177).
     /// 4. The byte +541 gets 0. For the kind 3, it gets 1 only with internal equal distances, which the port does not
     ///    have.
     /// 5. `passify_transient_bonds` (slot 213, 0x911890): each support becomes passive.
     ///    `DCM2_d_node::passify_transient_bonds` (0x400d80) does nothing without an equal size (d +288).
     /// 6. The set gets the status `RESOLVED` (slot 29).
+    ///
+    /// Measured with `gdb` in `gen_7876_30` (the abort count 7403 of the step 1423): the set of the split child of the
+    /// point 43 has one support with a renormalised d node. Its slot 63 (`DCM2_renormalise_d_node::move_dependent`,
+    /// 0x3fe920) moves the split children of the line 31 and of the point 43 into U. Then slot 177 moves the line 31.
     pub fn resolved_set_resolve(&mut self, p: Id<Partition>, set: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         let mut keep = true;
         if self.set_data(set).set_type == 0 || !self.set_calculate_roots(set, &mut keep) {
@@ -274,6 +279,7 @@ impl<F: Application> System<F> {
         self.resolve_set_internal(set, keep);
         let supports = self.set_data(set).supports.clone();
         for &h in &supports {
+            self.d_move_dependent(p, self.bonds[h].d_node, unknown);
             let member = self.bonds[h].g_node;
             self.move_to_unknown_list(p, member, unknown);
             let partner = self.other_node(h);
@@ -759,8 +765,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolved_set::resolve_set_internal(keep)` (0x912570). O(n) in the supports.
     ///
-    /// For each support: the d node gets the status `RESOLVED`, the bond of the partner (h +64) becomes passive,
-    /// `free_subgraph` (slot 61) does nothing without a variable, and the member gets the set as its computing object.
+    /// For each support (the last loop of 0x912570): the d node gets the status `RESOLVED` (slot 29), the bond of the
+    /// partner (h +64) becomes passive, slot 61 of the d node runs (`free_subgraph`, offset 488,
+    /// [`Self::d_free_subgraph`]), and the member gets the set as its computing object.
+    ///
+    /// Measured with `gdb` in `gen_7876_30` (the abort count 7403): after this loop, the ring of the renormalised
+    /// support has one member with the byte +320, thus the `move_dependent` of [`Self::resolved_set_resolve`] moves the
+    /// ends of that member.
     ///
     /// # Panics
     ///
@@ -778,6 +789,7 @@ impl<F: Application> System<F> {
             if let Some(pair) = self.bonds[h].pair {
                 self.passify_bond(pair);
             }
+            self.d_free_subgraph(d);
             let member = self.bonds[h].g_node;
             self.g_nodes[member].computing_object = Some(set);
         }
