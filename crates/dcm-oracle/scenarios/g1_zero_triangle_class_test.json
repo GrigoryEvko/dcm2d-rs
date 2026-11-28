@@ -1,0 +1,1274 @@
+{
+  "name": "g1_zero_triangle_class_test",
+  "description": "T.3 (a): the generated sketch of the seed 5068 (size 30, 12 geometries, 21 dimensions). In the first solve, the types tables have the mark of DCM2_d_node::exciting (slot 144), and the original rejects three zero triangles (0xa261c0) with the position class of the point. The port cannot read the classes, thus it stops at the act (task B.5, part u).",
+  "profile": "comsol_batch",
+  "geometry": [
+    {
+      "id": 1,
+      "point": [
+        2.4000000000000004,
+        0.9500000000000001
+      ]
+    },
+    {
+      "id": 2,
+      "circle": {
+        "center": [
+          2.4000000000000004,
+          0.9500000000000001
+        ],
+        "radius": 1.0
+      }
+    },
+    {
+      "id": 4,
+      "line": {
+        "point": [
+          2.4000000000000004,
+          0.9500000000000001
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 6,
+      "line": {
+        "point": [
+          2.4000000000000004,
+          0.9500000000000001
+        ],
+        "direction": [
+          -0.0,
+          1.0
+        ]
+      }
+    },
+    {
+      "id": 9,
+      "point": [
+        1.4000000000000004,
+        0.9500000000000001
+      ]
+    },
+    {
+      "id": 11,
+      "point": [
+        2.4000000000000004,
+        -0.04999999999999993
+      ]
+    },
+    {
+      "id": 13,
+      "point": [
+        3.4000000000000004,
+        0.9500000000000001
+      ]
+    },
+    {
+      "id": 15,
+      "point": [
+        2.4000000000000004,
+        1.9500000000000002
+      ]
+    },
+    {
+      "id": 21,
+      "line": {
+        "point": [
+          2.4000000000000004,
+          0.9500000000000001
+        ],
+        "direction": [
+          1.0,
+          0.0
+        ]
+      }
+    },
+    {
+      "id": 25,
+      "point": [
+        3.35,
+        1.35
+      ]
+    },
+    {
+      "id": 27,
+      "point": [
+        2.3000000000000003,
+        1.1
+      ]
+    },
+    {
+      "id": 32,
+      "point": [
+        3.5,
+        1.3
+      ]
+    }
+  ],
+  "dimensions": [
+    {
+      "id": 3,
+      "type": "DCM_CONCENTRIC",
+      "value": 0.0,
+      "geometry": [
+        1,
+        2
+      ]
+    },
+    {
+      "id": 5,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        4,
+        1
+      ]
+    },
+    {
+      "id": 7,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        6,
+        1
+      ]
+    },
+    {
+      "id": 8,
+      "type": "DCM_ANGLE",
+      "value": 1.5707963267948966,
+      "geometry": [
+        4,
+        6
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_RIGID"
+      }
+    },
+    {
+      "id": 10,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        9,
+        2
+      ],
+      "help_points": {
+        "2": [
+          1.4000000000000004,
+          0.9500000000000001
+        ]
+      }
+    },
+    {
+      "id": 12,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        2
+      ],
+      "help_points": {
+        "2": [
+          2.4000000000000004,
+          -0.04999999999999993
+        ]
+      }
+    },
+    {
+      "id": 14,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        13,
+        2
+      ],
+      "help_points": {
+        "2": [
+          3.4000000000000004,
+          0.9500000000000001
+        ]
+      }
+    },
+    {
+      "id": 16,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        15,
+        2
+      ],
+      "help_points": {
+        "2": [
+          2.4000000000000004,
+          1.9500000000000002
+        ]
+      }
+    },
+    {
+      "id": 17,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        9,
+        4
+      ]
+    },
+    {
+      "id": 18,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        11,
+        6
+      ]
+    },
+    {
+      "id": 19,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        13,
+        4
+      ]
+    },
+    {
+      "id": 20,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        15,
+        6
+      ]
+    },
+    {
+      "id": 22,
+      "type": "DCM_LOCK_DIRECTION",
+      "value": 0.0,
+      "geometry": [
+        21
+      ]
+    },
+    {
+      "id": 23,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        21,
+        1
+      ]
+    },
+    {
+      "id": 24,
+      "type": "DCM_ANGLE",
+      "value": 0.0,
+      "geometry": [
+        21,
+        4
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_RIGID"
+      }
+    },
+    {
+      "id": 26,
+      "type": "DCM_RADIUS",
+      "value": 1.05,
+      "geometry": [
+        2
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 28,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        1,
+        27
+      ]
+    },
+    {
+      "id": 29,
+      "type": "DCM_DISTANCE",
+      "value": 1.2000000000000002,
+      "geometry": [
+        1,
+        25
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 30,
+      "type": "DCM_DISTANCE",
+      "value": 1.7327723451163455,
+      "geometry": [
+        11,
+        25
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 31,
+      "type": "DCM_DISTANCE",
+      "value": 2.05,
+      "geometry": [
+        11,
+        15
+      ],
+      "answers": {
+        "dimension_rigid": "DCM_DIMENSION_NON_RIGID"
+      }
+    },
+    {
+      "id": 33,
+      "type": "DCM_COINCIDENT",
+      "value": 0.0,
+      "geometry": [
+        25,
+        32
+      ]
+    }
+  ],
+  "steps": [
+    {
+      "op": "set_option",
+      "option": "DCM_OP_USE_WORST_PARTIAL_STATUS_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_CHAIN_SOLVING_ON"
+    },
+    {
+      "op": "set_option",
+      "option": "DCM_OP_ABORT_ON"
+    },
+    {
+      "op": "set_option2",
+      "key": 17703,
+      "value": 0
+    },
+    {
+      "op": "set_option2",
+      "key": 10440,
+      "value": 0
+    },
+    {
+      "op": "add",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "add",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "add",
+      "id": 3
+    },
+    {
+      "op": "add",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "add",
+      "id": 5
+    },
+    {
+      "op": "add",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "add",
+      "id": 7
+    },
+    {
+      "op": "add",
+      "id": 8
+    },
+    {
+      "op": "add",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "add",
+      "id": 10
+    },
+    {
+      "op": "add",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "add",
+      "id": 12
+    },
+    {
+      "op": "add",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "add",
+      "id": 14
+    },
+    {
+      "op": "add",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "add",
+      "id": 16
+    },
+    {
+      "op": "add",
+      "id": 17
+    },
+    {
+      "op": "add",
+      "id": 18
+    },
+    {
+      "op": "add",
+      "id": 19
+    },
+    {
+      "op": "add",
+      "id": 20
+    },
+    {
+      "op": "add",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "add",
+      "id": 22
+    },
+    {
+      "op": "add",
+      "id": 23
+    },
+    {
+      "op": "add",
+      "id": 24
+    },
+    {
+      "op": "add",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "add",
+      "id": 26
+    },
+    {
+      "op": "add",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "fix",
+      "id": 27
+    },
+    {
+      "op": "add",
+      "id": 28
+    },
+    {
+      "op": "add",
+      "id": 29
+    },
+    {
+      "op": "add",
+      "id": 30
+    },
+    {
+      "op": "add",
+      "id": 31
+    },
+    {
+      "op": "add",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "fix",
+      "id": 32
+    },
+    {
+      "op": "add",
+      "id": 33
+    },
+    {
+      "op": "reset",
+      "n": 0
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "set_value",
+      "id": 31,
+      "value": 1.85
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "set_value",
+      "id": 29,
+      "value": 0.9
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "re_evaluate",
+      "flag": 1
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    },
+    {
+      "op": "status",
+      "id": 3
+    },
+    {
+      "op": "status",
+      "id": 5
+    },
+    {
+      "op": "status",
+      "id": 7
+    },
+    {
+      "op": "status",
+      "id": 8
+    },
+    {
+      "op": "status",
+      "id": 10
+    },
+    {
+      "op": "status",
+      "id": 12
+    },
+    {
+      "op": "status",
+      "id": 14
+    },
+    {
+      "op": "status",
+      "id": 16
+    },
+    {
+      "op": "status",
+      "id": 17
+    },
+    {
+      "op": "status",
+      "id": 18
+    },
+    {
+      "op": "status",
+      "id": 19
+    },
+    {
+      "op": "status",
+      "id": 20
+    },
+    {
+      "op": "status",
+      "id": 22
+    },
+    {
+      "op": "status",
+      "id": 23
+    },
+    {
+      "op": "status",
+      "id": 24
+    },
+    {
+      "op": "status",
+      "id": 26
+    },
+    {
+      "op": "status",
+      "id": 28
+    },
+    {
+      "op": "status",
+      "id": 29
+    },
+    {
+      "op": "status",
+      "id": 30
+    },
+    {
+      "op": "status",
+      "id": 31
+    },
+    {
+      "op": "status",
+      "id": 33
+    },
+    {
+      "op": "constraint_balance"
+    },
+    {
+      "op": "status",
+      "id": 1
+    },
+    {
+      "op": "status",
+      "id": 2
+    },
+    {
+      "op": "status",
+      "id": 4
+    },
+    {
+      "op": "status",
+      "id": 6
+    },
+    {
+      "op": "status",
+      "id": 9
+    },
+    {
+      "op": "status",
+      "id": 11
+    },
+    {
+      "op": "status",
+      "id": 13
+    },
+    {
+      "op": "status",
+      "id": 15
+    },
+    {
+      "op": "status",
+      "id": 21
+    },
+    {
+      "op": "status",
+      "id": 25
+    },
+    {
+      "op": "status",
+      "id": 27
+    },
+    {
+      "op": "status",
+      "id": 32
+    }
+  ]
+}

@@ -118,3 +118,30 @@ fn an_internal_equal_distance_gives_the_level_2_in_gen() {
     assert_eq!(s.level_two_bonds(main, g[3], e2, e1, true), 2);
     assert_eq!(s.level_two_bonds(main, g[3], e1, e2, false), 1, "no want gives 1 first");
 }
+
+/// From the disassembly (0x914f01 thru 0x91681a), measured with `gdb` in the generated model of the seed 2093: the GEN
+/// path reads the bonds between the rigid supports from the top, and it skips an internal equal dimension. Thus a B
+/// with only internal equal distances gives no f. The model is the one of
+/// `an_internal_equal_distance_gives_the_level_2_in_gen`.
+#[test]
+fn the_bonds_between_the_supports_skip_an_internal_equal_distance() {
+    let (mut s, g, _, d11) = model(B4, &[]);
+    s.app.dimensions.insert(12, (DType::Distance, 2.0));
+    let d12 = s.add_d(AppPtr::from_addr(12), g[3], g[0]).expect("a distance");
+    let main = s.main;
+    s.process_equal_distance_constraints(main);
+    let Some(crate::system::equal_distance::EqualLink::Owner { internal, .. }) = s.d_nodes[d11].equal else {
+        panic!("slot 89 gave the d node its equal size");
+    };
+    assert!(
+        !s.an_internal_equal_dimension(d11),
+        "the EQUAL_DISTANCE itself has no handler"
+    );
+    assert_eq!(
+        s.read_bonds_between_supports(&[d11, d12]),
+        vec![d12, d11],
+        "the top first"
+    );
+    assert_eq!(s.read_bonds_between_supports(&[d12, internal[1]]), vec![d12]);
+    assert!(s.read_bonds_between_supports(&internal).is_empty());
+}
