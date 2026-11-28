@@ -2,7 +2,7 @@
 //!
 //! `try_last_chance` (0x64ab50) makes a last-chance subdiagram on the stack for a node that failed in the walk, and
 //! calls `execute`. `execute` collects the failed node (the root, +3680) and its neighbourhood into stacks, and then
-//! solves the stacks numerically. The port has the path up to `flag_extra` (0x66fb30) of the first collect:
+//! solves the stacks numerically. The port has the path up to `compute` (0x678490) of the first collect:
 //!
 //! 1. `add_internal_bonds` (0x678f70) and `flag_sympatt_res_sets` (0x677500). In the slice, they do nothing
 //!    (measured: the stacks +8936 and +12104 stay empty, also for the renormalised d nodes and the split markers of
@@ -14,8 +14,10 @@
 //!    `dependants`), `constrain_circle_radii` (0x67af30), and the stop byte of the result.
 //! 5. `DCM2_lc_sub_dependants::build` (0x671b30, the submodule `build`): the new stacks without the nodes that the
 //!    subdiagram does not solve.
-//! 6. `process` (0x67a4b0, the submodule `process`): the stacks of the records of the subdiagram. Then the port stops
-//!    by name at `flag_extra` (0x66fb30).
+//! 6. `process` (0x67a4b0, the submodule `process`): the stacks of the records of the subdiagram.
+//! 7. `flag_extra` (0x66fb30) and the arrays of the subdiagram (`initialise_arrays`, 0xaa67c0).
+//! 8. In `execute`: the count of the members that are not identical, `estimate_size` (0xac2a30), and
+//!    `re_order_nodes` (0xaa94b0) with "use best code". Then the port stops by name at `compute` (0x678490).
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
@@ -23,18 +25,19 @@
 //! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
 //! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
 //!
-//! The steps of `collect` after `process` (`flag_extra`, 0x66fb30, and the arrays of the subdiagram) and the steps
-//! of `execute` after a collect that gives `true` (`estimate_size`, the numeric solve of
-//! the subdiagram, 0x678490, `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`)
-//! come with task N.6, part b.
+//! The steps of `execute` after `estimate_size` (the numeric solve of the subdiagram, 0x678490,
+//! `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`) come with task N.6, part b.
+
+use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
 pub use self::dependants::{LcFlags, LcStacks};
 pub use self::process::LcRecords;
+use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::nodes::{Bond, DNode, GNode, VNode};
 use crate::system::{Partition, System};
 
 /// The type bits that are not a geometry (0xA703800): `wont_solve` gives `true` for a member with one of them.
@@ -51,6 +54,8 @@ const COST_LIMIT: i32 = 2_000_000;
 const CIRCLE: i32 = 2;
 /// The geometry type 22 (a chain, `DCM2_chain_g_node`): `collect` sets the stop byte of the result for it
 const CHAIN: i32 = 22;
+/// Bit 0 of the d node flag word +296: the d node is an identity (`set_flag_on_identicals`, 0x5efc50)
+const D_IDENTITY: u32 = 1;
 
 /// Stop for a function that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -123,9 +128,15 @@ pub struct LastChance {
     pub repeat: bool,
     /// The g nodes of the auto-reset flag `fl_dragged` of `execute` (rsp+0x4E0). Only a drag adds nodes.
     pub dragged: Vec<Id<GNode>>,
-    /// The seed of the subdiagram (+40). The constructor of `DCM2_subdiagram` (0xabd7d0) writes the root. The first
-    /// `enter_lc_subdiag` (slot 221) writes the root again, or the node of the first support of a resolved set.
-    pub seed: Id<GNode>,
+    /// The `DCM2_subdiagram` part of the object (+0). The constructor calls `DCM2_subdiagram(system, root, false)`
+    /// (0xabd7d0), thus the seed (+40) is the root. The first `enter_lc_subdiag` (slot 221) writes the seed again: the
+    /// root, or the node of the first support of a resolved set. `collect` writes the arrays of the records
+    /// (`initialise_arrays`, 0xaa67c0).
+    pub sub: Subdiagram,
+    /// The nodes of the stack +11048 with the flag +18496: `flag_extra` (0x66fb30) pushes the split markers whose
+    /// child or parent must move again, and `execute` gives the stack to `lc_compute_flagged` (0x671790) after the
+    /// solve. The last item is the top.
+    pub extra: Vec<Id<GNode>>,
     /// The byte +21768: a walk of `add_dependants` went to a split child, a split parent, or a renormalised partner.
     /// The constructor writes 0.
     pub flag_21768: bool,
@@ -147,7 +158,8 @@ impl LastChance {
     pub const fn new(root: Id<GNode>) -> Self {
         Self {
             root,
-            seed: root,
+            sub: Subdiagram::new(root, false),
+            extra: Vec::new(),
             members: Vec::new(),
             fixed: Vec::new(),
             dimensions: Vec::new(),
@@ -194,9 +206,26 @@ impl<F: Application> System<F> {
     /// The steps: `add_internal_bonds`, `flag_sympatt_res_sets`, the auto-reset flag `fl_dragged`, the cost 0, and the
     /// loop of the collects. A cost limit less than 0 or a collect that gives `false` writes the code 3.
     ///
+    /// The port has the first pass of the loop (the loop index 0). After the collect:
+    ///
+    /// 1. The byte `added` of the collect argument is not read, because the loop index is 0.
+    /// 2. The count of the members that are not identical ([`Self::lc_identical_members`]). A count of more than 250
+    ///    goes to `erase_radius_garbage` and the code 3.
+    /// 3. The counts of the g and v records are not the counts of the last pass (0 and 0 in the first pass), thus the
+    ///    loop stops. The next collect occurs if the start count of `result` is more than the loop index, or if the v
+    ///    records are new and the cost (+26064) is more than half the cost limit (+26060), or if no g record occurs.
+    /// 4. `estimate_size`, and `re_order_nodes` if the manager globals byte +19 ("use best code") is set. Then
+    ///    `compute` (0x678490).
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the two calls of `try_last_chance` at the aborts 3401 and
+    /// 3505, and the two calls at the aborts 4046 and 4692): each `execute` does one collect and one `compute`. The
+    /// byte +19 is 0, thus `re_order_nodes` does not occur. The first `execute` has the arguments (0, 1, 0, 1), and
+    /// the second one (1, 1, 0, 1).
+    ///
     /// # Panics
     ///
-    /// After a collect that gives `true`: the solve of the subdiagram comes with task N.6, part b.
+    /// For a count of more than 250 (0x67ceb0), for the next collect (LABEL_15, 0x67cae8, and a collect with no g
+    /// record, 0x67cb30), and at `compute` (0x678490): task N.6, part b.
     pub(crate) fn last_chance_execute(
         &mut self,
         p: Id<Partition>,
@@ -205,8 +234,10 @@ impl<F: Application> System<F> {
         result: &mut LcReturn,
     ) {
         let mut lc = LastChance::new(root);
+        lc.sub.partition = Some(p);
         self.lc_add_internal_bonds(p);
         self.lc_flag_sympatt_res_sets(p);
+        let start = result.count;
         lc.cost = 0;
         if lc.cost_limit < 0 {
             result.code = 3;
@@ -217,11 +248,63 @@ impl<F: Application> System<F> {
             result.code = 3;
             return;
         }
-        not_ported(
-            "the loop of DCM2_last_chance_subdiag::execute after a collect",
-            0x67_c9f3,
-            "N.6 (part b)",
-        )
+        if self.lc_identical_members(&lc) > 250 {
+            not_ported(
+                "execute with more than 250 members that are not identical (erase_radius_garbage and the code 3)",
+                0x67_ceb0,
+                "N.6 (part b)",
+            );
+        }
+        if lc.sub.g.is_empty() {
+            not_ported(
+                "the next collect of execute after a collect with no g record",
+                0x67_cb30,
+                "N.6 (part b)",
+            );
+        }
+        if start > 0 || (!lc.sub.v.is_empty() && lc.cost > lc.cost_limit / 2) {
+            not_ported("the next collect of execute (LABEL_15)", 0x67_cae8, "N.6 (part b)");
+        }
+        self.estimate_size(&mut lc.sub);
+        if self.globals.use_best_code {
+            self.re_order_nodes(&mut lc.sub);
+        }
+        not_ported("DCM2_last_chance_subdiag::compute", 0x67_8490, "N.6 (part b)")
+    }
+
+    /// The count of `execute` (0x67c830, decompiled lines 209 thru 235): each g record from the record 0 whose node
+    /// has no flag increments the count, and `set_flag_on_identicals(flag, null, null, false)` (0x5efc50) gives the
+    /// flag to the node and to its identicals. Thus the count is the number of members that are not identical. O(n +
+    /// b) in the members and their bonds.
+    fn lc_identical_members(&self, lc: &LastChance) -> i32 {
+        let mut flag = BTreeSet::new();
+        let mut count = 0;
+        for r in &lc.sub.g {
+            if !flag.contains(&r.node) {
+                count += 1;
+                self.lc_set_flag_on_identicals(r.node, None, &mut flag);
+            }
+        }
+        count
+    }
+
+    /// `DCM2_g_node::set_flag_on_identicals(flag, null, from, false)` (0x5efc50): a node with no flag gets the flag.
+    /// Then each active bond of the node from the head, other than `from`, whose d node has the identity bit (bit 0 of
+    /// +296) gives the call to its other node if that node has no flag. O(n + b) in the identicals.
+    fn lc_set_flag_on_identicals(&self, g: Id<GNode>, from: Option<Id<Bond>>, flag: &mut BTreeSet<Id<GNode>>) {
+        if !flag.insert(g) {
+            return;
+        }
+        for h in self.active_bonds(g) {
+            if Some(h) == from || self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let other = self.bonds[pair].g_node;
+            if !flag.contains(&other) {
+                self.lc_set_flag_on_identicals(other, Some(pair), flag);
+            }
+        }
     }
 
     /// `DCM2_last_chance_subdiag::add_internal_bonds()` (0x678f70). O(n·b) in the nodes and their bonds.
@@ -384,10 +467,14 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): `constrain_circle_radii` gives 0, and `build` occurs.
     ///
+    /// Then `process` ([`Self::lc_process`]) gives the stacks of the records. The result is the result of
+    /// `flag_extra` ([`Self::lc_flag_extra`]). With `true`, the arrays of the subdiagram get the records
+    /// ([`Self::lc_initialise_arrays`]). The arrays of the first collect are empty, thus no record goes.
+    ///
     /// # Panics
     ///
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// for `build_empty`, where `build` panics, and at `flag_extra` after `process` (task N.6, part b).
+    /// for `build_empty` (task N.6, part b), and where `build`, `process`, and `flag_extra` panic.
     pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
@@ -422,8 +509,73 @@ impl<F: Application> System<F> {
             not_ported("DCM2_lc_sub_dependants::build_empty", 0x67_3120, "N.6 (part b)");
         }
         let built = self.lc_build(lc, &stacks);
-        let _records = self.lc_process(&built, &flags);
-        not_ported("DCM2_last_chance_subdiag::flag_extra", 0x66_fb30, "N.6 (part b)")
+        let records = self.lc_process(&built, &flags);
+        if !self.lc_flag_extra(p, lc, &flags) {
+            return false;
+        }
+        Self::lc_initialise_arrays(lc, &records);
+        true
+    }
+
+    /// `DCM2_last_chance_subdiag::flag_extra(A)` (0x66fb30) with the flag A of `flags`: the split markers of
+    /// `resolved_list` whose child or parent must move again go onto the stack +11048 ([`LastChance::extra`]). The
+    /// result is `false` if `check_repos_ok` (0x66f9e0) gives `false`. O(n) in the nodes of the list.
+    ///
+    /// For each node of the list, from the head:
+    ///
+    /// 1. A variable g node (slot 309) that is not resolved (11) and has no flag A reads the bonds of its cf node
+    ///    (`variable_v`, then slot 65).
+    /// 2. A node with no split marker (slot 50) goes to the next node. A marker with the status 11 that is not the
+    ///    root (+3680) also goes to the next node.
+    /// 3. Each other marker reads its child (slot 373) and the parent of the child (slot 48 or slot 316) with the flag
+    ///    A, and can call `check_repos_ok` and push the marker.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the four calls of `flag_extra` at the aborts 3401, 3505,
+    /// 4046, and 4692): no node of the list is a variable g node, and the seven markers (six two-point markers and
+    /// one one-point marker) have the status 11. No marker is the root. Thus the result is 1, and the stack stays
+    /// empty.
+    ///
+    /// # Panics
+    ///
+    /// For a variable g node of step 1 (0x66fdd8) and for a marker of step 3 (0x66fbd7): task N.6, part b.
+    fn lc_flag_extra(&self, p: Id<Partition>, lc: &LastChance, flags: &LcFlags) -> bool {
+        let list = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.is_variable_g(g) && self.s_status(g) != RESOLVED && !flags.a_g.contains(&g) {
+                not_ported(
+                    "flag_extra of a variable g node that is not resolved and has no flag A",
+                    0x66_fdd8,
+                    "N.6 (part b)",
+                );
+            }
+            if !self.lc_split_marker(g) || (self.s_status(g) == RESOLVED && g != lc.root) {
+                continue;
+            }
+            not_ported(
+                "flag_extra of a split marker that is not resolved, or that is the root",
+                0x66_fbd7,
+                "N.6 (part b)",
+            );
+        }
+        true
+    }
+
+    /// `DCM2_subdiagram::initialise_arrays(g, v, fixed)` (0xaa67c0) and the fill of the arrays in `collect`
+    /// (0x67b480, decompiled lines 735 thru 830). O(n) in the records.
+    ///
+    /// The arrays get new records (`DCM2_numeric_g`, 0x74ce90, and `DCM2_numeric_v::set_v_node`). The record `i` of
+    /// each array gets the item `i` from the top of the related stack of `process`. The renormalised d nodes (+96) do
+    /// not change.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the calls at the aborts 3401 and 3505):
+    /// `initialise_arrays(22, 18, 2)`, the g records 8 86 10 4 66 65 68 85 84 87 6 7 60 59 79 78 61 5 9 64 and the
+    /// two equal sizes, the v records 43 8 7 4 10 138 9 25 3 99 118 137 104 5 6 101 102 103 (the d nodes 138, 118, and
+    /// 137 are `DCM2_copy_d_node`), and the fixed records 57 and 12.
+    fn lc_initialise_arrays(lc: &mut LastChance, records: &LcRecords) {
+        let s = &mut lc.sub;
+        s.g = records.g.iter().rev().map(|&g| NumericG::new(g)).collect();
+        s.v = (records.v.iter().rev()).map(|&d| NumericV::new(VNode::D(d))).collect();
+        s.fixed = records.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
     }
 
     /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
@@ -723,7 +875,7 @@ impl<F: Application> System<F> {
         lc.members.push(g);
         lc.flagged_g.push(g);
         if seed {
-            lc.seed = g;
+            lc.sub.seed = g;
         }
         true
     }
@@ -750,7 +902,7 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             )
         };
-        lc.seed = self.bonds[first].g_node;
+        lc.sub.seed = self.bonds[first].g_node;
         supports
             .iter()
             .all(|&h| self.enter_lc_subdiag(self.bonds[h].g_node, lc, false))
