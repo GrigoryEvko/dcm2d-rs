@@ -6,7 +6,7 @@ use dcm_frustum::app::Application;
 
 use super::{is_circle, not_in_slice};
 use crate::construct::bond::BondData;
-use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry, ZeroRadius};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::{SIndex, SIndexCase};
@@ -132,7 +132,10 @@ impl<F: Application> System<F> {
     ///    ([`Self::load_into_bond_with_node`]). The code does not load the geometries again (refer to the case 2).
     /// 3. With the correct s indices: `add_support_relationships` of the three pairs (task K.5).
     /// 4. The solver of the three bonds ([`GeometrySolver::from_three`]) with the geometry of `g` (+208,
-    ///    [`GeometrySolver::set_geometry`]), and [`GeometrySolver::s_index`] with `true`.
+    ///    [`GeometrySolver::set_geometry`]), and [`GeometrySolver::s_index`] with `true`. The s index runs first on a
+    ///    copy with [`ZeroRadius::Ask`], as in [`Self::variable_circle_set_g_g_g_root`]. The dimension data of the
+    ///    bonds then go back to the d nodes ([`Self::store_bond_roots`]): the root of the three bonds can write a
+    ///    root (`DCM2_r_cp_pp_l`).
     /// 5. The case 4 stays the case 4, with the value 2.0 of the constructor. The case 1 goes to the local
     ///    subdiagram of `g`. Each other case stays: without the correct s indices, `a_localised_solving_mode` is
     ///    `false`, thus `disconnector_s_index` does not run.
@@ -167,7 +170,22 @@ impl<F: Application> System<F> {
         let [b0, b1, b2] = bonds;
         let mut solver = GeometrySolver::from_three(b0, b1, b2);
         solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
-        let s = solver.s_index(true);
+        // The root of the s index asks the frustum (`allow_zero_radius` of the circle) only in one path of
+        // `DCM2_r_cp_pp_l`: a first run on a copy tells if it needs the answer (refer to `ZeroRadius`).
+        let mut first = solver.clone();
+        first.zero_radius = ZeroRadius::Ask;
+        let mut s = first.s_index(true);
+        if let ZeroRadius::Asked(i) = first.zero_radius {
+            solver.zero_radius = ZeroRadius::Answer(self.allow_zero_radius(self.bonds[h[i]].g_node));
+            s = solver.s_index(true);
+        } else {
+            solver = first;
+        }
+        // The bonds hold the dimension data of the d nodes: the root that `DCM2_r_cp_pp_l` writes goes back.
+        let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
+        for (x, d) in h.into_iter().zip(data) {
+            self.store_bond_roots(x, d);
+        }
         match s.case {
             SIndexCase::LARGE => SIndex::new(SIndexCase::LARGE),
             SIndexCase::NO_VALUE => {

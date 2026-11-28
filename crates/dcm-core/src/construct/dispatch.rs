@@ -71,6 +71,29 @@ pub struct GeometrySolver<'a> {
     /// them ([`BondData::support_relationship`]). An error gives the reason that the port cannot know the list, for
     /// example the type classes of a make that stopped. A reader of the list must panic with that reason.
     pub support_relationships: Result<Vec<SupportRelationship>, String>,
+    /// The answer of geometry slot 59 (`allow_zero_radius`, 0x5b16d0) of the circle that moves, which
+    /// `DCM2_r_cp_pp_l` asks in one path. The answer comes from the frustum, thus the caller of the root must give it
+    /// ([`ZeroRadius`]). The constructors write [`ZeroRadius::Stop`].
+    pub zero_radius: ZeroRadius,
+}
+
+/// The protocol of the frustum answer of `allow_zero_radius` for a root function of [`GeometrySolver`]. The root
+/// functions do not have the frustum, and a call of the frustum before the path that needs it adds a callback that
+/// the original does not make. Thus a caller that has the frustum runs the root on a copy of the solver with
+/// [`Self::Ask`]. If the copy gives [`Self::Asked`], the caller asks the frustum for the geometry that moves in that
+/// bond and runs the root again with [`Self::Answer`]. The root functions read only copies of the data, thus the
+/// first run has no effect.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum ZeroRadius {
+    /// The caller cannot give the answer: the path stops with a named panic
+    Stop,
+    /// The caller can give the answer on request
+    Ask,
+    /// The root function needs the answer for the geometry that moves in the bond of this index of the solver: the
+    /// result of the root is not valid
+    Asked(usize),
+    /// The answer of the frustum: `true` if the circle can have the radius zero
+    Answer(bool),
 }
 
 /// One entry of the list of the support relationships of a bond: `DCM2_bond_data::add_support_relationship(other,
@@ -155,6 +178,7 @@ impl<'a> GeometrySolver<'a> {
             same_identity_class: false,
             internal_freedoms: 3,
             support_relationships: Ok(Vec::new()),
+            zero_radius: ZeroRadius::Stop,
         }
     }
 

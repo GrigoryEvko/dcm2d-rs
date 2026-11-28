@@ -649,22 +649,35 @@ impl GeometrySolver<'_> {
     /// 1. The two bonds go through `convert_from_midpoint`. Then v0 and v1 are their values +72.
     /// 2. The row is `4·alias(b0) + alias(b1)` of the partners, plus 16 if b0 holds the centre (+129), plus 32 if b1
     ///    holds the centre.
-    /// 3. The row 4 (a line partner, then a point partner) gives `DCM2_t_c_pl(b1, b0, root, 0 > v1, T)`, with the
-    ///    root of the solver (+1644). `comisd 0, v1` with `setnbe` gives `false` for a NaN.
-    /// 4. A status that is not 0, with one bond to the centre, goes to `DCM2_t_c_cp_1d`. The row 4 has no bond to the
-    ///    centre, thus its result is the status of `DCM2_t_c_pl`.
+    /// 3. The switch of the row, with the root of the solver (+1644) and the flags `comisd 0, v` with `setnbe` (`false`
+    ///    for a NaN):
+    ///
+    /// | Row | Function |
+    /// |---|---|
+    /// | 0 | `DCM2_t_c_pp(b0, b1, root, 0 > v0·v1, T)` (0x2e2c60) |
+    /// | 1 | `DCM2_t_c_pl(b0, b1, root, 0 > v0, T)` |
+    /// | 4 | `DCM2_t_c_pl(b1, b0, root, 0 > v1, T)` |
+    /// | 3, 7, 12, 13 | `DCM2_t_c_gtpa` (0x793e40) |
+    /// | 5 | `DCM2_t_c_ll` (0x2e1440) |
+    /// | 16, 17, 19, 23, 28, 29, 20, 21 | `DCM2_t_p_p` or `DCM2_t_p_l` of b0 with byte +88, else the status 0 |
+    /// | 32, 36, 44, 45, 33, 37 | `DCM2_t_p_p` or `DCM2_t_p_l` of b1 with byte +416, else the status 0 |
+    /// | other | the status 0 |
+    ///
+    /// 4. A status that is not 0, with one bond to the centre, goes to `DCM2_t_c_cp_1d`. The rows 0 thru 13 have no
+    ///    bond to the centre, thus their result is the status of the function.
     ///
     /// Measured in `x2_comsol_circles` (six calls from `DCM2_variable_circle_set_g_g_compute`): the row 4, each with
     /// the status 2.
     ///
     /// # Panics
     ///
-    /// For each row other than 4 (task G.7). As `DCM2_t_c_pl` (0x2e1fd0): the branches that no scenario reaches.
+    /// For the functions of the rows other than 1 and 4, and for the rows of a bond to the centre (task G.7). As
+    /// `DCM2_t_c_pl` (0x2e1fd0): the branches that no scenario reaches.
     pub fn variable_circle_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
         self.bonds[0].convert_from_midpoint();
         self.bonds[1].convert_from_midpoint();
         let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
-        let v1 = b1.effective_value;
+        let (v0, v1) = (b0.effective_value, b1.effective_value);
         let mut row = b0.gm_alias_f().0.wrapping_mul(4).wrapping_add(b1.gm_alias_f().0);
         if b0.to_centre {
             row = row.wrapping_add(16);
@@ -672,13 +685,31 @@ impl GeometrySolver<'_> {
         if b1.to_centre {
             row = row.wrapping_add(32);
         }
-        match row {
-            4 => t_c_pl(b1, b0, self.root, 0.0 > v1, t),
-            _ => not_ported(
-                &format!("the row {row} of variable_circle_compute_from_two"),
-                0x58_fab0,
+        let stop = |function: &str, address: u32| -> TStatus {
+            not_ported(
+                &format!("{function} (the row {row}) of variable_circle_compute_from_two"),
+                address,
                 "G.7",
-            ),
+            )
+        };
+        // The bond of a row with a bond to the centre: its byte +88 selects `DCM2_t_p_p` (0xb21670) or `DCM2_t_p_l`
+        // (0xb21b20, or `DCM2_t_p_l_vcs`, 0xb21cb0, with +1664), then `DCM2_t_c_cp_1d`.
+        let centre = |b: &BondData| -> TStatus {
+            if b.value_valid {
+                stop("DCM2_t_p_p, DCM2_t_p_l, and DCM2_t_c_cp_1d", 0xb2_1670)
+            } else {
+                TStatus::Failed
+            }
+        };
+        match row {
+            0 => stop("DCM2_t_c_pp", 0x2e_2c60),
+            1 => t_c_pl(b0, b1, self.root, 0.0 > v0, t),
+            4 => t_c_pl(b1, b0, self.root, 0.0 > v1, t),
+            3 | 7 | 12 | 13 => stop("DCM2_t_c_gtpa", 0x79_3e40),
+            5 => stop("DCM2_t_c_ll", 0x2e_1440),
+            16 | 17 | 19 | 23 | 28 | 29 | 20 | 21 => centre(b0),
+            32 | 36 | 44 | 45 | 33 | 37 => centre(b1),
+            _ => TStatus::Failed,
         }
     }
 }
@@ -1098,15 +1129,21 @@ mod tests {
             t_c_pl(&on_partner, &on_line, 2, false, &mut t)
         }));
         assert!(root.contains("with the bit 1 of the root − 1 (0x2e240d)"), "{root}");
-        // The point bond first: the row 1 of the solver.
+        // The point bond first: the row 1 of the solver calls `DCM2_t_c_pl` with the bonds in this sequence, and the
+        // flag of the value of the point bond.
         let mut s = solver(on_partner, on_line);
-        let row1 = text(std::panic::catch_unwind(move || {
+        s.root = 1;
+        let mut t1 = Transform2d::IDENTITY;
+        let status = s.variable_circle_compute_from_two(&mut t1);
+        let mut t2 = Transform2d::IDENTITY;
+        let direct = t_c_pl(&on_partner, &on_line, 1, 0.0 > on_partner.effective_value, &mut t2);
+        assert_eq!((status, t1), (direct, t2));
+        // The row 0 (two point partners) stops at `DCM2_t_c_pp`.
+        let mut s = solver(on_partner, on_partner);
+        let row0 = text(std::panic::catch_unwind(move || {
             s.variable_circle_compute_from_two(&mut t)
         }));
-        assert!(
-            row1.contains("the row 1 of variable_circle_compute_from_two (0x58fab0)"),
-            "{row1}"
-        );
+        assert!(row0.contains("DCM2_t_c_pp (the row 0)"), "{row0}");
     }
 
     #[test]

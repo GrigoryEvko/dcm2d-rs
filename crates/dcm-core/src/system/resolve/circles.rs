@@ -878,13 +878,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the code 153664 of DCM2_geometry_solver::variable_circle_root_from_three (0x58d010)")]
     fn three_partners_that_are_not_equivalent_go_to_unresolvable_circle() {
         // The three point partners give the code 0 of `DCM2_unresolvable_circle`. They are not concentric, thus the
-        // root of the three bonds follows.
+        // root of the three bonds follows. The three bonds load with the byte "to the centre", thus the code of the
+        // root is 153664, which the switch does not have: the root −1 makes the circle unresolvable, and the level 0.
         let (mut s, c) = circle_with_bonds(3);
         let e = three_ends(&s, c);
-        let _ = s.circle_three_level(c, e, true);
+        assert_eq!(s.circle_three_level(c, e, true), 0);
     }
 
     #[test]

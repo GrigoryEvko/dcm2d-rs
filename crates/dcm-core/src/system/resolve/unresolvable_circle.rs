@@ -18,7 +18,7 @@ use dcm_frustum::app::Application;
 
 use super::{is_circle, not_in_slice};
 use crate::construct::bond::BondData;
-use crate::construct::dispatch::{GeometrySolver, SolverGeometry, SupportRelationship};
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry, SupportRelationship, ZeroRadius};
 use crate::construct::midstar::lines_intersect;
 use crate::measure::roots::LineRoot;
 use crate::model::arena::Id;
@@ -429,6 +429,9 @@ impl<F: Application> System<F> {
     ///    The entries go to [`GeometrySolver::support_relationships`]. An error of a pair makes that list the error:
     ///    the port then does not know the list, and the root functions of the port do not read it.
     /// 5. The root of the solver ([`GeometrySolver::root`]). The copies of the dimension data go back to the d nodes.
+    ///    The root runs first on a copy with [`ZeroRadius::Ask`]. If it needs the answer of `allow_zero_radius`
+    ///    (`DCM2_r_cp_pp_l`), [`Self::allow_zero_radius`] asks the frustum for the node of the bond that the root
+    ///    names (the geometry that moves in that bond), and the root runs again.
     ///
     /// # Panics
     ///
@@ -483,7 +486,17 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        let root = solver.root();
+        // The root asks the frustum (`allow_zero_radius` of the circle) only in one path: a first run on a copy
+        // tells if it needs the answer.
+        let mut first = solver.clone();
+        first.zero_radius = ZeroRadius::Ask;
+        let mut root = first.root();
+        if let ZeroRadius::Asked(i) = first.zero_radius {
+            solver.zero_radius = ZeroRadius::Answer(self.allow_zero_radius(self.bonds[h[i]].g_node));
+            root = solver.root();
+        } else {
+            solver = first;
+        }
         let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
         for (x, d) in h.into_iter().zip(data) {
             self.store_bond_roots(x, d);
