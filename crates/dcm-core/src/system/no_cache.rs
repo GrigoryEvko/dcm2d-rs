@@ -140,8 +140,9 @@ impl<F: Application> System<F> {
     ///
     /// With `first` false (a pass of the rules after a start again in one `prune_overconstrained`), the fixed info of
     /// the child exists, thus only the second round occurs: 4 reads. Measured with `gdb` in the generated model of the
-    /// seed 15920 (the profile `cad`): after the start again of the symmetry ladder, the four next calls of `process`
-    /// in one prune read only the second round (0x4ca69c and 0x4ca5e9), and the next prune reads the two rounds again.
+    /// seed 15920 (the profile `cad`): four prunes have a second call of `process`, and each second call reads only
+    /// the second round (0x4ca69c and 0x4ca5e9). The first call of each prune reads the two rounds. One of the second
+    /// calls comes after the start again of the symmetry ladder.
     ///
     /// # Panics
     ///

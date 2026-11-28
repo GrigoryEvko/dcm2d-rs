@@ -349,15 +349,16 @@ impl<F: Application> System<F> {
     ///    `conflicting_par_nos`, task B.4) give 0.
     /// 3. With no rung bond: `build_symmetric_dimension` of the bond of T between a1 and a2, then
     ///    `make_constraint(s1, T, s2, list, null, null, NOT_SPECIFIED, 0, 1)` (0x5f12d0) and the type classes of the
-    ///    new d node. The result is 1, and the first bond of the new d node is the rung bond.
+    ///    new d node, and the constraint loop of the new d node ([`Self::record_ladder_loop`]). The result is 1, and
+    ///    the first bond of the new d node is the rung bond.
     /// 4. With the bond a3: `DCM2_imply_symmetry_tangent_ladder_alignments` (0x267e90, 0 if the d node of a3 is not a
     ///    TANGENT) and `imply_parameter_relationship` (0xa98b90, 0 for a bond with no t node at +80) give 0.
     /// 5. The rung d node goes into `hits`.
     ///
     /// # Panics
     ///
-    /// For the types 4 and 5, for a help point of `build_symmetric_dimension` (0xa9d940), for a TANGENT ladder, and
-    /// for a constraint loop (task B.4).
+    /// For the types 4 and 5, for a help point of `build_symmetric_dimension` (0xa9d940), and for a TANGENT ladder
+    /// (task B.4). For the sides of a constraint loop, as [`Self::record_ladder_loop`].
     #[allow(clippy::too_many_arguments)]
     fn ladder_imply(
         &mut self,
