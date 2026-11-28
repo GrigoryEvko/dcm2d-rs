@@ -367,6 +367,8 @@ impl<F: Application> System<F> {
         );
         let g_app = self.geometry(self.end_g_node(v, i)).app;
         let ad = self.dimension_app(v);
+        // The value reads of the geometries with no cache come before this callback in the original.
+        self.send_frustum_reads();
         let Some([x, y]) = self.app.dimension_point(ad, g_app) else {
             panic!(
                 "the debug message \"dimension_point should return DCM_TRUE and a position\" of \

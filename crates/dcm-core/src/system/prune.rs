@@ -348,7 +348,17 @@ impl<F: Application> System<F> {
             return false;
         }
         self.constrained_to_fixed_reads(p);
-        if self.abort_tests(4 + usize::from(!best) + 7) || self.p_node_rules_at_prune_end(p) {
+        // `DCM2_some_preprocessing::prune_between_parametric_bonds` on the dimension list (line 2071) comes after the
+        // test of the line 2064, and on the system dimension list (line 2075) after the test of the line 2073.
+        if self.abort_tests(4 + usize::from(!best) + 1) {
+            return false;
+        }
+        self.guard_prune_between_parametric_bonds(self.partitions[p].dimensions);
+        if self.abort_tests(1) {
+            return false;
+        }
+        self.guard_prune_between_parametric_bonds(self.partitions[p].system_dimensions);
+        if self.abort_tests(5) || self.p_node_rules_at_prune_end(p) {
             return false;
         }
         self.post_process_bf_bonds(p);

@@ -907,9 +907,11 @@ impl<F: Application> System<F> {
                 );
                 // `remove_chains` (0x2d98a0) frees the chain array (+248), then 0x5fb440 writes null into the
                 // computing object (+304) of a node that it does not erase.
-                // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`.
+                // Slot 315 (`null_system_pointers`) of a spline: `DCM2_spline_g_node_data::null_system_pointers`. Then
+                // 0x5fb440 calls slot 43 of the node data (`DCM2_spline_g_node_data::clean_up`).
                 if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
                     self.spline_null_system_pointers(g);
+                    self.spline_clean_up(g);
                 }
                 let node = &mut self.g_nodes[g];
                 node.chains.clear();
@@ -991,9 +993,10 @@ impl<F: Application> System<F> {
     /// 2. [`Self::incremental_statuses`]: `toggle_status` if `e_status` is 2, `inter_eq_current` on the node lists,
     ///    and `re_initialise(command != 2)` on the g lists in the state 0. The result is the last status: `true` if
     ///    `e_status` is 1, or if it is 3 and the command is 2.
-    /// 3. `splines_and_conics_undo_control_points` and `splines_and_conics_inter_eq_current` need the conic and
-    ///    spline counts of the global data (+28, +32). The port stops for a system with a spline (task B.3), and
-    ///    the full path has no spline step. `update_inversion_flag_inter_cache`
+    /// 3. In step 2, `splines_and_conics_undo_control_points` after `toggle_status`, and
+    ///    `splines_and_conics_inter_eq_current` after `inter_eq_current` if the spline or the conic count of the
+    ///    global data (+28, +32) is not 0 (refer to [`Self::incremental_statuses`]). The full path has no spline step.
+    ///    `update_inversion_flag_inter_cache`
     ///    (0x6636b0) on the unknown, the resolved, and the unresolved list changes bit 1 of geometry +376 of a
     ///    circle, which the port does not keep.
     /// 4. The write of step 1, then the last command becomes the command, and `e_status` becomes 2 for the command
@@ -1027,10 +1030,6 @@ impl<F: Application> System<F> {
     /// The incremental path of `prepare` (0x6413f0, the decompiled lines 41 thru 106): the steps in the description
     /// of [`Self::prepare_with_last`]. The result is the last status. O(n) in the nodes.
     fn prepare_incremental(&mut self, p: Id<Partition>, command: i32) -> bool {
-        self.stop_at_splines(
-            "splines_and_conics_undo_control_points and splines_and_conics_inter_eq_current (step 3 of the \
-             incremental prepare, 0x6413f0)",
-        );
         let e_status = self.partitions[p].e_status;
         let undone = (e_status & !2) == 1 && command == 2;
         if undone {
