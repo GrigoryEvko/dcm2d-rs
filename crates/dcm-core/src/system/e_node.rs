@@ -10,7 +10,7 @@ use dcm_types::AppPtr;
 
 use crate::model::arena::Id;
 use crate::model::list::{Linked, Links, move_to_list};
-use crate::system::nodes::GNode;
+use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::{Partition, System};
 
 /// The `DCM_e_type` of an equation (the equation object +16).
@@ -125,8 +125,101 @@ const NO_CHANGE: i32 = 2;
 /// The g node types that `DCM2_g_node::add_reference` (0x60e680) accepts: the bits of 0x800287F (the types 0 thru 6,
 /// 11, 13, and 27).
 const TERM_TYPES: u64 = 0x0800_287F;
+/// The internal status `NOT_RESOLVABLE` (2).
+const NOT_RESOLVABLE: i32 = 2;
+
+/// The owner (+56) of a cf node in the cf list (+344) of a g node.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum CfOwner {
+    /// An e node that has the g node as a term
+    E(Id<ENode>),
+    /// The d node of a dimension variable or of the variable of a chain
+    D(Id<DNode>),
+}
 
 impl<F: Application> System<F> {
+    /// The cf list (+344) of `g`: each cf node from the head, with its owner (+56) and its passive state (+52).
+    /// O(t) in the cf nodes of a variable, and O(e·t) in the e nodes and their terms for a geometry.
+    ///
+    /// - A public variable: the e nodes of its terms, the newest first (`add_reference` puts the new cf node at the
+    ///   head), and then the d node of a dimension variable (its constructor makes that cf node first).
+    /// - The variable of a chain: its d node. The port keeps no passive state of that cf node, and the chain resolve
+    ///   makes no cf node passive. Thus the cf node is active.
+    /// - A geometry: one cf node (`DCM2_gcf_node`) for each freedom of each g node term of a non-linear equation. The
+    ///   port keeps no list in the geometry. It takes the e nodes from the newest creation number, and assumes that
+    ///   the terms of the e nodes come in the sequence of the e nodes.
+    ///
+    /// # Panics
+    ///
+    /// For the variable of an r node (`DCM_add_vr`, task B.2).
+    pub(crate) fn cf_list(&self, g: Id<GNode>) -> Vec<(CfOwner, bool)> {
+        let node = &self.g_nodes[g];
+        if let Some(public) = node.public_variable.as_ref() {
+            let mut list: Vec<(CfOwner, bool)> = public
+                .equations
+                .iter()
+                .map(|&e| {
+                    let passive = self.e_nodes[e]
+                        .terms
+                        .iter()
+                        .find(|t| t.variable == g)
+                        .is_some_and(|t| t.passive);
+                    (CfOwner::E(e), passive)
+                })
+                .collect();
+            match public.dimension {
+                Some(VNode::D(d)) => list.push((CfOwner::D(d), public.dimension_passive)),
+                Some(VNode::R(_)) => {
+                    panic!("the cf node of the variable of an r node in all_connected (0x5df9b0) comes with task B.2")
+                }
+                None => {}
+            }
+            return list;
+        }
+        if let Some(chain) = node.variable.as_ref() {
+            return vec![(CfOwner::D(chain.d_node), false)];
+        }
+        let mut equations: Vec<(i32, Id<ENode>)> = self
+            .e_nodes
+            .iter()
+            .filter(|(_, e)| e.terms.iter().any(|t| t.variable == g))
+            .map(|(e, node)| (node.creation_number, e))
+            .collect();
+        equations.sort_by_key(|&(number, _)| std::cmp::Reverse(number));
+        equations
+            .into_iter()
+            .flat_map(|(_, e)| {
+                self.e_nodes[e]
+                    .terms
+                    .iter()
+                    .filter(|t| t.variable == g)
+                    .map(move |t| (CfOwner::E(e), t.passive))
+            })
+            .collect()
+    }
+
+    /// `DCM2_s_node::set_worse_status(s)` (slot 30, 0x9d65f0) of an e node: if the internal status of the state is
+    /// more than `s` (signed), `DCM2_s_node::set_status` (slot 29, 0x9d6660) writes `s`, and the result is `true`.
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the status 2 (`NOT_RESOLVABLE`): `set_status` then calls `evaluation_exit_opportunity` of the manager
+    /// (task B.2).
+    pub fn set_worse_e_status(&mut self, e: Id<ENode>, s: i32) -> bool {
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        let node = &mut self.e_nodes[e];
+        if node.s_status[k] <= s {
+            return false;
+        }
+        assert!(
+            s != NOT_RESOLVABLE,
+            "DCM2_s_node::set_status (0x9d6660) of an e node with NOT_RESOLVABLE comes with task B.2"
+        );
+        node.s_status[k] = s;
+        true
+    }
+
     /// `DCM2_idim_sys_manager::add_e(ae, false)` (0x68f8c0) and the partition `add_e(ae, false)` (0x62cc90): a new
     /// equation. O(t) in the terms (none).
     ///
