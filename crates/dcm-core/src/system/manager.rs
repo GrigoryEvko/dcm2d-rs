@@ -800,6 +800,7 @@ impl<F: Application> System<F> {
         let partition = &mut self.partitions[p];
         partition.stale = false;
         partition.evaluated = true;
+        self.second_jiggle_starts_set = false;
         self.reset_changed_status(p, false, false);
         self.user_abort(false);
         self.partitions[p].jiggle_mode = true;

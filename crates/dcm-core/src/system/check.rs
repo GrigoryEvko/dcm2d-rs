@@ -6,9 +6,9 @@
 //!
 //! The port has the steps before the test of the dimension: the deletes of the two checkers, the part replacement, the
 //! two fast answers, and the refresh of each partition. For two geometries, the port has
-//! `DCM2_idim_sys_manager::pre_check_d_node` (0x68acf0), `DCM2_dm_allowed`, the computed test, and the jiggle of a
-//! stale partition. The test stops by name: `check_r` (0x2dd6c0) for one geometry, the paths of three and four
-//! geometries, and the temporary d node of two geometries (`DCM2_idimension_system::check`, 0x2dcf90).
+//! `DCM2_idim_sys_manager::pre_check_d_node` (0x68acf0), `DCM2_dm_allowed`, the computed test, the jiggle of a
+//! stale partition, the temporary d node (refer to [`super::check_d_node`]), and the second jiggle. The test stops by
+//! name: `check_r` (0x2dd6c0) for one geometry, and the paths of three and four geometries.
 //!
 //! The results of the check are the integer values of `DCM_check_result`: 0 `DCM_CHECK_POSSIBLE`, 1
 //! `DCM_CHECK_UNKNOWN`, 2 `DCM_CHECK_NOT_POSSIBLE`, and 3 `DCM_CHECK_NOT_EVALUATED`.
@@ -16,6 +16,7 @@
 use dcm_frustum::app::Application;
 use dcm_types::enums::CheckResult;
 
+use super::check_d_node::NodeMover;
 use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
 use crate::measure::allowed::allowed_two;
@@ -123,11 +124,21 @@ impl<F: Application> System<F> {
     /// 3. If `DCM2_g_node_util::computed` ([`Self::util_computed`]) is `false` for g1 or g2, the result is 3.
     /// 4. The partition of g1, then of g2, with the stale byte +2805: [`Self::jiggle_stale_for_check`] with the start
     ///    1 for g1 and 2 for g2.
-    /// 5. The temporary d node: `DCM2_node_mover` and `DCM2_idimension_system::check` (0x2dcf90).
+    /// 5. A `DCM2_node_mover` moves g2 to the head of the unknown list (+56) of the partition P of g1, then
+    ///    [`Self::idim_check`] in P.
+    /// 6. If the result is 2: g2 goes back, the starts of the second jigglers are set
+    ///    ([`Self::set_second_jiggle_factor_starts`]), the partition of g1 and then of g2 gets
+    ///    [`Self::jiggle_evaluated_for_check`], g2 moves again, and [`Self::idim_check`] gives the result.
+    /// 7. g2 goes back to its list, before its old next node. A g2 at the head of its list thus becomes its tail.
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 1096, 17732, 6111, 3625, and 11129: each measure of
+    /// `measure_dimension` (0x2dabf0) in the two calls of `check_d_node` agrees bit for bit (for example 0x0, then
+    /// 0x3cac000000000000 in the state 6 and 0x3c90000000000000 in the state 9 for 1096), and the moved node is at the
+    /// tail of the resolved list after the check (11129).
     ///
     /// # Panics
     ///
-    /// At step 5 (task CC.2), and for the panics of the steps 1 thru 4.
+    /// For the panics of the steps.
     fn check_two(&mut self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> i32 {
         let mut kind = kind;
         let mut changed = false;
@@ -143,11 +154,35 @@ impl<F: Application> System<F> {
         }
         self.jiggle_stale_for_check(g1, 1);
         self.jiggle_stale_for_check(g2, 2);
-        panic!(
-            "DCM2_idimension_system::check (0x2dcf90) with the temporary d node of DCM_check_type of the type {} on \
-             two geometries comes with task CC.2",
-            kind.0
-        )
+        let p1 = self.partition_of(g1);
+        let mut mover = NodeMover::new(g2, self.partitions[p1].unknown);
+        self.mover_move(&mut mover);
+        let mut result = self.idim_check(p1, kind, g1, g2, changed);
+        if result == NOT_POSSIBLE {
+            self.mover_move_back(&mut mover);
+            self.set_second_jiggle_factor_starts();
+            self.jiggle_evaluated_for_check(g1);
+            self.jiggle_evaluated_for_check(g2);
+            self.mover_move(&mut mover);
+            result = self.idim_check(p1, kind, g1, g2, changed);
+        }
+        self.mover_move_back(&mut mover);
+        result
+    }
+
+    /// The second jiggle of `DCM2_idim_sys_manager::check` (0x690530, for example 0x691865 thru 0x69189a): if the
+    /// byte +2806 of the partition of `g` is set, it becomes 0. Then `set_apply_transforms(9)`,
+    /// `jiggle_and_recompute(true, true, false, false)` with the second jiggler, and `set_apply_transforms(0)`. The
+    /// jiggled positions stay in the transforms of the state 9 for the next checks. O(n) plus the compute.
+    pub(crate) fn jiggle_evaluated_for_check(&mut self, g: Id<GNode>) {
+        let p = self.partition_of(g);
+        if !self.partitions[p].evaluated {
+            return;
+        }
+        self.partitions[p].evaluated = false;
+        self.set_apply_transforms(p, ApplyState(9));
+        self.jiggle_and_recompute(p, true, true, false, false);
+        self.set_apply_transforms(p, ApplyState(0));
     }
 
     /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).
@@ -609,6 +644,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::model::list::NodeList;
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
 
@@ -691,6 +727,34 @@ mod tests {
             NOT_EVALUATED
         );
         assert!(!changed);
+    }
+
+    #[test]
+    fn the_node_mover_puts_a_head_back_at_the_tail() {
+        use crate::model::list::nodes_of;
+        let (mut s, g) = system(&[
+            (1, Shape::Point([0.0, 0.0])),
+            (2, Shape::Point([1.0, 0.0])),
+            (3, Shape::Point([2.0, 0.0])),
+        ]);
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let other = s.g_lists.insert(NodeList::new());
+        let before = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        let head = before[0];
+        let mut mover = NodeMover::new(head, other);
+        s.mover_move(&mut mover);
+        assert_eq!(nodes_of(&s.g_nodes, &s.g_lists, other), vec![head]);
+        s.mover_move_back(&mut mover);
+        let after = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert_eq!(after, vec![before[1], before[2], head]);
+        assert!(g.contains(&head));
+        // The starts of the second jiggler: the resolved list is empty, thus the result is the start.
+        assert_eq!(s.set_second_jiggle_factor_start(main, 5), 5);
+        assert_eq!(s.partitions[main].second_jiggle_start, 5);
+        s.set_second_jiggle_factor_starts();
+        assert!(s.second_jiggle_starts_set);
+        assert_eq!(s.partitions[main].second_jiggle_start, 1);
     }
 
     #[test]

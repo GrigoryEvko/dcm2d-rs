@@ -13,6 +13,7 @@ pub mod balance;
 pub mod chain;
 pub mod changes;
 pub mod check;
+pub mod check_d_node;
 pub mod chirality;
 pub mod circle_root;
 pub mod compute;
@@ -411,6 +412,9 @@ pub struct Partition {
     /// The soft reference list (+216): `process_soft_references` with listed nodes (0x980600) makes the soft
     /// references, and `clean_up_nodes` (0x640850) erases them
     pub soft_references: Vec<soft_reference::SoftReference>,
+    /// The dword +2808: the start of the second jiggler. `set_second_jiggle_factor_start` (0x2dd450) writes it, and
+    /// `jiggle_and_recompute` with `second` gives it to `reset(11, start)` of the second jiggler.
+    pub second_jiggle_start: i32,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -488,6 +492,7 @@ impl Partition {
             move_transforms_applied: false,
             move_inexact: false,
             soft_references: Vec::new(),
+            second_jiggle_start: 0,
         }
     }
 }
@@ -628,6 +633,10 @@ pub struct System<F> {
     /// The outcome argument of `post_solve_satisfied(outcome)` (0x63b640) during the `tidy_up` of a move, or `None`
     /// for the null argument of the other callers. Refer to [`System::tidy_up_with_outcome`].
     pub post_solve_outcome: Option<dcm_types::enums::MAndEOutcome>,
+    /// The manager byte +1120: the starts of the second jigglers are set. The check of two geometries
+    /// (`DCM2_idim_sys_manager::check`, 0x690530) sets the starts and writes 1. `evaluate`, `re_evaluate_compute`,
+    /// `undo`, and `undo_to_last_step` write 0. The constructor (0x6a01c0) writes 0.
+    pub second_jiggle_starts_set: bool,
 }
 
 impl<F: Application> System<F> {
@@ -697,6 +706,7 @@ impl<F: Application> System<F> {
             dos_status: enquiries::DOS_UNKNOWN,
             symmetric_equal_radii: std::collections::HashMap::new(),
             post_solve_outcome: None,
+            second_jiggle_starts_set: false,
         }
     }
 }

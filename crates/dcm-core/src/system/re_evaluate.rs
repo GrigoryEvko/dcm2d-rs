@@ -156,6 +156,7 @@ impl<F: Application> System<F> {
         let q = &mut self.partitions[p];
         q.stale = !flag;
         q.evaluated = true;
+        self.second_jiggle_starts_set = false;
         self.reset_changed_status(p, true, false);
         if reuse {
             self.set_fully_incremental(p);

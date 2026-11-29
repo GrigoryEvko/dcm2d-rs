@@ -862,19 +862,16 @@ impl<F: Application> System<F> {
     /// result of the jiggled compute. O(n) plus the compute.
     ///
     /// 1. With `second`: the byte +2812 = 1, and the second jiggler (`second_jiggler`, 0x634bf0, makes it at its
-    ///    first use) gets `reset(11, +2808)` (0x665b70).
+    ///    first use) gets `reset(11, +2808)` (0x665b70). `DCM_check_type` gives `second` (refer to
+    ///    [`Self::set_second_jiggle_factor_start`]).
     /// 2. `reset_for_compute(false)`, [`Self::jiggle_resolved_list`] (1.0), [`Self::jiggle_unresolved_list`] (1.0),
-    ///    and `compute_resolved(true, false, false)`. With `stop`, a failed reset or compute returns `false` at once.
+    ///    and `compute_resolved(true, false, false)`. With `stop`, a failed reset or compute returns `false` at once,
+    ///    and the byte +2812 stays 1.
     ///    A failed reset without `stop` jiggles with no compute.
     /// 3. With `check`: `check_constraints_satisfied(1, false, +2813)`.
-    /// 4. With `regenerate`: the regeneration of the parametrics, the splines, and the conics in the state 0. The
-    ///    slice has none of them, thus the step has no effect.
+    /// 4. With `regenerate`: the regeneration of the parametrics, the splines, and the conics in the state 0
+    ///    (`jiggle_regenerate`).
     /// 5. With `second`: the byte +2812 = 0.
-    ///
-    /// # Panics
-    ///
-    /// With `second`: the dword +2808 of `reset(11, +2808)` has no known writer. Only the checks of a stale
-    /// partition (`check_d_node`, 0x2db8a0) give `second`, and no task of the slice ports them.
     pub fn jiggle_and_recompute(
         &mut self,
         p: Id<Partition>,
@@ -883,11 +880,15 @@ impl<F: Application> System<F> {
         check: bool,
         stop: bool,
     ) -> bool {
-        let _ = regenerate;
-        assert!(
-            !second,
-            "the second jiggler of the stale checks (check_d_node, 0x2db8a0) is not in the slice"
-        );
+        if second {
+            let partition = &mut self.partitions[p];
+            partition.second_jiggler_active = true;
+            let start = partition.second_jiggle_start;
+            partition
+                .second_jiggler
+                .get_or_insert(Jiggler::new(SECOND_PERIOD))
+                .reset_period(SECOND_PERIOD, start);
+        }
         let result = if self.reset_for_compute(p, false) {
             self.jiggle_resolved_list(p, 1.0);
             self.jiggle_unresolved_list(p, 1.0);
@@ -908,7 +909,66 @@ impl<F: Application> System<F> {
             let complete = self.partitions[p].compute_complete;
             self.check_constraints_satisfied(p, 1, false, complete);
         }
+        if regenerate {
+            self.jiggle_regenerate(p);
+        }
+        if second {
+            self.partitions[p].second_jiggler_active = false;
+        }
         result
+    }
+
+    /// The step `regenerate` of `jiggle_and_recompute` (0x2db520, the decompiled lines 37 thru 44): in the state 0 of
+    /// a `DCM2_apply_transforms` (which writes the old state back at its end), `regenerate_all_parametrics` and
+    /// [`Self::regenerate_all_splines_and_conics`] `(false, true)`. A regenerated spline sends `DCM_spline_changed`.
+    /// The byte +139 of the g2 globals is 1 during the step if the last command is not 8 or 9: its reader
+    /// `transform` (0x631560) does not run here. O(n) plus the regenerate.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric curve in the global data (+20, `DCM2_g_node_list::regenerate_parametrics`, task B.3), and for
+    /// the stops of [`Self::regenerate_all_splines_and_conics`].
+    fn jiggle_regenerate(&mut self, p: Id<Partition>) {
+        self.use_g2(p);
+        let old = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(0);
+        assert!(
+            self.partitions[p].global_data.parametrics == 0,
+            "DCM2_g_node_list::regenerate_parametrics in jiggle_and_recompute (0x2db520) comes with task B.3"
+        );
+        self.regenerate_all_splines_and_conics(p, false, true);
+        self.globals.apply_state = old;
+    }
+
+    /// `DCM2_idimension_system::set_second_jiggle_factor_start(start, &out)` (0x2dd450): the dword +2808 becomes
+    /// `start`, and the result (`out`) is `start + n − 1` for the n nodes of the resolved list (+72), or `start` for
+    /// an empty list. O(n).
+    pub fn set_second_jiggle_factor_start(&mut self, p: Id<Partition>, start: i32) -> i32 {
+        let resolved = self.partitions[p].resolved;
+        self.partitions[p].second_jiggle_start = start;
+        let n = nodes_of(&self.g_nodes, &self.g_lists, resolved).len();
+        if n == 0 {
+            start
+        } else {
+            // The original counts with an `int` (0x2dd470 thru 0x2dd47f).
+            start.wrapping_add(i32::try_from(n - 1).unwrap_or(i32::MAX))
+        }
+    }
+
+    /// `DCM2_idim_sys_manager::set_second_jiggle_factor_starts()` (0x68a950, inline in `check`, 0x690a0f thru
+    /// 0x690a66): if the manager byte +1120 is 0, each partition of the manager list from its head gets
+    /// [`Self::set_second_jiggle_factor_start`] with the start 1, then the last result plus 2. Then the byte is 1.
+    /// O(n).
+    pub fn set_second_jiggle_factor_starts(&mut self) {
+        if self.second_jiggle_starts_set {
+            return;
+        }
+        let mut start = 1;
+        for p in self.partition_list.clone() {
+            let last = self.set_second_jiggle_factor_start(p, start);
+            start = last.wrapping_add(2);
+        }
+        self.second_jiggle_starts_set = true;
     }
 
     /// `DCM2_idimension_system::compute_jiggled_from_solved(a1)` (0x64b630) for the slice: the jiggled compute in the

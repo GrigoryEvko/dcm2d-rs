@@ -1,0 +1,447 @@
+//! The test of a temporary d node in `DCM_check_type` (task CC.2): `DCM2_node_mover` (0x68a9c0 thru 0x688db0),
+//! `DCM2_idimension_system::check(dimension, type, g1, g2, app, &changed)` (0x2dcf90), and
+//! `DCM2_idimension_system::check_d_node(d)` (0x2db8a0) with its measures.
+//!
+//! The check makes a d node of the type in the system dimension list (+144) of the partition of g1, with no
+//! application pointer and a plain `DCM2_dimension` (the value 0.0 and `DCM_DIMENSION_NON_RIGID`). The node is
+//! passive. Then `check_d_node` measures the d node in the solved state, in the jiggled state 6, and (if the partition
+//! has no byte +2806) in the second jiggled state 9. The check compares the measures: a measure that changes in a
+//! jiggle shows a dimension that the model can take. Last, the d node goes.
+
+use core::f64::consts::TAU;
+
+use dcm_frustum::app::Application;
+
+use super::nodes::{DNode, GNode};
+use super::{Partition, System};
+use crate::measure::residual::dm_measured_value;
+use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::{NodeList, move_to_list};
+use crate::model::status::TStatus;
+use crate::model::view::ApplyState;
+
+/// The bit 0 of the d node flag word +296: the d node joins two identical geometries.
+const D_IDENTITY: u32 = 1;
+/// The bit 16 of the g node flag word +488 (the bit 0 of the byte +490), which the last test of `check_d_node` reads.
+const G_FLAG_16: u32 = 0x1_0000;
+/// The apply states whose jiggled state is 5 in `check_d_node` (the mask 0x2130 at 0x2dba01): 4, 5, 8, and 13.
+const JIGGLE_5_STATES: u32 = 0x2130;
+
+/// `DCM2_node_mover` (56 bytes): it moves a g node into a list for the check, and back to its position. The original
+/// also moves the offset base of the node and the members of a set. A g node of the port has no set, and the offset
+/// base of its node data is the node itself.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct NodeMover {
+    /// The g node (+0)
+    pub node: Id<GNode>,
+    /// The list of the node before the move (+8)
+    pub old_list: Option<Id<NodeList<GNode>>>,
+    /// The next node before the move, if it is not the node (+32): the move back puts the node before it
+    pub old_next: Option<Id<GNode>>,
+    /// The list of the move (+24)
+    pub target: Id<NodeList<GNode>>,
+    /// The byte +48: the node is in the list of the move
+    pub moved: bool,
+}
+
+impl NodeMover {
+    /// The mover of `node` into `target`, as `DCM2_idim_sys_manager::check` (0x690530) makes it on the stack: no move.
+    #[must_use]
+    pub(crate) const fn new(node: Id<GNode>, target: Id<NodeList<GNode>>) -> Self {
+        Self {
+            node,
+            old_list: None,
+            old_next: None,
+            target,
+            moved: false,
+        }
+    }
+}
+
+impl<F: Application> System<F> {
+    /// `DCM2_node_mover::move()` (0x68ab60, its part 0x688cf0): if the node is not moved, keep its list and its next
+    /// node, then `DCM2_g_node::move_to_list(target, null)` (slot 20, 0x5fae20) puts it at the head of the target.
+    /// O(1).
+    pub(crate) fn mover_move(&mut self, mover: &mut NodeMover) {
+        if mover.moved {
+            return;
+        }
+        let g = mover.node;
+        let links = &self.g_nodes[g].links;
+        mover.old_list = links.list_field();
+        mover.old_next = links.next().filter(|&n| n != g);
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, Some(mover.target), None);
+        mover.moved = true;
+    }
+
+    /// `DCM2_node_mover::move_back()` (0x68ac30, its part 0x688db0): a moved node goes back to its list, before its
+    /// old next node (or to the head, if it was alone). O(1).
+    pub(crate) fn mover_move_back(&mut self, mover: &mut NodeMover) {
+        if !mover.moved {
+            return;
+        }
+        move_to_list(
+            &mut self.g_nodes,
+            &mut self.g_lists,
+            mover.node,
+            mover.old_list,
+            mover.old_next,
+        );
+        mover.moved = false;
+        mover.old_next = None;
+    }
+
+    /// `DCM2_idimension_system::check(dimension, kind, g1, g2, null, &changed)` (0x2dcf90) in the partition `p`. The
+    /// result is a `DCM_check_result` value. O(n) plus the measures.
+    ///
+    /// 1. The d node constructor (0x405980) with the plain dimension, the list +144 of `p`, and no application
+    ///    pointer. `DCM2_encode_help_points` gives 0 with no callback: the application pointer is null and slot 19 of
+    ///    the dimension (0x37f5c0) gives 0.
+    /// 2. Slot 39 (`just_constructed`), slot 52 (`activate(true)`), and `make_passive`.
+    /// 3. Without `changed`, slot 50 (`update_cache(true)`). The plain dimension answers each read: refer to
+    ///    `update_data_cache`.
+    /// 4. [`Self::check_d_node`].
+    /// 5. The dimension data loses its dimension (+136 of the data is null), and slot 21 (`erase`) deletes the d node.
+    ///
+    /// # Panics
+    ///
+    /// For the type 18 (`DCM2_normal_d_node`, 0x73ea00), and for the panics of [`Self::check_d_node`].
+    pub(crate) fn idim_check(
+        &mut self,
+        p: Id<Partition>,
+        kind: ConstraintKind,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        changed: bool,
+    ) -> i32 {
+        assert!(
+            kind != ConstraintKind::NORMAL,
+            "the DCM2_normal_d_node (0x73ea00) of DCM2_idimension_system::check (0x2dcf90) comes with task CC.2"
+        );
+        let list = self.partitions[p].system_dimensions;
+        let d = self.construct_plain_d_node(g1, g2, kind, list);
+        // The `DCM2_dimension` of `DCM2_idim_sys_manager::check` (0x691b50): the value 0.0 at +16.
+        self.d_nodes[d].data.internal_source = Some(0.0);
+        self.just_constructed(d);
+        self.activate(d);
+        self.make_passive(d);
+        if !changed {
+            self.update_d_cache(d, true);
+        }
+        let result = self.check_d_node(p, d);
+        self.d_nodes[d].data.internal_source = None;
+        self.erase_d_node(d);
+        result
+    }
+
+    /// The two ends of a d node: the g node of the bond +120 and of its pair (+64). O(1).
+    fn check_ends(&self, d: Id<DNode>) -> (Id<GNode>, Id<GNode>) {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        (self.bonds[h1].g_node, self.bonds[h2].g_node)
+    }
+
+    /// `measure_dimension(d, &m)` (0x2dabf0), the measure of `check_d_node` in the present state. `None` is the
+    /// result `false`. O(1).
+    ///
+    /// A d node with no identity bit (+296 bit 0) gets slot 93 ([`Self::check_slot_93`]). An identity between two
+    /// points gives the length of the difference of the two positions (geometry slot 50, `value(true)`), and between
+    /// two lines `DCM2_dm_measured_value(ANGLE, g1, g2)` (0x38aaa0). Other identities get slot 93.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::check_slot_93`].
+    pub(crate) fn check_measure(&self, d: Id<DNode>) -> Option<f64> {
+        if self.d_nodes[d].flags & D_IDENTITY == 0 {
+            return self.check_slot_93(d);
+        }
+        let (g1, g2) = self.check_ends(d);
+        match self.geometry(g1).kind {
+            GeometryKind::POINT => {
+                let view = self.bond_globals().view;
+                let v1 = self.bond_geometry(g1).value(&view);
+                let v2 = self.bond_geometry(g2).value(&view);
+                Some((v1 - v2).length())
+            }
+            GeometryKind::LINE => {
+                let (v1, v2) = (self.view_value(g1), self.view_value(g2));
+                dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, self.globals.resolutions.angular)
+            }
+            _ => self.check_slot_93(d),
+        }
+    }
+
+    /// `DCM2_d_node::measure_dimension(&m, false, false, false, null, null)` (slot 93, 0x415ac0) for the types of a
+    /// check on two geometries. `None` is the result `false`. O(1).
+    ///
+    /// - DISTANCE: a directed distance gives `measure_directed_distance`. Else `measure_undirected_distance`
+    ///   (0x40a310) calls `DCM2_dm_distance` with the target 0.0 and the root +244, which is the measure of slot 92
+    ///   ([`Self::d_measured_value_in_present_state`]). Its last step negates m for two points with the bit 0 of the
+    ///   data byte +122 in each state, thus the differences of `check_d_node` do not change, and the port does not
+    ///   do it.
+    /// - ANGLE: `DCM2_dm_measured_value(ANGLE)`, and the result is always true.
+    /// - CONCENTRIC: the length of the difference of the two centres (slot 169, `value(true)`).
+    /// - RADIUS, IDENTICAL, SYMMETRIC, MAJOR_RADIUS, MINOR_RADIUS: `false`.
+    /// - PARALLEL: |d1 × d2|. PERPENDICULAR: |d1 · d2|. The directions are slot 172 (`direction(true, true)`).
+    /// - COINCIDENT: `DCM2_dm_distance` with the target 0.0, as slot 92. An identity gives 0.0 if
+    ///   `DCM2_geometry::identical(g1, g2, L, A, false)` is true, else 2L.
+    /// - TANGENT: with no directed chain (+272), `DCM2_dm_distance` with the target 0.0, as slot 92.
+    /// - EQUAL_RADIUS: |r1 − r2| of the two radii (slot 54, `circle_radius(true)`).
+    ///
+    /// # Panics
+    ///
+    /// For an offset (+296 bit 2), for the other types (task CC.2), and for the panics of the measures.
+    pub(crate) fn check_slot_93(&self, d: Id<DNode>) -> Option<f64> {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.flags & 4 == 0,
+            "measure_offset_dimension (0x409e80) of the slot 93 of check_d_node (0x2db8a0) comes with task CC.2"
+        );
+        let (g1, g2) = self.check_ends(d);
+        let view = self.bond_globals().view;
+        let measured = |(ok, m): (bool, f64)| ok.then_some(m);
+        match node.kind.0 {
+            0 => {
+                if self.d_directed_distance(d).0 == 0 {
+                    measured(self.d_measured_value_in_present_state(d))
+                } else {
+                    measured(self.measure_directed_distance(d))
+                }
+            }
+            1 => {
+                let (v1, v2) = (self.view_value(g1), self.view_value(g2));
+                Some(
+                    dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, self.globals.resolutions.angular).unwrap_or(0.0),
+                )
+            }
+            2 => {
+                let v2 = self.bond_geometry(g2).value(&view);
+                let v1 = self.bond_geometry(g1).value(&view);
+                Some((v1 - v2).length())
+            }
+            3 | 8..=11 => None,
+            4 => {
+                let a = self.bond_geometry(g1).direction(&view);
+                let b = self.bond_geometry(g2).direction(&view);
+                Some(a.cross(b).abs())
+            }
+            5 => {
+                let b = self.bond_geometry(g2).direction(&view);
+                let a = self.bond_geometry(g1).direction(&view);
+                Some(a.dot(b).abs())
+            }
+            6 if node.flags & D_IDENTITY != 0 => {
+                let r = self.globals.resolutions;
+                let same = super::failure::rig::identical(
+                    &self.bond_geometry(g1),
+                    &self.bond_geometry(g2),
+                    r.linear,
+                    r.angular,
+                    &view,
+                );
+                Some(if same { 0.0 } else { r.linear + r.linear })
+            }
+            6 | 7 => measured(self.d_measured_value_in_present_state(d)),
+            // Slot 54 (`circle_radius(true)`) of g1, then of g2: |r1 − r2| (0x415fb0 thru 0x415c80).
+            12 => {
+                let r1 = self.bond_geometry(g1).radius(&view);
+                let r2 = self.bond_geometry(g2).radius(&view);
+                Some((r1 - r2).abs())
+            }
+            t => panic!("the slot 93 (0x415ac0) of the type {t} in check_d_node (0x2db8a0) comes with task CC.2"),
+        }
+    }
+
+    /// `regenerate_for_check(g)` (0x2dad10): a parametric, a spline, or a conic (the offset base has the type 4, 5, or
+    /// 6) gets its computed shape. The other nodes do not change. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a parametric, a spline, or a conic (task CC.2).
+    fn regenerate_for_check(&self, g: Option<Id<GNode>>) {
+        if let Some(g) = g {
+            let t = self.geometry(g).kind.0;
+            assert!(
+                !(4..=6).contains(&t),
+                "regenerate_for_check (0x2dad10) of the geometry type {t} comes with task CC.2"
+            );
+        }
+    }
+
+    /// `DCM2_idimension_system::check_d_node(d)` (0x2db8a0) in the partition `p`, for the d node of a check on two
+    /// geometries. The result is a `DCM_check_result` value. O(1) plus the measures.
+    ///
+    /// The type t of the d node and the two ends g1 and g2 (the ends of the bonds +120 and +64). The compare type is t,
+    /// but a COINCIDENT of two lines compares as an ANGLE (1) and keeps the flag `v50`.
+    ///
+    /// 1. If g1 or g2 is not `computed_for_check` (`my_partial_resolve_node` is null in the port, thus
+    ///    [`Self::util_computed`]), the result is 3.
+    /// 2. m0: the measure ([`Self::check_measure`]) in the state 0 (1 with the last command 9). `false` gives 1 in the
+    ///    state 0.
+    /// 3. The state J: 5 for the states 4, 5, 8, and 13, else 2. With the stale byte +2805: it becomes 0, the jiggle
+    ///    `jiggle_and_recompute(true, false, false, false)` runs in the state 5, and g1 and g2 must be computed (else 3
+    ///    in the state 0). Then the state 6. With no stale byte, the state 6 for a last command that is not 9.
+    /// 4. m1: the measure. `false` gives 1 in the state 0.
+    /// 5. The tolerances: A (manager +96) and L (+88), or, if each end has the t status `Exact` in the slots 0, 2, and
+    ///    3, `min(A, 1000E)` and `max(that, 10 · linear accuracy)` (`minsd` and `maxsd`).
+    /// 6. The compare: for the types 1, 4, and 5, |m0 − m1| > A and ||m0 − m1| − 2π| > A gives `v50`. For the other
+    ///    types, |m0 − m1| > L gives `v50`.
+    /// 7. Without the byte +2806 and with a last command that is not 8 or 9: m2 in the state 9 (`false` gives 1 in the
+    ///    state 9), then the state 0, and the same compare of m0 and m2. A difference gives `v50` for the angular
+    ///    types, else 0 (no `v50`) or 1 (`v50`).
+    /// 8. The result is 2, or with `v50` `2 − DCM2_geometries_parallel(G1, G2, L, A)`.
+    /// 9. A PARALLEL, PERPENDICULAR, or ANGLE of two lines with no directed distance, with the bit 16 of +488 on the
+    ///    two ends, gives 0. A DISTANCE of two points with no set and no directed distance gives 0 if a point has one
+    ///    active bond of two (the counter +16 of the list +168 is 1 and the list has two nodes), no active cf, and
+    ///    a line at the other end of its first bond.
+    ///
+    /// The byte +139 of the g2 globals (set around the regenerate steps) has no reader in the port: the regenerate
+    /// steps stop by name for the curves that read it.
+    ///
+    /// # Panics
+    ///
+    /// For the types 9, 13, 14, and 31 (their third and fourth geometries), for the last command 9 (the reads of
+    /// option 10110), for an end of the type 4, 5, or 6 ([`Self::regenerate_for_check`]), and for the panics of the
+    /// measures.
+    pub(crate) fn check_d_node(&mut self, p: Id<Partition>, d: Id<DNode>) -> i32 {
+        let v2 = self.d_nodes[d].kind.0;
+        assert!(
+            !matches!(v2, 9 | 13 | 14 | 31),
+            "check_d_node (0x2db8a0) of the type {v2} with a third geometry comes with task CC.2"
+        );
+        assert!(
+            self.partitions[p].last_command != 9,
+            "check_d_node (0x2db8a0) with the last command 9 (option 10110) comes with task CC.2"
+        );
+        let (v4, v5) = self.check_ends(d);
+        let (k4, k5) = (self.geometry(v4).kind, self.geometry(v5).kind);
+        let (v49, v50) = if v2 == 6 && k4 == GeometryKind::LINE && k5 == GeometryKind::LINE {
+            (1, true)
+        } else {
+            (v2, false)
+        };
+        if !self.util_computed(v4) || !self.util_computed(v5) {
+            return super::check::NOT_EVALUATED;
+        }
+        self.set_apply_transforms(p, ApplyState(0));
+        let Some(v69) = self.check_measure(d) else {
+            self.set_apply_transforms(p, ApplyState(0));
+            return super::check::UNKNOWN;
+        };
+        let state = self.globals.apply_state.0;
+        let jiggled = if (0..=13).contains(&state) && JIGGLE_5_STATES & (1 << state) != 0 {
+            5
+        } else {
+            2
+        };
+        self.set_apply_transforms(p, ApplyState(jiggled));
+        if self.partitions[p].stale {
+            self.partitions[p].stale = false;
+            self.set_apply_transforms(p, ApplyState(5));
+            self.jiggle_and_recompute(p, true, false, false, false);
+            if !self.util_computed(v4) || !self.util_computed(v5) {
+                self.set_apply_transforms(p, ApplyState(0));
+                return super::check::NOT_EVALUATED;
+            }
+        }
+        self.set_apply_transforms(p, ApplyState(6));
+        self.regenerate_for_check(Some(v4));
+        self.regenerate_for_check(Some(v5));
+        let Some(v70) = self.check_measure(d) else {
+            self.set_apply_transforms(p, ApplyState(0));
+            return super::check::UNKNOWN;
+        };
+        self.set_apply_transforms(p, ApplyState(0));
+        let (v14, v16) = self.check_tolerances([v4, v5]);
+        let angular_type = v49 == 1 || v49 == 4 || v49 == 5;
+        let differs = |a: f64, b: f64| {
+            if angular_type {
+                let x = (a - b).abs();
+                x > v14 && (x - TAU).abs() > v14
+            } else {
+                (a - b).abs() > v16
+            }
+        };
+        if differs(v69, v70) {
+            return i32::from(v50);
+        }
+        let partition = &self.partitions[p];
+        if !partition.evaluated && !matches!(partition.last_command, 8 | 9) {
+            self.set_apply_transforms(p, ApplyState(9));
+            self.regenerate_for_check(Some(v4));
+            self.regenerate_for_check(Some(v5));
+            let Some(v71) = self.check_measure(d) else {
+                return super::check::UNKNOWN;
+            };
+            self.set_apply_transforms(p, ApplyState(0));
+            if differs(v69, v71) {
+                // The angular types give v50 (0x2dc6e9), and the other types 0 without v50 or 1 with v50
+                // (0x2dc875 and 0x2dcf81).
+                return i32::from(v50);
+            }
+        }
+        let v8 = if v50 {
+            let r = self.globals.resolutions;
+            let view = self.bond_globals().view;
+            let parallel = super::failure::rig::geometries_parallel(
+                &self.bond_geometry(v4),
+                &self.bond_geometry(v5),
+                r.angular,
+                &view,
+            );
+            2 - i32::from(parallel)
+        } else {
+            super::check::NOT_POSSIBLE
+        };
+        if self.check_d_node_possible(d, v2, v4, v5) {
+            return super::check::POSSIBLE;
+        }
+        v8
+    }
+
+    /// The tolerances v14 and v16 of `check_d_node` (0x2dbe9d thru 0x2dc842) for the ends `ends`. O(1).
+    fn check_tolerances(&self, ends: [Id<GNode>; 2]) -> (f64, f64) {
+        let r = self.globals.resolutions;
+        let exact = ends.iter().all(|&g| {
+            let t = &self.g_nodes[g].t_status;
+            [0, 2, 3].iter().all(|&i| t[i] == TStatus::Exact)
+        });
+        if !exact {
+            return (r.angular, r.linear);
+        }
+        // `minsd xmm0, xmm2` and `maxsd xmm7, xmm1` (0x2dc82e and 0x2dc83a): the second operand on a NaN.
+        let a = 1000.0 * r.relative;
+        let v14 = if r.angular < a { r.angular } else { a };
+        let b = 10.0 * self.globals.linear_accuracy;
+        let v16 = if v14 > b { v14 } else { b };
+        (v14, v16)
+    }
+
+    /// The last test of `check_d_node` (0x2dbf58 thru 0x2dc43e, LABEL_63): `true` if the result is 0. O(b).
+    fn check_d_node_possible(&self, d: Id<DNode>, v2: i32, v4: Id<GNode>, v5: Id<GNode>) -> bool {
+        let (k4, k5) = (self.geometry(v4).kind, self.geometry(v5).kind);
+        if v2 != 0 {
+            return matches!(v2, 1 | 4 | 5)
+                && k4 == GeometryKind::LINE
+                && k5 == GeometryKind::LINE
+                && self.d_directed_distance(d).0 == 0
+                && self.g_nodes[v4].flags & G_FLAG_16 != 0
+                && self.g_nodes[v5].flags & G_FLAG_16 != 0;
+        }
+        if k4 != GeometryKind::POINT || k5 != GeometryKind::POINT {
+            return false;
+        }
+        if self.my_set(v4).is_some() || self.my_set(v5).is_some() || self.d_directed_distance(d).0 != 0 {
+            return false;
+        }
+        let single = |g: Id<GNode>| {
+            let list = self.g_nodes[g].bonds;
+            let nodes = crate::model::list::nodes_of(&self.bonds, &self.bond_lists, list);
+            self.g_nodes[g].bond_counts.0[0] == 1
+                && nodes.len() == 2
+                && self.n_active_cf(g) == 0
+                && self.geometry(self.partner(nodes[0])).kind == GeometryKind::LINE
+        };
+        single(v4) || single(v5)
+    }
+}
