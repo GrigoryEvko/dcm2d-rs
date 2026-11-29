@@ -76,8 +76,9 @@ const D_BETWEEN_FIXED: u32 = 2;
 pub enum CircleLoopStep {
     /// `DCM2_constraint_loop::add(d)` (0x317ae0): the d node
     Add(Id<DNode>),
-    /// `DCM2_constraint_loop::add_path(from, to, comp)` (0x318e10): the two g nodes and the component. The members of
-    /// the path come with the port of `old_algorithm` (0x319750).
+    /// `DCM2_constraint_loop::add_path(from, to, comp)` (0x318e10): the two g nodes and the component. Before the
+    /// rule stores the loop, [`System::add_path_steps`] replaces the step with an `Add` of each d node of the path,
+    /// because the path reads the graph at the time of the call.
     Path(Id<GNode>, Id<GNode>, GComp),
 }
 
@@ -86,7 +87,7 @@ pub enum CircleLoopStep {
 /// list.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct IdenticalCircleLoop {
-    /// The calls on the loop before the make, in their sequence
+    /// The calls on the loop before the make, in their sequence, with each path resolved to its d nodes
     pub steps: Vec<CircleLoopStep>,
     /// The new IDENTICAL of `add_implied` (0x317e60)
     pub implied: Id<DNode>,
@@ -429,10 +430,12 @@ impl<F: Application> System<F> {
             !contradicted,
             "DCM2_prune_implied_identical_circles (0xa3bd00) acts on a circle with a contradiction in its circle class"
         );
-        let looped = self.collect_constraint_loops(self.partition_of(v), 0);
+        let looped = self
+            .collect_constraint_loops(self.partition_of(v), 0)
+            .then(|| self.add_path_steps(steps));
         let list = self.partitions[p].system_dimensions;
         let implied = self.make_identical(p, v, w, list);
-        if looped {
+        if let Some(steps) = looped {
             let record = IdenticalCircleLoop { steps, implied };
             self.partitions[p].plan.identical_circle_loops.push(record);
         }
@@ -633,13 +636,12 @@ mod tests {
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
-    use super::{CircleLoopStep, IdenticalCircleLoop, RADIUS};
+    use super::{CircleLoopStep, IdenticalCircleLoop};
     use crate::model::arena::Id;
     use crate::model::kinds::ConstraintKind;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
-    use crate::system::type_classes::GComp;
 
     /// A system with the free geometries `shapes` (the application pointers 1, 2, …) and the dimensions `dims` (the
     /// application pointers 10, 11, …), each with its type and the indices of its two geometries in `shapes`, after
@@ -685,7 +687,7 @@ mod tests {
     fn two_concentric_circles_with_an_equal_radius_get_an_identical_and_a_loop() {
         let circle = Shape::Circle([0.0, 0.0], 1.0);
         let dims = [(DType::Concentric, 0, 1), (DType::EqualRadius, 0, 1)];
-        let (mut s, g, _) = model(&[circle, circle], &dims);
+        let (mut s, g, dims) = model(&[circle, circle], &dims);
         // The classes of the first measured act of `cad_12401_30`.
         classes(&mut s, g[0], 5, 1, 2);
         classes(&mut s, g[1], 6, 1, 2);
@@ -705,11 +707,10 @@ mod tests {
         );
         let [v, w] = node.bonds.map(|h| s.bonds[h].g_node);
         assert_eq!(s.g_nodes[v].identity_class, s.g_nodes[w].identity_class);
+        assert!([v, w] == [g[0], g[1]] || [v, w] == [g[1], g[0]]);
+        // `add_path(v, w, 512)` takes the CONCENTRIC, and `add_path(v, w, 2)` takes the EQUAL_RADIUS (the type 12).
         let looped = s.collect_constraint_loops(main, 0);
-        let steps = vec![
-            CircleLoopStep::Path(v, w, GComp::POSITION),
-            CircleLoopStep::Path(v, w, RADIUS),
-        ];
+        let steps = vec![CircleLoopStep::Add(dims[0]), CircleLoopStep::Add(dims[1])];
         let loops = looped
             .then_some(IdenticalCircleLoop { steps, implied: d })
             .into_iter()
@@ -744,13 +745,8 @@ mod tests {
         assert!(s.d_nodes[pruned].bonds.iter().all(|&h| s.bonds[h].passive));
         assert_eq!(s.g_nodes[v].classes[2], s.g_nodes[x].classes[2]);
         let h = if v == g[0] { d[0] } else { d[1] };
-        let steps = vec![
-            CircleLoopStep::Add(h),
-            CircleLoopStep::Path(v, v, GComp::CIRCLE),
-            CircleLoopStep::Add(pruned),
-            CircleLoopStep::Path(g[1], g[1], GComp::POSITION),
-            CircleLoopStep::Path(x, v, GComp::POSITION),
-        ];
+        // The first two paths go from a node to itself, and no d node joins x and v: the three paths add nothing.
+        let steps = vec![CircleLoopStep::Add(h), CircleLoopStep::Add(pruned)];
         if s.collect_constraint_loops(main, 0) {
             let record = IdenticalCircleLoop {
                 steps,

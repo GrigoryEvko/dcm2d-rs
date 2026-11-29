@@ -268,7 +268,7 @@ impl<F: Application> System<F> {
                 Self::write_parameter_derivative(s, q, d, number, j, limits, false, false);
             }
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
-            self.write_equal_dist_and_angle_derivative(s, p.d);
+            self.write_equal_dist_and_angle_derivative(s, p.d, number, j);
         }
         if p.count <= 1 {
             return;

@@ -21,7 +21,7 @@ use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tol
 use crate::measure::residual::effective_type;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
-use crate::model::dimension::DimensionData;
+use crate::model::dimension::{DimensionData, flags};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
@@ -450,8 +450,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`), and for the panics of
-    /// [`Self::write_equal_dist_and_angle_derivative`].
+    /// For the type 7 with the bit 0x40 of the data (`fa_derivative`).
     pub fn write_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
         let d_id = row.d_node("DCM2_dimension_row::write_derivative (0x709c50)");
         if self.write_pattern_parallel_derivative(s, row, d_id, j, limits) {
@@ -513,7 +512,7 @@ impl<F: Application> System<F> {
             self.write_derivative_terms(s, r1, number, &d1, j, limits);
             self.write_derivative_terms(s, r2, number, &d2, j, limits);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
-            self.write_equal_dist_and_angle_derivative(s, d_id);
+            self.write_equal_dist_and_angle_derivative(s, d_id, number, j);
         }
     }
 
@@ -522,27 +521,30 @@ impl<F: Application> System<F> {
     ///
     /// For a d node that is not an internal equal distance (+288) or angle, the function does nothing. Else slot 76
     /// gives the hes node, and the equal scalar of that hes node gives its record (g +296). With no record, or with
-    /// a fixed component 0 (`fixed_type(0)` is not 0), the function does nothing. Else the column of the component 0
-    /// gets −1.0 in the row. With the bit 0 of the byte +122 of the data and no factorisable chirality
-    /// (`DCM2_dm_factorisable_chirality`, the ends +208), it gets +1.0.
+    /// a fixed component 0 (`fixed_type(0)` is not 0), the function does nothing. Else `J[row][column]` of the column
+    /// of the component 0 gets −1.0. With the bit 0 of the byte +122 of the data
+    /// ([`flags::NEGATE_POINT_DISTANCE`]) and no factorisable chirality, it gets +1.0.
+    /// `DCM2_dm_factorisable_chirality(g1, g2)` (0x38d890) of the geometries of the first bond (+120) and of its pair
+    /// is true unless the two are points (the type +24 is 0).
     ///
     /// Measured with `gdb` in `b4_equal_distance` (step 3) and in the step 9 of `b4e_comsol_equal_lengths`: the local
     /// subdiagram of a point has the internal distance as a v record, and the equal size is not a member or a fixed
     /// neighbour. Thus the function does nothing.
-    ///
-    /// # Panics
-    ///
-    /// For an equal size with a record whose component 0 is not fixed: no scenario writes that column (task B.4).
-    pub fn write_equal_dist_and_angle_derivative(&self, s: &Subdiagram, d: Id<DNode>) {
+    pub fn write_equal_dist_and_angle_derivative(&self, s: &Subdiagram, d: Id<DNode>, row: usize, j: &mut Matrix) {
         let Some(EqualLink::Handler { size, .. }) = self.d_nodes[d].equal else {
             return;
         };
-        let free = Self::numeric_record(s, size).is_some_and(|r| r.fixed.first() == Some(&0));
-        assert!(
-            !free,
-            "the size column of write_equal_dist_and_angle_derivative (0x7099b0) for an equal size member comes with \
-             task B.4"
-        );
+        let Some(r) = Self::numeric_record(s, size) else {
+            return;
+        };
+        if super::scaling::fixed_type(r, 0) != 0 {
+            return;
+        }
+        let column = usize::try_from(r.columns[0]).expect("a free component has a column");
+        let points = self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 == 0);
+        let negated = self.d_nodes[d].data.flags & flags::NEGATE_POINT_DISTANCE != 0 && points;
+        let entry = j.get_mut(row, column).expect("the row and the column are in J");
+        *entry = if negated { *entry + 1.0 } else { *entry - 1.0 };
     }
 
     /// `DCM2_dimension_row::use_hp_for_deriv_and_residual()` (0x709b90): `true` if the row of the d node `d` uses the
@@ -918,22 +920,28 @@ mod tests {
         let mut sub = Subdiagram::new(g2, false);
         sub.g = vec![NumericG::new(g2)];
         sub.fixed = vec![NumericG::new(g1)];
-        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
+        let mut j = Matrix::zeros(1, 1);
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0], 0, &mut j);
         let mut fixed = NumericG::new(size);
         fixed.fixed = vec![1];
         sub.fixed.push(fixed);
-        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0], 0, &mut j);
+        assert_eq!(j, Matrix::zeros(1, 1));
     }
 
-    /// An equal size member with an unknown component 0 has the size column, which no scenario writes (task B.4).
+    /// An equal size member with an unknown component 0 gets −1.0 in its column: the internal distance of two points
+    /// has no bit 0 of the data byte +122.
     #[test]
-    #[should_panic(expected = "the size column of write_equal_dist_and_angle_derivative (0x7099b0)")]
-    fn the_size_column_of_an_equal_size_member_stops() {
+    fn the_size_column_of_an_equal_size_member_gets_minus_one() {
         let (s, size, internal, _) = crate::system::equal_size::tests::prepared();
         let mut member = NumericG::new(size);
         member.fixed = vec![0];
+        member.columns = vec![1];
         let mut sub = Subdiagram::new(size, false);
         sub.g = vec![member];
-        s.write_equal_dist_and_angle_derivative(&sub, internal[0]);
+        let mut j = Matrix::zeros(2, 2);
+        s.write_equal_dist_and_angle_derivative(&sub, internal[0], 1, &mut j);
+        assert_eq!(j.get(1, 1), Some(-1.0));
+        assert_eq!(j.get(0, 1), Some(0.0));
     }
 }

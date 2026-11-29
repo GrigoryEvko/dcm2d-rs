@@ -1211,7 +1211,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::reset_transform_if_overdefined`].
+    /// For the panics of [`Self::reset_transform`].
     pub fn verify_support_statuses(&mut self, p: Id<Partition>) -> bool {
         let dimensions = self.partitions[p].dimensions;
         let mut result = true;
@@ -1260,21 +1260,22 @@ impl<F: Application> System<F> {
     /// under `gdb` measures each call of `k2c_over_defined`, `o4_tangent_circles`, and `k2_over_defined_point` on a
     /// fixed end.
     ///
-    /// # Panics
-    ///
-    /// For a different node: the original compares slot 0 of the geometry (+56) with the identity
-    /// (`am_i_identity`) and calls slot 27 (`DCM2_geometry::reset_transform(false)`). No scenario gets there (task
-    /// K.2).
+    /// Else a copy of slot 0 of the geometry (+56) gets `am_i_identity(E, L)` (0xb1a0c0), with E the relative
+    /// resolution (manager globals +104, through the g node +64) and L the linear resolution (+88 of the globals at
+    /// the geometry +8). The identity gives `false`. Else slot 27 (`DCM2_geometry::reset_transform(false)`,
+    /// [`Self::reset_transform`]) and the result `true`.
     pub fn reset_transform_if_overdefined(&mut self, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         let node = &self.g_nodes[g];
         if !(kind == 12 || (kind as u32) <= 2) || node.fixed == FixedState::FIXED || node.status != G_OVER_DEFINED {
             return false;
         }
-        panic!(
-            "the transform reset of an over-defined node in reset_transform_if_overdefined (0x400290) comes with task \
-             K.2"
-        )
+        let r = self.globals.resolutions;
+        if self.geometry(g).slots.slots[0].am_i_identity(r.relative, r.linear) {
+            return false;
+        }
+        self.reset_transform(g, false);
+        true
     }
 
     /// `DCM2_d_node_list::fix_inverted_roots()` (0x72ddc0) on the dimension list and the system dimension list. O(1)
@@ -1862,14 +1863,26 @@ mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// A free end that becomes over-defined keeps an identity transform of slot 0. A translation of slot 0 gives slot
+    /// 27 (the reset of the slot of the state) and the result `false`.
     #[test]
-    #[should_panic(expected = "reset_transform_if_overdefined (0x400290) comes with task K.2")]
-    fn a_free_end_that_becomes_over_defined_stops_at_the_reset() {
+    fn a_free_end_that_becomes_over_defined_resets_a_transform_that_is_not_the_identity() {
         let (mut s, [_, g2], d) = one_distance();
         let main = s.main;
         s.d_nodes[d].status = D_OVER_DEFINED;
         s.g_nodes[g2].status = 11;
-        s.verify_support_statuses(main);
+        assert!(s.verify_support_statuses(main));
+        assert_eq!(s.g_nodes[g2].status, G_OVER_DEFINED);
+        let mut moved = crate::model::transform::Transform2d::IDENTITY;
+        moved.set_translation(d3u::geom::Vec2::new(1.0, 0.0));
+        let k = s.globals.apply_state.slot();
+        let slots = &mut s.geometry_mut(g2).slots.slots;
+        slots[0] = moved;
+        slots[k] = moved;
+        s.g_nodes[g2].status = 11;
+        assert!(!s.verify_support_statuses(main));
+        let t = s.geometry(g2).slots.slots[k];
+        assert!(t.am_i_identity(1.0e-12, 1.0e-12));
     }
 
     #[test]

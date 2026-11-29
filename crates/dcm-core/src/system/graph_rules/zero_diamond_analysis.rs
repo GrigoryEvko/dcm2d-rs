@@ -63,7 +63,8 @@ fn not_ported(function: &str, address: u32) -> ! {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ZeroDiamondLoop {
     /// The calls on the loop, in their sequence: the PARALLEL path of two lines before the make, then the four d
-    /// nodes of the diamond, the four paths, and the PARALLEL of slot 253 after the make
+    /// nodes of the diamond, the four paths, and the PARALLEL of slot 253 after the make. Each path is resolved to its
+    /// d nodes at the time of its call.
     pub steps: Vec<CircleLoopStep>,
     /// The new IDENTICAL (or PARALLEL) of `add_implied` (0x317e60)
     pub implied: Id<DNode>,
@@ -347,7 +348,8 @@ impl<F: Application> System<F> {
         let looped = self.collect_constraint_loops(p, 0);
         let mut steps = Vec::new();
         if looped && kind == ZD_LINES && self.g_parallel(g1, g2) {
-            steps.push(CircleLoopStep::Path(g1, g2, GComp::DIRECTION));
+            // The path of step 1 reads the graph before the make.
+            steps = self.add_path_steps(vec![CircleLoopStep::Path(g1, g2, GComp::DIRECTION)]);
         }
         if parallel {
             not_ported(
@@ -382,6 +384,7 @@ impl<F: Application> System<F> {
         if let Some(out) = out {
             steps.push(CircleLoopStep::Add(out));
         }
+        let steps = self.add_path_steps(steps);
         self.partitions[p]
             .plan
             .zero_diamond_loops

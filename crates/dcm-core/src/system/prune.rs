@@ -1146,6 +1146,8 @@ impl<F: Application> System<F> {
                     } else {
                         visited += 1;
                         if other_class != 0 {
+                            // A port of this path must also keep the list of `set_conflicting_par_nos` (0x2b3830),
+                            // which `conflicting_par_nos` of the symmetry ladder reads.
                             not_in_slice("the conflict of two classes of partition_parallels", 0x49_0130, "L.3");
                         }
                         self.partition_parallels(other, class, perpendicular, first_pass, Some(d));
