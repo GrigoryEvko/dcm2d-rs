@@ -169,7 +169,7 @@ impl<F: Application> System<F> {
     /// that is not the identity (task B.5).
     ///
     /// Slot 72 of a resolved set (0x911690) calls this function on the member of its first support
-    /// ([`Self::set_first_member`]). Slot 72 of a ladder resolved set is [`Self::ladder_set_not_changed`].
+    /// ([`Self::set_first_member`]).
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -183,10 +183,6 @@ impl<F: Application> System<F> {
             for x in targets {
                 self.not_changed(x, a1, other, a3, flag.as_deref_mut());
             }
-            return;
-        }
-        if self.g_nodes[g].ladder_set.is_some() {
-            self.ladder_set_not_changed(g, a1, other, a3, flag);
             return;
         }
         self.stop_at_pair_slot(g, 72);
@@ -269,8 +265,7 @@ impl<F: Application> System<F> {
     /// For a node that is not a geometry, or a d node in a set (task B.5). For the partner of one active bond, the
     /// panics of [`Self::set_not_consistent`].
     ///
-    /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40), and slot 74 of a ladder resolved
-    /// set is [`Self::ladder_set_not_consistent`].
+    /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40).
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
         if let Some(m) = self.split_nodes.markers.get(&g) {
             // `DCM2_two_point_marker::not_consistent` (0x9b1070): R2, or its partner R1 if R2 is not `defining`
@@ -287,10 +282,6 @@ impl<F: Application> System<F> {
             for x in targets {
                 self.not_consistent(x, s);
             }
-            return;
-        }
-        if self.g_nodes[g].ladder_set.is_some() {
-            self.ladder_set_not_consistent(g, s);
             return;
         }
         self.stop_at_pair_slot(g, 74);
@@ -960,7 +951,7 @@ impl<F: Application> System<F> {
     /// 2. Slot 30 (`set_worse_status`) with 10 (`NOT_CHANGED`).
     /// 3. `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) on the r node of each of the first n radius
     ///    bonds (+176), with n the active count (+16).
-    pub(crate) fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
+    fn set_not_changed(&mut self, g: Id<GNode>, reset: bool) {
         if reset && !self.unmovable(g) {
             self.reset_geometry_transform(g);
         }
