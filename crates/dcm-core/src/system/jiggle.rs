@@ -506,20 +506,19 @@ impl<F: Application> System<F> {
     ///    an angle constraint (`DCM2_d_node::angle(false)`, 0x3fe120) and the same +48. The bond of the point is
     ///    then the only bond of the line, and no point-line constraint of the slice is an angle. Thus this step does
     ///    not occur in the slice, but the port keeps it.
-    /// 3. A line with a PARALLEL bond to a line of the same list (`jiggle_misc_line`). Steps 2 and 3 are one
-    ///    loop over the nodes in the original. Step 3 changes no state in the port, thus the port does it after step
-    ///    2.
+    /// 3. A line with a PARALLEL bond to a split child of a fixed or frozen line in the same list: the split child
+    ///    gets a jiggle with no rotation (the private function `jiggle_misc_line`).
     /// 4. The other types: an equal size (slot 270 of a `DCM2_equal_dist` is not the base function) gets the equal
-    ///    size branch (the private function `jiggle_misc_equal_size`) in the loop of the step 2. For the other g nodes slot 270 is
-    ///    the base function, and slot 310 (`variable_g`) gives null.
+    ///    size branch (the private function `jiggle_misc_equal_size`). For the other g nodes slot 270 is the base
+    ///    function, and slot 310 (`variable_g`) gives null.
     ///
-    /// With a flag `flag` (the fourth argument, decompiled line 164), the steps 2 to 4 skip each node with no flag.
-    /// The step 1 of the circles does not read the flag.
+    /// The steps 2 thru 4 are one loop over the nodes, in the order of the list. With a flag `flag` (the fourth
+    /// argument, decompiled line 164), the loop skips each node with no flag. The step 1 of the circles does not read
+    /// the flag.
     ///
     /// # Panics
     ///
-    /// For a split child of a fixed or frozen line in the line step (`jiggle_misc_line`, task G.7), and for the
-    /// stops of its equal size branch (task B.4).
+    /// For the stops of the equal size branch (task B.4).
     pub fn jiggle_misc(
         &mut self,
         list: Id<NodeList<GNode>>,
@@ -561,15 +560,11 @@ impl<F: Application> System<F> {
         }
         let has_flag = |g: &Id<GNode>| flag.is_none_or(|f| f.contains(g));
         for &g in nodes.iter().filter(|g| has_flag(g)) {
-            if self.geometry(g).kind == GeometryKind::POINT {
-                self.jiggle_point_with_one_bond(g, jiggler, size);
-            } else if self.g_nodes[g].equal_size.is_some() {
-                self.jiggle_misc_equal_size(g, jiggler, size);
-            }
-        }
-        for &g in nodes.iter().filter(|g| has_flag(g)) {
-            if self.geometry(g).kind == GeometryKind::LINE {
-                self.jiggle_misc_line(g);
+            match self.geometry(g).kind {
+                GeometryKind::POINT => self.jiggle_point_with_one_bond(g, jiggler, size),
+                GeometryKind::LINE => self.jiggle_misc_line(g, jiggler, size),
+                _ if self.g_nodes[g].equal_size.is_some() => self.jiggle_misc_equal_size(g, jiggler, size),
+                _ => {}
             }
         }
     }
@@ -583,16 +578,16 @@ impl<F: Application> System<F> {
     /// jiggler with `reset(+48 of g)` and `inc_jiggle_factor`, then `DCM2_gm_jiggle(other, factor, size, false,
     /// false)`.
     ///
+    /// The jiggle of the other end does not read the fixed state of the other end, and it does not change the
+    /// jiggler of the caller. The original reads the count n again after each test of a parent (0x6653a2). No step
+    /// of the loop changes it.
+    ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 538): the lines cn 30 and cn 23 have a PARALLEL to the split
     /// children cn 31 and cn 36, whose parent cn 1 has +140 = 2. Thus no jiggle.
-    ///
-    /// # Panics
-    ///
-    /// For a parent that is fixed or frozen: no scenario measured the jiggle of the other end (task G.7).
-    fn jiggle_misc_line(&self, g: Id<GNode>) {
+    fn jiggle_misc_line(&mut self, g: Id<GNode>, jiggler: &Jiggler, size: f64) {
         let node = &self.g_nodes[g];
         let count = usize::try_from(node.bond_counts.0[0]).unwrap_or(0);
-        let list = node.links.list();
+        let (list, number) = (node.links.list(), node.number);
         for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds)
             .into_iter()
             .take(count)
@@ -607,11 +602,13 @@ impl<F: Application> System<F> {
             let fixed_parent = self
                 .split_parent(other)
                 .is_some_and(|parent| (self.g_nodes[parent].fixed.0 as u32) <= 1);
-            assert!(
-                !fixed_parent,
-                "the jiggle of a split child of a fixed or frozen line in DCM2_jiggle_misc (0x664f50) comes with \
-                 task G.7"
-            );
+            if fixed_parent {
+                // 0x665354 thru 0x66539d: a copy of the jiggler, `reset(+48 of g)`, `inc_jiggle_factor`, `factor`.
+                let mut copy = *jiggler;
+                copy.reset_to(number);
+                copy.inc_jiggle_factor();
+                self.gm_jiggle(other, copy.factor(), size, false, false);
+            }
         }
     }
 
@@ -1162,24 +1159,36 @@ mod tests {
     fn the_line_step_of_jiggle_misc_reads_the_parent_of_a_parallel_line() {
         // The parent of the split child is not fixed or frozen (+140 = 2): no jiggle, as measured in
         // `x2_comsol_polygon`.
+        let jiggler = Jiggler::new(10);
         let (mut s, g) = split_child_of_a_fixed_line();
+        s.globals.apply_state = ApplyState(12);
         s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(2);
-        s.jiggle_misc_line(g[2]);
+        s.jiggle_misc_line(g[2], &jiggler, 1.0);
         // A line in another list gives no test.
         s.g_nodes[g[0]].fixed = crate::system::nodes::FixedState(0);
         let unknown = s.partitions[s.main].unknown;
         crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, g[1], Some(unknown), None);
-        s.jiggle_misc_line(g[2]);
+        s.jiggle_misc_line(g[2], &jiggler, 1.0);
+        for x in g {
+            assert_eq!(s.geometry(x).slots.slots[2], Transform2d::IDENTITY);
+        }
     }
 
     #[test]
-    #[should_panic(
-        expected = "the jiggle of a split child of a fixed or frozen line in DCM2_jiggle_misc (0x664f50) comes with \
-                    task G.7"
-    )]
-    fn a_parallel_to_a_split_child_of_a_fixed_line_stops_the_line_step() {
-        let (s, g) = split_child_of_a_fixed_line();
-        s.jiggle_misc_line(g[2]);
+    fn a_parallel_to_a_split_child_of_a_fixed_line_jiggles_the_split_child() {
+        let (mut s, g) = split_child_of_a_fixed_line();
+        s.globals.apply_state = ApplyState(12);
+        s.g_nodes[g[2]].number = 3;
+        let jiggler = Jiggler::new(10);
+        s.jiggle_misc_line(g[2], &jiggler, 1.0);
+        // The copy of the jiggler starts at +48 = 3 of the line 3, and counts one more: the factor is 4/10.
+        let (t, _, _) = PerturbationGenerator::new(&s.globals, 1.0, false).make_transform4(0.4);
+        let child = s.geometry(g[1]).slots.slots[2];
+        assert_eq!((child.c, child.s, child.tx, child.ty), (t.c, t.s, t.tx, t.ty));
+        assert_eq!((child.c, child.s), (1.0, 0.0));
+        for x in [g[0], g[2]] {
+            assert_eq!(s.geometry(x).slots.slots[2], Transform2d::IDENTITY);
+        }
     }
 
     #[test]
