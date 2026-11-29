@@ -156,7 +156,9 @@ impl<F: Application> System<F> {
     ///    (`actual_d_node`, 0x287640) gives the node itself, and the slots 67 and 69 (0xb85430, `xor eax, eax`) give
     ///    null, for the three d node classes of the stacks (measured with `gdb`). The equal size test of the v nodes
     ///    (slot 77, then slot 149 of the size) goes to the push for each equal size of the port, because slot 149 of
-    ///    `DCM2_equal_dist` is the base 0x277400.
+    ///    `DCM2_equal_dist` is the base 0x277400. For an r node, slot 65 gives null and slot 67 (`actual_r_node`,
+    ///    0x93de10) gives the node itself (read from the vtables of the file), thus the r node goes onto the new v
+    ///    stack unless the g node of its radius bond (+120) is on the stack of the sub-dependants.
     /// 4. Each equal size from the top of the local stack goes onto the new g stack, if it has no defining hes node
     ///    (`DCM2_equal_size::defining`, 0x487770), or if an end of the d node of that hes node has the flag F.
     ///
@@ -221,7 +223,13 @@ impl<F: Application> System<F> {
                 .iter()
                 .any(|&h| lc.sub_dependants.contains(&self.bonds[h].g_node))
         };
-        out.v.extend(input.v.iter().rev().copied().filter(|&d| !on_sub(d)));
+        let v_on_sub = |v: VNode| match v {
+            VNode::D(d) => on_sub(d),
+            VNode::R(r) => lc
+                .sub_dependants
+                .contains(&self.radius_bonds[self.r_nodes[r].bond].g_node),
+        };
+        out.v.extend(input.v.iter().rev().copied().filter(|&v| !v_on_sub(v)));
         out.d.extend(input.d.iter().rev().copied().filter(|&d| !on_sub(d)));
         while let Some(size) = sizes.pop() {
             let to_g = self.equal_size_defining(size).is_none_or(|d| {

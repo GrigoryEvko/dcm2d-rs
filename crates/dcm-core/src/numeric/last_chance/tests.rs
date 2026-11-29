@@ -72,7 +72,7 @@ fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
     assert_eq!(lc.dimensions.len(), 2);
-    assert!(lc.dimensions.contains(&d1) && lc.dimensions.contains(&d2));
+    assert!(lc.dimensions.contains(&VNode::D(d1)) && lc.dimensions.contains(&VNode::D(d2)));
     assert_eq!((lc.collects, lc.stacked), (1, 1));
     assert!(lc.added && !lc.artificial_support);
     assert_eq!(lc.flagged_g.len(), 3);
@@ -183,7 +183,7 @@ fn a_bond_that_points_away_from_the_root_adds_no_support() {
     assert_eq!(lc.members, [c]);
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
-    assert!(!lc.dimensions.contains(&d));
+    assert!(!lc.dimensions.contains(&VNode::D(d)));
 }
 
 #[test]
@@ -426,7 +426,7 @@ fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
     s.g_nodes[e].s_status = [13; 3];
     let under = run(&s);
     assert_eq!(under.g, [c, e]);
-    assert_eq!(under.v, [d]);
+    assert_eq!(under.v, [VNode::D(d)]);
     assert!(under.fixed.is_empty() && under.d.is_empty());
 }
 
@@ -488,16 +488,62 @@ fn constrain_circle_radii_of_a_circle_stops() {
     let _ = s.lc_constrain_circle_radii(&stacks);
 }
 
+/// A circle with a radius: the system, the circle, and its r node.
+fn circle_with_radius() -> (System<TestApp>, Id<GNode>, Id<RNode>) {
+    let mut s = system();
+    let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
+    s.app.dimensions.insert(8, (DType::Radius, 2.0));
+    let r = s.add_r(AppPtr::from_addr(8), c).expect("add_r gives a node");
+    s.app.take_log();
+    (s, c, r)
+}
+
+/// The active radius bond of a member puts its r node onto the stack of the v nodes (+5800) with the flag, one time.
+#[test]
+fn the_radius_bond_of_a_member_stacks_its_r_node() {
+    let (s, c, r) = circle_with_radius();
+    assert_eq!(s.g_nodes[c].radius_bond_counts.0[0], 1);
+    let mut lc = LastChance::new(c);
+    assert!(s.lc_stack_immediate_supports(s.main, c, &mut lc));
+    assert_eq!(lc.dimensions, [VNode::R(r)]);
+    assert!(lc.added && lc.flagged_r == [r] && lc.renormalised.is_empty());
+    assert!(s.lc_stack_immediate_supports(s.main, c, &mut lc));
+    assert_eq!(lc.dimensions, [VNode::R(r)]);
+}
+
+/// With the byte +147 (the byte +21769 of the subdiagram), `r_hit` puts the r node onto the v stack with the flag A.
+/// Without the byte, the v stack stays empty.
+#[test]
+fn r_hit_with_the_byte_147_pushes_the_r_node_onto_the_v_stack() {
+    let (s, c, r) = circle_with_radius();
+    for towards in [false, true] {
+        let mut lc = LastChance::new(c);
+        lc.members.push(c);
+        lc.flagged_g.push(c);
+        lc.flag_21769 = towards;
+        let mut stacks = LcStacks::copy_of(&lc);
+        let mut flags = LcFlags::of(&stacks);
+        assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+        let expected: &[VNode] = if towards { &[VNode::R(r)] } else { &[] };
+        assert_eq!(stacks.v, expected);
+        assert_eq!(flags.a_v(VNode::R(r)), towards);
+        // `build` and `process` keep the r node of the member.
+        let built = s.lc_build(&lc, &stacks);
+        assert_eq!(built.v, expected);
+        assert_eq!(s.lc_process(&built, &flags).v, expected);
+    }
+}
+
 #[test]
 fn the_copies_of_the_stacks_have_the_reverse_order_and_the_flag_a() {
     let (s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
     lc.members.extend([a, c]);
     lc.fixed.push(b);
-    lc.dimensions.extend([d1, d2]);
+    lc.dimensions.extend([VNode::D(d1), VNode::D(d2)]);
     let stacks = LcStacks::copy_of(&lc);
     assert_eq!(stacks.g, [c, a]);
-    assert_eq!(stacks.v, [d2, d1]);
+    assert_eq!(stacks.v, [VNode::D(d2), VNode::D(d1)]);
     assert_eq!(stacks.fixed, [b]);
     let flags = LcFlags::of(&stacks);
     assert!([a, b, c].iter().all(|g| flags.a_g.contains(g)));
@@ -560,7 +606,7 @@ fn o4_stacks(nodes: [Id<GNode>; 4], d: [Id<DNode>; 3]) -> (LastChance, LcStacks)
     lc.flagged_g.push(c);
     let stacks = LcStacks {
         g: vec![c, e],
-        v: d.to_vec(),
+        v: d.map(VNode::D).to_vec(),
         d: Vec::new(),
         fixed: vec![a, b],
     };
@@ -574,7 +620,7 @@ fn build_gives_the_reversed_copies_when_each_node_has_a_dependency() {
     let out = s.lc_build(&lc, &stacks);
     // The query walk from e finds the member c through the d node that points to c.
     assert_eq!(out.g, [e, c]);
-    assert_eq!(out.v, [d3, d2, d1]);
+    assert_eq!(out.v, [d3, d2, d1].map(VNode::D));
     assert!(out.d.is_empty());
     assert_eq!(out.fixed, [b, a]);
     assert!(lc.sub_dependants.is_empty());
@@ -605,7 +651,7 @@ fn process_gives_the_reversed_copies_of_the_stacks_of_build() {
     let (_, stacks) = o4_stacks(nodes, d);
     let records = s.lc_process(&stacks, &LcFlags::of(&stacks));
     assert_eq!(records.g, [e, c]);
-    assert_eq!(records.v, [d3, d2, d1]);
+    assert_eq!(records.v, [d3, d2, d1].map(VNode::D));
     assert_eq!(records.fixed, [b, a]);
 }
 
@@ -655,7 +701,7 @@ fn the_arrays_of_the_subdiagram_get_the_items_from_the_top_of_the_stacks() {
     let mut lc = LastChance::new(c);
     let records = LcRecords {
         g: vec![a, c],
-        v: vec![d1, d2],
+        v: vec![VNode::D(d1), VNode::D(d2)],
         fixed: vec![b],
     };
     System::<TestApp>::lc_initialise_arrays(&mut lc, &records);
@@ -743,7 +789,7 @@ fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
         &mut lc,
         &LcRecords {
             g: vec![c],
-            v: vec![d1, d2],
+            v: vec![VNode::D(d1), VNode::D(d2)],
             fixed: vec![a, b],
         },
     );

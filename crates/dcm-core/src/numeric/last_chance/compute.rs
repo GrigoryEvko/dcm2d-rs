@@ -55,7 +55,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member with a cf list, for an r node record, for a circle root of step 2 and step 3, for an active dependee of
+    /// For a member with a cf list, for a circle root of step 2 and step 3, for an active dependee of
     /// `lc_not_resolvable`, for the result 0 of the compute (the loop of the removed components), and at the slot 107
     /// (`satisfied`) of the v records after a solve: task N.6, part b. Also where the compute panics.
     pub(crate) fn lc_compute(
@@ -79,13 +79,8 @@ impl<F: Application> System<F> {
         }
         lc.v_stack = lc.sub.v.iter().map(|r| r.node).collect();
         for &v in &lc.v_stack {
-            let VNode::D(d) = v else {
-                not_ported(
-                    "slot 65 (actual_d_node) of an r node record in the compute of the last chance",
-                    0x67_87c1,
-                    "N.6 (part b)",
-                )
-            };
+            // Slot 65 (`actual_d_node`) of an r node gives null (0xb85430), thus an r node record has no circle root.
+            let VNode::D(d) = v else { continue };
             let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
             if self.d_nodes[d].kind.0 == TYPE_7 && self.d_ends(d).into_iter().any(circle) {
                 not_ported(

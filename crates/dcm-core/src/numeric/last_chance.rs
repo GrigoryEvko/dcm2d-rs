@@ -40,7 +40,7 @@ use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RNode, VNode};
 use crate::system::{Partition, System};
 
 /// The node status `RESOLVED` (11)
@@ -99,8 +99,8 @@ pub struct LastChance {
     pub members: Vec<Id<GNode>>,
     /// The fixed supports (the stack +4744)
     pub fixed: Vec<Id<GNode>>,
-    /// The d nodes (the stack +5800)
-    pub dimensions: Vec<Id<DNode>>,
+    /// The v nodes (the stack +5800): the d nodes that are not renormalised, and the r nodes of the radius bonds
+    pub dimensions: Vec<VNode>,
     /// The renormalised d nodes (the stack +6856): `DCM2_v_node::lc_stack_as_support` (0x66d580) pushes slot 65
     /// (`actual_d_node`) of a renormalised d node there, not onto the stack +5800
     pub renormalised: Vec<Id<DNode>>,
@@ -156,6 +156,8 @@ pub struct LastChance {
     /// the subdiagram does not solve, and that `DCM2_lc_sub_dependants::compute` (0x673760) computes after the
     /// solve. Each node of the stack has the flag +1056 of the object, and no other node has it.
     pub sub_dependants: Vec<Id<GNode>>,
+    /// The r nodes with the flag of the auto-reset flag +17416
+    pub flagged_r: Vec<Id<RNode>>,
 }
 
 impl LastChance {
@@ -189,6 +191,7 @@ impl LastChance {
             flag_21769: false,
             flag_21770: false,
             sub_dependants: Vec::new(),
+            flagged_r: Vec::new(),
         }
     }
 
@@ -221,10 +224,14 @@ pub(super) trait SupportArg {
     fn flag_g(&mut self, g: Id<GNode>);
     /// The flag (+0) on `d`
     fn flag_d(&mut self, d: Id<DNode>);
+    /// `true` if `r` has the flag (+0)
+    fn r_flagged(&self, r: Id<RNode>) -> bool;
+    /// The flag (+0) on `r`
+    fn flag_r(&mut self, r: Id<RNode>);
     /// A push onto the stack of the members (+8)
     fn push_member(&mut self, g: Id<GNode>);
-    /// A push onto the stack of the d nodes (+16)
-    fn push_dimension(&mut self, d: Id<DNode>);
+    /// A push onto the stack of the v nodes (+16)
+    fn push_dimension(&mut self, v: VNode);
     /// A push onto the stack of the renormalised d nodes (+24)
     fn push_renormalised(&mut self, d: Id<DNode>);
     /// A push onto the stack of the fixed supports (+32), and the byte at the pointer +64 with `af`
@@ -251,11 +258,17 @@ impl SupportArg for LastChance {
     fn flag_d(&mut self, d: Id<DNode>) {
         self.flagged_d.push(d);
     }
+    fn r_flagged(&self, r: Id<RNode>) -> bool {
+        self.flagged_r.contains(&r)
+    }
+    fn flag_r(&mut self, r: Id<RNode>) {
+        self.flagged_r.push(r);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.members.push(g);
     }
-    fn push_dimension(&mut self, d: Id<DNode>) {
-        self.dimensions.push(d);
+    fn push_dimension(&mut self, v: VNode) {
+        self.dimensions.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
         self.renormalised.push(d);
@@ -301,11 +314,17 @@ impl SupportArg for FixedSupportArg<'_> {
     fn flag_d(&mut self, d: Id<DNode>) {
         self.flags.a_d.insert(d);
     }
+    fn r_flagged(&self, r: Id<RNode>) -> bool {
+        self.flags.a_r.contains(&r)
+    }
+    fn flag_r(&mut self, r: Id<RNode>) {
+        self.flags.a_r.insert(r);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.stacks.g.push(g);
     }
-    fn push_dimension(&mut self, d: Id<DNode>) {
-        self.stacks.v.push(d);
+    fn push_dimension(&mut self, v: VNode) {
+        self.stacks.v.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
         self.stacks.d.push(d);
@@ -705,7 +724,7 @@ impl<F: Application> System<F> {
     fn lc_initialise_arrays(lc: &mut LastChance, records: &LcRecords) {
         let s = &mut lc.sub;
         s.g = records.g.iter().rev().map(|&g| NumericG::new(g)).collect();
-        s.v = (records.v.iter().rev()).map(|&d| NumericV::new(VNode::D(d))).collect();
+        s.v = records.v.iter().rev().map(|&v| NumericV::new(v)).collect();
         s.fixed = records.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
     }
 
@@ -1141,14 +1160,15 @@ impl<F: Application> System<F> {
     /// and its d node is not inside a set (slot 263, `within_set`) or its first bond is passive. Each other bond
     /// calls slot 120 of the d node (`lc_stack_as_support`) and slot 220 of the other end, and a `false` gives
     /// `false`. Then the variable of the d node (`variable_g`) adds its supports, but a d node with a variable stops
-    /// in slot 120. The constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
+    /// in slot 120. Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]). The
+    /// constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
     ///
     /// A renormalised d node has the same slot 263 (`DCM2_d_node::within_set`, 0x400a40) and slot 120 (0x674d90) as
     /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it.
     ///
     /// # Panics
     ///
-    /// For a node of a different class, an equal size, a drag partner, a radius bond (task N.6, part b), and where
+    /// For a node of a different class, an equal size, a drag partner (task N.6, part b), and where
     /// the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         self.lc_plain(g, "lc_stack_immediate_supports of a node class", 0x67_4a10);
@@ -1184,14 +1204,45 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if node.radius_bond_counts.0[0] > 0 {
-            not_ported(
-                "the radius bonds of lc_stack_immediate_supports",
-                0x67_4ad0,
-                "N.6 (part b)",
-            );
-        }
+        self.lc_stack_radius_supports(g, lc);
         true
+    }
+
+    /// The radius bonds of `lc_stack_immediate_supports` (slot 219, 0x674ad0 thru 0x674c4f): for the first bonds
+    /// of the list +176 (the count +16, thus the active bonds), from the head, the r node goes onto the stack of the
+    /// v nodes (+16) with the flag, and the byte `added` becomes `true`. O(r) in the radius bonds.
+    ///
+    /// Slot 120 of the four r node classes of the port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`,
+    /// and `DCM2_renormalise_r_node`) is the base `DCM2_v_node::lc_stack_as_support` (0x66d820), and slot 119 is the
+    /// base `ok_for_last_chance_subdiag` (0x66d390, gives 1), read from the vtables of the file. Thus the original
+    /// takes the inline path:
+    ///
+    /// 1. The variable of the r node (+128) with the dword +52 = 1 calls slot 220 of its g node. The port makes no
+    ///    variable of an r node (`DCM_add_vr`, task B.2), thus this step does not occur.
+    /// 2. An r node with no flag goes to the part 0x66d580. Slot 82 (`renormalised`) gives 0 for the r node classes
+    ///    other than `DCM2_renormalise_r_node` (0x93dec0 gives 1), but slot 7 (`an_r_node`, 0xb85550) asks slot 68
+    ///    (`actual_r_node`, 0x93de10, the node itself), thus each r node goes onto the stack +16, not onto +24.
+    ///    Slot 122 (`is_a_minimum`, 0x287540) gives 0 for each r node class.
+    ///
+    /// The result of the part 0x66d580 is 1, thus the radius bonds do not give `false`.
+    fn lc_stack_radius_supports<A: SupportArg>(&self, g: Id<GNode>, lc: &mut A) {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return;
+        };
+        let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(count)
+        {
+            let r = self.radius_bonds[h].r_node;
+            if lc.r_flagged(r) {
+                continue;
+            }
+            lc.push_dimension(VNode::R(r));
+            lc.set_added();
+            lc.flag_r(r);
+        }
     }
 
     /// `DCM2_d_node::lc_stack_as_support(arg)` (slot 120, 0x674d90) of a plain d node, with
@@ -1230,7 +1281,7 @@ impl<F: Application> System<F> {
             if self.d_directed(d) {
                 lc.push_renormalised(d);
             } else {
-                lc.push_dimension(d);
+                lc.push_dimension(VNode::D(d));
             }
             lc.set_added();
             lc.flag_d(d);
