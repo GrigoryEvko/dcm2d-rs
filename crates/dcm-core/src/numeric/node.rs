@@ -334,9 +334,10 @@ impl<F: Application> System<F> {
     /// The node calls `DCM2_subdiagram::compute(normal, propagation, false, true)`. Then:
     ///
     /// - For the results 2 and 3: [`Self::numerical_restore_graph`] (slot 186). With `incremental`, the node gets
-    ///   the incremental mark ([`Self::mark_incremental`]) if the solve modified the members (+178), if a member has
-    ///   the mark, or if a member is dragged (`being_dragged_directly(false)`). No v record of the slice is an e node,
-    ///   thus `invalidate_incremental` does not occur. The result is `true`.
+    ///   the incremental mark ([`Self::mark_incremental`]) if the solve modified the members (+178), if a fixed record
+    ///   (the array +88) has the mark or is dragged (`being_dragged_directly(false)`), or if a member (the array +56)
+    ///   is a regenerated parametric (`a_regenerated_parametric(false)`). No v record of the slice is an e node, thus
+    ///   `invalidate_incremental` does not occur. The result is `true`.
     /// - For the result 1: with `incremental`, `invalidate_incremental`. The byte +2813 of the partition becomes 0, and
     ///   `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]) runs. The result is `true`.
     /// - For the result 0: the worst t status 0 and the solve statistic 8 for the apply states 2, 5 to 9, 12, and 13,
@@ -344,7 +345,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric member, and for the panics of the compute.
+    /// For a conic member (`a_regenerated_parametric`, task B.3), and for the panics of the compute.
     pub fn numerical_g_node_compute(
         &mut self,
         p: Id<Partition>,
@@ -394,7 +395,8 @@ impl<F: Application> System<F> {
             if s.modified {
                 self.mark_incremental(g);
             }
-            for r in &s.g {
+            // The fixed records (+80, +88), not the members.
+            for r in &s.fixed {
                 if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
                     break;
                 }
@@ -402,10 +404,22 @@ impl<F: Application> System<F> {
                     self.mark_incremental(g);
                 }
             }
+            // The members (+48, +56) again: a regenerated parametric gives the incremental mark, until the node has it.
+            // With this mark, 6 CAD models of the baseline diverge and 2 agree (3 of the 6 at the erase order of the
+            // delete). Thus a regenerated parametric member stops until the cause is found.
             assert!(
-                s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
-                "the regenerated parametrics of DCM2_numerical_g_node::compute (0x35ed80) are not in the slice"
+                !s.g.iter().any(|r| self.a_regenerated_parametric(r.node, false)),
+                "the incremental mark of a regenerated parametric member in DCM2_numerical_g_node::compute (0x35ed80) \
+                 diverges after the compute: task B.3"
             );
+            for r in &s.g {
+                if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
+                    break;
+                }
+                if self.a_regenerated_parametric(r.node, false) {
+                    self.mark_incremental(g);
+                }
+            }
         }
         self.g_nodes[g].subdiagram = Some(Box::new(s));
         true

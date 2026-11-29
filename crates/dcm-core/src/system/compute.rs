@@ -1829,14 +1829,16 @@ impl<F: Application> System<F> {
     ///
     /// The walk starts at the head of `resolved_list` and follows the next pointers until it is at the head again.
     /// Before each node, it does the abort test. A node that fails makes +2813 0, and the walk continues. A node
-    /// that succeeds gets the walk flag of a `DCM2_auto_reset_flag`, which the destructor clears at the end. No code
-    /// of the slice reads that flag, thus the port keeps no flag. At the end, +2721 becomes 1, also after an abort.
+    /// that succeeds gets the flag of a `DCM2_auto_reset_flag` (+3112, [`Partition::computed`]), which the destructor
+    /// clears at the end. `computed_already` (0x603ad0) reads it in the last chance. At the end, +2721 becomes 1,
+    /// also after an abort.
     ///
     /// First, `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]). At the end,
     /// also after an abort, `store_conic_and_spline_positions_list` on the three g lists if the global data has a
     /// spline or a conic ([`Self::store_conic_and_spline_positions`], measured in the CAD model of the seed 11172).
     fn do_the_compute(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool) -> bool {
         let list = self.partitions[p].resolved;
+        self.partitions[p].computed = Some(std::collections::BTreeSet::new());
         self.passify_transient_bonds_of_list(list);
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, list);
         let mut complete = true;
@@ -1845,13 +1847,28 @@ impl<F: Application> System<F> {
                 complete = false;
                 break;
             }
-            if !self.compute_node(p, g, !jiggled, incremental, false) {
+            if self.compute_node(p, g, !jiggled, incremental, false) {
+                self.mark_computed(p, g, true);
+            } else {
                 self.partitions[p].compute_complete = false;
             }
         }
         self.partitions[p].walked = true;
         self.store_conic_and_spline_positions(p);
+        self.partitions[p].computed = None;
         complete
+    }
+
+    /// The flag of the computed nodes (+3112 of the partition, [`Partition::computed`]) on `g` (`set` is `true`) or
+    /// off `g`. Out of the walks that make the flag, the original reads null; the port then does nothing. O(log n).
+    pub(crate) fn mark_computed(&mut self, p: Id<Partition>, g: Id<GNode>, set: bool) {
+        if let Some(computed) = self.partitions[p].computed.as_mut() {
+            if set {
+                computed.insert(g);
+            } else {
+                computed.remove(&g);
+            }
+        }
     }
 
     /// Reset the geometry of a node for a compute: `DCM2_g_node::reset_geometry_for_compute` (0x5918a0).

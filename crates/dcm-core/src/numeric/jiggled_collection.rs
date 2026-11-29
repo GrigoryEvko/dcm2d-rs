@@ -11,8 +11,15 @@
 //! in the destructor. The destructor resets the node (slot 241) and calls `solve_equivalences` again. The second
 //! list of the destructor (slot 312) is empty.
 //!
-//! The bits of the jiggle transform, the identical and the concentric paths of `solve_equivalences`, and the jiggle of
-//! a frozen neighbour are from reading only.
+//! The bits of the jiggle transform and the jiggle of a frozen neighbour are from reading only.
+//!
+//! # The census of `solve_equivalences` (task NS.3, `gdb`)
+//!
+//! In 35 CAD models of the profile `cad` (for example the seeds 6471, 3251, 11022, and 233), the sequence of the
+//! calls of `solve_equivalences` and of the `DCM2_gm_make_*` functions in them agrees with the port up to the first
+//! stop of the port: `DCM2_gm_make_identical` of circles and lines, `DCM2_gm_make_concentric` of points and circles,
+//! and four `DCM2_gm_make_parallel` of lines in the seed 233. No model of the census calls `DCM2_gm_make_perpendicular`
+//! or one of the radius functions, thus these paths are from reading only.
 
 use dcm_frustum::app::Application;
 
@@ -29,9 +36,15 @@ const COUNTER_FACTOR: f64 = 0.1;
 /// The counter wraps to 1 when it gets to this value (`cmp eax, 0Bh` at 0x760cf0)
 const COUNTER_LIMIT: i32 = 11;
 
-/// Stop with a named panic for a path of the original that the port does not have.
-fn not_in_slice(function: &str, address: u32) -> ! {
-    panic!("{function} ({address:#x}) is not in the slice")
+/// `DCM2_numeric_g::comp(c)` (0x74d390): the column (+16) of the component `c`, or of the component 0 if `c` is not
+/// a component (less than 0, or not less than the count +48). O(1).
+///
+/// # Panics
+///
+/// For a record with no component: the original reads the null array.
+fn column(r: &NumericG, c: i32) -> i32 {
+    let k = usize::try_from(c).ok().filter(|&k| k < r.columns.len()).unwrap_or(0);
+    r.columns[k]
 }
 
 /// The data of a `DCM2_jiggled_collection` that the port keeps: the counter and the jiggled nodes.
@@ -112,16 +125,21 @@ impl<F: Application> System<F> {
     ///    record.
     /// 2. If `g` is a concentric geometry (the types 0, 2, 3, 12, and 17), h has its concentric class (+152), and
     ///    the components 0 and 1 have the same columns: `DCM2_gm_make_concentric(h, g)` ([`Self::make_concentric`]).
-    /// 3. If h has an angle component and `g` is an angular geometry: `DCM2_gm_make_parallel` or
-    ///    `DCM2_gm_make_perpendicular`.
-    /// 4. A circle `g` (the types 2 and 12): `DCM2_gm_make_radii_equal`. An ellipse (type 3): the major and minor
-    ///    radii.
+    /// 3. If h has an angle component (`angle_component` ≥ 0) and `g` is an angular geometry: with the parallel class
+    ///    of `g` (`DCM2_g_node::parallel`) and the same column of the two angle components,
+    ///    `DCM2_gm_make_parallel(h, g)`. Else, with the perpendicular classes and the same angle columns,
+    ///    `DCM2_gm_make_perpendicular(h, g)`.
+    /// 4. A circle `g` (the types 2 and 12) with the equal radius class of h (`equal_radius(h, false)`) and the same
+    ///    column of the component 2: `DCM2_gm_make_radii_equal(h, g)`. An ellipse `g` (type 3): the same steps for
+    ///    the major radius (`equal_major_radius`, component 3) and the minor radius (`equal_minor_radius`, component
+    ///    4).
     ///
-    /// The columns are the columns of the records (`DCM2_numeric_g::comp`).
+    /// The columns are `DCM2_numeric_g::comp(c)` (0x74d390): the column of the component `c`, or of the component 0
+    /// for a number that is not a component.
     ///
     /// # Panics
     ///
-    /// If `g` has no record, and for the steps 3 and 4, which are not in the port.
+    /// If `g` has no record, if a record has no component, and for the panics of the geometry functions.
     pub fn solve_equivalences(&mut self, s: &Subdiagram, g: Id<GNode>) {
         let record = |x: Id<GNode>| -> &NumericG {
             s.g.iter()
@@ -131,8 +149,7 @@ impl<F: Application> System<F> {
         };
         let own = record(g).clone();
         let kind = self.geometry(g).kind.0;
-        // The angle component of `g` (v28, 0x760733) goes only into step 3.
-        let _ = self.subdiagram_angle_component(s, g);
+        let own_angle = self.subdiagram_angle_component(s, g);
         let count = if self.g_nodes[g].fixed == FixedState::FROZEN {
             s.g.len() + s.fixed.len()
         } else {
@@ -143,30 +160,36 @@ impl<F: Application> System<F> {
             if h == g || self.geometry(h).is_not_geometry() {
                 continue;
             }
-            let theirs = record(h);
+            let theirs = record(h).clone();
+            let same = |c: i32, d: i32| column(&own, c) == column(&theirs, d);
             let class = self.g_nodes[g].identity_class;
-            if class > 0
-                && class == self.g_nodes[h].identity_class
-                && (0..own.columns.len()).all(|c| theirs.columns[c] == own.columns[c])
-            {
+            let n = i32::try_from(own.columns.len()).unwrap_or(i32::MAX);
+            if class > 0 && class == self.g_nodes[h].identity_class && (0..n).all(|c| same(c, c)) {
                 self.gm_make_identical(h, g);
                 continue;
             }
-            if a_concentric_type(kind)
-                && self.concentric(g, h)
-                && own.columns[0] == theirs.columns[0]
-                && own.columns[1] == theirs.columns[1]
-            {
+            if a_concentric_type(kind) && self.concentric(g, h) && same(0, 0) && same(1, 1) {
                 self.make_concentric(h, g);
             }
-            if self.subdiagram_angle_component(s, h) >= 0 && self.an_angular_geometry(g) {
-                not_in_slice(
-                    "the parallel and perpendicular equivalences of solve_equivalences",
-                    0x76_08f5,
-                );
+            let angle = self.subdiagram_angle_component(s, h);
+            if angle >= 0 && self.an_angular_geometry(g) {
+                if self.same_parallel_class(g, h) && same(own_angle, angle) {
+                    self.gm_make_parallel(h, g);
+                } else if self.perpendicular_classes(g, h) && same(own_angle, angle) {
+                    self.gm_make_perpendicular(h, g);
+                }
             }
-            if matches!(kind, 2 | 3 | 12) {
-                not_in_slice("the equal radius equivalences of solve_equivalences", 0x76_0858);
+            match kind {
+                2 | 12 if self.equal_radius_classes(g, h) && same(2, 2) => self.make_radii_equal(h, g),
+                3 => {
+                    if self.equal_major_radius(g, h) && same(3, 3) {
+                        self.gm_make_ellipse_radii_equal(h, g, false);
+                    }
+                    if self.equal_minor_radius(g, h) && same(4, 4) {
+                        self.gm_make_ellipse_radii_equal(h, g, true);
+                    }
+                }
+                _ => {}
             }
         }
     }
@@ -297,19 +320,47 @@ mod tests {
         assert_eq!(s.bond_geometry(p4).value(&view), before);
     }
 
-    /// A jiggled line with a member that has an angle component asks the parallel equivalence, which is not in
-    /// the port.
+    /// A member line with the parallel class and the angle column of the jiggled line turns parallel to it
+    /// (`DCM2_gm_make_parallel`). With the perpendicular class, it turns perpendicular. Without the same angle column,
+    /// it does not move.
     #[test]
-    fn the_parallel_equivalence_is_not_in_the_port() {
-        let (mut s, sub) = processed();
+    fn a_parallel_or_perpendicular_member_follows_the_jiggled_line() {
+        let (mut s, mut sub) = processed();
         let l1 = sub
             .fixed
             .iter()
             .map(|r| r.node)
             .find(|&g| s.geometry(g).kind.0 == 1)
             .expect("the fixed line 1");
+        let i2 = sub
+            .g
+            .iter()
+            .position(|r| s.geometry(r.node).kind.0 == 1)
+            .expect("the member line 2");
+        let l2 = sub.g[i2].node;
+        let a1 = usize::try_from(s.subdiagram_angle_component(&sub, l1)).expect("an angle component");
+        let a2 = usize::try_from(s.subdiagram_angle_component(&sub, l2)).expect("an angle component");
+        let fixed_column = sub.fixed.iter().find(|r| r.node == l1).expect("l1").columns[a1];
+        let direction = |s: &System<crate::system::test_app::TestApp>, g: Id<GNode>| {
+            let view = s.bond_globals().view;
+            s.bond_geometry(g).direction(&view)
+        };
+        // Another angle column: no move.
+        s.g_nodes[l1].classes[0] = 3;
+        s.g_nodes[l2].classes[0] = 3;
+        let start = direction(&s, l2);
         let mut collection = JiggledCollection::new();
-        let jiggle = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.jiggle(&sub, &mut collection, l1)));
-        assert!(jiggle.is_err());
+        s.jiggle(&sub, &mut collection, l1);
+        assert_eq!(direction(&s, l2), start);
+        // The same angle column: parallel.
+        sub.g[i2].columns[a2] = fixed_column;
+        s.jiggle(&sub, &mut collection, l1);
+        assert!(direction(&s, l1).cross(direction(&s, l2)).abs() < 1.0e-12);
+        // The perpendicular classes: perpendicular.
+        s.g_nodes[l2].classes[0] = -3;
+        s.jiggle(&sub, &mut collection, l1);
+        assert!(direction(&s, l1).dot(direction(&s, l2)).abs() < 1.0e-12);
+        s.reset_jiggled_collection(&sub, &mut collection);
+        assert!(collection.jiggled.is_empty());
     }
 }

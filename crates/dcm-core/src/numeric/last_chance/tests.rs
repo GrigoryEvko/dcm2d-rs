@@ -14,6 +14,16 @@ use crate::system::test_app::{Shape, TestApp};
 /// The node status `FIXED` (1)
 const FIXED: i32 = 1;
 
+/// The v stack item of the d node `d`.
+const fn vd(d: Id<DNode>) -> VRecord {
+    VRecord::V(VNode::D(d))
+}
+
+/// The v stack item of the r node `r`.
+const fn vr(r: Id<RNode>) -> VRecord {
+    VRecord::V(VNode::R(r))
+}
+
 /// A system with the state 4.
 fn system() -> System<TestApp> {
     let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
@@ -45,7 +55,7 @@ fn fix(s: &mut System<TestApp>, g: Id<GNode>) {
 }
 
 /// The first collect of `lc` in the main partition, with the argument byte +25 (`build`) of the first `execute`.
-fn collect(s: &System<TestApp>, lc: &mut LastChance) -> bool {
+fn collect(s: &mut System<TestApp>, lc: &mut LastChance) -> bool {
     s.lc_collect(s.main, lc, true, false, &mut LcReturn::default())
 }
 
@@ -65,14 +75,14 @@ fn o4() -> (System<TestApp>, [Id<GNode>; 3], [Id<DNode>; 2]) {
 
 #[test]
 fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
-    let (s, [a, b, c], [d1, d2]) = o4();
+    let (mut s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
-    assert!(!collect(&s, &mut lc));
+    assert!(!collect(&mut s, &mut lc));
     assert_eq!(lc.members, [c]);
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
     assert_eq!(lc.dimensions.len(), 2);
-    assert!(lc.dimensions.contains(&VNode::D(d1)) && lc.dimensions.contains(&VNode::D(d2)));
+    assert!(lc.dimensions.contains(&vd(d1)) && lc.dimensions.contains(&vd(d2)));
     assert_eq!((lc.collects, lc.stacked), (1, 1));
     assert!(lc.added && !lc.artificial_support);
     assert_eq!(lc.flagged_g.len(), 3);
@@ -85,9 +95,9 @@ fn the_collect_of_a_minimum_d_node_writes_the_drag_mode_1() {
     let (mut s, [.., c], [d1, _]) = o4();
     s.minimum_d_nodes.insert(d1);
     let mut lc = LastChance::new(c);
-    assert!(!collect(&s, &mut lc));
+    assert!(!collect(&mut s, &mut lc));
     assert_eq!(lc.drag_mode, 1);
-    assert!(lc.dimensions.contains(&VNode::D(d1)));
+    assert!(lc.dimensions.contains(&vd(d1)));
 }
 
 #[test]
@@ -161,7 +171,7 @@ fn a_free_resolved_support_is_illegal_and_stops_the_collect() {
     let e = add(&mut s, 5, Shape::Point([2.0, 2.0]));
     distance(&mut s, 12, e, c);
     let mut lc = LastChance::new(c);
-    assert!(!collect(&s, &mut lc));
+    assert!(!collect(&mut s, &mut lc));
     assert!(!lc.members.contains(&e) && !lc.fixed.contains(&e));
     assert!(s.lc_illegal_support(e));
     // A fixed node is a legal support. A free node with the status 6 or 13 is illegal or legal by its status.
@@ -181,26 +191,42 @@ fn a_bond_that_points_away_from_the_root_adds_no_support() {
     let d = distance(&mut s, 12, c, e);
     assert_eq!(s.d_towards_this(s.d_nodes[d].bonds[0]), -1);
     let mut lc = LastChance::new(c);
-    assert!(!collect(&s, &mut lc));
+    assert!(!collect(&mut s, &mut lc));
     assert_eq!(lc.members, [c]);
     assert_eq!(lc.fixed.len(), 2);
     assert!(lc.fixed.contains(&a) && lc.fixed.contains(&b));
-    assert!(!lc.dimensions.contains(&VNode::D(d)));
+    assert!(!lc.dimensions.contains(&vd(d)));
 }
 
+/// A symmetric pair root (0x670b30) enters the node of each support, and the node of the first support becomes the
+/// seed. With no support, the result is `true` and nothing enters.
 #[test]
-#[should_panic(expected = "DCM2_symmetric_pair::enter_lc_subdiag (0x670b30) comes with task N.6")]
-fn a_root_of_a_different_class_stops() {
-    let (mut s, [a, _, c], _) = o4();
-    s.g_nodes[c].symmetric_pair = Some(Box::new(crate::system::symmetric_pair::SymmetricPairData {
+fn a_symmetric_pair_root_enters_the_nodes_of_its_supports() {
+    let (mut s, [a, _, c], [d1, _]) = o4();
+    let pair = crate::system::symmetric_pair::SymmetricPairData {
         supports: Vec::new(),
         star: a,
         equal_radius: None,
         between: false,
         line_three: false,
+    };
+    let root = add(&mut s, 9, Shape::Point([5.0, 5.0]));
+    s.g_nodes[root].symmetric_pair = Some(Box::new(pair.clone()));
+    let mut lc = LastChance::new(root);
+    assert!(s.enter_lc_subdiag(root, &mut lc, true));
+    assert!(lc.members.is_empty());
+    let on_c = s.d_nodes[d1]
+        .bonds
+        .into_iter()
+        .find(|&h| s.bonds[h].g_node == c)
+        .unwrap();
+    s.g_nodes[root].symmetric_pair = Some(Box::new(crate::system::symmetric_pair::SymmetricPairData {
+        supports: vec![on_c],
+        ..pair
     }));
-    let mut lc = LastChance::new(c);
-    let _ = s.enter_lc_subdiag(c, &mut lc, true);
+    let mut lc = LastChance::new(root);
+    assert!(s.enter_lc_subdiag(root, &mut lc, true));
+    assert_eq!((lc.members, lc.sub.seed), (vec![c], c));
 }
 
 /// A dragged root whose bonds come from the fixed nodes a and b (`d_towards_this` gives 1) is not being dragged
@@ -338,7 +364,7 @@ fn add_internal_bonds_skips_the_one_point_marker_of_a_bowtie() {
 #[test]
 #[should_panic(expected = "DCM2_two_point_marker::enter_lc_subdiag (0x6711c0) comes with task N.6")]
 fn a_two_point_marker_root_stops() {
-    let (s, marker) = split_square_in_resolved();
+    let (mut s, marker) = split_square_in_resolved();
     let mut lc = LastChance::new(marker);
     let _ = s.enter_lc_subdiag(marker, &mut lc, true);
 }
@@ -365,7 +391,7 @@ fn o4_with_a_set_root() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
 
 #[test]
 fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
-    let (s, r, c) = o4_with_a_set_root();
+    let (mut s, r, c) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
     assert_eq!(lc.sub.seed, r);
     assert!(!lc.sub.single);
@@ -381,7 +407,7 @@ fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
 /// its two d nodes go onto the v stack, and the fixed ends a and b go onto the fixed stack.
 #[test]
 fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
-    let (s, r, c) = o4_with_a_set_root();
+    let (mut s, r, c) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
     assert!(s.enter_lc_subdiag(r, &mut lc, true));
     let mut stacks = LcStacks::copy_of(&lc);
@@ -405,7 +431,7 @@ fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
 
 #[test]
 fn add_dependants_does_not_follow_a_d_node_that_points_to_the_member() {
-    let (s, r, c) = o4_with_a_set_root();
+    let (mut s, r, c) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
     assert!(s.enter_lc_subdiag(r, &mut lc, true));
     let mut stacks = LcStacks::copy_of(&lc);
@@ -439,7 +465,7 @@ fn add_dependants_pushes_an_under_defined_dependant_and_its_d_node() {
     s.g_nodes[e].s_status = [13; 3];
     let under = run(&s);
     assert_eq!(under.g, [c, e]);
-    assert_eq!(under.v, [VNode::D(d)]);
+    assert_eq!(under.v, [vd(d)]);
     assert!(under.fixed.is_empty() && under.d.is_empty());
 }
 
@@ -557,10 +583,10 @@ fn the_radius_bond_of_a_member_stacks_its_r_node() {
     assert_eq!(s.g_nodes[c].radius_bond_counts.0[0], 1);
     let mut lc = LastChance::new(c);
     assert!(s.lc_stack_immediate_supports(s.main, c, &mut lc));
-    assert_eq!(lc.dimensions, [VNode::R(r)]);
+    assert_eq!(lc.dimensions, [vr(r)]);
     assert!(lc.added && lc.flagged_r == [r] && lc.renormalised.is_empty());
     assert!(s.lc_stack_immediate_supports(s.main, c, &mut lc));
-    assert_eq!(lc.dimensions, [VNode::R(r)]);
+    assert_eq!(lc.dimensions, [vr(r)]);
 }
 
 /// With the byte +147 (the byte +21769 of the subdiagram), `r_hit` puts the r node onto the v stack with the flag A.
@@ -576,9 +602,9 @@ fn r_hit_with_the_byte_147_pushes_the_r_node_onto_the_v_stack() {
         let mut stacks = LcStacks::copy_of(&lc);
         let mut flags = LcFlags::of(&stacks);
         assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
-        let expected: &[VNode] = if towards { &[VNode::R(r)] } else { &[] };
+        let expected: &[VRecord] = if towards { &[vr(r)] } else { &[] };
         assert_eq!(stacks.v, expected);
-        assert_eq!(flags.a_v(VNode::R(r)), towards);
+        assert_eq!(flags.a_v(vr(r)), towards);
         // `build` and `process` keep the r node of the member.
         let built = s.lc_build(&mut lc, &stacks);
         assert_eq!(built.v, expected);
@@ -592,10 +618,10 @@ fn the_copies_of_the_stacks_have_the_reverse_order_and_the_flag_a() {
     let mut lc = LastChance::new(c);
     lc.members.extend([a, c]);
     lc.fixed.push(b);
-    lc.dimensions.extend([VNode::D(d1), VNode::D(d2)]);
+    lc.dimensions.extend([vd(d1), vd(d2)]);
     let stacks = LcStacks::copy_of(&lc);
     assert_eq!(stacks.g, [c, a]);
-    assert_eq!(stacks.v, [VNode::D(d2), VNode::D(d1)]);
+    assert_eq!(stacks.v, [vd(d2), vd(d1)]);
     assert_eq!(stacks.fixed, [b]);
     let flags = LcFlags::of(&stacks);
     assert!([a, b, c].iter().all(|g| flags.a_g.contains(g)));
@@ -658,7 +684,7 @@ fn o4_stacks(nodes: [Id<GNode>; 4], d: [Id<DNode>; 3]) -> (LastChance, LcStacks)
     lc.flagged_g.push(c);
     let stacks = LcStacks {
         g: vec![c, e],
-        v: d.map(VNode::D).to_vec(),
+        v: d.map(vd).to_vec(),
         d: Vec::new(),
         fixed: vec![a, b],
     };
@@ -672,7 +698,7 @@ fn build_gives_the_reversed_copies_when_each_node_has_a_dependency() {
     let out = s.lc_build(&mut lc, &stacks);
     // The query walk from e finds the member c through the d node that points to c.
     assert_eq!(out.g, [e, c]);
-    assert_eq!(out.v, [d3, d2, d1].map(VNode::D));
+    assert_eq!(out.v, [d3, d2, d1].map(vd));
     assert!(out.d.is_empty());
     assert_eq!(out.fixed, [b, a]);
     assert!(lc.sub_dependants.is_empty());
@@ -688,7 +714,7 @@ fn build_puts_a_node_with_no_dependency_onto_the_sub_dependants() {
     let out = s.lc_build(&mut lc, &stacks);
     assert_eq!(lc.sub_dependants, [e]);
     assert_eq!(out.g, [c]);
-    assert_eq!(out.v, [d2, d1].map(VNode::D));
+    assert_eq!(out.v, [d2, d1].map(vd));
     assert_eq!(out.fixed, [b, a]);
 }
 
@@ -705,7 +731,7 @@ fn process_gives_the_reversed_copies_of_the_stacks_of_build() {
     let (_, stacks) = o4_stacks(nodes, d);
     let records = s.lc_process(&stacks, &LcFlags::of(&stacks));
     assert_eq!(records.g, [e, c]);
-    assert_eq!(records.v, [d3, d2, d1].map(VNode::D));
+    assert_eq!(records.v, [d3, d2, d1].map(vd));
     assert_eq!(records.fixed, [b, a]);
 }
 
@@ -755,7 +781,7 @@ fn the_arrays_of_the_subdiagram_get_the_items_from_the_top_of_the_stacks() {
     let mut lc = LastChance::new(c);
     let records = LcRecords {
         g: vec![a, c],
-        v: vec![VNode::D(d1), VNode::D(d2)],
+        v: vec![vd(d1), vd(d2)],
         fixed: vec![b],
     };
     System::<TestApp>::lc_initialise_arrays(&mut lc, &records);
@@ -823,7 +849,7 @@ fn flag_extra_of_a_split_marker_that_is_the_root() {
 fn activate_passive_and_passify_active_change_the_same_bonds() {
     let (mut s, [.., c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
-    lc.v_stack = vec![VNode::D(d1), VNode::D(d2)];
+    lc.v_stack = vec![vd(d1), vd(d2)];
     let codes = s.lc_activate_passive(&lc);
     // The first bond of each d node is passive, and the second one is active: the code 3.
     assert_eq!(codes.v, [(d2, 3), (d1, 3)]);
@@ -862,7 +888,7 @@ fn compute_o4_in_the_mode(mode: i32) -> i32 {
         &mut lc,
         &LcRecords {
             g: vec![c],
-            v: vec![VNode::D(d1), VNode::D(d2)],
+            v: vec![vd(d1), vd(d2)],
             fixed: vec![a, b],
         },
     );

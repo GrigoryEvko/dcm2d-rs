@@ -695,6 +695,19 @@ impl<F: Application> System<F> {
         }
         self.all_con_hn(g, caller, walk, next);
         self.all_con_hr(g, walk);
+        // The cf list (+344) of the node data (0x5df9b0): `v_hit` (slot 8), then `next` of the owner of each cf node.
+        // The e_hit of `DCM2_not_changed_data` (0x269b40) and of `DCM2_not_consistent_data` (0x269c50) writes the
+        // status of the e node (slot 30), and the walk goes on to its terms. The port has no step of the cf list.
+        let writes_statuses = matches!(walk.hits, Hits::NotChanged { .. } | Hits::NotConsistent(_));
+        assert!(
+            !writes_statuses
+                || !self
+                    .e_nodes
+                    .iter()
+                    .any(|(_, e)| e.terms.iter().any(|t| t.variable == g)),
+            "the cf list of a node with an e node term in the failure walk (DCM2_e_node::all_connected, 0x458b10, \
+             with e_hit 0x269b40 or 0x269c50) comes with task N.6 (part b)"
+        );
     }
 
     /// `true` for a node that is not a geometry, but whose walk has only the steps of a plain node: a
@@ -742,6 +755,24 @@ impl<F: Application> System<F> {
             if !self.walk_d_hit(h, walk) {
                 continue;
             }
+            // A d node with a variable (+128) gives `variable_v_hit` (slot 7) and then the variable g node, whose cf
+            // list (+344) takes the walk to its e nodes. The port has no step of the variable. The e_hit of
+            // `DCM2_not_changed_data` (0x269b40) and of `DCM2_not_consistent_data` (0x269c50) writes the status of the
+            // e node (slot 30): measured with `gdb` in the CAD session 12011, where the status of the variable then
+            // differs. The walks of the other data classes go on without the step, as before (measured: 98 CAD
+            // sessions with such a walk agree).
+            let writes_statuses = matches!(walk.hits, Hits::NotChanged { .. } | Hits::NotConsistent(_));
+            assert!(
+                !writes_statuses
+                    || self
+                        .v_variable_g(crate::system::nodes::VNode::D(d))
+                        .is_none_or(|v| !self
+                            .e_nodes
+                            .iter()
+                            .any(|(_, e)| e.terms.iter().any(|t| t.variable == v))),
+                "the variable of a d node with an e node term in the failure walk of not_changed or not_consistent \
+                 (variable_v_hit, then DCM2_e_node::all_connected, 0x458b10) comes with task N.6 (part b)"
+            );
             let pair = self.other_bond(h);
             let partner = self.bonds[pair].g_node;
             if partner != g {

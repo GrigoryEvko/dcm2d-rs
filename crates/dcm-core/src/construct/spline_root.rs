@@ -193,17 +193,31 @@ impl<'a> BondGeometry<'a> {
     /// 4. Else (a closed curve), with `transformed` the direction comes from a copy of the spline with the transformed
     ///    control points (`DCM2_spl_2d(spline, "for parametric_dir")`, 0x9868a0). Then `normalise` applies.
     ///
+    /// A copy of a spline (a `DCM2_copy_geometry`, vtable 0xdaa5e8) has its own function. Slot 65
+    /// (`DCM2_copy_geometry::parametric_direction`, 0x7765d0) and slot 172 (`DCM2_copy_geometry::direction`,
+    /// 0x5bcff0, through slot 172 of the spline, `DCM2_parametric::direction`, 0x76d2e0) give the same steps: slot 65
+    /// of the spline with `(false, true)`, then with `transformed` and a state other than 0 the rotation of the copy
+    /// (`apply_tr_rotation_to`), then `D3U_vec2::normalise` with `normalise`. The pointer +400 of the copy is null,
+    /// thus the rotation is the rotation of the copy. `gdb` measured `cad_1410_30` (step 31): the restores of the state
+    /// cache call `DCM2_copy_geometry::direction` and `DCM2_copy_geometry::value`, and no function of
+    /// `DCM2_copy_parametric`.
+    ///
     /// # Panics
     ///
-    /// For a copy of a spline (`DCM2_copy_parametric::parametric_direction`, 0x5d28b0), for the scalabilities 2 and 3
-    /// (the port does not keep the scale direction +688), for the copy of step 4 with a transform that is not exactly
-    /// the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
+    /// For the scalabilities 2 and 3 (the port does not keep the scale direction +688), for the copy of step 4 with a
+    /// transform that is not exactly the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
     #[must_use]
     pub fn spline_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
-        assert!(
-            !self.copy,
-            "DCM2_copy_parametric::parametric_direction (0x5d28b0) of a copy of a spline comes with task B.3"
-        );
+        if self.copy {
+            let original = BondGeometry { copy: false, ..*self };
+            let d = original.spline_direction(ctx, false, true);
+            let d = if transformed && ctx.state.0 != 0 {
+                self.apply_rotation_to(d, ctx)
+            } else {
+                d
+            };
+            return if normalise { d.normalised() } else { d };
+        }
         let spline = self.spline_curve();
         let rotates = transformed && ctx.state.0 != 0;
         if spline.best_code {
@@ -847,6 +861,136 @@ pub fn dm_relax_parameter_in_mode(
     }
     he_out.new_parameter(t, limits, globals.epsilon);
     (true, he_out.parameter(state, true))
+}
+
+/// The four help points of `relaxed_hps` (0x6fbcb0) with a spline at one end: the help parameter and the help vector
+/// of the ends, the help parameter and the help vector of the turning point, and the result of the turning point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SplineRelaxedHps {
+    /// The help parameter of the end of the spline (h1 or h2)
+    pub spline: HelpParameter,
+    /// The help vector of the other end (h2 or h1)
+    pub other: HelpVector,
+    /// The help parameter of the turning point on the spline (h3 or h4)
+    pub spline_out: HelpParameter,
+    /// The help vector of the turning point on the other geometry (h4 or h3)
+    pub other_out: HelpVector,
+    /// The result of `DCM2_parametric_turning_point` (0x781de0)
+    pub ok: bool,
+}
+
+/// `relaxed_hps(data, g1, g2, h1, h2, h3, h4)` (0x6fbcb0) of `DCM2_d_node::model_satisfied` with a spline at the end
+/// `spline_first` (end 0 if `true`) and a point, a line, or a circle at the other end. O(k) in the iterations of the
+/// projection.
+///
+/// 1. `DCM2_dim_end::dm_help_point` (0x38c340) of end 0, then of end 1. The end of the spline gets `new_parameter` of
+///    the parameter of its help object, and the result 1. The other end gets its help vector, or `value(true)` with
+///    the result 0.
+/// 2. An other end with the result 0 gets `DCM2_gm_projected_point` of `vector(true)` of the help parameter.
+/// 3. `DCM2_gm_turning_point` goes to `DCM2_parametric_turning_point(spline, hs, other, ho, hs′, ho′, null)` (0x781de0)
+///    with the spline first (`point_turning_point`, the case 1 of a line, and `circle_turning_point` call it again in
+///    this order), with a new `nr_info` of the mode 0:
+///    - A point: ho′ gets the point (slot 50 with `true`), and [`parametric_projected_point`] of `vector(true)` of ho′
+///      from `parameter(true)` of hs gives t. hs′ gets `new_parameter(t)`, also for a failed projection.
+///    - A line: [`parametric_line_turning_point`]. A failure writes no help point.
+///    - A circle with the centre c and the radius r (slots 53 and 54): [`parametric_projected_point`] of c gives P and
+///      t, and hs′ gets `new_parameter(t)`. With v = c − P, if L > |v|, v becomes (P′.y, −P′.x) with P′ the first
+///      derivative at t (slot 61 with `true` and the side 2). With u = `D3U_normalise(v)`, q1 = c + r·u and q2 =
+///      2·c − q1. ho′ gets q2 if |q1 − w| > |q2 − w|, else q1, with w = `vector(true)` of ho. A failure writes no help
+///      point.
+///
+/// # Panics
+///
+/// For an end of the spline with no help parameter (`DCM2_help_parameter::new_vector`, task B.3), for a NORMAL
+/// (`DCM2_parametric_normal_tp`, 0x783620), for an other end that is not a point, a line, or a circle (task B.3), and
+/// for the panics of the help points and of the solves.
+#[must_use]
+pub fn spline_relaxed_hps(
+    data: &DimensionData,
+    spline_first: bool,
+    spline: &BondGeometry,
+    other: &BondGeometry,
+    globals: &BondGlobals,
+) -> SplineRelaxedHps {
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let limits = spline.spline_limits();
+    let (is, io) = if spline_first { (0, 1) } else { (1, 0) };
+    assert!(
+        data.parameters[is].is_some(),
+        "DCM2_help_parameter::new_vector in relaxed_hps (0x6fbcb0) of a spline end comes with task B.3"
+    );
+    assert!(
+        data.kind != crate::model::kinds::ConstraintKind::NORMAL,
+        "DCM2_parametric_normal_tp (0x783620) of relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    assert!(
+        matches!(other.kind.0, 0 | 1 | 2 | 12),
+        "DCM2_parametric_turning_point (0x781de0) of relaxed_hps (0x6fbcb0) with the geometry type {} comes with task \
+         B.3",
+        other.kind.0
+    );
+    // `DCM2_help_point(g, false)` (0x61c740): the new help points of `model_satisfied` are not unmapped.
+    let mut hs = HelpParameter::new(false);
+    let mut ho = HelpVector::default();
+    for i in 0..2 {
+        if i == is {
+            let _ = spline_end_help_point(data, spline_first, &mut hs, limits, globals);
+        } else {
+            ho = crate::construct::ellipse::dim_end_help_point(data, !spline_first, other, globals);
+        }
+    }
+    if data.vectors[io].is_none() {
+        let p = help_parameter_point(spline, &hs, ctx);
+        ho.new_vector(crate::measure::dimension_points::gm_projected_point(p, other, ctx).0);
+    }
+    let mut hs_out = HelpParameter::new(false);
+    let mut ho_out = HelpVector::default();
+    let t0 = hs.parameter(state, true);
+    let ok = match other.kind {
+        GeometryKind::POINT => {
+            ho_out.new_vector(other.value(ctx));
+            let p = ho_out.vector(state, true);
+            let (ok, _, t) = parametric_projected_point(p, t0, spline, globals);
+            hs_out.new_parameter(t, limits, globals.epsilon);
+            ok
+        }
+        GeometryKind::LINE => match parametric_line_turning_point(spline, &hs, other, globals, 0) {
+            Some((s, o)) => {
+                hs_out = HelpParameter { unmapped: false, ..s };
+                ho_out = o;
+                true
+            }
+            None => false,
+        },
+        _ => {
+            let c = other.value(ctx);
+            let (ok, p, t) = parametric_projected_point(c, t0, spline, globals);
+            if ok {
+                hs_out.new_parameter(t, limits, globals.epsilon);
+                let mut v = c - p;
+                if globals.linear > v.length() {
+                    let d = spline.spline_evaluator(ctx, t, true, PN_DEFAULT).first;
+                    v = Vec2::new(d.y, -d.x);
+                }
+                let u = v.normalised();
+                let r = other.radius(ctx);
+                let q1 = c + u * r;
+                let q2 = c * 2.0 - q1;
+                let w = ho.vector(state, true);
+                let near = (q2 - w).length();
+                ho_out.new_vector(if (q1 - w).length() > near { q2 } else { q1 });
+            }
+            ok
+        }
+    };
+    SplineRelaxedHps {
+        spline: hs,
+        other: ho,
+        spline_out: hs_out,
+        other_out: ho_out,
+        ok,
+    }
 }
 
 /// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of a spline: P at
@@ -1743,6 +1887,35 @@ mod tests {
         let view = globals().view;
         assert_eq!(g.spline_direction(&view, true, false), Vec2::new(1.0, 2.0));
         assert_eq!(g.spline_direction(&view, true, true), Vec2::new(1.0, 2.0).normalised());
+    }
+
+    /// A copy of a closed spline (`DCM2_copy_geometry`) reads the direction of the spline with `(false, true)`, thus
+    /// normalised and not turned, and turns it with its own transform. The value is the start of the curve with the
+    /// transform of the copy.
+    #[test]
+    fn a_copy_of_a_spline_turns_the_normalised_direction_of_the_spline() {
+        let closed = BsCurve::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![[1.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [1.0, 0.0, 1.0]],
+        );
+        let mut view = globals().view;
+        view.state = crate::model::view::ApplyState(1);
+        let mut copy = BondGeometry {
+            copy: true,
+            ..spline(&closed)
+        };
+        copy.slots.slots[view.state.slot()].set_rotation(core::f64::consts::FRAC_PI_2);
+        let t = copy.transform(&view);
+        let d = Vec2::new(0.0, 2.0).normalised();
+        let turned = Vec2::new((t.c * d.x) + (d.y * t.s), ((-t.s) * d.x) + (d.y * t.c));
+        assert_eq!(copy.spline_direction(&view, true, false), turned);
+        assert_eq!(copy.direction(&view), turned.normalised());
+        assert_eq!(copy.spline_direction(&view, false, false), d);
+        assert_eq!(
+            copy.value(&view),
+            t.apply_with_tolerance(Vec2::new(1.0, 0.0), view.epsilon)
+        );
     }
 
     #[test]

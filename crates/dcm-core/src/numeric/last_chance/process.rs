@@ -19,6 +19,7 @@ use dcm_frustum::app::Application;
 use super::dependants::{LcFlags, LcStacks};
 use super::not_ported;
 use crate::model::arena::Id;
+use crate::numeric::subdiagram::VRecord;
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode, RNode, VNode};
 
@@ -33,8 +34,8 @@ const PARAMETER_VALUE: i32 = 46;
 pub struct LcRecords {
     /// The g nodes of the records +56 (`numericg`, the stack `a6`)
     pub g: Vec<Id<GNode>>,
-    /// The v nodes of the records +72 (`numericv`, the stack `a7`): d nodes and r nodes
-    pub v: Vec<VNode>,
+    /// The v nodes of the records +72 (`numericv`, the stack `a7`): d nodes, r nodes, and e nodes
+    pub v: Vec<VRecord>,
     /// The fixed supports of the records +88 (the stack `a8`)
     pub fixed: Vec<Id<GNode>>,
 }
@@ -71,8 +72,11 @@ impl<F: Application> System<F> {
         let mut gflag: BTreeSet<Id<GNode>> = input.fixed.iter().chain(&input.g).copied().collect();
         for &v in input.v.iter().rev() {
             let keep = match v {
-                VNode::D(d) => self.lc_process_keeps(d, flags),
-                VNode::R(r) => self.lc_process_keeps_r(r, flags, &mut gflag),
+                VRecord::V(VNode::D(d)) => self.lc_process_keeps(d, flags),
+                VRecord::V(VNode::R(r)) => self.lc_process_keeps_r(r, flags, &mut gflag),
+                // The slots 65 (`actual_d_node`) and 7 (`an_r_node`) of an e node give null and `false`, and its
+                // variable (`variable_g`, the cf node +128) is null. Thus the e node goes onto the stack.
+                VRecord::E(_) => true,
             };
             if keep {
                 out.v.push(v);

@@ -14,6 +14,8 @@ use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
+use super::type_classes::make::MEASURED_VALUE_MARK;
+use super::type_classes::{FcState, GComp, TypeClass};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -202,11 +204,14 @@ impl<F: Application> System<F> {
     /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
     ///   (`coi_to_discontinuity`, 0x60abf0) and on the type 10.
     ///
-    /// The port has no direction class (g node +440): the types tables of the slice give no class to a geometry.
+    /// A direction class (`DCM2_g_node::direction_class`, 0xb37320) with the fixed state 3 (`fc_state`, 0xb327a0)
+    /// stops the rotation. Measured with `gdb` in the CAD model of the seed 8839 (a line parallel to a line with a
+    /// LOCK_DIRECTION): the first call has no class and rotates, and the next calls have a class with the state 3.
     ///
     /// # Panics
     ///
-    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, and the type 10.
+    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, the type 10, and a direction
+    /// class in types tables that the make did not complete.
     pub fn transform_for_jiggled_drag(
         &self,
         p: Id<Partition>,
@@ -235,7 +240,11 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        let rotate = kind == 9 || kind == 0;
+        // A direction class with the fixed state (3) stops the rotation (decompiled lines 54 to 62).
+        let fixed_direction = self
+            .jiggle_direction_class(g)
+            .is_some_and(|c| self.type_classes.class_unchecked(c).state == FcState::Fixed);
+        let rotate = (kind == 9 || kind == 0) && !fixed_direction;
         let mut generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
         let factor = f64::from(v) * 0.1;
         let make_transform2 = |generator: &PerturbationGenerator| {
@@ -249,6 +258,33 @@ impl<F: Application> System<F> {
             (t, offset) = make_transform2(&generator);
         }
         Some((t, offset))
+    }
+
+    /// `DCM2_g_node::direction_class()` (0xb37320) for `transform_for_jiggled_drag` (0x436b60). O(1).
+    ///
+    /// The types tables can be incomplete at one deferred case of the make: the measured value of an internal
+    /// freedom (`MEASURED_VALUE_MARK`). `DCM2_internal_freedom::add` (0x6610a0) merges only the constrained value of
+    /// the internal freedom itself (`DCM2_constrained_value::merge`), not a type class or its state. Thus the
+    /// direction class and its state are complete at that case, and the function reads them.
+    ///
+    /// # Panics
+    ///
+    /// If the make of the types tables of the partition of `g` stopped at another case.
+    fn jiggle_direction_class(&self, g: Id<GNode>) -> Option<Id<TypeClass>> {
+        let p = self.partition_of(g);
+        let tt = self.active_tt(p);
+        let unported = self
+            .type_classes
+            .tables
+            .get(&(p, tt))
+            .and_then(|t| t.unported.as_deref());
+        if let Some(reason) = unported.filter(|r| !r.starts_with(MEASURED_VALUE_MARK)) {
+            panic!(
+                "transform_for_jiggled_drag (0x436b60): DCM2_g_node::direction_class (0xb37320) reads the type \
+                 classes, but the make of the classes stopped at {reason}"
+            );
+        }
+        self.type_classes.type_class_unchecked(g, GComp::DIRECTION, tt)
     }
 
     /// `DCM2_gnode_perturbation_generator::set_scale_if_trf_too_big(g, T)` (0x601ac0). The result is the new size of
@@ -675,7 +711,8 @@ impl<F: Application> System<F> {
     /// An empty resolved list gives `true`. Else the byte +2813 becomes 1, and the walk goes from the head of the
     /// resolved list. A node with no incremental bit and no bit 6 of +488 gets slot 78 (`non_incremental_compute`, the
     /// base function, which the code does not call) and slot 186 ([`Self::restore_graph`]). Else the abort test, then
-    /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. At the end: the byte +2721 = 1,
+    /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. A success and a node with no incremental
+    /// bit get the flag of the computed nodes (+3112, [`super::Partition::computed`]). At the end: the byte +2721 = 1,
     /// `store_conic_and_spline_positions` (no conic or spline), `DCM2_dynamic_root_update` on each d node of the
     /// dimension list and the system dimension list, and the abort test (not after an abort).
     pub fn compute_incremental_core(&mut self, p: Id<Partition>) -> bool {
@@ -684,21 +721,26 @@ impl<F: Application> System<F> {
         if nodes.is_empty() {
             return true;
         }
+        self.partitions[p].computed = Some(std::collections::BTreeSet::new());
         self.partitions[p].compute_complete = true;
         let mut aborted = false;
         for g in nodes {
             if self.g_nodes[g].flags & (G_INCREMENTAL | G_COMPUTE_AGAIN) == 0 {
                 self.restore_graph(g);
+                self.mark_computed(p, g, true);
                 continue;
             }
             if self.user_abort(false) {
                 aborted = true;
                 break;
             }
-            if !self.compute_node(p, g, true, false, false) {
+            if self.compute_node(p, g, true, false, false) {
+                self.mark_computed(p, g, true);
+            } else {
                 self.partitions[p].compute_complete = false;
             }
         }
+        self.partitions[p].computed = None;
         self.partitions[p].walked = true;
         let q = &self.partitions[p];
         for list in [q.dimensions, q.system_dimensions] {

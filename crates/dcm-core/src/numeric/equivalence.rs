@@ -23,6 +23,7 @@ use dcm_frustum::app::Application;
 
 use super::children::{Record, index_record};
 use super::components::owner_component;
+use super::identity::ParallelMode;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::measure::roots::lines_relation;
@@ -118,6 +119,12 @@ pub struct SorterItem {
 /// `DCM2_equivalences_sorter` (+464 of the subdiagram): the order in which `remove_equivalences` (0xac21a0) takes the
 /// fixed neighbours. The count (+0) is the length of the array (+8), and the sort byte (+24) tells if `sort` sorted
 /// the array. The pointer to the subdiagram (+16) gives only the size of the array.
+///
+/// The sort path, measured with `gdb` in the CAD models of the seeds 474, 510, 1060, 1205, and 1389 (task NS.5): in
+/// 12 calls of `sort` with the sort byte 1, the items before and after the sort (the index, the flag, and the bits of
+/// the value) agree with the port. Each call has one item with the cross product −5.98e-5 of a jiggled line (for
+/// example 0xbf0f53ece1b52000 in the seed 474) and no flagged item, thus the order stays the order of the indices.
+/// The order of the flagged items is from reading only.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct EquivalencesSorter {
     /// The array (+8), or `None` before the first `re_initialise`
@@ -982,24 +989,7 @@ impl<F: Application> System<F> {
             self.equivalence_geometry(s, a),
             self.equivalence_geometry(s, Record::Member(i)),
         );
-        let view = self.bond_globals().view;
-        let radius = |g: Id<GNode>| {
-            let geometry = self.bond_geometry(g);
-            if minor {
-                geometry.ellipse_minor_radius(&view, true)
-            } else {
-                geometry.ellipse_major_radius(&view, true)
-            }
-        };
-        let r2 = radius(to);
-        let r1 = radius(moved);
-        let mut t = Transform2d::IDENTITY;
-        if minor {
-            t.offset_2 += r2 - r1;
-        } else {
-            t.offset_1 += r2 - r1;
-        }
-        self.gm_transform(moved, &t);
+        self.gm_make_ellipse_radii_equal(moved, to, minor);
         s.modified = true;
         let c = if minor { 4 } else { 3 };
         let owner = comp_owner(s.record(a), c);
@@ -1010,6 +1000,47 @@ impl<F: Application> System<F> {
         } else {
             s.g[i].radius_to = index;
         }
+    }
+
+    /// `DCM2_gm_make_major_radii_equal(g, to)` (0x5c6f50, `minor` false) or `DCM2_gm_make_minor_radii_equal(g, to)`
+    /// (0x5c7050, `minor` true): the major (minor) radius of `g` becomes the radius of `to`. The identity transform
+    /// gets the offset 1 (offset 2) `r(to) − r(g)` (slot 57 or 58 with `true`, `to` first), and slot 38 applies it to
+    /// `g`. O(1).
+    pub(crate) fn gm_make_ellipse_radii_equal(&mut self, g: Id<GNode>, to: Id<GNode>, minor: bool) {
+        let view = self.bond_globals().view;
+        let radius = |x: Id<GNode>| {
+            let geometry = self.bond_geometry(x);
+            if minor {
+                geometry.ellipse_minor_radius(&view, true)
+            } else {
+                geometry.ellipse_major_radius(&view, true)
+            }
+        };
+        let r2 = radius(to);
+        let r1 = radius(g);
+        let mut t = Transform2d::IDENTITY;
+        if minor {
+            t.offset_2 += r2 - r1;
+        } else {
+            t.offset_1 += r2 - r1;
+        }
+        self.gm_transform(g, &t);
+    }
+
+    /// `DCM2_gm_make_parallel(g, to)` (0x5c6900): `DCM2_t_make_parallel(g, to, T)` (0xb1ead0, the nearest variant)
+    /// from the identity, then slot 38 applies T to `g`. O(1).
+    pub(crate) fn gm_make_parallel(&mut self, g: Id<GNode>, to: Id<GNode>) {
+        let mut t = Transform2d::IDENTITY;
+        self.t_make_parallel(g, to, ParallelMode::Nearest, &mut t);
+        self.gm_transform(g, &t);
+    }
+
+    /// `DCM2_gm_make_perpendicular(g, to)` (0x5c6b10): `DCM2_t_make_perpendicular(g, to, T)` (0xb1ee80, no root) from
+    /// the identity, then slot 38 applies T to `g`. O(1).
+    pub(crate) fn gm_make_perpendicular(&mut self, g: Id<GNode>, to: Id<GNode>) {
+        let mut t = Transform2d::IDENTITY;
+        self.t_make_perpendicular(g, to, None, &mut t);
+        self.gm_transform(g, &t);
     }
 
     /// The angle component of a member in `remove_equivalence_with` (0xac0da0, decompiled lines 264 to 279): 2 for
@@ -1033,14 +1064,14 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::equal_major_radius(other)` (0x48d2a0): the two geometries have the same type, and the equal
     /// radius class (+156) of `a` is not 0 and is the class of `b`. O(1).
-    fn equal_major_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn equal_major_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].classes[2];
         self.geometry(a).kind == self.geometry(b).kind && class != 0 && self.g_nodes[b].classes[2] == class
     }
 
     /// `DCM2_g_node::equal_minor_radius(other)` (0x48d2d0): the class +160 of `a` is not 0 and is the class of `b`.
     /// The function does not compare the types. O(1).
-    fn equal_minor_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(crate) fn equal_minor_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let class = self.g_nodes[a].classes[3];
         class != 0 && self.g_nodes[b].classes[3] == class
     }
