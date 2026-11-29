@@ -65,37 +65,27 @@ impl<F: Application> System<F> {
     /// 2. `prune_circle_case_0`, `_1`, and `_2` (with the counts +12, +44, and +80), then
     ///    `DCM2_prune_circle_case2a::process` (0xa41e18), and a walk that sets and clears the flags of the circles.
     /// 3. `DCM2_prune_implied_circle_on_curve(unknown_list, null)` (0xa41f55, [`Self::prune_implied_circle_on_curve`]).
-    /// 4. The other cases of the circles and the ellipses (`prune_circle_cases`, `prune_circle_case_6` to `_29`, and
-    ///    `prune_ellipse_case_1` to `_9`).
+    /// 4. The other cases of the circles (`prune_circle_cases`, `prune_circle_case_6` to `_29`,
+    ///    `DCM2_prune_circle_case29::process`, and `DCM2_imply_prune_circle_tan_from_rigid_dist`).
+    /// 5. With an ellipse count more than 0, the ellipse cases (the module `ellipse_cases`,
+    ///    [`Self::prune_ellipse_cases`]).
     ///
     /// Not ported: the cases of the steps 2 and 4. The weight table of the module `prune_rules` gives no hit of the
     /// graph functions in them in the recorded scenarios, thus they stay skipped (the rule body policy of task B.5).
     ///
     /// # Panics
     ///
-    /// For a partition with an ellipse and a d node with a part child at an end, with type classes in use: the
-    /// ellipse cases of the step 4 read the part child. Measured with `gdb` in the generated CAD model of seed 15249:
-    /// `prune_ellipse_rigid_distances` (0xa2aa60) calls `DCM2_d_node::satisfied`, which reads the direction and the
-    /// base point of the fixed line twice (`DCM2_m_p_l` and `DCM2_gm_near_point`). Task B.3.
+    /// For the panics of the ellipse cases.
     pub(crate) fn prune_overconstrained_circle_cases(&mut self, p: Id<Partition>) -> bool {
         let data = self.partitions[p].global_data;
         if data.circles == 0 && data.ellipses == 0 {
             return false;
         }
-        if data.ellipses > 0 && self.use_type_classes() {
-            let part_child = self.prune_d_nodes(p).into_iter().any(|d| {
-                self.d_nodes[d]
-                    .bonds
-                    .iter()
-                    .any(|&h| self.geometry(self.bonds[h].g_node).frustum_reads)
-            });
-            assert!(
-                !part_child,
-                "the ellipse cases of DCM2_prune_overconstrained_circle_and_ellipse_cases (0xa41d80) with a part child \
-                 (prune_ellipse_rigid_distances, 0xa2aa60) come with task B.3"
-            );
+        let result = self.prune_implied_circle_on_curve(p, false);
+        if data.ellipses > 0 {
+            return self.prune_ellipse_cases(p, result);
         }
-        self.prune_implied_circle_on_curve(p, false)
+        result
     }
 
     /// `DCM2_prune_implied_circle_on_curve(unknown_list, D)` (0x9f1920) with D the system dimension list

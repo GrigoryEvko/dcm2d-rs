@@ -2002,8 +2002,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
-    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), and for the codes with their own s
-    /// index (1 to 3, 5, 7 to 15, 24 to 26, 30, and 31, task B.4). The code 27 uses
+    /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), for the code 1 of a line or a type 4
+    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7 to 9, 12 to 15, 24,
+    /// 25, 30, and 31, task B.4). The codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The code 27 uses
     /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
     /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
     /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
@@ -2040,7 +2041,23 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.calculate_ladder_resolved_set_s_index(g));
                 return index;
             }
-            1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
+            // The case 1 (decompiled lines 163 to 178): a line or a type 4 thru 6 gets 1.0, or
+            // `position_only_s_index` with correct s indices (g2 globals byte +8). Each other type takes the default
+            // path. The codes 2, 3, and 26 get 1.0 (`LABEL_20`). Measured with `gdb` in the generated CAD models of
+            // the seeds 17, 24, 43, and 53: the special codes of the calls are 1 only (17, 5, 8, and 1 calls).
+            1 | 2 | 3 | 26 => {
+                let kind = self.geometry(g).kind.0;
+                if node.resolvable_type != 1 || kind == 1 || (4..=6).contains(&kind) {
+                    assert!(
+                        node.resolvable_type != 1 || !self.globals.correct_s_indices_required,
+                        "DCM2_g_node::position_only_s_index (0x90fa80, the case 1) comes with task L.6"
+                    );
+                    let mut index = SIndex::new(SIndexCase::LARGE);
+                    index.define_from_single_double(1.0);
+                    return index;
+                }
+            }
+            5 | 7..=9 | 12..=15 | 24 | 25 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
             _ => {}
