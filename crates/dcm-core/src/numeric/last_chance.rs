@@ -208,6 +208,121 @@ impl LastChance {
     }
 }
 
+/// The argument `DCM2_lc_gn_supports_arg` of slot 219 (`lc_stack_immediate_supports`) and of the slots
+/// `lc_stack_as_support` of the g nodes (slot 220) and of the d nodes (slot 120): the flag (+0), the four stacks
+/// (+8 thru +32), the byte +40, the byte `added` (+48), the first pass (+56), the artificial support (+64), and the
+/// root (+72).
+pub(super) trait SupportArg {
+    /// `true` if `g` has the flag (+0)
+    fn g_flagged(&self, g: Id<GNode>) -> bool;
+    /// `true` if `d` has the flag (+0)
+    fn d_flagged(&self, d: Id<DNode>) -> bool;
+    /// The flag (+0) on `g`
+    fn flag_g(&mut self, g: Id<GNode>);
+    /// The flag (+0) on `d`
+    fn flag_d(&mut self, d: Id<DNode>);
+    /// A push onto the stack of the members (+8)
+    fn push_member(&mut self, g: Id<GNode>);
+    /// A push onto the stack of the d nodes (+16)
+    fn push_dimension(&mut self, d: Id<DNode>);
+    /// A push onto the stack of the renormalised d nodes (+24)
+    fn push_renormalised(&mut self, d: Id<DNode>);
+    /// A push onto the stack of the fixed supports (+32), and the byte at the pointer +64 with `af`
+    fn push_fixed(&mut self, g: Id<GNode>, af: bool);
+    /// The byte at the pointer +48 becomes 1
+    fn set_added(&mut self);
+    /// The byte +40: each support that is not a star or an equal size goes onto the fixed stack
+    fn all_fixed(&self) -> bool;
+    /// The root (+72) and the first pass (+56)
+    fn root_and_first(&self) -> (Id<GNode>, bool);
+}
+
+/// The argument of `add_supports` (0x66f690): the stacks and the flag +17416 of the subdiagram, and the byte +40 is 0.
+impl SupportArg for LastChance {
+    fn g_flagged(&self, g: Id<GNode>) -> bool {
+        Self::g_flagged(self, g)
+    }
+    fn d_flagged(&self, d: Id<DNode>) -> bool {
+        Self::d_flagged(self, d)
+    }
+    fn flag_g(&mut self, g: Id<GNode>) {
+        self.flagged_g.push(g);
+    }
+    fn flag_d(&mut self, d: Id<DNode>) {
+        self.flagged_d.push(d);
+    }
+    fn push_member(&mut self, g: Id<GNode>) {
+        self.members.push(g);
+    }
+    fn push_dimension(&mut self, d: Id<DNode>) {
+        self.dimensions.push(d);
+    }
+    fn push_renormalised(&mut self, d: Id<DNode>) {
+        self.renormalised.push(d);
+    }
+    fn push_fixed(&mut self, g: Id<GNode>, af: bool) {
+        self.fixed.push(g);
+        self.artificial_support |= af;
+    }
+    fn set_added(&mut self) {
+        self.added = true;
+    }
+    fn all_fixed(&self) -> bool {
+        false
+    }
+    fn root_and_first(&self) -> (Id<GNode>, bool) {
+        (self.root, self.first)
+    }
+}
+
+/// The argument of `add_fixed_supports` (0x66f8e0): the four stacks of `collect` and its flag A, the byte +40 is 1,
+/// and the pointers +48 (a local byte) and +64 (null) do not reach the subdiagram.
+struct FixedSupportArg<'a> {
+    /// The stacks of `collect`
+    stacks: &'a mut LcStacks,
+    /// The flag A of `collect`
+    flags: &'a mut LcFlags,
+    /// The root (+72, the subdiagram +3680)
+    root: Id<GNode>,
+    /// The first pass (+56, the collect argument +8)
+    first: bool,
+}
+
+impl SupportArg for FixedSupportArg<'_> {
+    fn g_flagged(&self, g: Id<GNode>) -> bool {
+        self.flags.a_g.contains(&g)
+    }
+    fn d_flagged(&self, d: Id<DNode>) -> bool {
+        self.flags.a_d.contains(&d)
+    }
+    fn flag_g(&mut self, g: Id<GNode>) {
+        self.flags.a_g.insert(g);
+    }
+    fn flag_d(&mut self, d: Id<DNode>) {
+        self.flags.a_d.insert(d);
+    }
+    fn push_member(&mut self, g: Id<GNode>) {
+        self.stacks.g.push(g);
+    }
+    fn push_dimension(&mut self, d: Id<DNode>) {
+        self.stacks.v.push(d);
+    }
+    fn push_renormalised(&mut self, d: Id<DNode>) {
+        self.stacks.d.push(d);
+    }
+    fn push_fixed(&mut self, g: Id<GNode>, af: bool) {
+        let _ = af;
+        self.stacks.fixed.push(g);
+    }
+    fn set_added(&mut self) {}
+    fn all_fixed(&self) -> bool {
+        true
+    }
+    fn root_and_first(&self) -> (Id<GNode>, bool) {
+        (self.root, self.first)
+    }
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::execute(normal, prop, incremental, first, result)` (0x67c830) on a new subdiagram
     /// for the failed node `root`, then the destructor (0x676cf0). O(n) in the nodes of the partition.
@@ -618,8 +733,9 @@ impl<F: Application> System<F> {
 
     /// The dependants of `collect` (0x67b480, decompiled lines 490 thru 551): `add_dependants`, and a second
     /// `add_dependants` if the first one set the byte +21769. Before the second call, the members and the fixed
-    /// supports of the stacks lose the flag B. The result is `false` if an `add_dependants` gives `false`. O(n·b) in
-    /// the nodes and the bonds of the walks.
+    /// supports of the stacks lose the flag B. Without the byte +21769 after the calls, [`Self::lc_add_fixed_supports`]
+    /// follows. The result is `false` if an `add_dependants` or `add_fixed_supports` gives `false`. O(n·b) in the
+    /// nodes and the bonds of the walks.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the aborts 473 and 577): the first call gives 18
     /// members, 9 d nodes, 10 renormalised d nodes, and 2 fixed supports, with the bytes +21768 and +21769 set. The
@@ -627,8 +743,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a first call that does not set +21769: `add_fixed_supports` (0x66f8e0) comes with task N.6, part b. Also
-    /// where `add_dependants` panics.
+    /// Where `add_dependants` and `add_fixed_supports` panic.
     fn lc_collect_dependants(
         &self,
         p: Id<Partition>,
@@ -648,14 +763,7 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if !lc.flag_21769 {
-            not_ported(
-                "DCM2_last_chance_subdiag::add_fixed_supports",
-                0x66_f8e0,
-                "N.6 (part b)",
-            );
-        }
-        true
+        lc.flag_21769 || self.lc_add_fixed_supports(p, lc, stacks, flags)
     }
 
     /// `DCM2_last_chance_subdiag::add_supports(arg)` (0x66f690). O(m·b) in the members and their bonds.
@@ -1042,7 +1150,7 @@ impl<F: Application> System<F> {
     ///
     /// For a node of a different class, an equal size, a drag partner, a radius bond (task N.6, part b), and where
     /// the d and g `lc_stack_as_support` panic.
-    fn lc_stack_immediate_supports(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut LastChance) -> bool {
+    fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         self.lc_plain(g, "lc_stack_immediate_supports of a node class", 0x67_4a10);
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");
@@ -1105,7 +1213,7 @@ impl<F: Application> System<F> {
     ///
     /// For a d node with a variable and a d node with an equal link (`equal_para_pnode`, `equal_size`): task N.6,
     /// part b. For a minimum d node, because the target of the pointer +88 is not verified (task N.6, part b).
-    fn lc_d_stack_as_support(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut LastChance) -> bool {
+    fn lc_d_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut A) -> bool {
         let _ = p;
         let node = &self.d_nodes[d];
         if self.dimension_has_variable(d) {
@@ -1120,12 +1228,12 @@ impl<F: Application> System<F> {
         }
         if !lc.d_flagged(d) {
             if self.d_directed(d) {
-                lc.renormalised.push(d);
+                lc.push_renormalised(d);
             } else {
-                lc.dimensions.push(d);
+                lc.push_dimension(d);
             }
-            lc.added = true;
-            lc.flagged_d.push(d);
+            lc.set_added();
+            lc.flag_d(d);
             if self.is_a_minimum(d) {
                 not_ported(
                     "lc_stack_as_support of a minimum d node (the dword +88 of the argument)",
@@ -1147,15 +1255,17 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::lc_stack_as_support(arg)` (slot 220, 0x6744e0 and its part 0x673dc0) of a plain node. O(1).
     ///
     /// A node with the flag gives `true`. A node for which `ok_for_last_chance_subdiag` is `false`, or that is an
-    /// illegal support, gives `false`. A fixed support (`fixed_lc_support`) goes onto the stack +4744, and each other
-    /// node goes onto the members. Then the byte `added` becomes `true`, and the node gets the flag.
+    /// illegal support, gives `false`. A fixed support (`fixed_lc_support`) goes onto the fixed stack (+32), and each
+    /// other node goes onto the members (+8). With the argument byte +40 (`add_fixed_supports`), each node goes onto
+    /// the fixed stack: the part 0x673dc0 tests `!fixed && !byte_40` for the members. Then the byte `added` becomes
+    /// `true`, and the node gets the flag.
     ///
     /// # Panics
     ///
     /// For a resolved set and an equal size (slot 220 of these classes is not read), a star (type 15), an equal size
-    /// (slot 267), the argument byte +40, and the drag marks of a point, a circle, or the type 12 in a drag (the last
-    /// commands 3 and 5): task N.6, part b.
-    fn lc_g_stack_as_support(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut LastChance) -> bool {
+    /// (slot 267), and the drag marks of a point, a circle, or the type 12 in a drag (the last commands 3 and 5): task
+    /// N.6, part b.
+    fn lc_g_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         if lc.g_flagged(g) {
             return true;
         }
@@ -1177,19 +1287,59 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             );
         }
-        let (fixed, af) = self.fixed_lc_support(g, lc.root, lc.first);
-        if fixed {
-            lc.fixed.push(g);
-            lc.artificial_support |= af;
+        let (root, first) = lc.root_and_first();
+        let (fixed, af) = self.fixed_lc_support(g, root, first);
+        if fixed || lc.all_fixed() {
+            lc.push_fixed(g, af);
         } else {
-            lc.members.push(g);
+            lc.push_member(g);
         }
         let drag = matches!(self.partitions[p].last_command, 3 | 5);
         if drag && (kind & !2 == 0 || kind == 12) {
             not_ported("the drag marks of lc_stack_as_support", 0x67_3dc0, "N.6 (part b)");
         }
-        lc.added = true;
-        lc.flagged_g.push(g);
+        lc.set_added();
+        lc.flag_g(g);
+        true
+    }
+
+    /// `DCM2_last_chance_subdiag::add_fixed_supports(arg)` (0x66f8e0): slot 219 ([`Self::lc_stack_immediate_supports`])
+    /// of each node of the g stack of `collect`, from the top, with the argument byte +40 set, thus each new support
+    /// goes onto the fixed stack. The stack and the flag of the argument are the four stacks and the flag A of
+    /// `collect`. A node that slot 219 pushes onto the g stack moves the index by one more item, thus the loop reads
+    /// only the items that were on the stack at its start. The result is `false` if a slot 219 gives `false`.
+    /// O(n·b) in the nodes and their bonds.
+    ///
+    /// Measured with `gdb` in the CAD session 3 (step 25): the first call has the stacks (4, 4, 0, 0) of the g, v, d,
+    /// and fixed nodes, adds nothing, and gives 1, as the port.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::lc_stack_immediate_supports`] panics.
+    fn lc_add_fixed_supports(
+        &self,
+        p: Id<Partition>,
+        lc: &LastChance,
+        stacks: &mut LcStacks,
+        flags: &mut LcFlags,
+    ) -> bool {
+        let mut arg = FixedSupportArg {
+            stacks,
+            flags,
+            root: lc.root,
+            first: lc.first,
+        };
+        let mut count = arg.stacks.g.len();
+        let mut index = 0;
+        while index < count {
+            let g = arg.stacks.g[arg.stacks.g.len() - 1 - index];
+            if !self.lc_stack_immediate_supports(p, g, &mut arg) {
+                return false;
+            }
+            let now = arg.stacks.g.len();
+            index += now - count + 1;
+            count = now;
+        }
         true
     }
 

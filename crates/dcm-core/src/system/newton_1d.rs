@@ -13,9 +13,9 @@
 //! 4. The loop stops when |r| is less than the tolerance of `NR1_solved`, a maximum of 40 times.
 //!
 //! A step past a function bound, an ellipse limit, or a parametric limit goes to the bound (`DCM2_step_action::get_step`),
-//! and a second step past the same bound ends the solve with the status 7 or 8. The brackets, the zero derivative with
-//! no bound (`fake_derivative`), and the solving mode 2 stop with a named panic. The field documentation gives the
-//! offset of each field in `DCM2_newtraph_1D`.
+//! and a second step past the same bound ends the solve with the status 7 or 8. A zero derivative with no bound takes
+//! a fake derivative (`fake_derivative`). The brackets and the solving mode 2 stop with a named panic. The field
+//! documentation gives the offset of each field in `DCM2_newtraph_1D`.
 //!
 //! `ellipse_projected_point` (0x4451b0) uses the same solver with a `DCM2_ell_proj_point_data` (vtable 0xd8f0a8). That
 //! interface has a geometry (`geom`, slot 8) and its own limit handler (`NR1_bounds`, slot 1). Refer to [`Nr1Limits`]
@@ -153,8 +153,8 @@ pub trait Nr1Interface {
 
 /// The state of one 1-D Newton solve: the fields of `DCM2_newtraph_1D` that the path of the port reads.
 ///
-/// The constructor (0x7475a0) also writes the step factor (+184, +192) and the bracket steps (+200), which only
-/// `fake_derivative` and `march_bracket` read. The port has no field for them, because these paths stop.
+/// The constructor (0x7475a0) writes the factor of `fake_derivative` (+184 and +192, the double 0.001 at 0xba1630)
+/// and its growth (+200, the double 10.0 at 0xba1640).
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Newton1d {
     /// The failure kind (+56): the solve writes 0
@@ -199,7 +199,20 @@ pub struct Newton1d {
     pub bound_states: [i32; 2],
     /// The limit handler of the solve (slot 1 of the interface), which selects the bound classes
     pub handler: Nr1Limits,
+    /// The factor (+184) of `fake_derivative`: each fake derivative multiplies it by the growth (+200), and each
+    /// other step of `generate_step` sets it to its start value (+192)
+    pub step_factor: f64,
+    /// The start value (+192) of the factor
+    pub step_factor_reset: f64,
+    /// The growth (+200) of the factor
+    pub step_factor_growth: f64,
 }
+
+/// The start value 0.001 of the factor of `fake_derivative` (+184 and +192): the double `0x3F50624DD2F1A9FC` at
+/// 0xba1630
+const STEP_FACTOR: f64 = 0.001;
+/// The growth 10.0 of the factor of `fake_derivative` (+200): the double at 0xba1640
+const STEP_FACTOR_GROWTH: f64 = 10.0;
 
 /// The value 2π of `DCM2_bound_update::handle_elim` (0x744520): the double `0x401921FB54442D18`.
 const TAU: f64 = core::f64::consts::TAU;
@@ -227,6 +240,9 @@ impl Default for Newton1d {
             active: None,
             bound_states: [0; 2],
             handler: Nr1Limits::Default,
+            step_factor: STEP_FACTOR,
+            step_factor_reset: STEP_FACTOR,
+            step_factor_growth: STEP_FACTOR_GROWTH,
         }
     }
 }
@@ -516,7 +532,9 @@ impl Newton1d {
     ///    upper·|d| the step to the upper bound ([`Self::step_to_bound`]).
     /// 6. With a zero derivative (LABEL_32): a residual that `NR1_solved_low` accepts gives `false`. Else, with the
     ///    flag b, an x below lower + h steps to the lower bound, an x above upper − h steps to the upper bound, and
-    ///    the other x take the Newton step.
+    ///    the other x take the Newton step. Without the flag b, [`Self::fake_derivative`] replaces the derivative, the
+    ///    factor (+184) increases by its growth (+200), and the path of step 5 follows with the fake derivative.
+    /// 7. Each path but the fake derivative sets the factor to its start value (+192).
     ///
     /// The limits of step 3 are `DCM2_limit_handler::BH_limits` (0x2b9a00): the slot 6 of `DCM2_limit_handler`,
     /// `DCM2_ellipse_limits`, and `DCM2_para_limits`. It writes the two bound values into the locals and gives 0.
@@ -526,8 +544,7 @@ impl Newton1d {
     ///
     /// # Panics
     ///
-    /// For a zero derivative without the flag b (`fake_derivative`, 0x748200, task B.2), and for the panics of
-    /// [`Self::step_to_bound`].
+    /// For the panics of [`Self::step_to_bound`] and [`Self::fake_derivative`].
     fn generate_step(&mut self, si: &mut impl Nr1Interface, iteration: i32, angular: f64, relative: f64) -> bool {
         let _ = angular;
         let r_abs = self.residual.abs();
@@ -568,45 +585,173 @@ impl Newton1d {
                 }
             }
         }
-        if self.zero_derivative {
-            // LABEL_32: a residual that `NR1_solved_low` accepts ends the loop with the status 6.
-            if si.solved_low(self.residual) {
-                return false;
-            }
-            assert!(
-                bound_step,
-                "the zero derivative of DCM2_newtraph_1D::generate_step (fake_derivative, 0x748200) comes with task \
-                 B.2 (the zero derivative of the 1-D solve)"
-            );
-            // LABEL_34 with the bound flag (0x749750): `comisd` with `ja` (0x749781), then with `jbe` (0x749794).
-            if near_lower > self.x {
-                self.step_to_bound(false, relative);
-                return self.status == ITERATING;
-            }
-            if self.x > near_upper {
-                self.step_to_bound(true, relative);
-                return self.status == ITERATING;
-            }
-        } else {
-            let sign = if self.derivative < 0.0 { -1.0 } else { 1.0 };
-            let n = d_abs * self.x - sign * self.residual;
-            // LABEL_18: `comisd` with `jnb` (0x74954f and 0x74955f), thus a NaN takes the Newton step.
-            if self.lower * d_abs >= n {
-                self.step_to_bound(false, relative);
-                return self.status == ITERATING;
-            }
-            if n >= self.upper * d_abs {
-                self.step_to_bound(true, relative);
-                return self.status == ITERATING;
-            }
+        if !self.zero_derivative {
+            self.step_factor = self.step_factor_reset;
+            return self.newton_step(si, relative);
         }
+        // LABEL_32: a residual that `NR1_solved_low` accepts ends the loop with the status 6.
+        if si.solved_low(self.residual) {
+            return false;
+        }
+        if !bound_step {
+            // LABEL_34 without the bound flag (0x749680): the fake derivative replaces the derivative (+168), and the
+            // factor (+184) increases by the growth (+200). Then LABEL_18 with the fake derivative.
+            self.derivative = self.fake_derivative(si, self.step_factor, angular, relative);
+            self.step_factor *= self.step_factor_growth;
+            return self.newton_step(si, relative);
+        }
+        self.step_factor = self.step_factor_reset;
+        // LABEL_34 with the bound flag (0x749750): `comisd` with `ja` (0x749781), then with `jbe` (0x749794).
+        if near_lower > self.x {
+            self.step_to_bound(false, relative);
+        } else if self.x > near_upper {
+            self.step_to_bound(true, relative);
+        } else {
+            self.take_newton_step(si);
+        }
+        self.status == ITERATING
+    }
+
+    /// LABEL_18 of `generate_step` (0x749300) with the derivative d (+168): n = |d|·x − s·r with s = 1 for d ≥ 0 (and
+    /// a NaN), else −1. If n is in (lower·|d|, upper·|d|), the Newton step ([`Self::take_newton_step`]). An n at or
+    /// below lower·|d| gives the step to the lower bound, and an n at or above upper·|d| the step to the upper bound
+    /// ([`Self::step_to_bound`]). The result is `true` if the status is 6. O(1).
+    fn newton_step(&mut self, si: &mut impl Nr1Interface, relative: f64) -> bool {
+        let d_abs = self.derivative.abs();
+        let sign = if self.derivative < 0.0 { -1.0 } else { 1.0 };
+        let n = d_abs * self.x - sign * self.residual;
+        // LABEL_18: `comisd` with `jnb` (0x74954f and 0x74955f), thus a NaN takes the Newton step.
+        if self.lower * d_abs >= n {
+            self.step_to_bound(false, relative);
+        } else if n >= self.upper * d_abs {
+            self.step_to_bound(true, relative);
+        } else {
+            self.take_newton_step(si);
+        }
+        self.status == ITERATING
+    }
+
+    /// LABEL_20 of `generate_step` (0x749300): the step (−r)/d, limited to ± the maximum step of the interface (slot
+    /// 6). Then LABEL_24: an active bound (+24) sets the factor (+184) to its start value (+192). O(1).
+    fn take_newton_step(&mut self, si: &mut impl Nr1Interface) {
         self.step = -self.residual / self.derivative;
         if let Some(max) = si.max_step()
             && self.step.abs() > max
         {
             self.step = if self.step < 0.0 { -max } else { max };
         }
-        self.status == ITERATING
+        if self.active.is_some() {
+            self.step_factor = self.step_factor_reset;
+        }
+    }
+
+    /// `DCM2_newtraph_1D::fake_derivative(f, angular, relative)` (0x748200): a derivative d for the Newton step
+    /// (−r)/d to a target t, thus d = r/(x − t). `f` is the factor (+184). O(1): a maximum of four evaluations.
+    ///
+    /// The accuracy a is `BH_parameter_accuracy(relative)` of the limit handler: `relative` for
+    /// `DCM2_limit_handler` and `DCM2_ellipse_limits` (0x2b9be0), and the parametric accuracy of the curve (slot 187)
+    /// for `DCM2_para_limits` (0x2b9c60). `BH_limits` (0x2b9a00, of the three handlers) gives 0, thus the parameter
+    /// is not periodic, and `map_to_period` does not occur. Slot 8 (`discontinuity`) of each bound of the port is the
+    /// base `DCM2_bound::discontinuity` (0x2c2020), which gives null, and slots 2 and 4 give the value of the bound
+    /// (measured with `gdb` in the vtables of `DCM2_function_bound`, `DCM2_ellipse_limit`, and
+    /// `DCM2_parametric_limit`).
+    ///
+    /// 1. An x that is not nearer to a bound than a (`comisd` with `jbe` at 0x7482ae, 0x7482bc, and 0x748473): the
+    ///    function at the upper bound and then at the lower bound. If only one of the two residuals is solved (slot
+    ///    2), the target is x + |f| for the upper bound or x − |f| for the lower bound. If the two are solved, the
+    ///    target is x + |f| if |lower − x| is not less than |upper − x|, else x − |f|. These results have no test of
+    ///    the denominator.
+    /// 2. Else the two probes p₁ = `maxsd`(lower, b₁ − a) and p₂ = `minsd`(upper, b₂ + a). With x near the lower
+    ///    bound only, b₁ = b₂ = lower. With x near the upper bound only, b₁ = b₂ = upper. With x near the two
+    ///    bounds, b₁ = upper and b₂ = lower. For an x of step 1, b₁ = lower and b₂ = upper.
+    /// 3. The function at p₁ gives (r₁, d₁), and at p₂ gives (r₂, d₂). The sign s is 1 if |r₁| is not less than |r₂|
+    ///    (`cmpnltsd`, thus also a NaN), else −1. If |d₁| and |d₂| are more than `relative`, with cᵢ = −1 for rᵢ and
+    ///    dᵢ of the same sign (0 is positive) and else 1: s = 1 with two −1 becomes −1, and s = −1 with two 1 becomes 1.
+    /// 4. The target is (lower, or upper, or x) + |f|·s: lower if x is nearer to the lower bound than a, else upper if
+    ///    x is nearer to the upper bound, else x. The result is 0 if `relative` is more than |x − target|.
+    ///
+    /// Measured with `gdb` in the CAD session 12361 (the pp_pel solve of step 10): refer to the test of the lower
+    /// bound. The port gives the same bits (0xc07b800000000012).
+    ///
+    /// # Panics
+    ///
+    /// For the limits of a curve on an interface with no geometry (slot 8).
+    fn fake_derivative(&mut self, si: &mut impl Nr1Interface, factor: f64, angular: f64, relative: f64) -> f64 {
+        let _ = angular;
+        let accuracy = match self.handler {
+            Nr1Limits::Curve { .. } => {
+                si.geometry()
+                    .expect("an interface with the limits of a curve has the curve (slot 8)")
+                    .accuracy
+            }
+            Nr1Limits::Default | Nr1Limits::Ellipse { .. } | Nr1Limits::Bounds { .. } => relative,
+        };
+        let (x, lower, upper) = (self.x, self.lower, self.upper);
+        let f = factor.abs();
+        let near_lower = accuracy + lower > x;
+        let near_upper = x > upper - accuracy;
+        let (b1, b2) = match (near_lower, near_upper) {
+            (true, true) => (upper, lower),
+            (true, false) => (lower, lower),
+            (false, true) => (upper, upper),
+            (false, false) => {
+                let (mut r, mut d) = (0.0, 0.0);
+                let _ = si.data(&mut r, &mut d, upper);
+                let solved_upper = si.solved(r);
+                let _ = si.data(&mut r, &mut d, lower);
+                let solved_lower = si.solved(r);
+                match (solved_upper, solved_lower) {
+                    (true, false) => return self.residual / (x - (f + x)),
+                    (true, true) => {
+                        let to_upper = (upper - x).abs();
+                        let sign = if (lower - x).abs() < to_upper { -1.0 } else { 1.0 };
+                        return self.residual / (x - (sign * f + x));
+                    }
+                    (false, true) => return self.residual / (x - (x - f)),
+                    (false, false) => (lower, upper),
+                }
+            }
+        };
+        // `maxsd` and `minsd` (0x7482fd and 0x748320): the second operand for a NaN.
+        let v1 = b1 - accuracy;
+        let p1 = if lower > v1 { lower } else { v1 };
+        let v2 = accuracy + b2;
+        let p2 = if upper < v2 { upper } else { v2 };
+        let (mut r1, mut d1, mut r2, mut d2) = (0.0, 0.0, 0.0, 0.0);
+        let _ = si.data(&mut r1, &mut d1, p1);
+        let _ = si.data(&mut r2, &mut d2, p2);
+        let mut sign = if r1.abs() < r2.abs() { -1.0 } else { 1.0 };
+        if d1.abs() > relative && d2.abs() > relative {
+            // 0x7486c0: `comisd 0, r` with `cmova`, and `comisd 0, d` with `cmovbe`.
+            let c = |r: f64, d: f64| -> i32 {
+                if 0.0 > d {
+                    if 0.0 > r { -1 } else { 1 }
+                } else if 0.0 > r {
+                    1
+                } else {
+                    -1
+                }
+            };
+            let (c1, c2) = (c(r1, d1), c(r2, d2));
+            if sign > 0.0 && (c1 & c2) < 0 {
+                sign = -1.0;
+            } else if 0.0 > sign && c1 > 0 && c2 > 0 {
+                sign = 1.0;
+            }
+        }
+        let q = f * sign;
+        let base = if near_lower {
+            lower
+        } else if near_upper {
+            upper
+        } else {
+            x
+        };
+        let denominator = x - (base + q);
+        if relative > denominator.abs() {
+            return 0.0;
+        }
+        self.residual / denominator
     }
 
     /// The step to a bound of `generate_step` (0x749300, the blocks at 0x74979a and 0x7497d8): a new
@@ -643,6 +788,8 @@ impl Newton1d {
         }
         self.step = step;
         self.active = Some(upper);
+        // LABEL_24: the active bound sets the factor of `fake_derivative` to its start value.
+        self.step_factor = self.step_factor_reset;
     }
 
     /// `DCM2_newtraph_1D::reduce_residual(relative)` (0x7499a0) with no geometry of the interface. The result is
@@ -913,15 +1060,76 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "fake_derivative, 0x748200")]
-    fn a_zero_derivative_stops() {
+    fn a_zero_derivative_inside_the_bounds_takes_the_fake_derivative_to_x_plus_the_factor() {
+        // r = −4 everywhere: the two bounds are not solved, thus the probes are the two bounds. |r₁| = |r₂| gives
+        // s = 1, and the target is x + 0.001.
         let mut f = Affine {
             c: -4.0,
             k: 0.0,
             xs: Vec::new(),
             max: None,
         };
-        let _ = Newton1d::default().run_solver(&mut f, 1.0, false, 0, ANGULAR, RELATIVE);
+        let mut solver = Newton1d {
+            status: ITERATING,
+            x: 1.0,
+            residual: -4.0,
+            ..Newton1d::default()
+        };
+        assert!(solver.generate_step(&mut f, 1, ANGULAR, RELATIVE));
+        assert_eq!(f.xs, vec![BOUND, -BOUND, -BOUND, BOUND]);
+        let fake = -4.0 / (1.0 - (1.0 + STEP_FACTOR));
+        assert_eq!(solver.derivative.to_bits(), fake.to_bits());
+        assert_eq!(solver.step.to_bits(), (4.0 / fake).to_bits());
+        assert_eq!(
+            solver.step_factor.to_bits(),
+            (STEP_FACTOR * STEP_FACTOR_GROWTH).to_bits()
+        );
+    }
+
+    #[test]
+    fn the_fake_derivative_at_the_lower_bound_of_the_cad_session_12361_steps_to_the_bound_again() {
+        // Measured with `gdb` (the pp_pel solve of step 10): x = 0 at the lower bound 0, after a first step to the
+        // bound. The probes 0 and ε₁₀ give |r₁| < |r₂|, thus s = −1, and the fake derivative is
+        // −440.000000000001 (0xc07b800000000012). The step to the bound in the state 2 gives the status 7.
+        struct Probe;
+        impl Nr1Interface for Probe {
+            fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+                (*r, *d) = if x == 0.0 {
+                    (
+                        f64::from_bits(0xbfdc_28f5_c28f_5c3c),
+                        f64::from_bits(0xbca0_0000_0000_0000),
+                    )
+                } else {
+                    (
+                        f64::from_bits(0xbfdc_28f5_c28f_5c40),
+                        f64::from_bits(0xbcee_0000_0000_0000),
+                    )
+                };
+                true
+            }
+            fn solved(&self, r: f64) -> bool {
+                1.0e-11 > r.abs()
+            }
+            fn solved_low(&self, r: f64) -> bool {
+                1.0e-9 > r.abs()
+            }
+            fn max_step(&self) -> Option<f64> {
+                Some(ANGLE_MAX_STEP)
+            }
+        }
+        let mut solver = Newton1d {
+            status: ITERATING,
+            x: 0.0,
+            residual: f64::from_bits(0xbfdc_28f5_c28f_5c3c),
+            derivative: f64::from_bits(0xbca0_0000_0000_0000),
+            lower: 0.0,
+            upper: 1.0,
+            bound_states: [2, 0],
+            ..Newton1d::default()
+        };
+        assert!(!solver.generate_step(&mut Probe, 1, ANGULAR, RELATIVE));
+        assert_eq!(solver.derivative.to_bits(), 0xc07b_8000_0000_0012);
+        assert_eq!((solver.status, solver.step, solver.active), (7, 0.0, Some(false)));
     }
 
     /// The solver in the first iteration at the lower bound 0 of the bounds [0, 1], with r = 1.2 and the derivative

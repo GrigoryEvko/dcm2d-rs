@@ -108,6 +108,11 @@ fn minsd(a: f64, b: f64) -> f64 {
     if a < b { a } else { b }
 }
 
+/// The maximum of two values as `maxsd a, b` gives it: `a` if `a > b`, else `b`.
+fn maxsd(a: f64, b: f64) -> f64 {
+    if a > b { a } else { b }
+}
+
 /// The iteration limit (+28 of the state) that `initialise_internal_data` (0xad66c0) writes: 40.
 pub const ITERATION_LIMIT: i32 = 40;
 
@@ -129,6 +134,9 @@ pub struct NewtonState {
     pub degenerate: bool,
     /// The number of halving trials (+48)
     pub trials: i32,
+    /// The byte +45: `change_conditions_and_try_again_if_possible` (0xad2320) sets it before its first
+    /// `unfix_parameters`
+    pub unfix_tried: bool,
 }
 
 /// The internal data of a `DCM2_subdiagram_nr` after `initialise_internal_data` (0xad66c0): the state at +32, the
@@ -210,6 +218,7 @@ impl<F: Application> System<F> {
                 byte_46: true,
                 degenerate: false,
                 trials: HALVING_TRIALS,
+                unfix_tried: false,
             },
             initialised: true,
             side: s.side,
@@ -231,13 +240,14 @@ impl<F: Application> System<F> {
     ///    `solve_inequalities_to_boundary` (no inequality row: 1), and `post_iteration_check(δ, false, true)`.
     ///    Slot 560 of each row is empty. Then `start_next_step` (0xad1710).
     /// 4. The solve statistics 28, 6, and 29 (`DCM2_solve_statuses`) are not kept by the port.
-    /// 5. [`Self::post_process_result`], then `compute_succeeded` for the statuses 2 and 3.
+    /// 5. [`Self::post_process_result`], then `compute_succeeded` for the statuses 2 and 3. For the statuses 0 and 1,
+    ///    `reset_geometry_transform(true)` of each member and `reset_variables` of each parametric row.
     /// 6. The byte +371 gets the byte +44 of the state if its dword +40 is 0.
     ///
     /// # Panics
     ///
     /// For an inequality row, for the occurrence rows (+312), for a failed linear solve (`process_failure`), for a
-    /// failed step, for the statuses 0 and 1, and for the panics of the steps.
+    /// failed step that `check_step` rejects, and for the panics of the steps.
     pub fn solve_numerically(&mut self, s: &mut Subdiagram, params: &NewtonParameters) -> NewtonResult {
         let case = self.pre_solve_case_1(s)
             || self.pre_solve_case_2(s)
@@ -284,9 +294,19 @@ impl<F: Application> System<F> {
         match nr.status {
             SOLVED_LOOSE => self.compute_succeeded(s, true),
             SOLVED_TIGHT => self.compute_succeeded(s, false),
-            status => panic!(
-                "the status {status} of solve_numerically (0x75fe60): reset_geometry_transform is not in the slice"
-            ),
+            status if status < SOLVED_LOOSE => {
+                // Slot 241 (`reset_geometry_transform(true)`) of each member, then slot 50 of each row from the head
+                // of the list +304: `reset_variables` of a parametric row, and the empty 0x6cf370 of the other rows.
+                for r in &s.g {
+                    self.reset_geometry_transform(r.node);
+                }
+                for row in s.rows.iter().rev() {
+                    if let Some(p) = &row.parametric {
+                        self.parametric_reset_variables(s, p);
+                    }
+                }
+            }
+            _ => {}
         }
         s.flag_371 = nr.dword_40 == 0 && nr.byte_44;
         NewtonResult {
@@ -441,10 +461,14 @@ impl<F: Application> System<F> {
     /// `true`. Else δ ← −0.5·δ the first time and 0.5·δ after that. `process_scalable_sets` (0x75cd10) acts only for
     /// a seed with scalable sets.
     ///
-    /// # Panics
+    /// After the last trial (LABEL_27, 0xad2702): if the residual (+8) is more than t = `maxsd`((m·a_lin)·a_lin,
+    /// ε₁₀·residual) (`comisd` with `jbe`), the geometries go back to the start of the step: `modify_geometries`
+    /// with a copy of δ in which each value is δᵢ + δᵢ, and then `update_residual`. Then
+    /// [`Self::change_conditions_and_try_again_if_possible`] with `false`, the byte +72 becomes 1, and the result is
+    /// `false`.
     ///
-    /// After the last trial: the undo by 2δ and `change_conditions_and_try_again_if_possible` (0xad2320) are not in
-    /// the slice.
+    /// Measured with `gdb` in the CAD session 2082: at the iteration 5 or 6 with 5 trials, the undo and then
+    /// `change_conditions` give the status 0 and the byte +32, and `solve_numerically` gives the status 0.
     pub fn take_step_that_improves_solution(&mut self, s: &mut Subdiagram, nr: &mut NewtonLoop) -> bool {
         if nr.data.state.iteration == TRIALS_AT_5 {
             nr.data.state.trials = TRIALS_AT_5;
@@ -465,10 +489,74 @@ impl<F: Application> System<F> {
             }
             trial += 1;
         }
-        panic!(
-            "the undo by 2δ and change_conditions_and_try_again_if_possible (take_step_that_improves_solution, \
-             0xad24b0) are not in the slice"
-        )
+        let m = f64::from(s.m);
+        let relative = self.globals.resolutions.relative;
+        // 0xad2734: `maxsd`, then `comisd` with `jbe`.
+        let threshold = maxsd((m * s.a_lin) * s.a_lin, relative * nr.residual);
+        if nr.residual > threshold {
+            let undo: Vec<f64> = nr.delta.iter().map(|&d| d + d).collect();
+            self.modify_geometries(s, &undo);
+            nr.residual = self.residuals(s, &mut nr.r);
+        }
+        self.change_conditions_and_try_again_if_possible(s, nr, false);
+        nr.ended = true;
+        false
+    }
+
+    /// `DCM2_subdiagram_nr::change_conditions_and_try_again_if_possible(jiggle)` (0xad2320). The result is `true`.
+    /// O(m) for `unfix_parameters`.
+    ///
+    /// 1. The first call sets the byte +45 and calls `DCM2_subdiagram::unfix_parameters` (0x75e760): a `true`
+    ///    ends the function.
+    /// 2. With `jiggle`, `jiggle_and_restart(1.0, true)` follows (LABEL_10).
+    /// 3. Slot 10 (`deactivate_minimisation`, 0xad7b10) gives 0 for `DCM2_subdiagram_nr`.
+    /// 4. A subdiagram with no linear inequality row (`has_linear_inequality_rows`) gives the status 0 (+0) and the
+    ///    byte +32, which stops the loop.
+    ///
+    /// # Panics
+    ///
+    /// With `jiggle`, and for a subdiagram with linear inequality rows: the jiggles of the steps 2 and 4 (with the
+    /// factors 0.125, 0.0625, and 0.03125) come with task N.4.
+    pub fn change_conditions_and_try_again_if_possible(
+        &mut self,
+        s: &mut Subdiagram,
+        nr: &mut NewtonLoop,
+        jiggle: bool,
+    ) {
+        if !nr.data.state.unfix_tried {
+            nr.data.state.unfix_tried = true;
+            if self.subdiagram_unfix_parameters(s) {
+                return;
+            }
+        }
+        assert!(
+            !jiggle && !s.linear_inequalities,
+            "jiggle_and_restart of change_conditions_and_try_again_if_possible (0xad2320) comes with task N.4"
+        );
+        nr.status = 0;
+        nr.stopped = true;
+    }
+
+    /// `DCM2_subdiagram::unfix_parameters()` (0x75e760): the OR of slot 64 of each row of the list +304, from the
+    /// head. Slot 64 is `DCM2_parametric_row::unfix_parameters` (0x6d05e0, [`Self::parametric_unfix_parameters`])
+    /// for a parametric row, and 0x6cf240 (`xor eax, eax`) for each other row class of the port (measured with `gdb`
+    /// in the vtables). The loop of the members that follows needs `use_t_nodes`, which is false in the port. O(m).
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes` (the t nodes, task N.4).
+    fn subdiagram_unfix_parameters(&self, s: &mut Subdiagram) -> bool {
+        let mut unfixed = false;
+        for row in s.rows.iter_mut().rev() {
+            if let Some(p) = &mut row.parametric {
+                unfixed |= Self::parametric_unfix_parameters(p);
+            }
+        }
+        assert!(
+            s.g.is_empty() || !self.use_t_nodes(self.partition_of(s.seed)),
+            "the members of DCM2_subdiagram::unfix_parameters (0x75e760) with use_t_nodes come with task N.4"
+        );
+        unfixed
     }
 
     /// `DCM2_subdiagram_nr::post_process_result()` (0xad7260). O(m·k).
@@ -477,15 +565,24 @@ impl<F: Application> System<F> {
     /// give the status 2 or 0. The polish of `polish_singular_roots` runs only with the manager globals byte +240
     /// (`DCM2_set_compute_singular`), which is 0 in the port.
     ///
+    /// `update_inequalities(r, false)` (0x75a240) writes m (+152) and gives 2 for m > n. Else it gives the dword +24
+    /// of the inequality tracker, which is 0 with no inequality row (measured with `gdb` in the CAD session 2082, 30
+    /// calls). The result 2 gives the status 0. Else the strict test (slot 15, `check_convergence(true)`) gives the
+    /// status 2, or 0 if it fails.
+    ///
     /// # Panics
     ///
-    /// For a loop that stopped at the limit or with the byte +72.
-    pub fn post_process_result(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
-        let _ = s;
-        assert!(
-            !(nr.data.state.iteration == nr.data.state.limit || nr.ended),
-            "post_process_result (0xad7260) after the limit or a stop is not in the slice"
-        );
+    /// Where [`Self::update_inequalities`] panics.
+    pub fn post_process_result(&self, s: &mut Subdiagram, nr: &mut NewtonLoop) {
+        if nr.data.state.iteration != nr.data.state.limit && !nr.ended {
+            return;
+        }
+        self.update_inequalities(s);
+        nr.status = if s.m <= s.n && self.check_convergence(s, &nr.r, true) {
+            SOLVED_LOOSE
+        } else {
+            0
+        };
     }
 
     /// `DCM2_subdiagram::compute_succeeded(loose)` (0x75e170). O(n + m).
