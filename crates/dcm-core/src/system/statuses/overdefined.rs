@@ -602,12 +602,9 @@ mod tests {
     }
 
     /// With the property bit 3 on the distance only, the find gives one component and no status changes. With the bit
-    /// 3 also on the coincident, the two d nodes make a loop between the two points, thus the find stops at the back
-    /// edge.
+    /// 3 also on the coincident, the two d nodes make a loop between the two points: the back edge puts the two d
+    /// nodes in one component, and the over-defined coincident gives the status 3 to the distance and the points.
     #[test]
-    #[should_panic(
-        expected = "a bond to a g node of the level 1 in find_one_point_splits (0x76b550) comes with task K.2"
-    )]
     fn the_over_defined_path_reaches_the_angle_loops() {
         let (mut s, d, e) = over_defined(true);
         s.d_nodes[d].properties |= ANGLE_LOOP_PROPERTY;
@@ -617,7 +614,13 @@ mod tests {
         let (mut s, d, e) = over_defined(true);
         s.d_nodes[d].properties |= ANGLE_LOOP_PROPERTY;
         s.d_nodes[e].properties |= ANGLE_LOOP_PROPERTY;
-        s.process_statuses(main, 0);
+        assert!(!s.process_statuses(main, 0));
+        let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        assert_eq!(
+            (s.d_nodes[d].status, s.d_nodes[e].status),
+            (D_OVER_DEFINED, D_OVER_DEFINED)
+        );
+        assert_eq!(ends.map(|g| s.g_nodes[g].status), [G_OVER_DEFINED; 2]);
     }
 
     #[test]
