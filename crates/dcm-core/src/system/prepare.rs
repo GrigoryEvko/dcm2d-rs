@@ -1167,8 +1167,7 @@ impl<F: Application> System<F> {
     /// For option 10040 on with no listed node (the user abort test of this path is not ported), and where
     /// [`Self::process_soft_reference`] panics.
     pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
-        // `solving_mode_localising` is read as the modes 4 and 5 (interpretation from the name).
-        let localising = matches!(self.partitions[p].mode, 4 | 5);
+        let localising = self.solving_mode_localising(p);
         if localising || list.is_empty() {
             assert!(
                 !self.globals.options.flag(CALL_ABORT),

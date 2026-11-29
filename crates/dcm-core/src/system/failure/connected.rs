@@ -12,16 +12,19 @@
 //!
 //! - The slot 36 of a g node (0x2834a0) calls `DCM2_g_node_data::all_connected` (0x5df9b0). A node with the flag of
 //!   the data stops there. If the node has no flag, it gets the flag and slot 3 (`g_hit`) of the data. If `g_hit`
-//!   gives `true`, `all_con_hn` (0x5df770) and `all_con_hr` (0x5df600) do the bonds and the radius bonds of the node.
+//!   gives `true`, `all_con_hn` (0x5df770) does the bonds of the node. Then the split children (slot 11 of the data),
+//!   the split parent (slot 10), and the position-only partner (slot 13) can go into the walk. Then `all_con_hr`
+//!   (0x5df600) does the radius bonds, and a bond of a renormalised d node gets slot 12 (`renormalised_bond_hit`).
 //! - The slot 36 of a d node (0x3fe1c0) gives the g nodes of its two bonds, with the caller bond of the d node.
 //!
 //! # The fields that are null in the port
 //!
-//! A g node of the port has no split data (+112), no computing object (+304), no set list, no offset list (+192),
-//! and no list +344. A d node or an r node has no variable (+128) and no equal size (+288). Slot 82 of a plain d node
-//! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. Thus
-//! the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a set or a different node
-//! that is not a geometry) stops the port.
+//! The walk of the port reads no computing object (+304), no set list (`my_set` is null), no offset list (+192), and
+//! no list +344. A d node or an r node has no variable (+128) and no equal size (+288). Slot 82 of a plain d node
+//! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
+//! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
+//! Thus the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a set or a different
+//! node that is not a geometry) stops the port.
 //!
 //! # The sequence of the visits
 //!
@@ -535,8 +538,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a spline (slot 53 of its node data, task B.3), for a d node with a variable (the cf walk, task B.2), and
-    /// for a node that is not a geometry or a d node in a set (task B.5).
+    /// For a spline (slot 53 of its node data, task B.3), and for a node that is not a geometry or a d node in a set
+    /// (task B.5).
     pub fn soft_reference_walk(
         &mut self,
         g: Id<GNode>,
@@ -604,14 +607,13 @@ impl<F: Application> System<F> {
     /// The first tests of `d_hit` of `DCM2_soft_reference_data` and of `DCM2_transform_all_data`: `false` for a
     /// non-rigid bond, for the type 66 with no "use best code", and with `angles_stop` for an angle d node. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (the cf walk of the data, task B.2).
+    /// A d node with a variable (+128) gives no more steps in the walks of the soft reference, of
+    /// `DCM2_reset_int_data`, and of `DCM2_transform_all_data`. After `d_hit`, `all_con_hn` (0x5df770) calls slot 7
+    /// (`variable_v_hit`, 0x269e60) of the data with the cf node of the variable. That slot gives `true` only if slot
+    /// 309 (`variable_g`) of the owner of the cf node is null. The owner is the `DCM2_variable_g_node`, whose slot 309
+    /// (0x287b90) gives the node itself. Measured with `gdb` in the generated CAD model 855: the walk goes from the d
+    /// node only to its partner.
     fn soft_d_hit_gate(&self, d: Id<DNode>, angles_stop: bool) -> bool {
-        assert!(
-            !self.dimension_has_variable(d),
-            "the walk of a soft reference (0x26d9c0) through a d node with a variable comes with task B.2"
-        );
         !(self.non_rigid_bond(d)
             || (!self.globals.use_best_code && self.d_nodes[d].kind.0 == 66)
             || (angles_stop && self.d_angle(d)))
@@ -675,8 +677,9 @@ impl<F: Application> System<F> {
     /// Slot 21 (`abort`) gives `false`, and slot 20 (`exit_function`) is empty. Thus a node with the flag of the data
     /// gives nothing. A node with no flag gets the flag and `g_hit`. If `g_hit` gives `false`, slot 2
     /// (`extraordinary_propagation`) runs, which is the empty base function of the three data classes. If `g_hit`
-    /// gives `true`, `all_con_hn` and `all_con_hr` run. The other steps of the original read fields that are null in
-    /// the port (refer to the module documentation).
+    /// gives `true`, `all_con_hn`, the split children, the split parent, the position-only partner, `all_con_hr`, and
+    /// the renormalised bonds run, in that sequence. The other steps of the original read fields that the walk of the
+    /// port does not read (refer to the module documentation).
     ///
     /// # Panics
     ///
@@ -694,7 +697,35 @@ impl<F: Application> System<F> {
             return;
         }
         self.all_con_hn(g, caller, walk, next);
+        // `DCM2_g_node::child(g, i)` for i = 0, 1, ... until null, each with slot 11 (`child_hit`) of the data.
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for child in children {
+            if Self::walk_child_hit(walk) {
+                next.push((WalkNode::G(child), None));
+            }
+        }
+        // Slot 48 (the split parent) with slot 10 (`parent_hit`) of the data, which gets `g`.
+        if let Some(parent) = self.split_parent(g)
+            && self.walk_parent_hit(g, parent, walk)
+        {
+            next.push((WalkNode::G(parent), None));
+        }
+        // Slot 59 (`position_only_partner`) with slot 13 of the data.
+        if let Some(partner) = self.position_only_partner(g)
+            && Self::walk_partner_hit(walk)
+        {
+            next.push((WalkNode::G(partner), None));
+        }
         self.all_con_hr(g, walk);
+        // The bonds of the list (+168) from the head, also the passive bonds: a renormalised d node (slot 82) gets
+        // slot 12 (`renormalised_bond_hit`) of the data, which can give a g node.
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if self.d_directed(self.bonds[h].d_node)
+                && let Some(x) = self.walk_renormalised_bond_hit(h, walk)
+            {
+                next.push((WalkNode::G(x), None));
+            }
+        }
         // The cf list (+344) of the node data (0x5df9b0): `v_hit` (slot 8), then `next` of the owner of each cf node.
         // The e_hit of `DCM2_not_changed_data` (0x269b40) and of `DCM2_not_consistent_data` (0x269c50) writes the
         // status of the e node (slot 30), and the walk goes on to its terms. The port has no step of the cf list.
@@ -909,7 +940,8 @@ impl<F: Application> System<F> {
     ///   null, thus the result is `false`.
     /// - `DCM2_reset_transforms_data::d_hit` (0x26e310): the same tests without the byte +33, and with no status.
     /// - `DCM2_not_consistent_data::d_hit` (0x26b8c0): for an active `h`, slot 30 (`set_worse_status`) with the
-    ///   status of the data and `true`. For a passive `h`, slot 82 (`prune_angle_component`) gives 0, thus `false`.
+    ///   status of the data and `true`. For a passive `h`, slot 82 (`renormalised`) and then slot 164 (`defining`, the
+    ///   byte +320), with no status. Slot 82 of a d node that is not renormalised gives 0, thus `false`.
     fn walk_d_hit(&mut self, h: Id<Bond>, walk: &mut Walk<'_>) -> bool {
         let d = self.bonds[h].d_node;
         let one_active = !self.bonds[h].passive || !self.bonds[self.other_bond(h)].passive;
@@ -956,7 +988,8 @@ impl<F: Application> System<F> {
             Hits::ResetTransforms(_) => self.always_hit(d) || one_active,
             Hits::NotConsistent(s) => {
                 if self.bonds[h].passive {
-                    return false;
+                    // Slot 82, then slot 164 (`defining`, the byte +320) of a renormalised d node.
+                    return self.split_nodes.renormalised.get(&d).is_some_and(|r| r.active);
                 }
                 self.set_worse_d_status(d, s);
                 true
@@ -967,6 +1000,80 @@ impl<F: Application> System<F> {
                 unreachable!("the first match gives the result of these hits")
             }
         }
+    }
+
+    /// Slot 11 (`child_hit`) of the data: `true` lets the walk go to a split child. O(1).
+    ///
+    /// `DCM2_reset_transforms_data::variable_v_hit` (0x269ae0, `true`) is slot 11 of the data of `not_changed`, of
+    /// `reset_not_changed_transforms`, of the soft reference, of `DCM2_reset_int_data`, and of
+    /// `DCM2_transform_all_data`. The other three data classes have 0x269b00 (`false`).
+    fn walk_child_hit(walk: &Walk<'_>) -> bool {
+        !matches!(
+            walk.hits,
+            Hits::NotConsistent(_) | Hits::SeekFixed { .. } | Hits::TransformUnresolved(_)
+        )
+    }
+
+    /// Slot 10 (`parent_hit(child)`) of the data: `true` lets the walk go from the split child `child` to its parent
+    /// (slot 48). O(1).
+    ///
+    /// - `DCM2_not_changed_data` and `DCM2_reset_transforms_data` (0x26c520): slot 254 (`positioned`) of `child`,
+    ///   which is slot 7 of its split data (`DCM2_split_child_data::positioned`, 0x9b06a0, the byte +32).
+    /// - `DCM2_soft_reference_data` (0x26b7f0): if slot 94 (`unmovable(null)`) of the parent gives `true`, the parent
+    ///   goes into the body freedom (`add_constraint(freedom, parent, null)`), and the result is `false`. Else `true`.
+    /// - `DCM2_reset_int_data` (0x269ae0): `true`.
+    /// - `DCM2_transform_all_data` (0x269eb0): slot 94 (`unmovable(null)`) of the parent gives `false`.
+    /// - The not consistent, seek fixed, and transform unresolved data (0x269b00): `false`.
+    fn walk_parent_hit(&mut self, child: Id<GNode>, parent: Id<GNode>, walk: &mut Walk<'_>) -> bool {
+        match &mut walk.hits {
+            Hits::NotChanged { .. } | Hits::ResetTransforms(_) => self.split_nodes.positioned.contains(&child),
+            Hits::SoftReference { freedom, .. } => {
+                if !self.unmovable(parent) {
+                    return true;
+                }
+                let mut bf = *freedom;
+                self.add_body_constraint(&mut bf, parent, None);
+                *freedom = bf;
+                false
+            }
+            Hits::ResetInt => true,
+            Hits::TransformAll(..) => !self.unmovable(parent),
+            Hits::NotConsistent(_) | Hits::SeekFixed { .. } | Hits::TransformUnresolved(_) => false,
+        }
+    }
+
+    /// Slot 13 of the data for the position-only partner (slot 59) of a node: `true` lets the walk go to the partner.
+    /// O(1).
+    ///
+    /// The soft reference, `DCM2_reset_int_data`, and `DCM2_transform_all_data` have 0x269ae0 (`true`). The other
+    /// five data classes have 0x269b00 (`false`).
+    fn walk_partner_hit(walk: &Walk<'_>) -> bool {
+        matches!(
+            walk.hits,
+            Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..)
+        )
+    }
+
+    /// Slot 12 (`renormalised_bond_hit(h)`) of the data, for a bond `h` whose d node is a renormalised d node. The
+    /// result is the next g node, or `None` for null. O(1).
+    ///
+    /// - `DCM2_not_consistent_data` (0x269ca0): null if the d node is `defining` (slot 164, the byte +320). Else the
+    ///   partner of the ring (slot 162, `renormalise_partner`) must be `defining`, and the result is the g node of its
+    ///   first bond.
+    /// - `DCM2_not_changed_data` and `DCM2_reset_transforms_data` (0x26a5b0): the g node of the first bond of the
+    ///   partner if `DCM2_d_node::renormalised_in_set` (0x408710) of the partner gives `true`. That test needs
+    ///   `my_set` of the two ends, which is null in the port. Thus null.
+    /// - The other data classes (0x269b10): null.
+    fn walk_renormalised_bond_hit(&self, h: Id<Bond>, walk: &Walk<'_>) -> Option<Id<GNode>> {
+        let Hits::NotConsistent(_) = walk.hits else {
+            return None;
+        };
+        let d = self.bonds[h].d_node;
+        let r = &self.split_nodes.renormalised[&d];
+        if r.active || !self.split_nodes.renormalised[&r.partner].active {
+            return None;
+        }
+        Some(self.bonds[self.d_nodes[r.partner].bonds[0]].g_node)
     }
 
     /// The d nodes that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts: the
