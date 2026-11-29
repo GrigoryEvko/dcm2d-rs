@@ -99,15 +99,22 @@ impl<F: Application> System<F> {
     /// of `a` if `b` joins the same two records as `a`, in the same or the opposite sequence, through two different
     /// graph nodes. Without children, one record has one graph node, thus only the first test can find a duplicate.
     ///
-    /// The duplicate test of the radii: a later r node on a circle (the types 2 and 12) with the same record is a
-    /// duplicate if slot 656 of the two r nodes gives `true`.
+    /// The duplicate test of the radii: for an r node (slot 536) that is renormalised (slot 82 at +656,
+    /// [`Self::r_renormalised`]) on a circle (the types 2 and 12), a later renormalised r node whose node has the same
+    /// record (`use_numericg`) is a duplicate. `gdb` on the generated CAD model 13417 measured slot 82 of a plain r
+    /// node (`DCM2_r_node::renormalised`): 0, thus no test.
+    ///
+    /// The two tests run only with two or more v records, and the outer loop stops before the last record.
     ///
     /// # Panics
     ///
-    /// Where the original marks a duplicate (`set_duplicate`, 0x74e490), and for two r nodes on one circle (slot 656
-    /// is not in the port). Also where [`Self::find_overdefined_angle_loops`] panics.
+    /// Where the original marks a duplicate (`set_duplicate`, 0x74e490). Also where
+    /// [`Self::find_overdefined_angle_loops`] panics.
     pub fn remove_children(&mut self, s: &mut Subdiagram) {
         self.collapse_records(s);
+        // The two duplicate tests run with two or more v records (+64), and the outer loops stop before the last
+        // record (`while (n - 1 > i)`).
+        let outer = s.v.len().saturating_sub(1);
         let ends: Vec<Option<DuplicateKey>> =
             s.v.iter()
                 .map(|r| match r.node {
@@ -115,7 +122,7 @@ impl<F: Application> System<F> {
                     VNode::R(_) => None,
                 })
                 .collect();
-        for (i, a) in ends.iter().enumerate() {
+        for (i, a) in ends.iter().enumerate().take(outer) {
             let Some((kind, flags, [g1, g2])) = *a else { continue };
             if !matches!(kind.0, 2 | 4) && flags & 1 == 0 {
                 continue;
@@ -141,19 +148,28 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        let radii: Vec<Id<GNode>> =
+        // Slot 536 (the r node) of each v record, if the r node is renormalised (slot 82, 0x93dec0): the g node of the
+        // list of its radius bond (`*(*(r +120) +8) +24`).
+        let radii: Vec<Option<Id<GNode>>> =
             s.v.iter()
-                .filter_map(|r| match r.node {
-                    VNode::R(n) => Some(self.r_nodes[n].g_node),
-                    VNode::D(_) => None,
+                .map(|r| match r.node {
+                    VNode::R(n) if self.r_renormalised(n) => Some(self.radius_bond_owner(n)),
+                    _ => None,
                 })
-                .filter(|&g| matches!(self.geometry(g).kind.0, 2 | 12))
                 .collect();
-        for (i, &g) in radii.iter().enumerate() {
-            assert!(
-                !radii[i + 1..].contains(&g),
-                "the duplicate test of two r nodes on one circle (remove_children, 0xac7520) is not in the slice"
-            );
+        for (i, a) in radii.iter().enumerate().take(outer) {
+            let Some(g) = *a else { continue };
+            if !matches!(self.geometry(g).kind.0, 2 | 12) {
+                continue;
+            }
+            let record = self.use_numericg(s, g);
+            for &h in radii[i + 1..].iter().flatten() {
+                assert!(
+                    self.use_numericg(s, h) != record,
+                    "set_duplicate of two renormalised r nodes on one record (remove_children, 0xac7520) is not in \
+                     the slice"
+                );
+            }
         }
         self.find_overdefined_angle_loops(s);
     }
@@ -590,11 +606,16 @@ mod tests {
     #[test]
     #[should_panic(expected = "two ends in one record")]
     fn a_d_node_with_its_two_ends_in_one_record_stops() {
-        let (mut s, mut sub, [_, l2, ..], d) = subdiagram();
-        let [first, second] = s.d_nodes[d[0]].bonds;
+        let (mut s, mut sub, [_, l2, ..], _) = subdiagram();
+        // The outer loop stops before the last v record, thus the test takes the d node of the first v record.
+        assert!(sub.v.len() > 1);
+        let VNode::D(d) = sub.v[0].node else {
+            panic!("the first v record has a d node")
+        };
+        let [first, second] = s.d_nodes[d].bonds;
         s.bonds[first].g_node = l2;
         s.bonds[second].g_node = l2;
-        s.d_nodes[d[0]].kind = ConstraintKind::PARALLEL;
+        s.d_nodes[d].kind = ConstraintKind::PARALLEL;
         s.remove_children(&mut sub);
     }
 

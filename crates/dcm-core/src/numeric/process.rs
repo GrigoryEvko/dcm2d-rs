@@ -1983,8 +1983,9 @@ mod tests {
         s.process_children(&mut sub);
         assert!(s.old_fix_scaling_freedom(&sub));
         s.r_nodes[r14].g_node = c2;
+        // Two plain r nodes on one circle: slot 82 (`renormalised`) of a plain r node is false, thus no duplicate.
         let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&mut sub)));
-        assert!(duplicate.is_err());
+        assert!(duplicate.is_ok());
         s.r_nodes[r14].g_node = c3;
         // The point 4 on the line 1 goes to the v records. The record of the radius r node 11 is not scale invariant
         // (`r_node_scaling_record`), thus the scaling freedom is fixed.
