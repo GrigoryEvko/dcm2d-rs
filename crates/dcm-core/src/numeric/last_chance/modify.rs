@@ -74,8 +74,8 @@ impl<F: Application> System<F> {
     /// 2. With the drag mode 2: each member from the top whose geometry has none of the type bits gets slot 27 with
     ///    `true`, then `fl_jig`, and goes onto the stack.
     /// 3. With a stack that is not empty (LABEL_44): a second stack gets slot 62 (`original`) of each node from the
-    ///    top, then the node. `apply_move_transforms` of the system of the last node (the bottom of the stack) gets
-    ///    the second stack.
+    ///    bottom (the first push), then the node. `apply_move_transforms` of the system of the last node of that loop
+    ///    (the top of the stack) gets the second stack ([`Self::lc_apply_move_transforms`]).
     /// 4. The g records of slot 125 of the root (`get_subdiagram`: the subdiagram of a numerical g node, null for
     ///    each other class) get `fl_jig`.
     /// 5. With `jiggled_geometries_compute`: `jiggle_resolved_list(1.0, fl_jig)` of the system of the root.
@@ -88,8 +88,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a stack that is not empty (step 3): `apply_move_transforms` (0x701400) comes with task T.4. Also where
-    /// `lc_being_dragged`, slot 27, and the jiggle panic.
+    /// Where `apply_move_transforms`, `lc_being_dragged`, slot 27, and the jiggle panic.
     pub(crate) fn lc_modify_transforms(&mut self, lc: &LcModify) {
         let mut jig = BTreeSet::new();
         let mut stack = Vec::new();
@@ -116,9 +115,9 @@ impl<F: Application> System<F> {
             }
             push_flagged(&mut stack, g);
         }
-        if let Some(&last) = stack.first() {
+        if let Some(&last) = stack.last() {
             let mut moved = Vec::new();
-            for &g in stack.iter().rev() {
+            for &g in &stack {
                 push_flagged(&mut moved, self.split_original(g));
                 push_flagged(&mut moved, g);
             }
@@ -135,16 +134,26 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::apply_move_transforms(flagged)` (0x701400) for the nodes of `lc_modify_transforms`.
+    /// The result is `true` if the function acts. O(1) without the last command 4 or 7.
+    ///
+    /// The function acts only if the last command of the system (+2800) is 4 or 7 (a move and evaluate). Else it does
+    /// nothing and gives `false`: no flagged node, no transform, and no write of the byte +2537. With the last command
+    /// 4 or 7, it reads the move transforms of the system (+2664) for the nodes that have the flag of `flagged`
+    /// (`set_move_transform`, the parametric dependants, the clones, and the patterns), then the splines and the
+    /// conics, the dynamic roots of three d node lists, and it sets the byte +2537.
     ///
     /// # Panics
     ///
-    /// Always: the function comes with task T.4.
-    fn lc_apply_move_transforms(&mut self, p: Id<crate::system::Partition>, moved: &[Id<GNode>]) {
-        let _ = (p, moved);
+    /// For the last command 4 or 7: the move transforms of a move and evaluate come with task K.5.
+    fn lc_apply_move_transforms(&mut self, p: Id<crate::system::Partition>, moved: &[Id<GNode>]) -> bool {
+        let _ = moved;
+        if !matches!(self.partitions[p].last_command, 4 | 7) {
+            return false;
+        }
         super::not_ported(
-            "DCM2_idimension_system::apply_move_transforms of lc_modify_transforms",
+            "DCM2_idimension_system::apply_move_transforms of lc_modify_transforms with the last command 4 or 7",
             0x70_1400,
-            "T.4",
+            "K.5",
         )
     }
 
