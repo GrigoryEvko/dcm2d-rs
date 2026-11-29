@@ -894,7 +894,11 @@ impl<F: Application> System<F> {
                     return;
                 }
                 if self.an_internal_equal_distance(d) == self.an_internal_equal_distance(rc.d) {
-                    self.prg_prune_d_node(d);
+                    if self.an_internal_equal_dimension(d) {
+                        let _ = self.ed_prune(d);
+                    } else {
+                        self.prg_prune_d_node(d);
+                    }
                 }
                 self.rc_prune_equal_distance(rc, x, y);
             }
@@ -913,7 +917,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an internal equal distance with no equal size: the original reads a null pointer.
-    fn equal_distance_with(&self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>, d: Id<GNode>) -> bool {
+    pub(crate) fn equal_distance_with(&self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>, d: Id<GNode>) -> bool {
         let (mut s1, mut s2) = (Vec::new(), Vec::new());
         self.store_all_active_equal_dist(a, None, &mut s1);
         if s1.is_empty() {

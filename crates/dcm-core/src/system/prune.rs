@@ -309,6 +309,8 @@ impl<F: Application> System<F> {
         if self.abort_tests(1) {
             return false;
         }
+        // `DCM2_prune_equal_distance_consistencies` (line 1682, the module `equal_distance_consistencies`).
+        let _ = self.prune_equal_distance_consistencies(p);
         let _ = self.prune_imply_perpendiculars(p, false);
         if self.abort_tests(7) {
             return false;

@@ -40,6 +40,7 @@ pub mod effectively_fixed;
 pub mod ellipse;
 pub mod enquiries;
 pub mod equal_distance;
+mod equal_distance_consistencies;
 mod equal_distance_implied;
 pub mod equal_size;
 pub mod equations;
