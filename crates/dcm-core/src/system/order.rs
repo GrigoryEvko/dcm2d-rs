@@ -42,7 +42,7 @@ impl Facts<'_> {
     fn cached(&self, n: Id<GNode>) -> GeometryValue {
         let g = &self.0[n];
         let value = if self.1[g.geometry].frustum_reads {
-            self.1[self.0[g.part_parent.unwrap_or(n)].geometry].answers
+            super::no_cache::no_cache_answers_of(self.0, self.1, n)
         } else {
             super::cached_value_of(self.1, g.geometry)
         };

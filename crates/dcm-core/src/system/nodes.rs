@@ -79,7 +79,8 @@ pub struct Geometry {
     /// It has no cache: slot 175 (0x5b0630) and slot 176 (0x5b0620) do nothing, and each value read calls the
     /// application (`line_base_point` 0x5b71c0, `line_direction` 0x5b99e0). Thus [`Self::cached`] is `None`. Each
     /// read of the port goes into the read log (`construct::geometry::record_frustum_read`), and the system sends the
-    /// callbacks of the log before its next callback.
+    /// callbacks of the log before its next callback. A `DCM2_copy_geometry` of a part child is also `true`: it reads
+    /// through its original ([`Self::copy_of`]).
     pub frustum_reads: bool,
     /// The answers of the last read of the application (slot 175, `System::read_geometry`): for a line, the base point
     /// and the direction before `D3U_normalise`. `None` before the first read. The original keeps no such value. A
@@ -191,6 +192,10 @@ impl Geometry {
     /// The identity loop of the constructor runs only for a nested copy (+400), which a circle does not have. The
     /// creation number is 0 until `set_creation_number` writes it.
     ///
+    /// A copy of a part child (or of a copy of a part child) has no cache: each value read of the copy goes to slots
+    /// 51 and 52 of the original (0x5b7430, 0x5bcd40), and the original calls the application. Thus the copy gets
+    /// [`Self::frustum_reads`] of `parent`.
+    ///
     /// The original (+392) is slot 177 of `parent` (`set_original`): `parent` itself (0x5b0640), or the original of a
     /// copy (`DCM2_copy_geometry::original`, 0x5b06e0). Thus a copy of a copy points to the root geometry, and the
     /// erase of the copy between them does not affect it.
@@ -211,7 +216,7 @@ impl Geometry {
             flags_372: parent.flags_372,
             inversion_376: parent.inversion_376,
             original: Some(parent.original.unwrap_or(id)),
-            frustum_reads: false,
+            frustum_reads: parent.frustum_reads,
             answers: None,
             pattern: None,
             pattern_2d: None,

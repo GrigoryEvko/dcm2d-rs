@@ -562,26 +562,60 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::split_satisfied()` (0x40aa10): `true` if each end is identical to its split parent. O(1).
     ///
-    /// `DCM2_g_node_util::identical_to_split_parent` (0x608de0) gives `true` for a node with no split parent (slot
-    /// 48, `parent`). Slot 48 of an angular child is the base `DCM2_g_node::parent` (0x269a90): slot 3 of the object
-    /// +112 gives null (measured with `gdb` in `x2_comsol_model3`), thus the result is `true`. A position child has the
-    /// same slot 48, and its constructor (0x35f390) calls the g node constructor with the arguments of the angular child
-    /// of a line, thus the result is also `true` (interpretation, not measured).
+    /// The function tests the first end (+120) and then the second end ([`Self::identical_to_split_parent`]). A
+    /// `false` of the first end skips the test of the second end. If a result is `false`, the function tests the two
+    /// ends again (thus a part child reads its values again) and gives `false`.
     ///
     /// # Panics
     ///
-    /// For an end with a parent ([`super::nodes::GNode::original`]) that is a radius child: the compare with the
-    /// parent comes with task S.3.
+    /// For the panics of [`Self::identical_to_split_parent`].
     #[must_use]
     pub fn split_satisfied(&self, d: Id<DNode>) -> bool {
-        for g in self.satisfied_ends(d) {
-            let node = &self.g_nodes[g];
-            assert!(
-                !node.radius_child(),
-                "identical_to_split_parent (0x608de0) of a node with a parent comes with task S.3"
-            );
+        let [v2, v3] = self.satisfied_ends(d);
+        if self.identical_to_split_parent(v2) && self.identical_to_split_parent(v3) {
+            return true;
         }
-        true
+        let _ = self.identical_to_split_parent(v2);
+        let _ = self.identical_to_split_parent(v3);
+        false
+    }
+
+    /// `DCM2_g_node_util::identical_to_split_parent(g)` (0x608de0): `true` if `g` has no split parent, or if it is
+    /// identical to its split parent. O(d) in the depth of the split.
+    ///
+    /// The parent is slot 48 ([`Self::split_parent`]). Slot 48 of an angular child is the base `DCM2_g_node::parent`
+    /// (0x269a90): slot 3 of the object +112 gives null (measured with `gdb` in `x2_comsol_model3`), thus the result is
+    /// `true`. A position child has the same slot 48 (interpretation, not measured).
+    ///
+    /// With a parent: if slot 113 (`angle_only`, `System::angle_only`) of `g` or of the parent is `true`, the result is
+    /// `DCM2_geometries_parallel(G, P, L, A)` (0x5c00e0). Else it is `DCM2_geometry::identical(G, P, L, A, false)`
+    /// (0x5c35e0). G and P are the geometries (+208) of `g` and of the parent, and L and A are the resolutions of the
+    /// globals of `g` (+64, then +88 and +96). Each read of a part child goes into the read log.
+    ///
+    /// Found in the CAD model of the seed 10827 (size 30): `post_solve_satisfied` compares the split child (a copy of a
+    /// part child) with the part child, and the original reads the part child five times.
+    ///
+    /// # Panics
+    ///
+    /// For a radius child ([`super::nodes::GNode::radius_child`]), whose slot 48 is not measured (task S.3), and where
+    /// [`crate::construct::identical::identical`] panics.
+    #[must_use]
+    pub fn identical_to_split_parent(&self, g: Id<GNode>) -> bool {
+        assert!(
+            !self.g_nodes[g].radius_child(),
+            "identical_to_split_parent (0x608de0) of a node with a parent comes with task S.3"
+        );
+        let Some(parent) = self.split_parent(g) else {
+            return true;
+        };
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let (a, b) = (self.bond_geometry(g), self.bond_geometry(parent));
+        if self.angle_only(g) || self.angle_only(parent) {
+            super::failure::rig::geometries_parallel(&a, &b, r.angular, &view)
+        } else {
+            crate::construct::identical::identical(&a, &b, r.linear, r.angular, false, &view)
+        }
     }
 
     /// Tell if the port measures slot 107 of an r node. O(1).

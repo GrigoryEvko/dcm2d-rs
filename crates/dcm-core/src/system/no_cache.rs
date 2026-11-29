@@ -15,14 +15,14 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::GNode;
+use super::nodes::{GNode, Geometry};
 use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::construct::dispatch::{GeometrySolver, ZeroRadius};
 use crate::construct::geometry::{
     FrustumRead, frustum_read_count, frustum_reads_of, record_frustum_read, remove_frustum_reads, take_frustum_reads,
 };
-use crate::model::arena::Id;
+use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
@@ -36,15 +36,52 @@ pub enum LineRead {
     Direction,
 }
 
+/// The part child whose value the geometry of `n` reads, or `None` for a geometry with a cache
+/// ([`super::nodes::Geometry::frustum_reads`]). O(1) for a part child, and O(n) in the g nodes for a copy of a part
+/// child, because a geometry has no link back to its g node.
+///
+/// A part child gives itself. A `DCM2_copy_geometry` of a part child (for example a split child) gives the g node of
+/// its original (+392): the reads of the copy go to slots 51 and 52 of the original, and the original calls the
+/// application. The copy and the original have the same application pointer. If the g node of the original is erased,
+/// the result is `None`.
+#[must_use]
+pub fn no_cache_source_of(g_nodes: &Arena<GNode>, geometries: &Arena<Geometry>, n: Id<GNode>) -> Option<Id<GNode>> {
+    let geometry = &geometries[g_nodes[n].geometry];
+    if !geometry.frustum_reads {
+        return None;
+    }
+    let Some(root) = geometry.original else {
+        return Some(n);
+    };
+    g_nodes.iter().find(|(_, node)| node.geometry == root).map(|(id, _)| id)
+}
+
+/// The last answers of the application that the geometry of `n` with no cache reads: the answers of the parent of
+/// its part child ([`no_cache_source_of`]). `None` for a geometry with a cache. O(n) in the g nodes for a copy.
+#[must_use]
+pub fn no_cache_answers_of(
+    g_nodes: &Arena<GNode>,
+    geometries: &Arena<Geometry>,
+    n: Id<GNode>,
+) -> Option<GeometryValue> {
+    let source = no_cache_source_of(g_nodes, geometries, n)?;
+    let parent = g_nodes[source].part_parent.unwrap_or(source);
+    geometries[g_nodes[parent].geometry].answers
+}
+
 impl<F> System<F> {
     /// The value that a reader of the geometry of `g` uses: the cached value ([`Self::cached_value`]). A part child
     /// has no cache: it uses the last answers of the application for its pointer, which are the answers of the last
     /// read of its parent ([`super::nodes::Geometry::answers`]). O(k) in the copies.
+    ///
+    /// A `DCM2_copy_geometry` of a part child (a split child of a part child) reads the value of its original:
+    /// `DCM2_copy_geometry::line_base_point` (0x5b7430) and `line_direction` (0x5bcd40) call slots 51 and 52 of the
+    /// original (+392), and the original with no cache calls the application. Thus the copy also uses the answers of
+    /// the parent of that part child ([`no_cache_answers_of`]).
     #[must_use]
     pub fn read_value(&self, g: Id<GNode>) -> Option<GeometryValue> {
         if self.geometry(g).frustum_reads {
-            let parent = self.g_nodes[g].part_parent.unwrap_or(g);
-            self.geometry(parent).answers
+            no_cache_answers_of(&self.g_nodes, &self.geometries, g)
         } else {
             self.cached_value(g)
         }
@@ -331,6 +368,35 @@ mod tests {
             ["line_direction(1)", "line_point(1)", "line_point(1)"]
         );
         s.assert_no_frustum_reads();
+    }
+
+    #[test]
+    fn a_copy_of_a_part_child_reads_through_its_original() {
+        let (mut s, line, child) = line_and_copy();
+        s.update_g_cache(line, true, 0);
+        s.app.take_log();
+        let id = s.g_nodes[child].geometry;
+        let geometry = Geometry::copy_of(&s.geometries[id], id);
+        assert!(geometry.frustum_reads && geometry.cached.is_none());
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let split = s.insert_g_node(geometry, bonds);
+        assert_eq!(no_cache_source_of(&s.g_nodes, &s.geometries, split), Some(child));
+        assert_eq!(s.read_value(split), s.read_value(child));
+        let view = ViewContext {
+            state: ApplyState(0),
+            angular: 1.0e-10,
+            epsilon: 1.0e-12,
+            renorm: false,
+        };
+        let g = s.bond_geometry(split);
+        assert!(g.copy);
+        assert_eq!(g.direction(&view), Vec2::new(0.6, 0.8));
+        assert_eq!(g.value(&view), Vec2::new(1.0, 2.0));
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_direction(1)", "line_point(1)"]);
+        // A copy of a geometry with a cache has a cache.
+        let id = s.g_nodes[line].geometry;
+        assert!(!Geometry::copy_of(&s.geometries[id], id).frustum_reads);
     }
 
     /// The model of the scenario `k3b_shared_fixed_line` after `partition()`: the part child of the fixed line 1 is in
