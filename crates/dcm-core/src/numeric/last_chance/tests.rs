@@ -714,9 +714,10 @@ fn activate_passive_and_passify_active_change_the_same_bonds() {
 /// The subdiagram of the last chance has the slots of the last chance: slot 6 (`lc_modify_transforms`) runs. The
 /// subdiagram has one member, thus the limited-dof pass applies. `limit_dofs` of a member that is not an alias
 /// parametric gives `false`, thus the pass solves with the configuration of the pass 4. The step of that solve does
-/// not improve the residual, and the port stops at the undo of `take_step_that_improves_solution`.
+/// not improve the residual: the undo, `change_conditions_and_try_again_if_possible`, and the strict test give the
+/// status 0, and the port stops at the failed pass of `compute`.
 #[test]
-#[should_panic(expected = "the undo by 2δ and change_conditions_and_try_again_if_possible")]
+#[should_panic(expected = "a failed pass of compute (0x762f50) is not in the slice")]
 fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
     let (mut s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
