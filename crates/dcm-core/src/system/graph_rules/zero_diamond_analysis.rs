@@ -24,9 +24,15 @@ use dcm_frustum::app::Application;
 
 use super::CircleLoopStep;
 use super::zero_diamonds::ZeroDiamonds;
+use crate::construct::geometry::BondGeometry;
+use crate::construct::pattern_star::{ParallelRoot, make_parallel};
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::NodeStatus;
+use crate::model::transform::Transform2d;
+use crate::model::view::TransformSlots;
+use crate::system::compute::ln_projected_point;
 use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::type_classes::{FcState, GComp, TypeClass};
 use crate::system::{Partition, System};
@@ -922,45 +928,74 @@ impl<F: Application> System<F> {
     /// L, A)`: `A > |d5 × d7|` with the directions of the solved copies (slot 172, normalised). O(b) in the bonds of
     /// the two lines.
     fn lines_solve_to_parallel(&self, a5: Id<GNode>, a7: Id<GNode>) -> bool {
-        let Some(d5) = self.solve_line_to_fixed(a5) else {
+        let Some(c5) = self.solve_line_to_fixed(a5) else {
             return false;
         };
-        let Some(d7) = self.solve_line_to_fixed(a7) else {
+        let Some(c7) = self.solve_line_to_fixed(a7) else {
             return false;
         };
-        let angular = self.globals.resolutions.angular;
-        !crate::branch::jbe(angular, d5.normalised().cross(d7.normalised()).abs())
+        let view = self.bond_globals().view;
+        crate::system::failure::rig::geometries_parallel(&c5, &c7, self.globals.resolutions.angular, &view)
     }
 
-    /// `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) for a line `g`: the direction of the line
-    /// that the fixed nodes give to `g`, or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
+    /// `DCM2_gm_make_identical(copy, b, 1, false)` (0x5c75b0) of a line: `DCM2_gm_make_parallel(copy, b, 1)`
+    /// (0x5c6800) turns the copy, then the copy moves by `proj(p) − p`, with p the base point of the turned copy (slot
+    /// 51, read two times) and proj the projection onto `b` (`DCM2_gm_projected_point`). O(1).
+    ///
+    /// A copy of a part child reads the application at each read, thus the order of the reads is that of the original.
+    fn make_line_identical(&self, copy: &mut BondGeometry<'_>, b: &BondGeometry<'_>) {
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let mut turn = Transform2d::IDENTITY;
+        make_parallel(copy, b, ParallelRoot::Root(1), &mut turn, &globals);
+        copy.apply_transform(&turn, &view);
+        let p = copy.line_base_point(&view);
+        let base = copy.line_base_point(&view);
+        let mut shift = Transform2d::IDENTITY;
+        shift.then_translate(ln_projected_point(base, b, &view) - p);
+        copy.apply_transform(&shift, &view);
+    }
+
+    /// `DCM2_g_node_util::solve_to_fixed(g, copy, null, null)` (0x60afb0) for a line `g`: the copy of the geometry of
+    /// `g` (`DCM2_copy_geometry`, identity transforms) made identical to the line that the fixed nodes give to `g`
+    /// ([`Self::make_line_identical`]), or `None` for the result `false`. O(b) in the COINCIDENT bonds of `g`, plus
     /// `angle_to_fixed`.
     ///
-    /// 1. A fixed line (+140 is 0) that is not dragged directly gives its own direction (slot 172).
+    /// 1. A fixed line (+140 is 0) that is not dragged directly: the line is the geometry of `g`.
     /// 2. The first COINCIDENT point of `g` from the top with a fixed set F that is not dragged directly: the fixed
     ///    node A of `angle_to_fixed(g)`, not dragged directly and parallel or perpendicular to `g`, gives the
-    ///    direction of A (turned by −90°, (y, −x), for a perpendicular A). The line goes through the value of F.
-    ///    Else step 3 follows.
+    ///    direction of the line (slot 172 of A, turned by −90°, (y, −x), for a perpendicular A). The line goes
+    ///    through the value of F. Else step 3 follows.
     /// 3. The first two COINCIDENT points of `g` from the top with fixed sets F1 and F2 that are not dragged
-    ///    directly: the unit vector from F2 to F1 (`D3U_normalise`) if `|F1 − F2|` is more than the linear resolution,
-    ///    else `None`.
+    ///    directly: the line through F1 with the unit vector from F2 to F1 (`D3U_normalise`) if `|F1 − F2|` is more
+    ///    than the linear resolution, else `None`.
     ///
-    /// The original makes the copy identical to the new line (`DCM2_gm_make_identical(copy, line, 1, false)`), which
-    /// rotates the copy with `DCM2_gm_make_parallel`. The port keeps only the direction of the new line, thus the
-    /// direction of the copy in the original can differ in the last bits. `analyse_diamond` compares only the cross
-    /// product of the two directions with the angular resolution.
+    /// Measured with `gdb` in the CAD model of the seed 1336 (size 30): for a fixed part child, the original reads the
+    /// line 7 times in step 1 (the make of the copy).
     ///
     /// # Panics
     ///
     /// For a node that is not a line: the points, the circles, and the ellipses get the fixed set (task G.7).
-    fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<d3u::geom::Vec2> {
+    fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<BondGeometry<'static>> {
         assert!(
             self.geometry(g).kind == GeometryKind::LINE,
             "DCM2_g_node_util::solve_to_fixed (0x60afb0) of a node that is not a line comes with task G.7"
         );
         let view = self.bond_globals().view;
+        let own = self
+            .bond_geometry(g)
+            .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");
+        let mut copy = BondGeometry {
+            slots: TransformSlots::default(),
+            copy: true,
+            ..own
+        };
+        let mut solved = |line: &BondGeometry<'_>| {
+            self.make_line_identical(&mut copy, line);
+            Some(copy)
+        };
         if self.g_nodes[g].fixed.0 == 0 && !self.being_dragged_directly(g, false) {
-            return Some(self.bond_geometry(g).direction(&view));
+            return solved(&own);
         }
         let fixed_points = || {
             self.top_first(g, ConstraintKind::COINCIDENT)
@@ -974,25 +1009,30 @@ impl<F: Application> System<F> {
                         .filter(|&f| !self.being_dragged_directly(f, false))
                 })
         };
-        if fixed_points().next().is_some()
+        let line = |point, direction| BondGeometry::new(GeometryKind::LINE, GeometryValue::Line { point, direction });
+        if let Some(f) = fixed_points().next()
             && let Some(a) = self.angle_to_fixed(g)
             && !self.being_dragged_directly(a, false)
+            && (self.g_parallel(a, g) || self.perpendicular(a, g))
         {
-            let perpendicular = self.perpendicular(a, g);
-            if self.g_parallel(a, g) || perpendicular {
-                let u = self.bond_geometry(a).direction(&view);
-                return Some(if perpendicular {
-                    d3u::geom::Vec2::new(u.y, -u.x)
-                } else {
-                    u
-                });
-            }
+            let u = self.bond_geometry(a).direction(&view);
+            let u = if self.perpendicular(a, g) {
+                Vec2::new(u.y, -u.x)
+            } else {
+                u
+            };
+            return solved(&line(self.bond_geometry(f).value(&view), u));
         }
         let mut points = fixed_points();
         let first = points.next()?;
         let second = points.next()?;
-        let v = self.bond_geometry(first).value(&view) - self.bond_geometry(second).value(&view);
-        (v.length() > self.globals.resolutions.linear).then(|| v.normalised())
+        let p1 = self.bond_geometry(first).value(&view);
+        let v = p1 - self.bond_geometry(second).value(&view);
+        if v.length() > self.globals.resolutions.linear {
+            solved(&line(p1, v.normalised()))
+        } else {
+            None
+        }
     }
 
     /// The TANGENT test of step 2 of [`Self::analyse_diamond_fixed_sets`] (decompiled lines 1365 thru 1432): a circle
