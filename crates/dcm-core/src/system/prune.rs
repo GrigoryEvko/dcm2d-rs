@@ -295,10 +295,15 @@ impl<F: Application> System<F> {
             return false;
         }
         self.mark_unresolvable_relative_transforms(p);
-        // The tests of the lines 1646 to 1672, `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the
-        // test of the line 1680, `DCM2_prune_imply_perpendiculars_from_circles_ellipses` with no system dimension list
-        // (line 1683), and the tests of the lines 1689 to 1723. The caller reads no result of the two rules.
-        if self.abort_tests(7) {
+        // The tests of the lines 1646 and 1650, `DCM2_mark_unresolvable_splits` (line 1652), the tests of the lines
+        // 1654 to 1672, `DCM2_prune_overconstrained_circle_and_ellipse_cases` (line 1676), the test of the line 1680,
+        // `DCM2_prune_imply_perpendiculars_from_circles_ellipses` with no system dimension list (line 1683), and the
+        // tests of the lines 1689 to 1723. The caller reads no result of the two rules.
+        if self.abort_tests(2) {
+            return false;
+        }
+        self.mark_unresolvable_splits(p);
+        if self.abort_tests(5) {
             return false;
         }
         let _ = self.prune_overconstrained_circle_cases(p);

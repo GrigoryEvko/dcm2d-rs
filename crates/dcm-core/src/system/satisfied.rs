@@ -178,7 +178,6 @@ impl<F: Application> System<F> {
             self.assert_no_satisfied_reads(d);
         }
         if node.flags & 1 != 0 {
-            self.assert_no_satisfied_reads(d);
             // Case 6 (0x40f150, decompiled line 1302): the bit 0 with a first end of the type 4, 5, or 6, or a second
             // end of the type 4, goes to `parametric_coincident_satisfied`.
             let [k1, k2] = self.satisfied_ends(d).map(|g| self.geometry(g).kind.0);
@@ -282,7 +281,12 @@ impl<F: Application> System<F> {
         let view = self.bond_globals().view;
         let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
         let t = self.solved_value(d);
-        let [g1, g2] = ends.map(|g| self.quiet_geometry(g));
+        // The readers of `BondGeometry` record the reads of a part child in the sequence of `identical`: for two lines
+        // the direction of g2, the direction of g1, the base point of g1, then the direction and the base point of g2
+        // (`DCM2_gm_distance_to_point`). Measured with `gdb` in the generated model of the seed 555 (the profile `cad`,
+        // `passify_unusable_dimensions` of `post_process_bf_bonds`): g1 is the part child, and it reads its direction
+        // (0x5c012c), then its base point (0x5c3f2d).
+        let [g1, g2] = ends.map(|g| self.bond_geometry(g));
         let m = if crate::construct::identical::identical(&g1, &g2, linear, angular, false, &view) {
             0.0
         } else {

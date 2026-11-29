@@ -36,6 +36,7 @@ pub mod drag_trans_only;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
+pub mod effectively_fixed;
 pub mod ellipse;
 pub mod enquiries;
 pub mod equal_distance;
@@ -126,6 +127,7 @@ pub mod transform_enquiry;
 pub mod type_classes;
 pub mod undo;
 pub mod undo_dynamic;
+pub mod unresolvable_splits;
 pub mod update_help_points;
 pub mod variable_dimension;
 pub mod variable_output;
@@ -369,6 +371,9 @@ pub struct Partition {
     /// `pre_res_sys_dim_list` (+128): `DCM2_do_pre_resolve(d)` moves a d node of the system dimension list (+144)
     /// here. `prepare_for_resolve` and `clean_up_nodes` move each node back to +144.
     pub pre_res_system_dimensions: Id<NodeList<DNode>>,
+    /// The fixed infos of the `DCM2_effectively_fixed` object of the present `prune_overconstrained` (refer to
+    /// [`System::effectively_fixed_reads`]). Only a partition with a part child keeps them.
+    pub fixed_infos: effectively_fixed::FixedInfos,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -438,6 +443,7 @@ impl Partition {
             system_radii: None,
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
+            fixed_infos: effectively_fixed::FixedInfos::default(),
         }
     }
 }

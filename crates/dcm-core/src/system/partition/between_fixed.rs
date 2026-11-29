@@ -37,6 +37,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_all, move_to_list, move_to_tail, nodes_of};
 use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
+use crate::system::no_cache::LineRead;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode};
 use crate::system::type_classes::GComp;
 use crate::system::{Partition, System};
@@ -127,16 +128,30 @@ impl<F: Application> System<F> {
         self.g_lists.remove(list);
     }
 
-    /// The value of a cached geometry.
+    /// The value of a geometry: the cached value, or the last answers of the application for a part child with no
+    /// cache ([`System::read_value`]). This function records no read: each caller records the reads of the original
+    /// for a part child ([`System::record_line_reads`]). The measures normalise the direction of a line, as the reads
+    /// `direction(true, true)` of the original do, thus the raw direction of a part child gives the same bits.
     ///
     /// # Panics
     ///
-    /// If the geometry has no cached value: the cache refresh reads each geometry before `partition()`. A part child
-    /// has no cache, and its reads call the application (0x5b4110): they are not ported here (task K.3).
+    /// If the geometry has no value: the cache refresh reads each geometry before `partition()`.
     fn value(&self, g: Id<GNode>) -> GeometryValue {
-        self.cached_value(g).unwrap_or_else(|| {
-            panic!("a read of a fixed geometry with no cache (0x5b4110) in the between-fixed steps of partition(): task K.3")
-        })
+        self.read_value(g)
+            .unwrap_or_else(|| panic!("a fixed geometry with no value in the between-fixed steps"))
+    }
+
+    /// Make sure that the pair `(a, b)` of a measure with no port of its reads has no part child with no cache.
+    ///
+    /// # Panics
+    ///
+    /// If `a` or `b` is a part child: the reads of `function` (at `address`) are not ported (task K.3).
+    fn assert_no_part_child(&self, pair: [Id<GNode>; 2], function: &str, address: u32) {
+        assert!(
+            !pair.iter().any(|&g| self.geometry(g).frustum_reads),
+            "the reads of a part child with no cache in {function} ({address:#x}) of the between-fixed steps are not \
+             ported: task K.3"
+        );
     }
 
     /// `DCM2_g_node::set_flag_on_identicals` (0x5efc50): flag `g`, and through each identity d node (bit 0 at d +296)
@@ -289,6 +304,8 @@ impl<F: Application> System<F> {
                 if flagged_curves.contains(&c) || (!open && self.no_really_active(c)) {
                     continue;
                 }
+                // `DCM2_gm_distance_to_point` (0x5c2ec0) reads the direction of a line, then its base point.
+                self.record_line_reads(c, &[LineRead::Direction, LineRead::Point]);
                 if point_on_curve(position, self.value(c), linear) && self.valid_intersection_point(p, position, c) {
                     self.make_between_fixed(b, p, c, ConstraintKind::COINCIDENT);
                     self.flag_active_identicals(c, &mut flagged_curves);
@@ -299,30 +316,36 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_util::valid_intersection_point(p, c, null)` (0x604500): `true` if c is not a line. For a line,
-    /// `false` if a coincident of p (type 6, also a between-fixed one) has a fixed line o that intersects c more than
-    /// L from p. Parallel lines do not intersect. O(bonds).
+    /// `false` if an active coincident of p (type 6, also a between-fixed one) has a fixed line o that intersects c
+    /// more than L from p. Parallel lines do not intersect. O(bonds).
     ///
-    /// The original skips a line o in the identity class of c (g +144, which `prune_identity` writes). In that class
-    /// are c and the lines of an IDENTICAL of `add_identicals` (`make_fixed_identical`). `identical` requires A > |d1 ×
-    /// d2| of the unit directions, thus `lines_intersect` gives `None` for them, and the port skips them with no class
-    /// test. Interpretation from the decompiled text. The same is true for the class test of `add_tangents`.
+    /// The coincidents come from `store_all_active(6, stack, null)` ([`Self::active_stack`]), and the loop reads them
+    /// from the top of the stack. The original skips a line o in the identity class of c (g +144 more than 0, which
+    /// `prune_identity` writes). For each other line o, `DCM2_lines_intersect(c, o)` (0x5caa30) makes the ray of c,
+    /// then the ray of o: each ray reads the base point (slot 169, `value`), then the direction (slot 172). A part
+    /// child records these reads.
     fn valid_intersection_point(&self, p: Id<GNode>, position: Vec2, c: Id<GNode>) -> bool {
-        let GeometryValue::Line { point, direction } = self.value(c) else {
+        if self.geometry(c).kind != GeometryKind::LINE {
             return true;
+        }
+        let GeometryValue::Line { point, direction } = self.value(c) else {
+            unreachable!("a line has the value of a line")
         };
         let r = &self.globals.resolutions;
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[p].bonds) {
-            let d = &self.d_nodes[self.bonds[h].d_node];
-            let Some(pair) = self.bonds[h].pair else {
-                continue;
-            };
-            let o = self.bonds[pair].g_node;
-            if d.kind != ConstraintKind::COINCIDENT || self.g_nodes[o].fixed != FixedState::FIXED {
+        let class = self.g_nodes[c].identity_class;
+        for h in self.active_stack(p, ConstraintKind::COINCIDENT) {
+            let o = self.other_node(h);
+            if self.geometry(o).kind != GeometryKind::LINE
+                || self.g_nodes[o].fixed != FixedState::FIXED
+                || (class > 0 && self.g_nodes[o].identity_class == class)
+            {
                 continue;
             }
             let GeometryValue::Line { point: q, direction: e } = self.value(o) else {
-                continue;
+                unreachable!("a line has the value of a line")
             };
+            self.record_line_reads(c, &[LineRead::Point, LineRead::Direction]);
+            self.record_line_reads(o, &[LineRead::Point, LineRead::Direction]);
             if let Some(x) = lines_intersect(point, direction, q, e, r.angular)
                 && (x - position).length() > r.linear
             {
@@ -393,6 +416,7 @@ impl<F: Application> System<F> {
                     "DCM2_can_be_tangent and DCM2_geometries_tangent (0x5cd530) of a spline in \
                      DCM2_between_fixed::add_tangents (0x261000) come with task B.3"
                 );
+                self.assert_no_part_child([i, j], "DCM2_geometries_tangent", 0x5cd530);
                 if tangent(self.value(i), self.value(j), linear) {
                     self.make_between_fixed(b, i, j, ConstraintKind::TANGENT);
                     self.flag_identicals(j, &mut partners);
@@ -568,10 +592,20 @@ impl<F: Application> System<F> {
             while let Some(h) = self.g_lists[list].head() {
                 let v = direction(self, h);
                 let u = *u.get_or_insert_with(|| direction(self, g));
+                // `DCM2_geometries_parallel(g, h)` and `DCM2_geometries_perpendicular(g, h)` (0x5c00e0 and 0x5c0160)
+                // read the direction of h, then the direction of g.
+                let reads = |s: &Self| {
+                    s.record_line_reads(h, &[LineRead::Direction]);
+                    s.record_line_reads(g, &[LineRead::Direction]);
+                };
+                reads(self);
                 if angular > u.cross(v).abs() {
                     self.make_between_fixed(b, g, h, ConstraintKind::PARALLEL);
                     self.ph(h, done);
-                } else if ok && angular > u.dot(v).abs() {
+                } else if ok && {
+                    reads(self);
+                    angular > u.dot(v).abs()
+                } {
                     self.make_between_fixed(b, g, h, ConstraintKind::PERPENDICULAR);
                     perpendicular_done.insert(g);
                     perpendicular_done.insert(h);
@@ -949,92 +983,146 @@ impl<F: Application> System<F> {
     }
 
     /// Step 10 of `partition()` (0x6ac5a0, lines 650 thru 779): the between-fixed d nodes outside a bounded line.
-    /// The walk tests each d node of +144 from the head, and then erases the found nodes, the last found first.
-    /// O(d·bonds).
+    /// The walk tests each d node of +144 from the head with an active first bond, and then erases the found nodes,
+    /// the last found first. One `DCM2_bounded_lines_checker` serves the walk. O(d·bonds).
     ///
-    /// - A coincident (type 6) of a point and a line: `outside_bounded_pl` (0x2b8f10) is `false` for a line with no
-    ///   bounds.
-    /// - A parallel or a perpendicular (types 4 and 5) of two lines: `outside_bounded_ll` (0x2b8c00). If the lines
-    ///   intersect (`|d1 × d2| >= A`), the result is `outside_bounded_pl` at the intersection, thus `false` for
-    ///   lines with no bounds. Else, if `|(o2 − o1) × d1| > L`, the result is `true` with no bounds test. Thus a
-    ///   parallel between two different fixed lines always goes.
+    /// - A coincident (type 6) of a point and a line: `outside_bounded_pl(point, line)` (0x2b8f10) is `false` for a
+    ///   line with no bounds.
+    /// - A parallel or a perpendicular (types 4 and 5) of two lines, and an identity coincident of a line:
+    ///   `outside_bounded_ll` (0x2b8c00). Thus a parallel between two different fixed lines always goes.
     ///
     /// # Panics
     ///
-    /// For a bounded line (0x2b85a0: the line has coincidents of the application with two different fixed points):
-    /// the bounds test is not ported. Also for two collinear lines, which `add_identicals` stops before.
+    /// For a bounded line (0x2b85a0: the line has coincidents of the application with two different fixed points)
+    /// that the checker tests: the bounds test is not ported.
     pub(super) fn erase_outside_bounded_lines(&mut self) {
         let list = self.partitions[self.main].system_dimensions;
-        let r = self.globals.resolutions;
+        let mut checked = HashSet::new();
         let mut found = Vec::new();
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
             let node = &self.d_nodes[d];
+            // The walk skips a d node with a passive first bond (h +52 of d +120).
+            if self.bonds[node.bonds[0]].passive {
+                continue;
+            }
             let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
-            let lines = [g1, g2].map(|g| self.geometry(g).kind == GeometryKind::LINE);
-            let tested = match node.kind {
-                ConstraintKind::COINCIDENT => lines[0] != lines[1],
-                ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR => lines[0] && lines[1],
+            let kinds = [g1, g2].map(|g| self.geometry(g).kind);
+            let (point, line) = (GeometryKind::POINT, GeometryKind::LINE);
+            let outside = match (node.kind, kinds) {
+                (ConstraintKind::COINCIDENT, [p, l]) if p == point && l == line => {
+                    self.outside_bounded_pl(&mut checked, g2)
+                }
+                (ConstraintKind::COINCIDENT, [l, p]) if l == line && p == point => {
+                    self.outside_bounded_pl(&mut checked, g1)
+                }
+                // An identity COINCIDENT (bit 0 of d +296) of a line gets the test of two lines.
+                (ConstraintKind::COINCIDENT, [l, _]) if l == line && node.flags & IDENTITY != 0 => {
+                    self.outside_bounded_ll(&mut checked, g1, g2)
+                }
+                (ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR, [l1, l2]) if l1 == line && l2 == line => {
+                    self.outside_bounded_ll(&mut checked, g1, g2)
+                }
                 _ => false,
             };
-            if !tested {
-                continue;
+            if outside {
+                found.push(d);
             }
-            for (g, line) in [(g1, lines[0]), (g2, lines[1])] {
-                assert!(
-                    !line || !self.is_bounded_line(g),
-                    "the between-fixed test of a bounded line (0x2b85a0) is not ported: task K.3"
-                );
-            }
-            if node.kind == ConstraintKind::COINCIDENT {
-                continue;
-            }
-            let (
-                GeometryValue::Line {
-                    point: o1,
-                    direction: d1,
-                },
-                GeometryValue::Line {
-                    point: o2,
-                    direction: d2,
-                },
-            ) = (self.value(g1), self.value(g2))
-            else {
-                unreachable!("the two g nodes are lines")
-            };
-            // Interpretation: the checker uses the unit directions of the lines.
-            let (d1, d2) = (d1.normalised(), d2.normalised());
-            if d1.cross(d2).abs() >= r.angular {
-                continue;
-            }
-            assert!(
-                (o2 - o1).cross(d1).abs() > r.linear,
-                "two collinear fixed lines in step 10 of partition() are not ported: task K.3"
-            );
-            found.push(d);
         }
         while let Some(d) = found.pop() {
             self.erase_between_fixed(d);
         }
     }
 
+    /// `DCM2_bounded_lines_checker::outside_bounded_pl(p, l)` (0x2b8f10) and (0x2b8b30) for a line `l` with no
+    /// bounds: `get_info(l)` ([`Self::bounded_info`]), then `false`. O(bonds).
+    ///
+    /// # Panics
+    ///
+    /// For a bounded line: the bounds test (the reads of the line and the compare with the bounds) is not ported.
+    fn outside_bounded_pl(&self, checked: &mut HashSet<Id<GNode>>, l: Id<GNode>) -> bool {
+        assert!(
+            !self.bounded_info(checked, l),
+            "the between-fixed test of a bounded line (0x2b85a0) is not ported: task K.3"
+        );
+        false
+    }
+
+    /// `DCM2_bounded_lines_checker::outside_bounded_ll(l1, l2)` (0x2b8c00). O(bonds).
+    ///
+    /// The function reads the base point and the direction of `l1`, then of `l2` (slots 51 and 52 with `(true,
+    /// true)`). If the lines intersect (`A <= |d1 × d2|`), the result is `outside_bounded_pl` at the intersection for
+    /// `l1`, then for `l2`: `false` for lines with no bounds. Else, if `|(o2 − o1) × d1| > L`, the result is `true`.
+    /// Else the lines are collinear: `get_info(l1)`, and with no bounds the result is `false`, then the same for `l2`.
+    ///
+    /// # Panics
+    ///
+    /// For a bounded line, as [`Self::outside_bounded_pl`], and for two collinear bounded lines.
+    fn outside_bounded_ll(&self, checked: &mut HashSet<Id<GNode>>, l1: Id<GNode>, l2: Id<GNode>) -> bool {
+        let r = self.globals.resolutions;
+        self.record_line_reads(l1, &[LineRead::Point, LineRead::Direction]);
+        self.record_line_reads(l2, &[LineRead::Point, LineRead::Direction]);
+        let (
+            GeometryValue::Line {
+                point: o1,
+                direction: d1,
+            },
+            GeometryValue::Line {
+                point: o2,
+                direction: d2,
+            },
+        ) = (self.value(l1), self.value(l2))
+        else {
+            unreachable!("the two g nodes are lines")
+        };
+        let (d1, d2) = (d1.normalised(), d2.normalised());
+        if r.angular <= d1.cross(d2).abs() {
+            return self.outside_bounded_pl(checked, l1) || self.outside_bounded_pl(checked, l2);
+        }
+        if (o2 - o1).cross(d1).abs() > r.linear {
+            return true;
+        }
+        if !self.bounded_info(checked, l1) || !self.bounded_info(checked, l2) {
+            return false;
+        }
+        panic!("two collinear bounded fixed lines in step 10 of partition() are not ported: task K.3")
+    }
+
+    /// `DCM2_bounded_lines_checker::get_info(l)` (0x2b88c0): `true` if the line `l` is bounded
+    /// ([`Self::is_bounded_line`]). O(bonds).
+    ///
+    /// The first call for a line makes its info with `get_bounding_points` (0x2b85a0): each bond from the head, with
+    /// an application COINCIDENT and a fixed point at the other end, reads the position of the point, then the
+    /// direction and the base point of the line. The checker keeps the info, thus the next calls read nothing.
+    fn bounded_info(&self, checked: &mut HashSet<Id<GNode>>, l: Id<GNode>) -> bool {
+        if checked.insert(l) {
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[l].bonds) {
+                if self.bonding_point(h).is_some() {
+                    self.record_line_reads(l, &[LineRead::Direction, LineRead::Point]);
+                }
+            }
+        }
+        self.is_bounded_line(l)
+    }
+
+    /// The fixed point at the other end of the bond `h` of a line, if the d node of `h` is a COINCIDENT of the
+    /// application: the test of `get_bounding_points` (0x2b85a0). O(1).
+    fn bonding_point(&self, h: Id<Bond>) -> Option<Id<GNode>> {
+        let d = &self.d_nodes[self.bonds[h].d_node];
+        if d.kind != ConstraintKind::COINCIDENT || d.flags & BETWEEN_FIXED != 0 {
+            return None;
+        }
+        let o = self.bonds[self.bonds[h].pair?].g_node;
+        let node = &self.g_nodes[o];
+        (node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::POINT).then_some(o)
+    }
+
     /// `DCM2_bounded_lines_checker` (0x2b85a0): `true` if the bond list of the line has coincidents (type 6) of the
     /// application with two different fixed points. O(bonds).
     fn is_bounded_line(&self, line: Id<GNode>) -> bool {
-        let mut points = HashSet::new();
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[line].bonds) {
-            let d = &self.d_nodes[self.bonds[h].d_node];
-            if d.kind != ConstraintKind::COINCIDENT || d.flags & BETWEEN_FIXED != 0 {
-                continue;
-            }
-            let Some(pair) = self.bonds[h].pair else {
-                continue;
-            };
-            let o = self.bonds[pair].g_node;
-            let node = &self.g_nodes[o];
-            if node.fixed == FixedState::FIXED && self.geometries[node.geometry].kind == GeometryKind::POINT {
-                points.insert(o);
-            }
-        }
+        let points: HashSet<_> = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[line].bonds)
+            .into_iter()
+            .filter_map(|h| self.bonding_point(h))
+            .collect();
         points.len() >= 2
     }
 
@@ -1301,6 +1389,69 @@ mod tests {
             s.no_really_active(p),
             "an active bond between fixed (active bonds: {active})"
         );
+    }
+
+    /// The fixed line 2 and the part child of the fixed line 1 in the unknown list of main, with no line 1.
+    fn part_child_and_line(line_1: Shape, line_2: Shape) -> (System<TestApp>, Id<GNode>, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, line_1);
+        app.shapes.insert(2, line_2);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [l1, l2] = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        s.fix(l1);
+        s.fix(l2);
+        let bonds = s.bond_lists.insert(NodeList::new());
+        let copy = s.insert_g_node(crate::system::nodes::Geometry::part_copy_of(s.geometry(l1)), bonds);
+        s.g_nodes[copy].part_parent = Some(l1);
+        s.g_nodes[copy].fixed = FixedState::FIXED;
+        let unknown = s.partitions[s.main].unknown;
+        move_to_list(&mut s.g_nodes, &mut s.g_lists, l1, None, None);
+        move_to_list(&mut s.g_nodes, &mut s.g_lists, copy, Some(unknown), None);
+        s.app.take_log();
+        (s, copy, l2)
+    }
+
+    /// The reads of a part child in `add_angular_constraints` (0x259ec0), as `gdb` measures them in the generated
+    /// model of the seed 89 (the profile `cad`): `DCM2_geometries_parallel`, `DCM2_geometries_perpendicular`,
+    /// `make_bond`, and `set_circle_root` read the direction of the part child one time each.
+    #[test]
+    fn the_angular_constraints_of_a_part_child_read_its_direction_four_times() {
+        let (mut s, copy, l2) =
+            part_child_and_line(Shape::Line([0.0, 0.0], [2.0, 0.0]), Shape::Line([4.0, 0.0], [0.0, 1.0]));
+        let b = BetweenFixed {
+            system: s.main,
+            list: s.temporary_d_list(s.main),
+            in_partition: false,
+        };
+        s.add_equivalents(b);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_direction(1)"; 4]);
+        let d = s.d_lists[b.list].head().expect("the perpendicular");
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::PERPENDICULAR);
+        assert_eq!(s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node), [l2, copy]);
+        s.erase_d_list(b.list);
+        s.drop_d_list(b.list);
+    }
+
+    /// Step 10 of `partition()` reads the two lines of a between-fixed PARALLEL (`outside_bounded_ll`, 0x2b8c00): the
+    /// base point and the direction of each line. Then the parallel goes.
+    #[test]
+    fn the_bounds_test_of_a_parallel_reads_the_part_child() {
+        let (mut s, copy, l2) =
+            part_child_and_line(Shape::Line([0.0, 0.0], [2.0, 0.0]), Shape::Line([0.0, 3.0], [1.0, 0.0]));
+        let list = s.partitions[s.main].system_dimensions;
+        let b = BetweenFixed {
+            system: s.main,
+            list,
+            in_partition: true,
+        };
+        let d = s.make_between_fixed(b, copy, l2, ConstraintKind::PARALLEL);
+        s.send_frustum_reads();
+        s.app.take_log();
+        s.erase_outside_bounded_lines();
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_point(1)", "line_direction(1)"]);
+        assert!(!s.d_nodes.contains(d), "the parallel of two different lines goes");
     }
 
     #[test]
