@@ -1924,7 +1924,7 @@ impl<F: Application> System<F> {
     ///    `reset_inversion_flag_to_inter` runs on the three g lists. It changes only a circle, and the port keeps no
     ///    inversion bit (refer to the module doc of `dynamic_root`).
     /// 5. `process_unresolved` (slot 203) writes the status of each node of `unresolved_list` again, with no change.
-    ///    An angular child has its own slot 203 ([`Self::stop_at_angular_unresolved`]).
+    ///    An angular child has its own slot 203 ([`Self::process_unresolved_angular_children`]).
     /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
     /// The parametric curves (`regenerate_parametrics` with the global data +20), the snapping, and the r and e lists
@@ -1970,7 +1970,7 @@ impl<F: Application> System<F> {
         if !matches!(self.globals.apply_state.0, 12 | 13) {
             self.dynamic_root_update_lists(p);
         }
-        self.stop_at_angular_unresolved(unresolved);
+        self.process_unresolved_angular_children(unresolved);
         self.passify_transient_bonds_of_list(resolved);
         true
     }

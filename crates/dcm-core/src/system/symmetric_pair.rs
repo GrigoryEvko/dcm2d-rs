@@ -1249,7 +1249,9 @@ impl<F: Application> System<F> {
     /// star d node): the bond B1 = `DCM2_bond_data(M, F, dim_end(h), 0.0)` (0x2bb7c0) and the bond B2 =
     /// `DCM2_bond_data(M, A, dim_end(h1 of the SYMMETRIC d node), 0.0)`. For a point M, `DCM2_r_sym_pp(B1, B2)`
     /// (0xada980): a copy of B1 gets A as its partner (`load_geom_f`), then `DCM2_r_p_l` of the copy. Its result is
-    /// the root. A line M with an angle d node gives `DCM2_r_sym_lla`. Each other case gives −1.
+    /// the root. A line M with an angle d node gives `DCM2_r_sym_lla(B1, B2)`
+    /// ([`crate::construct::symmetry_star::r_sym_lla`]), with the SYMMETRIC d node of the star (+560). Each other
+    /// case gives −1.
     ///
     /// The copy holds a pointer to the dimension data of the d node of `h`, thus `DCM2_r_p_l` writes the root and
     /// the alignment of that d node, not of the SYMMETRIC d node. The port writes the data of the copy back to the d
@@ -1257,7 +1259,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a line with an angle: `DCM2_r_sym_lla` (0xadac20) comes with task B.4.
+    /// If the star has no data.
     pub fn sym_pair_g_root(&mut self, star: Id<GNode>, h: Id<Bond>) -> i32 {
         let d = self.bonds[h].d_node;
         let (own, other, axis) = (self.bonds[h].g_node, self.other_node(h), self.star_third_node(star));
@@ -1280,7 +1282,23 @@ impl<F: Application> System<F> {
                 self.store_bond_roots(h, copy.dimension);
                 root
             }
-            1 if self.d_angle(d) => not_ported("DCM2_r_sym_lla", 0xad_ac20, "B.4"),
+            1 if self.d_angle(d) => {
+                let origin = self.g_nodes[star]
+                    .star
+                    .as_ref()
+                    .expect("a symmetry star has its data")
+                    .origin;
+                let b2 = BondData::with_root(
+                    Some(self.bond_geometry(own)),
+                    Some(self.bond_geometry(axis)),
+                    Some(self.d_nodes[origin].data),
+                    true,
+                    0,
+                    0.0,
+                    globals,
+                );
+                crate::construct::symmetry_star::r_sym_lla(&b1, &b2)
+            }
             _ => -1,
         }
     }

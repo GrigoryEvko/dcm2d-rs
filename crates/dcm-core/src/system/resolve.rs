@@ -86,6 +86,9 @@ pub(crate) const fn internal_freedoms(kind: GeometryKind) -> i32 {
 
 /// The type bits of the curves of `count_active` (0x923070): the mask 0x3C0070, the types 4 to 6 and 18 to 21.
 const CURVE_TYPES: u32 = 0x3C_0070;
+/// The key of option 17501 (`FV75_SYMMETRY_DISTANCE_SOLVING`, 1 by default): `s_index_from_two` (0x58b650) of a star
+/// bond.
+const SYMMETRY_DISTANCE_SOLVING: i32 = 17501;
 
 /// Return `true` for a circle: the types 2 (`CIRCLE`) and 12 (`FIXED_RADIUS_CIRCLE`).
 const fn is_circle(kind: GeometryKind) -> bool {
@@ -2436,8 +2439,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the star d nodes that are not of a midpoint (the types 40 to 42, 64, and 65, task B.4), for the correct s
-    /// indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
+    /// For the correct s indices (task K.5), for a variable circle that is not the g node of h1 (task B.5), and for the panics of
     /// [`Self::load_into_bond_of_node`] and [`GeometrySolver::s_index`].
     fn two_bond_s_index(&mut self, g: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, radial: bool) -> SIndex {
         let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
@@ -2458,14 +2460,12 @@ impl<F: Application> System<F> {
         for (b, h) in bonds.iter_mut().zip([h1, h2]) {
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind.0;
-            if matches!(kind, 40..=42 | 64 | 65) {
-                not_in_slice(
-                    "the star d nodes of calculate_s_index (star_node, slot 279)",
-                    0x90_fa80,
-                    "B.4",
-                );
-            }
-            // Slot 279 (`star_node`) of a midpoint star d node is not null: its loader keeps its geometries.
+            // Slot 279 (`star_node`) of a star d node (a midpoint star, a rigid star of the types 40 to 42, 64, and 65)
+            // is not null: its loader (slot 326, for example 0x682c30 of a rigid star) keeps its geometries.
+            assert!(
+                !matches!(kind, 40..=42 | 64 | 65) || self.globals.options.get(SYMMETRY_DISTANCE_SOLVING) != 0,
+                "one_star_bond_plus_s_index (0x58b1e0) of option 17501 at 0 comes with task B.4"
+            );
             if kind != 73 && self.star_of_d(d).is_none() {
                 b.load_geom(self.bond_geometry(self.bonds[h].g_node), false);
                 b.load_geom_f(self.bond_geometry(self.other_node(h)));

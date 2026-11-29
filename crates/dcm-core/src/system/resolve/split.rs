@@ -164,7 +164,7 @@ impl<F: Application> System<F> {
     ///
     /// For a renormalised d node on a child of `make_split_child`: its constructor (0x40e380) gets the child (task
     /// B.5).
-    fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(crate) fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
         let g = self.bonds[h].g_node;
         // The PARALLEL of `split_angular` (+544) has its bond on the angular child from its construction.
         let d = self.bonds[h].d_node;

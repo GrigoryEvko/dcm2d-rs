@@ -11,6 +11,8 @@ use d3u::geom::Vec2;
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
 use super::points_lines::r_l_p;
+use crate::branch::jbe;
+use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 
@@ -65,7 +67,9 @@ impl GeometrySolver<'_> {
 ///
 /// - The type 40 (`SYMMETRY`) selects on the type of the geometry that moves (+140): a point and a circle (the
 ///   types 0, 2, and 12) give [`t_p_p_symmetry`], and a line gives [`t_l_l_symmetry`].
-/// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`].
+/// - The type 41 (`AXIS_SYMMETRY`) selects on the type of the partner: 0, 2, and 12 give [`t_l_pp_symmetry`]. A line
+///   (1) gives [`t_l_ll_symmetry`] with the distance part (+121), else [`t_l_ll_angle_symmetry`]. An ellipse (3) gives
+///   [`t_l_pp_symmetry`] with the distance part, and [`t_l_ll_symmetry`] with the angle part (+122).
 /// - The type 42 (a pattern star) gives [`super::pattern_star::compute_pattern_star`] with `apply` (the byte +1656 of
 ///   the solver).
 /// - The type 62 (`PATT2D_INT`) gives [`super::pattern_2d::compute_pattern_2d_star`].
@@ -73,12 +77,16 @@ impl GeometrySolver<'_> {
 /// # Panics
 ///
 /// For the other types and partners of the table of the original (the ellipses and the curves of the type 40, the
-/// line partners of the type 41, the types 64, 65, 16, and 17): task B.4.
+/// curve partners of the type 41, the types 64, 65, 16, and 17): task B.4.
 pub fn compute_from_one_three_ended(b: &BondData, t: &mut Transform2d, apply: bool) -> TStatus {
     match (b.kind.0, b.gm_type_f().0) {
         (40, _) if matches!(b.moving_kind.0, 0 | 2 | 12) => t_p_p_symmetry(b, t),
         (40, _) if b.moving_kind.0 == 1 => t_l_l_symmetry(b, t),
         (41, 0 | 2 | 12) => t_l_pp_symmetry(b, t),
+        (41, 1) if b.distance_part => t_l_ll_symmetry(b, t),
+        (41, 1) => t_l_ll_angle_symmetry(b, t),
+        (41, 3) if b.distance_part => t_l_pp_symmetry(b, t),
+        (41, 3) if b.angle_part => t_l_ll_symmetry(b, t),
         (42, _) => super::pattern_star::compute_pattern_star(b, t, apply),
         (62, _) => super::pattern_2d::compute_pattern_2d_star(b, t),
         (kind, partner) => not_ported(
@@ -218,6 +226,182 @@ pub fn t_l_pp_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
     let projected = crate::system::compute::ln_projected_point(m, &copy, &view);
     t.then_translate(m - projected);
     TStatus::Exact
+}
+
+/// The root and the order root of a bond of the axis: root 1 of the dimension data (or the local root +56), and the
+/// dword +108 of the dimension data (0 with no data). O(1).
+fn axis_roots(b: &BondData) -> (i32, i32) {
+    (b.kept_root(), b.dimension.map_or(0, |d| d.dword_108))
+}
+
+/// `DCM2_t_l_ll_angle_symmetry(bond, T)` (0xadb910): turn the axis line (+0) so that the partner line (+8) and the
+/// third line (+48) are symmetric about it: [`axis_angle_sym_ll`] with the two roots (root 1 of the dimension data or
+/// the local root +56, and the dword +108 of the dimension data or 0). The result
+/// is 2. O(1).
+///
+/// # Panics
+///
+/// If the bond has no partner or no third end.
+pub fn t_l_ll_angle_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let third = b
+        .third
+        .expect("DCM2_t_l_ll_angle_symmetry (0xadb910) needs a third end");
+    let (root, order) = axis_roots(b);
+    axis_angle_sym_ll(b.moving(), b.fixed(), &third, root, order, t, &b.globals);
+    TStatus::Exact
+}
+
+/// `DCM2_t_l_ll_symmetry(bond, T)` (0xadc1e0): move the axis line (+0) so that the partner line (+8) and the third
+/// line (+48) are symmetric about it. O(1).
+///
+/// 1. With the byte +242, a line partner whose direction is parallel to the third (A > |u × w|), and two lines at
+///    more than L apart (`|(base of the partner − base of the third) × u| > L`): with s = `u % w`, the result is 0 for
+///    the root 2 and s > 0, and for the root 1 and s ≤ 0.
+/// 2. R = the identity, then [`axis_angle_sym_ll`] with the two roots of [`t_l_ll_angle_symmetry`]. A copy of the axis
+///    moves by
+///    R (`DCM2_gm_transform`), and T becomes `R ∘ T` (`DCM2_transform_2d::apply` with A and E, and `false`).
+/// 3. [`axis_centre_sym_ll`] of the copy. The result is 2.
+///
+/// # Panics
+///
+/// If the bond has no partner or no third end.
+pub fn t_l_ll_symmetry(b: &BondData, t: &mut Transform2d) -> TStatus {
+    let g = b.globals;
+    let view = g.view;
+    let (root, order) = axis_roots(b);
+    let (partner, third) = (
+        b.fixed(),
+        b.third.expect("DCM2_t_l_ll_symmetry (0xadc1e0) needs a third end"),
+    );
+    let (u, w) = (partner.direction(&view), third.direction(&view));
+    if b.byte_242 && partner.kind == GeometryKind::LINE && g.angular > u.cross(w).abs() {
+        let (q, p) = (third.line_base_point(&view), partner.line_base_point(&view));
+        if (p - q).cross(u).abs() > g.linear {
+            let s = u.dot(w);
+            let wrong = if root == 2 { s > 0.0 } else { jbe(s, 0.0) && root == 1 };
+            if wrong {
+                return TStatus::Failed;
+            }
+        }
+    }
+    let mut r = Transform2d::IDENTITY;
+    axis_angle_sym_ll(b.moving(), partner, &third, root, order, &mut r, &g);
+    let mut copy = *b.moving();
+    copy.slots
+        .apply(view.state, &r, false, view.angular, view.epsilon, view.renorm);
+    r.compose_onto(t, g.angular, g.epsilon, false);
+    axis_centre_sym_ll(&copy, partner, &third, t, &g);
+    TStatus::Exact
+}
+
+/// `t_make_axis_angle_sym_ll(axis, a, b, root, order, T)` (0xadb1a0): T gets the turn of the axis line onto the
+/// bisector of the lines `a` and `b`. O(1).
+///
+/// With d0, da, and db the directions (slot 172 with `(1, 1)`) of the axis, `a`, and `b`, pa and pb the positions
+/// (slot 169) of `a` and `b`, and A and E of the manager globals:
+///
+/// 1. With c = `da × db`: if `|c| ≤ A` (`jbe`), the point P is the intersection of the axis and `a`
+///    (`DCM2_lines_intersect`) with the direction `−!da` if `da % db ≤ A`, else da. With no intersection, P is the
+///    position of the axis and the direction is da. Else P = `pa + (((pb − pa) × db) / c)·da`, and the direction is
+///    `normalise((da + db)·0.5)`, whose y becomes `(db.x² − da.x²)·0.25` or `(da.x² − db.x²)·0.25` for two
+///    directions near the y axis (E > da.x² and E > db.x²) of opposite y signs.
+/// 2. r = `DCM2_gm_reflect_dir(db, line)`: if `(A > r % da) + 1` is not the root, the direction becomes its `!`.
+/// 3. With the order root 1 thru 4 (the dword +108), the direction inverts for the roots 1 and 2 if the scalar
+///    product `s = n % da` is near not 0 and the sign is not the sign of the root, and for the roots 3 and 4 with the
+///    cross product. With the order root 0, it inverts if `A > n % d0`.
+/// 4. T turns around P with the sine `n × d0` and the cosine `n % d0` (`then_rotate` with L, A, and E).
+pub fn axis_angle_sym_ll(
+    axis: &super::geometry::BondGeometry,
+    a: &super::geometry::BondGeometry,
+    b: &super::geometry::BondGeometry,
+    root: i32,
+    order: i32,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) {
+    let view = g.view;
+    let (ang, eps) = (g.angular, g.epsilon);
+    let d0 = axis.direction(&view);
+    let da = a.direction(&view);
+    let db = b.direction(&view);
+    let (pa, pb) = (a.value(&view), b.value(&view));
+    let c = da.cross(db);
+    let (p, mut n) = if jbe(c.abs(), ang) {
+        match super::midstar::lines_intersect(axis, a, &view) {
+            Some(x) if jbe(da.dot(db), ang) => (x, Vec2::new(-da.y, da.x)),
+            Some(x) => (x, da),
+            None => (axis.value(&view), da),
+        }
+    } else {
+        let k = (pb - pa).cross(db) / c;
+        let p = pa + Vec2::new(k * da.x, k * da.y);
+        let sum = da + db;
+        let mut m = Vec2::new(sum.x * 0.5, sum.y * 0.5);
+        let (xa, xb) = (da.x * da.x, db.x * db.x);
+        if eps > xa && eps > xb {
+            if crate::branch::jb(da.y, 0.0) && db.y > 0.0 {
+                m.y = (xa - xb) * 0.25;
+            } else if da.y > 0.0 && db.y < 0.0 {
+                m.y = (xb - xa) * 0.25;
+            }
+        }
+        (p, m.normalised())
+    };
+    // `DCM2_gm_reflect_dir(db, line)` reads slot 52 of the line `DCM2_line(P, n)` with `(true, true)`.
+    let line = super::geometry::BondGeometry::new(
+        crate::model::kinds::GeometryKind::LINE,
+        crate::model::geometry::GeometryValue::Line { point: p, direction: n },
+    );
+    let r = reflect_dir(db, line.line_direction(&view, true, true));
+    if i32::from(ang > r.dot(da)) + 1 != root {
+        n = Vec2::new(n.y, -n.x);
+    }
+    let flip = if order == 0 {
+        ang > n.dot(d0)
+    } else if order <= 2 {
+        let s = n.dot(da);
+        !(jbe(s.abs(), ang) || ((jbe(s, ang) || order != 2) && (order != 1 || jbe(ang, s))))
+    } else {
+        let s = n.cross(da);
+        !(jbe(s.abs(), ang) || ((jbe(s, ang) || order != 4) && (jbe(ang, s) || order != 3)))
+    };
+    if flip {
+        n = Vec2::new(-n.x, -n.y);
+    }
+    let cosine = n.dot(d0);
+    let sine = n.cross(d0);
+    t.then_rotate_composed(p, sine, cosine, g.linear, ang, eps);
+}
+
+/// `t_make_axis_centre_sym_ll(axis, a, b, T)` (0xada150): T gets the translation of the axis line onto the centre of
+/// the lines `a` and `b`. O(1).
+///
+/// With da and db the directions (slot 172 with `(1, 1)`) and pa and pb the positions (slot 169) of `a` and `b`, and
+/// c = `da × db`: if `|c| > A`, the centre is the intersection `pa + (((pb − pa) × db) / c)·da`. Else, if the axis is
+/// not perpendicular to `a` (`DCM2_geometries_perpendicular` with A), the centre is `(pa + pb)·0.5`. Else T does not
+/// change. T gets the translation `centre − p`, with p the projection of the centre onto the axis.
+pub fn axis_centre_sym_ll(
+    axis: &super::geometry::BondGeometry,
+    a: &super::geometry::BondGeometry,
+    b: &super::geometry::BondGeometry,
+    t: &mut Transform2d,
+    g: &super::bond::BondGlobals,
+) {
+    let view = g.view;
+    let (da, db) = (a.direction(&view), b.direction(&view));
+    let (pa, pb) = (a.value(&view), b.value(&view));
+    let c = da.cross(db);
+    let centre = if c.abs() > g.angular {
+        let k = (pb - pa).cross(db) / c;
+        pa + Vec2::new(k * da.x, k * da.y)
+    } else if !crate::system::failure::rig::geometries_perpendicular(axis, a, g.angular, &view) {
+        let sum = pa + pb;
+        Vec2::new(sum.x * 0.5, sum.y * 0.5)
+    } else {
+        return;
+    };
+    let projected = crate::system::compute::ln_projected_point(centre, axis, &view);
+    t.then_translate(centre - projected);
 }
 
 /// `DCM2_t_p_p_symmetry(bond, T)` (0xada5a0): move the point or the circle (+0) onto the reflection of the partner
