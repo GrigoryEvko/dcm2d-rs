@@ -864,6 +864,10 @@ impl<F: Application> System<F> {
     ///    stops at the types 2 and 4), thus `inequality_variable` (0xb7e380) gives `false`.
     /// 3. Else (LABEL_14) `direction_irrelevant(h, C, false)` goes on, or the direction of `d_towards_this`: −1 goes
     ///    on, and 1 goes on only with the byte +147.
+    ///
+    /// Measured with `gdb` in the generated CAD models of the seeds 13188 and 7206 (d nodes with a variable): the
+    /// records at the entry of `compute` (0x678490) are the same in the port (13188: g 3 6 1, v 6 3 19 87 123 2,
+    /// fixed 4 52 10, and the second call), and so is the residual of `solve_numerically` (0x3f596b94813ac232).
     fn lc_d_hit_direction(&self, w: &LcWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let [first, second] = self.d_nodes[d].bonds;
@@ -888,6 +892,11 @@ impl<F: Application> System<F> {
     /// For the third star d node (+544), the gact node and then the goth node of the star must be accepted. For each
     /// other star d node, the partner of `this` (`DCM2_star_node::partner`, 0x9ccee0) and then the third node (the
     /// node of the first bond of the d node +544) must be accepted.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 10160 (two pattern stars): the g, v, and fixed records
+    /// at the entry of the two calls of `compute` (0x678490), by the creation numbers (g 6 11 10 12 4 2 5 1, v 12 2 8
+    /// 10 4 33 9 13 14 11 43 3 22 1, fixed 3), and the residuals of `solve_numerically` (0x39c1ec8000000000 and
+    /// 0x39d0990000000000) are the same in the port.
     fn lc_d_hit_star(
         &self,
         star: Id<GNode>,

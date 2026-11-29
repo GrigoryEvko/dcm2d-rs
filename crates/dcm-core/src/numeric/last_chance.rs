@@ -1185,7 +1185,8 @@ impl<F: Application> System<F> {
     /// cannot do better than the construction. O(b) in the bonds of the top member.
     ///
     /// A root for which slot 49 (`a_midstar_node`, the base 0x5e4600 gives null) is not null gives `false`. The roots
-    /// of the port are plain nodes ([`Self::lc_plain`]). A top member of the type 4, 5, 6, or 27 gives `false`. The
+    /// of the port have the base slot 49 (read from the vtables of the file, also the stars, the variables, the
+    /// symmetric pairs, and the chains). A top member of the type 4, 5, 6, or 27 gives `false`. The
     /// item 0 of a stack is its top, and the item 1 is the item under the top.
     ///
     /// - One member: `true` for a point or a type bit of 0xA703800. Else `true` if the two extensions of the geometry
@@ -1288,18 +1289,15 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Stop for a node of a class that the last chance of the port does not have. Each class with data in the node
-    /// (a set, a variable, a star, an equal size, a symmetric pair, a chain, or a part child) overrides the slots of
-    /// the last chance. O(1).
+    /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
-    /// The angular, position, and radius split children have the base slots 26, 36, 48, 58, 94, 219 thru 222, 267,
+    /// The slots of the last chance of the node classes of the port: the angular, position, and radius split children have the base slots 26, 36, 48, 58, 94, 219 thru 222, 267,
     /// 309, and 310 (read with `gdb` in the vtables by the coordinator of the port). Only slot 59
     /// (`position_only_partner`) and slot 115 (`centre_only`) of the radius child are its own, and the port reads them
     /// with [`Self::position_only_partner`] and [`Self::centre_only`].
     ///
     /// A numeric node (`DCM2_numerical_g_node`, vtable 0xdb3f90) has the base slots 26, 94, 219, 220, 309, and 310
-    /// (read from the vtable of the file), thus the three callers (slot 222, `lc_fixed`, and slot 219) accept it.
-    /// Only its slots 125 (`get_subdiagram`), 221 (`enter_lc_subdiag`, [`Self::enter_lc_subdiag`]), and 222
+    /// (read from the vtable of the file). Only its slots 125 (`get_subdiagram`), 221 (`enter_lc_subdiag`, [`Self::enter_lc_subdiag`]), and 222
     /// (`ok_for_last_chance_subdiag`, [`Self::lc_ok`]) are its own.
     ///
     /// A variable g node (`DCM2_variable_g_node`, vtable 0xde12b8, a public variable or the variable of a chain) has
@@ -1312,38 +1310,23 @@ impl<F: Application> System<F> {
     /// as a variable g node, also slot 222. Only its slot 220 is its own ([`Self::lc_star_stack_as_support`]). The
     /// pattern nodes and the part children (`DCM2_part_g_node`) have the base slots 26, 36, 48, 58, 94, 115, 120 thru
     /// 122, 168, 219 thru 222, 252, 267, 309, and 310.
-    fn lc_plain(&self, g: Id<GNode>, function: &str, address: u32) {
-        let node = &self.g_nodes[g];
-        let class = if node.set.is_some() {
-            "a resolved set"
-        } else if node.equal_size.is_some() {
-            "an equal size"
-        } else if node.symmetric_pair.is_some() {
-            "a symmetric pair"
-        } else if node.chain.is_some() {
-            "a chain"
-        } else {
-            return;
-        };
-        not_ported(&format!("{function} ({class})"), address, "N.6 (part b)");
-    }
-
-    /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
-    /// A resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`, 0x489cd0) give 1
-    /// (measured with `gdb` in the vtables). A ladder resolved set (vtable 0xe208b8) has the base slots 219 and 222,
-    /// thus it gives 0 for its type 23. A numeric node gives 1 (`DCM2_numerical_g_node::ok_for_last_chance_subdiag`,
-    /// 0x3611d0), and a variable g node gives 1 (`DCM2_variable_g_node::ok_for_last_chance_subdiag`, 0x287bb0).
+    /// The resolved sets, the equal sizes, the ladder resolved sets, the symmetric pairs, and the chains have the base
+    /// slots 26, 94, 219, 220, and 310 (read from the vtables of the file). Thus each class of the port has the base
+    /// slots 219 and 220 and the base part of `lc_fixed`. Only slot 221 (`enter_lc_subdiag`,
+    /// [`Self::enter_lc_subdiag`]) and slot 222 differ.
     ///
-    /// # Panics
-    ///
-    /// For a node of a different class (task N.6, part b).
+    /// Slot 222: a resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`,
+    /// 0x489cd0) give 1. A ladder resolved set, a symmetric pair, and a chain have the base slot 222, thus a ladder
+    /// resolved set gives 0 for its type 23. A numeric node gives 1 (`DCM2_numerical_g_node::ok_for_last_chance_subdiag`,
+    /// 0x3611d0), and a variable g node gives 1 (`DCM2_variable_g_node::ok_for_last_chance_subdiag`, 0x287bb0). The
+    /// other classes with their own slot 222 (the min dist inequalities, the instance markers, the spline resolved
+    /// sets, the equal distance chains, and the curve length solve objects) are not made in the port.
     fn lc_ok(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.set.is_some() || node.equal_size.is_some() || node.subdiagram.is_some() || self.is_variable_g(g) {
             return true;
         }
-        self.lc_plain(g, "ok_for_last_chance_subdiag of a node class", 0x67_1670);
         self.geometry(g).kind.0 != RESOLVED_SET
     }
 
@@ -1356,10 +1339,11 @@ impl<F: Application> System<F> {
     ///
     /// For a variable g node, slot 310 (`DCM2_variable_g_node::variable_g`, 0x287ba0) gives the node itself, thus
     /// the part gives bit 14 of +488 ([`dependants::NO_LC_BOND`]). Its slot 26 is the base, and `my_set` is null.
+    /// The other classes of the port have the base slots 26 and 310 (refer to [`Self::lc_ok`]).
     ///
     /// # Panics
     ///
-    /// For a node of a different class (task N.6, part b).
+    /// For a node in a set (`my_set`): the loop of the part through the set comes with task N.6 (part b).
     #[must_use]
     pub(crate) fn lc_fixed(&self, g: Id<GNode>) -> bool {
         if self.unmovable(g) {
@@ -1368,7 +1352,6 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
             return false;
         }
-        self.lc_plain(g, "lc_fixed of a node class", 0x66_e280);
         assert!(
             self.my_set(g).is_none(),
             "lc_fixed (0x66e280) of a node in a set comes with task N.6 (part b)"
@@ -1434,8 +1417,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), and a node of a
-    /// different class (task N.6, part b).
+    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), a symmetric pair
+    /// (0x670b30), a ladder resolved set (0x670bd0), and a chain (0x2d7250), which have their own slot 221: task N.6
+    /// (part b).
     pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
@@ -1448,6 +1432,16 @@ impl<F: Application> System<F> {
         }
         if self.split_nodes.markers.contains_key(&g) {
             not_ported("DCM2_two_point_marker::enter_lc_subdiag", 0x67_11c0, "N.6 (part b)");
+        }
+        let node = &self.g_nodes[g];
+        if node.symmetric_pair.is_some() {
+            not_ported("DCM2_symmetric_pair::enter_lc_subdiag", 0x67_0b30, "N.6 (part b)");
+        }
+        if node.ladder_set.is_some() {
+            not_ported("DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0, "N.6 (part b)");
+        }
+        if node.chain.is_some() {
+            not_ported("DCM2_chain_g_node::enter_lc_subdiag", 0x2d_7250, "N.6 (part b)");
         }
         if lc.g_flagged(g) {
             return true;
@@ -1546,13 +1540,13 @@ impl<F: Application> System<F> {
     /// ([`Self::lc_stack_v_as_support`]), and a `false` gives `false`.
     ///
     /// A renormalised d node has the same slot 263 (`DCM2_d_node::within_set`, 0x400a40) and slot 120 (0x674d90) as
-    /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it.
+    /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it. Each g
+    /// node class of the port has this slot 219 (refer to [`Self::lc_ok`]).
     ///
     /// # Panics
     ///
-    /// For a node of a different class (task N.6, part b), and where the d and g `lc_stack_as_support` panic.
+    /// Where the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
-        self.lc_plain(g, "lc_stack_immediate_supports of a node class", 0x67_4a10);
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");
         let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
@@ -1696,9 +1690,10 @@ impl<F: Application> System<F> {
     /// 0x6f05b0 for the star d nodes). `equal_para_pnode` (0x40b7c0) reads the handler +288: the port makes a
     /// handler only for an internal distance, and that handler gives null (0x471360).
     ///
-    /// # Panics
-    ///
-    /// For a d node with an equal size (slot 77): task N.6, part b.
+    /// Then a d node with an equal size (slot 77) that does not define it, whose size has a defining hes node
+    /// (`DCM2_equal_size::defining`): the size gets slot 220 (the base, thus a size with no flag needs
+    /// `ok_for_last_chance_subdiag` and no illegal support, and else gives `false`), and then slot 120 of the defining
+    /// d node (`DCM2_hes_node::dimension_node`) and slot 220 of the nodes of its two bonds give the result.
     fn lc_d_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut A) -> bool {
         if let Some(v) = self.v_variable_g(VNode::D(d))
             && self.lc_dimension_cf_passive(v)
@@ -1721,14 +1716,25 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if self.equal_size_of_d(d).is_some() {
-            not_ported(
-                "lc_stack_as_support of a d node with an equal size",
-                0x67_4d90,
-                "N.6 (part b)",
-            );
+        let Some(size) = self.equal_size_of_d(d) else {
+            return true;
+        };
+        if self.lc_defining_equal_size(d) {
+            return true;
         }
-        true
+        let Some(defining) = self.equal_size_defining(size) else {
+            return true;
+        };
+        if !lc.g_flagged(size) {
+            if !self.lc_ok(size) || self.lc_illegal_support(size) {
+                return false;
+            }
+            self.lc_g_stack_as_support_part(p, size, lc);
+        }
+        let [b0, b1] = self.d_nodes[defining].bonds;
+        self.lc_d_stack_as_support(p, defining, lc)
+            && self.lc_g_stack_as_support(p, self.bonds[b0].g_node, lc)
+            && self.lc_g_stack_as_support(p, self.bonds[b1].g_node, lc)
     }
 
     /// `DCM2_g_node::lc_stack_as_support(arg)` (slot 220, 0x6744e0 and its part 0x673dc0) of a plain node. O(1).
@@ -1736,20 +1742,15 @@ impl<F: Application> System<F> {
     /// A node with the flag gives `true`. A node for which `ok_for_last_chance_subdiag` is `false`, or that is an
     /// illegal support, gives `false`. Else the part 0x673dc0 ([`Self::lc_g_stack_as_support_part`]).
     ///
+    /// A star has its own slot 220 ([`Self::lc_star_stack_as_support`]). Each other class of the port has this slot
+    /// (refer to [`Self::lc_ok`]).
+    ///
     /// # Panics
     ///
-    /// For a resolved set and an equal size (slot 220 of these classes is not read), a star (slot 220 of a star is
-    /// `DCM2_star_node::lc_stack_as_support`, 0x674fc0): task N.6, part b. Also where the part panics.
+    /// Where the part panics.
     fn lc_g_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         if lc.g_flagged(g) {
             return true;
-        }
-        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
-            not_ported(
-                "lc_stack_as_support of a resolved set or an equal size",
-                0x67_44e0,
-                "N.6 (part b)",
-            );
         }
         if self.g_nodes[g].star.is_some() {
             return self.lc_star_stack_as_support(p, g, lc);
@@ -1833,6 +1834,11 @@ impl<F: Application> System<F> {
     /// The test of the drag marks of `lc_stack_as_support` (0x673dc0, LABEL_6) and `g_hit` (0x674540): a point, a
     /// circle, or the type 12, in the last command 3 or 5 (the partition +2800), with the bits 0x600000 of +488 or
     /// `lc_being_dragged`. O(b) in the bonds of `g`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 1715 (a drag): the records at the entry of the first
+    /// `compute` (0x678490) (g 6 4, v 66 44 11, fixed 5, by the creation numbers) and the residual of
+    /// `solve_numerically` (0x3f804568a6a0d38f) are the same in the port. The next pass of the original goes to the
+    /// drag mode 2 with a new v record (the creation number 192), where the port stops by name.
     pub(super) fn lc_drag_mark(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         (kind & !2 == 0 || kind == TYPE_12)

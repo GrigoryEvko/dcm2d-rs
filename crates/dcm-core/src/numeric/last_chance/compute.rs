@@ -44,9 +44,6 @@ impl<F: Application> System<F> {
     ///
     /// 1. The stack of the members (+24944) gets the node of each g record from the record 0, and the stack +26000
     ///    gets the cf nodes of the list +344 of each member, from the head ([`Self::lc_cf_list`]).
-    ///
-    /// `lc_not_resolvable` stops by name for the types 4 to 6: `DCM2_g_node::active_dependees` (0x795e50) gives
-    /// `false` for each other type.
     /// 2. The stack of the v nodes (+23888) gets the node of each v record from the record 0. A d node of the type 7
     ///    with a circle end (the types 2 and 12) keeps its circle root ([`Self::lc_circle_root_changed`]). If the root
     ///    changes, the two ends get the flag +19600 ([`LastChance::circle_roots`]).
@@ -64,8 +61,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the circle root of step 3, for an active dependee of
-    /// `lc_not_resolvable`, and for the result 0 of the compute in a localised solving mode (the loop of the removed
+    /// For the circle root of step 3, and for the result 0 of the compute in a localised solving mode (the loop of the removed
     /// components): task N.6, part b. Also where the compute and [`Self::lc_solved`] panic.
     pub(crate) fn lc_compute(
         &mut self,
@@ -379,20 +375,53 @@ impl<F: Application> System<F> {
     /// give no `true`.
     ///
     /// `DCM2_g_node::active_dependees` (0x795e50) gives `false` for a type that is not 4, 5, or 6. For these types it
-    /// looks for a bond of a d node of the type 15 or 24 whose first bond is on the node. With no flag, the result is
-    /// `false`.
+    /// looks for an active bond (the count +16 of the list +168, from the head) of a d node of the type 15 or 24
+    /// whose first bond is on the node. With no flag, the result is `false`.
     ///
-    /// # Panics
-    ///
-    /// For a member of the types 4 to 6: the slots 204, 303, and 304 come with task N.6, part b.
+    /// The v records: slot 3 (`a_d_node`) and slot 65 give the d node, and slot 204 is `angle(false)`
+    /// ([`Self::lc_d_angle`]). The fixed records: slot 304 (`a_copy_g_node`, 0x31d7c0) gives 0, because the port makes
+    /// no `DCM2_copy_g_node`, thus slot 303 (`copy_parent`) is not read.
     fn lc_not_resolvable(&self, lc: &LastChance) -> bool {
-        if lc.sub.g.iter().any(|r| (4..=6).contains(&self.geometry(r.node).kind.0)) {
-            not_ported(
-                "lc_not_resolvable with a member that has active dependees",
-                0x67_7cc0,
-                "N.6 (part b)",
-            );
+        let mut flag = std::collections::BTreeSet::new();
+        for r in &lc.sub.g {
+            if self.lc_active_dependees(r.node) {
+                flag.insert(self.split_original(r.node));
+            }
         }
-        false
+        if self.globals.use_best_code {
+            return false;
+        }
+        lc.sub.v.iter().any(|r| {
+            let VNode::D(d) = r.node else { return false };
+            self.lc_d_angle(d)
+                && self
+                    .d_ends(d)
+                    .into_iter()
+                    .any(|g| flag.contains(&self.split_original(g)))
+        })
+    }
+
+    /// `DCM2_g_node::active_dependees()` (0x795e50). O(b) in the active bonds of `g`.
+    fn lc_active_dependees(&self, g: Id<GNode>) -> bool {
+        if !(4..=6).contains(&self.geometry(g).kind.0) {
+            return false;
+        }
+        self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            matches!(self.d_nodes[d].kind.0, 15 | 24) && self.bonds[self.d_nodes[d].bonds[0]].g_node == g
+        })
+    }
+
+    /// Slot 204 of a d node, `angle(false)`: the types 1, 4, 5, and 63 for the base (0x3fe120). A rigid star d node
+    /// (`DCM2_rigid_star_d_node::angle`, 0x9cb970: the pattern, symmetry, 2D pattern, and ERT star d nodes) gives
+    /// `an_angular_geometry(false)` of the node of its first bond and the component 2 (+552) of its rigid star. O(1).
+    fn lc_d_angle(&self, d: Id<DNode>) -> bool {
+        if let Some(star) = self.star_of_d(d)
+            && let Some(rigid) = self.g_nodes[star].rigid_star
+        {
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            return self.an_angular_geometry(first) && rigid.component == 2;
+        }
+        matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
     }
 }

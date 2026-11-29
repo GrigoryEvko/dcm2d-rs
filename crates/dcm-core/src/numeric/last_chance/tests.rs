@@ -189,9 +189,7 @@ fn a_bond_that_points_away_from_the_root_adds_no_support() {
 }
 
 #[test]
-#[should_panic(
-    expected = "ok_for_last_chance_subdiag of a node class (a symmetric pair) (0x671670) comes with task N.6"
-)]
+#[should_panic(expected = "DCM2_symmetric_pair::enter_lc_subdiag (0x670b30) comes with task N.6")]
 fn a_root_of_a_different_class_stops() {
     let (mut s, [a, _, c], _) = o4();
     s.g_nodes[c].symmetric_pair = Some(Box::new(crate::system::symmetric_pair::SymmetricPairData {
@@ -455,14 +453,18 @@ fn an_equal_size_root_stops() {
     let _ = s.enter_lc_subdiag(e, &mut lc, true);
 }
 
+/// An equal size has the base slot 220: the part 0x673dc0 puts it onto the members (slot 267 gives the node).
 #[test]
-#[should_panic(expected = "lc_stack_as_support of a resolved set or an equal size (0x6744e0) comes with task N.6")]
-fn an_equal_size_support_stops() {
+fn an_equal_size_support_goes_onto_the_members() {
     let (mut s, [.., c], _) = o4();
     let p = s.main;
     let e = s.new_equal_dist(p, 1);
+    // A free node with the status 11 is an illegal support: the status 13 is not.
+    s.g_nodes[e].s_status = [13; 3];
     let mut lc = LastChance::new(c);
-    let _ = s.lc_g_stack_as_support(p, e, &mut lc);
+    assert!(s.lc_g_stack_as_support(p, e, &mut lc));
+    assert_eq!(lc.members, [e]);
+    assert!(lc.fixed.is_empty() && lc.added);
 }
 
 /// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144.
