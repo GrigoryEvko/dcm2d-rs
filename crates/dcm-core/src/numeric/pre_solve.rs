@@ -269,7 +269,8 @@ impl<F: Application> System<F> {
     /// fails. O(1).
     ///
     /// - An r node (slot 24 is false): slot 736, `DCM2_r_node::measured_value` (0x93e1f0). For the radius (type 3)
-    ///   of a circle, this is the transformed radius.
+    ///   of a circle, this is the transformed radius. For the MAJOR_RADIUS (10) and the MINOR_RADIUS (11) of an
+    ///   ellipse, it is the transformed radius of the ellipse.
     /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0). A DISTANCE (type
     ///   0) that is not an offset (+296 bit 2) and not directed goes to `measure_undirected_distance` (0x40a310),
     ///   then to `DCM2_dm_distance` (0x395570) with no help point. An ANGLE (type 1) gives
@@ -280,19 +281,22 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an r node that is not the radius of a circle. For a d node that is not a DISTANCE or an ANGLE of points
+    /// For an r node that is not the radius of a circle or a radius of an ellipse. For a d node that is not a DISTANCE or an ANGLE of points
     /// and lines with no help point, and for a value with |m| in [L/2, 2L] (task N.3).
     #[must_use]
     pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
         match v {
             VNode::R(n) => {
                 let node = &self.r_nodes[n];
-                assert!(
-                    node.kind.0 == 3 && self.geometry(node.g_node).kind.0 == 2,
-                    "DCM2_r_node::measured_value (0x93e1f0) of the type {} is not in the slice",
-                    node.kind.0
-                );
-                Some(self.circle_radius(node.g_node, true))
+                let (kind, g) = (node.kind.0, node.g_node);
+                // The cases 3, 10, and 11 go to `DCM2_dm_measured_radius` (0x38a9a0): the slots 54, 57, and 58 with
+                // `true`.
+                match (kind, self.geometry(g).kind.0) {
+                    (3, 2) => Some(self.circle_radius(g, true)),
+                    (10, 3) => Some(self.ellipse_major_radius(g, true)),
+                    (11, 3) => Some(self.ellipse_minor_radius(g, true)),
+                    _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
+                }
             }
             VNode::D(d) => {
                 let node = &self.d_nodes[d];

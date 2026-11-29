@@ -112,7 +112,8 @@ impl<F: Application> System<F> {
     /// 6. The pass loop: [`ComputeStatus::try_this_pass`] for each row of [`PASS_CONFIGS`]. The first pass that
     ///    applies gets the setup: +178 = 0, the restore of S_o, `propagate_support_transforms` with `propagate`,
     ///    +369 = (f7 = 0), the word +448 = (f1 = 0, f1 = 2), and +377 = 0. Then
-    ///    [`Self::process_for_compute`] and [`Self::solve_numerically`] with the parameters of the pass.
+    ///    [`Self::process_for_compute`] and [`Self::solve_numerically`] with the parameters of the pass. A limited-dof
+    ///    pass (0 or 1) whose `limit_dofs` gives `false` solves with the parameters of the pass 2 or 4.
     /// 7. After the solve: `tidy_up` (0x75bd90) deletes the rows, `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes
     ///    nothing, and [`Self::numerical_occs_solved`] ends the loop.
     /// 8. `clear_transform_substitutions` (0xab97e0) has no substitution to clear. No member has active dependees,
@@ -200,13 +201,22 @@ impl<F: Application> System<F> {
             );
             let (processed, flag) = self.process_for_compute(p, s, f[0] == 0, f[1] == 0, f[6] == 0);
             assert!(
-                processed && (f[0] != 0 || flag),
-                "the pass {pass} of compute (0x762f50) after process_for_compute is not in the slice"
+                processed,
+                "the pass {pass} of compute (0x762f50) after a failed process_for_compute is not in the slice"
             );
+            // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: a limited-dof pass (f0 = 0) whose `limit_dofs`
+            // gives `false` solves with the configuration of the pass 2 (after the pass 0) or of the pass 4 (after the
+            // pass 1). The rows stay, and the translations (f6) stay those of the first pass.
+            let translations = f[6] == 0;
+            let f = match (f[0] == 0 && !flag, pass) {
+                (true, 0) => &PASS_CONFIGS[2],
+                (true, _) => &PASS_CONFIGS[4],
+                (false, _) => f,
+            };
             s.flag_363 = f[5] == 1;
             let params = NewtonParameters {
                 process_flag: flag,
-                translations: f[6] == 0,
+                translations,
                 normal,
                 degenerate_attempts: DEGENERATE_ATTEMPTS,
                 degenerate: f[2] == 1,

@@ -428,6 +428,30 @@ fn parameter_end_help_point(data: &DimensionData, first: bool, hp: &mut HelpPara
     end.help.locked()
 }
 
+/// `DCM2_dim_end::dm_help_point(g, hp)` (0x38c340) for a stack help vector `hp` of the geometry g at the end `first`
+/// of the dimension data. O(1) and the projection.
+///
+/// - An end with a help vector: `vector(true)` of the help object, the transform of g in a state that is not 0, and
+///   the projection onto g ([`crate::measure::help_root::vector_end_help_point`]).
+/// - An end with no help object: [`plain_end_help_point`].
+///
+/// # Panics
+///
+/// For an end with a help parameter (the stack help point of the caller is then a help parameter, refer to
+/// [`dm_relax_parameter`]), for a help object with no data, and for the panics of the two functions.
+#[must_use]
+pub fn dim_end_help_point(data: &DimensionData, first: bool, g: &BondGeometry, globals: &BondGlobals) -> HelpVector {
+    let i = end_index(first);
+    if let Some(end) = data.vectors[i] {
+        return crate::measure::help_root::vector_end_help_point(&end, g, globals);
+    }
+    assert!(
+        data.parameters[i].is_none(),
+        "dm_help_point (0x38c340) of an end with a help parameter and a stack help vector comes with task G.7"
+    );
+    plain_end_help_point(data, first, g, &globals.view)
+}
+
 /// `DCM2_dim_end::dm_help_point(g, hp)` (0x38c340) for an end with no help object: unless the flag 0x01000000 of the
 /// data (+123 bit 0) is set, `hp` gets `value(true)` of g (slot 169). The result is 0. O(1).
 ///
@@ -490,7 +514,7 @@ pub fn dm_relax_parameter(
     );
     parameter_end_help_point(data, first, &mut he, globals);
     // The help point of the other end is not read in the case of a point. Its asserts give the stops.
-    let _other_help = plain_end_help_point(data, !first, other, &globals.view);
+    let _other_help = dim_end_help_point(data, !first, other, globals);
     if data.kind.0 == 18 {
         not_ported("DCM2_gm_normal_tp of an ellipse", 0x39_1ac0, "B.3");
     }
@@ -705,11 +729,12 @@ pub fn current_parameter_f(data: &DimensionData, first: bool, ctx: &ViewContext)
 /// `DCM2_dimension_data::set_help_parameter(g, t, null)` (0x386650) finds the end of g, and
 /// `DCM2_dim_end::set_help_parameter(t, null)` (0x3898a0) acts if the help object is not locked (+28 and +32 are not
 /// 1): slot 30 ([`HelpParameter::set_value`]) in the state `state`, the bit 0 of the mask (+36), and the status (+32) 2.
-/// An end with no help object does not change.
+/// Slot 30 of a help vector (`DCM2_help_vector::set_value(double)`, 0x619b40) is a `ret`, thus an end with a help
+/// vector gets only the mask bit and the status. An end with no help object does not change.
 ///
 /// # Panics
 ///
-/// For an end with a help vector (slot 30 of `DCM2_help_point`, task G.7).
+/// For an end with a help object and no data of a help parameter or a help vector.
 pub fn dm_set_help_parameter(
     data: &mut DimensionData,
     first: bool,
@@ -721,10 +746,17 @@ pub fn dm_set_help_parameter(
         return;
     }
     let i = end_index(first);
+    if let Some(end) = data.vectors[i].as_mut() {
+        if !end.locked() {
+            end.mask |= 1;
+            end.status = 2;
+        }
+        return;
+    }
     let Some(end) = data.parameters[i].as_mut() else {
         assert!(
             !data.help_points[i],
-            "DCM2_dim_end::set_help_parameter (0x3898a0) of an end with a help vector comes with task G.7"
+            "DCM2_dim_end::set_help_parameter (0x3898a0) of an end with a help object and no data is not in the slice"
         );
         return;
     };
