@@ -116,16 +116,19 @@ impl<F: Application> System<F> {
     /// - To the initial state: [`Self::undo_to_initial`], the selector 0, and the undo position changes 0 to 1, and
     ///   1 or 2 to 0.
     ///
-    /// With `regenerate`, `regenerate_all_splines_and_conics(true, true)` and `regenerate_parametrics` (only if the
-    /// global data +20 is not 0) act only on splines, conics, and parametric curves. The byte +2533 is 0 during the
-    /// regeneration and 1 after it. The slice has none of these curves, thus the port does not keep the byte. The undo
-    /// of the shape changes needs the last command 4 or 7. Last, the byte +2785 becomes 0.
+    /// With `regenerate`, after each mode (also a mode that is not a value of the enum),
+    /// `regenerate_all_splines_and_conics(true, true)` (0x636040), and `regenerate_parametrics` on the unknown, the
+    /// resolved, and the unresolved list if the global data +20 is not 0. The byte +2533 is 0 during the regeneration
+    /// and 1 after it, and the port does not keep the byte. `gdb` measured the CAD model of the seed 58: in
+    /// `DCM_undo_evaluation`, `regenerate_all_splines_and_conics` gives `DCM_spline_changed` through
+    /// `apply_external_shape_change` and `output_changed_spline`. The undo of the shape changes needs the last command
+    /// 4 or 7. Last, the byte +2785 becomes 0.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants), which the port does not have.
+    /// For the last command 4 or 7 (`move_and_evaluate` and the transform variants), which the port does not have, for
+    /// a parametric curve (`regenerate_parametrics`, task B.3), and for the stops of the regenerate of a spline.
     pub fn undo_partition(&mut self, p: Id<Partition>, mode: UndoMode, regenerate: bool) {
-        let _ = regenerate;
         match mode {
             UndoMode::Previous => {
                 self.undo_to_last_step(p);
@@ -149,6 +152,14 @@ impl<F: Application> System<F> {
             }
             // A different value of the C enum skips the two undo functions (0x641a40, LABEL_5).
             _ => {}
+        }
+        if regenerate {
+            let _ = self.regenerate_all_splines_and_conics(p, true, true);
+            assert!(
+                self.partitions[p].global_data.parametrics == 0,
+                "DCM2_g_node_list::regenerate_parametrics in DCM2_idimension_system::undo_evaluation (0x641a40) comes \
+                 with task B.3"
+            );
         }
         let q = &mut self.partitions[p];
         assert!(
@@ -267,11 +278,12 @@ impl<F: Application> System<F> {
     /// help vector undos in the state 1 of [`Self::undo_to_initial`] (its second case) and in the state 4 of
     /// [`Self::undo_to_last_step`]. These models have no help parameter.
     ///
+    /// An end with a help parameter uses [`crate::model::help_parameter::ParameterEnd::undo`] or
+    /// [`crate::model::help_parameter::ParameterEnd::undo_to_last_step`].
+    ///
     /// # Panics
     ///
-    /// - For an end with a help parameter: [`crate::model::help_parameter::ParameterEnd::undo`] and
-    ///   `undo_to_last_step` are ported, but not measured (task K.4).
-    /// - For an end with a help point that is not a help vector or a help parameter (task K.4).
+    /// For an end with a help point that is not a help vector or a help parameter (task K.4).
     pub fn undo_help_points(&mut self, list: Id<NodeList<DNode>>, last_step: bool) {
         let state = self.globals.apply_state;
         for d in nodes_of(&self.d_nodes, &self.d_lists, list) {
@@ -283,11 +295,12 @@ impl<F: Application> System<F> {
                     } else {
                         vector.undo(state);
                     }
-                } else if data.parameters[end].is_some() {
-                    panic!(
-                        "the undo of a help parameter (0x61a6f0, 0x61acb0) in DCM2_dimension_data::undo (0x386190) is \
-                         not measured: task K.4"
-                    );
+                } else if let Some(parameter) = data.parameters[end].as_mut() {
+                    if last_step {
+                        parameter.undo_to_last_step(state);
+                    } else {
+                        parameter.undo(state);
+                    }
                 } else {
                     assert!(
                         !data.help_points[end],

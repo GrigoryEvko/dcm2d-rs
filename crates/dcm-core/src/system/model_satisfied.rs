@@ -10,16 +10,21 @@
 //! The port has no rigid set g node (`DCM2_g_node::my_set` gives null, refer to [`System::my_set`]), no extension
 //! object (manager globals +344), and no high level d node (slot 168 gives `false`).
 
+use std::collections::HashSet;
+
 use dcm_frustum::app::Application;
 use dcm_types::enums::SatisfiedStatus;
 use dcm_types::ffi;
 
 use super::no_cache::LineRead;
-use super::nodes::{DNode, RNode};
+use super::nodes::{DNode, GNode, RNode};
+use super::patterns::lpattern_value;
 use super::queries::Walked;
 use super::{Partition, System};
+use crate::construct::bond::BondData;
+use crate::construct::identical::equal_radii;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 
 /// `DCM_SS_NOT_SATISFIED`
@@ -50,6 +55,21 @@ const DATA_NO_OUTPUT: u32 = 0x20;
 /// The bit 2 of the flag word of an equation (+20): `DCM2_frustum_wrapper::e_satisfied_status` (0x560290) sends no
 /// callback with it.
 const EQUATION_NO_OUTPUT: u32 = 0x4;
+
+/// The type bits of a circle (0x404): `DCM2_geometries_patterned` (0x5c1c20) lets two circles of different types
+/// through its type test.
+const CIRCLE_BITS: u32 = 0x404;
+
+/// A saved pattern of `flag_patterns` (0x6fd650): an entry of `DCM2_pattern_gs_and_values` (0x18 bytes, the add at
+/// 0x6f85f0). The port keeps only the linear patterns, thus the sense (+16, 1) and the byte +20 (`sense_determined`,
+/// `false`) have no reader.
+#[derive(Clone, Copy, Debug)]
+struct SavedPattern {
+    /// The pattern node (+0)
+    node: Id<GNode>,
+    /// `pattern_value(true)` (slot 86) before the check (+8)
+    value: f64,
+}
 
 /// `DCM2_model_satisfied_data`: the five stacks of the nodes by status (0x6f8bd0). Each push puts the node at the top
 /// of its stack, thus `ret` reads each stack from the last push.
@@ -132,13 +152,17 @@ impl<F: Application> System<F> {
     /// The base (0x6fa4c0) gives `false` for a d node with a variable (+128, `DCM2_v_node::variable_g`). The base,
     /// SYMMETRIC (0x6fa020, with the axis +312), and MIDPOINT (0x6f9ea0, with the midpoint +320) give `true` if no
     /// node has the global fixed state 2 (free). Else they give `true` only if the nodes (or their children) are in
-    /// one rigid set (`my_set` of the type 10): the port has no set, thus the result is `false`.
+    /// one rigid set (`my_set` of the type 10): the port has no set, thus the result is `false`. A PATTERNED d node
+    /// uses its own slot 146 (0x6fa1a0).
     ///
     /// # Panics
     ///
-    /// For a different override of slot 146 (EQUAL_DISTANCE, PATTERNED, EQUAL_PARAMETER): task S.3.
+    /// For a different override of slot 146 (EQUAL_DISTANCE, EQUAL_PARAMETER): task S.3.
     #[must_use]
     pub fn d_application_between_rigid(&self, d: Id<DNode>) -> bool {
+        if let Some(data) = self.patterned_d(d) {
+            return self.patterned_application_between_rigid(d, data.pattern);
+        }
         let kind = self.d_nodes[d].kind;
         let three = matches!(kind, ConstraintKind::SYMMETRIC | ConstraintKind::MIDPOINT);
         if !three {
@@ -153,6 +177,21 @@ impl<F: Application> System<F> {
         }
         debug_assert!(nodes.iter().all(|&g| self.my_set(g).is_none()));
         false
+    }
+
+    /// `DCM2_patterned_d_node::application_between_rigid()` (slot 146, 0x6fa1a0) of the PATTERNED d node `d` with the
+    /// pattern node `pattern`: `false` if one of the two ends, the pattern node, or the reference of the pattern
+    /// (`pattern_reference`, +528) has the global fixed state 2 (free), in this sequence. Else `true`. O(1).
+    fn patterned_application_between_rigid(&self, d: Id<DNode>, pattern: Id<GNode>) -> bool {
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let reference = self.g_nodes[pattern]
+            .pattern
+            .as_ref()
+            .expect("a pattern node has a reference")
+            .reference;
+        [g1, g2, pattern, reference]
+            .into_iter()
+            .all(|g| self.global_fixed_state(g) != GLOBALLY_FREE)
     }
 
     /// `DCM2_r_node::application_between_rigid()` (slot 146, 0x6f9de0). O(1).
@@ -203,9 +242,16 @@ impl<F: Application> System<F> {
             self.d_directed_distance(d).0 == 0,
             "fixed_direction_distance_satisfied (0x6faa70) of DCM2_d_node::model_satisfied comes with task S.3"
         );
+        if self.patterned_d(d).is_some() {
+            return if self.patterned_satisfied_in_check(d) {
+                SS_SATISFIED
+            } else {
+                SS_NOT_SATISFIED
+            };
+        }
         assert!(
-            self.patterned_d(d).is_none() && node.kind != ConstraintKind::PATTERNED,
-            "patterned_d_node_satisfied_in_ms (0x6f7120) of DCM2_d_node::model_satisfied comes with task S.3"
+            node.kind != ConstraintKind::PATTERNED,
+            "patterned_d_node_satisfied_in_ms (0x6f7120) of a PATTERNED d node with no pattern data comes with task S.3"
         );
         assert!(
             node.kind != ConstraintKind::SYMMETRIC,
@@ -276,12 +322,14 @@ impl<F: Application> System<F> {
     /// the partition.
     ///
     /// The manager globals get the linear resolution `linear` and the angular resolution `linear / size` (+88 and +96)
-    /// during the check. `flag_patterns` (0x6fd650) marks the d nodes of the patterns that fail: the port stops for a
-    /// pattern. Then `check_dl`, and if it gives `true` or the fast quit is off, `check_rl`, and in the same way
-    /// `check_el`. Each check walks its list from the head, and pushes a status for each node:
+    /// during the check. `flag_patterns` (0x6fd650) marks the d nodes of the patterns that fail, and writes a value
+    /// into each other pattern (refer to `flag_patterns`). Then `check_dl`, and if it gives `true` or the fast quit
+    /// is off, `check_rl`, and in the same way `check_el`. Each check walks its list from the head, and pushes a
+    /// status for each node:
     ///
     /// - A d node: with `all` false and slot 146 `true` ([`Self::d_application_between_rigid`]), 5
-    ///   (`DCM_SS_NOT_CHECKED`). Else slot 259 ([`Self::d_model_satisfied`]).
+    ///   (`DCM_SS_NOT_CHECKED`). Else 1 for a d node with the flag of `flag_patterns`, else slot 259
+    ///   ([`Self::d_model_satisfied`]).
     /// - An r node: with `all` false and slot 146 `true` ([`Self::r_application_between_rigid`]), 5. Else 3 if slot
     ///   107 (`satisfied(1, 0, false)`, [`Self::r_node_satisfied`]) is `true`, else 1.
     /// - An e node: 3 if slot 107 ([`Self::e_node_satisfied`]) is `true`, else 1.
@@ -291,17 +339,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a PATTERNED d node in the dimension list (`flag_patterns`, task S.3), and for the panics of the measures.
+    /// For a circular pattern in `flag_patterns` (task S.3), and for the panics of the measures.
     pub fn check_model(&mut self, p: Id<Partition>, all: bool, linear: f64, size: f64, data: &mut ModelSatisfiedData) {
         let fast_quit = self.globals.options.flag(FAST_QUIT);
         let kept = self.globals.resolutions;
         self.globals.resolutions.linear = linear;
         self.globals.resolutions.angular = linear / size;
         let dimensions = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions);
-        assert!(
-            dimensions.iter().all(|&d| self.patterned_d(d).is_none()),
-            "DCM2_model_satisfied::flag_patterns (0x6fd650) of a PATTERNED d node comes with task S.3"
-        );
+        let (failed, saved) = self.flag_patterns(&dimensions);
         // The rule of the three checks: a status that is not 3 or 5 (or a node after a failure) reads the fast quit.
         let next = |ok: &mut bool, status: i32| -> bool {
             if !matches!(status, SS_SATISFIED | SS_NOT_CHECKED) || !*ok {
@@ -314,6 +359,8 @@ impl<F: Application> System<F> {
         for d in dimensions {
             let status = if !all && self.d_application_between_rigid(d) {
                 SS_NOT_CHECKED
+            } else if failed.contains(&d) {
+                SS_NOT_SATISFIED
             } else {
                 self.d_model_satisfied(d)
             };
@@ -361,7 +408,217 @@ impl<F: Application> System<F> {
             }
         }
         self.globals.resolutions = kept;
+        self.restore_pattern_values(saved);
         self.send_frustum_reads();
+    }
+
+    /// `DCM2_model_satisfied::flag_patterns()` (0x6fd650) on the dimension list `dimensions` of a check: the PATTERNED
+    /// d nodes whose patterns fail, and the saved values of the patterns that the function changes. O(d), plus the
+    /// measures.
+    ///
+    /// 1. Each PATTERNED d node (slot 219) of the list, from the head, whose pattern has no value of the application
+    ///    (slot 105, the byte +400) goes into the group of its pattern node. The first d node of a pattern makes the
+    ///    group, and the pattern node gets the flag of the function.
+    /// 2. The groups go from the last group made to the first, and the d nodes of a group from the last d node added
+    ///    to the first (the two stacks of the original). A linear pattern (the type 16) gives
+    ///    [`Self::pattern_value_from_d_nodes`] (`DCM2_pattern_g_and_ds::cv_linear`, 0x6f7260).
+    /// 3. With a value, `DCM2_pattern_gs_and_values::add` (0x6f85f0) saves slot 86 (`pattern_value(true)`), the sense
+    ///    (slot 96, 1 for a linear pattern), and slot 102 (`sense_determined`, `false` for a linear pattern). Then slot
+    ///    211 (`initialise_pattern_value`) writes the value. Slot 99 of a linear pattern gives no circular pattern,
+    ///    thus `init_sense` does not occur.
+    /// 4. With no value, each d node of the group gets the flag of the check (slot 18, the base `set_flag`): the
+    ///    check gives `DCM_SS_NOT_SATISFIED` for it.
+    ///
+    /// # Panics
+    ///
+    /// For a circular pattern (`DCM2_pattern_g_and_ds::cv_circular`, 0x6f7560, task S.3), and for the panics of
+    /// [`Self::pattern_value_from_d_nodes`].
+    fn flag_patterns(&mut self, dimensions: &[Id<DNode>]) -> (HashSet<Id<DNode>>, Vec<SavedPattern>) {
+        let mut groups: Vec<(Id<GNode>, Vec<Id<DNode>>)> = Vec::new();
+        for &d in dimensions {
+            let Some(pattern) = self.patterned_d(d).map(|data| data.pattern) else {
+                continue;
+            };
+            if self.geometry(pattern).pattern.is_some_and(|data| data.app_supplies) {
+                continue;
+            }
+            match groups.iter_mut().find(|group| group.0 == pattern) {
+                Some(group) => group.1.push(d),
+                None => groups.push((pattern, vec![d])),
+            }
+        }
+        let mut failed = HashSet::new();
+        let mut saved = Vec::new();
+        for (pattern, members) in groups.into_iter().rev() {
+            let members: Vec<Id<DNode>> = members.into_iter().rev().collect();
+            assert!(
+                self.geometry(pattern).kind == GeometryKind::LINEAR_PATTERN,
+                "DCM2_pattern_g_and_ds::cv_circular (0x6f7560) of flag_patterns (0x6fd650) comes with task S.3"
+            );
+            if let Some(value) = self.pattern_value_from_d_nodes(pattern, &members) {
+                saved.push(SavedPattern {
+                    node: pattern,
+                    value: self.pattern_value(pattern, true),
+                });
+                self.initialise_pattern_value(pattern, value);
+            } else {
+                failed.extend(members);
+            }
+        }
+        (failed, saved)
+    }
+
+    /// `DCM2_pattern_g_and_ds::cv_linear(&value)` (0x6f7260) of the linear pattern node `pattern` and its PATTERNED d
+    /// nodes `members`, in the sequence of the stack: the common value of the pattern, or `None` (the result 0). L
+    /// and A are the linear and the angular resolutions of the check (manager globals +88 and +96). O(n) in the d
+    /// nodes.
+    ///
+    /// For each d node with the geometries g1 and g2 of its two ends:
+    ///
+    /// 1. Slot 214 of the pattern (`set_fdirection`, 0x5b0870) writes slot 52 (`line_direction(true, true)`) of the
+    ///    reference into the axis (+408). The pattern keeps this axis after the check.
+    /// 2. Two lines with `A > |d1 × d2|` (the directions of g2 and then g1) and `L > |(p1 − p2) × d1|` (the direction
+    ///    of g1, then the base points of g2 and g1, slot 51) give no value: the loop goes to the next d node.
+    /// 3. Else [`lpattern_value`] of `DCM2_bond_data(g1, g2, pattern, data)` (0x2bc3c0), with the multiplier of
+    ///    `(g2, g1)`. No value gives `None`. The first value is the value of the pattern. A value with
+    ///    `|v − value| > L` gives `None`.
+    ///
+    /// With no value from the loop, the result is 0.0.
+    fn pattern_value_from_d_nodes(&mut self, pattern: Id<GNode>, members: &[Id<DNode>]) -> Option<f64> {
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let reference = self.g_nodes[pattern]
+            .pattern
+            .as_ref()
+            .expect("a linear pattern node has a reference")
+            .reference;
+        let mut value = None;
+        for &d in members {
+            let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+            let axis = self.bond_geometry(reference).line_direction(&view, true, true);
+            self.geometry_mut(pattern)
+                .pattern
+                .as_mut()
+                .expect("a pattern geometry")
+                .axis = axis;
+            let lines = [g1, g2].map(|g| self.geometry(g).kind) == [GeometryKind::LINE; 2];
+            if lines {
+                let (a, b) = (self.bond_geometry(g1), self.bond_geometry(g2));
+                let d2 = b.line_direction(&view, true, true);
+                let d1 = a.line_direction(&view, true, true);
+                if r.angular > d1.cross(d2).abs() {
+                    let d1 = a.line_direction(&view, true, true);
+                    let p2 = b.line_base_point(&view);
+                    let p1 = a.line_base_point(&view);
+                    if r.linear > (p1 - p2).cross(d1).abs() {
+                        continue;
+                    }
+                }
+            }
+            let data = self.d_nodes[d].data;
+            let mut bond = BondData::new(
+                Some(self.bond_geometry(g1)),
+                Some(self.bond_geometry(g2)),
+                Some(data),
+                true,
+                0.0,
+                Some(self.bond_geometry(pattern)),
+                self.bond_globals(),
+            );
+            bond.pattern_multiplier = self.signed_pattern_multiplier(d, g2, g1);
+            let v = lpattern_value(&bond)?;
+            match value {
+                None => value = Some(v),
+                Some(first) if (v - first).abs() > r.linear => return None,
+                Some(_) => {}
+            }
+        }
+        Some(value.unwrap_or(0.0))
+    }
+
+    /// `~DCM2_pattern_gs_and_values` (0x6f8730) after the check of a partition: each saved pattern, from the last
+    /// saved, gets its saved value with slot 211 (`initialise_pattern_value`). Slot 99 of a linear pattern gives no
+    /// circular pattern, thus the sense does not change. O(n) in the saved patterns.
+    fn restore_pattern_values(&mut self, saved: Vec<SavedPattern>) {
+        for entry in saved.into_iter().rev() {
+            self.initialise_pattern_value(entry.node, entry.value);
+        }
+    }
+
+    /// `patterned_d_node_satisfied_in_ms(d)` (0x6f7120) of the PATTERNED d node `d`: `true` if the two ends are
+    /// patterned. O(1).
+    ///
+    /// m is slot 22 of the dimension data (`pattern_multiplier(g1, g2)`). The test is [`Self::geometries_patterned`]
+    /// with the resolutions of the check. Then the pp alignment a of the data: 0 gives `true`. Else, with the flag of
+    /// the test, the result is a = 2, and without the flag, a ≠ 2.
+    ///
+    /// # Panics
+    ///
+    /// For the alignment 1 (`DCM2_check_alignment_against_bit_1_of_root`, task S.3), and for the panics of
+    /// [`Self::geometries_patterned`].
+    fn patterned_satisfied_in_check(&self, d: Id<DNode>) -> bool {
+        let pattern = self.patterned_d(d).expect("a PATTERNED d node").pattern;
+        let [g1, g2] = self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+        let m = self.signed_pattern_multiplier(d, g1, g2);
+        let (patterned, flag) = self.geometries_patterned(g1, g2, pattern, m);
+        if !patterned {
+            return false;
+        }
+        match self.d_nodes[d].data.pp_alignment() {
+            0 => true,
+            1 => panic!(
+                "DCM2_check_alignment_against_bit_1_of_root of patterned_d_node_satisfied_in_ms (0x6f7120) comes with \
+                 task S.3"
+            ),
+            a => flag == (a == 2),
+        }
+    }
+
+    /// `DCM2_geometries_patterned(a, b, P, m, L, A, &flag)` (0x5c1c20): `true` if the geometries `a` and `b` are
+    /// patterned by the pattern `p` with the multiplier `m`, and the flag of slot 179. L and A are the linear and the
+    /// angular resolutions (manager globals +88 and +96). O(1).
+    ///
+    /// 1. The flag is 1. Two different types that are not two circles (the type bits 0x404) give `false`. m = 0 gives
+    ///    `false`.
+    /// 2. Slot 179 (`angle_patterned`, [`Self::angle_patterned_flag`]) and then slot 180 (`centre_patterned`,
+    ///    [`Self::centre_patterned`]) of P must be `true`. The disassembly gives each slot the arguments
+    ///    `(a, b, m, L, A)`, and slot 179 also the flag.
+    /// 3. Two circles (the types 2 and 12) give `DCM2_equal_radii(a, b, L)` (0x5c0600). The other types give `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a pattern that is not linear, and for ends that are not points, lines, or circles (task S.3).
+    fn geometries_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32) -> (bool, bool) {
+        let (ga, gb) = (self.geometry(a), self.geometry(b));
+        let circles = ga.type_bit & CIRCLE_BITS != 0 && gb.type_bit & CIRCLE_BITS != 0;
+        if (ga.kind != gb.kind && !circles) || m == 0 {
+            return (false, true);
+        }
+        let plain = [ga.kind, gb.kind].iter().all(|k| {
+            matches!(
+                *k,
+                GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE
+            )
+        });
+        assert!(
+            plain && self.geometry(p).kind == GeometryKind::LINEAR_PATTERN,
+            "DCM2_geometries_patterned (0x5c1c20) of the geometry types {} and {} and the pattern type {} comes with \
+             task S.3",
+            ga.kind.0,
+            gb.kind.0,
+            self.geometry(p).kind.0
+        );
+        let (angle, flag) = self.angle_patterned_flag(a, b, p, m, true);
+        if !angle || !self.centre_patterned(a, b, p, m) {
+            return (false, flag);
+        }
+        if matches!(ga.kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE) {
+            let view = self.bond_globals().view;
+            let linear = self.globals.resolutions.linear;
+            let equal = equal_radii(&self.bond_geometry(a), &self.bond_geometry(b), linear, &view);
+            return (equal, flag);
+        }
+        (true, flag)
     }
 
     /// `DCM2_model_satisfied_data::ret()` (0x6f9090): send the statuses of the failures, and give the result of
@@ -434,5 +691,46 @@ mod tests {
         assert_eq!(data.result(), SS_NOT_SATISFIED);
         data.push(d, 7);
         assert!(data.has_failures());
+    }
+
+    /// The check of a PATTERNED d node with the multiplier 2 of the points 2 and 3 on a linear pattern of the
+    /// horizontal line 1. The result is the status of the d node and the value of the pattern after the check.
+    fn check_pattern(end: [f64; 2]) -> (Vec<Walked>, Vec<Walked>, f64) {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Point([0.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point(end));
+        s.app.dimensions.insert(20, (DType::Patterned, 0.0));
+        s.app.multipliers.insert(20, 2);
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g[0]).expect("a linear pattern");
+        let d = s
+            .add_d3(AppPtr::from_addr(20), g[1], g[2], pattern)
+            .expect("the d node");
+        let main = s.main;
+        s.initialise_g_node(main, pattern);
+        s.prepare_patterned_for_resolve(d, true);
+        let mut data = ModelSatisfiedData::default();
+        s.check_model(main, true, 1.0e-8, 1000.0, &mut data);
+        let value = s.geometry(pattern).pattern.map_or(f64::NAN, |p| p.value);
+        (data.satisfied, data.not_satisfied, value)
+    }
+
+    #[test]
+    fn the_check_of_a_linear_pattern_uses_the_value_of_its_points_and_then_restores_it() {
+        let (satisfied, failed, value) = check_pattern([3.25, 0.0]);
+        assert_eq!(satisfied.len(), 1, "the step 1.625 patterns the two points");
+        assert!(failed.is_empty());
+        assert_eq!(
+            value.to_bits(),
+            0.0_f64.to_bits(),
+            "the destructor writes the saved value"
+        );
+        let (satisfied, failed, _) = check_pattern([3.25, 0.5]);
+        assert!(satisfied.is_empty());
+        assert_eq!(failed.len(), 1, "the second point is not on the line of the pattern");
     }
 }
