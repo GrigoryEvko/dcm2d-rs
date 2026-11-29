@@ -201,7 +201,8 @@ impl<F: Application> System<F> {
     /// The geometry of a g node as a bond geometry: the type, the cached value, and the five slots. The geometry of a
     /// split child is a `DCM2_copy_geometry`: the value of its original and its own slots. The geometry of a part
     /// child has no cache: the value is the last answers of the application ([`Self::read_value`]), and each read
-    /// goes into the read log. The geometry of a spline borrows the curve of the spline data of `g`, thus the system
+    /// goes into the read log. A copy of a part child also has no cache: it reads the answers of the parent of its
+    /// original (refer to [`super::no_cache::no_cache_source_of`]). The geometry of a spline borrows the curve of the spline data of `g`, thus the system
     /// cannot change while the bond geometry lives.
     ///
     /// # Panics

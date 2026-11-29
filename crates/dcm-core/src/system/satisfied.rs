@@ -557,8 +557,8 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::split_satisfied()` (0x40aa10): `true` if each end is identical to its split parent. O(1).
     ///
-    /// [`Self::identical_to_split_parent`] of g1, then of g2. If one of the two is `false`, the two calls run again
-    /// (for their reads), and the result is `false`.
+    /// [`Self::identical_to_split_parent`] of g1, then of g2. A `false` of g1 skips the test of g2. If one of the two
+    /// is `false`, the two calls run again (thus a part child reads its values again), and the result is `false`.
     #[must_use]
     pub fn split_satisfied(&self, d: Id<DNode>) -> bool {
         let [g1, g2] = self.satisfied_ends(d);
@@ -579,7 +579,11 @@ impl<F: Application> System<F> {
     /// child in `x2_comsol_model3`). A split child of `make_split_child` gives its parent.
     ///
     /// With a parent P: if slot 113 (`angle_only`) of `g` or of P is true, `DCM2_geometries_parallel(g, P, L, A)`
-    /// (0x5c00e0). Else `DCM2_geometry::identical(g, P, L, A, false)` (0x5c35e0).
+    /// (0x5c00e0). Else `DCM2_geometry::identical(g, P, L, A, false)` (0x5c35e0). Each read of a part child goes
+    /// into the read log.
+    ///
+    /// Found in the CAD model of the seed 10827 (size 30): `post_solve_satisfied` compares the split child (a copy of
+    /// a part child) with the part child, and the original reads the part child five times.
     #[must_use]
     pub fn identical_to_split_parent(&self, g: Id<GNode>) -> bool {
         let Some(parent) = self.split_parent(g) else {
