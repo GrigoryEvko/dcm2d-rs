@@ -73,14 +73,8 @@ impl QueryWalk<'_> {
 
 /// The slots of `DCM2_lc_query_dep_data` (vtable 0xde73a0).
 ///
-/// The walks of `x2_comsol_polygon` call only `g_hit` and `d_hit` (measured with `gdb`). The other slots that the
-/// walk reads stop by name (task N.6, part b):
-/// - `child_hit` (0x67d2e0), `parent_hit` (0x67d2d0), and `computing_object_hit` (0x67d2f0) give 1.
-/// - `renormalised_bond_hit` (0x66d3a0) gives the node of the first bond of the partner (slot 162) of the d node.
-/// - `hes_hit` (0x66ebc0): an equal size with the flag F sets the byte +80 and gives 0. Else the hes node must be the
-///   defining hes node, or the size has none, and the size must be under-defined (13), have the status 12, be
-///   unmovable, or be `lc_fixed`.
-/// - `leaving_equal_size` (0x66d420) gives `!defining_equal_size` of the d node of the hes node.
+/// The walks of `x2_comsol_polygon` call only `g_hit` and `d_hit` (measured with `gdb`). The other slots come from
+/// the decompiled code and the disassembly.
 impl LcVisitor for QueryWalk<'_> {
     const NAME: &'static str = "DCM2_lc_query_dep_data";
     const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
@@ -100,43 +94,39 @@ impl LcVisitor for QueryWalk<'_> {
     fn r_hit<F: Application>(&mut self, s: &System<F>, h: Id<RadiusBond>) -> bool {
         !s.radius_bonds[h].passive
     }
+    /// `DCM2_lc_dep_data::child_hit` (0x67d2e0, `mov eax, 1`)
     fn child_hit<F: Application>(&mut self, _s: &System<F>, _c: Id<GNode>) -> bool {
-        not_ported(
-            "DCM2_lc_dep_data::child_hit of the query walk",
-            0x67_d2e0,
-            "N.6 (part b)",
-        )
+        true
     }
+    /// `DCM2_lc_dep_data::parent_hit` (0x67d2d0, `mov eax, 1`)
     fn parent_hit<F: Application>(&mut self, _s: &System<F>, _parent: Id<GNode>) -> bool {
-        not_ported(
-            "DCM2_lc_dep_data::parent_hit of the query walk",
-            0x67_d2d0,
-            "N.6 (part b)",
-        )
+        true
     }
+    /// `DCM2_lc_dep_data::computing_object_hit` (0x67d2f0, `mov eax, 1`)
     fn computing_object_hit<F: Application>(&mut self, _s: &System<F>, _g: Id<GNode>) -> bool {
-        not_ported(
-            "DCM2_lc_dep_data::computing_object_hit of the query walk",
-            0x67_d2f0,
-            "N.6 (part b)",
-        )
+        true
     }
-    fn renormalised_bond_hit<F: Application>(&mut self, _s: &System<F>, _h: Id<Bond>) -> Option<Id<GNode>> {
-        not_ported(
-            "DCM2_lc_dep_data::renormalised_bond_hit of the query walk",
-            0x66_d3a0,
-            "N.6 (part b)",
-        )
+    /// `DCM2_lc_dep_data::renormalised_bond_hit` (0x66d3a0): the node of the first bond (+120, then +8 and +24) of
+    /// the partner (slot 162) of the renormalised d node (+56) of the bond
+    fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
+        let partner = s.split_nodes.renormalised[&s.bonds[h].d_node].partner;
+        Some(s.bonds[s.d_nodes[partner].bonds[0]].g_node)
     }
-    fn hes_hit<F: Application>(&mut self, _s: &System<F>, _size: Id<GNode>, _d: Id<DNode>) -> bool {
-        not_ported("DCM2_lc_query_dep_data::hes_hit", 0x66_ebc0, "N.6 (part b)")
+    /// `DCM2_lc_query_dep_data::hes_hit` (0x66ebc0): an equal size with the flag F sets the byte +80 and gives
+    /// `false`. Else the result is `true` if the hes node is the defining hes node of the size, or the size has no
+    /// defining hes node, and the size is under-defined (13), has the status 12, is unmovable (slot 94), or is
+    /// `lc_fixed`.
+    fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool {
+        if !self.flag_hit(size) {
+            return false;
+        }
+        let defining = s.equal_size_defining(size);
+        (defining.is_none() || defining == Some(d)) && s.lc_support_like(size)
     }
-    fn leaving_equal_size<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>) -> bool {
-        not_ported(
-            "DCM2_lc_dep_data::leaving_equal_size of the query walk",
-            0x66_d420,
-            "N.6 (part b)",
-        )
+    /// `DCM2_lc_dep_data::leaving_equal_size` (0x66d420): `true` if the d node of the hes node does not define its
+    /// equal size (`defining_equal_size`, 0xb864e0)
+    fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
+        !s.lc_defining_equal_size(d)
     }
 }
 
@@ -150,7 +140,8 @@ impl<F: Application> System<F> {
     /// 2. For each g node from the top, then each fixed support from the top: a node with the flag F goes onto the
     ///    related new stack. An equal size (slot 267) that is not an external equal distance (slot 149) goes onto a
     ///    local stack. Each other node gets a query walk ([`Self::lc_query`]). With a find, the node goes onto the
-    ///    related new stack and gets the flag F.
+    ///    related new stack and gets the flag F. Else the node goes onto the stack of the sub-dependants
+    ///    ([`Self::lc_push_sub_dependant`]).
     /// 3. Each v node from the top goes onto the new v stack, and each d node from the top onto the new d stack,
     ///    unless one of its two ends is on the stack of the sub-dependants. For a d node, slot 65
     ///    (`actual_d_node`, 0x287640) gives the node itself, and the slots 67 and 69 (0xb85430, `xor eax, eax`) give
@@ -164,10 +155,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the branches that no scenario measured (task N.6, part b): a g node with chains and bit 13 of +488, a node
-    /// with no dependency, and an equal size whose defining d node has no end with the flag F. These three branches
-    /// push onto the stack of the sub-dependants. Also where the query walk panics.
-    pub(crate) fn lc_build(&self, lc: &LastChance, input: &LcStacks) -> LcStacks {
+    /// For the branches that no scenario measured (task N.6, part b): a g node with chains and bit 13 of +488, and an
+    /// equal size whose defining d node has no end with the flag F. These two branches push onto the stack of the
+    /// sub-dependants. Also where [`Self::lc_push_sub_dependant`] and the query walk panic.
+    pub(crate) fn lc_build(&self, lc: &mut LastChance, input: &LcStacks) -> LcStacks {
         let mut flag = BTreeSet::new();
         for &g in input.g.iter().rev() {
             let split = self.split_child(g).is_some() || self.split_parent(g).is_some();
@@ -205,11 +196,8 @@ impl<F: Application> System<F> {
                 false
             };
             if !found {
-                not_ported(
-                    "DCM2_lc_sub_dependants::build of a node with no dependency (the stack of the sub-dependants)",
-                    0x67_203d,
-                    "N.6 (part b)",
-                );
+                self.lc_push_sub_dependant(lc, g);
+                continue;
             }
             if fixed {
                 out.fixed.push(g);
@@ -248,6 +236,31 @@ impl<F: Application> System<F> {
             out.g.push(size);
         }
         out
+    }
+
+    /// The node `g` of `build` with no dependency (decompiled lines 540 thru 637): `g` gets the flag +1056 of the
+    /// sub-dependants and goes onto their stack ([`LastChance::sub_dependants`]). O(n) in the stack.
+    ///
+    /// Then a computing object (+304) of `g` with no flag +1056 for which `DCM2_g_node_util::computed_already`
+    /// (0x603ad0) gives a node also goes onto the stack with the flag.
+    ///
+    /// # Panics
+    ///
+    /// For a node with a computing object: `computed_already` reads the flag +3112 of the partition on the
+    /// identicals of the object, which the port does not have (task N.6, part b).
+    fn lc_push_sub_dependant(&self, lc: &mut LastChance, g: Id<GNode>) {
+        if !lc.sub_dependants.contains(&g) {
+            lc.sub_dependants.push(g);
+        }
+        if let Some(object) = self.g_nodes[g].computing_object
+            && !lc.sub_dependants.contains(&object)
+        {
+            not_ported(
+                "DCM2_g_node_util::computed_already of the computing object of a sub-dependant in build",
+                0x67_272b,
+                "N.6 (part b)",
+            );
+        }
     }
 
     /// Slot 149 (`external_equal_dist`) of a g node: the base (0x277400) gives null, also for `DCM2_equal_dist`

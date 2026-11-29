@@ -476,9 +476,10 @@ fn constrain_circle_radii_of_points_gives_false() {
     assert!(!s.lc_constrain_circle_radii(&stacks));
 }
 
+/// One free circle with no radius is the candidate, and the new r node stops by name.
 #[test]
-#[should_panic(expected = "constrain_circle_radii of a circle (0x67af30) comes with task N.6")]
-fn constrain_circle_radii_of_a_circle_stops() {
+#[should_panic(expected = "the radius r node of DCM2_last_chance_subdiag::constrain_circle_radii (0x67af9c)")]
+fn constrain_circle_radii_of_a_free_circle_stops() {
     let mut s = system();
     let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
     let stacks = LcStacks {
@@ -486,6 +487,40 @@ fn constrain_circle_radii_of_a_circle_stops() {
         ..LcStacks::default()
     };
     let _ = s.lc_constrain_circle_radii(&stacks);
+}
+
+/// A circle with a radius, a fixed circle, and two free circles give no candidate, or two, thus `false`.
+#[test]
+fn constrain_circle_radii_without_one_candidate_gives_false() {
+    let (mut s, c, _) = circle_with_radius();
+    let one = |s: &System<TestApp>, g: Vec<Id<GNode>>| {
+        s.lc_constrain_circle_radii(&LcStacks {
+            g,
+            ..LcStacks::default()
+        })
+    };
+    assert!(!one(&s, vec![c]));
+    let fixed = add(&mut s, 20, Shape::Circle([5.0, 0.0], 1.0));
+    fix(&mut s, fixed);
+    assert!(!one(&s, vec![c, fixed]));
+    let free = [21, 22].map(|app| add(&mut s, app, Shape::Circle([0.0, 5.0], 1.0)));
+    assert!(!one(&s, free.to_vec()));
+}
+
+/// The r node of a circle in the radius list of its partition (`system(false)` gives `false`) fixes the radius. An
+/// EQUAL_RADIUS to such a circle fixes the radius of the other circle only with `equal`.
+#[test]
+fn effectively_fixed_radius_reads_the_radius_and_the_equal_radius() {
+    let (mut s, c, r) = circle_with_radius();
+    assert!(!s.r_system(r));
+    assert!(s.effectively_fixed_radius(c, false));
+    let other = add(&mut s, 30, Shape::Circle([5.0, 0.0], 2.0));
+    assert!(!s.effectively_fixed_radius(other, true));
+    s.app.dimensions.insert(31, (DType::EqualRadius, 0.0));
+    let d = s.add_d(AppPtr::from_addr(31), c, other).expect("add_d gives a node");
+    assert_eq!(s.d_nodes[d].kind, ConstraintKind::EQUAL_RADIUS);
+    assert!(s.effectively_fixed_radius(other, true));
+    assert!(!s.effectively_fixed_radius(other, false));
 }
 
 /// A circle with a radius: the system, the circle, and its r node.
@@ -528,7 +563,7 @@ fn r_hit_with_the_byte_147_pushes_the_r_node_onto_the_v_stack() {
         assert_eq!(stacks.v, expected);
         assert_eq!(flags.a_v(VNode::R(r)), towards);
         // `build` and `process` keep the r node of the member.
-        let built = s.lc_build(&lc, &stacks);
+        let built = s.lc_build(&mut lc, &stacks);
         assert_eq!(built.v, expected);
         assert_eq!(s.lc_process(&built, &flags).v, expected);
     }
@@ -616,8 +651,8 @@ fn o4_stacks(nodes: [Id<GNode>; 4], d: [Id<DNode>; 3]) -> (LastChance, LcStacks)
 #[test]
 fn build_gives_the_reversed_copies_when_each_node_has_a_dependency() {
     let (s, nodes @ [a, b, c, e], d @ [d1, d2, d3]) = o4_with_e(true);
-    let (lc, stacks) = o4_stacks(nodes, d);
-    let out = s.lc_build(&lc, &stacks);
+    let (mut lc, stacks) = o4_stacks(nodes, d);
+    let out = s.lc_build(&mut lc, &stacks);
     // The query walk from e finds the member c through the d node that points to c.
     assert_eq!(out.g, [e, c]);
     assert_eq!(out.v, [d3, d2, d1].map(VNode::D));
@@ -626,16 +661,18 @@ fn build_gives_the_reversed_copies_when_each_node_has_a_dependency() {
     assert!(lc.sub_dependants.is_empty());
 }
 
+/// The node e with no dependency goes onto the stack of the sub-dependants, and its d node does not go onto the new
+/// v stack.
 #[test]
-#[should_panic(
-    expected = "DCM2_lc_sub_dependants::build of a node with no dependency (the stack of the sub-dependants) \
-                           (0x67203d) comes with task N.6 (part b)"
-)]
-fn build_of_a_node_with_no_dependency_stops() {
+fn build_puts_a_node_with_no_dependency_onto_the_sub_dependants() {
     // The d node points away from c, thus d_hit gives 0 before the test of the flag F, and the walk finds nothing.
-    let (s, nodes, d) = o4_with_e(false);
-    let (lc, stacks) = o4_stacks(nodes, d);
-    let _ = s.lc_build(&lc, &stacks);
+    let (s, nodes @ [a, b, c, e], d @ [d1, d2, _]) = o4_with_e(false);
+    let (mut lc, stacks) = o4_stacks(nodes, d);
+    let out = s.lc_build(&mut lc, &stacks);
+    assert_eq!(lc.sub_dependants, [e]);
+    assert_eq!(out.g, [c]);
+    assert_eq!(out.v, [d2, d1].map(VNode::D));
+    assert_eq!(out.fixed, [b, a]);
 }
 
 #[test]

@@ -658,7 +658,7 @@ impl<F: Application> System<F> {
     /// `t2`, in the sequence of the pushes. An identity bond always continues on the other node, without the d node
     /// of that bond, and is never pushed. A bond to a node of the same identity class (+144, more than 0) is not
     /// pushed. O(n + b) in the identicals.
-    pub(super) fn store_active_of_two_kinds(
+    pub(crate) fn store_active_of_two_kinds(
         &self,
         g: Id<GNode>,
         kinds: [ConstraintKind; 2],
