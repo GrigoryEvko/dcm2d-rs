@@ -39,10 +39,13 @@
 //! `exit_function` changes nothing. The flag of `resolve_more` marks a node only with the manager globals byte +251
 //! (`resolve_level`, 0x637bb0), which is 0. Thus the flag test of `g_hit` does not change the search.
 
+mod walk;
+
 use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
+use self::walk::WalkFlags;
 use super::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
 use super::type_classes::GComp;
 use super::{Partition, System};
@@ -149,14 +152,14 @@ struct Search {
     affine_angles: [Option<Id<DNode>>; 2],
     /// The qword +104 of the scalable search: the last r node with rows that the search counted
     last_r: Option<Id<RNode>>,
-    /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, the flag g hitter of its flagged nodes):
-    /// a hit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter, thus no node.
+    /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, a `DCM2_invalid_graph_g_hitter` of its
+    /// flagged nodes): the exit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter,
+    /// thus no node.
     invalid: BTreeSet<Id<GNode>>,
-    /// The walk found a part of the graph that the port does not walk: a g node with a cf node (a term of an e node,
-    /// the cf list +344), a d node with a variable (+128), or a hit r node with a variable. The original walks the
-    /// variables and the e nodes (`e_hit`, 0x26c370, which makes the search not valid for an e node that is not scale
-    /// invariant).
-    unwalked: bool,
+    /// The byte +89 (+81): the search has a `DCM2_invalid_graph_g_hitter`, thus `abort` (slot 21) gives `true` when
+    /// the search is not valid. `DCM2_scale_or_affine` gives such a g hitter to each search, and `DCM2_scalable` gives
+    /// none.
+    abort: bool,
 }
 
 impl Search {
@@ -174,8 +177,13 @@ impl Search {
             affine_angles: [None; 2],
             last_r: None,
             invalid: BTreeSet::new(),
-            unwalked: false,
+            abort: false,
         }
+    }
+
+    /// `abort()` (slot 21, 0x269f80 and 0x26a020): the byte +89 (+81) is set and the search is not valid. O(1).
+    const fn aborted(&self) -> bool {
+        self.abort && !self.valid
     }
 
     /// The test of `DCM2_scalable` (decompiled lines 243 to 255) after the walk of an affine search: the search is
@@ -350,13 +358,13 @@ impl<F: Application> System<F> {
             "DCM2_scalable (0x95b740) in a localised mode comes with task K.5"
         );
         for kind in [SearchKind::Scalable, SearchKind::Affine] {
-            let mut marked = BTreeSet::new();
+            let mut flags = WalkFlags::default();
             for &g in &nodes {
-                if marked.contains(&g) || self.geometry(g).type_bit & SEARCH_SKIP_BITS != 0 {
+                if flags.g.contains(&g) || self.geometry(g).type_bit & SEARCH_SKIP_BITS != 0 {
                     continue;
                 }
                 let mut search = Search::new(kind, false);
-                self.search_walk(g, &mut search, &mut marked);
+                self.search_walk(g, &mut search, &mut flags);
                 let perform = match kind {
                     SearchKind::Scalable => self.search_progress(&search),
                     SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
@@ -405,14 +413,15 @@ impl<F: Application> System<F> {
                 .as_ref()
                 .map(|s| s[k].iter().copied().collect())
                 .unwrap_or_default();
-            let mut marked = BTreeSet::new();
+            let mut flags = WalkFlags::default();
             for &g in starts {
-                if marked.contains(&g) {
+                if flags.g.contains(&g) {
                     continue;
                 }
                 let mut search = Search::new(kind, false);
                 search.invalid.clone_from(&invalid);
-                self.search_walk(g, &mut search, &mut marked);
+                search.abort = true;
+                self.search_walk(g, &mut search, &mut flags);
                 let found = match kind {
                     SearchKind::Scalable => self.search_progress(&search),
                     SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
@@ -421,8 +430,10 @@ impl<F: Application> System<F> {
                     not_in_slice("a success of DCM2_scale_or_affine", 0x95_a4d0, "N.3");
                 }
             }
+            // The visit list of each walk goes onto the stack from its last visit, and the loop reads the stack from
+            // its top: the last walk first, and each walk from its first visit.
             if let Some(sets) = sets.as_mut() {
-                for g in marked {
+                for g in flags.visits.into_iter().rev().flatten() {
                     if !self.system_node(g) && !sets[k].contains(&g) {
                         sets[k].push(g);
                     }
@@ -430,79 +441,6 @@ impl<F: Application> System<F> {
             }
         }
         false
-    }
-
-    /// The walk of `large_all_connected(start, search, stack, false, null)` (0x60cde0) with a search of
-    /// `DCM2_scalable`. The g nodes of the walk go into `marked`. O((n + b) log n) in the nodes and the bonds.
-    ///
-    /// A node with the flag gives nothing. A node with no flag gets the flag and `g_hit`, which always gives `true`.
-    /// Then each bond of the node other than the caller bond gets `d_hit`, and a hit puts the partner on the stack
-    /// with the other bond as its caller bond. Then each radius bond of the node gets `r_hit`. The partners go on the
-    /// stack in the opposite sequence, thus the walk takes the first partner first.
-    ///
-    /// A star g node (the type 15) has the node data walk of a geometry: the star classes keep the base `parent`
-    /// (slot 48, 0x269a90) and `position_only_partner` (slot 59, 0x5e53b0), which read the split data (+112, null in
-    /// the port), and their star d nodes keep the base slot 82 (`prune_angle_component`, 0x3fe240, which gives 0).
-    /// Measured in the relocations of the vtables of the five star classes and of three star d node classes.
-    ///
-    /// # Panics
-    ///
-    /// For a set or a node that is not a geometry and not a star node (task B.5), and for a curve length d node with
-    /// its two ends on one node (task B.3). An other d node with its two ends on one node gives no next node.
-    fn search_walk(&self, start: Id<GNode>, search: &mut Search, marked: &mut BTreeSet<Id<GNode>>) {
-        let mut stack = vec![(start, None)];
-        while let Some((g, caller)) = stack.pop() {
-            if !marked.insert(g) {
-                continue;
-            }
-            let geometry = self.geometry(g);
-            assert!(
-                geometry.kind == GeometryKind::STAR_NODE
-                    || geometry.type_bit & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
-                "DCM2_g_node_data::all_connected (0x5df9b0) of a set or a node of the type {} that is not a geometry \
-                 comes with task B.5",
-                geometry.kind.0
-            );
-            self.search_g_hit(g, search);
-            search.unwalked |= self
-                .e_nodes
-                .iter()
-                .any(|(_, e)| e.terms.iter().any(|t| t.variable == g));
-            let mut next = Vec::new();
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
-                if Some(h) == caller || !self.search_d_hit(h, search) {
-                    continue;
-                }
-                search.unwalked |= self.dimension_has_variable(self.bonds[h].d_node);
-                let pair = self.bonds[h]
-                    .pair
-                    .expect("a bond of a d node has the other bond of the d node (+64)");
-                let partner = self.bonds[pair].g_node;
-                if partner != g {
-                    next.push((partner, Some(pair)));
-                } else {
-                    assert!(
-                        self.d_nodes[self.bonds[h].d_node].kind.0 != CURVE_LENGTH,
-                        "DCM2_g_node_data::all_con_hn (0x5df770) of a curve length on one node comes with task B.3"
-                    );
-                }
-            }
-            if let Some(list) = self.g_nodes[g].radius_bonds {
-                let active = usize::try_from(self.g_nodes[g].radius_bond_counts.0[0]).unwrap_or(0);
-                for (i, h) in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
-                    .into_iter()
-                    .enumerate()
-                {
-                    // A plain r node has no variable (+128), thus `all_con_hr` (0x5df600) gets no next node. The port
-                    // does not walk the variable of an r node: refer to `Search::unwalked`.
-                    let r = self.radius_bonds[h].r_node;
-                    if self.search_r_hit(r, i >= active, search) && self.v_variable_g(VNode::R(r)).is_some() {
-                        search.unwalked = true;
-                    }
-                }
-            }
-            stack.extend(next.into_iter().rev());
-        }
     }
 
     /// `g_hit` of the two searches: `DCM2_scalable_search::g_hit` (0x26e130) and `DCM2_affine_search::g_hit`
@@ -515,10 +453,6 @@ impl<F: Application> System<F> {
     ///
     /// For a valid node of a valid search with the byte +40 (the localised modes, task K.5).
     fn search_g_hit(&self, g: Id<GNode>, search: &mut Search) {
-        // `hit_invalid_piece_of_graph` (slot 2) of the g hitter.
-        if search.invalid.contains(&g) {
-            search.valid = false;
-        }
         let valid = match search.kind {
             SearchKind::Scalable => self.valid_scalable_subdiagram(g),
             SearchKind::Affine => self.valid_affine_subdiagram(g),
@@ -765,13 +699,13 @@ impl<F: Application> System<F> {
     /// Measured in `c8_rectangle` (step 85): the scalable search from a split child of a two-point marker counts only
     /// the renormalised d node of the type 43. Measured with `gdb`: in `gen_13980_30` (the verify of the marker cn
     /// 17/18, the search from cn 5) and in `gen_13404_30`, a valid search counts one d node that is not scale
-    /// invariant, and `progress` gives 1 on the original.
+    /// invariant, and `progress` gives 1 on the original. Measured with `gdb` in `cad_10035_30` and `cad_10432_30`:
+    /// the walk goes through the variable of a d node and its cf list to an e node that is not scale invariant, and
+    /// `e_hit` (0x26c370) makes the search not valid.
     ///
     /// # Panics
     ///
-    /// For the byte +40 (the freedom count of the localised modes, task K.5), for a result `true` after a walk that
-    /// found a part of the graph that the port does not walk ([`Search::unwalked`], the walk of the variables and the
-    /// e nodes, task N.3), and where the callees panic.
+    /// For the byte +40 (the freedom count of the localised modes, task K.5), and where the callees panic.
     fn search_progress(&self, search: &Search) -> bool {
         if !search.valid || search.d_count + search.r_count != 1 {
             return false;
@@ -780,7 +714,7 @@ impl<F: Application> System<F> {
             !search.count,
             "the freedom count of DCM2_scalable_search::progress (0x9594c0) comes with task K.5"
         );
-        let result = if search.d_count == 1 {
+        if search.d_count == 1 {
             let d = search.last_d.expect("a counted d node is the last d node (+96)");
             self.d_scalable(d) && !self.conflicting_bonds(d)
         } else if search.r_count == 1 {
@@ -788,16 +722,7 @@ impl<F: Application> System<F> {
             self.r_node_scalable(r)
         } else {
             true
-        };
-        // Measured with `gdb` in `cad_10035_30`: the e node of a variable makes the search not valid (`e_hit`).
-        if result && search.unwalked {
-            not_in_slice(
-                "the walk of the variables and the e nodes (e_hit) of DCM2_scalable_search before progress",
-                0x26_c370,
-                "N.3",
-            );
         }
-        result
     }
 
     /// `DCM2_d_node::scalable()` (0x4083c0). O(1).
@@ -1239,7 +1164,7 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
-    use super::{DepthManager, Search, SearchKind};
+    use super::{DepthManager, Search, SearchKind, WalkFlags};
     use crate::model::arena::Id;
     use crate::model::geometry::GeometryValue;
     use crate::model::list::{move_to_list, nodes_of};
@@ -1248,7 +1173,6 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
-    use std::collections::BTreeSet;
 
     /// The model of `o4_angle_lines` after the preparation of `evaluate`: the lines 1 and 2, and the points 3 and 4.
     /// The line 1 and the point 4 are fixed. `unresolved_list` gets `nodes` in this order.
@@ -1383,14 +1307,14 @@ mod tests {
         // The scalable search: the ANGLE blocks a scale, the COINCIDENT is scale invariant, and point 3 counts the two
         // DISTANCEs. The fixed point 4 makes the search not valid.
         let mut search = Search::new(SearchKind::Scalable, false);
-        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        s.search_walk(l2, &mut search, &mut WalkFlags::default());
         assert_eq!(
             (search.valid, search.d_count, search.last_d),
             (false, 2, Some(distance_3_1))
         );
         // The affine search from line 2 records the ANGLE, and then goes to the fixed line 1 first.
         let mut search = Search::new(SearchKind::Affine, false);
-        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        s.search_walk(l2, &mut search, &mut WalkFlags::default());
         assert!(!search.valid);
         assert_eq!(search.affine_counts, [0, 1, 0]);
         assert_eq!(search.affine_angles, [Some(angle), None]);
@@ -1403,7 +1327,7 @@ mod tests {
             .map(Some)
             .collect();
         let mut search = Search::new(SearchKind::Affine, false);
-        s.search_walk(p3, &mut search, &mut BTreeSet::new());
+        s.search_walk(p3, &mut search, &mut WalkFlags::default());
         assert!(!search.valid);
         assert_eq!(search.affine_counts, [2, 0, 0]);
         assert_eq!(search.affine_records[..2], distances[..]);
@@ -1447,7 +1371,7 @@ mod tests {
         });
         assert!(!s.d_scale_invariant(ids[0]) && !s.affine_invariant(ids[0]));
         let mut search = Search::new(SearchKind::Scalable, false);
-        s.search_walk(l2, &mut search, &mut BTreeSet::new());
+        s.search_walk(l2, &mut search, &mut WalkFlags::default());
         assert!(!search.valid);
         assert_eq!(search.d_count, 2);
     }
@@ -1519,16 +1443,65 @@ mod tests {
     fn the_walk_from_the_circle_counts_the_radius_and_stops_at_the_fixed_centre() {
         let (s, centre, circle, r) = arc();
         let mut search = Search::new(SearchKind::Scalable, false);
-        let mut marked = BTreeSet::new();
-        s.search_walk(circle, &mut search, &mut marked);
+        let mut flags = WalkFlags::default();
+        s.search_walk(circle, &mut search, &mut flags);
         // The measured search of `c8_arc`: the radius 11 counts, and the fixed centre 1 makes the search not valid.
         assert_eq!((search.valid, search.r_count, search.last_r), (false, 1, Some(r)));
-        assert!(marked.contains(&centre));
+        assert!(flags.g.contains(&centre));
         assert!(!s.search_progress(&search));
         // A valid search with the one radius: the radius of the free circle is not rigid, thus it is scalable.
         search.valid = true;
         assert!(!s.r_nodes[r].rigid);
         assert!(s.search_progress(&search));
+    }
+
+    /// The free points 1 and 2 with the DISTANCE 3 (5.0), the variable 4 of the distance, and the equation 5 with the
+    /// variable as its term. The result has the system, the first point, the variable, and the e node.
+    fn distance_equation() -> (System<TestApp>, Id<GNode>, Id<GNode>, Id<crate::system::e_node::ENode>) {
+        let mut app = TestApp::default();
+        app.shapes
+            .extend([(1, Shape::Point([0.0, 0.0])), (2, Shape::Point([3.0, 4.0]))]);
+        app.dimensions.insert(3, (DType::Distance, 5.0));
+        app.equations.insert(5, (0, 1.0));
+        app.coefficients.insert(6, 1.0);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g1 = s.add_g(AppPtr::from_addr(1)).expect("a point");
+        let g2 = s.add_g(AppPtr::from_addr(2)).expect("a point");
+        let d = s.add_d(AppPtr::from_addr(3), g1, g2).expect("a distance");
+        let v = s.add_vd(AppPtr::from_addr(4), d);
+        let e = s.add_e(AppPtr::from_addr(5)).expect("an equation");
+        s.add_v_to_e(AppPtr::from_addr(6), e, v);
+        (s, g1, v, e)
+    }
+
+    #[test]
+    fn the_walk_goes_through_the_variable_to_the_e_node_and_e_hit_decides() {
+        let (mut s, g1, v, e) = distance_equation();
+        // The constant of the equation comes from the callback: the e node is not scale invariant.
+        assert!(!s.e_scale_invariant(e));
+        let mut search = Search::new(SearchKind::Scalable, false);
+        let mut flags = WalkFlags::default();
+        s.search_walk(g1, &mut search, &mut flags);
+        assert!(flags.g.contains(&v) && flags.visits[0].contains(&v));
+        assert_eq!(flags.visits[0].len(), 3);
+        assert!(!search.valid);
+        // A fixed constant of 0 is scale invariant, and the d node with the variable counts nothing.
+        s.e_nodes[e].equation.flags |= 1;
+        s.e_nodes[e].equation.constant = 0.0;
+        assert!(s.e_scale_invariant(e));
+        let mut search = Search::new(SearchKind::Scalable, false);
+        s.search_walk(g1, &mut search, &mut WalkFlags::default());
+        assert!(search.valid && search.d_count == 0);
+        // The affine search becomes not valid at each e node.
+        let mut affine = Search::new(SearchKind::Affine, false);
+        s.search_walk(g1, &mut affine, &mut WalkFlags::default());
+        assert!(!affine.valid);
+        // An abort search that is not valid flags no g node.
+        let mut search = Search::new(SearchKind::Scalable, false);
+        (search.abort, search.valid) = (true, false);
+        let mut flags = WalkFlags::default();
+        s.search_walk(g1, &mut search, &mut flags);
+        assert!(flags.g.is_empty() && flags.visits[0] == [g1]);
     }
 
     #[test]
