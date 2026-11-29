@@ -18,7 +18,7 @@
 use dcm_frustum::app::Application;
 
 use super::children::Record;
-use super::process::{angle_component, required};
+use super::process::required;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
@@ -190,7 +190,7 @@ impl<F: Application> System<F> {
         }
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let angle = |g: Id<GNode>| {
-            usize::try_from(angle_component(self.geometry(g).kind)).expect("an angular geometry has an angle component")
+            usize::try_from(self.subdiagram_angle_component(s, g)).expect("an angular geometry has an angle component")
         };
         let (a_angle, member_angle) = (angle(a_node), angle(member));
         if self.same_parallel_class(member, a_node) {

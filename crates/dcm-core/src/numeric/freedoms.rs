@@ -12,8 +12,9 @@ use dcm_frustum::app::Application;
 use super::equivalence::a_concentric_type;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
+use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::VNode;
+use crate::system::nodes::{GNode, VNode};
 
 /// The type bits of a set (0x4000380).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
@@ -110,10 +111,9 @@ impl<F: Application> System<F> {
         if !s.fixed.is_empty() || s.local {
             return true;
         }
-        assert!(
-            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 5),
-            "the ic nodes of a member of the type 5 in fix_rotational_freedom (0xab6640) come with task N.3"
-        );
+        if s.g.iter().any(|r| self.spline_conditions_fix_rotation(r.node)) {
+            return true;
+        }
         for r in &s.v {
             if let VNode::D(d) = r.node {
                 assert!(
@@ -124,18 +124,64 @@ impl<F: Application> System<F> {
         }
         let found = s.g.iter().position(|r| {
             let kind = self.geometry(r.node).kind.0;
-            angular_freedoms(kind) > 0 && kind != 13 && kind != 14
+            angular_freedoms(kind) > 0 && kind != 13 && kind != 14 && !self.g_has_active_dependees(s, r.node)
         });
         if let Some(i) = found {
-            let kind = self.geometry(s.g[i].node).kind;
-            assert!(
-                !(4..=6).contains(&kind.0),
-                "g_has_active_dependees (fix_rotational_freedom, 0xab6640) of the type {} comes with task N.3",
-                kind.0
-            );
-            set_fixed(&mut s.g[i], angle_component(kind), RIGID_MOTION);
+            let component = self.subdiagram_angle_component(s, s.g[i].node);
+            set_fixed(&mut s.g[i], component, RIGID_MOTION);
         }
         false
+    }
+
+    /// The ic node loop of `fix_rotational_freedom` (0xab6640, decompiled lines 70 to 95) for a member `g`: `true`
+    /// for a spline (type 5) with an interpolation condition (slots 54 and 55 of the node data) that is of the type 2
+    /// (`DERIV1`) or 5 (`DERIV1_DIR`) and has the duration 1 or 3 (`always_duration`, 0x620cf0) or an active
+    /// variable (`active_variable`, 0x625870). A condition of the port has no variable (+112, +120). O(c) for c
+    /// conditions.
+    ///
+    /// # Panics
+    ///
+    /// For such a condition of the type 3 (`DERIV2`): the byte +217 comes with task N.3.
+    fn spline_conditions_fix_rotation(&self, g: Id<GNode>) -> bool {
+        if self.geometry(g).kind.0 != 5 {
+            return false;
+        }
+        self.spline(g).conditions.iter().any(|c| {
+            if c.duration & !2 != 1 {
+                return false;
+            }
+            assert!(
+                c.kind != 3,
+                "the byte +217 of a DERIV2 condition in fix_rotational_freedom (0xab6640) comes with task N.3"
+            );
+            matches!(c.kind, 2 | 5)
+        })
+    }
+
+    /// `DCM2_subdiagram::angle_component(g)` (0xab3c80), and `DCM2_numeric_g::angle_component()` (0x74d520) of the
+    /// record of `g`: 2 for the types of the mask 0x4080788, 1 for the mask 0x10002, and −1 for the other types
+    /// ([`angle_component`]). A type of the mask 0x340070 (the parametrics) gives −1 if its offset base (slot 13 of
+    /// the node data) is a member (`contains(base, false, true)`, 0xaafea0) with active dependees
+    /// ([`Self::g_has_active_dependees`]), else 2 (0xab3be0). O(n).
+    ///
+    /// # Panics
+    ///
+    /// For the result −1 of a parametric, which the callers do not take (task N.3).
+    #[must_use]
+    pub fn subdiagram_angle_component(&self, s: &Subdiagram, g: Id<GNode>) -> i32 {
+        let kind = self.geometry(g).kind;
+        let parametric = u32::try_from(kind.0).is_ok_and(|k| k <= 26 && (0x34_0070_u64 >> k) & 1 != 0);
+        if !parametric {
+            return angle_component(kind);
+        }
+        let base = self.offset_base(g);
+        let set = self.my_set(base);
+        let member = s.g.iter().any(|r| r.node == base || Some(r.node) == set);
+        assert!(
+            !(member && self.g_has_active_dependees(s, base)),
+            "the angle component -1 of a parametric in fix_rotational_freedom (0xab6640) comes with task N.3"
+        );
+        2
     }
 
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 115 to 147): with +374 clear,

@@ -99,6 +99,7 @@ pub mod spline_erase;
 pub mod spline_fast;
 pub mod spline_interp;
 pub mod spline_measure;
+pub mod spline_numeric;
 pub mod spline_process;
 pub mod spline_prune;
 pub mod spline_regenerate;
