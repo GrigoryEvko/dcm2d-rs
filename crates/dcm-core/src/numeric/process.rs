@@ -670,9 +670,17 @@ impl<F: Application> System<F> {
             angle_scale: s.scales.scales[0],
             size: size.size,
         };
+        // The flag of the v records (the auto-reset flag of 0xacc330): `set_parameter_scale` reads it.
+        let flagged: Vec<Id<DNode>> =
+            s.v.iter()
+                .filter_map(|r| match r.node {
+                    VNode::D(d) => Some(d),
+                    VNode::R(_) => None,
+                })
+                .collect();
         for (i, r) in s.g.iter_mut().enumerate() {
             let k = self.n_freedoms(r.node);
-            self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), scales);
+            self.init_numeric_g(r, k, i32::try_from(i).unwrap_or(i32::MAX), scales, &flagged);
             if self.geometry(r.node).type_bit & NOT_GEOMETRY_BITS == 0 {
                 s.flag_192 = true;
             }
@@ -680,7 +688,7 @@ impl<F: Application> System<F> {
         for (j, r) in s.fixed.iter_mut().enumerate() {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
-            self.init_numeric_g(r, k, index, scales);
+            self.init_numeric_g(r, k, index, scales, &flagged);
         }
     }
 
@@ -691,15 +699,17 @@ impl<F: Application> System<F> {
     /// fixed type 1. Each component gets +64 as its column, and the record owns it. A line and a linear pattern (types
     /// 1 and 16) get the centre as the reference point, and the angle scale. A point keeps the angle scale 1.0 of the
     /// constructor of `DCM2_numeric_geometry` (measured). A circle (the types 2 and 12) also keeps it, and gets
-    /// [`set_curvature_scale`]. An ellipse (type 3) gets [`Self::init_numeric_ellipse`]. A pattern star (type 15)
+    /// [`set_curvature_scale`]. An ellipse (type 3) gets [`Self::init_numeric_ellipse`]. A spline (type 5) gets the
+    /// parameter scale of [`Self::spline_parameter_scale`] with the d nodes `flagged` of the v records, the curvature
+    /// scale, and the angle scale, and keeps the reference point (0, 0). A pattern star (type 15)
     /// goes to the default of the switch: it keeps (0, 0) and 1.0 (measured with `gdb` in
     /// `p4_linear_pattern_numeric`, refer to `numeric/pattern_rows.rs`). The byte +382 (`fix_components`) is clear in
     /// the slice.
     ///
     /// # Panics
     ///
-    /// For a geometry other than a point, a line, a circle, an ellipse, a pattern star, or a linear pattern.
-    fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales) {
+    /// For a geometry other than a point, a line, a circle, an ellipse, a spline, a pattern star, or a linear pattern.
+    fn init_numeric_g(&self, r: &mut NumericG, k: usize, index: i32, scales: RecordScales, flagged: &[Id<DNode>]) {
         let RecordScales {
             centre, angle_scale, ..
         } = scales;
@@ -720,11 +730,19 @@ impl<F: Application> System<F> {
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
-            matches!(kind, 0..=3 | 12 | 13 | 15 | 16),
+            matches!(kind, 0..=3 | 5 | 12 | 13 | 15 | 16),
             "init_numeric_g (0xab7f00) of a geometry of the type {kind} is not in the slice"
         );
         if kind == 3 {
             self.init_numeric_ellipse(r, scales.size);
+            return;
+        }
+        if kind == 5 {
+            // The case 5: `set_parameter_scale`, `set_curvature_scale`, and the angle scale (+400 of the subdiagram).
+            r.reference = Vec2 { x: 0.0, y: 0.0 };
+            r.parameter_scale = self.spline_parameter_scale(r.node, flagged, scales.size);
+            set_curvature_scale(r);
+            r.angle_scale = angle_scale;
             return;
         }
         // The type 13 (a variable, the case 0xD): `find_associated_p_node` (0xaad550) gives null, because slot 78
@@ -1831,7 +1849,7 @@ mod tests {
             angle_scale: 0.5,
             size: 4.0,
         };
-        s.init_numeric_g(&mut r, 5, 0, scales);
+        s.init_numeric_g(&mut r, 5, 0, scales, &[]);
         assert_eq!((r.index, r.columns.len(), r.reference), (1, 5, Vec2::ZERO));
         assert_eq!(r.angle_scale.to_bits(), (std::f64::consts::FRAC_1_PI * 3.0).to_bits());
         assert_eq!(r.parameter_scale.to_bits(), (4.0 / std::f64::consts::TAU).to_bits());
@@ -1854,14 +1872,14 @@ mod tests {
             angle_scale: scale,
             size: 1.0,
         };
-        s.init_numeric_g(&mut pattern, 2, 0, scales);
+        s.init_numeric_g(&mut pattern, 2, 0, scales, &[]);
         assert_eq!(
             (pattern.index, pattern.reference, pattern.angle_scale.to_bits()),
             (1, centre, scale.to_bits())
         );
         assert_eq!(angle_component(s.geometry(g[3]).kind), 1);
         let mut record = NumericG::new(star);
-        s.init_numeric_g(&mut record, 0, 1, scales);
+        s.init_numeric_g(&mut record, 0, 1, scales, &[]);
         assert_eq!(
             (record.index, record.reference, record.angle_scale, record.columns.len()),
             (2, Vec2::new(0.0, 0.0), 1.0, 0)

@@ -85,18 +85,40 @@ impl<F: Application> System<F> {
         mode == 0 || u32::try_from(mode - 4).is_ok_and(|x| x <= 1)
     }
 
-    /// `DCM2_subdiagram::g_has_active_dependees(g)` (0xab3690): `false` for a type other than 4, 5, and 6. O(1).
+    /// `DCM2_subdiagram::g_has_active_dependees(g)` (0xab3690) for a member `g` of `s`. O(n + b).
+    ///
+    /// 1. A type other than 4, 5, and 6 gives `false`.
+    /// 2. `DCM2_g_node::active_dependees` ([`Self::active_dependees`]) of `g` gives `true` at once.
+    /// 3. Slot 104 of a local subdiagram (`local_subdiagram`, 0x683300) gives 1, thus `false`. Slot 104 of the other
+    ///    subdiagrams is the base `contains_pp_symmetry`, which the code does not call.
+    /// 4. A `g` that is not a member (and whose set is not a member) gives `false`.
+    /// 5. Else the split children of the original of `g` (slot 62, `stack_children`) that are members and have active
+    ///    dependees give `true`. With no split child, the result is `false`.
     ///
     /// # Panics
     ///
-    /// For the types 4 to 6 (the regenerated parametrics), which ask `DCM2_g_node::active_dependees`.
+    /// For an original with split children (the walk of `stack_children`, 0x607c40, task N.3).
     #[must_use]
-    pub fn g_has_active_dependees(&self, g: Id<GNode>) -> bool {
+    pub fn g_has_active_dependees(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
         let kind = self.geometry(g).kind.0;
         if !(4..=6).contains(&kind) {
             return false;
         }
-        not_in_slice("g_has_active_dependees of a regenerated parametric", 0xab_3690)
+        if self.active_dependees(g) {
+            return true;
+        }
+        let set = self.my_set(g);
+        if s.local || !s.g.iter().any(|r| r.node == g || Some(r.node) == set) {
+            return false;
+        }
+        let original = self.split_original(g);
+        if self.split_nodes.children.get(&original).is_some_and(|c| !c.is_empty()) {
+            not_in_slice(
+                "the split children of g_has_active_dependees (stack_children, 0x607c40)",
+                0xab_3690,
+            );
+        }
+        false
     }
 
     /// `DCM2_subdiagram::scalable_components(a, b, g1, g2)` (0xab76c0): two member components that a scale row can
@@ -118,14 +140,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the path of `same_comp_pl`, and for a member of the types 4 to 6 ([`Self::g_has_active_dependees`]).
+    /// For the path of `same_comp_pl`, and for the panics of [`Self::g_has_active_dependees`].
     #[must_use]
     pub fn scalable_components(&self, s: &Subdiagram) -> Option<ScalableComponents> {
         let mut found: Vec<(Id<GNode>, i32, usize)> = Vec::with_capacity(2);
         let mut seen_7_or_9 = false;
         for r in &s.g {
             let g = r.node;
-            if self.a_variable_g_node(g) || self.g_has_active_dependees(g) {
+            if self.a_variable_g_node(g) || self.g_has_active_dependees(s, g) {
                 continue;
             }
             let mut c = 0;
@@ -138,7 +160,7 @@ impl<F: Application> System<F> {
                     }
                     Component::Skip => {
                         c += 1;
-                        if self.g_has_active_dependees(g) {
+                        if self.g_has_active_dependees(s, g) {
                             break;
                         }
                     }

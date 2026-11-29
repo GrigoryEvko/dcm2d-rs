@@ -242,6 +242,10 @@ impl<F: Application> System<F> {
                 .map(|spline| crate::construct::spline_root::SplineRef {
                     curve: &spline.curve,
                     limits: spline.limits,
+                    periodic: spline.periodic,
+                    scalability: spline.scalability,
+                    best_code: self.globals.use_best_code,
+                    linear: self.globals.resolutions.linear,
                 }),
         }
     }

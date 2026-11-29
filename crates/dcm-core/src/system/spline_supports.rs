@@ -273,16 +273,15 @@ impl<F: Application> System<F> {
     ///    `DCM2_g_node::get_supports_basic_underdef_status`, thus slot 40 of the node data gives the bits
     ///    ([`Self::spline_supports_basic_underdef_status`] with a4).
     /// 2. Slot 12 of the node data is the base `offset_node`: no offset path.
-    /// 3. The flag is `false` and the bits have 0x2000 (each measured call). Slot 16 of the node data makes the stack
-    ///    again. The
-    ///    dependees from its top whose type bits have none of 0x603800 and that are not regenerated parametrics go
-    ///    into the geometry vector, and [`Self::calculate_regenerated`] adds its bits.
+    /// 3. With the flag, or with bits that do not have 0x2000, the result is the bits (the jump at 0xb4c5fd to the
+    ///    return). Else slot 16 of the node data makes the stack again. The dependees from its top whose type bits
+    ///    have none of 0x603800 and that are not regenerated parametrics go into the geometry vector, and
+    ///    [`Self::calculate_regenerated`] adds its bits.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline (slot 40 of the other node data), for an offset curve, for the flag or for
-    /// bits with no 0x2000 (the return at 0xb4c5fd), for a dependee that the filter removes, and for the panics of the
-    /// called functions: task B.3.
+    /// For a geometry that is not a spline (slot 40 of the other node data), for an offset curve, and for the panics
+    /// of the called functions: task B.3.
     pub fn regenerated_underdefined_statuses(&mut self, g: Id<GNode>, at: ApplyState, a4: bool, d: f64, a: f64) -> i32 {
         assert!(
             self.geometry(g).kind == GeometryKind::SPLINE,
@@ -295,22 +294,17 @@ impl<F: Application> System<F> {
             "the offset path of calculate_underdefined_statuses (0xb4c680) comes with task B.3"
         );
         let (mut bits, flag) = self.spline_supports_basic_underdef_status(g, a4);
-        assert!(
-            !flag && bits & UNDERDEFINED_DEPENDEE != 0,
-            "calculate_underdefined_statuses (0xb4c5fd) of a regenerated curve with the supports {bits:#x} comes with \
-             task B.3"
-        );
+        if flag || bits & UNDERDEFINED_DEPENDEE == 0 {
+            return bits;
+        }
         let stack = self.stack_all_defining_dependees(g);
         let mut dependees = Vec::with_capacity(stack.len());
         for &dependee in stack.iter().rev() {
             let skipped = self.geometry(dependee).type_bit & SKIPPED_DEPENDEES != 0
                 || self.a_regenerated_parametric(dependee, false);
-            assert!(
-                !skipped,
-                "a dependee that calculate_underdefined_statuses (0xb4c78b) does not put into the geometry vector comes \
-                 with task B.3"
-            );
-            dependees.push(dependee);
+            if !skipped {
+                dependees.push(dependee);
+            }
         }
         let calc = RegeneratedCalc { d, a, at, dependees };
         bits |= self.calculate_regenerated(&calc);

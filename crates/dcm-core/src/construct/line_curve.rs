@@ -425,10 +425,7 @@ mod tests {
     /// The cubic as a bond geometry.
     fn cubic() -> BondGeometry<'static> {
         BondGeometry {
-            spline: Some(SplineRef {
-                curve: &CUBIC,
-                limits: UNIT,
-            }),
+            spline: Some(SplineRef::new(&CUBIC, UNIT)),
             ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
         }
     }
