@@ -574,7 +574,9 @@ impl<F: Application> System<F> {
     /// 1. A COINCIDENT of the partner that is not resolved ([`Self::drag_partner_bond`]): the d node goes (slot 21,
     ///    `DCM2_d_node::erase` 0x414e70). The g node of its first bond (the line) goes to the head of `unknown`. The
     ///    partner gets the identity class (+144) +2508 + 1, and goes to the head of `unknown`. The result is 1.
-    /// 2. Else a PARALLEL of the partner that is not resolved: the result is 2 (not in the scenarios of the slice).
+    /// 2. Else a PARALLEL of the partner that is not resolved: the d node goes (slot 21). The g node of its first bond
+    ///    goes to the head of `unknown`, then the partner. The line has no partner (`set_partner(null)`), and the
+    ///    result is 2. The partner stays in the unknown list until the next `reset` erases it.
     /// 3. Else 0.
     ///
     /// A fixed line becomes free (`set_fixed_state(2, 0)`). A resolved line gives 0. Else the line goes to the head of
@@ -585,7 +587,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the result 2: the erase of the PARALLEL and `set_partner(null)` come with task K.5.
+    /// Where [`Self::make_drag_partner`] panics.
     pub fn unfix_line_rotate(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.g_nodes[g].fixed != FixedState::FIXED {
             if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT)
@@ -603,12 +605,21 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
                 return 1;
             }
-            let parallel = self.drag_partner_bond(g, ConstraintKind::PARALLEL);
-            assert!(
-                parallel.is_none_or(|d| self.d_resolved(d)),
-                "the release of the PARALLEL of the drag partner in unfix_line_rotate (0xb41140) comes with task K.5"
-            );
-            return 0;
+            let Some(d) = self
+                .drag_partner_bond(g, ConstraintKind::PARALLEL)
+                .filter(|&d| !self.d_resolved(d))
+            else {
+                return 0;
+            };
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            self.erase_between_fixed(d);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+            let partner = self
+                .drag_partner(g)
+                .expect("the drag partner of a line with a partner bond");
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+            self.set_partner(g, None);
+            return 2;
         }
         self.set_fixed_state(g, FixedState::FREE, 0);
         if (6..=15).contains(&self.s_status(g)) {
@@ -1097,6 +1108,37 @@ mod tests {
         let h = s.bond_lists[s.g_nodes[partner].bonds].head().expect("a bond");
         s.bonds[h].passive = true;
         assert_eq!(s.drag_partner_bond(line, ConstraintKind::PARALLEL), None);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 0);
+    }
+
+    /// The third call of the drag of a line with a locked direction (the CAD model of the seed 218, measured with
+    /// `gdb`: the results 1, 1, and 2): the PARALLEL of the partner is not resolved, thus it goes, and the line has no
+    /// partner.
+    #[test]
+    fn unfix_line_rotate_erases_the_parallel_and_releases_the_partner() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        s.g_nodes[line].fixed = FixedState::FIXED;
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        let partner = s.drag_partner(line).expect("a partner");
+        let resolved = s.partitions[main].resolved;
+        for g in [partner, line] {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        let parallel = s
+            .drag_partner_bond(line, ConstraintKind::PARALLEL)
+            .expect("the PARALLEL of the partner");
+        assert_eq!(s.bonds[s.d_nodes[parallel].bonds[0]].g_node, line);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 2);
+        assert_eq!(s.drag_partner(line), None);
+        assert_eq!(s.g_nodes[partner].flags & G_DRAG_PARTNER, 0);
+        assert!(bond_kinds(&s, partner).is_empty());
+        assert!(s.d_lists[s.partitions[main].system_dimensions].is_empty());
+        // The line and then the partner go to the head of the unknown list.
+        let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert_eq!(order[..2], [partner, line]);
         assert_eq!(s.unfix_line_rotate(line, unknown), 0);
     }
 
