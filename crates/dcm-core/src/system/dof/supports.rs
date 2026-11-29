@@ -498,6 +498,14 @@ impl<F: Application> System<F> {
     /// For a point or a line o with an equivalent candidate in the list (`equivalent_support_candidate`): the
     /// equivalence finders (`DCM2_equivalence_finder::stack_equivalent`, 0x48b320) come with task T.4.
     pub fn slist_remove_equiv(&self, list: &[Id<GNode>]) -> Vec<Id<GNode>> {
+        // Measured with `gdb` in the CAD session 14544: `DCM2_equivalence_finder::initialise` (0x48adf0, then `filter`),
+        // and `stack_equivalent` read the direction of each line of the list (`DCM2_parallel_finder::
+        // equivalence_measure`, 0x48a510), which is a `line_direction` callback for a geometry with no cache.
+        assert!(
+            list.iter().all(|&n| !self.geometry(n).frustum_reads),
+            "the reads of the equivalence finders of DCM2_slist_gn_remove_equiv (0x420750) for a geometry with no \
+             cache come with task T.4"
+        );
         let mut out: Vec<Id<GNode>> = Vec::new();
         for &n in list {
             let o = self.split_original(n);
