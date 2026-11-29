@@ -1086,6 +1086,70 @@ pub fn ellipse_projected_point_of(p: Vec2, g: &BondGeometry, globals: &BondGloba
     (ellipse_point(g, t, ctx), failed)
 }
 
+/// `ellipse_projected_point(p, g, &status)` (0x446140) of an ellipse with no extension (slots 108 and 109 give null),
+/// that is its part 0x445640: the parameter of the point of the ellipse nearest to p, and the status
+/// (`DCM_near_point_return`): 0 for a failed solve, 1 for one solution, and 2 where more solutions can occur.
+/// `DCM2_ellipse_near_point` (0x446980) calls it for a point. O(k) in the iterations of the projection.
+///
+/// With c the centre (slot 55), v = p − c, r = |v|, d the direction (slot 56), n = (d.y, −d.x), L, A, and E the
+/// resolutions, a the major radius (slot 57), and b the minor radius (slot 58):
+///
+/// 1. t = [`ellipse_parameter`] of v, and P = [`ellipse_point`] at t.
+/// 2. If `jbe(|P − c| − r, L)` or `jbe(|v · n|, L)`, and not `jb(((|c| + |p|)·0.5)·E, r)` (p is near the centre):
+///    t = π/2 unless a < b (`cmpnltsd`), else 0. With Q = [`ellipse_point`] at t, t becomes t + π if not (Q.x − L >
+///    c.x), and c.x > Q.x + L or (not (Q.y − L > c.y) and not `jbe(c.y, L + Q.y)`). Each "not (x > y)" is
+///    `jbe(x, y)`.
+/// 3. [`ellipse_projected_point`] from t. A failed solve gives the status 0.
+/// 4. With (w, R) = (d, a) if `jbe(b, a)`, else (n, b), and u = v normalised: the status is 1 if `jbe(R − L, r)`.
+///    Else 2 if `jbe(L, |b − a|)` and A > |u × w|. Else 1 if `jbe(L, r)`, else 2.
+///
+/// # Panics
+///
+/// As [`ellipse_projected_point`].
+#[must_use]
+pub fn ellipse_near_projected_point(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> (f64, i32) {
+    use crate::branch::{jb, jbe};
+    let ctx = &globals.view;
+    let l = globals.linear;
+    let c = g.ellipse_centre(ctx, true);
+    let v = p - c;
+    let mut t = ellipse_parameter(g, v, globals);
+    let first = ellipse_point(g, t, ctx);
+    let r = v.length();
+    let d = g.ellipse_direction(ctx, true, true);
+    let n = Vec2::new(d.y, -d.x);
+    let near_axis = jbe((first - c).length() - r, l) || jbe(v.dot(n).abs(), l);
+    if near_axis && !jb(((c.length() + p.length()) * 0.5) * globals.epsilon, r) {
+        let b = g.ellipse_minor_radius(ctx, true);
+        let a = g.ellipse_major_radius(ctx, true);
+        t = if a < b { 0.0 } else { core::f64::consts::FRAC_PI_2 };
+        let q = ellipse_point(g, t, ctx);
+        // `comisd` with `ja`: the negation of `ja` is `jbe`.
+        let flip = jbe(q.x - l, c.x) && (c.x > q.x + l || (jbe(q.y - l, c.y) && !jbe(c.y, l + q.y)));
+        if flip {
+            t += core::f64::consts::PI;
+        }
+    }
+    let (t, failed) = ellipse_projected_point(p, t, g, false, globals);
+    if failed {
+        return (t, 0);
+    }
+    let b = g.ellipse_minor_radius(ctx, true);
+    let a = g.ellipse_major_radius(ctx, true);
+    let (w, radius) = if jbe(b, a) { (d, a) } else { (n, b) };
+    let u = v.normalised();
+    let status = if jbe(radius - l, r) {
+        1
+    } else if jbe(l, (b - a).abs()) && globals.angular > u.cross(w).abs() {
+        2
+    } else if jbe(l, r) {
+        1
+    } else {
+        2
+    };
+    (t, status)
+}
+
 /// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of an ellipse: P at
 /// `parameter(transformed)` (slot 61 with `true` and the side 2), because an ellipse has no discontinuity. O(1).
 ///
@@ -1208,6 +1272,20 @@ mod tests {
             minor_radius: 0.0,
         };
         assert_eq!(flat.ellipse_evaluator(&ctx, 0.5, true).first.y, 0.0);
+    }
+
+    /// A point far from the centre gives one solution. The centre gives the start π/2 (a ≥ b), and more solutions
+    /// can occur.
+    #[test]
+    fn the_near_projection_gives_the_status_of_the_solutions() {
+        let g = ellipse();
+        let p = Vec2::new(0.0, 3.0);
+        let (t, status) = ellipse_near_projected_point(p, &g, &globals());
+        let start = ellipse_parameter(&g, p - Vec2::new(1.0, 0.5), &globals());
+        assert_eq!(t, ellipse_projected_point(p, start, &g, false, &globals()).0);
+        assert_eq!(status, 1);
+        let (_, status) = ellipse_near_projected_point(Vec2::new(1.0, 0.5), &g, &globals());
+        assert_eq!(status, 2);
     }
 
     #[test]
