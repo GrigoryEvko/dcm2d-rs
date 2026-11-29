@@ -69,6 +69,7 @@
 //! - Two tolerance levels: the loop aims for 10 epsilon times the size, and a result at the resolutions
 //!   gives status 2 in place of 3 (notes section 62).
 
+mod allow_fixed;
 pub mod cache;
 pub mod children;
 pub mod components;
@@ -87,6 +88,7 @@ pub mod node;
 mod order;
 pub mod order_angular;
 mod overdefined;
+pub mod parameter_bounds;
 mod parametric_derivative;
 pub mod parametric_row;
 pub mod params;
