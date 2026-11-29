@@ -105,6 +105,11 @@ pub struct StateCache {
     /// fixed neighbours and their five transform slots in the reverse order of the records (`save_supports`,
     /// 0xaa0a10)
     pub support_geometries: Vec<(Id<GNode>, TransformSlots)>,
+    /// The g nodes of the regeneration caches (+40 is the count, +48 the array of `DCM2_regeneration_cache`, 0x1D8
+    /// bytes): each spline member that is a regenerated parametric, in the reverse order of the records
+    /// (`save_splines`, 0xaa0180). The cache keeps the curve only for an interpolation dependent, thus the port keeps
+    /// only the node.
+    pub splines: Vec<Id<GNode>>,
 }
 
 impl<F: Application> System<F> {
@@ -176,7 +181,29 @@ impl<F: Application> System<F> {
             variable_values,
             parameters,
             support_geometries,
+            splines: self.save_splines(s),
         })
+    }
+
+    /// The nodes of `DCM2_subdiagram_state_cache::save_splines(subdiagram)` (0xaa0180): each member with none of the
+    /// type bits 0xA703800, of the type 5 (a spline), and a regenerated parametric (`a_regenerated_parametric(false)`)
+    /// goes onto a stack, and the pops give the regeneration caches. Thus the order is the reverse of the record order.
+    /// O(n·b) in the members and their bonds.
+    ///
+    /// Slot 26 of a spline g node gives null, thus the loop over the children of a set member does not run.
+    fn save_splines(&self, s: &Subdiagram) -> Vec<Id<GNode>> {
+        let mut stack: Vec<Id<GNode>> =
+            s.g.iter()
+                .map(|r| r.node)
+                .filter(|&g| {
+                    let geometry = self.geometry(g);
+                    geometry.type_bit & NOT_GEOMETRY_BITS == 0
+                        && geometry.kind == crate::model::kinds::GeometryKind::SPLINE
+                        && self.a_regenerated_parametric(g, false)
+                })
+                .collect();
+        stack.reverse();
+        stack
     }
 
     /// The copies of `save_geometries` (0xa9fc60) for the members, or of `save_supports` (0xaa0a10) for the fixed
@@ -325,8 +352,10 @@ impl<F: Application> System<F> {
     ///    5). With the detail 0, `DCM2_gm_make_identical(original, copy)` (0x5c6c10) moves the original onto the copy:
     ///    refer to [`Self::t_make_identical_to`]. The copy reads the values of the node with the saved transforms.
     /// 2. `DCM2_hp_cache::restore` (0x61cf40): refer to [`Self::restore_help_points`].
-    /// 3. `regenerate_during_compute` of each member with `active_dependees` (only the types 4 to 6) and the
-    ///    regeneration caches change nothing in the slice. Then `restore_parameters` (0xaa1170): for each row from the
+    /// 3. `DCM2_g_node::regenerate_during_compute(false, false)` (0x8fd980) of each member with active dependees
+    ///    (`active_dependees`, only the types 4 to 6), in the order of the records. Then `restore` of each
+    ///    regeneration cache ([`StateCache::splines`]), which changes nothing for a spline that is not an
+    ///    interpolation dependent. Then `restore_parameters` (0xaa1170): for each row from the
     ///    head and each of its numeric parameters, each saved record of that row and that parameter gives
     ///    `set_value`. A locked parameter (+24) then gets `reset_locked_dcon` (0x74fd20).
     /// 4. `set_fvalue` of each saved dimension value. Then, for each saved variable value x,
@@ -339,8 +368,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the apply states 4 and 5, for a member of the types 4 to 6, for the supports,
-    /// and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
+    /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the apply states 4 and 5,
+    /// for the panics of `regenerate_during_compute`, for the regeneration cache of an interpolation dependent, for
+    /// the supports, and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
     pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &mut Subdiagram, detail: i32) {
         assert!(
             matches!(detail, RESTORE_DETAIL_0 | RESTORE_DETAIL_1),
@@ -349,9 +379,17 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         self.restore_copies(&cache.geometries, detail);
         self.restore_help_points(&cache.help_points);
+        let members: Vec<Id<GNode>> = s.g.iter().map(|m| m.node).collect();
+        for g in members {
+            if self.active_dependees(g) {
+                let _ = self.regenerate_during_compute(g, false, false);
+            }
+        }
+        // `DCM2_regeneration_cache::restore` (0x8fbf50) gives `false` with no change for a spline that is not an
+        // interpolation dependent (slot 52 of the node data).
         assert!(
-            s.g.iter().all(|m| !(4..=6).contains(&self.geometry(m.node).kind.0)),
-            "regenerate_during_compute (restore_state_from_cache, 0xaa15c0) is not in the slice"
+            !cache.splines.iter().any(|&g| self.interp_dependent(g)),
+            "DCM2_regeneration_cache::restore (0x8fbf50) of an interpolation dependent comes with task N.3"
         );
         for &(index, i, value) in &cache.parameters {
             let parameter = &mut s.rows[index]

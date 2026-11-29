@@ -205,7 +205,7 @@ impl<F: Application> System<F> {
 
     /// Slot 52 of the node data of `g` (`an_interp_dependent_spline`): a spline with the dependence `INTERP` (1).
     /// O(1).
-    fn interp_dependent(&self, g: Id<GNode>) -> bool {
+    pub(super) fn interp_dependent(&self, g: Id<GNode>) -> bool {
         self.geometry(g).kind == GeometryKind::SPLINE && self.spline(g).dependence == 1
     }
 

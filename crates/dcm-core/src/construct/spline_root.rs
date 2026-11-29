@@ -193,17 +193,31 @@ impl<'a> BondGeometry<'a> {
     /// 4. Else (a closed curve), with `transformed` the direction comes from a copy of the spline with the transformed
     ///    control points (`DCM2_spl_2d(spline, "for parametric_dir")`, 0x9868a0). Then `normalise` applies.
     ///
+    /// A copy of a spline (a `DCM2_copy_geometry`, vtable 0xdaa5e8) has its own function. Slot 65
+    /// (`DCM2_copy_geometry::parametric_direction`, 0x7765d0) and slot 172 (`DCM2_copy_geometry::direction`,
+    /// 0x5bcff0, through slot 172 of the spline, `DCM2_parametric::direction`, 0x76d2e0) give the same steps: slot 65
+    /// of the spline with `(false, true)`, then with `transformed` and a state other than 0 the rotation of the copy
+    /// (`apply_tr_rotation_to`), then `D3U_vec2::normalise` with `normalise`. The pointer +400 of the copy is null,
+    /// thus the rotation is the rotation of the copy. `gdb` measured `cad_1410_30` (step 31): the restores of the state
+    /// cache call `DCM2_copy_geometry::direction` and `DCM2_copy_geometry::value`, and no function of
+    /// `DCM2_copy_parametric`.
+    ///
     /// # Panics
     ///
-    /// For a copy of a spline (`DCM2_copy_parametric::parametric_direction`, 0x5d28b0), for the scalabilities 2 and 3
-    /// (the port does not keep the scale direction +688), for the copy of step 4 with a transform that is not exactly
-    /// the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
+    /// For the scalabilities 2 and 3 (the port does not keep the scale direction +688), for the copy of step 4 with a
+    /// transform that is not exactly the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
     #[must_use]
     pub fn spline_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
-        assert!(
-            !self.copy,
-            "DCM2_copy_parametric::parametric_direction (0x5d28b0) of a copy of a spline comes with task B.3"
-        );
+        if self.copy {
+            let original = BondGeometry { copy: false, ..*self };
+            let d = original.spline_direction(ctx, false, true);
+            let d = if transformed && ctx.state.0 != 0 {
+                self.apply_rotation_to(d, ctx)
+            } else {
+                d
+            };
+            return if normalise { d.normalised() } else { d };
+        }
         let spline = self.spline_curve();
         let rotates = transformed && ctx.state.0 != 0;
         if spline.best_code {
@@ -1743,6 +1757,35 @@ mod tests {
         let view = globals().view;
         assert_eq!(g.spline_direction(&view, true, false), Vec2::new(1.0, 2.0));
         assert_eq!(g.spline_direction(&view, true, true), Vec2::new(1.0, 2.0).normalised());
+    }
+
+    /// A copy of a closed spline (`DCM2_copy_geometry`) reads the direction of the spline with `(false, true)`, thus
+    /// normalised and not turned, and turns it with its own transform. The value is the start of the curve with the
+    /// transform of the copy.
+    #[test]
+    fn a_copy_of_a_spline_turns_the_normalised_direction_of_the_spline() {
+        let closed = BsCurve::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![[1.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [1.0, 0.0, 1.0]],
+        );
+        let mut view = globals().view;
+        view.state = crate::model::view::ApplyState(1);
+        let mut copy = BondGeometry {
+            copy: true,
+            ..spline(&closed)
+        };
+        copy.slots.slots[view.state.slot()].set_rotation(core::f64::consts::FRAC_PI_2);
+        let t = copy.transform(&view);
+        let d = Vec2::new(0.0, 2.0).normalised();
+        let turned = Vec2::new((t.c * d.x) + (d.y * t.s), ((-t.s) * d.x) + (d.y * t.c));
+        assert_eq!(copy.spline_direction(&view, true, false), turned);
+        assert_eq!(copy.direction(&view), turned.normalised());
+        assert_eq!(copy.spline_direction(&view, false, false), d);
+        assert_eq!(
+            copy.value(&view),
+            t.apply_with_tolerance(Vec2::new(1.0, 0.0), view.epsilon)
+        );
     }
 
     #[test]
