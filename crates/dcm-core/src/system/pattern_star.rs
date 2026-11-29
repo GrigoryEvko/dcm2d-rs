@@ -567,6 +567,13 @@ impl<F: Application> System<F> {
     /// The ends can be two points, or two lines of a linear pattern (the PATTERNED d node of a directed distance with
     /// a dd alignment, refer to `add_pattern_constraints`).
     ///
+    /// [`Self::d_node_satisfied_option`] uses this function for each option: the case 42 is in the first switch of
+    /// 0x40f150, before the code that reads the option. Measured with `gdb` in the CAD models of the seeds 2514 (34
+    /// calls) and 10517 (49 calls), from `passify_unusable_dimensions` (the return address 0x630c85, the option 1) and
+    /// `failing_constraints` (0x435a7d, the option 1 and a2 = 1): two points of a linear pattern, m = 3 and 2, L =
+    /// 1e-8 (0x3e45798ee2308c3a), and A = 1e-11 (0x3da5fd7fe1796496). Each call tests the centre (0x5c3080), then the
+    /// angle (0x5bdf60). The centre and angle results of the first 29 calls of the seed 10517 are the same in the port.
+    ///
     /// # Panics
     ///
     /// For an end of the types 4 to 6 or an offset node (the parametric path, `parametric_pattern_satisfied`), for
@@ -824,14 +831,25 @@ impl<F: Application> System<F> {
     /// `DCM2_patterned_dimension_data::pattern_multiplier(a, b)` (slot 22, 0x3801e0) of the PATTERNED d node
     /// `origin`: the cached multiplier m (+144), because the manager globals byte +146 is 0. O(1).
     ///
-    /// The result is m if `(a, b)` are the geometries of the two ends (+32, +40), −m for the opposite sequence, and 0
-    /// for each other pair. The original then writes the internal warning "Pattern multiplier on unknown
-    /// geometries", which makes no callback.
+    /// The function compares slot 177 (`original`) of the geometries of `a` and `b` with slot 177 of the geometries of
+    /// the two ends (+32, +40). The result is m for the same sequence, −m for the opposite sequence, and 0 for each
+    /// other pair. The original then writes the internal warning "Pattern multiplier on unknown geometries", which
+    /// makes no callback.
+    ///
+    /// Slot 177 of a `DCM2_copy_geometry` (0x5b06e0) gives its original (+392), and slot 177 of each other geometry
+    /// (0x5b0640) gives the geometry itself. Measured with `gdb` in the CAD model of the seed 10517: 7 of the 211
+    /// calls have a copy geometry (the vtable 0xdaa5f8) as `a`, the geometry of a split child of an end. Its original
+    /// is the geometry of the end, thus the result is not 0.
     #[must_use]
     pub fn signed_pattern_multiplier(&self, origin: Id<DNode>, a: Id<GNode>, b: Id<GNode>) -> i32 {
         let m = self.patterned_d(origin).map_or(0, |data| data.multiplier);
         let [h1, h2] = self.d_nodes[origin].bonds;
-        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let original = |g: Id<GNode>| {
+            let geometry = self.g_nodes[g].geometry;
+            self.geometries[geometry].original.unwrap_or(geometry)
+        };
+        let (a, b) = (original(a), original(b));
+        let (g1, g2) = (original(self.bonds[h1].g_node), original(self.bonds[h2].g_node));
         if (a, b) == (g1, g2) {
             m
         } else if (a, b) == (g2, g1) {
@@ -1103,6 +1121,37 @@ mod tests {
         );
         move_point(&mut s, g[2], 3.25, 0.0);
         assert!(ds.iter().all(|&x| s.star_satisfied(x)));
+    }
+
+    #[test]
+    fn slot_107_of_a_pattern_d_node_is_the_case_42() {
+        let (mut s, g, d) = patterned();
+        s.prepare_patterned_for_resolve(d, true);
+        let ds = s.star_d_nodes(s.d_nodes[d].star.expect("the star"));
+        assert!(ds.iter().all(|&x| s.d_node_satisfied(x) == s.star_satisfied(x)));
+        assert!(ds.iter().all(|&x| !s.d_node_satisfied_option(x, 1)));
+        s.geometry_mut(g[3]).pattern.as_mut().expect("the pattern data").value = 1.625;
+        move_point(&mut s, g[2], 3.25, 0.0);
+        assert!(
+            ds.iter()
+                .all(|&x| s.d_node_satisfied(x) && s.d_node_satisfied_option(x, 1))
+        );
+        assert_eq!(
+            s.d_satisfied_measure(ds[0]),
+            super::super::satisfied::SatisfiedMeasure::Measured
+        );
+    }
+
+    #[test]
+    fn the_multiplier_compares_the_original_of_a_copy_geometry() {
+        let (mut s, g, d) = patterned();
+        s.app.shapes.insert(4, Shape::Point([3.25, 0.5]));
+        let copy = s.add_g(AppPtr::from_addr(4)).expect("a point");
+        assert_eq!(s.signed_pattern_multiplier(d, g[1], copy), 0, "a different geometry");
+        let original = s.g_nodes[g[2]].geometry;
+        s.geometry_mut(copy).original = Some(original);
+        assert_eq!(s.signed_pattern_multiplier(d, g[1], copy), 2);
+        assert_eq!(s.signed_pattern_multiplier(d, copy, g[1]), -2);
     }
 
     #[test]
