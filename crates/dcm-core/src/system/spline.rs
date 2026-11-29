@@ -994,7 +994,7 @@ impl<F: Application> System<F> {
     ///
     /// For a set (the walk of its members, task B.5), and for a conic that is its own original (`DCM2_conic::undo`
     /// and `inter_eq_current`, the conic task).
-    fn incremental_spline(&self, g: Id<GNode>, step: &str) -> Option<Id<GNode>> {
+    pub(super) fn incremental_spline(&self, g: Id<GNode>, step: &str) -> Option<Id<GNode>> {
         let geometry = self.geometry(g);
         let original = self.split_original(g) == g;
         if geometry.kind == GeometryKind::SPLINE && original {

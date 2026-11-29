@@ -184,9 +184,10 @@ impl<F: Application> System<F> {
     ///    option 10160 (`FORDER_DRAG`) is on, `initialise_nodes(false)`, `reset_inversion_caches`, and the abort test
     ///    with `clean_up_abort`.
     /// 3. A partition that is not reset (the drag after a drag with no reset): with `e_status` 1 or 3,
-    ///    [`Self::inter_eq_current`] and [`Self::update_inversion_inter_caches`], and the last status 1. The
-    ///    `e_status` 3 becomes 1. `splines_and_conics_inter_eq_current` acts only on splines and conics. With
-    ///    `e_status` 2 (the drag after an undo): [`Self::toggle_status`] and [`Self::undo_inversions_to_previous`],
+    ///    [`Self::inter_eq_current`], `splines_and_conics_inter_eq_current(false)` (the curve "inter" of each spline),
+    ///    and [`Self::update_inversion_inter_caches`], and the last status 1. The `e_status` 3 becomes 1. With
+    ///    `e_status` 2 (the drag after an undo): [`Self::toggle_status`], the exchange of the curves "previous" and
+    ///    "inter" of each spline and the reload of "previous", and [`Self::undo_inversions_to_previous`],
     ///    then with the last `e_status` (+2792) 3 [`Self::toggle_to_inter_status`] and
     ///    [`Self::undo_inversions_to_inter`], else [`Self::inter_eq_current`] and
     ///    [`Self::update_inversion_inter_caches`]. The last status is 0, and the `e_status` becomes 1.
@@ -221,9 +222,9 @@ impl<F: Application> System<F> {
         } else {
             let e_status = self.partitions[p].e_status;
             if e_status == 2 {
-                // `splines_and_conics_swap_previous_inter` and `splines_and_conics_previous_eq_current` act only on
-                // splines and conics, as `splines_and_conics_inter_eq_current` of the other branch.
                 self.toggle_status(p);
+                // `splines_and_conics_swap_previous_inter` and `splines_and_conics_previous_eq_current(false, true)`.
+                self.drag_splines_after_undo(p);
                 self.undo_inversions_to_previous(p);
                 if self.partitions[p].last_e_status == 3 {
                     self.toggle_to_inter_status(p);
@@ -235,6 +236,7 @@ impl<F: Application> System<F> {
                 self.partitions[p].e_status = 1;
             } else if e_status == 1 || e_status == 3 {
                 self.inter_eq_current(p);
+                self.drag_splines_inter_eq_current(p);
                 self.update_inversion_inter_caches(p);
                 self.partitions[p].e_status = 1;
                 last = true;
