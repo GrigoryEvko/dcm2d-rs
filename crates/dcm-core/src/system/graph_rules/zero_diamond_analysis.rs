@@ -977,6 +977,29 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a line: the points, the circles, and the ellipses get the fixed set (task G.7).
     fn solve_line_to_fixed(&self, g: Id<GNode>) -> Option<BondGeometry<'static>> {
+        let own = self
+            .bond_geometry(g)
+            .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");
+        let copy = BondGeometry {
+            slots: TransformSlots::default(),
+            copy: true,
+            ..own
+        };
+        self.solve_line_to_fixed_into(g, copy)
+    }
+
+    /// `DCM2_g_node_util::solve_to_fixed(g, geometry, null, null)` (0x60afb0) for a line `g` with the geometry
+    /// `copy` of the caller: [`Self::solve_line_to_fixed`] with `copy` in place of the copy of the geometry of `g`.
+    /// O(b) in the COINCIDENT bonds of `g`, plus `angle_to_fixed`.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a line (task G.7).
+    pub(crate) fn solve_line_to_fixed_into(
+        &self,
+        g: Id<GNode>,
+        mut copy: BondGeometry<'static>,
+    ) -> Option<BondGeometry<'static>> {
         assert!(
             self.geometry(g).kind == GeometryKind::LINE,
             "DCM2_g_node_util::solve_to_fixed (0x60afb0) of a node that is not a line comes with task G.7"
@@ -985,11 +1008,6 @@ impl<F: Application> System<F> {
         let own = self
             .bond_geometry(g)
             .detached("DCM2_g_node_util::solve_to_fixed", 0x60_afb0, "G.7");
-        let mut copy = BondGeometry {
-            slots: TransformSlots::default(),
-            copy: true,
-            ..own
-        };
         let mut solved = |line: &BondGeometry<'_>| {
             self.make_line_identical(&mut copy, line);
             Some(copy)
