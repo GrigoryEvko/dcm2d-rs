@@ -1032,15 +1032,13 @@ impl<F: Application> System<F> {
     /// have no effect, because the identity test (0x4902db) acts only for a node that is not a line.
     ///
     /// In the second pass, a fixed or frozen line then runs [`Self::fixed_parallels`] (decompiled lines 701 to 747).
-    /// The slice has no offset node (lines 550 to 605) and no set. The loop of the original counts the visited bonds
-    /// against the active count, which it reads again after each call. A call of the slice changes no bond, thus the
-    /// loop visits the active bonds once each.
+    /// The slice has no offset node (lines 550 to 605) and no set. Refer to [`Self::parallel_bonds`] for the loop
+    /// over the bonds and for a redundant bond.
     ///
     /// # Panics
     ///
-    /// For a node that is not a line, an ellipse, a spline, or a linear pattern, for a redundant bond
-    /// (`do_constraint_loop` and `DCM2_d_node::prune(PRUNED)`, 0x4904a0), and for a conflict of two classes
-    /// (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`): task L.3.
+    /// For a node that is not a line, an ellipse, a spline, or a linear pattern (task L.3), and where
+    /// [`Self::parallel_bonds`] panics.
     fn partition_parallels(
         &mut self,
         g: Id<GNode>,
@@ -1072,46 +1070,121 @@ impl<F: Application> System<F> {
         if !first_pass && (0..=1).contains(&self.g_nodes[g].fixed.0) {
             self.fixed_parallels(g, cls, perpendicular);
         }
-        for h in self.active_bonds(g) {
+        self.parallel_bonds(g, cls, mark, perpendicular, first_pass, from);
+        true
+    }
+
+    /// The loop of `partition_parallels` (0x490130, decompiled lines 609 thru 699) over the active bonds of `g` from
+    /// the head. O(b) for b bonds, plus the recursion.
+    ///
+    /// The loop counts the visited bonds against the active count (+16), which it reads again after each recursion
+    /// and each redundant bond, as [`Self::concentric_bonds`] does. For a redundant PARALLEL or PERPENDICULAR (the
+    /// partner has the class or the mark already), `do_constraint_loop` (0x490000) runs, and the loop keeps the next
+    /// bond. Then the first pass makes the d node passive (`DCM2_d_node::make_passive`, 0x4077b0), and the second pass
+    /// calls slot 58 (`DCM2_d_node::prune(14)`). The count increases only if the prune gives `false`. Then the loop
+    /// continues from the bond before the kept one: the passive bond goes to the tail of the list.
+    ///
+    /// # Panics
+    ///
+    /// For a conflict of two classes (`set_status(NOT_RESOLVABLE)` and `set_conflicting_par_nos`, task L.3), and for
+    /// the constraint loop of `do_constraint_loop` (`collect_pp_loop`, 0x48fa30, task K.2).
+    fn parallel_bonds(
+        &mut self,
+        g: Id<GNode>,
+        cls: i32,
+        mark: i32,
+        perpendicular: &mut i32,
+        first_pass: bool,
+        from: Option<Id<DNode>>,
+    ) {
+        let list = self.g_nodes[g].bonds;
+        let mut active = self.g_nodes[g].bond_counts.0[0];
+        let mut visited = 0;
+        let mut cursor = self.bond_lists[list].head();
+        while let Some(mut h) = cursor.filter(|_| active > 0) {
             let d = self.bonds[h].d_node;
-            if Some(d) == from || first_pass != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) {
-                continue;
-            }
             let class = match self.d_nodes[d].kind.0 {
-                PARALLEL => cls,
+                _ if Some(d) == from || first_pass != (self.d_nodes[d].flags & D_BETWEEN_FIXED != 0) => None,
+                PARALLEL => Some(cls),
                 PERPENDICULAR => {
                     *perpendicular = 1;
-                    -cls
+                    Some(-cls)
                 }
                 // The identity test (0x4902db): an identity of a node that is not a line recurses with no test of
                 // the class of the partner.
-                _ if self.d_nodes[d].flags & D_IDENTITY != 0 && self.geometry(g).kind.0 != 1 => {
-                    let other = self.other_node(h);
-                    self.partition_parallels(other, cls, perpendicular, first_pass, Some(d));
-                    continue;
+                _ => {
+                    if self.d_nodes[d].flags & D_IDENTITY != 0 && self.geometry(g).kind.0 != 1 {
+                        let other = self.other_node(h);
+                        self.partition_parallels(other, cls, perpendicular, first_pass, Some(d));
+                        active = self.g_nodes[g].bond_counts.0[0];
+                    }
+                    None
                 }
-                _ => continue,
             };
-            let other = self.other_node(h);
-            let other_class = self.g_nodes[other].classes[0];
-            let redundant = if class == cls {
-                other_class == cls || other_class == mark
-            } else {
-                other_class == -cls || other_class + mark == 0
-            };
-            if redundant {
-                not_in_slice(
-                    "the redundant bond of DCM2_g_node::partition_parallels",
-                    0x49_0130,
-                    "L.3",
-                );
+            match class {
+                None => visited += 1,
+                Some(class) => {
+                    let other = self.other_node(h);
+                    let other_class = self.g_nodes[other].classes[0];
+                    let redundant = if class == cls {
+                        other_class == cls || other_class == mark
+                    } else {
+                        other_class == -cls || other_class + mark == 0
+                    };
+                    if redundant {
+                        self.do_constraint_loop(d);
+                        let next = self.next_bond(h);
+                        if first_pass {
+                            self.make_passive(d);
+                        } else {
+                            visited += i32::from(!self.prune_redundant_parallel(d));
+                        }
+                        h = self.bonds[next]
+                            .links
+                            .prev()
+                            .expect("a bond of a circular list has a previous bond");
+                    } else {
+                        visited += 1;
+                        if other_class != 0 {
+                            not_in_slice("the conflict of two classes of partition_parallels", 0x49_0130, "L.3");
+                        }
+                        self.partition_parallels(other, class, perpendicular, first_pass, Some(d));
+                    }
+                    active = self.g_nodes[g].bond_counts.0[0];
+                }
             }
-            if other_class != 0 {
-                not_in_slice("the conflict of two classes of partition_parallels", 0x49_0130, "L.3");
-            }
-            self.partition_parallels(other, class, perpendicular, first_pass, Some(d));
+            cursor = (visited < active).then(|| self.next_bond(h));
         }
-        true
+    }
+
+    /// `do_constraint_loop(h)` (0x490000) of the redundant d node `d` of `partition_parallels`: only with
+    /// `collect_constraint_loops(2)` does it make a `DCM2_constraint_loop` ("partition_parallels"). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If `collect_constraint_loops(2)` is true: `collect_pp_loop` (0x48fa30) comes with task K.2.
+    fn do_constraint_loop(&self, d: Id<DNode>) {
+        let p = self.partition_of_d(d);
+        assert!(
+            !self.collect_constraint_loops(p, 2),
+            "collect_pp_loop (0x48fa30) of do_constraint_loop (0x490000) in partition_parallels comes with task K.2"
+        );
+    }
+
+    /// Slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0) of a redundant PARALLEL or PERPENDICULAR in the second pass of
+    /// `partition_parallels`. The result is the result of `prune_without_t_nodes(14)` (0x4144f0): `false` for a d
+    /// node between fixed geometries or with a passive first bond. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a helper object (+288, slot 13 of the helper): task L.3.
+    fn prune_redundant_parallel(&mut self, d: Id<DNode>) -> bool {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a redundant PARALLEL with a helper object (+288) in partition_parallels \
+             (0x490130) comes with task L.3"
+        );
+        self.prune_without_t_nodes(d, NodeStatus::Pruned)
     }
 
     /// `DCM2_g_node::parallel_unbreakable_class(c, flag)` (0x48c890, and its inline copy in `partition_parallels`,

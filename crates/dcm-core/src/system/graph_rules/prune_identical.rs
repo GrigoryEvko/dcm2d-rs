@@ -425,15 +425,18 @@ impl<F: Application> System<F> {
     /// The function gives 7 for a d node between fixed geometries (bit 1 of +296), 5 or 6 for a parallel dependence,
     /// 9 with `use_t_nodes` and a defined t node, 4 for a fixed parameter (bit 5), 3 for bit 7, 2 for the equal
     /// parameter bonds (bit 6), 1 for an ellipse end with help points, and else 8 for a half space (`half_space_set`,
-    /// 0x40e730) or 0. Only the rank 0 is measured: the four `do_prune` calls of step 801 of `x2_comsol_pattern`
-    /// read the ranks 0 and 0.
+    /// 0x40e730) or 0. The ranks 0 and 7 have a port: the four `do_prune` calls of step 801 of `x2_comsol_pattern`
+    /// read the ranks 0 and 0. The bit 1 gives 7 before each other test.
     ///
     /// # Panics
     ///
-    /// For each condition of a rank that is not 0, for t nodes, for an ellipse end (`n_help_points`), and for an
+    /// For each condition of a rank that is not 0 or 7, for t nodes, for an ellipse end (`n_help_points`), and for an
     /// EQUAL_DISTANCE (slots 319 and 320): task B.5.
     fn identity_rank(&self, p: Id<Partition>, d: Id<DNode>) -> i32 {
         let node = &self.d_nodes[d];
+        if node.flags & D_BETWEEN_FIXED != 0 {
+            return 7;
+        }
         let h = node.bonds[0];
         let ellipse = [self.bonds[h].g_node, self.other_node(h)]
             .iter()
@@ -472,45 +475,60 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_id_pruner::do_prune()` (0xa3e740) of the bonds `h1` (+24) and `h2` (+32) of the pruner, in the partition
-    /// `p`. The result is 2 for the prune of the d node of `h2`. O(1), plus the moves of the two bonds.
+    /// `p`. The result is 2 for the prune of the d node of `h2`, and 1 for the prune of the d node of `h1`. O(1), plus
+    /// the moves of the two bonds.
     ///
-    /// The measured path: the ranks ([`Self::identity_rank`]) are 0 and 0, `use_t_nodes` is false, the two tests of
-    /// `make_equal_parameter` ([`Self::make_equal_parameter_test`]) for the two bonds and for their pairs give
-    /// `false`, and the d node of `h2` has no bit 6 of +296. Then `collect_constraint_loops(2)` is false, and the tie of
-    /// the ranks prunes the d node of `h2`: slot 58 (`DCM2_d_node::prune`, 0x4145f0) with the status 15 and the bit
-    /// 0x40000 of +296. With no t node, slot 58 is `prune_without_t_nodes` and a read of
-    /// `in_parallel_with_dependence`. `DCM2_t_node::original_bond_pruned` needs t nodes, and the port has none.
+    /// The paths of the ranks r1 and r2 ([`Self::identity_rank`]) 0 and 7, with `use_t_nodes` false:
+    ///
+    /// 1. For the ranks 0 and 0: the two tests of `make_equal_parameter` ([`Self::make_equal_parameter_test`]) for
+    ///    the two bonds and for their pairs give `false`, and the d node of `h2` has no bit 6 of +296 (measured in
+    ///    `x2_comsol_pattern`). For a rank 7, the d nodes have no bit 6 (`LABEL_56`).
+    /// 2. `LABEL_26`: `collect_constraint_loops(2)` is false.
+    /// 3. If r2 ≤ r1, the d node of `h2`, else the d node of `h1` (the rank 0 is not in 2 thru 4), gets slot 58
+    ///    (`DCM2_d_node::prune`, 0x4145f0) with the status 15 and the bit 0x40000 of +296, if it has no bit 1 of +296.
+    ///    A d node between fixed geometries does not change, and the result does not change.
+    ///
+    /// With no t node, slot 58 is `prune_without_t_nodes` and a read of `in_parallel_with_dependence`.
+    /// `DCM2_t_node::original_bond_pruned` needs t nodes, and the port has none.
     ///
     /// # Panics
     ///
-    /// For the ranks that are not 0 and 0, for a result `true` of a `make_equal_parameter` test, for the bit 6 of +296
-    /// of the d node of `h2` (`find_equal_para`), and for a constraint loop of the kind 3 ("prune_identical"). These
-    /// paths are not measured (task B.5).
+    /// For the ranks that are not 0 or 7, for a result `true` of a `make_equal_parameter` test, for the bit 6 of +296
+    /// (`find_equal_para`), and for a constraint loop of the kind 3 ("prune_identical"). These paths are not measured
+    /// (task B.5).
     fn do_prune_identical(&mut self, p: Id<Partition>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         let (d1, d2) = (self.bonds[h1].d_node, self.bonds[h2].d_node);
         let (r1, r2) = (self.identity_rank(p, d1), self.identity_rank(p, d2));
         assert!(
-            r1 == 0 && r2 == 0,
+            matches!(r1, 0 | 7) && matches!(r2, 0 | 7),
             "the ranks {r1} and {r2} of DCM2_id_pruner::do_prune (0xa3e740) come with task B.5"
         );
-        let pair = |b: Id<Bond>| self.bonds[b].pair.expect("a bond of a d node has a pair");
-        let made = self.make_equal_parameter_test(h1, h2) || self.make_equal_parameter_test(pair(h1), pair(h2));
+        let both_zero = r1 == 0 && r2 == 0;
+        if both_zero {
+            let pair = |b: Id<Bond>| self.bonds[b].pair.expect("a bond of a d node has a pair");
+            let made = self.make_equal_parameter_test(h1, h2) || self.make_equal_parameter_test(pair(h1), pair(h2));
+            assert!(
+                !made,
+                "the ranks after make_equal_parameter (0xa3e540) in DCM2_id_pruner::do_prune (0xa3e740) come with task \
+                 B.5"
+            );
+        }
+        let equal_parameter = self.d_nodes[d2].flags & D_EQUAL_PARAMETER != 0
+            || (!both_zero && self.d_nodes[d1].flags & D_EQUAL_PARAMETER != 0);
         assert!(
-            !made,
-            "the ranks after make_equal_parameter (0xa3e540) in DCM2_id_pruner::do_prune (0xa3e740) come with task B.5"
-        );
-        assert!(
-            self.d_nodes[d2].flags & D_EQUAL_PARAMETER == 0,
+            !equal_parameter,
             "find_equal_para (0x469400) in DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5"
         );
         assert!(
             !self.collect_constraint_loops(p, 2),
             "the constraint loop prune_identical (kind 3) of DCM2_id_pruner::do_prune (0xa3e740) comes with task B.5"
         );
-        // The ranks 0 and 0 give the second d node. The rank 0 has no bit 1 of +296, thus the prune occurs.
-        self.prune_without_t_nodes(d2, NodeStatus::Redundant);
-        self.d_nodes[d2].flags |= D_ID_PRUNED;
-        2
+        let (pruned, result) = if r2 <= r1 { (d2, 2) } else { (d1, 1) };
+        if self.d_nodes[pruned].flags & D_BETWEEN_FIXED == 0 {
+            self.prune_without_t_nodes(pruned, NodeStatus::Redundant);
+            self.d_nodes[pruned].flags |= D_ID_PRUNED;
+        }
+        result
     }
 }
 

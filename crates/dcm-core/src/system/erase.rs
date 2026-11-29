@@ -30,6 +30,7 @@ use super::delete::{d_handle, g_handle, r_handle, v_handle};
 use super::nodes::{Bond, DNode, GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::move_to_list;
 
 /// The changed status that `erase_node` writes into the partition (+2776): "not known, calculate it again".
@@ -268,19 +269,25 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with three or four geometries (the hx nodes, 0x61f070): task B.4.
+    /// For a d node with three or four geometries (the hx nodes, 0x61f070) that is not an EQUAL_DISTANCE, a PATTERNED,
+    /// or a 2D pattern d node: task B.4. For an EQUAL_DISTANCE, refer to `erase_equal_distance_hx_nodes`.
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
+        let equal_distance = self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE;
         assert!(
-            self.d_nodes[d].extra[1].is_none()
-                && (self.d_nodes[d].extra[0].is_none()
-                    || self.patterned.contains_key(&d)
-                    || self.patterned_2d_d(d).is_some()),
+            equal_distance
+                || (self.d_nodes[d].extra[1].is_none()
+                    && (self.d_nodes[d].extra[0].is_none()
+                        || self.patterned.contains_key(&d)
+                        || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
         self.stop_at_equal_parameter_erase(d);
+        if equal_distance {
+            self.erase_equal_distance_hx_nodes(d);
+        }
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
         let patterned_2d = self.erase_patterned_2d_d(d);
-        if let Some(third) = self.d_nodes[d].extra[0].filter(|_| !patterned_2d) {
+        if let Some(third) = self.d_nodes[d].extra[0].filter(|_| !patterned_2d && !equal_distance) {
             // Slot 21 of the hx node +304 of a PATTERNED d node: the pattern node loses the d node (its list +432).
             remove_first(&mut self.g_nodes[third].app_d_nodes, &d);
             self.patterned.remove(&d);
@@ -303,6 +310,44 @@ impl<F: Application> System<F> {
         }
         move_to_list(&mut self.d_nodes, &mut self.d_lists, d, None, None);
         self.d_nodes.remove(d).expect("a live d node");
+    }
+
+    /// The hx nodes of an EQUAL_DISTANCE `d`: the steps of `DCM2_equal_dimension_d_node::erase` (slot 21, 0x465530)
+    /// before `DCM2_d_node::erase`, and the erase of the hx node +304 in `DCM2_d_node::erase`. O(k) in the application
+    /// v nodes of g3 and g4.
+    ///
+    /// With S the result of slot 129 (`system(false)`: the d node is not in the dimension list of its partition), each
+    /// step with S false removes the first occurrence of `d` from the application v nodes
+    /// (`DCM2_g_node::remove_application_d_node`):
+    ///
+    /// 1. `DCM2_hx_node::erase` (0x61f360) of the hx node +360: the g node of the hx node, g4.
+    /// 2. g3 (+312, slot 176 `eq_dist_gn3`), then g4 (+320, slot 177 `eq_dist_gn4`).
+    /// 3. `DCM2_hx_node::erase` of the hx node +304 in `DCM2_d_node::erase`: g3.
+    ///
+    /// Thus a g node that holds `d` one time loses it in its first step, and the other steps do not change it.
+    ///
+    /// # Panics
+    ///
+    /// For a d node with its equal size and internal d nodes (+336 thru +352, the slot 89 of an EQUAL_DISTANCE): the
+    /// erase of an equal distance after a prepare with no clean up comes with task B.4.
+    fn erase_equal_distance_hx_nodes(&mut self, d: Id<DNode>) {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "the erase of an EQUAL_DISTANCE with its equal size (+336) comes with task B.4"
+        );
+        let [Some(g3), Some(g4)] = self.d_nodes[d].extra else {
+            panic!("an EQUAL_DISTANCE d node has g3 and g4 at +312 and +320");
+        };
+        let list = self.d_nodes[d].links.list_field();
+        let system = !list
+            .and_then(|list| self.d_owner.get(&list).map(|&p| self.partitions[p].dimensions == list))
+            .unwrap_or(false);
+        if system {
+            return;
+        }
+        for g in [g4, g3, g4, g3] {
+            remove_first(&mut self.g_nodes[g].app_d_nodes, &d);
+        }
     }
 
     /// The cf node +128 in the erase of the d node `d` (0x414f5e thru 0x414f7a):
