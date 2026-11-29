@@ -23,7 +23,7 @@ use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::variable_solve::Cf;
 
 /// The type bits of a set geometry (0x4000380): the walk keeps such a node as a fixed neighbour.
-const SET_TYPE_BITS: u32 = 0x0400_0380;
+pub(super) const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The bit 2 of the flag word (+296) of a d node: the walk skips the bond.
 const D_FLAG_2: u32 = 2;
 /// The bit 4 of the flag word (+296) of a d node: the partner of the bond is not a fixed neighbour.
@@ -60,12 +60,12 @@ pub struct LocalData {
 
 impl LocalData {
     /// `DCM2_flagged_nodes_base::push(g)` (0x500660) on the members: `true` if the node is new. O(n).
-    fn push_member(&mut self, g: Id<GNode>) -> bool {
+    pub(super) fn push_member(&mut self, g: Id<GNode>) -> bool {
         push_new(&mut self.members, g)
     }
 
     /// `push(g)` on the fixed neighbours (+1128): `true` if the node is new. O(n).
-    fn push_fixed(&mut self, g: Id<GNode>) -> bool {
+    pub(super) fn push_fixed(&mut self, g: Id<GNode>) -> bool {
         push_new(&mut self.fixed, g)
     }
 
@@ -399,7 +399,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the variable of a chain (task N.3).
-    fn local_variable_of(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+    pub(super) fn local_variable_of(&self, d: Id<DNode>) -> Option<Id<GNode>> {
         if let Some(&v) = self.dimension_variables.get(&d) {
             return Some(v);
         }
@@ -449,7 +449,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_local_data::count_v(v)` (0x684ad0): push the v node. A new d node adds its rows, and a new e node adds 1
     /// to the dword +24. The result is `true` for a new node. O(n).
-    fn count_v(&self, data: &mut LocalData, v: LocalV) -> bool {
+    pub(super) fn count_v(&self, data: &mut LocalData, v: LocalV) -> bool {
         if !data.push_v(v) {
             return false;
         }
@@ -466,7 +466,7 @@ impl<F: Application> System<F> {
     /// A star d node (slot 279, `star_node`, is not null) adds its rows only if its first end (the g node of its first
     /// bond) is slot 282 of the d node (`DCM2_star_d_node::star_orig_gact`, 0x9cadf0, the `gact_node` of the star, for
     /// each class of star d node). Thus the three star d nodes of a star add the rows of one of them.
-    fn count_d_rows(&self, data: &mut LocalData, d: Id<DNode>) {
+    pub(super) fn count_d_rows(&self, data: &mut LocalData, d: Id<DNode>) {
         if let Some(star) = self.star_of_d(d)
             && self.bonds[self.d_nodes[d].bonds[0]].g_node != self.gact_node(star)
         {
