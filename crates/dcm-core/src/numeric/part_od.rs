@@ -131,8 +131,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dependent equation row (`DCM2_equation_row::set_overdefined`, 0x6d1dd0, task N.7), for a subdiagram of
-    /// the last chance, and for the panics of [`Self::row_set_overdefined`].
+    /// For a subdiagram of the last chance, and for the panics of [`Self::row_set_overdefined`].
     pub fn set_od_statuses_from_row_dependence(&mut self, s: &Subdiagram, propagate: bool) {
         assert!(
             !s.last_chance,
@@ -140,12 +139,11 @@ impl<F: Application> System<F> {
         );
         self.subdiagram_set_status(s, NOT_CHANGED);
         let dependent = |k: &i32| usize::try_from(*k).is_ok_and(|k| !s.dependence.independent(k));
+        // Each write of slot 408 is the status 3 with no callback, thus the e records can go before the other rows.
         for (i, &number) in s.nl_rows.iter().enumerate() {
-            assert!(
-                !dependent(&number),
-                "DCM2_equation_row::set_overdefined (0x6d1dd0) of the e record {i} in \
-                 set_od_statuses_from_row_dependence (0xac3570) comes with task N.7"
-            );
+            if dependent(&number) {
+                self.equation_row_set_overdefined(s, s.equations[i]);
+            }
         }
         for row in s.rows.iter().rev() {
             if row.numbers.iter().any(dependent) {

@@ -16,6 +16,7 @@ use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::System;
+use crate::system::e_node::ENode;
 use crate::system::edit::status_slot;
 use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
@@ -40,6 +41,9 @@ pub const PARALLEL_BONDS: u32 = 3;
 
 /// The geometry types of a set (7 thru 10): `DCM2_g_node::my_set` and slot 96 (`set_member_statuses`) need sets.
 const SET_TYPES: core::ops::RangeInclusive<i32> = 7..=10;
+
+/// The set type 10 that `DCM2_d_node::pseudo_fixed` (0x404c60) accepts for a d node inside a set.
+const SET_TYPE_10: i32 = 10;
 
 impl<F: Application> System<F> {
     /// The internal status of a node in the present state: `DCM2_s_node::status` (0x9d6f90). O(1).
@@ -172,7 +176,97 @@ impl<F: Application> System<F> {
         self.dimension_row_set_overdefined(s, d);
     }
 
-    /// `DCM2_star_row::set_overdefined` (0x6d1f50) of the star `star` (+72 of the row). O(1).
+    /// `DCM2_equation_row::set_overdefined()` (slot 408, 0x6d1dd0) of the row of the e node `e`. The
+    /// `DCM2_nl_equation_row` has the same slot. O(t · (n + f)) in the terms, the members, and the fixed records.
+    ///
+    /// 1. Slot 232 of the e node (`DCM2_s_node::set_status(3, false)`).
+    /// 2. Each cf node of the stack (+240, the array +1032 with the count +1040) from the index 0: the owner (+24) of
+    ///    the list (+8) of the cf node is a g node (a variable, or a geometry of a non-linear equation). If
+    ///    `DCM2_subdiagram::contains(g, true, true)` (0xaafea0) is true, slot 232 of the g node with the status 3.
+    /// 3. Then for a variable g node (slot 309, `variable_g`): if its v node (`variable_v`, 0xb7c0c0) is not null
+    ///    and its slot 104 (`pseudo_fixed`) is true, the set of the v node gets the status 3:
+    ///    - A d node (slot 7, `an_r_node`, is false, and slot 3, `a_d_node`, is true): slot 65 (`actual_d_node`)
+    ///      gives the d node. If its slot 262 (`internal_to_set`) is true, the graph node of its first bond (+120).
+    ///    - An r node (slot 67, `actual_r_node`): `my_set` of the g node of its radius bond (+120), if not null.
+    ///
+    /// The port has no set (`my_set` is null), thus the step 3 of an r node writes nothing. The port then does not
+    /// call its `pseudo_fixed` (0x93e480), which only reads.
+    pub fn equation_row_set_overdefined(&mut self, s: &Subdiagram, e: Id<ENode>) {
+        self.set_e_status(e, OVER_DEFINED);
+        let terms: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+        for g in terms {
+            if !Self::subdiagram_contains(s, g) {
+                continue;
+            }
+            self.set_node_status(g, OVER_DEFINED);
+            if !self.is_variable_g(g) {
+                continue;
+            }
+            match self.variable_v(g) {
+                Some(VNode::D(d)) => {
+                    if self.d_pseudo_fixed(d) && self.internal_to_set(d) {
+                        let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+                        self.set_node_status(first, OVER_DEFINED);
+                    }
+                }
+                Some(VNode::R(r)) => {
+                    let circle = self.radius_bonds[self.r_nodes[r].bond].g_node;
+                    if let Some(set) = self.my_set(circle) {
+                        self.set_node_status(set, OVER_DEFINED);
+                    }
+                }
+                None => {}
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::contains(g, true, true)` (0xaafea0): `true` if `g` (or `my_set` of `g`) is a member, or if
+    /// `g` is a fixed record. The port has no set. O(n + f).
+    fn subdiagram_contains(s: &Subdiagram, g: Id<GNode>) -> bool {
+        s.g.iter().chain(&s.fixed).any(|r| r.node == g)
+    }
+
+    /// `DCM2_variable_g_node::variable_v()` (0xb7c0c0) of the variable g node `v`: the owner (+56) of the first
+    /// active cf node of the cf list (+344) whose slot 4 (`an_e_node`) is false, else the owner of the cf node +528.
+    /// The only cf node of a variable whose owner is not an e node is the cf node of its dimension, thus the result
+    /// is that dimension. `None` for a free variable. O(1).
+    fn variable_v(&self, v: Id<GNode>) -> Option<VNode> {
+        let node = &self.g_nodes[v];
+        if let Some(public) = node.public_variable.as_ref() {
+            return public.dimension;
+        }
+        node.variable.as_ref().map(|chain| VNode::D(chain.d_node))
+    }
+
+    /// `DCM2_d_node::pseudo_fixed()` (slot 104, 0x404c60). Each d node class of the port has this slot. O(k) in the
+    /// directed chain (+272), and O(n) for the variable test.
+    ///
+    /// 1. A d node with no variable (+128) gives `true`.
+    /// 2. A d node with a directed d node (+272) gives `pseudo_fixed` of the last node of the chain.
+    /// 3. If the g nodes of the first bond (+120) and of its pair (+64) have the fixed state 0 (+140), `true`.
+    /// 4. Else slot 262 (`internal_to_set`) must be true, and the graph node of the first bond must have the type 10.
+    ///    The inline copy of `internal_to_set` (for the class with the base slot) gives the type test directly for a
+    ///    d node that is not of the type 46.
+    fn d_pseudo_fixed(&self, d: Id<DNode>) -> bool {
+        if !self.dimension_has_variable(d) {
+            return true;
+        }
+        let mut last = d;
+        while let Some(crate::system::directed::DirectedClass::Original { directed }) =
+            self.d_nodes[last].directed_class
+        {
+            last = directed;
+        }
+        if last != d {
+            return self.d_pseudo_fixed(last);
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        if self.g_nodes[g1].fixed == FixedState::FIXED && self.g_nodes[g2].fixed == FixedState::FIXED {
+            return true;
+        }
+        self.internal_to_set(d) && self.geometry(g1).kind.0 == SET_TYPE_10
+    }
     ///
     /// Slot 232 (`set_status(3, false)`) goes to `gact_node`, `goth_node`, the g node of the first bond (+120) of the
     /// star d node +544, the star, and then the star d nodes +528, +536, and +544, in that order. Slot 232 of the
@@ -407,12 +501,14 @@ impl<F: Application> System<F> {
     /// 2. [`Self::subdiagram_set_status`] with the status 10.
     /// 3. Each row from the head of the list +304 (the reverse order of the construction): if a row number that is
     ///    not negative is dependent in the dependence +200 (slot 3) or in the local dependence, slot 408
-    ///    ([`Self::row_set_overdefined`]).
+    ///    ([`Self::row_set_overdefined`]). The equation row of an e record gets
+    ///    [`Self::equation_row_set_overdefined`].
     /// 4. [`Self::propagate_overdef`] with the bond types 1 and 3.
-    /// 5. Each v record with the status 3 marks the row numbers of its row in the dependence +200
+    /// 5. Each v record (with the e records) with the status 3 marks the row numbers of its row in the dependence +200
     ///    (`DCM2_subdiagram_row_dependence::mark_dependent`, 0x948850). The record +52 of the port is −1 (no step
     ///    writes it), thus the row is the row of the record itself.
-    /// 6. The result is `true` if a member or a v record has the status 10. Then `set_status(1)`.
+    /// 6. The result is `true` if a member or a v record (with the e records) has the status 10. Then
+    ///    `set_status(1)`.
     ///
     /// # Panics
     ///
@@ -431,6 +527,13 @@ impl<F: Application> System<F> {
                 self.row_set_overdefined(s, row);
             }
         }
+        // The equation rows are in the row list at their positions. Each write of slot 408 is the status 3 with no
+        // callback, thus their sequence after the other rows changes no result.
+        for (i, &k) in s.nl_rows.iter().enumerate() {
+            if usize::try_from(k).is_ok_and(|k| !s.dependence.independent(k) || !local.base_independent(k)) {
+                self.equation_row_set_overdefined(s, s.equations[i]);
+            }
+        }
         self.propagate_overdef(s, CONCENTRIC_BONDS);
         self.propagate_overdef(s, PARALLEL_BONDS);
         for (i, v) in s.v.iter().enumerate() {
@@ -443,8 +546,18 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        // The e records are in the v array (+72) of the original, each with its equation row.
+        let k = status_slot(self.globals.apply_state.0);
+        for (i, &e) in s.equations.iter().enumerate() {
+            if self.e_nodes[e].s_status[k] == OVER_DEFINED
+                && let Some(number) = s.nl_rows.get(i).and_then(|&n| usize::try_from(n).ok())
+            {
+                s.dependence.mark_dependent(number);
+            }
+        }
         let open = s.g.iter().any(|r| self.s_status(r.node) == NOT_CHANGED)
-            || s.v.iter().any(|v| self.node_status(v.node) == NOT_CHANGED);
+            || s.v.iter().any(|v| self.node_status(v.node) == NOT_CHANGED)
+            || s.equations.iter().any(|&e| self.e_nodes[e].s_status[k] == NOT_CHANGED);
         self.subdiagram_set_status(s, UNRESOLVED);
         open
     }
@@ -519,6 +632,35 @@ mod tests {
         // The concentric 15 has the property bit 1, and the tangent 10 has not.
         assert_ne!(s.d_nodes[d[3]].properties & 1 << CONCENTRIC_BONDS, 0);
         assert_eq!(s.d_nodes[d[0]].properties & 1 << CONCENTRIC_BONDS, 0);
+    }
+
+    /// `set_overdefined` of an equation row (0x6d1dd0) gives the status 3 to the e node and to each variable of its
+    /// terms that is a member, as `gdb` measured in `store_part_od_set` of the CAD seeds 5880, 14589, 9306, and 7858
+    /// (the statuses 10 become 3). A free variable has no v node, thus no other node changes. A variable that is not
+    /// a member keeps its status.
+    #[test]
+    fn set_overdefined_of_an_equation_row_marks_the_e_node_and_its_member_variables() {
+        let (mut s, mut sub, _) = circle_2_alone();
+        s.app.variables.borrow_mut().extend([(97, 1.0), (98, 2.0)]);
+        s.app.equations.insert(96, (0, 0.0));
+        s.app.coefficients.extend([(95, 1.0), (94, 1.0)]);
+        let member = s.add_free_variable(dcm_types::AppPtr::from_addr(97));
+        let other = s.add_free_variable(dcm_types::AppPtr::from_addr(98));
+        let e = s
+            .add_equation(dcm_types::AppPtr::from_addr(96))
+            .expect("a linear equation");
+        assert_eq!(s.add_term(dcm_types::AppPtr::from_addr(95), e, member), 1);
+        assert_eq!(s.add_term(dcm_types::AppPtr::from_addr(94), e, other), 1);
+        sub.g.push(NumericG::new(member));
+        for g in [member, other] {
+            s.set_node_status(g, NOT_CHANGED);
+        }
+        s.set_e_status(e, NOT_CHANGED);
+        s.equation_row_set_overdefined(&sub, e);
+        let k = status_slot(s.globals.apply_state.0);
+        assert_eq!(s.e_nodes[e].s_status[k], OVER_DEFINED);
+        assert_eq!((s.s_status(member), s.s_status(other)), (OVER_DEFINED, NOT_CHANGED));
+        assert!(s.variable_v(member).is_none());
     }
 
     /// A record +60 (the port field `children`) that is not 0 gives the node of the member `p − 1` or of the fixed
