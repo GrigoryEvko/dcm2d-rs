@@ -96,7 +96,8 @@ impl<F: Application> System<F> {
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
     /// TANGENT (7), SYMMETRIC (9), EQUAL_RADIUS (12), EQUAL_DISTANCE (13), MIDPOINT (14), DEPENDENCE (15), PATTERNED_2D
-    /// (26) of two points, PARAMETER_VALUE (46), and PATT2D_EQ_LINK (63).
+    /// (26) of two points, the pattern d node of a pattern star (42, [`Self::pattern_star_satisfied`]),
+    /// PARAMETER_VALUE (46), and PATT2D_EQ_LINK (63).
     ///
     /// The port does not measure a PATTERNED (16): it needs `DCM2_geometries_patterned` (task S.3).
     ///
@@ -107,7 +108,7 @@ impl<F: Application> System<F> {
     pub fn d_satisfied_measure(&self, d: Id<DNode>) -> SatisfiedMeasure {
         let kind = self.d_nodes[d].kind.0;
         match kind {
-            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 26 | 46 | 63 => SatisfiedMeasure::Measured,
+            0 | 1 | 2 | 4 | 5 | 6 | 7 | 9 | 12 | 13 | 14 | 15 | 26 | 42 | 46 | 63 => SatisfiedMeasure::Measured,
             16 => SatisfiedMeasure::NotMeasured,
             _ => panic!("satisfied (slot 107, 0x40f150) of the d node type {kind} comes with task S.3"),
         }
@@ -182,6 +183,14 @@ impl<F: Application> System<F> {
                     node.kind.0
                 );
                 return true;
+            }
+            42 => {
+                // The case 42 (decompiled line 1565) is in the first switch: the option, a2, and a3 have no effect.
+                assert!(
+                    node.equal.is_none(),
+                    "satisfied (0x40f150) of a pattern d node with a handler at +288 comes with task S.3"
+                );
+                return self.pattern_star_satisfied(d);
             }
             _ => {}
         }
