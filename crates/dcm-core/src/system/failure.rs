@@ -211,8 +211,12 @@ impl<F: Application> System<F> {
     /// 4. Slot 70 on the set of each split child (`child`, 0x9b2ea0, and `my_set`). The split data (+112) of a node of
     ///    the slice is null, thus the node has no child.
     ///
-    /// Slot 70 of a resolved set with `s` that is not 16 is [`Self::set_set_not_consistent`] (0x930f50).
+    /// Slot 70 of a resolved set with `s` that is not 16 is [`Self::set_set_not_consistent`] (0x930f50). Slot 70 of
+    /// a variable g node is `DCM2_variable_g_node::set_not_consistent` (0x9306a0, `variable_g_set_not_consistent`).
     pub fn set_not_consistent(&mut self, g: Id<GNode>, s: i32) -> i32 {
+        if self.is_variable_g(g) {
+            return self.variable_g_set_not_consistent(g, s);
+        }
         if self.g_nodes[g].set.is_some() && s != FIND_STATUS {
             return self.set_set_not_consistent(g, s);
         }
