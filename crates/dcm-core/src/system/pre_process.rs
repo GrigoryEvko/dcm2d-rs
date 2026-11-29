@@ -11,7 +11,7 @@ use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, FixedState, GNode};
+use super::nodes::{DNode, FixedState, GNode, RNode};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -495,25 +495,74 @@ impl<F: Application> System<F> {
 
     /// `passify_unusable_radii(list)` (0x62ec60) on the radius list of the partition. O(r) for r r nodes.
     ///
-    /// For each active r node with no variable (+128) and no equal size: the circle has no set. A free circle
-    /// (`global_fixed_state` 2) does not change. For a fixed or frozen circle, the original passifies the radius bond
-    /// and calls `DCM2_r_node::set_unusable_status` (0x943040), or writes `NOT_RESOLVABLE` for a lock.
+    /// The walk goes from the head. An r node with a passive radius bond (+52 = 1) does not change. A port r node has
+    /// no variable (+128) and no equal size (slot 77), and its geometry has no set (`my_set`). Then:
+    ///
+    /// - A free geometry (`global_fixed_state` 2) does not change.
+    /// - A geometry that a lock fixes (`fixing_by_lock(true)`) with `exciting(false)` (slot 144) of the r node gets the
+    ///   status 2 on the r node and on the geometry (slot 29).
+    /// - Else an r node that is not a lock r node (slot 153, `lock_r_node`, gives null) gets `DCM2_hr_node::passify`
+    ///   of its radius bond and [`Self::set_r_unusable_status`].
     ///
     /// # Panics
     ///
-    /// For an r node of a circle that is not free: the port keeps no passive state of a radius bond (task L.3).
-    pub fn passify_unusable_radii(&self, p: Id<Partition>) {
+    /// For a geometry that a lock fixes (the lock statuses and slot 107 of `exciting(false)`, task L.3), and for the
+    /// panics of [`Self::set_r_unusable_status`].
+    pub fn passify_unusable_radii(&mut self, p: Id<Partition>) {
         let Some(list) = self.partitions[p].radii else {
             return;
         };
         for r in nodes_of(&self.r_nodes, &self.r_lists, list) {
-            let g = self.r_nodes[r].g_node;
-            let node = &self.g_nodes[g];
-            let free = node.flags_492 & 8 != 0 || node.fixed == FixedState::FREE;
-            if !free {
-                not_in_slice("passify_unusable_radii of a radius of a fixed circle", 0x62_ec60, "L.3");
+            let h = self.r_nodes[r].bond;
+            if self.radius_bonds[h].passive {
+                continue;
+            }
+            let g = self.radius_bonds[h].g_node;
+            if self.global_fixed_state(g) == 2 {
+                continue;
+            }
+            if self.fixing_by_lock(g) {
+                not_in_slice(
+                    "passify_unusable_radii of a geometry that a lock fixes",
+                    0x62_ec60,
+                    "L.3",
+                );
+            }
+            if self.r_nodes[r].lock.is_none() {
+                self.passify_radius_bond(h);
+                self.set_r_unusable_status(r);
             }
         }
+    }
+
+    /// `DCM2_r_node::set_unusable_status()` (0x943040) with option 1000570 off, for a geometry with no set that no
+    /// lock fixes: slot 29 `set_status(s)` of the r node with s = 15 for a free geometry (`global_fixed_state` 2) and
+    /// s = 4 (`BETWEEN_FIXED`) for each other geometry. O(1).
+    ///
+    /// The original also sets the bit 0x40 of +228. The port has no reader of that bit of an r node, thus it keeps no
+    /// field for it.
+    ///
+    /// # Panics
+    ///
+    /// With option 1000570 on (the statuses of the view model mode 5), and for a geometry that a lock fixes (the
+    /// status 15): task L.3.
+    pub fn set_r_unusable_status(&mut self, r: Id<RNode>) {
+        assert!(
+            !self.globals.options.flag(UNUSABLE_STATUS_OPTION),
+            "DCM2_r_node::set_unusable_status (0x943040) with option 1000570 comes with task L.3"
+        );
+        let g = self.r_nodes[r].g_node;
+        assert!(
+            !self.fixing_by_lock(g),
+            "DCM2_r_node::set_unusable_status (0x943040) of a geometry that a lock fixes comes with task L.3"
+        );
+        let status = if self.global_fixed_state(g) == 2 {
+            NodeStatus::Redundant
+        } else {
+            NodeStatus::BetweenFixed
+        };
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = status as i32;
     }
 
     /// `DCM2_idimension_system::mark_unresolvable_identities(unknown_list)` (0x643d60) with no drag. O(n + b).
@@ -1122,17 +1171,25 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a radius of a fixed circle")]
-    fn a_radius_of_a_fixed_circle_stops() {
+    fn the_radius_of_a_fixed_circle_becomes_passive_and_between_fixed() {
         let mut app = TestApp::default();
         app.shapes.insert(1, Shape::Circle([0.0, 0.0], 1.0));
         app.dimensions.insert(10, (DType::Radius, 2.0));
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let c = s.add_g(AppPtr::from_addr(1)).expect("a circle");
-        s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
         let main = s.main;
+        let h = s.r_nodes[r].bond;
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let before = s.r_nodes[r].s_status[k];
+        // A free circle does not change.
         s.passify_unusable_radii(main);
+        assert!(!s.radius_bonds[h].passive);
+        assert_eq!(s.r_nodes[r].s_status[k], before);
         s.fix(c);
         s.passify_unusable_radii(main);
+        assert!(s.radius_bonds[h].passive);
+        assert_eq!(s.g_nodes[c].radius_bond_counts.0[0], 0);
+        assert_eq!(s.r_nodes[r].s_status[k], NodeStatus::BetweenFixed as i32);
     }
 }
