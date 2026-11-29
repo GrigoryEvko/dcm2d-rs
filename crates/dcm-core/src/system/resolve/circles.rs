@@ -97,12 +97,8 @@ impl<F: Application> System<F> {
     /// 3. If E(o3, o1) with no w1 and no w3: 0 if `circle_resolvable_to_2_equivalent(h3, h1)` is `false`. Else 0 if
     ///    w1, w2, and w3 are all set.
     /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0, [`Self::unresolvable_circle`]) is `true`.
-    /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond: the walk of the pairs at
-    ///    0x9160c3. Each pair (i, j) with i < j of bonds to two lines L1 and L2 reads the COINCIDENT bonds of L1. A
-    ///    point partner P of such a bond with more than two COINCIDENT bonds, one into the identity class (+144) of
-    ///    `g` and one into the class of L2, gives the result 5. From reading, a stack with one line or no line gives
-    ///    no pair, thus no act. Measured with `gdb` in `x2_comsol_circles` (abort 4295): the circle has a TANGENT to
-    ///    a circle and a TANGENT to a line.
+    /// 5. 5 if [`Self::tangent_lines_share_a_point`] (the walk of the tangent lines at 0x9160c3). Measured with `gdb`
+    ///    in `x2_comsol_circles` (abort 4295): the circle has a TANGENT to a circle and a TANGENT to a line.
     /// 6. Then [`Self::circle_three_tail`].
     ///
     /// The original also calls `constrained_to` (0x5e7860) for the pairs (o1, o2), (o2, o3), and (o3, o1) here. These
@@ -115,7 +111,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
+    /// As [`Self::unresolvable_circle`].
     pub(super) fn circle_three_level(&mut self, g: Id<GNode>, e: [super::End; 3], want: bool) -> i32 {
         let h = e.map(|x| self.stack_bond(x));
         let w = h.map(|x| self.would_be_to_circle_centre(x, g));
@@ -140,16 +136,50 @@ impl<F: Application> System<F> {
         if self.unresolvable_circle(g, h) {
             return 0;
         }
-        let tangents = self.active_stack(g, ConstraintKind::TANGENT);
-        let lines = tangents
-            .iter()
-            .filter(|&&t| self.geometry(self.other_node(t)).kind == GeometryKind::LINE)
-            .count();
-        assert!(
-            tangents.len() <= 1 || lines <= 1,
-            "the walk of the tangent lines of resolve_level with k = 3 for a circle (0x9160c3) comes with task K.5"
-        );
+        if self.tangent_lines_share_a_point(g) {
+            return 5;
+        }
         self.circle_three_tail(g, o, want)
+    }
+
+    /// The walk of the tangent lines of `resolve_level` with k = 3 for the circle `g` (0x9160c3, decompiled lines
+    /// 1559 thru 1671). O(t²·c·p) in the TANGENT bonds of `g`, the COINCIDENT bonds of a line, and those of a point.
+    ///
+    /// The TANGENT stack of `g` (`store_all_active(7)`, [`Self::active_stack`]) must have more than one bond. Each
+    /// pair (i, j) with i < j in the read order of the stack, whose partners L1 and L2 are lines, reads the
+    /// COINCIDENT stack of L1. The result is `true` for a point partner P of that stack whose COINCIDENT stack has
+    /// more than two bonds, with a partner in the identity class (+144, more than 0) of `g` and a partner in the
+    /// class of L2. The original looks for the second partner again after each first partner, thus the sequence of
+    /// the two searches does not change the result.
+    fn tangent_lines_share_a_point(&self, g: Id<GNode>) -> bool {
+        let tangents = self.active_stack(g, ConstraintKind::TANGENT);
+        if tangents.len() <= 1 {
+            return false;
+        }
+        let is_line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+        let partners: Vec<_> = tangents.iter().map(|&t| self.other_node(t)).collect();
+        let in_class = |stack: &[Id<Bond>], class: i32| {
+            class > 0
+                && stack
+                    .iter()
+                    .any(|&h| self.g_nodes[self.other_node(h)].identity_class == class)
+        };
+        let shared = |l1: Id<GNode>, l2: Id<GNode>| {
+            self.active_stack(l1, ConstraintKind::COINCIDENT).into_iter().any(|c| {
+                let p = self.other_node(c);
+                if self.geometry(p).kind != GeometryKind::POINT {
+                    return false;
+                }
+                let points = self.active_stack(p, ConstraintKind::COINCIDENT);
+                points.len() > 2
+                    && in_class(&points, self.g_nodes[g].identity_class)
+                    && in_class(&points, self.g_nodes[l2].identity_class)
+            })
+        };
+        partners
+            .iter()
+            .enumerate()
+            .any(|(i, &l1)| is_line(l1) && partners[i + 1..].iter().any(|&l2| is_line(l2) && shared(l1, l2)))
     }
 
     /// The end of the path k = 3 of `resolve_level` for the circle `g` after the TANGENT stack (0x915524 thru
@@ -729,9 +759,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type 2")]
-    fn update_ambiguous_roots_needs_the_root_of_three_bonds() {
+    fn update_ambiguous_roots_takes_the_root_of_three_bonds() {
         let (mut s, c) = circle_with_bonds(3);
+        let bonds = s.active_bonds(c);
+        let h = [bonds[0], bonds[1], bonds[2]];
+        assert!(s.a_variable_circle(c));
+        // The three points are on one line, thus DCM2_variable_circle_set_g_g_g_root finds no root.
+        assert_eq!(s.g_g_g_g_root_keep(h, None), -1);
         s.g_nodes[c].root_number = 0x201;
         s.update_ambiguous_roots(c);
     }
