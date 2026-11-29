@@ -298,3 +298,45 @@ fn the_root_of_one_support_measures_the_side_of_the_axis() {
     assert_eq!(s.sym_pair_g_root(star, h), 0);
     assert_eq!(s.d_nodes[distance].data.root(1), 2, "the point 1 is on the other side");
 }
+
+/// The point 1 with two symmetry stars: to the point 2 about the fixed line 3, and to the point 4 about the fixed
+/// line 5. The result is the system, the five g nodes, and the two stars.
+fn two_star_system() -> (System<TestApp>, Vec<Id<GNode>>, [Id<GNode>; 2]) {
+    let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+    s.app.shapes.insert(1, Shape::Point([0.5, 1.0]));
+    s.app.shapes.insert(2, Shape::Point([0.5, -1.0]));
+    s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+    s.app.shapes.insert(4, Shape::Point([-0.5, 1.0]));
+    s.app.shapes.insert(5, Shape::Line([0.0, 0.0], [0.0, 1.0]));
+    s.app.dimensions.insert(11, (DType::Symmetric, 0.0));
+    s.app.dimensions.insert(12, (DType::Symmetric, 0.0));
+    let g: Vec<_> = (1..=5).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+    let first = s.add_d3(AppPtr::from_addr(11), g[0], g[1], g[2]).expect("a symmetry");
+    let second = s.add_d3(AppPtr::from_addr(12), g[0], g[3], g[4]).expect("a symmetry");
+    s.fix(g[2]);
+    s.fix(g[4]);
+    let stars = [first, second].map(|d| {
+        s.prepare_symmetric_for_resolve(d, true);
+        s.d_nodes[d].star.expect("the star")
+    });
+    (s, g, stars)
+}
+
+/// The walk of the star partners in `star_set_resolvable` (0x921840): the point 1 has two ladder bonds, thus no end.
+/// The walk goes to the partners of the active stars, and a partner with one ladder bond is the end.
+#[test]
+fn the_walk_of_the_star_partners_finds_the_end_of_the_chain() {
+    let (mut s, g, stars) = two_star_system();
+    let (along, kind) = s.ladder_types(g[0]);
+    let end = s.end_of_chain(g[0], along, kind);
+    assert!(end == Some(g[1]) || end == Some(g[3]), "an end is a partner: {end:?}");
+    // A passive bond of a star d node makes the star not active: its partner is not in the walk.
+    let d = s.star_d_nodes(stars[1])[2];
+    let h = s.d_nodes[d].bonds[0];
+    s.passify_bond(h);
+    assert_eq!(s.end_of_chain(g[0], along, kind), Some(g[1]));
+    let d = s.star_d_nodes(stars[0])[2];
+    let h = s.d_nodes[d].bonds[0];
+    s.passify_bond(h);
+    assert_eq!(s.end_of_chain(g[0], along, kind), None, "no active star");
+}
