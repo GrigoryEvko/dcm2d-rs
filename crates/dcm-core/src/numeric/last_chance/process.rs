@@ -20,7 +20,7 @@ use super::dependants::{LcFlags, LcStacks};
 use super::not_ported;
 use crate::model::arena::Id;
 use crate::system::System;
-use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::nodes::{DNode, GNode, RNode, VNode};
 
 /// The geometry type 10: `process` does not keep a d node inside one set of this type
 const SET_TYPE_10: i32 = 10;
@@ -33,8 +33,8 @@ const PARAMETER_VALUE: i32 = 46;
 pub struct LcRecords {
     /// The g nodes of the records +56 (`numericg`, the stack `a6`)
     pub g: Vec<Id<GNode>>,
-    /// The v nodes of the records +72 (`numericv`, the stack `a7`)
-    pub v: Vec<Id<DNode>>,
+    /// The v nodes of the records +72 (`numericv`, the stack `a7`): d nodes and r nodes
+    pub v: Vec<VNode>,
     /// The fixed supports of the records +88 (the stack `a8`)
     pub fixed: Vec<Id<GNode>>,
 }
@@ -46,7 +46,7 @@ impl<F: Application> System<F> {
     /// 1. Each g node from the top with no set (`my_set`) goes onto the new g stack, and each fixed support from the
     ///    top goes onto the new fixed stack.
     /// 2. The flags `gflag` (the fixed supports and the g nodes) and `gsflag` (the g nodes). Only the branch of a
-    ///    renormalised r node reads `gflag`, and the v stack of the port has no r node.
+    ///    renormalised r node reads `gflag` ([`Self::lc_process_keeps_r`]).
     /// 3. Each v node from the top goes onto the new v stack, except: a d node that does not define its equal size,
     ///    whose two ends are in the same set of the type 10; a d node with a variable that has no flag A; an
     ///    internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) with no end in `gsflag`;
@@ -68,9 +68,13 @@ impl<F: Application> System<F> {
         out.g
             .extend(input.g.iter().rev().copied().filter(|&g| self.my_set(g).is_none()));
         out.fixed.extend(input.fixed.iter().rev().copied());
-        for &d in input.v.iter().rev() {
-            if self.lc_process_keeps(d, flags) {
-                out.v.push(d);
+        for &v in input.v.iter().rev() {
+            let keep = match v {
+                VNode::D(d) => self.lc_process_keeps(d, flags),
+                VNode::R(r) => self.lc_process_keeps_r(r, flags),
+            };
+            if keep {
+                out.v.push(v);
             }
         }
         let ends = |d: Id<DNode>| self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
@@ -125,6 +129,34 @@ impl<F: Application> System<F> {
             not_ported(
                 "process of a d node whose replacement has the flag A",
                 0x67_a875,
+                "N.6 (part b)",
+            );
+        }
+        true
+    }
+
+    /// The tests of step 3 of [`Self::lc_process`] for the r node `r` of the v stack: `true` if `r` goes onto the new
+    /// v stack. O(1).
+    ///
+    /// Slot 65 (`actual_d_node`) of an r node gives null, thus only the variable test and slot 7 apply. Slot 7
+    /// (`an_r_node`, 0xb85550) gives `true`, and slot 82 (`renormalised`) of `actual_r_node` (slot 67, the node
+    /// itself) gives 0 for `DCM2_r_node`, `DCM2_lock_r_node`, and `DCM2_directed_r_node` (0x93dd40). Thus such an
+    /// r node goes onto the stack.
+    ///
+    /// # Panics
+    ///
+    /// For a `DCM2_renormalise_r_node` (slot 82 is 0x93dec0, which gives 1): the tests of `gflag` with slot 62 of
+    /// the g node of the bond, slot 163 (+1304), and slot 160 (+1280) come with task N.6, part b.
+    fn lc_process_keeps_r(&self, r: Id<RNode>, flags: &LcFlags) -> bool {
+        if let Some(variable) = self.v_variable_g(VNode::R(r))
+            && !flags.a_g.contains(&variable)
+        {
+            return false;
+        }
+        if self.r_nodes[r].renormalise.is_some() {
+            not_ported(
+                "process of a DCM2_renormalise_r_node (the flag gflag)",
+                0x67_a7a0,
                 "N.6 (part b)",
             );
         }

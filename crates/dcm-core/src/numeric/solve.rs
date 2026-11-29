@@ -1097,16 +1097,32 @@ impl<F: Application> System<F> {
     ///
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
-    /// ([`Self::variable_bounds`]). Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
+    /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
+    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. A circle and an ellipse go
+    /// to [`Self::radius_bounds`]. The types 11 and 13 share one case of the two functions (slot 287,
+    /// `t_value_g_node`). The slot of a variable g node is the base `DCM2_g_node::t_value_g_node` (0x270bf0), which
+    /// gives null: thus a variable has no bound, and the type is not 7, thus slot 117
+    /// (`any_kind_of_anisotropically_scalable_set`) asks nothing more. The type 12 has no case, thus no bound. Then,
+    /// in the two modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for the panics of [`Self::variable_bounds`].
+    /// Without `skip`, for a member of the types 7, 8, 9, 11, or 27, or of the type 13 that is not a variable g node,
+    /// and for the panics of [`Self::radius_bounds`].
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
+        assert!(
+            skip || s.g.iter().all(|r| match self.geometry(r.node).kind.0 {
+                7 | 8 | 9 | 11 | 27 => false,
+                13 => self.is_variable_g(r.node),
+                _ => true,
+            }),
+            "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
+        );
         if !skip {
-            self.variable_bounds(s);
+            self.radius_bounds(s);
         }
         // Slot 328 of each row, from the head (LABEL_26): a singular tangent row and a parametric row can ask for new
         // residuals.
@@ -1122,47 +1138,36 @@ impl<F: Application> System<F> {
         again
     }
 
-    /// The bound tests of `post_iteration_check` (0x75d8a0, the decompiled lines 56 to 140) for each member with no
-    /// parent (+60). O(n) in the members.
+    /// The bound tests of `post_iteration_check` (0x75d8a0) for the circle (type 2) and ellipse members. O(n) in the
+    /// members.
     ///
-    /// For each free component c (`fixed_type` 0) of the `n_freedoms` components, `variable_has_minimum` (0x75cf20)
-    /// and `variable_has_maximum` (0x75d750) give the bounds. The two functions give 0 for each type other than 2, 3,
-    /// 7, 8, 9, 11, 13, and 27:
-    ///
-    /// - The radius of a circle (type 2, the component 2) and the radii of an ellipse (type 3, the components 3 and 4)
-    ///   have a minimum with the flag set. If (L + L)·1.1 is more than the radius (`comisd` with `ja`, thus a NaN
-    ///   radius goes on), a circle with the byte +68 clear goes to `DCM2_invert_circle` (0x4614b0). Else the
-    ///   component gets the fixed type 4, and the last chance object of slot 3 records it.
-    /// - A variable g node (type 13): slot 287 (`t_value_g_node`, 0x270bf0) gives null in the two functions, thus it
-    ///   has no bound. Then the type is not 7, and slot 117 (`any_kind_of_anisotropically_scalable_set`) asks nothing
-    ///   more, because the two bounds are 0.
+    /// For each record with no children (+60), from the record 0, and each free component from 0: the radius of a
+    /// circle (the component 2) and the radii of an ellipse (the components 3 and 4) have a minimum with the flag set
+    /// (`variable_has_minimum`). Thus a circle radius asks `allow_zero_radius` (slot 472) at this point, which can call
+    /// the frustum function `circle_allow_zero_radius`. A free radius less than (L + L)·1.1 (`comisd` with `ja`) goes
+    /// to `DCM2_invert_circle(g, 0)` (a circle with the record byte +68 clear), or gets the fixed type 4
+    /// (`set_fixed`), and the last chance object of slot 3 records it. The other components have no bound, and
+    /// `variable_has_maximum` gives 0 for the two types.
     ///
     /// # Panics
     ///
-    /// For a radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed(c, 4)` with `removed_components`,
-    /// task N.3), and for the types 7, 8, 9, 11, and 27.
-    pub fn variable_bounds(&self, s: &Subdiagram) {
+    /// For a free radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed`, task N.3).
+    pub fn radius_bounds(&self, s: &Subdiagram) {
         let l = self.globals.resolutions.linear;
         let bound = (l + l) * 1.1;
         for r in &s.g {
-            let kind = self.geometry(r.node).kind.0;
-            if r.children != 0 || !matches!(kind, 2 | 3 | 7 | 8 | 9 | 11 | 13 | 27) {
+            if r.children != 0 || !matches!(self.geometry(r.node).kind.0, 2 | 3) {
                 continue;
             }
-            assert!(
-                matches!(kind, 2 | 3 | 13),
-                "the variable bounds of post_iteration_check (0x75d8a0) of the type {kind} are not in the slice"
-            );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
-                if crate::numeric::scaling::fixed_type(r, c) != 0 {
+                if r.fixed[c] != 0 {
                     continue;
                 }
                 if let Some((value, _)) = self.variable_has_minimum(r.node, c) {
-                    // `comisd` of the bound with the value: the component is at its bound if the bound is more.
                     assert!(
                         branch::jbe(bound, value),
-                        "DCM2_invert_circle and set_fixed (4) of a radius of the type {kind} in post_iteration_check \
-                         (0x75d8a0) come with task N.3"
+                        "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0) comes with \
+                         task N.3"
                     );
                 }
             }

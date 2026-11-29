@@ -247,6 +247,7 @@ impl<F: Application> System<F> {
                     scalability: spline.scalability,
                     best_code: self.globals.use_best_code,
                     linear: self.globals.resolutions.linear,
+                    accuracy: self.globals.linear_accuracy,
                 }),
         }
     }

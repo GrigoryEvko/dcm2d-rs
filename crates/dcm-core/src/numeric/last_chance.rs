@@ -40,7 +40,7 @@ use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
 use crate::system::{Partition, System};
 
 /// The node status `RESOLVED` (11)
@@ -53,6 +53,10 @@ const RESOLVED_SET: i32 = 23;
 const COST_LIMIT: i32 = 2_000_000;
 /// The geometry type 2 (a circle): `constrain_circle_radii` reads only such nodes
 const CIRCLE: i32 = 2;
+/// The geometry type 12, which `constrain_circle_radii` reads as a circle
+const TYPE_12: i32 = 12;
+/// The geometry type 10 of a set: a split child in such a set stops `constrain_circle_radii`
+const SET_TYPE_10: i32 = 10;
 /// The geometry type 22 (a chain, `DCM2_chain_g_node`): `collect` sets the stop byte of the result for it
 const CHAIN: i32 = 22;
 /// Bit 0 of the d node flag word +296: the d node is an identity (`set_flag_on_identicals`, 0x5efc50)
@@ -99,8 +103,8 @@ pub struct LastChance {
     pub members: Vec<Id<GNode>>,
     /// The fixed supports (the stack +4744)
     pub fixed: Vec<Id<GNode>>,
-    /// The d nodes (the stack +5800)
-    pub dimensions: Vec<Id<DNode>>,
+    /// The v nodes (the stack +5800): the d nodes that are not renormalised, and the r nodes of the radius bonds
+    pub dimensions: Vec<VNode>,
     /// The renormalised d nodes (the stack +6856): `DCM2_v_node::lc_stack_as_support` (0x66d580) pushes slot 65
     /// (`actual_d_node`) of a renormalised d node there, not onto the stack +5800
     pub renormalised: Vec<Id<DNode>>,
@@ -156,6 +160,11 @@ pub struct LastChance {
     /// the subdiagram does not solve, and that `DCM2_lc_sub_dependants::compute` (0x673760) computes after the
     /// solve. Each node of the stack has the flag +1056 of the object, and no other node has it.
     pub sub_dependants: Vec<Id<GNode>>,
+    /// The r nodes with the flag of the auto-reset flag +17416
+    pub flagged_r: Vec<Id<RNode>>,
+    /// The g nodes with the auto-reset flag +19600: `compute` (0x678490) gives it to the two ends of a d node of the
+    /// type 7 whose circle root changes. `lc_modify_transforms` reads its bits (+19608).
+    pub circle_roots: Vec<Id<GNode>>,
 }
 
 impl LastChance {
@@ -189,6 +198,8 @@ impl LastChance {
             flag_21769: false,
             flag_21770: false,
             sub_dependants: Vec::new(),
+            flagged_r: Vec::new(),
+            circle_roots: Vec::new(),
         }
     }
 
@@ -221,10 +232,14 @@ pub(super) trait SupportArg {
     fn flag_g(&mut self, g: Id<GNode>);
     /// The flag (+0) on `d`
     fn flag_d(&mut self, d: Id<DNode>);
+    /// `true` if `r` has the flag (+0)
+    fn r_flagged(&self, r: Id<RNode>) -> bool;
+    /// The flag (+0) on `r`
+    fn flag_r(&mut self, r: Id<RNode>);
     /// A push onto the stack of the members (+8)
     fn push_member(&mut self, g: Id<GNode>);
-    /// A push onto the stack of the d nodes (+16)
-    fn push_dimension(&mut self, d: Id<DNode>);
+    /// A push onto the stack of the v nodes (+16)
+    fn push_dimension(&mut self, v: VNode);
     /// A push onto the stack of the renormalised d nodes (+24)
     fn push_renormalised(&mut self, d: Id<DNode>);
     /// A push onto the stack of the fixed supports (+32), and the byte at the pointer +64 with `af`
@@ -251,11 +266,17 @@ impl SupportArg for LastChance {
     fn flag_d(&mut self, d: Id<DNode>) {
         self.flagged_d.push(d);
     }
+    fn r_flagged(&self, r: Id<RNode>) -> bool {
+        self.flagged_r.contains(&r)
+    }
+    fn flag_r(&mut self, r: Id<RNode>) {
+        self.flagged_r.push(r);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.members.push(g);
     }
-    fn push_dimension(&mut self, d: Id<DNode>) {
-        self.dimensions.push(d);
+    fn push_dimension(&mut self, v: VNode) {
+        self.dimensions.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
         self.renormalised.push(d);
@@ -301,11 +322,17 @@ impl SupportArg for FixedSupportArg<'_> {
     fn flag_d(&mut self, d: Id<DNode>) {
         self.flags.a_d.insert(d);
     }
+    fn r_flagged(&self, r: Id<RNode>) -> bool {
+        self.flags.a_r.contains(&r)
+    }
+    fn flag_r(&mut self, r: Id<RNode>) {
+        self.flags.a_r.insert(r);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.stacks.g.push(g);
     }
-    fn push_dimension(&mut self, d: Id<DNode>) {
-        self.stacks.v.push(d);
+    fn push_dimension(&mut self, v: VNode) {
+        self.stacks.v.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
         self.stacks.d.push(d);
@@ -705,30 +732,124 @@ impl<F: Application> System<F> {
     fn lc_initialise_arrays(lc: &mut LastChance, records: &LcRecords) {
         let s = &mut lc.sub;
         s.g = records.g.iter().rev().map(|&g| NumericG::new(g)).collect();
-        s.v = (records.v.iter().rev()).map(|&d| NumericV::new(VNode::D(d))).collect();
+        s.v = records.v.iter().rev().map(|&v| NumericV::new(v)).collect();
         s.fixed = records.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
     }
 
-    /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. O(n) in the
-    /// items.
+    /// `DCM2_last_chance_subdiag::constrain_circle_radii(g, v)` (0x67af30) for the g stack of `collect`. The result
+    /// is `true` if the function adds a radius to the one circle of the stack whose radius is free. O(n·b) in the
+    /// items and the bonds of the circles.
     ///
-    /// The function reads only the circles of the type 2 of the g stack (the type 12 goes to the next item). With no
-    /// such circle, the result is `false` and nothing changes. Measured with `gdb` in `x2_comsol_polygon` (step 633):
-    /// the stack has no circle, and the result is 0.
+    /// For each node of the g stack from the top, a circle (the types 2 and 12) is a candidate, unless one of these
+    /// tests gives `true`, in this sequence:
+    ///
+    /// 1. The list of the radius bonds (+176) has a node (`DCM2_node_list::node_count`, 0x7308e0, which counts the
+    ///    active and the passive bonds).
+    /// 2. `my_set` gives a set.
+    /// 3. The fixed state (+140) is 0 (fixed by the application).
+    /// 4. The type is 12.
+    /// 5. Slot 115 (`centre_only`, 0x35cfb0 for each g node class, read from the vtables of the file).
+    /// 6. `effectively_fixed_radius(g, true)` ([`Self::effectively_fixed_radius`]).
+    ///
+    /// A candidate with a split child (`child(i)` from the index 0) in a set of the type 10 gives `false`. A second
+    /// candidate also gives `false`. With no candidate, the result is `false`.
+    ///
+    /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the stack has no circle, and the result is 0.
     ///
     /// # Panics
     ///
-    /// For a circle of the type 2 on the g stack: the tests of its radius (slot 115, `effectively_fixed_radius`) and
-    /// the radius constraint of the subdiagram come with task N.6, part b.
+    /// For one candidate: the radius of the candidate (geometry slot 54, or the copy geometry with the inverse
+    /// transform), the new `DCM2_r_node` of the type 3 (+3672) with its readout, and its push onto the v stack come
+    /// with task N.6, part b.
     fn lc_constrain_circle_radii(&self, stacks: &LcStacks) -> bool {
-        if stacks.g.iter().any(|&g| self.geometry(g).kind.0 == CIRCLE) {
+        let mut candidate = None;
+        for &g in stacks.g.iter().rev() {
+            let kind = self.geometry(g).kind.0;
+            if kind != CIRCLE && kind != TYPE_12 {
+                continue;
+            }
+            let node = &self.g_nodes[g];
+            let has_radius = node
+                .radius_bonds
+                .is_some_and(|list| !nodes_of(&self.radius_bonds, &self.radius_bond_lists, list).is_empty());
+            let skip = has_radius
+                || self.my_set(g).is_some()
+                || node.fixed == FixedState::FIXED
+                || kind == TYPE_12
+                || self.centre_only(g)
+                || self.effectively_fixed_radius(g, true);
+            if skip {
+                continue;
+            }
+            let children = self.split_nodes.children.get(&g).map_or(&[][..], Vec::as_slice);
+            let in_set_10 = |c: &Id<GNode>| {
+                self.my_set(*c)
+                    .is_some_and(|set| self.geometry(set).kind.0 == SET_TYPE_10)
+            };
+            if children.iter().any(in_set_10) || candidate.is_some() {
+                return false;
+            }
+            candidate = Some(g);
+        }
+        if candidate.is_some() {
             not_ported(
-                "DCM2_last_chance_subdiag::constrain_circle_radii of a circle",
-                0x67_af30,
+                "the radius r node of DCM2_last_chance_subdiag::constrain_circle_radii",
+                0x67_af9c,
                 "N.6 (part b)",
             );
         }
         false
+    }
+
+    /// `DCM2_g_node_util::effectively_fixed_radius(g, equal)` (0x6058b0): `true` if the radius of the circle `g` is
+    /// fixed by a radius of its own or of a related circle. O(b·r) in the bonds and the radius bonds.
+    ///
+    /// 1. An r node of the first bonds of the list +176 (the count +16) for which slot 129 (`system(false)`,
+    ///    0x93de20 for each r node class, [`Self::r_system`]) gives `false` gives `true`.
+    /// 2. Each bond of `store_all_active(DISTANCE, EQUAL_RADIUS, stack, null)` (0x5eaf30), from the top of the
+    ///    stack (the last push), that goes to a related circle reads the first bonds of the list +176 of that circle (the count +16)
+    ///    in the same way. The other node of an EQUAL_RADIUS is related only with `equal`. The other node of a
+    ///    DISTANCE is related if the d node is not an internal equal distance, is not renormalised (slot 82), has no
+    ///    variable (+128), and the other node is a circle (the types 2 and 12) concentric with `g`
+    ///    (`DCM2_g_node::concentric`, 0x48d0f0).
+    #[must_use]
+    pub(crate) fn effectively_fixed_radius(&self, g: Id<GNode>, equal: bool) -> bool {
+        let fixed_radius = |c: Id<GNode>| {
+            let node = &self.g_nodes[c];
+            let Some(list) = node.radius_bonds else {
+                return false;
+            };
+            let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+            nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+                .into_iter()
+                .take(count)
+                .any(|h| !self.r_system(self.radius_bonds[h].r_node))
+        };
+        if fixed_radius(g) {
+            return true;
+        }
+        let mut stack = Vec::new();
+        self.store_active_of_two_kinds(
+            g,
+            [ConstraintKind::DISTANCE, ConstraintKind::EQUAL_RADIUS],
+            None,
+            &mut stack,
+        );
+        stack.into_iter().rev().any(|h| {
+            let d = self.bonds[h].d_node;
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let other = self.bonds[pair].g_node;
+            let related = if self.d_nodes[d].kind == ConstraintKind::EQUAL_RADIUS {
+                equal
+            } else {
+                !self.an_internal_equal_distance(d)
+                    && !self.d_directed(d)
+                    && self.v_variable_g(VNode::D(d)).is_none()
+                    && matches!(self.geometry(other).kind.0, CIRCLE | TYPE_12)
+                    && self.concentric(other, g)
+            };
+            related && fixed_radius(other)
+        })
     }
 
     /// The dependants of `collect` (0x67b480, decompiled lines 490 thru 551): `add_dependants`, and a second
@@ -1141,14 +1262,15 @@ impl<F: Application> System<F> {
     /// and its d node is not inside a set (slot 263, `within_set`) or its first bond is passive. Each other bond
     /// calls slot 120 of the d node (`lc_stack_as_support`) and slot 220 of the other end, and a `false` gives
     /// `false`. Then the variable of the d node (`variable_g`) adds its supports, but a d node with a variable stops
-    /// in slot 120. The constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
+    /// in slot 120. Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]). The
+    /// constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
     ///
     /// A renormalised d node has the same slot 263 (`DCM2_d_node::within_set`, 0x400a40) and slot 120 (0x674d90) as
     /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it.
     ///
     /// # Panics
     ///
-    /// For a node of a different class, an equal size, a drag partner, a radius bond (task N.6, part b), and where
+    /// For a node of a different class, an equal size, a drag partner (task N.6, part b), and where
     /// the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         self.lc_plain(g, "lc_stack_immediate_supports of a node class", 0x67_4a10);
@@ -1184,14 +1306,45 @@ impl<F: Application> System<F> {
                 return false;
             }
         }
-        if node.radius_bond_counts.0[0] > 0 {
-            not_ported(
-                "the radius bonds of lc_stack_immediate_supports",
-                0x67_4ad0,
-                "N.6 (part b)",
-            );
-        }
+        self.lc_stack_radius_supports(g, lc);
         true
+    }
+
+    /// The radius bonds of `lc_stack_immediate_supports` (slot 219, 0x674ad0 thru 0x674c4f): for the first bonds
+    /// of the list +176 (the count +16, thus the active bonds), from the head, the r node goes onto the stack of the
+    /// v nodes (+16) with the flag, and the byte `added` becomes `true`. O(r) in the radius bonds.
+    ///
+    /// Slot 120 of the four r node classes of the port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`,
+    /// and `DCM2_renormalise_r_node`) is the base `DCM2_v_node::lc_stack_as_support` (0x66d820), and slot 119 is the
+    /// base `ok_for_last_chance_subdiag` (0x66d390, gives 1), read from the vtables of the file. Thus the original
+    /// takes the inline path:
+    ///
+    /// 1. The variable of the r node (+128) with the dword +52 = 1 calls slot 220 of its g node. The port makes no
+    ///    variable of an r node (`DCM_add_vr`, task B.2), thus this step does not occur.
+    /// 2. An r node with no flag goes to the part 0x66d580. Slot 82 (`renormalised`) gives 0 for the r node classes
+    ///    other than `DCM2_renormalise_r_node` (0x93dec0 gives 1), but slot 7 (`an_r_node`, 0xb85550) asks slot 68
+    ///    (`actual_r_node`, 0x93de10, the node itself), thus each r node goes onto the stack +16, not onto +24.
+    ///    Slot 122 (`is_a_minimum`, 0x287540) gives 0 for each r node class.
+    ///
+    /// The result of the part 0x66d580 is 1, thus the radius bonds do not give `false`.
+    fn lc_stack_radius_supports<A: SupportArg>(&self, g: Id<GNode>, lc: &mut A) {
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return;
+        };
+        let count = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(count)
+        {
+            let r = self.radius_bonds[h].r_node;
+            if lc.r_flagged(r) {
+                continue;
+            }
+            lc.push_dimension(VNode::R(r));
+            lc.set_added();
+            lc.flag_r(r);
+        }
     }
 
     /// `DCM2_d_node::lc_stack_as_support(arg)` (slot 120, 0x674d90) of a plain d node, with
@@ -1230,7 +1383,7 @@ impl<F: Application> System<F> {
             if self.d_directed(d) {
                 lc.push_renormalised(d);
             } else {
-                lc.push_dimension(d);
+                lc.push_dimension(VNode::D(d));
             }
             lc.set_added();
             lc.flag_d(d);

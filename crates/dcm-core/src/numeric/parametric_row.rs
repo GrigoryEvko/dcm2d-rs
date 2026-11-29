@@ -66,9 +66,8 @@ pub struct NumericParameter {
     pub side: i32,
     /// The byte +24: the parameter is locked at a discontinuity (`set_locked_dcon`, 0x74fa20)
     pub locked: bool,
-    /// The byte +48 (`allow_fixed`, 0x74f750): `DCM2_mr_util::allow_parameter_to_be_fixed` (0x71f750). `None` for an
-    /// alias parametric end, whose value the port does not compute (refer to [`NumericParameter::allow_fixed`]).
-    pub allow_fixed: Option<bool>,
+    /// The byte +48 (`allow_fixed`, 0x74f750): `DCM2_mr_util::allow_parameter_to_be_fixed` (0x71f750)
+    pub allow_fixed: bool,
     /// The fixed status (+52, `DCM2_num_par_fixed`): 0 free, 1 fixed ([`PARAMETER_FIXED`]), 2 fixed during the solve
     pub fixed: i32,
     /// The column of the unknown (+88): −1 with no unknown, −2 for an auxiliary freedom
@@ -82,7 +81,7 @@ impl NumericParameter {
     /// `DCM2_numeric_parameter(g, fixed, allow_fixed, unmapped, side)` (0x74f680): the value 0.0, the column −1, and
     /// the fixed status 1 if `fixed`, else 0. O(1).
     #[must_use]
-    pub const fn new(fixed: bool, allow_fixed: Option<bool>, unmapped: bool, side: i32) -> Self {
+    pub const fn new(fixed: bool, allow_fixed: bool, unmapped: bool, side: i32) -> Self {
         Self {
             value: 0.0,
             unmapped,
@@ -99,19 +98,6 @@ impl NumericParameter {
     #[must_use]
     pub const fn fixed_or_fixed_during_solve(&self) -> bool {
         matches!(self.fixed, PARAMETER_FIXED | PARAMETER_FIXED_DURING_SOLVE)
-    }
-
-    /// `DCM2_numeric_parameter::allow_fixed()` (0x74f750): the byte +48. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For an alias parametric end: `DCM2_mr_util::allow_parameter_to_be_fixed` (0x71f750) reads the equal d nodes, the
-    /// p nodes, and the equations of the end (task N.3).
-    #[must_use]
-    pub fn allow_fixed(&self) -> bool {
-        self.allow_fixed.expect(
-            "DCM2_mr_util::allow_parameter_to_be_fixed (0x71f750) of an alias parametric end comes with task N.3",
-        )
     }
 }
 
@@ -290,8 +276,8 @@ impl<F: Application> System<F> {
     /// `DCM2_parametric_row::DCM2_parametric_row(first, d, list)` (0x6e02d0) without the row numbers: the fields of the
     /// row. O(1).
     ///
-    /// 1. The base `DCM2_dimension_row` calls `regenerate_if_necessary` (0x6df180) for the two ends. It acts only for a
-    ///    regenerated parametric (the types 4 to 6) with active dependees, which the port does not have.
+    /// 1. The base `DCM2_dimension_row` calls `regenerate_if_necessary` (0x6df180) for the two ends. `make_rows`
+    ///    calls it before this function (refer to [`Self::regenerate_if_necessary`]).
     /// 2. +96 and +97 become 0, +64 becomes 1, and +98 gets `zero_curvature_line_tangent` (0xac5db0).
     /// 3. `make_subdiagram_parameters` (0x6dac50): a help parameter for the first bond (+120) and one for its pair
     ///    ([`Self::make_subdiagram_parameter`]), each with the other as its partner (+16). Without +98, +64 gets one
@@ -334,18 +320,16 @@ impl<F: Application> System<F> {
     ///
     /// 1. +72 gets `an_alias_parametric` of the g node of the bond.
     /// 2. With no t node (+80 of the bond, which the port does not have), `allow` is
-    ///    `DCM2_mr_util::allow_parameter_to_be_fixed(h, subdiagram)` (0x71f750). The parameter is fixed if `allow`
-    ///    and `zero_curvature`, or if the end is not an alias parametric.
+    ///    `DCM2_mr_util::allow_parameter_to_be_fixed(h, subdiagram)` (0x71f750,
+    ///    [`Self::allow_parameter_to_be_fixed`]). The parameter is fixed if `allow` and `zero_curvature`, or if the
+    ///    end is not an alias parametric.
     /// 3. The numeric parameter gets `DCM2_dimension_data::unmapped(g)` (0x384bd0) and slot 10 of the data
     ///    (`pn_discon_side(g)`, 0x382930) of the end.
     ///
-    /// `allow_parameter_to_be_fixed` gives 1 at once for an end that is not an alias parametric. For an alias
-    /// parametric end, the port keeps no value (refer to [`NumericParameter::allow_fixed`]).
-    ///
     /// # Panics
     ///
-    /// For an alias parametric end with `zero_curvature`, which needs `allow_parameter_to_be_fixed`, and for the
-    /// dimension data of a renormalised d node.
+    /// For the dimension data of a renormalised d node, and for the panics of
+    /// [`Self::allow_parameter_to_be_fixed`].
     pub fn make_subdiagram_parameter(
         &self,
         s: &Subdiagram,
@@ -360,16 +344,8 @@ impl<F: Application> System<F> {
             "slot 170 (dimension_data) of a renormalised d node in DCM2_subdiagram_parameter (0xacf030) comes with task B.5"
         );
         let alias = self.an_alias_parametric(g);
-        let allow_fixed = (!alias).then_some(true);
-        let fixed = if alias {
-            assert!(
-                !zero_curvature,
-                "DCM2_mr_util::allow_parameter_to_be_fixed (0x71f750) of an alias parametric end comes with task N.3"
-            );
-            false
-        } else {
-            true
-        };
+        let allow_fixed = self.allow_parameter_to_be_fixed(h);
+        let fixed = !alias || (allow_fixed && zero_curvature);
         let data = &self.d_nodes[d].data;
         let help = data.parameters[end];
         let unmapped = help.is_some_and(|e| e.help.unmapped);
@@ -725,39 +701,83 @@ impl<F: Application> System<F> {
     /// check_step(δ)` (0xad0180) of the first and of the second help parameter. O(1).
     ///
     /// A help parameter with no column, with the fixed status 1 or 2, or that is locked (+24) gives 2.0. Else (with
-    /// no t node, +48):
+    /// no t node, +48), with t the value and S the parameter scale:
     ///
     /// 1. `peg_step(δ)` ([`Self::peg_step`]) can change δ\[c\].
-    /// 2. `DCM2_parameter_bounds(g, parameter)` (0x794790) and `step_factor(x, globals)` (0x7949a0) with x = δ\[c\]/S:
-    ///    the bound handler of an ellipse (slot 199, `bounds_handler`, +456) is null, thus the factor is 2.0. A spline
-    ///    has a handler (a `DCM2_para_limits`), but 10ε > |x| (`comisd` with `ja`) also gives 2.0.
-    /// 3. The test of the limits needs `allow_fixed`, a factor of 1.0 or less, and slot 69. The factor 2.0 fails the
-    ///    test, and `allow_fixed` only reads a byte, thus the port tests the factor first.
+    /// 2. `DCM2_parameter_bounds(g, parameter)` (0x794790) and `step_factor(x, globals)` (0x7949a0) with x = δ\[c\]/S
+    ///    give the factor f ([`super::parameter_bounds::step_factor`] with the handler of
+    ///    [`Self::help_parameter_bounds`]).
+    /// 3. Without `allow_fixed` and with 1.0 ≥ f (`comisd` with `jnb`, thus a NaN f does not test), slot 69 of the
+    ///    geometry (the limits hi and lo, [`Self::help_parameter_limits`]) with limits gives u = x·f + t. If the
+    ///    parameter accuracy a (slot 187) is more than |u − hi| or |u − lo| (`comisd` with `ja`), f becomes 2.0.
+    /// 4. A locked parameter (+24) sets the byte +364 of the subdiagram. Only a discontinuity locks a parameter, and
+    ///    the port has none, thus the port does not write the byte.
+    ///
+    /// The result is the factor of the instructions at 0xad024f (measured with `gdb` in the generated CAD model of
+    /// seed 16055, which gives 2.0 for each call of its first solve).
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::help_parameter_limits`], and for a spline parameter with 10ε ≤ |x| (`new_bounds`,
-    /// 0x794830, with the bound handler of the spline, task N.3).
+    /// For the panics of [`Self::help_parameter_limits`] and [`Self::help_parameter_bounds`].
     #[must_use]
     pub fn parametric_check_step(&self, s: &Subdiagram, row: &ParametricRow, delta: &mut [f64]) -> f64 {
+        let relative = self.globals.resolutions.relative;
         let [first, second] = row.parameters.map(|p| {
             if p.numeric.column < 0 || p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
-                return 2.0;
+                return super::parameter_bounds::NO_LIMIT;
             }
             let g = s.record(p.record).node;
             let limits = self.help_parameter_limits(g, "check_step (0xad0180)");
             self.peg_step(s, &p, limits, delta);
             let c = usize::try_from(p.numeric.column).expect("a column");
             let x = delta[c] / s.record(p.record).parameter_scale;
-            assert!(
-                self.geometry(g).kind != GeometryKind::SPLINE || self.globals.resolutions.relative > x.abs(),
-                "DCM2_parameter_bounds::new_bounds (0x794830) of step_factor (0x7949a0) of a spline help parameter \
-                 comes with task N.3"
-            );
-            2.0
+            let t = p.numeric.value;
+            let bounds = self.help_parameter_bounds(g);
+            let factor = super::parameter_bounds::step_factor(t, x, bounds, relative);
+            // No handler gives the factor 2.0, which does not test the limits.
+            let Some(bounds) = bounds else {
+                return factor;
+            };
+            if p.numeric.allow_fixed || crate::branch::jb(1.0, factor) || !limits.limited {
+                return factor;
+            }
+            let u = x * factor + t;
+            if bounds.accuracy > (u - limits.hi).abs() || bounds.accuracy > (u - limits.lo).abs() {
+                super::parameter_bounds::NO_LIMIT
+            } else {
+                factor
+            }
         });
         // `minsd xmm1, xmm0` with the first factor in xmm1.
         if first < second { first } else { second }
+    }
+
+    /// The bound handler of the geometry of a help parameter (slot 199, `bounds_handler`) as the limits of a
+    /// `DCM2_para_limits`, or `None` for no handler. O(k) in the knots of a spline.
+    ///
+    /// An ellipse has no handler (measured in task N.3). A spline with limits has a `DCM2_para_limits` with its
+    /// limits (+408 and +416) and its parameter accuracy (+440, [`ParametricLimits::accuracy`]).
+    ///
+    /// # Panics
+    ///
+    /// For a spline with no limits (a `DCM2_period_limits`, task N.3), and for the panics of
+    /// [`Self::help_parameter_limits`].
+    #[must_use]
+    pub fn help_parameter_bounds(&self, g: Id<GNode>) -> Option<super::parameter_bounds::ParaLimits> {
+        if self.geometry(g).kind != GeometryKind::SPLINE {
+            return None;
+        }
+        let limits = self.help_parameter_limits(g, "DCM2_parameter_bounds (0x794790)");
+        assert!(
+            limits.limited,
+            "DCM2_period_limits of a periodic spline in DCM2_parameter_bounds::step_factor (0x7949a0) comes with task \
+             N.3"
+        );
+        Some(super::parameter_bounds::ParaLimits {
+            hi: limits.hi,
+            lo: limits.lo,
+            accuracy: limits.accuracy(self.globals.resolutions.relative),
+        })
     }
 
     /// `DCM2_subdiagram_parameter::peg_step(δ)` (0xad0060) of a help parameter with a column c ≥ 0, with the limits
@@ -815,8 +835,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::help_parameter_limits`], and for `allow_fixed` of an alias parametric end
-    /// ([`NumericParameter::allow_fixed`]).
+    /// For the panics of [`Self::help_parameter_limits`].
     pub fn parametric_post_iteration_check(&self, s: &mut Subdiagram, index: usize, delta: &[f64], flag: bool) -> bool {
         let zero = self.globals.resolutions.relative;
         let mut again = false;
@@ -868,7 +887,7 @@ impl<F: Application> System<F> {
             let n = row_numeric(s, index, i);
             n.value = value;
             n.limit = limit;
-            let allow = n.allow_fixed();
+            let allow = n.allow_fixed;
             if allow {
                 n.fixed = PARAMETER_FIXED_DURING_SOLVE;
             }
@@ -993,7 +1012,7 @@ mod tests {
         assert_eq!(second.numeric.column, sub.n - 1);
         assert_eq!(second.numeric.value, 0.5);
         assert_eq!(s.geometry(sub.record(second.record).node).kind, s.geometry(e).kind);
-        assert_eq!(first.numeric.allow_fixed, Some(true));
+        assert!(first.numeric.allow_fixed && second.numeric.allow_fixed);
     }
 
     /// The jiggle sign of a help parameter on an ellipse with no zero curvature gives (u − t)·S, and

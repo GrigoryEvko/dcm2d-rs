@@ -43,8 +43,8 @@ impl<F: Application> System<F> {
     /// `lc_not_resolvable` stops by name for the types 4 to 6: `DCM2_g_node::active_dependees` (0x795e50) gives
     /// `false` for each other type.
     /// 2. The stack of the v nodes (+23888) gets the node of each v record from the record 0. A d node of the type 7
-    ///    with a circle end (the types 2 and 12) keeps its circle root (`set_circle_root`). If the root changes, the
-    ///    two ends get the flag +19600.
+    ///    with a circle end (the types 2 and 12) keeps its circle root ([`Self::lc_circle_root_changed`]). If the root
+    ///    changes, the two ends get the flag +19600 ([`LastChance::circle_roots`]).
     /// 3. The auto-reset flag `fl_subdiag_member` on the members. A circle member with a passive bond of the type 6 to
     ///    a point with the flag asks `circle_point_root_changed` (0x6704d0).
     /// 4. `activate_passive`, `set_minimized` (0xaa9230), and `DCM2_lc_equal_para_unlocker` (0x677710). The port
@@ -55,7 +55,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member with a cf list, for an r node record, for a circle root of step 2 and step 3, for an active dependee of
+    /// For a member with a cf list, for the circle root of step 3, for an active dependee of
     /// `lc_not_resolvable`, for the result 0 of the compute (the loop of the removed components), and at the slot 107
     /// (`satisfied`) of the v records after a solve: task N.6, part b. Also where the compute panics.
     pub(crate) fn lc_compute(
@@ -78,21 +78,19 @@ impl<F: Application> System<F> {
             );
         }
         lc.v_stack = lc.sub.v.iter().map(|r| r.node).collect();
-        for &v in &lc.v_stack {
-            let VNode::D(d) = v else {
-                not_ported(
-                    "slot 65 (actual_d_node) of an r node record in the compute of the last chance",
-                    0x67_87c1,
-                    "N.6 (part b)",
-                )
-            };
+        for i in 0..lc.v_stack.len() {
+            // Slot 65 (`actual_d_node`) of an r node gives null (0xb85430), thus an r node record has no circle root.
+            let VNode::D(d) = lc.v_stack[i] else { continue };
             let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
-            if self.d_nodes[d].kind.0 == TYPE_7 && self.d_ends(d).into_iter().any(circle) {
-                not_ported(
-                    "set_circle_root of a d node of the type 7 of a circle in the compute of the last chance",
-                    0x67_88ff,
-                    "N.6 (part b)",
-                );
+            if self.d_nodes[d].kind.0 == TYPE_7
+                && self.d_ends(d).into_iter().any(circle)
+                && self.lc_circle_root_changed(d)
+            {
+                for g in self.d_ends(d) {
+                    if !lc.circle_roots.contains(&g) {
+                        lc.circle_roots.push(g);
+                    }
+                }
             }
         }
         for &g in &lc.member_stack {
@@ -125,7 +123,7 @@ impl<F: Application> System<F> {
         }
         let modify = super::modify::LcModify::of(lc);
         lc.sub.last_chance_cost = lc.cost;
-        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, Some(&modify));
+        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
         lc.cost = lc.sub.last_chance_cost;
         if result == 0 {
             not_ported(
@@ -144,6 +142,32 @@ impl<F: Application> System<F> {
             0x67_8cf2,
             "N.6 (part b)",
         )
+    }
+
+    /// The circle root test of `compute` (0x678490, decompiled lines 274 thru 283) for the d node `d`: `true` if
+    /// `DCM2_d_node::set_circle_root()` (0x407160, [`Self::set_circle_root`]) changes the root of the chirality 1
+    /// (+244). O(1).
+    ///
+    /// `DCM2_preserve_full_root_information` (0x43a750) keeps the two circle roots (+240 and +244), and its part
+    /// `DCM2_preserve_base_root_information` (0x2b6f20) keeps the two roots of the dimension data (slot 40) and the
+    /// bits 0x20000, 0x40000, 0x10000, and 0x10 of its flag word (+120). The two destructors (0x43a7c0 and 0x2b6fd0)
+    /// write them back: `set_circle_root(r, b, ch)` (0x405b40) with the chirality 0 then 1, `set_root` with the
+    /// chirality 0 then 1, and then the four bits. `b` is the byte g2 globals +138, which also limits the writes.
+    /// Thus the root lock and the other changes of `set_circle_root` stay.
+    fn lc_circle_root_changed(&mut self, d: Id<DNode>) -> bool {
+        const KEPT_BITS: u32 = 0x2_0000 | 0x4_0000 | 0x1_0000 | 0x10;
+        let apply = self.globals.root_writes;
+        let circle_roots = self.d_nodes[d].circle_roots;
+        let (roots, bits) = (self.d_nodes[d].data.roots, self.d_nodes[d].data.flags & KEPT_BITS);
+        self.set_circle_root(d);
+        let after = self.d_nodes[d].circle_roots[1];
+        self.set_circle_root_to(d, circle_roots[0], apply, 0);
+        self.set_circle_root_to(d, circle_roots[1], apply, 1);
+        let data = &mut self.d_nodes[d].data;
+        data.set_root(roots[0], apply, 0);
+        data.set_root(roots[1], apply, 1);
+        data.flags = (data.flags & !KEPT_BITS) | bits;
+        circle_roots[1] != after
     }
 
     /// `DCM2_last_chance_subdiag::activate_passive()` (0x66f030): for each d node of the stack +23888 from the top,
