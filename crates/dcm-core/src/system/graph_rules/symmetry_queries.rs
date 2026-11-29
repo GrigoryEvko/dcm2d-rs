@@ -107,7 +107,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `d` is not a star d node of a symmetry star: the original reads a null pointer then.
-    fn symmetry_star_about(&self, d: Id<DNode>, axis: Id<GNode>) -> bool {
+    pub(crate) fn symmetry_star_about(&self, d: Id<DNode>, axis: Id<GNode>) -> bool {
         let star = self
             .symmetry_star_of_d(d)
             .expect("a SYMMETRY d node (the type 40) is a star d node of a symmetry star");
