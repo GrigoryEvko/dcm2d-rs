@@ -307,13 +307,20 @@ impl<F: Application> System<F> {
                  direction_class, line_class, and causes_tc_contradiction) come with task B.5 (part u)",
                 self.type_classes.marks(p, tt).join(", ")
             );
-            let looped = self.collect_constraint_loops(p, 0);
+            // The loop (0xa268c4): add(own), add_path(P, P, 512), which adds nothing, and add_path(L, M, 1), all before
+            // the make.
+            let looped = self.collect_constraint_loops(p, 0).then(|| {
+                let mut members = vec![own];
+                members.extend(self.equivalence_path(line, other, GComp::DIRECTION));
+                members
+            });
             let new = self.make_identical(p, line, other, system);
             if self.d_nodes[coincident].flags & D_BETWEEN_FIXED == 0 {
                 self.prune_without_t_nodes(coincident, NodeStatus::Pruned);
             }
-            if looped {
-                self.partitions[p].plan.zero_triangle_loops.push([own, coincident, new]);
+            if let Some(mut members) = looped {
+                members.extend([coincident, new]);
+                self.partitions[p].plan.zero_triangle_loops.push(members);
             }
             count += 1;
         }

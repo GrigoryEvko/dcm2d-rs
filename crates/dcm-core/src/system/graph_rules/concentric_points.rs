@@ -165,42 +165,7 @@ impl<F: Application> System<F> {
     /// slot gives null for them. `DCM2_flagged_nodes_base::push` keeps each member one time, and a path has each d node
     /// one time.
     pub(crate) fn position_path(&self, from: Id<GNode>, to: Id<GNode>) -> Vec<Id<DNode>> {
-        let mut flagged = HashSet::from([from]);
-        let mut stack = Vec::new();
-        if from != to {
-            self.position_path_from(from, to, &mut flagged, &mut stack);
-        }
-        stack.reverse();
-        stack
-    }
-
-    /// The walk of `stack_equivalence_path` (0x27bc70, the component 512) from `g`: `true` if it finds `to`. The d
-    /// nodes of the path go on `stack`, the last d node first. O(n + b) for the nodes and the active bonds of the walk.
-    fn position_path_from(
-        &self,
-        g: Id<GNode>,
-        to: Id<GNode>,
-        flagged: &mut HashSet<Id<GNode>>,
-        stack: &mut Vec<Id<DNode>>,
-    ) -> bool {
-        for h in self.active_bonds(g) {
-            let d = self.bonds[h].d_node;
-            let node = &self.d_nodes[d];
-            let position = self.applies_to(node.bonds[0]).0 & GComp::POSITION.0 == GComp::POSITION.0;
-            let equivalence = node.flags & D_IDENTITY != 0 || node.kind == ConstraintKind::CONCENTRIC;
-            if !position || !equivalence {
-                continue;
-            }
-            let other = self.other_node(h);
-            if !flagged.insert(other) {
-                continue;
-            }
-            if other == to || self.position_path_from(other, to, flagged, stack) {
-                stack.push(d);
-                return true;
-            }
-        }
-        false
+        self.equivalence_path(from, to, GComp::POSITION)
     }
 
     /// The walk of the component of the point `g` in `DCM2_imply_identical_concentric_points` (0xa3ed10, decompiled
