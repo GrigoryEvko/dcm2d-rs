@@ -13,20 +13,22 @@ use d3u::geom::Vec2;
 use d3u::maths;
 
 use super::bond::{BondData, RADIUS_TYPE_BITS};
-use super::circle_centre::then_offset_1;
+use super::circle_centre::{t_c_cp_1d, then_offset_1};
 use super::circle_three::current_signed_distance;
 use super::dispatch::GeometrySolver;
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::r_2d;
-use super::points_lines::{r_p_l, r_p_p};
+use super::points_lines::{r_p_l, r_p_p, t_p_l, t_p_p};
 use super::s_index::singular_index;
 use crate::branch::jbe;
+use crate::measure::correct_points::gm_has_two_sides;
 use crate::measure::roots::CircleRoot;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
+use crate::system::dynamic_root::{LOOP_PARAMETRIC_REVERSAL, adjust_roots_for_swapped_centres, dimension_root_changed};
 
 /// Panic for a function of the non-rigid s index that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -476,6 +478,43 @@ fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Trans
     TStatus::Exact
 }
 
+/// `DCM2_dynamic_root_update(DCM2_bond_data *)` (0x43aa00): the swapped centres test of one bond. O(1).
+///
+/// g1 is the geometry that moves (+0) and g2 the partner (+8) if the order byte (+40) is set, else the reverse. Only
+/// the dimension types 0 and 7 continue. One end must be a circle (the type 2 or 12) and the other end must have two
+/// sides (`DCM2_gm_has_two_sides`): first g1 as the circle, then g2. Then, if `DCM2_dimension_root_changed(g1, g2,
+/// dd, 1)` gives `true` and dd slot 30 gives `false`, the root (+44) becomes
+/// [`adjust_roots_for_swapped_centres`]`(g1, g2, dd, root)`, which can also write root 1 of dd with the byte g2
+/// globals +138.
+///
+/// The bond of the original points to the dimension data of the d node. The port changes the copy of the bond.
+///
+/// # Panics
+///
+/// For a bond with no geometry that moves, no partner, or no dimension data, and as [`dimension_root_changed`].
+fn bond_dynamic_root_update(b: &mut BondData) {
+    let mut data = b
+        .dimension
+        .expect("DCM2_dynamic_root_update (0x43aa00) reads the dimension data of the bond (+16)");
+    let kind = data.kind.0;
+    if kind != 0 && kind != 7 {
+        return;
+    }
+    let (moving, fixed) = (*b.moving(), *b.fixed());
+    let (g1, g2) = if b.order { (moving, fixed) } else { (fixed, moving) };
+    let circle = |g: &BondGeometry| matches!(g.kind.0, 2 | 12);
+    let pair = (circle(&g1) && gm_has_two_sides(g2.kind)) || (circle(&g2) && gm_has_two_sides(g1.kind));
+    if !pair || !dimension_root_changed(&g1, &g2, &data, 1, b.globals) || LOOP_PARAMETRIC_REVERSAL {
+        return;
+    }
+    let root = CircleRoot(b.root_argument);
+    let adjusted = adjust_roots_for_swapped_centres(g1.kind, g2.kind, &mut data, root, b.globals.root_writes);
+    b.dimension = Some(data);
+    if adjusted != root {
+        b.root_argument = adjusted.0;
+    }
+}
+
 /// The s index of two bonds of a variable circle: `DCM2_singular_index_ud(a1, a2)` (0x96dfc0). O(1).
 ///
 /// The row is `4·p1 + p2`, with p1 and p2 the aliases of the partners (`gm_alias_f`). The original reads p1 first.
@@ -692,24 +731,67 @@ impl GeometrySolver<'_> {
                 "G.7",
             )
         };
-        // The bond of a row with a bond to the centre: its byte +88 selects `DCM2_t_p_p` (0xb21670) or `DCM2_t_p_l`
-        // (0xb21b20, or `DCM2_t_p_l_vcs`, 0xb21cb0, with +1664), then `DCM2_t_c_cp_1d`.
-        let centre = |b: &BondData| -> TStatus {
-            if b.value_valid {
-                stop("DCM2_t_p_p, DCM2_t_p_l, and DCM2_t_c_cp_1d", 0xb2_1670)
-            } else {
-                TStatus::Failed
-            }
-        };
-        match row {
+        // The bond to the centre of a row 16 thru 45: its byte +88 selects `DCM2_t_p_p` (0xb21670) or `DCM2_t_p_l`
+        // (0xb21b20) into T'. The solver byte +1664 selects `DCM2_t_p_l_vcs` (0xb21cb0): only the constructors and
+        // `init` write it (0), thus the port does not keep it.
+        let mut tp = Transform2d::IDENTITY;
+        let r = match row {
             0 => stop("DCM2_t_c_pp", 0x2e_2c60),
             1 => t_c_pl(b0, b1, self.root, 0.0 > v0, t),
             4 => t_c_pl(b1, b0, self.root, 0.0 > v1, t),
             3 | 7 | 12 | 13 => stop("DCM2_t_c_gtpa", 0x79_3e40),
             5 => stop("DCM2_t_c_ll", 0x2e_1440),
-            16 | 17 | 19 | 23 | 28 | 29 | 20 | 21 => centre(b0),
-            32 | 36 | 44 | 45 | 33 | 37 => centre(b1),
+            16 | 17 | 19 | 23 | 28 | 29 if b0.value_valid => t_p_p(b0, &mut tp),
+            20 | 21 if b0.value_valid => t_p_l(b0, &mut tp),
+            32 | 36 | 44 | 45 if b1.value_valid => t_p_p(b1, &mut tp),
+            33 | 37 if b1.value_valid => t_p_l(b1, &mut tp),
             _ => TStatus::Failed,
+        };
+        let (c0, c1) = (b0.to_centre, b1.to_centre);
+        if r == TStatus::Failed || c0 == c1 {
+            return r;
+        }
+        let other = usize::from(!c1);
+        self.circle_from_moved_centre(other, &tp, t)
+    }
+
+    /// The end of [`Self::variable_circle_compute_from_two`] for a row with one bond to the centre (0x58fe9b thru
+    /// 0x58ff1e): the bond `i` is the bond that does not go to the centre, and T' moved the centre. O(1).
+    ///
+    /// 1. T' moves a copy of the geometry that moves of the bond `i` (`DCM2_gm_transform`), and T' goes onto T
+    ///    (`DCM2_transform_2d::apply(T', T, A, E, false)`).
+    /// 2. `DCM2_dynamic_root_update` of the bond `i` ([`bond_dynamic_root_update`]).
+    /// 3. A copy of the bond gets the moved copy (`load_geom`), and the result is `DCM2_t_c_cp_1d(copy, bond, T)`
+    ///    ([`t_c_cp_1d`]). The copy is not the partner.
+    /// 4. With g1 the moved copy and g2 the partner if the order byte (+40) is set, else the reverse: a dimension type
+    ///    that is not 14, with `DCM2_dimension_root_changed(g1, g2, dd, 1)` and not dd slot 30, gives the status 0.
+    ///    The original also writes 1 into the byte +1692, which only the solver writes.
+    ///
+    /// # Panics
+    ///
+    /// As [`t_c_cp_1d`] and [`dimension_root_changed`].
+    fn circle_from_moved_centre(&mut self, i: usize, tp: &Transform2d, t: &mut Transform2d) -> TStatus {
+        let b = &self.bonds[i];
+        let view = *b.view();
+        let mut copy = BondGeometry {
+            copy: true,
+            ..*b.moving()
+        };
+        copy.apply_transform(tp, &view);
+        tp.compose_onto(t, b.globals.angular, b.globals.epsilon, false);
+        bond_dynamic_root_update(&mut self.bonds[i]);
+        let mut bond = self.bonds[i];
+        bond.load_geom(copy, false);
+        let r = t_c_cp_1d(&copy, false, &bond, t);
+        let data = bond
+            .dimension
+            .expect("variable_circle_compute_from_two (0x58fed0) reads the dimension data of the bond (+16)");
+        let fixed = *bond.fixed();
+        let (g1, g2) = if bond.order { (copy, fixed) } else { (fixed, copy) };
+        if data.kind.0 == 14 || !dimension_root_changed(&g1, &g2, &data, 1, bond.globals) || LOOP_PARAMETRIC_REVERSAL {
+            r
+        } else {
+            TStatus::Failed
         }
     }
 }
