@@ -87,6 +87,24 @@ impl Nr1Geometry {
         );
         t
     }
+
+    /// `in_parameter_discontinuity(t, null, null, null)` (slot 228) of the geometry: `DCM2_parametric` (0x307b90)
+    /// asks its discontinuity map (+448), and `DCM2_discontinuity_map::in_parameter_discontinuity` (0x3c1100) gives
+    /// `false` when the byte +48 of the map is clear. Only `construct_internal_discontinuities` (0x3c05b0) sets that
+    /// byte, and `refresh` (0x3c07b0) does not call it for an ellipse or a spline. Thus the result is `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
+    fn in_parameter_discontinuity(&self, t: f64) -> bool {
+        let _ = t;
+        assert!(
+            self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
+            "in_parameter_discontinuity (slot 228, 0x307b90) of the geometry type {} comes with task B.3",
+            self.kind.0
+        );
+        false
+    }
 }
 
 /// The bound of the default limit handler (`DCM2_newtraph_1D::initialise`, 0x7468e0): the value 1e10 of the upper
@@ -834,9 +852,13 @@ impl Newton1d {
     /// 16) ends the function with `false` if the step is the minimum step already. Else the step becomes 0.1 times
     /// the step (+144), or ±m if that is less than m (`comisd` with `jbe` at the test `m ≤ |0.1·step|`).
     ///
+    /// With a geometry, each try first asks slot 228 of the geometry at `step + x`
+    /// ([`Nr1Geometry::in_parameter_discontinuity`], 0x749b11). A `true` result is a failed evaluation with no call of
+    /// the function.
+    ///
     /// # Panics
     ///
-    /// For an interface with a geometry: slot 228 of the geometry (0x749b18) comes with task B.2.
+    /// For the panics of [`Nr1Geometry::in_parameter_discontinuity`].
     fn reduce_residual_by_tenths(
         &mut self,
         si: &mut impl Nr1Interface,
@@ -844,11 +866,7 @@ impl Newton1d {
         r_abs: f64,
         relative: f64,
     ) -> bool {
-        assert!(
-            si.geometry().is_none(),
-            "slot 228 of the geometry in the steps of 0.1 of DCM2_newtraph_1D::reduce_residual (0x7499a0) comes with \
-             task B.2 (the step control of the 1-D solve)"
-        );
+        let geometry = si.geometry();
         // `maxsd` (0x749ac7): the second operand for a NaN or for two equal values.
         let scaled = self.x.abs() * relative;
         let minimum = if relative > scaled { relative } else { scaled };
@@ -856,7 +874,9 @@ impl Newton1d {
         loop {
             let mut r = -1.234_567;
             let mut d = self.derivative;
-            let ok = si.data(&mut r, &mut d, step + self.x);
+            let at = step + self.x;
+            let skip = geometry.is_some_and(|g| g.in_parameter_discontinuity(at));
+            let ok = !skip && si.data(&mut r, &mut d, at);
             self.derivative = d;
             let failure = if ok {
                 // `comisd` with `ja` (0x749b57): a NaN residual does not decrease.

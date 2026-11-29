@@ -40,6 +40,12 @@ const OPTION_10510: i32 = 10_510;
 /// The type bits of a set (0x4000380)
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
+/// The bit 0 of the flags +296 of a d node: an identity
+const D_IDENTITY: u32 = 1;
+
+/// The bond type 2 of `DCM2_g_node_util::path_between`: an identity
+const IDENTITY_BOND: i32 = 2;
+
 /// `DCM2_sing_tang_data` (72 bytes, constructor 0x975ea0): the nodes of one singular tangent. The manager globals
 /// (+0) are not in the port.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -827,24 +833,103 @@ impl<F: Application> System<F> {
     /// walk of the members and of the fixed neighbours tests the identity class (+144) and
     /// `DCM2_g_node_util::path_between(g, x, 2)`.
     ///
-    /// # Panics
-    ///
-    /// For a record node of the identity class of a `g` with no record: `path_between` is not in the port (task
-    /// N.3, part s).
+    /// The result is the first fixed neighbour (+88, for the count +80) whose node has the identity class of `g` (a
+    /// class more than 0) and a path of identity bonds to `g` ([`Self::path_between`] with the bond type 2 and no d
+    /// node to skip). If no fixed neighbour gives a result, the first member (+56, for the count +48) with the same
+    /// tests gives it. A second match changes the result only if it is `g` itself, and `g` has no record. `gdb`
+    /// measured the CAD seed 17603: each of the 9 calls of `path_between` (all from the member loop) gives 0.
     #[must_use]
     pub fn find_identical(&self, s: &Subdiagram, g: Id<GNode>) -> Option<Id<GNode>> {
         if s.record_of(g).is_some() {
             return Some(g);
         }
         let class = self.g_nodes[g].identity_class;
-        let matched =
-            s.g.iter()
-                .chain(&s.fixed)
-                .any(|r| class > 0 && self.g_nodes[r.node].identity_class == class);
-        if matched {
-            not_ported("path_between of find_identical", 0xaa_c9d0, "N.3 (part s)");
+        s.fixed.iter().chain(&s.g).map(|r| r.node).find(|&x| {
+            let own = self.g_nodes[x].identity_class;
+            own > 0 && own == class && self.path_between(g, x, IDENTITY_BOND, None)
+        })
+    }
+
+    /// `DCM2_g_node_util::path_between(a1, a2, bond_type, a4)` (0x60df00): `true` if a walk along the bonds of `a1`
+    /// whose d node is of the type `bond_type` ([`Self::am_i_of_type`]) goes from `a1` to `a2`. O(n + b) in the g
+    /// nodes and the bonds of the walk.
+    ///
+    /// The walk uses a stack (128 entries, then the heap) and a new `DCM2_auto_reset_flag`. `a1` gets the flag and
+    /// goes onto the stack. Each pop compares the node with `a2`. Else each bond of the list +168 of the node, from
+    /// the head, for the count +16, is a candidate if its d node (+56) is not `a4` and is of the type. The node of
+    /// the other bond (+64) gets the flag and goes onto the stack if it does not have the flag. Slot 18 (`set_flag`)
+    /// of each g node class is the base `DCM2_node::set_flag` (0x263c20): only the classes of the lists, of the
+    /// symmetry loop, and of `DCM2_sing_tang_data` override it. The flag clears at the end, thus the visited nodes
+    /// are a local list.
+    #[must_use]
+    pub fn path_between(&self, a1: Id<GNode>, a2: Id<GNode>, bond_type: i32, a4: Option<Id<DNode>>) -> bool {
+        let mut flagged = vec![a1];
+        let mut stack = vec![a1];
+        while let Some(g) = stack.pop() {
+            if g == a2 {
+                return true;
+            }
+            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+                let d = self.bonds[h].d_node;
+                if Some(d) == a4 || !self.am_i_of_type(d, bond_type) {
+                    continue;
+                }
+                let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+                let other = self.bonds[pair].g_node;
+                if !flagged.contains(&other) {
+                    flagged.push(other);
+                    stack.push(other);
+                }
+            }
         }
-        None
+        false
+    }
+
+    /// `DCM2_d_node::am_i_of_type(bond_type)` (0x406300) of `d`. O(1). The identity is the bit 0 of +296, the type is
+    /// +236, and the end is the g node of the first bond (+120):
+    ///
+    /// - 0: an identity, or a DISTANCE of two lines
+    /// - 1: a CONCENTRIC, or an identity with an end of a concentric type ([`Self::am_i_concentric`])
+    /// - 2: an identity
+    /// - 3: a PARALLEL or a PERPENDICULAR, or an identity with an alias parametric end
+    /// - 4: an EQUAL_RADIUS, or an identity with an end of the type 2 or 12
+    /// - 5 and 6: an EQUAL_MAJOR_RADIUS (5) or an EQUAL_MINOR_RADIUS (6), or an identity with an ellipse end
+    /// - 7: an EQUAL_T
+    /// - each other type: `false`.
+    #[must_use]
+    pub fn am_i_of_type(&self, d: Id<DNode>, bond_type: i32) -> bool {
+        let node = &self.d_nodes[d];
+        let identity = node.flags & D_IDENTITY != 0;
+        let end = |i: usize| self.bonds[node.bonds[i]].g_node;
+        let end_kind = |i: usize| self.geometry(end(i)).kind;
+        match bond_type {
+            0 => {
+                identity
+                    || (end_kind(0) == GeometryKind::LINE
+                        && end_kind(1) == GeometryKind::LINE
+                        && node.kind == ConstraintKind::DISTANCE)
+            }
+            1 => self.am_i_concentric(d),
+            2 => identity,
+            3 => {
+                matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR)
+                    || (identity && self.an_alias_parametric(end(0)))
+            }
+            4 => {
+                node.kind == ConstraintKind::EQUAL_RADIUS
+                    || (identity && matches!(end_kind(0), GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE))
+            }
+            5 | 6 => {
+                let kind = if bond_type == 5 {
+                    ConstraintKind::EQUAL_MAJOR_RADIUS
+                } else {
+                    ConstraintKind::EQUAL_MINOR_RADIUS
+                };
+                node.kind == kind || (identity && end_kind(0) == GeometryKind::ELLIPSE)
+            }
+            7 => node.kind == ConstraintKind::EQUAL_T,
+            _ => false,
+        }
     }
 
     /// `DCM2_subdiagram::find_repeated_constraint(&h)` (0xaac2e0): the bond of `h` itself if
@@ -1207,6 +1292,22 @@ mod tests {
             })
             .collect();
         (s, [g[0], g[1], g[2]], d)
+    }
+
+    /// The walk of `path_between` goes only through the d nodes of the bond type. The identity bit (bit 0 of +296) on
+    /// the COINCIDENT 10 and 12 makes a path from the circle 2 to the line 3 through the point 1, and the skipped d
+    /// node `a4` stops it. The TANGENT 11 is not of the bond types 2 and 3.
+    #[test]
+    fn path_between_walks_the_bonds_of_the_type() {
+        let (mut s, [p, c, l], d) = point_on_circle(true, true);
+        assert!(s.path_between(c, c, IDENTITY_BOND, None));
+        assert!(!s.path_between(c, l, IDENTITY_BOND, None));
+        assert!(!s.am_i_of_type(d[1], 3) && !s.am_i_of_type(d[1], IDENTITY_BOND));
+        s.d_nodes[d[0]].flags |= D_IDENTITY;
+        s.d_nodes[d[2]].flags |= D_IDENTITY;
+        assert!(s.path_between(c, l, IDENTITY_BOND, None));
+        assert!(s.path_between(l, p, IDENTITY_BOND, None));
+        assert!(!s.path_between(c, l, IDENTITY_BOND, Some(d[2])));
     }
 
     #[test]
