@@ -1047,7 +1047,7 @@ impl<F: Application> System<F> {
     /// the search to its partner. A node with the flag stops the search. `my_set` and slot 12 of the node data
     /// (`offset_node`, 0x2813e0) give a null value for a node of the slice. With these arguments, the result of the
     /// original is always `true`, and `constrained_to` does not read it.
-    fn resolvable_set(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
+    pub(crate) fn resolvable_set(&self, g: Id<GNode>) -> Vec<Id<GNode>> {
         let mut set = Vec::new();
         let mut flagged = FlaggedNodes::new();
         self.resolvable_set_from(g, None, &mut flagged, &mut set);
@@ -1090,7 +1090,7 @@ impl<F: Application> System<F> {
 
     /// The scan of `constrained_to`: the d node of the first active bond from a node of `from` (from the top) to a
     /// node of `target`. O(b log n).
-    fn bond_into(&self, from: &[Id<GNode>], target: &FlaggedNodes) -> Option<Id<DNode>> {
+    pub(crate) fn bond_into(&self, from: &[Id<GNode>], target: &FlaggedNodes) -> Option<Id<DNode>> {
         from.iter().rev().find_map(|&g| {
             self.active_bonds(g)
                 .into_iter()

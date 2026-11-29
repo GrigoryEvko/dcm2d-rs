@@ -551,6 +551,63 @@ impl<F: Application> System<F> {
             geometry.inversion_376 = saved.inversion[i];
         }
     }
+
+    /// `DCM2_g_node::geometrically_equivalent(c, other)` (slot 340, 0x27dc70) of `g`: the geometries of `g` and
+    /// `other` agree in the component `c`. O(1).
+    ///
+    /// 1. The component 1: `DCM2_geometries_parallel(g, other, 0.0, A)` (0x5c00e0), with A the angular resolution.
+    /// 2. The components 9, 512, 514, 519, 520, 647, 1024, 1025, 4353, 4481, 8193, 8321, 0x4001, and 0x4081:
+    ///    `DCM2_geometry::equivalent(g, c, other, c)` (0x5cab40). The range 512 thru 520 is a bit test of 0x185
+    ///    with the count c − 512 (`shr` uses the count mod 64). The components more than 8321 compare with 0x4001
+    ///    after `and cl, 7Fh`, which clears only the bit 7.
+    /// 3. The other components give `false`.
+    ///
+    /// `DCM2_geometry::equivalent(g, c, other, c)`: the component 512 gives `L > |v(g) − v(other)|` (slot 169 with
+    /// `true`, `other` first), with L the linear resolution. The full component of the two geometry types
+    /// ([`full_component`]) gives `DCM2_geometry::identical(g, other, L, A, false)`.
+    ///
+    /// # Panics
+    ///
+    /// For the component 1024 (`DCM2_ray_2d::distance_to_vec`), and for a component that is not the full component of
+    /// the two types (`DCM2_geometry::equivalent(g, c, other)`, 0x5c46d0): task G.7.
+    pub(crate) fn geometrically_equivalent(&self, g: Id<GNode>, c: GComp, other: Id<GNode>) -> bool {
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let (a, b) = (self.bond_geometry(g), self.bond_geometry(other));
+        #[expect(
+            clippy::cast_possible_wrap,
+            reason = "the original compares the component as a signed dword"
+        )]
+        let k = c.0 as i32;
+        if k == 1 {
+            return crate::system::failure::rig::geometries_parallel(&a, &b, r.angular, &view);
+        }
+        let compared = match k {
+            ..=0 => false,
+            9 => true,
+            512..=520 => (0x185_u64 >> (k & 63)) & 1 != 0,
+            647 | 1024 | 1025 | 4353 | 4481 | 8193 | 8321 => true,
+            8322.. => k & !0x80 == 0x4001,
+            _ => false,
+        };
+        if !compared {
+            return false;
+        }
+        if k == 512 {
+            return crate::system::failure::rig::geometries_concentric(&a, &b, r.linear, &view);
+        }
+        assert!(
+            k != 1024,
+            "DCM2_ray_2d::distance_to_vec of DCM2_geometry::equivalent (0x5cab40) in geometrically_equivalent comes \
+             with task G.7"
+        );
+        let full = |x: Id<GNode>| full_component(self.geometry(x).kind) == c;
+        assert!(
+            full(g) && full(other),
+            "DCM2_geometry::equivalent (0x5c46d0) of the component {k} in geometrically_equivalent comes with task G.7"
+        );
+        crate::system::failure::rig::identical(&a, &b, r.linear, r.angular, &view)
+    }
 }
 
 #[cfg(test)]
