@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
     ///
     /// If `d` is not a star d node of a pattern star, or if the end is not a pattern node: the original reads a null
     /// pointer there.
-    fn pattern_of_pattern_d(&self, d: Id<DNode>) -> Id<GNode> {
+    pub(super) fn pattern_of_pattern_d(&self, d: Id<DNode>) -> Id<GNode> {
         let star = self
             .pattern_star_of_d(d)
             .expect("slot 290 (0x7bd890) of a d node of the type 42 needs a pattern star");

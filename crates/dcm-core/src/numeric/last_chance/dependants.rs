@@ -294,6 +294,7 @@ impl<F: Application> System<F> {
             || node.star.is_some()
             || node.rigid_star.is_some()
             || node.symmetric_pair.is_some()
+            || node.ladder_set.is_some()
             || node.chain.is_some()
             || node.part_parent.is_some()
             || node.original.is_some()
@@ -672,6 +673,13 @@ impl<F: Application> System<F> {
     fn lc_computing_object_type(&self, g: Id<GNode>) -> i32 {
         if self.g_nodes[g].set.is_some() {
             return 5;
+        }
+        if self.g_nodes[g].ladder_set.is_some() {
+            not_ported(
+                "computing_object_type of a ladder resolved set (0xae7ee0, the type 7)",
+                0xae_7ee0,
+                "N.6 (part b)",
+            );
         }
         match self.g_nodes[g].computing_object {
             None => 0,

@@ -303,6 +303,15 @@ impl<F: Application> System<F> {
         self.rigid_star_data_of_d(d).is_some_and(RigidStarData::active_angle)
     }
 
+    /// Slot 304 (`active_centre_component`) of a d node. O(1).
+    ///
+    /// The star d nodes of the four rigid stars have `DCM2_rigid_star_d_node::active_centre_component` (0x9cb590):
+    /// `DCM2_rigid_star_node::active_centre` (0x9319d0) of the star. Each other d node has the base function
+    /// (0x3fe240), which gives `false`.
+    pub(super) fn active_centre_component(&self, d: Id<DNode>) -> bool {
+        self.rigid_star_data_of_d(d).is_some_and(RigidStarData::active_centre)
+    }
+
     /// `DCM2_d_node::effective_type()` (slot 155, 0x3ff0d0): `DCM2_dm_effective_type` of the dimension data.
     pub(super) fn d_effective_type(&self, d: Id<DNode>) -> ConstraintKind {
         crate::measure::residual::effective_type(self.d_nodes[d].kind)
@@ -1654,11 +1663,7 @@ impl<F: Application> System<F> {
             // `resolve_set(R, U, &stack)` makes a `DCM2_resolved_set` at the head of R, and its result is the result.
             6 => return self.resolve_set(p, g, &stack, unknown),
             8 => return self.symmetric_pair_resolve(p, g, unknown),
-            10 | 11 => not_in_slice(
-                "DCM2_g_node::ladder_resolved_set_resolve (the class DCM2_ladder_resolved_set)",
-                0x92_2280,
-                "B.4",
-            ),
+            10 | 11 => return self.ladder_resolved_set_resolve(p, g, unknown),
             23 => return self.locally_numerical_resolve(p, g, unknown),
             5 | 7..=15 | 22 | 25 | 26 | 30 | 31 => {
                 not_in_slice("the special resolves of DCM2_g_node::resolve", 0x90_f230, "B.4")
@@ -2030,7 +2035,11 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.two_equal_d_plus_one_s_index(g));
                 return index;
             }
-            10 | 11 => not_in_slice("DCM2_g_node::calculate_ladder_resolved_set_s_index", 0x92_0760, "B.4"),
+            10 | 11 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_ladder_resolved_set_s_index(g));
+                return index;
+            }
             1 | 2 | 3 | 5 | 7..=15 | 24..=26 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }

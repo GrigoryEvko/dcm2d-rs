@@ -42,7 +42,7 @@ fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
 /// The data of a walk of the set compute: `DCM2_resolved_set_data` (0x40 bytes, constructor 0x26f340, vtable
 /// 0xd8be70).
 #[derive(Debug)]
-struct SetDataWalk {
+pub(super) struct SetDataWalk {
     /// The transform T of the compute (+32)
     full: Transform2d,
     /// A copy of T with the two offsets 0 (+40)
@@ -60,7 +60,7 @@ struct SetDataWalk {
 impl SetDataWalk {
     /// The constructor (0x26f340): the copy +40 starts as the identity, takes T (`operator=`), and gets 0 in its first
     /// 16 bytes, which are the two offsets.
-    fn new(t: &Transform2d, variable: Option<Id<GNode>>, kind: i32, status: TStatus) -> Self {
+    pub(super) fn new(t: &Transform2d, variable: Option<Id<GNode>>, kind: i32, status: TStatus) -> Self {
         let mut rigid = Transform2d::IDENTITY;
         rigid.copy_from(t);
         rigid.offset_1 = 0.0;
@@ -478,7 +478,7 @@ impl<F: Application> System<F> {
     ///
     /// For a d node with its two ends on one set (`internal_to_set`, slot 262, task B.5), and for a bond of a node to
     /// itself.
-    fn set_data_next(&mut self, walk: &mut SetDataWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
+    pub(super) fn set_data_next(&mut self, walk: &mut SetDataWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.flagged.insert(g) || !self.set_data_g_hit(walk, g) {
             return;
         }
@@ -753,6 +753,8 @@ impl<F: Application> System<F> {
                 self.set_passify_transient_bonds(g);
             } else if self.g_nodes[g].symmetric_pair.is_some() {
                 self.pair_passify_transient_bonds(g);
+            } else if self.g_nodes[g].ladder_set.is_some() {
+                self.ladder_set_passify_transient_bonds(g);
             } else if self.is_public_variable(g) {
                 self.public_variable_passify_transient_bonds(g);
             } else if self.g_nodes[g].variable.is_some() {
@@ -780,6 +782,8 @@ impl<F: Application> System<F> {
             self.set_activate_transient_bonds(g);
         } else if self.g_nodes[g].symmetric_pair.is_some() {
             self.pair_activate_transient_bonds(g);
+        } else if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_activate_transient_bonds(g);
         } else if self.is_public_variable(g) {
             self.public_variable_activate_transient_bonds(g);
         } else if self.g_nodes[g].variable.is_some() {

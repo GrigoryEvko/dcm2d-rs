@@ -840,7 +840,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
     /// A resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`, 0x489cd0) give 1
-    /// (measured with `gdb` in the vtables).
+    /// (measured with `gdb` in the vtables). A ladder resolved set (vtable 0xe208b8) has the base slots 219 and 222,
+    /// thus it gives 0 for its type 23.
     ///
     /// # Panics
     ///

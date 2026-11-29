@@ -399,6 +399,13 @@ impl<F: Application> System<F> {
                     "set_forward_transform (0x430630) of a node that a symmetric pair computes (computing_object_type \
                      6) comes with task B.4"
                 );
+                assert!(
+                    self.g_nodes[x]
+                        .computing_object
+                        .is_none_or(|c| self.g_nodes[c].ladder_set.is_none()),
+                    "set_forward_transform (0x430630) of a node that a ladder resolved set computes \
+                     (computing_object_type 7) comes with task B.4"
+                );
                 let k = self.globals.apply_state.slot();
                 self.geometry_mut(x).slots.slots[k] = *t;
                 self.mark_incremental(x);

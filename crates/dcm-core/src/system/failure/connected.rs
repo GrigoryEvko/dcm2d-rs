@@ -211,6 +211,8 @@ impl<F: Application> System<F> {
         self.stop_at_pair_slot(g, 73);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
+        } else if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_first_member(g)
         } else {
             g
         };
