@@ -931,8 +931,8 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::process_statuses(a1, a1 == 0, 1, 1)` (0x6480f0), as `tidy_up` calls it (notes
-    /// sections 74.3 and 118.2). The result is the OR of the results of `correct_pruned_output_status`, which is
-    /// `false` in the slice. O(n).
+    /// sections 74.3 and 118.2). The result is the OR of the results of `correct_pruned_output_status`
+    /// (0x4154f0, in `system/midpoint.rs`). O(n).
     ///
     /// 1. Only for a1 = 0: [`Self::any_overdefined`]. For an over-defined partition, the selection of the constraint
     ///    loops: [`Self::use_constraint_loops_for_od_statuses`] and [`Self::collect_constraint_loops`] with 0, 1, and
@@ -944,8 +944,9 @@ impl<F: Application> System<F> {
     ///    true, [`Self::set_ic_node_statuses`] on the unresolved and then on the resolved list.
     /// 3. For the angle loops: [`Self::process_overdefined_angle_loops`] if a node of the list +104 or +144 has the
     ///    public status 3 after step 2.
-    /// 4. The r lists (+160, +152): `set_list_output_statuses_r`. Then `correct_pruned_output_status` on each d
-    ///    node: `compute_pruned_output_status` needs two passive bonds.
+    /// 4. The r lists (+160, +152): `set_list_output_statuses_r`. Then `correct_pruned_output_status` on
+    ///    each d node of the dimension list (+104), from the head: `compute_pruned_output_status` needs two passive
+    ///    bonds. Then the lock statuses.
     ///
     /// # Panics
     ///
@@ -1006,8 +1007,12 @@ impl<F: Application> System<F> {
         if a4 {
             self.set_list_output_statuses_r(p);
         }
+        let mut again = false;
+        for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
+            again |= self.correct_pruned_output_status(d);
+        }
         self.process_lock_statuses(p);
-        false
+        again
     }
 
     /// Step 4 of `process_statuses` (task G.7, the decompiled lines 215 to 240): each r node of the radius list (+160)

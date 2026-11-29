@@ -146,6 +146,78 @@ impl<F: Application> System<F> {
         if matches!(status, 12 | 13) { 11 } else { status }
     }
 
+    /// `DCM2_d_node::compute_pruned_output_status(&s)` (0x415330): the public status of a pruned d node from its
+    /// equivalence chain or from its two ends, or `None` (the result 0). O(n + b) for the walk of the chain.
+    ///
+    /// The d node must have two passive bonds (+52 = 1 on the first bond +120 and on its pair +64), and one of the two
+    /// g nodes must not be fixed (+140 is not 0). Then:
+    ///
+    /// - With an [`Self::equivalence_chain`]: s starts as `D_UNKNOWN` (0), and each d node x of the stack from its
+    ///   bottom that is not between fixed geometries (bit 1 of +296 clear) gives `s = DCM2_worse_d_node_status(x.+216,
+    ///   s)`.
+    /// - Else: s is the larger public status (+496, `cmovl`, a signed compare) of the g node of the pair and of the g
+    ///   node of the first bond. The switch (`cmp esi, 0Bh` with `ja`, an unsigned compare) gives `None` for 0, 1, and
+    ///   2, keeps 3, 4, and 6 thru 9, gives `D_SOLVED` (11) for 10 and 11, and gives `D_UNKNOWN` for 5 and each other
+    ///   value.
+    fn compute_pruned_output_status(&self, d: Id<DNode>) -> Option<i32> {
+        let h1 = self.d_nodes[d].bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let free = |g: Id<GNode>| self.g_nodes[g].fixed.0 != 0;
+        if !self.bonds[h1].passive || !self.bonds[h2].passive || !(free(g1) || free(g2)) {
+            return None;
+        }
+        if let Some(chain) = self.equivalence_chain(d) {
+            let status = chain
+                .into_iter()
+                .filter(|&x| self.d_nodes[x].flags & D_BETWEEN_FIXED == 0)
+                .fold(0, |s, x| {
+                    super::statuses::worse_d_node_status(self.d_nodes[x].status, s)
+                });
+            return Some(status);
+        }
+        let (s1, s2) = (self.g_nodes[g1].status, self.g_nodes[g2].status);
+        let status = if s2 < s1 { s1 } else { s2 };
+        match status {
+            0..=2 => None,
+            3 | 4 | 6..=9 => Some(status),
+            10 | 11 => Some(11),
+            _ => Some(0),
+        }
+    }
+
+    /// `DCM2_d_node::correct_pruned_output_status()` (0x4154f0): the public status of a pruned d node, at the end of
+    /// `process_statuses` for each d node of the dimension list. The result `true` asks `tidy_up` for one more pass of
+    /// `process_statuses`. O(n + b), plus the walk of `not_changed`.
+    ///
+    /// The manager globals byte +29 is 0 in the slice. [`Self::compute_pruned_output_status`] `None` gives `false`.
+    /// Else slot 43 (`set_output_status(s, 0)`, [`Self::set_d_output_status`]) writes s. If the public status was good
+    /// before (`DCM2_v_node::good_solved_external_status`, 0xb86160: 1, 2, or 11) and is not good after, and slot 107
+    /// (`satisfied(0, 0, false)`, [`Self::d_node_satisfied`]) gives `false`: slot 72 (`not_changed(true, g2, true,
+    /// null)`, [`Self::not_changed`]) of the g node g1 of the first bond, with g2 the g node of its pair, and the result
+    /// `true`. Else the result is `false`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 18525: the pruned COINCIDENT of the points app#4 and app#5
+    /// (the status 14 of `zero_triangle`) has two passive bonds and no chain. In the failed `re_evaluate` of the step
+    /// 456, its internal status 11 gives no output, and the public status 9 (`D_NOT_SOLVED`) of the two points gives
+    /// the callback `d_status(11, 9)`.
+    pub(crate) fn correct_pruned_output_status(&mut self, d: Id<DNode>) -> bool {
+        let Some(status) = self.compute_pruned_output_status(d) else {
+            return false;
+        };
+        let good = |s: &Self| matches!(s.d_nodes[d].status, 1 | 2 | 11);
+        let before = good(self);
+        self.set_d_output_status(d, status);
+        if !before || good(self) || self.d_node_satisfied(d) {
+            return false;
+        }
+        let h1 = self.d_nodes[d].bonds[0];
+        let h2 = self.bonds[h1].pair.expect("a bond of a d node has a pair");
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.not_changed(g1, true, Some(g2), true, None);
+        true
+    }
+
     /// The static `equivalence_chain(d, stack)` (0x415230, a clone): the d nodes of a path of equivalent bonds from the
     /// node of the first bond of `d` to the node of the second bond, or `None`. The vector holds the stack from its
     /// bottom. O(n + b) for the nodes and the bonds of the walk.
