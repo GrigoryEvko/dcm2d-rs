@@ -360,16 +360,16 @@ impl<F: Application> System<F> {
     ///    `set_value`. A locked parameter (+24) then gets `reset_locked_dcon` (0x74fd20).
     /// 4. `set_fvalue` of each saved dimension value. Then, for each saved variable value x,
     ///    `DCM2_scalar_freedom::set_value(x, is_rigid())` (0x59a410, slot 12 is `DCM2_variable::is_rigid`, 0xb7bb50).
-    ///    The second argument changes the write only in the state 4, which this function does not permit. Thus the
-    ///    write is [`crate::system::variables::PublicVariable::set_value_in`]. `is_rigid` reads two values in
+    ///    Refer to [`crate::model::scalar_freedom::set_value`]: the write of the transforms is
+    ///    [`crate::system::variables::PublicVariable::set_value_in`] in each state. `is_rigid` reads two values in
     ///    the states 1 and 2 and puts the state back, thus it changes nothing.
     /// 5. With the detail 1, [`Self::initialise_rigid_centres`] (0xab0710): the reference point of each ellipse
     ///    member becomes its restored centre.
     ///
     /// # Panics
     ///
-    /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the apply states 4 and 5,
-    /// for the panics of `regenerate_during_compute`, for the regeneration cache of an interpolation dependent, for
+    /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the panics of
+    /// `regenerate_during_compute`, for the regeneration cache of an interpolation dependent, for
     /// the supports, and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
     pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &mut Subdiagram, detail: i32) {
         assert!(
@@ -408,10 +408,6 @@ impl<F: Application> System<F> {
             self.data_mut(v).value = value;
         }
         for &(v, value) in &cache.variable_values {
-            assert!(
-                state.0 != 4,
-                "DCM2_scalar_freedom::set_value (0x59a410) with is_rigid in the state 4 is not in the slice"
-            );
             self.public_variable_mut(v).set_value_in(state, value);
         }
         // `restore_support` (0xaa1360) of each support copy: the same steps as `restore_geometry`.
@@ -436,9 +432,14 @@ impl<F: Application> System<F> {
         let r = self.globals.resolutions;
         for (g, slots) in copies {
             let pattern = matches!(self.geometry(*g).kind.0, 16 | 17);
-            // The port of the restore of a spline gives the same transforms as the original (measured with `gdb` in
-            // `cad_16110_30`), but 18 of the 204 CAD models of the baseline with this restore then diverge, and none
-            // agrees. The cause is not known. Thus the restore stops until it is found.
+            // The port of the restore of a spline gives the same state as the original. Measured with `gdb` in
+            // `cad_16110_30` (the last chance subdiagram of a FLEXIBLE spline and a point, the state 4): the five
+            // slots of the two members and of their copies before and after the restore, the help parameter (base
+            // 0x3fd0000000000000, the slots and the reset state 2), and each `spline_update_control_point` (0x5db0f0)
+            // of the run have the same bits. But the solve after the restore gives a point 8 ULP from the original
+            // (the transform of app#9, ty 0xbf950a3cc234f638), with the same help parameters. Without this stop, 21 of
+            // the 257 CAD models of the baseline with this restore diverge, and 4 agree. Thus the restore stops until
+            // the cause after the restore is found.
             assert!(
                 detail != RESTORE_DETAIL_0 || self.geometry(*g).kind != crate::model::kinds::GeometryKind::SPLINE,
                 "the restore of a spline member (restore_geometry, 0xaa0e60) with the detail 0 diverges after the \
@@ -673,5 +674,25 @@ mod tests {
         s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_1);
         assert_eq!(s.public_variable(v).transforms[2], 0.25);
         assert_eq!(s.public_variable(v).value_in(ApplyState(2)), 2.75);
+    }
+
+    /// In the state 4, the restore of a variable member writes slot 0 as `x − start − t1` (`set_value(x, true)`,
+    /// 0x59a410), thus the value of the state 4 is the saved value again.
+    #[test]
+    fn the_restore_in_the_state_4_writes_slot_0_of_a_variable() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        s.app.variables.borrow_mut().insert(99, 2.5);
+        let v = s.add_free_variable(dcm_types::AppPtr::from_addr(99));
+        sub.g.push(super::super::subdiagram::NumericG::new(v));
+        s.globals.apply_state = ApplyState(4);
+        s.public_variable_mut(v).transforms[0] = 0.5;
+        s.public_variable_mut(v).transforms[1] = 0.125;
+        let cache = s.state_cache(&sub, false);
+        assert_eq!(cache.variable_values, vec![(v, 3.125)]);
+        s.public_variable_mut(v).transforms[0] = -1.0;
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_0);
+        assert_eq!(s.public_variable(v).transforms[0], 0.5);
+        assert_eq!(s.public_variable(v).transforms[1], 0.125);
+        assert_eq!(s.public_variable(v).value_in(ApplyState(4)), 3.125);
     }
 }
