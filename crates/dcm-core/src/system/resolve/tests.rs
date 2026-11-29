@@ -9,22 +9,62 @@ use crate::system::nodes::{Bond, GNode};
 use crate::system::test_app::{Shape, TestApp};
 
 #[test]
-fn one_variable_bond_is_not_coupled() {
-    let u = super::ResolvingUtil {
-        v: 1,
-        ..super::ResolvingUtil::default()
-    };
-    assert!(!System::<TestApp>::coupled_constraints(&u));
-}
-
-#[test]
-#[should_panic(expected = "coupled_constraints of two variable bonds (0x9237e0)")]
-fn two_variable_bonds_stop_the_coupled_test() {
+fn a_util_with_no_bond_is_not_coupled() {
+    let s = System::new(TestApp::default(), 1.0e-8, 1000.0);
     let u = super::ResolvingUtil {
         v: 2,
         ..super::ResolvingUtil::default()
     };
-    let _ = System::<TestApp>::coupled_constraints(&u);
+    assert!(!s.coupled_constraints(&u));
+}
+
+/// The point 1 with the DISTANCE 4 to the point 2 and the DISTANCE 5 to the point 3, the variables 6 and 7 of the two
+/// distances, and the equation 8 with the variable 6 as its term. The result has the system, the two bonds of the
+/// point 1 (in the list order), the variable 7, and the e node.
+fn two_variable_distances() -> (
+    System<TestApp>,
+    [Id<Bond>; 2],
+    Id<GNode>,
+    Id<crate::system::e_node::ENode>,
+) {
+    let mut app = TestApp::default();
+    app.shapes.extend([
+        (1, Shape::Point([0.0, 0.0])),
+        (2, Shape::Point([3.0, 4.0])),
+        (3, Shape::Point([6.0, 0.0])),
+    ]);
+    app.dimensions
+        .extend([(4, (DType::Distance, 5.0)), (5, (DType::Distance, 6.0))]);
+    app.equations.insert(8, (0, 1.0));
+    app.coefficients.extend([(9, 1.0), (10, 1.0)]);
+    let mut s = System::new(app, 1.0e-8, 1000.0);
+    let [g1, g2, g3] = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a point"));
+    let d1 = s.add_d(AppPtr::from_addr(4), g1, g2).expect("a distance");
+    let d2 = s.add_d(AppPtr::from_addr(5), g1, g3).expect("a distance");
+    let v1 = s.add_vd(AppPtr::from_addr(6), d1);
+    let v2 = s.add_vd(AppPtr::from_addr(7), d2);
+    let e = s.add_e(AppPtr::from_addr(8)).expect("an equation");
+    s.add_v_to_e(AppPtr::from_addr(9), e, v1);
+    let bonds = [d1, d2].map(|d| {
+        let [h1, h2] = s.d_nodes[d].bonds;
+        if s.bonds[h1].g_node == g1 { h1 } else { h2 }
+    });
+    (s, bonds, v2, e)
+}
+
+#[test]
+fn two_variable_bonds_are_coupled_only_through_a_shared_e_node() {
+    let (mut s, bonds, v2, e) = two_variable_distances();
+    assert_eq!(s.variable_of_dimension(s.bonds[bonds[1]].d_node), Some(v2));
+    // One e node of the first variable only: no shared e node.
+    assert!(!s.coupled_constraints_of(bonds.iter().copied()));
+    assert!(!s.coupled_constraints_of(bonds.iter().rev().copied()));
+    // The e node becomes a term of the two variables.
+    s.add_v_to_e(AppPtr::from_addr(10), e, v2);
+    assert!(s.coupled_constraints_of(bonds.iter().copied()));
+    assert!(s.coupled_constraints_of(bonds.iter().rev().copied()));
+    // One bond gives no second walk.
+    assert!(!s.coupled_constraints_of(bonds[..1].iter().copied()));
 }
 
 /// The circles 1 and 2, an EQUAL_RADIUS 10, and a DISTANCE 11 between them. The result is the system and the two

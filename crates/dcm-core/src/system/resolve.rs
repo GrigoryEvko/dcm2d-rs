@@ -616,23 +616,90 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0): `false` for the port. The first bond with a variable
-    /// (d +128) only pushes the e nodes of the cf list of its variable, thus one such bond (V ≤ 1) gives `false`.
+    /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0) of the util `u`. The bond array of the util (+1040)
+    /// starts at the top of the stack of `stack_active`, thus the walk reads `u.bonds` from the last bond. Refer to
+    /// [`Self::coupled_constraints_of`]. In the step 538 of `x2_comsol_polygon`, the original gives `false` in each
+    /// call (measured with `gdb`).
+    fn coupled_constraints(&self, u: &ResolvingUtil) -> bool {
+        self.coupled_constraints_of(u.bonds.iter().rev().copied())
+    }
+
+    /// The body of `DCM2_resolving_util::coupled_constraints()` (0x9237e0) for the bond array `bonds`, in the read order
+    /// of the original (from the top of the util stack). O(b·e) in the bonds and the e nodes of their variables.
     ///
-    /// From reading: a bond with an internal equal dimension (d +288) counts its equal size. The result is `true` if
-    /// two or more bonds have an internal equal dimension, all of the same equal size (the identity class +144 of the
-    /// equal size), and their number is the number of the hes nodes of `DCM2_equal_size_util`. The port does not read
-    /// that branch, because V does not count these bonds (refer to [`Self::resolving_util`]). In the step 538 of
-    /// `x2_comsol_polygon`, the original gives `false` in each call (measured with `gdb`).
+    /// 1. A bond with an internal equal dimension (d +288, [`Self::an_internal_equal_dimension`]) counts its equal size
+    ///    (slot 77). The first one is the reference. Each next one is different if the identity class (+144) of its
+    ///    equal size is 0 or less, or if it is not the class of the reference.
+    /// 2. Else a bond with a variable (d +128, `DCM2_v_node::variable_g`) reads the cf list (+344) of the variable.
+    ///    If the stack is not empty, an e node of the cf list that is on the stack gives `true` at once. Then each cf
+    ///    node whose v node is an e node (slot 4, `an_e_node`) pushes that e node (slot 69, `actual_e_node`). The cf
+    ///    node of a d node is not an e node.
+    /// 3. At the end, the result is `true` only if two or more bonds have an internal equal dimension, all of one
+    ///    class, and their number is the count of the active hes nodes (+1064) of `DCM2_equal_size_util` of the
+    ///    reference.
+    ///
+    /// The cf list of a public variable holds a cf node for each term (also a passive one, because `passify` only
+    /// moves it to the tail), and the cf node of its d node. The cf list of the variable of a chain holds only the cf
+    /// node of its d node.
     ///
     /// # Panics
     ///
-    /// For two or more bonds with a variable (V > 1): the test of a shared e node comes with task K.6.
-    fn coupled_constraints(u: &ResolvingUtil) -> bool {
-        if u.v > 1 {
-            not_in_slice("coupled_constraints of two variable bonds", 0x92_37e0, "K.6");
+    /// For the panics of [`Self::equal_size_util_counts`] (an equal size with identicals, task B.4).
+    pub(crate) fn coupled_constraints_of(&self, bonds: impl Iterator<Item = Id<Bond>>) -> bool {
+        let mut stack: Vec<Id<super::e_node::ENode>> = Vec::new();
+        let mut reference: Option<Id<GNode>> = None;
+        let (mut count, mut classes) = (0_usize, 0);
+        for h in bonds {
+            let d = self.bonds[h].d_node;
+            if self.an_internal_equal_dimension(d) {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal equal dimension has an equal size (slot 77)");
+                match reference {
+                    None => {
+                        reference = Some(size);
+                        (count, classes) = (1, 1);
+                    }
+                    Some(first) => {
+                        count += 1;
+                        let class = self.g_nodes[size].identity_class;
+                        if class <= 0 || self.g_nodes[first].identity_class != class {
+                            classes += 1;
+                        }
+                    }
+                }
+                continue;
+            }
+            let Some(v) = self.variable_of_dimension(d) else {
+                continue;
+            };
+            let equations: Vec<_> = self.g_nodes[v]
+                .public_variable
+                .as_ref()
+                .map(|data| data.equations.clone())
+                .unwrap_or_default();
+            if equations.iter().any(|e| stack.contains(e)) {
+                return true;
+            }
+            stack.extend(equations);
         }
-        false
+        match reference {
+            Some(first) if count > 1 && classes == 1 => self.equal_size_util_counts(first).active_hes == count,
+            _ => false,
+        }
+    }
+
+    /// `DCM2_v_node::variable_g()` of the d node `d`: the variable of its cf node (+128), a public variable or the
+    /// variable of a chain, or `None`. O(1) for a public variable, O(n) in the g nodes for a chain variable.
+    #[must_use]
+    pub fn variable_of_dimension(&self, d: Id<DNode>) -> Option<Id<GNode>> {
+        if let Some(&v) = self.dimension_variables.get(&d) {
+            return Some(v);
+        }
+        self.g_nodes
+            .iter()
+            .find(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
+            .map(|(g, _)| g)
     }
 
     /// `DCM2_resolving_util::equivalent_supports(4, 5)` (0x924960, notes section 115.7) for the slice. O(1).
@@ -834,7 +901,7 @@ impl<F: Application> System<F> {
         }
         if !ir {
             if t == 2 && u.ic > 0 && u.d > 0 && u.d <= u.pos {
-                return if Self::coupled_constraints(u) {
+                return if self.coupled_constraints(u) {
                     self.locally_resolvable(g, u)
                 } else {
                     1
@@ -844,7 +911,7 @@ impl<F: Application> System<F> {
         }
         // `pos_only_allowed` (0x42dde0) is true: +328 is null in the slice.
         if u.ac > u.ang && u.pos == u.d {
-            return if Self::coupled_constraints(u) {
+            return if self.coupled_constraints(u) {
                 self.locally_resolvable(g, u)
             } else {
                 1
@@ -858,7 +925,7 @@ impl<F: Application> System<F> {
             if !with_stack {
                 return 4;
             }
-            if Self::coupled_constraints(u) {
+            if self.coupled_constraints(u) {
                 return self.locally_resolvable(g, u);
             }
             if self.equivalent_supports(g, u) {
@@ -869,7 +936,7 @@ impl<F: Application> System<F> {
         if s > u.dof || u.ang < u.ac || u.int < u.ic || u.pos < u.c {
             return self.two(g, u.d, u, want, with_stack);
         }
-        if Self::coupled_constraints(u) {
+        if self.coupled_constraints(u) {
             return self.locally_resolvable(g, u);
         }
         if self.equivalent_supports(g, u) {
