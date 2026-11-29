@@ -48,6 +48,9 @@ pub(crate) enum DiamondStop {
     Type,
     /// P and Q are identical: Q has an identity class more than 0, and P has the same class (0xa79b47)
     Identical,
+    /// P is symmetric to Q about X, or P or Q is symmetric to itself about X (the jumps at 0xa79bba, 0xa79bfe, and
+    /// 0xa79c4d to the next pair, 0xa79a53)
+    Symmetric,
     /// `another_symmetry_pair` finds no pair (`LABEL_199`)
     NoOtherPair,
 }
@@ -107,8 +110,9 @@ impl<F: Application> System<F> {
     /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type.
     /// 4. The identity classes: if Q has a class more than 0 and P has the same class, the pair stops (`LABEL_73`).
     ///    Else refer to [`Self::diamond_identical`].
-    /// 5. `DCM2_g_node::symmetric(P, Q, X)`, then slot 261 of P and of Q, must give 0, and `sym_diamond_fixed_test`
-    ///    must give 1. The t node of `ho` is null, as the t node of `ha`.
+    /// 5. `DCM2_g_node::symmetric(P, Q, X)`, then slot 261 of P and of Q (`self_symmetric(X, true, null)`): a `true`
+    ///    result stops the pair. Then `sym_diamond_fixed_test` must give 1. The t node of `ho` is null, as the t node
+    ///    of `ha`.
     /// 6. The count v167 is the freedoms of P (`DCM2_gm_degrees_of_freedom`, 0x5bf290), minus the rows of the first
     ///    d node (slot 64), minus 1, plus 1 if `equal_radius(P, Q, false)` (0x48d110) gives 0.
     /// 7. If the two d nodes have an internal equal dimension (d +288) and A is a circle, the radii decide (0xa7a9fa).
@@ -126,7 +130,6 @@ impl<F: Application> System<F> {
     ///
     /// - Two different class numbers, the p node test of the step 2 (0xa7a6cd), two different geometry types, and a
     ///   partner in the identity class of A or of O.
-    /// - A `true` result of slot 261 of P or of Q.
     /// - A type that is not a COINCIDENT after the step 5.
     /// - v167 equal to 0 (0xa7b76b): the rule can make a SYMMETRIC.
     /// - The radius test of the step 7.
@@ -166,11 +169,9 @@ impl<F: Application> System<F> {
             !self.diamond_identical([a, o, p, q]),
             "a partner in the identity class of an end in DCM2_symmetry_diamonds (0xa79b23) comes with task B.4"
         );
-        let symmetric = self.g_symmetric(p, q, axis) || self.self_symmetric(p, axis) || self.self_symmetric(q, axis);
-        assert!(
-            !symmetric,
-            "a symmetric partner in DCM2_symmetry_diamonds (0xa79bba thru 0xa79c4d) comes with task B.4"
-        );
+        if self.g_symmetric(p, q, axis) || self.self_symmetric(p, axis) || self.self_symmetric(q, axis) {
+            return DiamondStop::Symmetric;
+        }
         self.sym_diamond_fixed_test(a);
         assert!(
             kind == ConstraintKind::COINCIDENT,
@@ -361,13 +362,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a symmetric partner in DCM2_symmetry_diamonds")]
-    fn a_partner_on_the_axis_stops_the_pair() {
+    fn a_partner_on_the_axis_goes_to_the_next_pair() {
         let (mut s, g, d3, _) = mirror();
         s.app.dimensions.insert(14, (DType::Coincident, 0.0));
         let c = s.add_d(AppPtr::from_addr(14), g[4], g[2]).expect("a COINCIDENT");
         s.activate(c);
-        s.symmetry_diamond_rules(d3);
+        let stops = s.symmetry_diamond_rules(d3);
+        assert!(stops.contains(&DiamondStop::Symmetric), "{stops:?}");
     }
 
     #[test]

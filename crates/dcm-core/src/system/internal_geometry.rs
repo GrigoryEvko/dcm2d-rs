@@ -57,6 +57,11 @@ impl<F: Application> System<F> {
             self.angular_update_internal_geometry(g);
             return;
         }
+        // A position child has the base slots 113 and 48 with no split child data (false and null), and its copy
+        // geometry has no frustum bits and a slot 42 with no body: the base form does nothing.
+        if self.g_nodes[g].position.is_some() {
+            return;
+        }
         if let Some(parent) = self.split_parent(g) {
             self.split_child_update_internal_geometry(g, parent);
             return;

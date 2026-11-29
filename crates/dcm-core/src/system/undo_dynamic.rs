@@ -28,14 +28,18 @@ impl<F: Application> System<F> {
     /// (`DCM2_g_node_util::stack_all_split_sets`, 0x604bf0) and calls slot 75 with (false, false, true) on each. The
     /// second argument is false, thus the d nodes of the bonds do not change.
     ///
+    /// `stack_all_split_sets` stacks nothing if slot 228 (`set_gnode`) of the original of the node (slot 62,
+    /// [`Self::split_original`]) gives null. Only the set g nodes (`DCM2_set_g_node` and its subclasses, 0x2777c0)
+    /// give a node. The base function (0x2834d0) gives null.
+    ///
     /// # Panics
     ///
-    /// With `on` false, for a split parent or a split child: the port does not stack the split sets (task G.7).
+    /// With `on` false, for a node whose original is a set g node (the type bits 0x4000380): the port does not
+    /// stack the split sets (task G.7).
     pub(crate) fn set_g_undo_for_dynamic(&mut self, g: Id<GNode>, on: bool) {
         if !on {
-            let split = self.g_nodes[g].original.is_some()
-                || self.split_nodes.children.contains_key(&g)
-                || self.split_nodes.parent.contains_key(&g);
+            let original = self.split_original(g);
+            let split = self.geometry(original).type_bit & 0x0400_0380 != 0;
             assert!(
                 !split,
                 "DCM2_g_node_util::stack_all_split_sets (0x604bf0) in DCM2_g_node::set_undo_for_dynamic (0x5ee770) \
@@ -143,10 +147,18 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "stack_all_split_sets (0x604bf0)")]
-    fn the_resolve_step_stops_for_a_split_parent() {
+    fn a_split_parent_that_is_not_a_set_stacks_no_split_set() {
         let (mut s, p, e, _) = system();
         s.split_nodes.children.insert(p, vec![e]);
+        s.set_g_undo_for_dynamic(p, false);
+        assert_eq!(s.geometry(p).flags_372 & 1, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "stack_all_split_sets (0x604bf0)")]
+    fn the_resolve_step_stops_for_a_set_original() {
+        let (mut s, p, _, _) = system();
+        s.geometry_mut(p).type_bit |= 0x80;
         s.set_g_undo_for_dynamic(p, false);
     }
 }

@@ -249,10 +249,14 @@ impl<F: Application> System<F> {
         self.g_nodes[g].radius_bond_counts.0[0] += 1;
     }
 
-    /// `DCM2_r_node_list::clean_up()` on the radius list (+160) for the lock r nodes: slot 37 of each lock r node from
-    /// the head ([`Self::clean_up_lock_r_node`]). The other r nodes have no state for their slot 37. Also the loop list
-    /// clean-up (`DCM2_constraint_loop_list::clean_up`, decompiled line 45 of 0x640850) for the loops of the locks.
-    /// O(n) in the r nodes.
+    /// `DCM2_r_node_list::clean_up()` on the radius list (+160): slot 37 of each r node from the head. A lock r node
+    /// gets [`Self::clean_up_lock_r_node`]. Each other r node (`DCM2_r_node::clean_up`, 0x943a10, also the slot 37 of
+    /// the renormalise, directed, internal pattern value, and internal arc length r nodes) gets only the move of its
+    /// radius bond back to its geometry node ([`Self::clean_up_radius_bond`]). Also the loop list clean-up
+    /// (`DCM2_constraint_loop_list::clean_up`, decompiled line 45 of 0x640850) for the loops of the locks. O(n) in the r
+    /// nodes.
+    ///
+    /// TODO(task G.7): slot 37 of a `DCM2_conic_circular_r_node` (0x943a40) is its own function.
     pub(crate) fn clean_up_lock_r_nodes(&mut self, p: Id<Partition>) {
         self.partitions[p].plan.lock_loops.clear();
         self.partitions[p].plan.zero_triangle_loops.clear();
@@ -270,6 +274,8 @@ impl<F: Application> System<F> {
         for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
             if self.r_nodes[r].lock.is_some() {
                 self.clean_up_lock_r_node(r);
+            } else {
+                self.clean_up_radius_bond(r);
             }
         }
     }
@@ -281,12 +287,11 @@ impl<F: Application> System<F> {
     /// 2. The two pointers +256 and +264 become null. The internal nodes are gone: the step 2 of `clean_up_nodes`
     ///    erased the system lists, and its step 5 erases the internal line.
     /// 3. `DCM2_v_node::clean_up` has no state in the port. If the radius bond is not on the list of the geometry node
-    ///    (+240), `DCM2_hr_node::move_to_g_node` moves it there.
+    ///    (+240), `DCM2_hr_node::move_to_g_node` moves it there ([`Self::clean_up_radius_bond`]).
     ///
     /// # Panics
     ///
-    /// For the byte +252 (the fix of `lock_whole`) and for a radius bond on a different g node: the task of the locks
-    /// (X.5 c).
+    /// For the byte +252 (the fix of `lock_whole`): the task of the locks (X.5 c).
     pub(crate) fn clean_up_lock_r_node(&mut self, r: Id<RNode>) {
         let node = &mut self.r_nodes[r];
         let lock = node.lock.as_mut().expect("clean_up (0x943aa0) needs a lock r node");
@@ -296,11 +301,7 @@ impl<F: Application> System<F> {
         );
         lock.constraint = None;
         lock.internal = None;
-        let (bond, g) = (node.bond, node.g_node);
-        assert!(
-            self.radius_bonds[bond].g_node == g,
-            "DCM2_hr_node::move_to_g_node in clean_up (0x943aa0) comes with the task of the locks (X.5 c)"
-        );
+        self.clean_up_radius_bond(r);
     }
 
     /// `DCM2_lock_r_node::set_output_status(s, flagged)` (slot 43, 0x93eb40). The public status +216 becomes the

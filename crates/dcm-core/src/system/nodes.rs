@@ -347,10 +347,10 @@ pub struct GNode {
     pub stored_status: [i32; 2],
     /// The drag data (+328): `init_drag` (0x42ec50) makes it, and `initialise` (0x5fa9b0) deletes it
     pub drag: Option<super::drag_plan::DragData>,
-    /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870, and
-    /// `DCM2_angular_g_node` +528, `position_only_partner` 0x35c7e0), or `None` for a node that is not a split child.
-    /// Only the child holds the link: the parent has no list of its children. [`Self::angular`] tells the two classes
-    /// apart.
+    /// The parent of a split child (`DCM2_radius_g_node` +528, `radius_only_partner` 0x35c870, `DCM2_angular_g_node`
+    /// +528, `position_only_partner` 0x35c7e0, and `DCM2_position_g_node` +528, `position_only_partner` 0x35c840), or
+    /// `None` for a node that is not a split child. Only the child holds the link: the parent has no list of its
+    /// children. [`Self::angular`] and [`Self::position`] tell the three classes apart.
     pub original: Option<Id<GNode>>,
     /// The data of a `DCM2_chain_g_node` (type 22, +528 thru +575). `None` for each other node.
     pub chain: Option<Box<super::chain::ChainData>>,
@@ -431,6 +431,10 @@ pub struct GNode {
     /// The data of a ladder resolved set (`DCM2_ladder_resolved_set`, +528 thru +559), or `None` for each other node.
     /// Refer to [`super::sets::ladder_set`].
     pub ladder_set: Option<Box<super::sets::ladder_set::LadderSetData>>,
+    /// The data of a `DCM2_position_g_node` (+536), the split child of `split_position` (0x9029b0), or `None` for each
+    /// other node. The parent of the child (+528) is [`Self::original`]. Refer to
+    /// [`super::resolve::split_position`].
+    pub position: Option<super::resolve::split_position::PositionData>,
 }
 
 impl GNode {
@@ -502,7 +506,15 @@ impl GNode {
             pp_class: 0,
             radius_freedom: None,
             ladder_set: None,
+            position: None,
         }
+    }
+
+    /// `true` for a `DCM2_radius_g_node`, the split child of `split_radius` (0x902ac0): a node with a parent
+    /// ([`Self::original`]) that is not an angular child and not a position child. O(1).
+    #[must_use]
+    pub const fn radius_child(&self) -> bool {
+        self.original.is_some() && self.angular.is_none() && self.position.is_none()
     }
 }
 

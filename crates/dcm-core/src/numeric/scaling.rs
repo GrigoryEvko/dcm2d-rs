@@ -46,11 +46,11 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::centre_only()` (slot 115, 0x35cfb0): a split child asks its parent
     /// (`DCM2_split_child_data::centre_only`, 0x9aef10). A node with no node data (+112) gives `false`. The port has
     /// no other node data class. A radius child of `split_radius` (`DCM2_radius_g_node`, slot 115 is 0x35c7c0) gives
-    /// `true`. O(d) in the depth of the split children.
+    /// `true`. An angular child and a position child have the base slot 115 and no split child data: `false`. O(d) in
+    /// the depth of the split children.
     #[must_use]
     pub fn centre_only(&self, g: Id<GNode>) -> bool {
-        let node = &self.g_nodes[g];
-        if node.original.is_some() && node.angular.is_none() {
+        if self.g_nodes[g].radius_child() {
             return true;
         }
         self.split_nodes

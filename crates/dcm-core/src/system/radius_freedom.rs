@@ -103,6 +103,14 @@ impl<F: Application> System<F> {
         self.r_nodes[r].renormalise.is_some()
     }
 
+    /// The g node of the list of the radius bond of `r`: `*(*(r +120) +8) +24`, which the slots of the radius freedom
+    /// read for the circle of an r node. It is the geometry node of `r` (+240), or a position child after
+    /// `split_position` moved the radius bond. O(1).
+    #[must_use]
+    pub fn radius_bond_owner(&self, r: Id<RNode>) -> Id<GNode> {
+        self.radius_bonds[self.r_nodes[r].bond].g_node
+    }
+
     /// Slot 163 of an r node (`radius_freedom`): the radius freedom of a renormalise r node (0x93e5c0), else `None`
     /// (0x93dda0). O(1).
     #[must_use]
@@ -190,7 +198,7 @@ impl<F: Application> System<F> {
     /// ([`Self::radius_freedom_restore_graph`]).
     pub fn radius_freedom_compute(&mut self, g: Id<GNode>) -> bool {
         let r = self.radius_freedom_defining(g);
-        let circle = self.r_nodes[r].g_node;
+        let circle = self.radius_bond_owner(r);
         let t = self.t_status(circle);
         self.set_worst_t_status(g, t);
         if !self.radius_freedom_data(g).byte_549 {
@@ -290,7 +298,7 @@ impl<F: Application> System<F> {
         if kind != ConstraintKind::RADIUS {
             not_ported("the effective value of a renormalise r node of an ellipse", 0x93_f750);
         }
-        let circle = self.r_nodes[self.radius_freedom_defining(freedom)].g_node;
+        let circle = self.radius_bond_owner(self.radius_freedom_defining(freedom));
         let view = self.bond_globals().view;
         Some(self.bond_geometry(circle).radius(&view))
     }
@@ -326,6 +334,64 @@ impl<F: Application> System<F> {
         self.r_nodes[r].s_status[k] = super::resolve::RESOLVED;
     }
 
+    /// Slot 63 of the r node `r` (`move_dependent(U)`) in the partition `p`. O(r) in the hren list, plus a
+    /// `resolvable` call.
+    ///
+    /// `DCM2_r_node::move_dependent` (0x93dd50, also of the lock and the directed r nodes) acts only with a variable
+    /// (+128), which an r node of the port does not have. `DCM2_renormalise_r_node::move_dependent` (0x943610) reads
+    /// the radius freedom F of `r` (slot 163):
+    ///
+    /// 1. With the byte +549 of F: if F is not in `unknown` (its list +8), slot 202 of F (`move_to_unknown_list(U,
+    ///    true)`).
+    /// 2. Else, with n the counter +16 of the hren list, and with the manager globals byte +19: for n = 1, the r node R
+    ///    of the head hren node gets `DCM2_hr_node::passify` of its radius bond and the status 11 (slot 29), then slot
+    ///    177 (`move_now_resolvable_to_unknown_list`) of the owner of the list of that radius bond (`graph_node`, which
+    ///    gives the node itself for a partition list), then slot 202 of F. Other n do nothing.
+    /// 3. Without the byte +19: for n = 1, slot 177 of the owner of the list of the radius bond of R. For n = 0, slot
+    ///    202 of F, then `DCM2_hr_node::passify` of the radius bond of `r`.
+    ///
+    /// The owner of the radius bond can be a position child (`split_position` moves the radius bonds of a circle), and
+    /// not the geometry node of R (+240).
+    pub fn r_move_dependent(&mut self, p: Id<super::Partition>, r: Id<RNode>, unknown: Id<NodeList<GNode>>) {
+        let Some(freedom) = self.r_radius_freedom(r) else {
+            return;
+        };
+        let data = self.radius_freedom_data(freedom);
+        if data.byte_549 {
+            if self.g_nodes[freedom].links.list() != Some(unknown) {
+                self.move_to_unknown_list(p, freedom, unknown);
+            }
+            return;
+        }
+        let n = data.active_count();
+        let head = data.hren.first().map(|h| h.r);
+        if self.globals.use_best_code {
+            let (1, Some(head)) = (n, head) else {
+                return;
+            };
+            let bond = self.r_nodes[head].bond;
+            self.passify_radius_bond(bond);
+            let k = super::edit::status_slot(self.globals.apply_state.0);
+            self.r_nodes[head].s_status[k] = super::resolve::RESOLVED;
+            let owner = self.radius_bonds[bond].g_node;
+            self.move_now_resolvable_to_unknown_list(p, owner, unknown);
+            self.move_to_unknown_list(p, freedom, unknown);
+            return;
+        }
+        match (n, head) {
+            (1, Some(head)) => {
+                let owner = self.radius_bond_owner(head);
+                self.move_now_resolvable_to_unknown_list(p, owner, unknown);
+            }
+            (0, _) => {
+                self.move_to_unknown_list(p, freedom, unknown);
+                let bond = self.r_nodes[r].bond;
+                self.passify_radius_bond(bond);
+            }
+            _ => {}
+        }
+    }
+
     /// The renormalise r nodes of the first n hren nodes of the radius freedom `g` from the head, with n the counter
     /// +16. O(r) in the list.
     fn active_hren_r_nodes(&self, g: Id<GNode>) -> Vec<Id<RNode>> {
@@ -352,7 +418,7 @@ impl<F: Application> System<F> {
         let mut candidates = 0;
         let mut last = None;
         for x in self.active_hren_r_nodes(freedom) {
-            let circle = self.r_nodes[x].g_node;
+            let circle = self.radius_bond_owner(x);
             let list = self.g_nodes[circle].bonds;
             let mut next = self.bond_lists[list].head();
             let mut i = 0;

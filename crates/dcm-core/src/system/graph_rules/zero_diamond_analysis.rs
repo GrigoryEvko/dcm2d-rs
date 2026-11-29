@@ -19,6 +19,7 @@
 //! The angle path of `analyse_diamond` (decompiled lines 607 thru 1290) is in the module `zero_diamond_angle`. The
 //! decompiled variables that go from one step to the next are in [`DiamondState`].
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::CircleLoopStep;
@@ -1218,29 +1219,52 @@ impl<F: Application> System<F> {
         self.internal_to_set(self.bonds[h].d_node)
     }
 
-    /// `requires_move(a1, a2)` (0x3665f0, static), not the function of the same name at 0xa269b0. The result is 0 if
-    /// the other node of `a1` is not a point, if the node of `a1` is not a fixed line, or if the other node of `a2` is
-    /// not fixed. Else the port stops at the distance reads of the two points (slot 50 and
-    /// `DCM2_gm_distance_to_point`). O(1).
+    /// `requires_move(a1, a2)` (0x3665f0, static), not the function of the same name at 0xa269b0. O(1).
+    ///
+    /// The result is 0 if the other node of `a1` is not a point, if the node of `a1` is not a fixed line (+140 is 0),
+    /// or if the other node of `a2` is not fixed. Else, with p1 the value (slot 50 with `true`) of the other node of
+    /// `a1`, p2 the value of the node of `a2`, and L the linear resolution:
+    ///
+    /// - |p1 − p2| more than L gives 0 (`comisd` with `ja`, thus a NaN continues).
+    /// - Else d1 is the distance of p1 from the line, and d2 the distance of p2 from the other node of `a2`
+    ///   (`DCM2_gm_distance_to_point`). L more than |d1| and L more than |d2| gives 2 (`jbe`, then `ucomisd` with
+    ///   `cmova`: a NaN gives 1). Else the result is 1.
     ///
     /// # Panics
     ///
-    /// At the distance reads.
+    /// For a geometry whose distance the port does not have (for example an ellipse): task G.7.
     fn diamond_requires_move(&self, a1: Id<Bond>, a2: Id<Bond>) -> i32 {
         let point = self.other_node(a1);
         let line = self.bonds[a1].g_node;
         let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
+        let far = self.other_node(a2);
         if self.geometry(point).kind != GeometryKind::POINT
             || self.geometry(line).kind != GeometryKind::LINE
             || !fixed(line)
-            || !fixed(self.other_node(a2))
+            || !fixed(far)
         {
             return 0;
         }
-        not_ported(
-            "the distance reads of requires_move of two bonds in impose_coincidents_from_stacks",
-            0x36_65f0,
-        )
+        let view = self.bond_globals().view;
+        let linear = self.globals.resolutions.linear;
+        let p1 = self.bond_geometry(point).value(&view);
+        let p2 = self.bond_geometry(self.bonds[a2].g_node).value(&view);
+        if (p1 - p2).length() > linear {
+            return 0;
+        }
+        let distance = |p: Vec2, g: Id<GNode>| {
+            crate::construct::identical::distance_to_point(p, &self.bond_geometry(g), &view).unwrap_or_else(|| {
+                not_ported(
+                    &format!(
+                        "DCM2_gm_distance_to_point (0x5c2ec0) of the geometry type {} in requires_move",
+                        self.geometry(g).kind.0
+                    ),
+                    0x36_65f0,
+                )
+            })
+        };
+        let (d1, d2) = (distance(p1, line), distance(p2, far));
+        if linear > d1.abs() && linear > d2.abs() { 2 } else { 1 }
     }
 
     /// `DCM2_zero_diamonds::distanced_lines(a1, a2)` (0x368f00): `true` if `a2` is possibly fixed or distanced
