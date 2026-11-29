@@ -72,6 +72,11 @@ const fn effective_value_type(g: &GeometryValue) -> i32 {
 }
 
 /// The position of a point or the centre of a circle (slot 169), or `None` for a line.
+///
+/// # Panics
+///
+/// For an ellipse: the callers (the measures of [`dm_measured_value`] and the derivatives of a centre) do not have
+/// the ellipse cases of the original. [`dm_residual_with_curve`] has its own ellipse cases.
 pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
     match *g {
         GeometryValue::Point { position } => Some(position),
@@ -80,24 +85,28 @@ pub(crate) const fn centre(g: &GeometryValue) -> Option<Vec2> {
         GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
-        GeometryValue::Ellipse { .. } => panic!("the residual of an ellipse comes with task B.3"),
+        GeometryValue::Ellipse { .. } => {
+            panic!(
+                "a measure of a centre (slot 169) with an ellipse in dm_measured_value or the derivatives comes with task B.3"
+            )
+        }
         GeometryValue::Spline => panic!("the residual of a spline comes with task B.3"),
         GeometryValue::RelativeTransform { .. } => panic!("the residual of a relative transform comes with task B.4"),
     }
 }
 
 /// The position of a geometry: slot 169, `value(true)` (`DCM2_geometry::value`, 0x5b0f50). A point gives its
-/// position, a circle its centre, and a line its base point (`line_base_point`, 0x5b7960).
+/// position, a circle its centre, and a line its base point (`line_base_point`, 0x5b7960). An ellipse gives its centre
+/// (`DCM2_ellipse::value`, 0x43eb00, which calls `ellipse_centre(true)`, slot 55).
 #[must_use]
 pub(crate) const fn position(g: &GeometryValue) -> Vec2 {
     match *g {
         GeometryValue::Point { position } => position,
-        GeometryValue::Circle { centre, .. } => centre,
+        GeometryValue::Circle { centre, .. } | GeometryValue::Ellipse { centre, .. } => centre,
         GeometryValue::Line { point, .. } => point,
         GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
             panic!("the residual of a pattern geometry comes with task B.4")
         }
-        GeometryValue::Ellipse { .. } => panic!("the position (slot 169) of an ellipse comes with task B.3"),
         GeometryValue::Spline => panic!("the position (slot 169) of a spline comes with task B.3"),
         GeometryValue::RelativeTransform { .. } => {
             panic!("the position (slot 169) of a relative transform comes with task B.4")
@@ -292,9 +301,51 @@ fn angle_measure(d1: Vec2, d2: Vec2, zero: f64) -> f64 {
 ///
 /// A point has no radius. If EQUAL_RADIUS reads the radius of a point, this port uses 0.0, but the original
 /// calls slot 54 of the point.
+///
+/// A pair with an ellipse goes to [`dm_residual_with_curve`]. This function gives that function no help parameter, thus
+/// an ellipse case that reads a help parameter stops.
 #[must_use]
 pub fn dm_residual(g1: &GeometryValue, g2: &GeometryValue, kind: ConstraintKind, root: i32, k: i32, zero: f64) -> f64 {
+    dm_residual_with_curve(g1, g2, kind, root, k, zero, |first| {
+        panic!(
+            "the help parameter of the ellipse end {} of dm_residual (0x3d3320) needs the bond of the end",
+            if first { 0 } else { 1 }
+        )
+    })
+}
+
+/// The point P(t) and the derivative P′(t) of a curve end at its help parameter t: the outputs P and P′ of slot 61
+/// (`parametric_evaluator(t, &P, &P′, null, null, true, 2, false)`).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurvePoint {
+    /// P(t)
+    pub point: Vec2,
+    /// P′(t)
+    pub first: Vec2,
+}
+
+/// Return the measure of one row component: `DCM2_derivatives::dm_residual(g1, g2, data, k)` (0x3d3320), with the
+/// help parameter of an ellipse end.
+///
+/// The pairs with no ellipse give the measures of [`dm_residual`]. `curve(first)` gives the point of the ellipse end
+/// at its help parameter: `first` is `true` for the end g1 (the dim end +32 of the data) and `false` for g2 (+40).
+/// The original reads t with `DCM2_dim_end::dm_get_parameter(end, &t, curve, other, nr_info)` and then calls slot 61
+/// of the curve. An ellipse has no discontinuity, thus the `DCM2_discontinuity_checker` path does not apply. Refer
+/// to `ellipse_residual` for the cases.
+#[must_use]
+pub fn dm_residual_with_curve(
+    g1: &GeometryValue,
+    g2: &GeometryValue,
+    kind: ConstraintKind,
+    root: i32,
+    k: i32,
+    zero: f64,
+    curve: impl FnOnce(bool) -> CurvePoint,
+) -> f64 {
     let t = kind.0;
+    if matches!(g1, GeometryValue::Ellipse { .. }) || matches!(g2, GeometryValue::Ellipse { .. }) {
+        return ellipse_residual(g1, g2, t, root, k, zero, curve);
+    }
     match (*g1, *g2) {
         (
             GeometryValue::Line {
@@ -357,6 +408,93 @@ pub fn dm_residual(g1: &GeometryValue, g2: &GeometryValue, kind: ConstraintKind,
             }
         }
     }
+}
+
+/// The types of the dispatch of `dm_residual` that a measure with an ellipse end reads as an angle: ANGLE (1),
+/// PARALLEL (4), and PERPENDICULAR (5), the test `(unsigned)(t − 4) <= 1 || t == 1`.
+const fn ellipse_angle_type(t: i32) -> bool {
+    (t.wrapping_sub(4) as u32) <= 1 || t == 1
+}
+
+/// The measure of `dm_residual` (0x3d3320) for a pair with an ellipse end (the type 3). O(1) plus `curve`.
+///
+/// `curve` gives the point of the ellipse end at its help parameter (refer to [`dm_residual_with_curve`]). The cases of
+/// the switch on the type of g1 and on the type of g2:
+///
+/// | g1 | g2 | Type | Measure |
+/// |---|---|---|---|
+/// | point or circle | ellipse | CONCENTRIC (2) | k = 0: Δx, other k: Δy of the values of slot 169 (LABEL_75) |
+/// | point or circle | ellipse | other types | σ·(c1 − P2) · n2 (LABEL_23), σ = −1 for the root 2 |
+/// | ellipse | point or circle | CONCENTRIC (2) | as above (LABEL_76, then LABEL_75) |
+/// | ellipse | point or circle | other types | σ·(c2 − P1) · n1 (LABEL_76) |
+/// | ellipse | line | not an angle type | (σ′·(P1 − q2)) × d2 (LABEL_42), σ′ = −1 for the root 1 |
+/// | line | ellipse | not an angle type | (σ′·(P2 − q1)) × d1 (LABEL_42) |
+/// | ellipse | ellipse | CONCENTRIC (2) | as above (LABEL_75) |
+///
+/// The value of slot 169 of an ellipse is its centre (`DCM2_ellipse::value`, 0x43eb00). n is the unit normal (T.y,
+/// −T.x) of the tangent T = P′/|P′|: the division occurs only if |P′| is more than `zero` (10ε of the globals of g1).
+///
+/// # Panics
+///
+/// For the cases that this port does not have: the type 78 (`DCM2_cc_gm_value`), the angle types with an ellipse
+/// (the directions of slot 172), the other types of two ellipses (44, 45, COINCIDENT, and the distance of
+/// `DCM2_dm_get_parameters`), and a spline with an ellipse. Also for the panics of `curve`.
+fn ellipse_residual(
+    g1: &GeometryValue,
+    g2: &GeometryValue,
+    t: i32,
+    root: i32,
+    k: i32,
+    zero: f64,
+    curve: impl FnOnce(bool) -> CurvePoint,
+) -> f64 {
+    let (p1, p2) = (geometry_type(g1), geometry_type(g2));
+    let centres = || {
+        let d = position(g1) - position(g2);
+        if k != 0 { d.y } else { d.x }
+    };
+    let stop = |case: &str| -> ! {
+        panic!(
+            "dm_residual (0x3d3320) of the types {p1} and {p2} with the dimension type {t} ({case}) comes with task B.3"
+        )
+    };
+    match (p1, p2) {
+        (0 | 2, 3) | (3, 0 | 2) | (3, 3) if t == 2 => centres(),
+        (0 | 2, 3) | (3, 0 | 2) if t == 78 => stop("DCM2_cc_gm_value"),
+        (0 | 2, 3) => point_curve_residual(position(g1), curve(false), root, zero),
+        (3, 0 | 2) => point_curve_residual(position(g2), curve(true), root, zero),
+        (3, 1) | (1, 3) if ellipse_angle_type(t) => stop("the angle of the directions of slot 172"),
+        (3, 1) => line_curve_residual(*g2, curve(true), root),
+        (1, 3) => line_curve_residual(*g1, curve(false), root),
+        _ => stop("two curves"),
+    }
+}
+
+/// The measure of a centre `c` and the point of a curve end (LABEL_23 and LABEL_76 of `dm_residual`, 0x3d3320).
+///
+/// With σ = +1, or −1 for the root 2 (`2 * (root != 2) − 1`), T = P′/|P′| if |P′| > `zero` (else T = P′), and n =
+/// (T.y, −T.x): the measure is (σ·(c − P)) · n.
+fn point_curve_residual(c: Vec2, at: CurvePoint, root: i32, zero: f64) -> f64 {
+    let sigma = if root != 2 { 1.0 } else { -1.0 };
+    let length = at.first.length();
+    let tangent = if length > zero {
+        Vec2::new(at.first.x / length, at.first.y / length)
+    } else {
+        at.first
+    };
+    let normal = Vec2::new(tangent.y, -tangent.x);
+    ((c - at.point) * sigma).dot(normal)
+}
+
+/// The measure of a line and the point of a curve end (LABEL_42 of `dm_residual`, 0x3d3320): (σ′·(P − q)) × d, with
+/// the base point q (slot 51) and the direction d (slot 52) of the line, and σ′ = +1, or −1 for the root 1
+/// (`2 * (root != 1) − 1`).
+fn line_curve_residual(line: GeometryValue, at: CurvePoint, root: i32) -> f64 {
+    let GeometryValue::Line { point, direction } = line else {
+        unreachable!("the caller gives a line")
+    };
+    let sigma = if root != 1 { 1.0 } else { -1.0 };
+    ((at.point - point) * sigma).cross(direction)
 }
 
 /// Return the measure of the minimum row of a subdiagram: `DCM2_derivatives::dm_minimum_residual` (0x3ed5b0).
@@ -826,6 +964,84 @@ mod tests {
         let c = circle(2.0, -4.0, 1.0);
         assert_eq!(dm_residual(&l1, &c, C::TANGENT, 1, 0, E), 4.0);
         assert_eq!(dm_residual(&l1, &c, C::TANGENT, 2, 0, E), -4.0);
+    }
+
+    fn ellipse(x: f64, y: f64) -> GeometryValue {
+        GeometryValue::Ellipse {
+            centre: Vec2::new(x, y),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 2.0,
+            minor_radius: 1.0,
+        }
+    }
+
+    fn no_curve(first: bool) -> CurvePoint {
+        panic!("no help parameter for the end {first}")
+    }
+
+    #[test]
+    fn a_concentric_with_an_ellipse_gives_the_components_of_the_centres() {
+        use ConstraintKind as C;
+        let (p, e, c) = (point(1.0, 2.0), ellipse(4.0, 6.5), circle(0.5, 0.25, 3.0));
+        assert_eq!(dm_residual(&p, &e, C::CONCENTRIC, 0, 0, E), -3.0);
+        assert_eq!(dm_residual(&p, &e, C::CONCENTRIC, 0, 1, E), -4.5);
+        assert_eq!(dm_residual(&e, &p, C::CONCENTRIC, 0, 0, E), 3.0);
+        assert_eq!(dm_residual(&e, &p, C::CONCENTRIC, 2, 7, E), 4.5);
+        assert_eq!(dm_residual(&e, &c, C::CONCENTRIC, 0, 1, E), 6.25);
+        assert_eq!(dm_residual(&e, &ellipse(1.0, 1.0), C::CONCENTRIC, 0, 0, E), 3.0);
+        assert_eq!(dm_minimum_residual(&p, &e), 9.0 + 20.25);
+    }
+
+    #[test]
+    fn a_distance_with_an_ellipse_reads_the_point_of_the_help_parameter() {
+        use ConstraintKind as C;
+        let (p, e) = (point(1.0, 3.0), ellipse(0.0, 0.0));
+        // P = (0, 1), P′ = (−2, 0): T = (−1, 0), n = (0, 1), and (p − P)·n = 2.
+        let at = CurvePoint {
+            point: Vec2::new(0.0, 1.0),
+            first: Vec2::new(-2.0, 0.0),
+        };
+        let second = |first: bool| {
+            assert!(!first, "the curve is g2");
+            at
+        };
+        assert_eq!(dm_residual_with_curve(&p, &e, C::DISTANCE, 1, 0, E, second), 2.0);
+        assert_eq!(dm_residual_with_curve(&p, &e, C::TANGENT, 2, 0, E, second), -2.0);
+        let first = |first: bool| {
+            assert!(first, "the curve is g1");
+            at
+        };
+        assert_eq!(dm_residual_with_curve(&e, &p, C::COINCIDENT, 0, 0, E, first), 2.0);
+        // A tangent shorter than 10ε is not divided: n = (0, 1e−16).
+        let short = CurvePoint {
+            first: Vec2::new(-1e-16, 0.0),
+            ..at
+        };
+        assert_eq!(dm_residual_with_curve(&p, &e, C::DISTANCE, 1, 0, E, |_| short), 2e-16);
+        // A line: (σ′·(P − q)) × d with σ′ = −1 for the root 1, thus (0, 1) × (1, 0) = −1 and (0, −1) × (1, 0) = 1.
+        let x = line(0.0, 0.0, 1.0, 0.0);
+        assert_eq!(dm_residual_with_curve(&e, &x, C::DISTANCE, 2, 0, E, first), -1.0);
+        assert_eq!(dm_residual_with_curve(&x, &e, C::DISTANCE, 1, 0, E, second), 1.0);
+    }
+
+    #[test]
+    #[should_panic(expected = "dm_residual (0x3d3320) of the types 1 and 3 with the dimension type 1")]
+    fn the_angle_of_a_line_and_an_ellipse_stops() {
+        let _ = dm_residual_with_curve(
+            &line(0.0, 0.0, 1.0, 0.0),
+            &ellipse(0.0, 0.0),
+            ConstraintKind::ANGLE,
+            0,
+            0,
+            E,
+            no_curve,
+        );
+    }
+
+    #[test]
+    #[should_panic(expected = "the help parameter of the ellipse end 1 of dm_residual (0x3d3320)")]
+    fn a_distance_with_an_ellipse_needs_the_help_parameter() {
+        let _ = dm_residual(&point(0.0, 0.0), &ellipse(0.0, 0.0), ConstraintKind::DISTANCE, 0, 0, E);
     }
 
     #[test]
