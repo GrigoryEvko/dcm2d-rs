@@ -179,8 +179,9 @@ impl<F: Application> System<F> {
     ///    writes that bit, in the jiggled states.
     /// 3. `stack_computed_supports` gives `false` or no support: 8. A support with no bit 2 in +488: 8.
     /// 4. `DCM2_rig::rigid_set(supports)` (0x92f6c0) gives `false`: 7.
-    /// 5. Each bond of the bond stack, from the top: a renormalised d node (slot 82, [`Self::d_directed`]) gives 8.
-    ///    Slot 82 of a d node that is not renormalised gives 0. Else the result is 6.
+    /// 5. For each bond of the bond stack: slot 82 of its d node (the call at 0x93066a). A plain `DCM2_d_node` gives 0.
+    ///    A `DCM2_renormalise_d_node` of a split gives 1 (`renormalised`, 0x3fe3a0), and the result is then 8. Else
+    ///    the result is 6.
     fn not_consistent_kind(&mut self, g: Id<GNode>) -> i32 {
         if jiggled_or_drag_state(self.globals.apply_state.0) || self.g_nodes[g].flags & 4 == 0 {
             return NOT_CONSISTENT_UNKNOWN;
@@ -194,7 +195,8 @@ impl<F: Application> System<F> {
         if !self.rigid_set(&supports) {
             return NOT_CONSISTENT_OTHER;
         }
-        if bonds.iter().any(|&h| self.d_directed(self.bonds[h].d_node)) {
+        let renormalised = |h: &Id<Bond>| self.split_nodes.renormalised.contains_key(&self.bonds[*h].d_node);
+        if bonds.iter().any(renormalised) {
             return NOT_CONSISTENT_UNKNOWN;
         }
         NOT_CONSISTENT_DIMENSIONS

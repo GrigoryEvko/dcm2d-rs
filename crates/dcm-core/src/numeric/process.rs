@@ -103,6 +103,10 @@ pub struct MatrixRow {
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
     pub parametric: Option<Box<ParametricRow>>,
+    /// The byte +69: the occurrence path of `solve_constraints` (0x765850, LABEL_149) sets it when it adds a row
+    /// that the Newton loop removed, and `remove_overconstraining_equation` (0x765490) does not remove such a row.
+    /// The constructors write 0.
+    pub occ: bool,
 }
 
 impl MatrixRow {
@@ -131,6 +135,7 @@ impl MatrixRow {
             singular: None,
             pattern: None,
             parametric: None,
+            occ: false,
         }
     }
 
@@ -471,9 +476,11 @@ impl<F: Application> System<F> {
         (true, limit)
     }
 
-    /// `DCM2_subdiagram::initialise_variables()` (0x75ee70): the vtable offset 2072 of each member, from the record 0.
-    /// The function is empty for each class except `DCM2_variable_g_node::initialise_variable` (0xb7def0). O(n) in
-    /// the members.
+    /// `DCM2_subdiagram::initialise_variables()` (0x75ee70): the vtable offset 2072 (slot 259) of each member, from
+    /// the record 0. The function is empty for each class except `DCM2_variable_g_node::initialise_variable`
+    /// (0xb7def0) and `DCM2_equal_dist::initialise_variable` (0x483d90, [`Self::equal_dist_initialise_variable`] with
+    /// the component 0 of the record free). `solve_constraints` (0x765850) has an inline copy of the same loop
+    /// after its accuracies. O(n) in the members.
     ///
     /// A variable with a v node (+528) gets the value v of its present state (`DCM2_variable::value(true)`), then
     /// `measure_value_from_vnode(&v, variable_v)` (0xb7d030): if the variable of the v node is the node itself, slot
@@ -489,9 +496,15 @@ impl<F: Application> System<F> {
     ///
     /// For an angle d node (slot 105, `D3U_closest_equivalent_angle` with the tolerance +104), for the variable of an
     /// r node, and for the variable g node of a chain (task K.6c).
-    fn initialise_variables(&mut self, s: &Subdiagram) {
+    pub fn initialise_variables(&mut self, s: &Subdiagram) {
+        let in_subdiagram = |d| s.v.iter().any(|v| v.node == VNode::D(d));
         for r in &s.g {
             let v = r.node;
+            if self.g_nodes[v].equal_size.is_some() {
+                let free = r.fixed.first().is_none_or(|&x| x == 0);
+                self.equal_dist_initialise_variable(v, free, &in_subdiagram);
+                continue;
+            }
             if !self.is_variable_g(v) {
                 continue;
             }

@@ -109,6 +109,30 @@ impl RowDependence {
         i32::try_from(count).unwrap_or(i32::MAX)
     }
 
+    /// `DCM2_row_dependence::eliminate_weak_dependences()` (0x948e10) of a `DCM2_row_dependence`, whose slot 3 is
+    /// [`Self::base_independent`]. O(n).
+    ///
+    /// Let S be the sum (`addsd` from 0.0) of the values of the k dependent rows with a value that is not 1.0. If k
+    /// is not 0, each dependent row with `S / k · 0.001 > d_i` gets the value −1.0, thus it becomes independent.
+    pub fn eliminate_weak_dependences(&mut self) {
+        let (mut sum, mut k) = (0.0_f64, 0_i32);
+        for i in 0..self.values.len() {
+            if self.values[i] != 1.0 && !self.base_independent(i) {
+                k += 1;
+                sum += self.values[i];
+            }
+        }
+        if k == 0 {
+            return;
+        }
+        let limit = sum / f64::from(k) * 0.001;
+        for i in 0..self.values.len() {
+            if !self.base_independent(i) && limit > self.values[i] {
+                self.values[i] = -1.0;
+            }
+        }
+    }
+
     /// `DCM2_subdiagram_row_dependence::mark_dependent(i)` (0x948850): the first mark makes the byte array of the
     /// count (+16) with zeros. Then the byte i becomes 1. O(n) for the first mark, else O(1).
     ///

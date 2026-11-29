@@ -68,11 +68,7 @@ impl<F: Application> System<F> {
         if self.any_overdefined(p) || self.any_compute_failures(p) {
             return 0;
         }
-        let resolved = self.partitions[p].resolved;
-        let failed = nodes_of(&self.g_nodes, &self.g_lists, resolved)
-            .into_iter()
-            .any(|g| self.g_nodes[g].t_status[2] == crate::model::status::TStatus::Failed);
-        u32::from(!failed)
+        u32::from(!self.any_jiggled_compute_failures(p))
     }
 
     /// `DCM2_idimension_system::any_compute_failures()` (0x5358e0): a node with the status 5 (+216) in the dimension
