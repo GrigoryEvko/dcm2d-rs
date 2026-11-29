@@ -724,11 +724,11 @@ impl<F: Application> System<F> {
     /// 0xb85600): +216 becomes `DCM2_worse_d_node_status(+216, s)`. O(1). The type 9 has its own slot 42 (task B.4).
     /// The type 13 uses [`Self::set_equal_distance_output_status`].
     ///
-    /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also takes the worse status of
-    /// the d nodes at +328 and +336, if +328 is not null. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes
-    /// +328, and only the rule `DCM2_replace_midpoints_with_symmetry` (0x6ef160) calls it. The port of the rule (the
-    /// module `midpoint_symmetry`) stops by name at `replace_star` (task B.4), thus it uses the base function. Measured
-    /// in `b4_midpoint_points`: +328 is null.
+    /// Slot 42 of MIDPOINT (`DCM2_midpoint_d_node::compute_output_status`, 0x6e36b0) also reads the d nodes at +328
+    /// and +336, if +328 is not null: the public status (+216) of the SYMMETRIC at +328, if it is not
+    /// `D_BETWEEN_FIXED` (1), else that of the COINCIDENT at +336, if it is not 1, gives the worse status with the
+    /// base result. Only `DCM2_midpoint_d_node::replace_star` (0x6e6610) writes +328
+    /// ([`System::midpoint_symmetries`]). Measured in `b4_midpoint_points`: +328 is null.
     ///
     /// Slot 43 of a `DCM2_copy_d_node` of `copy_bond` (`DCM2_copy_d_node::set_output_status`, 0x3fe390) calls slot 43
     /// of its original (+312) with the same arguments, and the copy does not change. Measured with `gdb` in
@@ -758,8 +758,23 @@ impl<F: Application> System<F> {
         if kind != crate::model::kinds::ConstraintKind::MIDPOINT {
             self.stop_at_override(d, 42);
         }
-        let node = &mut self.d_nodes[d];
-        node.status = worse_d_node_status(node.status, s);
+        let mut status = worse_d_node_status(self.d_nodes[d].status, s);
+        if let Some(m) = self.midpoint_symmetries.get(&d).copied() {
+            const D_BETWEEN_FIXED: i32 = 1;
+            let symmetric = self.d_nodes[m.symmetric].status;
+            if symmetric != D_BETWEEN_FIXED {
+                status = worse_d_node_status(symmetric, status);
+            } else {
+                let coincident = m
+                    .coincident
+                    .expect("compute_output_status (0x6e36b0) reads the COINCIDENT at +336 of a MIDPOINT");
+                let other = self.d_nodes[coincident].status;
+                if other != D_BETWEEN_FIXED {
+                    status = worse_d_node_status(other, status);
+                }
+            }
+        }
+        self.d_nodes[d].status = status;
     }
 
     /// `set_list_output_statuses(DCM2_d_node_list *, DCM2_global_data *)` (0x648030): each d node of `list` from the

@@ -69,5 +69,6 @@ mod zero_diamonds;
 
 pub use concentric_points::ConcentricPointLoop;
 pub use identical_circles::{CircleLoopStep, IdenticalCircleLoop};
+pub use pin_prune::RepeatingSymmetricLoop;
 pub use pseudo_fixed_lines::PseudoFixedLineLoop;
 pub use zero_diamond_analysis::ZeroDiamondLoop;

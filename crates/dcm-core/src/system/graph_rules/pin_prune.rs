@@ -139,6 +139,20 @@ struct Repeating {
     pruned: Vec<Id<DNode>>,
 }
 
+/// A `DCM2_constraint_loop` "DCM2_repeating_constraint::prune_symmetric" of the prune of a symmetric repeat
+/// (0x8e6530): `add` of the ladder d node and of the repeat, the paths of the two bonds of the repeat, and for each d
+/// node of the rung its `add` (the star of a star d node) and its path. The port keeps the d nodes. The paths
+/// (`add_path`, 0x318e10) have no port: the status pass of the loops stops by name.
+#[derive(Clone, Copy, Debug)]
+pub struct RepeatingSymmetricLoop {
+    /// The ladder d node (+32 of the repeating constraint)
+    pub ladder: Id<DNode>,
+    /// The pruned repeat
+    pub repeat: Id<DNode>,
+    /// The d nodes of the rung (v6 and v7)
+    pub rung: [Option<Id<DNode>>; 2],
+}
+
 /// The pair of two identity classes with the lower class first. O(1).
 fn class_pair(a: i32, b: i32) -> (i32, i32) {
     if a <= b { (a, b) } else { (b, a) }
@@ -736,7 +750,7 @@ impl<F: Application> System<F> {
     ///    (`constrained_directly_to(12, true)`), stop the rung. Then the same test for `a1` and `side1`.
     /// 3. The repeat of the ladder constraint between the sides (`repeat_exists`, which is `constrained_by_type(side1,
     ///    type, side2, class)`) goes into the hit d nodes. A repeat with no bit 1 of +296 and no hit gets the prune
-    ///    test first (`symmetric_help_points`), which stops by name.
+    ///    test first ([`Self::rc_prune_symmetric_repeat`]).
     /// 4. Each d node of the rung that is not of the type 40 goes into the hit d nodes. The pair of the classes of
     ///    the sides becomes visited, then `prune_symmetric`, `prune_equal_distance` with the byte +3290, and
     ///    `prune_all_pinned` on the sides. Then the two d nodes of the rung go out of the hit d nodes (the flag of
@@ -744,7 +758,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the prune test of a repeat (0x8e6b02, `DCM2_ladder_base::symmetric_help_points`): task B.4.
+    /// As [`Self::rc_prune_symmetric_repeat`].
     fn rc_symmetric_rung(
         &mut self,
         rc: &mut Repeating,
@@ -775,11 +789,9 @@ impl<F: Application> System<F> {
         }
         if let Some(h) = self.constrained_by_type(side1, rc.kind, side2, rc.class) {
             let repeat = self.bonds[h].d_node;
-            assert!(
-                self.d_nodes[repeat].flags & D_SKIP_PRUNE != 0 || rc.hits.contains(&repeat),
-                "the prune of a symmetric repeat (DCM2_ladder_base::symmetric_help_points, 0x8e6b02) of \
-                 DCM2_repeating_constraint::prune_symmetric comes with task B.4"
-            );
+            if self.d_nodes[repeat].flags & D_SKIP_PRUNE == 0 && !rc.hits.contains(&repeat) {
+                self.rc_prune_symmetric_repeat(rc, h, rung);
+            }
             rc.hits.insert(repeat);
         }
         for d in rung.into_iter().flatten() {
@@ -796,6 +808,104 @@ impl<F: Application> System<F> {
         for d in rung.into_iter().flatten() {
             rc.hits.remove(&d);
         }
+    }
+
+    /// The prune test of `prune_symmetric` (0x8e6530, `LABEL_81`, 0x8e6af0 thru 0x8e6e00) for the repeat bond `h` of
+    /// a rung with the d nodes `rung`. O(1) plus the prune.
+    ///
+    /// With L the first bond of the ladder d node (+32 → +120), the repeat d node R gets
+    /// `prune_with_t_nodes(4, PRUNED)` (0x407d90) if the three tests give `true`:
+    ///
+    /// 1. `DCM2_ladder_base::symmetric_help_points(L, h, A)` (0xa9df20, [`Self::symmetric_help_points`]).
+    /// 2. `equal_distance_could_imply_tangent(R)` (0x8e2af0) is `false`: it gives `false` at its start for a type
+    ///    that is not 7 (TANGENT).
+    /// 3. `DCM2_ladder_base::prune_symmetric_parameters(L, h, d1, d2)` (0xa98690): with no t nodes (`use_t_nodes`
+    ///    is `false`), the result is `true` unless bit 5 (0x20) of +296 of R is set, which calls
+    ///    `prune_symmetric_pnode` (0xa980c0).
+    ///
+    /// Then, if `collect_constraint_loops(0)` is `true`, the constraint loop "DCM2_repeating_constraint::prune_symmetric"
+    /// of the ladder d node, R, the paths of the two bonds, and the rung ([`super::super::plan::PlanState`]).
+    ///
+    /// Measured with `gdb` in the CAD seeds 19942 and 16250 (5 and 3 calls): the ladder d node and the repeat are
+    /// COINCIDENT d nodes with the help point class 0 and the flag word +296 0, `symmetric_help_points` gives 1,
+    /// `equal_distance_could_imply_tangent` 0, `prune_symmetric_parameters` 1, and each repeat gets the prune.
+    ///
+    /// # Panics
+    ///
+    /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
+    /// classes and a help point combination (`same_symmetric_hp`), for a TANGENT repeat, for the bit 0x20 of R
+    /// (`prune_symmetric_pnode`), and for a repeat with a helper object (+288): task B.4.
+    fn rc_prune_symmetric_repeat(&mut self, rc: &Repeating, h: Id<Bond>, rung: [Option<Id<DNode>>; 2]) {
+        let repeat = self.bonds[h].d_node;
+        let ladder = self.d_nodes[rc.d].bonds[0];
+        if !self.symmetric_help_points(rc.p, ladder, h) {
+            return;
+        }
+        assert!(
+            self.d_nodes[repeat].kind != ConstraintKind::TANGENT,
+            "DCM2_repeating_constraint::equal_distance_could_imply_tangent (0x8e2af0) of a TANGENT comes with task B.4"
+        );
+        assert!(
+            !self.use_t_nodes(rc.p),
+            "prune_symmetric_t_nodes (0xa984e0) of DCM2_ladder_base::prune_symmetric_parameters comes with task B.4"
+        );
+        assert!(
+            self.d_nodes[repeat].flags & D_FIXED_PARAMETER == 0,
+            "DCM2_ladder_base::prune_symmetric_pnode (0xa980c0) comes with task B.4"
+        );
+        assert!(
+            self.d_nodes[repeat].equal.is_none(),
+            "DCM2_d_node::prune (0x4145f0) of a symmetric repeat with a helper object (+288) comes with task B.4"
+        );
+        self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
+        if self.collect_constraint_loops(rc.p, 0) {
+            self.partitions[rc.p]
+                .plan
+                .repeating_symmetric_loops
+                .push(RepeatingSymmetricLoop {
+                    ladder: rc.d,
+                    repeat,
+                    rung,
+                });
+        }
+    }
+
+    /// `DCM2_ladder_base::symmetric_help_points(a1, a2, a3)` (0xa9df20) of the ladder bond `a1` and the repeat bond
+    /// `a2` in `p`. O(1).
+    ///
+    /// With c1 and c2 the help point classes (+280, compared as unsigned values) of the d nodes of the two bonds:
+    ///
+    /// 1. c1 ≠ c2: `true` if `help_point_combination` (0x40af20) of the second d node is 0, else `same_symmetric_hp`
+    ///    (0xa9dc20).
+    /// 2. Else `true` for c1 0 or 1, and `false` for c1 other than 3.
+    /// 3. c1 = 3 with `use_t_nodes`: the compares of the type classes of the t nodes. Without: `false` unless bit 5
+    ///    (0x20) of +296 of the first d node is set, then bit 5 of the second d node.
+    ///
+    /// # Panics
+    ///
+    /// For `same_symmetric_hp` and for the t nodes of the class 3: task B.4.
+    pub(super) fn symmetric_help_points(&self, p: Id<Partition>, a1: Id<Bond>, a2: Id<Bond>) -> bool {
+        let (d1, d2) = (self.bonds[a1].d_node, self.bonds[a2].d_node);
+        let unsigned = |d: Id<DNode>| u32::from_ne_bytes(self.d_nodes[d].help_point_class.to_ne_bytes());
+        let c1 = unsigned(d1);
+        if c1 != unsigned(d2) {
+            assert!(
+                self.help_point_combination(d2) == 0,
+                "DCM2_ladder_base::same_symmetric_hp (0xa9dc20) comes with task B.4"
+            );
+            return true;
+        }
+        if c1 <= 1 {
+            return true;
+        }
+        if c1 != 3 {
+            return false;
+        }
+        assert!(
+            !self.use_t_nodes(p),
+            "the t nodes of DCM2_ladder_base::symmetric_help_points (0xa9df20) come with task B.4"
+        );
+        self.d_nodes[d1].flags & D_FIXED_PARAMETER != 0 && self.d_nodes[d2].flags & D_FIXED_PARAMETER != 0
     }
 
     /// `DCM2_repeating_constraint::other_ladder_side_ss(a1, &axis, &h1, &h2, s2, &index)` (0x8e2860): from `index`

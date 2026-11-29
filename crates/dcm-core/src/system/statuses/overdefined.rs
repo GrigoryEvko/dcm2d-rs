@@ -229,6 +229,11 @@ impl<F: Application> System<F> {
             plan.zero_triangle_loops.is_empty(),
             "old_algorithm (0x319750) on the loop of a zero triangle (add_path, 0x318e10) comes with task B.5"
         );
+        assert!(
+            plan.repeating_symmetric_loops.is_empty(),
+            "old_algorithm (0x319750) on a loop of DCM2_repeating_constraint::prune_symmetric (add_path, 0x318e10) \
+             comes with task B.4"
+        );
         let mut loops: Vec<Vec<LoopMember>> = Vec::new();
         let mut push = |s: &Self, nodes: Vec<LoopMember>| {
             let mut members = Vec::with_capacity(nodes.len());
