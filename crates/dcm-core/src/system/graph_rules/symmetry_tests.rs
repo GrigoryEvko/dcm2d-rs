@@ -42,26 +42,32 @@ const D_IDENTITY: u32 = 1;
 impl<F: Application> System<F> {
     /// `DCM2_g_node::symmetric(b, axis, null)` (0xaded20) of `a`. O(n + b) in the identicals of `a`.
     ///
-    /// The measured path: the identity classes (+144) of `a` and `b` are different, and `store_all_bonds(40, stack,
-    /// null)` (0x5ecc80, [`Self::store_all_bonds_of_kind`]) of `a` gives no bond. The result is 0.
+    /// 1. If `a` and `b` have the same identity class (+144, more than 0), the result is slot 261 of `a`
+    ///    (`self_symmetric(axis, true, null)`, [`Self::self_symmetric`]).
+    /// 2. Else `store_all_bonds(40, stack, null)` (0x5ecc80, [`Self::store_all_bonds_of_kind`]) of `a`, read from the
+    ///    top: the result is `true` for the first bond whose star partner has the identity class of `b` and whose axis
+    ///    (slot 287 of the d node) has the identity class of `axis` (each more than 0).
+    /// 3. Else the result is `false`.
+    ///
+    /// Measured: in the first port, each call had different classes and no SYMMETRY bond (the result 0).
     ///
     /// # Panics
     ///
-    /// For the two other branches (task B.4): `a` and `b` in one identity class more than 0 (slot 261 of `a`), and a
-    /// SYMMETRY bond of `a` (its star partner and its axis decide).
+    /// As [`Self::self_symmetric`], and for a SYMMETRY d node that is not a star d node or has no axis.
     pub(crate) fn g_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
-        let class = self.g_nodes[a].identity_class;
-        assert!(
-            class <= 0 || self.g_nodes[b].identity_class != class,
-            "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class comes with task B.4"
-        );
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        if class(a) > 0 && class(b) == class(a) {
+            return self.self_symmetric(a, axis);
+        }
         let mut stack = Vec::new();
         self.store_all_bonds_of_kind(a, ConstraintKind::SYMMETRY, None, &mut stack);
-        assert!(
-            stack.is_empty(),
-            "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20) about the axis {axis:?} come with task B.4"
-        );
-        false
+        stack.iter().rev().any(|&h| {
+            let partner = class(self.star_partner(h));
+            let d_axis = self
+                .symmetry_axis(self.bonds[h].d_node)
+                .expect("a SYMMETRY d node has an axis (slot 287)");
+            partner > 0 && partner == class(b) && class(d_axis) > 0 && class(d_axis) == class(axis)
+        })
     }
 
     /// `DCM2_g_node::self_symmetric(axis, true, null)` (slot 261, 0x270be0) of `g`: the slot 41 of the node data,
@@ -78,9 +84,21 @@ impl<F: Application> System<F> {
     /// walk of `is_centre_on_line` with a new flag, and the patterns (the types 16 and 17) give the `default` case,
     /// `false`.
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
+        self.self_symmetric_with(g, axis, true)
+    }
+
+    /// `DCM2_g_node::self_symmetric(axis, all_bonds, null)` (slot 261, 0x270be0, then 0xade9f0) of `g`: refer to
+    /// [`Self::self_symmetric`]. With `all_bonds` `false`, the walk of `is_centre_on_line` (0xade060) reads the bonds of
+    /// each node from the head up to the first passive bond (h +52 is 1), and the recursion has the same argument.
+    /// O(b) in the bonds of the walk.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::self_symmetric`].
+    pub(crate) fn self_symmetric_with(&self, g: Id<GNode>, axis: Id<GNode>, all_bonds: bool) -> bool {
         match self.geometry(g).kind.0 {
-            0 => self.centre_on_line(g, axis),
-            2 | 12 => self.is_centre_on_line(g, axis, &mut HashSet::new()),
+            0 => self.centre_on_line(g, axis, all_bonds),
+            2 | 12 => self.is_centre_on_line(g, axis, all_bonds, &mut HashSet::new()),
             1 => self.line_self_symmetric(g, axis),
             16 | 17 => false,
             kind => panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"),
@@ -95,24 +113,27 @@ impl<F: Application> System<F> {
         self.perpendicular(g, axis) || (class > 0 && self.g_nodes[axis].identity_class == class)
     }
 
-    /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`: the static `is_centre_on_line`
+    /// `DCM2_g_node::centre_on_line(line, all_bonds, null)` (0xade880) of the point `g`: the static `is_centre_on_line`
     /// (0xade060, [`Self::is_centre_on_line`]) with a new flag, which the function removes from the visited nodes at
     /// the end. O(n + b) for n nodes and b bonds of the walk.
     ///
     /// # Panics
     ///
     /// As [`Self::is_centre_on_line`].
-    pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>) -> bool {
+    pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, all_bonds: bool) -> bool {
         assert!(
             self.geometry(g).kind == GeometryKind::POINT,
             "is_centre_on_line (0xade060) of a node that is not a point comes with task B.4"
         );
-        self.is_centre_on_line(g, line, &mut HashSet::new())
+        self.is_centre_on_line(g, line, all_bonds, &mut HashSet::new())
     }
 
-    /// One node of the walk `is_centre_on_line(g, line, true, null, flag, stack)` (0xade060). A node in `visited`
+    /// One node of the walk `is_centre_on_line(g, line, all_bonds, null, flag, stack)` (0xade060). A node in `visited`
     /// gives 0. Else the node goes into `visited` (the flag and the stack of the original). O(n + b) for n nodes and b
     /// bonds of the walk.
+    ///
+    /// The steps that follow are for `all_bonds` `true`. With `false`, each walk of the bonds of a node stops at the
+    /// first passive bond (decompiled lines 161 and 267).
     ///
     /// 1. For a point (the type 0): the result is 1 if a COINCIDENT bond of the list (+168), passive bonds also, goes
     ///    to a node without the bit 0x8000 of +488 and with the identity class of `line` (more than 0). Then the
@@ -133,11 +154,20 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a point, if `g` and `line` are fixed and the byte +19 is 0: the test of the centre
     /// (slot 169 of the geometry and `DCM2_line_intersects_point` at 0xade53b) comes with task B.4.
-    fn is_centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, visited: &mut HashSet<Id<GNode>>) -> bool {
+    fn is_centre_on_line(
+        &self,
+        g: Id<GNode>,
+        line: Id<GNode>,
+        all_bonds: bool,
+        visited: &mut HashSet<Id<GNode>>,
+    ) -> bool {
         if !visited.insert(g) {
             return false;
         }
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let mut bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        if !all_bonds && let Some(i) = bonds.iter().position(|&h| self.bonds[h].passive) {
+            bonds.truncate(i);
+        }
         if self.geometry(g).kind == GeometryKind::POINT {
             let class = self.g_nodes[line].identity_class;
             let on_line = bonds.iter().any(|&h| {
@@ -160,7 +190,7 @@ impl<F: Application> System<F> {
         }
         bonds.iter().any(|&h| {
             self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY != 0
-                && self.is_centre_on_line(self.other_node(h), line, visited)
+                && self.is_centre_on_line(self.other_node(h), line, all_bonds, visited)
         })
     }
 
@@ -253,17 +283,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20)")]
-    fn the_symmetry_bond_of_a_point_stops_symmetric() {
+    fn the_symmetry_bond_of_a_point_gives_its_partner_about_the_axis() {
         let (s, g, ..) = symmetric_points();
-        s.g_symmetric(g[0], g[1], g[2]);
+        assert!(s.g_symmetric(g[0], g[1], g[2]));
+        assert!(!s.g_symmetric(g[0], g[3], g[2]), "a node that is not the partner");
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class")]
-    fn two_identical_nodes_stop_symmetric() {
+    fn two_identical_nodes_read_the_self_symmetry() {
         let (s, g, ..) = symmetric_points();
-        s.g_symmetric(g[3], g[3], g[2]);
+        assert_eq!(s.g_symmetric(g[3], g[3], g[2]), s.self_symmetric(g[3], g[2]));
     }
 
     #[test]
@@ -321,7 +350,7 @@ mod tests {
         let (mut s, g, ..) = symmetric_points();
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CIRCLE;
         let mut visited = std::collections::HashSet::new();
-        let walk = s.is_centre_on_line(g[3], g[2], &mut visited);
+        let walk = s.is_centre_on_line(g[3], g[2], true, &mut visited);
         assert_eq!(s.self_symmetric(g[3], g[2]), walk);
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::LINEAR_PATTERN;
         assert!(!s.self_symmetric(g[3], g[2]));

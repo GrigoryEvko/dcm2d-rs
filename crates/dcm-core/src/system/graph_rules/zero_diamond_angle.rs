@@ -136,7 +136,11 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_depth_first_recursive_search::next(g, arriving)` (0x26b490) of the find path walk: slot 36
-    /// (`all_connected`) of `g`, which is `DCM2_g_node_data::all_connected` (0x5df9b0) for a plain node. The stack
+    /// (`all_connected`) of `g`, which is `DCM2_g_node_data::all_connected` (0x5df9b0) for a plain node. A pattern
+    /// node and a part child take the same walk: slot 36 of `DCM2_linear_pattern_node` (0xdfe518), of
+    /// `DCM2_circular_pattern_node` (0xdff0e0), and of `DCM2_part_g_node` (0xdfb5d0) is `DCM2_g_node::all_connected`
+    /// (0x2834a0, slot 2 of the node data +120), and no node data class of a pattern overrides it (read from the
+    /// relocations and the constructors). The walk reads no geometry. The stack
     /// budget of the system (+2672) does not become negative for the graphs of the port, thus `large_all_connected`
     /// does not occur (as in the walk of the last chance). O(n + b) for the walk below the node.
     ///
@@ -165,9 +169,7 @@ impl<F: Application> System<F> {
             || node.symmetric_pair.is_some()
             || node.ladder_set.is_some()
             || node.chain.is_some()
-            || node.part_parent.is_some()
             || node.original.is_some()
-            || node.pattern.is_some()
             || node.pattern_2d.is_some()
             || self.is_split_marker(g);
         if other_class {
