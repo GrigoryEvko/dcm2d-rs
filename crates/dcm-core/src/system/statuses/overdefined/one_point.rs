@@ -8,7 +8,8 @@
 //!
 //! Measured with `gdb` in step 62 of `c8_over_defined_rectangle`: four families (lines 5, 7, 6, and 8), no bond to a
 //! node that the walk found before, and no call of `DCM2_component::include` (0x76b2d0). Thus each component has one
-//! d node and its low level is its depth.
+//! d node and its low level is its depth. A loop of bonds gives a back edge: the component of the loop gets a low level
+//! under its depth, and it goes into the component of the level before it.
 
 use std::collections::BTreeSet;
 
@@ -101,14 +102,17 @@ impl<F: Application> System<F> {
     /// 3. For each bond from the top of the h stack: the d node of the tree edge (`tree`) and a renormalised d node
     ///    (slot 82, [`Self::d_directed`]) go to the next bond. A partner g node with the level 0 gets a new component (the
     ///    depth and the low level `level`, and the d node) at the head of the list. Then the recursion with the
-    ///    partner, `level + 1`, the component, and the d node.
+    ///    partner, `level + 1`, the component, and the d node. A partner with a level that is lower than `level` (a
+    ///    back edge) puts the d node on the stack of `parent`, and `parent` gets the lower low level. A partner with
+    ///    the same level or a higher level gets nothing.
     /// 4. Each component of the list with a low level that is not its depth goes into `parent`
-    ///    (`DCM2_component::include`, 0x76b2d0). An empty list goes (slot 21, `DCM2_node::erase`).
+    ///    ([`Self::include_component`]). An empty list goes (slot 21, `DCM2_node::erase`).
     /// 5. With a parent component: each node of the family, from the top of the g stack, goes on its g stack.
     ///
     /// # Panics
     ///
-    /// For a bond to a g node with a level (the back edge of a loop), and for `DCM2_component::include`: task K.2.
+    /// If a back edge or an include has no parent component. The original then reads through a null pointer. This
+    /// cannot occur, because a node of the level 1 has no lower level.
     fn find_one_point_splits(
         &mut self,
         walk: &mut OnePointWalk,
@@ -136,10 +140,17 @@ impl<F: Application> System<F> {
                 .expect("a bond of a d node has the other bond of the d node (+64)");
             let partner = self.bonds[pair].g_node;
             let partner_level = self.g_nodes[partner].number;
-            assert!(
-                partner_level == 0,
-                "a bond to a g node of the level {partner_level} in find_one_point_splits (0x76b550) comes with task K.2"
-            );
+            if partner_level != 0 {
+                // A back edge to a node of a lower level goes on the component of the tree edge. A back edge to a
+                // node of the same level or of a higher level gets nothing: the walk found it from the other end.
+                if level > partner_level {
+                    let p = parent.expect("a back edge to a lower level has the component of the tree edge");
+                    let component = &mut walk.components[p];
+                    component.d_nodes.push(d);
+                    component.low = component.low.min(partner_level);
+                }
+                continue;
+            }
             let c = walk.components.len();
             walk.components.push(Component {
                 depth: level,
@@ -152,20 +163,46 @@ impl<F: Application> System<F> {
             }
             self.find_one_point_splits(walk, partner, level + 1, Some(c), Some(d));
         }
+        // The walk of the circular list from the head visits each member one time, also when an include removes it.
         let members = walk.lists[list].as_ref().map_or_else(Vec::new, |(_, m)| m.clone());
-        for &c in &members {
-            let component = &walk.components[c];
-            assert!(
-                component.low == component.depth,
-                "DCM2_component::include (0x76b2d0) in find_one_point_splits (0x76b550) comes with task K.2"
-            );
+        for c in members {
+            if walk.components[c].low != walk.components[c].depth {
+                let p = parent.expect("a component with a low level under its depth has a parent component");
+                Self::include_component(walk, p, c);
+                if let Some((_, m)) = walk.lists[list].as_mut() {
+                    m.retain(|&x| x != c);
+                }
+            }
         }
-        if members.is_empty() {
+        if walk.lists[list].as_ref().is_none_or(|(_, m)| m.is_empty()) {
             walk.lists[list] = None;
         }
         if let Some(p) = parent {
             walk.components[p].g_nodes.extend(family.iter().rev());
         }
+    }
+
+    /// `DCM2_component::include(this, other)` (0x76b2d0): each d node of `other`, from the top of its stack, goes on
+    /// the stack of `this`, and then each g node the same. `this` gets the lower low level of the two. Then `other`
+    /// goes (slot 21, `DCM2_node::erase`): the caller removes it from its list. O(d + g) in the nodes of `other`.
+    fn include_component(walk: &mut OnePointWalk, this: usize, other: usize) {
+        let mut moved = std::mem::replace(
+            &mut walk.components[other],
+            Component {
+                depth: 0,
+                low: 0,
+                d_nodes: Vec::new(),
+                g_nodes: Vec::new(),
+            },
+        );
+        let target = &mut walk.components[this];
+        while let Some(d) = moved.d_nodes.pop() {
+            target.d_nodes.push(d);
+        }
+        while let Some(g) = moved.g_nodes.pop() {
+            target.g_nodes.push(g);
+        }
+        target.low = target.low.min(moved.low);
     }
 
     /// `store_bonds_on_family(g, bond_type, h_stack, g_stack, flag, null)` (0x76afb0): if `g` has no flag, it gets the
@@ -271,16 +308,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "a bond to a g node of the level 1 in find_one_point_splits (0x76b550) comes with task K.2"
-    )]
-    fn a_loop_of_angles_stops_at_the_back_edge() {
-        let (mut s, [l5, _, l7, l8], _) = angle_lines();
+    fn a_loop_of_angles_gives_one_component() {
+        let (mut s, [l5, l6, l7, l8], [d20, d21, d22]) = angle_lines();
         let app = AppPtr::from_addr(23);
         s.app.dimensions.insert(23, (DType::Perpendicular, 0.0));
-        let d = s.add_d(app, l7, l8).expect("an angle");
-        s.d_nodes[d].properties = ANGLE_ONLY;
-        s.find_one_point_components(l5, 3);
+        let d23 = s.add_d(app, l7, l8).expect("an angle");
+        s.d_nodes[d23].properties = ANGLE_ONLY;
+        let lists = s.find_one_point_components(l5, 3);
+        // The walk goes 5 -> 7 (d20) -> 8 (d23) -> 6 (d21), and the back edge d22 from 6 to 5 gives the low level 1.
+        // The components of the levels 3 and 2 go into the component of d20, the deepest first. From 5, the bond of
+        // d22 goes to a node of a higher level and gets nothing.
+        assert_eq!(lists.len(), 1);
+        assert_eq!(lists[0].g, l5);
+        let [component] = &lists[0].components[..] else {
+            panic!("one component: {lists:?}");
+        };
+        assert_eq!((component.depth, component.low), (1, 1));
+        assert_eq!(component.d_nodes, [d20, d21, d22, d23]);
+        assert_eq!(component.g_nodes, [l8, l6, l7]);
+        assert!([l5, l6, l7, l8].iter().all(|&g| s.g_nodes[g].number == 0));
     }
 
     #[test]

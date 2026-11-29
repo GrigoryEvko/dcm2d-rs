@@ -1047,8 +1047,9 @@ impl<F: Application> System<F> {
     /// `DCM2_idimension_system::set_failing_statuses_post_evaluate()` (0x638890) for the slice. The result is `true`.
     /// O(n).
     ///
-    /// 1. Slot 53 (`reset_positioned`) of each node of the resolved list: the split parent data (slot 6, 0x9b0620)
-    ///    clears its "positioned" flag, which the port does not keep.
+    /// 1. Slot 53 (`reset_positioned`) of each node of the resolved list: slot 6 of the split data. The split child
+    ///    data (0x9b0690) clears the positioned byte ([`Self::reset_positioned`]). Measured with `gdb` in the
+    ///    generated CAD model 17898: the two children of the model get the reset before slot 71.
     /// 2. `passify_transient_bonds` on the resolved list ([`Self::passify_transient_bonds_of_list`]), then slot 214
     ///    (`activate_transient_bonds`) on each node. A resolved set activates its supports
     ///    ([`Self::set_activate_transient_bonds`]). A variable g node has its own slot (0xb7d5d0): refer to
@@ -1061,6 +1062,9 @@ impl<F: Application> System<F> {
     ///    no body for a plain node). Only a failure of the normal compute in the post mode gives the status 9.
     pub fn set_failing_statuses_post_evaluate(&mut self, p: Id<Partition>) -> bool {
         let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            self.reset_positioned(g);
+        }
         self.passify_transient_bonds_of_list(resolved);
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
             self.activate_transient_bonds_of_node(g);

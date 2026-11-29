@@ -77,8 +77,6 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::solving_mode_localising()` (0x635ca0): the mode +2432 is 0, 4, or 5. O(1).
-    ///
-    /// This differs from the reading in `process_soft_reference` of the port, which has only the modes 4 and 5.
     #[must_use]
     pub fn solving_mode_localising(&self, p: Id<Partition>) -> bool {
         let mode = self.partitions[p].mode;

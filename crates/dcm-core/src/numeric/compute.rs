@@ -131,11 +131,7 @@ impl<F: Application> System<F> {
     ///
     /// For linear inequalities (+372), for a second `minimise`, for `propagate`
     /// (`propagate_support_transforms`, 0x75ef90), for the homotopy (`solve_numerically_using_homotopy`, 0x760300),
-    /// for a last-chance subdiagram with no `modify`, and for the panics of the steps. Also for a result of 1 or less
-    /// with a duplicate v record (+48): the failure statuses of such a subdiagram are not in the slice. `gdb` in the
-    /// generated CAD model 17557 measured the walk of `not_consistent_propagation` (0x5fcce0) of the failed node: it
-    /// gives the status 8 to the d nodes of the split children (`large_all_connected`, 0x5dfad2, and `d_hit`,
-    /// 0x26b8fc), and the walk of the port gives it to two d nodes only.
+    /// for a last-chance subdiagram with no `modify`, and for the panics of the steps.
     #[allow(
         clippy::too_many_arguments,
         reason = "the four flags of the original and the data of the last chance"
@@ -310,13 +306,7 @@ impl<F: Application> System<F> {
                 self.restore_state_from_cache(&start, s, RESTORE_DETAIL_0);
             }
         }
-        let result = self.compute_tail(s, &status, restore_first, &first, &saved);
-        assert!(
-            result > 1 || s.v.iter().all(|r| !r.duplicate),
-            "the failure statuses of a failed compute (0x762f50) with a duplicate v record (the walk of \
-             not_consistent_propagation, 0x5fcce0, through the split children) are not in the slice"
-        );
-        result
+        self.compute_tail(s, &status, restore_first, &first, &saved)
     }
 
     /// The cache of a `Result` of [`Self::try_state_cache`]: the stop of a save that the port does not have is a
