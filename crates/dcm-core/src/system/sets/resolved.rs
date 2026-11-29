@@ -738,19 +738,25 @@ impl<F: Application> System<F> {
     /// an internal equal distance. The nodes of the slice have no sub-list (slot 26).
     pub fn passify_transient_bonds_of_list(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.g_nodes[g].set.is_some() {
-                self.set_passify_transient_bonds(g);
-            } else if self.g_nodes[g].symmetric_pair.is_some() {
-                self.pair_passify_transient_bonds(g);
-            } else if self.g_nodes[g].ladder_set.is_some() {
-                self.ladder_set_passify_transient_bonds(g);
-            } else if self.is_public_variable(g) {
-                self.public_variable_passify_transient_bonds(g);
-            } else if self.g_nodes[g].variable.is_some() {
-                self.chain_variable_passify_transient_bonds(g);
-            } else {
-                self.g_passify_transient_bonds(g);
-            }
+            self.passify_transient_bonds_of_node(g);
+        }
+    }
+
+    /// Slot 213 (`passify_transient_bonds`) of one node, with the dispatch of
+    /// [`Self::passify_transient_bonds_of_list`]. O(b) in the bonds of the node.
+    pub fn passify_transient_bonds_of_node(&mut self, g: Id<GNode>) {
+        if self.g_nodes[g].set.is_some() {
+            self.set_passify_transient_bonds(g);
+        } else if self.g_nodes[g].symmetric_pair.is_some() {
+            self.pair_passify_transient_bonds(g);
+        } else if self.g_nodes[g].ladder_set.is_some() {
+            self.ladder_set_passify_transient_bonds(g);
+        } else if self.is_public_variable(g) {
+            self.public_variable_passify_transient_bonds(g);
+        } else if self.g_nodes[g].variable.is_some() {
+            self.chain_variable_passify_transient_bonds(g);
+        } else {
+            self.g_passify_transient_bonds(g);
         }
     }
 

@@ -684,20 +684,6 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
-        // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function, then
-        // reads slot 124 (`numerical_g_node`) of the computing object (+304) of each member. Only a
-        // `DCM2_numerical_g_node` gives a node (the base 0x2772d0 gives null), and its v records give their statuses
-        // to the v records of the last chance.
-        assert!(
-            !s.last_chance
-                || s.g.iter().all(|r| {
-                    self.g_nodes[r.node]
-                        .computing_object
-                        .is_none_or(|o| self.g_nodes[o].subdiagram.is_none())
-                }),
-            "the statuses of the v records of a numerical g node in DCM2_last_chance_subdiag::init_numerics (0x677a50) \
-             come with task N.6 (part b)"
-        );
         for r in &s.v {
             let ends = match r.node {
                 VNode::D(d) => self.d_ends(d).to_vec(),
@@ -740,6 +726,10 @@ impl<F: Application> System<F> {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
+        }
+        // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function first.
+        if s.last_chance {
+            self.lc_numeric_statuses(s);
         }
     }
 

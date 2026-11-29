@@ -306,6 +306,10 @@ impl<F: Application> System<F> {
 
     /// Stop for a node of a class that the walk of the port does not have. The walk has a plain node (also a split
     /// child or parent, whose class is `DCM2_g_node`, measured with `gdb`), a resolved set, and an equal size. O(1).
+    ///
+    /// The angular, position, and radius split children (`DCM2_angular_g_node`, `DCM2_position_g_node`, and
+    /// `DCM2_radius_g_node`) have the base slot 36 (`all_connected`), read with `gdb` in the vtables by the
+    /// coordinator of the port. Thus the walk goes through them as through a plain node.
     fn lc_walk_class<V: LcVisitor>(&self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
         let other = node.subdiagram.is_some()
@@ -317,7 +321,6 @@ impl<F: Application> System<F> {
             || node.ladder_set.is_some()
             || node.chain.is_some()
             || node.part_parent.is_some()
-            || node.original.is_some()
             || node.pattern.is_some()
             || node.pattern_2d.is_some()
             || self.is_split_marker(g);
@@ -721,26 +724,27 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Slot 58 (`computing_object_type`) of a g node: 5 for a resolved set (0x9136c0), else slot 58 of the computing
-    /// object (+304) of the base (0x5e5380), or 0 with no computing object. O(1).
+    /// Slot 58 (`computing_object_type`) of a g node: 5 for a resolved set (0x9136c0), 7 for a ladder resolved set
+    /// (0xae7ee0), else slot 58 of the computing object (+304) of the base (0x5e5380), or 0 with no computing object.
+    /// Slot 58 of a numeric node (`DCM2_numerical_g_node`, 0x361190) gives 3. O(1).
     ///
     /// # Panics
     ///
-    /// For a computing object that is not a resolved set (task N.6, part b).
+    /// For a computing object that is not a resolved set or a numeric node (task N.6, part b).
     fn lc_computing_object_type(&self, g: Id<GNode>) -> i32 {
         if self.g_nodes[g].set.is_some() {
             return 5;
         }
         if self.g_nodes[g].ladder_set.is_some() {
-            not_ported(
-                "computing_object_type of a ladder resolved set (0xae7ee0, the type 7)",
-                0xae_7ee0,
-                "N.6 (part b)",
-            );
+            return 7;
+        }
+        if self.g_nodes[g].subdiagram.is_some() {
+            return 3;
         }
         match self.g_nodes[g].computing_object {
             None => 0,
             Some(object) if self.g_nodes[object].set.is_some() => 5,
+            Some(object) if self.g_nodes[object].subdiagram.is_some() => 3,
             Some(_) => not_ported(
                 "computing_object_type of a computing object that is not a resolved set",
                 0x5e_5380,
@@ -823,9 +827,11 @@ impl<F: Application> System<F> {
             self.lc_computing_object_type(other),
         );
         if (1..=3).contains(&t1) || (1..=3).contains(&t2) {
-            if t1 == 3 || t2 == 3 {
+            // LABEL_4: an end with the type 3 gives slot 130 (`star_node`), which only a star node can give.
+            let star = |g: Id<GNode>| self.g_nodes[g].star.is_some() || self.g_nodes[g].rigid_star.is_some();
+            if (t1 == 3 && star(this)) || (t2 == 3 && star(other)) {
                 not_ported(
-                    "double_passive_allowed of the computing object type 3",
+                    "double_passive_allowed of the computing object type 3 on a star (slot 130)",
                     0x67_52c0,
                     "N.6 (part b)",
                 );
