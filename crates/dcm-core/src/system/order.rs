@@ -2,14 +2,19 @@
 //!
 //! The order runs in the apply-transforms state 0. In that state each geometry read gives the cached value with no
 //! transform (`DCM2_point::value(true)` and the other reads apply a transform only for a state other than 0).
+//!
+//! A part child has no cache (0x5b4110): each read of its line in a criterion calls the application, thus the
+//! criterion records the read in the read log of the thread ([`super::no_cache`]).
 
 use d3u::geom::Vec2;
 
 use dcm_frustum::app::Application;
 
 use super::System;
+use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, Geometry};
 use super::variables::variable_g_value_of;
+use crate::construct::geometry::{FrustumRead, record_frustum_read};
 use crate::manager::Resolutions;
 use crate::model::arena::{Arena, Id};
 use crate::model::geometry::GeometryValue;
@@ -28,16 +33,43 @@ impl Facts<'_> {
         &self.1[self.0[n].geometry]
     }
 
-    /// Return the cached value of a node.
+    /// Return the value that the criterion reads for a node: the cached value, or for a part child with no cache
+    /// (0x5b4110) the last answers of the application for the pointer of its parent ([`System::read_value`]).
     ///
     /// # Panics
     ///
-    /// If the node has no cache: the criterion reads a value only for a geometry with a position. A part child has
-    /// no cache, and its reads call the application (0x5b4110): they are not ported in `order_dcm` (task K.3).
+    /// If the node has no value: the criterion reads a value only for a geometry with a position.
     fn cached(&self, n: Id<GNode>) -> GeometryValue {
-        super::cached_value_of(self.1, self.0[n].geometry).unwrap_or_else(|| {
-            panic!("a read of a geometry with no cache (0x5b4110) in order_dcm (0x635cc0): task K.3")
-        })
+        let g = &self.0[n];
+        let value = if self.1[g.geometry].frustum_reads {
+            self.1[self.0[g.part_parent.unwrap_or(n)].geometry].answers
+        } else {
+            super::cached_value_of(self.1, g.geometry)
+        };
+        value.unwrap_or_else(|| panic!("a read of a geometry with no value in order_dcm (0x635cc0)"))
+    }
+
+    /// Record one read of a part child with no cache in the read log (`DCM_line_point` or `DCM_line_direction`).
+    /// A geometry with a cache records nothing. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If a part child is not a line: the copy of a split node is a line.
+    fn record(&self, n: Id<GNode>, read: LineRead) {
+        let geometry = self.geometry(n);
+        if !geometry.frustum_reads {
+            return;
+        }
+        let GeometryValue::Line { point, direction } = self.cached(n) else {
+            panic!(
+                "a read of the geometry type {} with no cache (0x5b4110) in order_dcm (0x635cc0) is not ported: task K.3",
+                geometry.kind.0
+            );
+        };
+        record_frustum_read(match read {
+            LineRead::Point => FrustumRead::LinePoint(geometry.app, point),
+            LineRead::Direction => FrustumRead::LineDirection(geometry.app, direction),
+        });
     }
 }
 
@@ -72,14 +104,18 @@ impl OrderNodes<Id<GNode>> for Facts<'_> {
         unreachable!("no set reaches the order of the slice: task B.5")
     }
     fn line_direction(&self, n: &Id<GNode>) -> Vec2 {
+        self.record(*n, LineRead::Direction);
         match self.cached(*n) {
             // `DCM2_line::line_direction(true, true)` (0x5b9fc0): the state 0 applies no rotation, then
-            // `D3U_normalise` runs again on the cached direction.
+            // `D3U_normalise` runs again on the cached direction. A part child (`DCM2_geometry::line_direction`,
+            // 0x5b99e0) normalises the raw answer of `DCM_line_direction`.
             GeometryValue::Line { direction, .. } => direction.normalised(),
             other => unreachable!("line_direction of {other:?}"),
         }
     }
     fn line_point(&self, n: &Id<GNode>) -> Vec2 {
+        // `line_base_point(true)` (slot 51): a part child (0x5b71c0) calls `DCM_line_point`.
+        self.record(*n, LineRead::Point);
         match self.cached(*n) {
             GeometryValue::Line { point, .. } => point,
             other => unreachable!("line_point of {other:?}"),
@@ -332,6 +368,28 @@ mod tests {
             .collect();
         assert_eq!(xs, [2.0, 1.0, 0.0]);
         assert_eq!(s.globals.apply_state, ApplyState(1));
+    }
+
+    /// The criterion of a part child and a line with a cache: `line_direction` of the two lines, then `line_base_point`
+    /// of the two lines (0x5f49b0). Only the part child calls the application. Measured with `gdb` in the generated
+    /// model of the seed 89 (the profile `cad`): each criterion of the first `order_dcm` reads the part child one time.
+    #[test]
+    fn the_criterion_of_a_part_child_reads_its_line_through_the_application() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 1.0], [2.0, 0.0]));
+        app.shapes.insert(2, Shape::Line([0.0, 3.0], [1.0, 0.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [line, other] = [1, 2].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        let bonds = s.bond_lists.insert(crate::model::list::NodeList::new());
+        let copy = s.insert_g_node(Geometry::part_copy_of(s.geometry(line)), bonds);
+        s.g_nodes[copy].part_parent = Some(line);
+        s.app.take_log();
+        let facts = Facts(&s.g_nodes, &s.geometries);
+        // The two unit directions are (1, 0). Then q × d is −1 for the copy and −3 for the line 2: the line 2 first.
+        assert_eq!(g_node_criterion(&facts, &copy, &other, 1.0e-8, 1.0e-10), -1);
+        assert_eq!(g_node_criterion(&facts, &line, &other, 1.0e-8, 1.0e-10), -1);
+        s.send_frustum_reads();
+        assert_eq!(s.app.take_log(), ["line_direction(1)", "line_point(1)"]);
     }
 
     #[test]
