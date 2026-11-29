@@ -70,8 +70,8 @@
 //!
 //! The geometry reads of the analysis record the reads of the part children (refer to the module `no_cache`). The
 //! earlier guard of these reads (`constrained_to_fixed_reads`, which stopped 1965 CAD models at 24fca614) is removed:
-//! without it, no model differs at a read of the analysis. The guard `System::fixed_occ_reads` stops the reads of a
-//! part child in the part after the destructor.
+//! without it, no model differs at a read of the analysis. The walk after the destructor (the module `fixed_occ`)
+//! makes the reads of the part children in its ported cases.
 //!
 //! ### The present stops of step 2
 //!
@@ -247,7 +247,8 @@
 //!
 //! ## The part after the destructor
 //!
-//! After the destructor (0x4fc15e), the rule has a second part with no port: an analysis of each set node (the lists
+//! After the destructor (0x4fc15e), the rule has a second part (the module `fixed_occ`, ported in part, with a stop at
+//! the set nodes): an analysis of each set node (the lists
 //! "g_pre_resolved", "g_done", and "g_ignore", if the global data has a set or a scalable set at +104 thru +116), then
 //! `fixed_occ_case_2` thru `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) on each node. With the body of 0x4fc030, it
 //! executes 3082 instructions of 16 functions in the measured runs. Measured with `callgrind` (the agreeing models) and
@@ -263,6 +264,9 @@ mod analysis;
 mod bond;
 mod equal_dist;
 mod equivalences;
+mod fixed_occ;
+mod fixed_occ_circles;
+mod fixed_occ_lines;
 mod fixed_pattern;
 mod node;
 mod pattern;
@@ -335,17 +339,25 @@ fn not_ported(what: &str, address: u32) -> ! {
 }
 
 impl<F: Application> System<F> {
-    /// The analysis of `DCM2_prune_constrained_to_fixed` (0x4fc030) for the unknown list of `p`, with `between` the
-    /// lists "d_fixed_eq" and "d_fixed_ne" of the prune. O(n · b) for n nodes and b bonds.
+    /// `DCM2_prune_constrained_to_fixed` (0x4fc030) for the unknown list of `p`, with `between` the lists
+    /// "d_fixed_eq" and "d_fixed_ne" of the prune: the analysis if the partition has a fixed g node (the global data
+    /// +0), then the walk after the destructor (the module `fixed_occ`), also with no fixed g node. O(n · b) for n
+    /// nodes and b bonds.
     ///
     /// # Panics
     ///
     /// For "use best code" (the manager globals byte +19, which changes `transforming` and `reset_geometries`), and for
-    /// each path of the analysis that no measured scenario reaches (task K.3).
+    /// each path of the analysis or of the walk that no measured scenario reaches (task K.3).
     pub(crate) fn prune_constrained_to_fixed(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) {
-        if self.partitions[p].global_data.fixed == 0 {
-            return;
+        if self.partitions[p].global_data.fixed != 0 {
+            self.ctf_analysis(p, between);
         }
+        self.ctf_fixed_occ_walk(p);
+    }
+
+    /// The analysis of [`Self::prune_constrained_to_fixed`] with a fixed g node: the constructor, step 2, and the
+    /// destructor. O(n · b).
+    fn ctf_analysis(&mut self, p: Id<Partition>, between: [Id<NodeList<DNode>>; 2]) {
         if self.globals.use_best_code {
             not_ported(
                 "the flagged nodes of use_best_code in DCM2_constrained_to_fixed",

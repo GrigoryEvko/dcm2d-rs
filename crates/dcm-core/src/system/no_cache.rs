@@ -15,7 +15,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{FixedState, GNode};
+use super::nodes::GNode;
 use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::construct::dispatch::{GeometrySolver, ZeroRadius};
@@ -162,82 +162,6 @@ impl<F: Application> System<F> {
         for g in self.no_cache_nodes(p) {
             self.fixed_excitation_reads(g, GComp::DIRECTION);
             self.fixed_excitation_reads(g, GComp::LINE);
-        }
-    }
-
-    /// The guard of the reads of a part child in the part of `DCM2_prune_constrained_to_fixed` (0x4fc030, decompiled
-    /// line 2026 of `prune_overconstrained`) after the destructor of its analysis (decompiled lines 890 thru 1826).
-    /// O(n · b).
-    ///
-    /// The analysis (`DCM2_constrained_to_fixed`, 0x4ef610, the module [`super::constrained_to_fixed`] with step 2
-    /// on) records the reads of the part children. Measured with the generator (the seeds 0 thru 19999, size 30, the
-    /// profile `cad`, at 24fca614 without the earlier guard of this function, which stopped each part child with a
-    /// bond that is not a DISTANCE, an ANGLE to a line, or a COINCIDENT with a point): of the 1965 models that stopped
-    /// at that guard, 1934 stop later at the guard of the reads of `satisfied` (0x40f150), 20 at other stops, and 11 differ. No difference is
-    /// a read of the analysis. Ten are reads in later solves (`process_identities`, `angle_to_effectively_fixed_fl` or
-    /// `DCM2_t_l_l_a`, and `imply_ed_constraints_case_23`).
-    ///
-    /// The part after the destructor has no port. It walks the unknown list and calls `fixed_occ_case_2` thru
-    /// `fixed_occ_case_21` (0x4cbf40 thru 0x4f4320) for each node. Measured with `gdb` in `cad_3419_30` (entry 305):
-    /// `solve_to_fixed` (0x4ecea0) reads the base point of the part child of the line 2 from `fixed_occ_case_18`
-    /// (0x4ed4f0) and from `fixed_occ_case_2` (0x4edaf0). This function stops at the entries of these two cases:
-    ///
-    /// - `fixed_occ_case_18(P)` for a point: with an EQUAL_DISTANCE count (the global data +60) and a free P (+140 is
-    ///   not 0), P has two or more active internal equal distance bonds (`store_all_active_equal_dist`), and
-    ///   `solve_to_fixed` reads each line at the other end of an active COINCIDENT bond of P.
-    /// - `fixed_occ_case_2(L)` for a line: with a SYMMETRIC count (+52), L has more than two active COINCIDENT bonds,
-    ///   and `solve_to_fixed(L)` reads L.
-    ///
-    /// `solve_to_fixed` calls itself (two levels in the measure). The guard does not read its body, thus it takes a
-    /// part child at the node of the read or at the other end of an active bond of that node.
-    ///
-    /// The other fixed occ cases read no part child in the 1965 models. Their reads of a part child are open (task
-    /// K.3).
-    ///
-    /// # Panics
-    ///
-    /// If the gate of `fixed_occ_case_18` or of `fixed_occ_case_2` passes and the case reads a part child with no
-    /// cache (task K.3).
-    pub fn fixed_occ_reads(&self, p: Id<Partition>) {
-        if self.no_cache_nodes(p).is_empty() {
-            return;
-        }
-        let data = self.partitions[p].global_data;
-        // `solve_to_fixed` calls itself on the nodes of the bonds of its node (the two levels of the measure), thus
-        // the gates take a part child at a node or at the other end of one of its active bonds.
-        let near_child = |g: Id<GNode>| {
-            self.geometry(g).frustum_reads
-                || self
-                    .active_bonds(g)
-                    .into_iter()
-                    .any(|h| self.geometry(self.other_node(h)).frustum_reads)
-        };
-        for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
-            let kind = self.geometry(g).kind;
-            if kind == GeometryKind::POINT && data.equal_distances != 0 && self.g_nodes[g].fixed != FixedState::FIXED {
-                let mut equal = Vec::new();
-                self.store_all_active_equal_dist(g, None, &mut equal);
-                let reads_child = equal.len() > 1
-                    && self.active_stack(g, ConstraintKind::COINCIDENT).into_iter().any(|h| {
-                        let line = self.other_node(h);
-                        self.geometry(line).kind == GeometryKind::LINE && near_child(line)
-                    });
-                assert!(
-                    !reads_child,
-                    "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_18 (0x4ed4f0) in \
-                     DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
-                );
-            }
-            if kind == GeometryKind::LINE && data.symmetric != 0 {
-                let coincidents = self.active_stack(g, ConstraintKind::COINCIDENT);
-                let reads_child = coincidents.len() > 2
-                    && (self.geometry(g).frustum_reads || coincidents.iter().any(|&h| near_child(self.other_node(h))));
-                assert!(
-                    !reads_child,
-                    "the reads of a part child in solve_to_fixed (0x4ecea0) of fixed_occ_case_2 (0x4edaf0) in \
-                     DCM2_prune_constrained_to_fixed (0x4fc030) are not ported: task K.3"
-                );
-            }
         }
     }
 
@@ -461,19 +385,6 @@ mod tests {
                 d  // pseudo_fixed_lines_case_1
             ]
         );
-    }
-
-    #[test]
-    fn a_part_child_with_a_distance_passes_the_gates_of_the_fixed_occ_cases() {
-        let (mut s, p1, p2, _) = shared_line();
-        s.fixed_occ_reads(p1);
-        s.fixed_occ_reads(p2);
-        // The child has no COINCIDENT bond, thus the gate of `fixed_occ_case_2` does not pass with a SYMMETRIC count.
-        s.partitions[p1].global_data.symmetric = 1;
-        s.partitions[p1].global_data.equal_distances = 1;
-        s.fixed_occ_reads(p1);
-        s.send_frustum_reads();
-        assert!(s.app.take_log().is_empty());
     }
 
     #[test]
