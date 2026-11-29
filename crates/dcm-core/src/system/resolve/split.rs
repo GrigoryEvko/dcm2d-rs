@@ -175,6 +175,13 @@ impl<F: Application> System<F> {
         {
             return g;
         }
+        // The same for the EQUAL_RADIUS of `split_position` (+536) on the position child.
+        if self.g_nodes[g]
+            .position
+            .is_some_and(|data| data.equal_radius == Some(d))
+        {
+            return g;
+        }
         // A nested split moves the bond again with no `replace_ref`, thus the reference is the root of the parents.
         let mut root = g;
         loop {
@@ -289,6 +296,14 @@ impl<F: Application> System<F> {
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the split child is in the arena");
         self.bond_lists.remove(list);
+        // The list of the radius bonds of a position child: the clean-up of the r nodes moved each bond back.
+        if let Some(radius_list) = node.radius_bonds {
+            assert!(
+                self.radius_bond_lists[radius_list].is_empty(),
+                "the erase of a split child with a radius bond (0x5fb5b0) comes with task G.7"
+            );
+            self.radius_bond_lists.remove(radius_list);
+        }
         self.geometries.remove(node.geometry);
     }
 }

@@ -15,7 +15,7 @@
 //! | 55 | `system` (0x35c7b0, also of `DCM2_radius_g_node`): 1 | [`System::system_node`] |
 //! | 57 | `non_application_node` (0x35c7c0): 1 | slot 55 in `list_of_g_nodes` |
 //! | 59 | `position_only_partner` (0x35c7e0): the parent | [`System::position_only_partner`] |
-//! | 61 | `resolve_partner(c)` (0x35c7f0): the parent for the component 1 | no caller in the port |
+//! | 61 | `resolve_partner(c)` (0x35c7f0): the parent for the component 1 | [`System::resolve_partner`] |
 //! | 62, 63 | `original` (0x35c7d0): slot 62 of the parent | [`System::split_original`] |
 //! | 68 | `set_output_status` (0x35d7d0) | [`System::angular_set_output_status`] |
 //! | 104 | `check_solved_status` (0xb4f120) | [`System::check_solved_status`] |
@@ -240,12 +240,13 @@ impl<F: Application> System<F> {
         child
     }
 
-    /// `DCM2_g_node::position_only_partner()` (slot 59): the parent for an angular child (0x35c7e0). The base function
-    /// (0x5e53b0) gives slot 59 of the parent for a child of the split (`DCM2_split_child_data::position_only_partner`,
-    /// 0x9aee50), else null. O(d) in the depth of the children.
+    /// `DCM2_g_node::position_only_partner()` (slot 59): the parent for an angular child (0x35c7e0) and for a position
+    /// child (0x35c840). The base function (0x5e53b0), also of a radius child, gives slot 59 of the parent for a child
+    /// of the split (`DCM2_split_child_data::position_only_partner`, 0x9aee50), else null. O(d) in the depth of the
+    /// children.
     #[must_use]
     pub fn position_only_partner(&self, g: Id<GNode>) -> Option<Id<GNode>> {
-        if self.g_nodes[g].angular.is_some() {
+        if self.g_nodes[g].angular.is_some() || self.g_nodes[g].position.is_some() {
             return self.g_nodes[g].original;
         }
         let &parent = self.split_nodes.parent.get(&g)?;

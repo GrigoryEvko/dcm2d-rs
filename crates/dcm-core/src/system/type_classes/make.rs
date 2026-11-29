@@ -250,11 +250,14 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node_list::create_new_type_classes(tt)` (0x27e640): for each node of the list from the head, slot 114
-    /// (`radius_only`, 0x35c810) is `false`, thus [`Self::create_new_type_classes_of_node`]. A set (slot 26) marks the
+    /// `DCM2_g_node_list::create_new_type_classes(tt)` (0x27e640): for each node of the list from the head whose slot
+    /// 114 ([`Self::radius_only`]) is `false`, [`Self::create_new_type_classes_of_node`]. A set (slot 26) marks the
     /// tables: its member list is not ported. O(n) for n nodes, plus the classes.
     pub fn create_new_type_classes_of_list(&mut self, p: Id<Partition>, list: Id<NodeList<GNode>>, tt: u8) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.radius_only(g) {
+                continue;
+            }
             self.create_new_type_classes_of_node(p, g, tt);
             if self.geometry(g).type_bit & SET_BITS != 0 {
                 self.mark_type_classes_unported(
