@@ -61,21 +61,33 @@ impl<F: Application> System<F> {
     /// Slot 55 (`system`) of the node gives 1, thus the port gives the geometry the flag `internal`.
     ///
     /// The port stops by name at the second node of a system ([`System::part_od_nodes`]). In the generated models of
-    /// the baseline 62001e16 that make a node, the sessions with one node agree in 8 CAD and 14 COMSOL models and
-    /// diverge in 5 and 2. The sessions with more nodes diverge in 47 CAD and 3 COMSOL models and agree in 10 and 12.
-    /// The measured causes of these differences are before the node (a member with the status 2 in the original, and
-    /// the jiggled row dependence of `store_part_od_set`) and in the solves after the node (the public statuses of
-    /// the members, and the transforms of a drag).
+    /// the baseline 62001e16 that make a node, most sessions with more nodes diverge (47 CAD and 3 COMSOL models)
+    /// and few agree (10 and 12). The measured causes are before the node (a member with the status 2 in the original,
+    /// and the jiggled row dependence of `store_part_od_set`) and in the solves after the node (the public statuses of
+    /// the members, and the transforms of a drag). The port also stops at a renormalise r record of a subdiagram that
+    /// is not single, because the port makes a radius row for it ([`Self::r_allocate_matrix_row`]).
     ///
     /// # Panics
     ///
-    /// For the second node of a system (task N.7), if the partition has no unresolvable list, and for the panics of
-    /// [`Self::set_od_statuses_from_row_dependence`].
+    /// For the second node of a system and for a renormalise r record with a row (task N.7), if the partition has no
+    /// unresolvable list, and for the panics of [`Self::set_od_statuses_from_row_dependence`].
     pub fn new_part_od_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
         assert!(
             self.part_od_nodes == 0,
             "a second DCM2_part_od_sub_g_node (0x3605f0) of a system comes with task N.7: the solves after a partly \
              over-defined subdiagram diverge"
+        );
+        // The original makes no row for a renormalise r node of a subdiagram that is not single
+        // (`r_allocate_matrix_row`), thus the statuses of `set_od_statuses_from_row_dependence` differ (measured with
+        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3).
+        let renormalised_row = !subdiagram.single
+            && subdiagram.v.iter().any(
+                |v| matches!(v.node, crate::system::nodes::VNode::R(r) if !self.r_allocate_matrix_row(r, &subdiagram)),
+            );
+        assert!(
+            !renormalised_row,
+            "the radius row of a renormalise r node (allocate_matrix_row, 0x940ed0, gives 0) in a partly over-defined \
+             subdiagram comes with task N.7"
         );
         self.part_od_nodes += 1;
         let caching = self.globals.options.flag(CACHEING);
