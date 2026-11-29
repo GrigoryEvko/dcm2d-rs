@@ -14,10 +14,11 @@
 
 use dcm_frustum::app::Application;
 
-use super::{LastChance, not_ported};
+use super::{LastChance, LcCf, not_ported};
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
 use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
 
 /// The constraint type 7 of a d node (+236): `compute` keeps the circle root of such a d node of a circle
@@ -33,6 +34,8 @@ const UNDER_DEF: i32 = 13;
 pub(super) struct Activations {
     /// The code of each v node, from the top of the stack +23888
     pub(super) v: Vec<(Id<DNode>, i32)>,
+    /// The code of each cf node, from the top of the stack +26000: the member, the cf node, and `true` for the code 1
+    pub(super) cf: Vec<(Id<GNode>, LcCf, bool)>,
 }
 
 impl<F: Application> System<F> {
@@ -40,11 +43,7 @@ impl<F: Application> System<F> {
     /// solve), or 2 (a v record is not satisfied). O(n + m) and the cost of the numeric solve.
     ///
     /// 1. The stack of the members (+24944) gets the node of each g record from the record 0, and the stack +26000
-    ///    gets the cf nodes of the list +344 of each member. In the port only a public variable has a cf list, and
-    ///    such a member stops by name. Thus the stack stays empty.
-    ///
-    /// `lc_not_resolvable` stops by name for the types 4 to 6: `DCM2_g_node::active_dependees` (0x795e50) gives
-    /// `false` for each other type.
+    ///    gets the cf nodes of the list +344 of each member, from the head ([`Self::lc_cf_list`]).
     /// 2. The stack of the v nodes (+23888) gets the node of each v record from the record 0. A d node of the type 7
     ///    with a circle end (the types 2 and 12) keeps its circle root ([`Self::lc_circle_root_changed`]). If the root
     ///    changes, the two ends get the flag +19600 ([`LastChance::circle_roots`]).
@@ -62,8 +61,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member with a cf list, for the circle root of step 3, for an active dependee of
-    /// `lc_not_resolvable`, and for the result 0 of the compute in a localised solving mode (the loop of the removed
+    /// For the circle root of step 3, and for the result 0 of the compute in a localised solving mode (the loop of the removed
     /// components): task N.6, part b. Also where the compute and [`Self::lc_solved`] panic.
     pub(crate) fn lc_compute(
         &mut self,
@@ -75,15 +73,11 @@ impl<F: Application> System<F> {
     ) -> i32 {
         let _ = incremental;
         lc.member_stack = lc.sub.g.iter().map(|r| r.node).collect();
-        // Only a public variable has a cf list (+344) in the port (`PublicVariable::equations` and the cf node of a
-        // dimension variable).
-        if lc.member_stack.iter().any(|&g| self.is_public_variable(g)) {
-            not_ported(
-                "the cf nodes (the list +344) of a member in the compute of the last chance (the stack +26000)",
-                0x67_856f,
-                "N.6 (part b)",
-            );
-        }
+        lc.cf_stack = lc
+            .member_stack
+            .iter()
+            .flat_map(|&g| self.lc_cf_list(g).into_iter().map(move |cf| (g, cf)))
+            .collect();
         lc.v_stack = lc.sub.v.iter().map(|r| r.node).collect();
         for i in 0..lc.v_stack.len() {
             // Slot 65 (`actual_d_node`) of an r node gives null (0xb85430), thus an r node record has no circle root.
@@ -222,8 +216,10 @@ impl<F: Application> System<F> {
 
     /// `DCM2_last_chance_subdiag::activate_passive()` (0x66f030): for each d node of the stack +23888 from the top,
     /// the passive bonds become active (`DCM2_h_node::activate`, which moves the bond to the head of its list). The
-    /// code of each d node tells `passify_active` which bonds to make passive again. The stack +26000 of the cf nodes
-    /// is empty in the port. O(m).
+    /// code of each d node tells `passify_active` which bonds to make passive again. Then each cf node of the stack
+    /// +26000 from the top: a passive cf node (+52 is 1) gets the code 1, and `DCM2_ap_node::activate` (0x61d9f0)
+    /// makes it active if `DCM2_cf_node::variable_v_replaced` (0x2d56b0) gives `false` ([`Self::lc_cf_replaced`]).
+    /// Each other cf node gets the code 0. O(m + c).
     pub(super) fn lc_activate_passive(&mut self, lc: &LastChance) -> Activations {
         let mut codes = Activations::default();
         for &v in lc.v_stack.iter().rev() {
@@ -247,12 +243,64 @@ impl<F: Application> System<F> {
             };
             codes.v.push((d, code));
         }
+        for &(g, cf) in lc.cf_stack.iter().rev() {
+            if cf.passive && !self.lc_cf_replaced(g, cf) {
+                self.lc_set_cf_passive(g, cf, false);
+            }
+            codes.cf.push((g, cf, cf.passive));
+        }
         codes
+    }
+
+    /// `DCM2_cf_node::variable_v_replaced()` (0x2d56b0) of the cf node `cf` of `g`: `true` if `g` is a variable g
+    /// node (slot 309) with a v node (`variable_v`), and the owner of the cf node (+56) is not that v node. O(1).
+    fn lc_cf_replaced(&self, g: Id<GNode>, cf: LcCf) -> bool {
+        if !self.is_variable_g(g) {
+            return false;
+        }
+        match self.lc_variable_v(g) {
+            None => false,
+            Some(v) => {
+                cf.owner
+                    != Cf::Dimension(match v {
+                        VNode::D(d) => d,
+                        VNode::R(_) => return true,
+                    })
+            }
+        }
+    }
+
+    /// The passive dword (+52) of the cf node `cf` of `g` becomes `passive`: `DCM2_ap_node::activate` (0x61d9f0) or
+    /// `DCM2_ap_node::passify` (0x61da80). The port keeps the state in the term of the e node, or in the byte of the
+    /// cf node of the d node of a public variable. O(t) in the terms of the e node.
+    ///
+    /// # Panics
+    ///
+    /// For the cf node of the d node of the variable of a chain, which the port does not make passive.
+    fn lc_set_cf_passive(&mut self, g: Id<GNode>, cf: LcCf, passive: bool) {
+        match cf.owner {
+            Cf::Equation(e) => {
+                let term = self.e_nodes[e]
+                    .terms
+                    .iter_mut()
+                    .find(|t| t.variable == g)
+                    .expect("the g node of a cf node of an e node is a term of the e node");
+                term.passive = passive;
+            }
+            Cf::Dimension(_) => {
+                assert!(
+                    self.is_public_variable(g),
+                    "the activation of the cf node of a chain variable (0x66f030) comes with task N.6 (part b)"
+                );
+                self.public_variable_mut(g).dimension_passive = passive;
+            }
+        }
     }
 
     /// `DCM2_last_chance_subdiag::passify_active()` (0x66f1e0): for each d node in the sequence of
     /// `activate_passive`, the code 1 makes the two bonds passive (the first bond first), the code 2 the second bond,
-    /// and the code 3 the first bond. `DCM2_h_node::passify` moves the bond to the tail of its list. O(m).
+    /// and the code 3 the first bond. `DCM2_h_node::passify` moves the bond to the tail of its list. Then each cf node
+    /// with the code 1 becomes passive (`DCM2_ap_node::passify`), in the same sequence. O(m + c).
     pub(super) fn lc_passify_active(&mut self, codes: &Activations) {
         for &(d, code) in &codes.v {
             let [h0, h1] = self.d_nodes[d].bonds;
@@ -264,6 +312,11 @@ impl<F: Application> System<F> {
                 2 => self.passify_bond(h1),
                 3 => self.passify_bond(h0),
                 _ => {}
+            }
+        }
+        for &(g, cf, code) in &codes.cf {
+            if code {
+                self.lc_set_cf_passive(g, cf, true);
             }
         }
     }
@@ -322,20 +375,53 @@ impl<F: Application> System<F> {
     /// give no `true`.
     ///
     /// `DCM2_g_node::active_dependees` (0x795e50) gives `false` for a type that is not 4, 5, or 6. For these types it
-    /// looks for a bond of a d node of the type 15 or 24 whose first bond is on the node. With no flag, the result is
-    /// `false`.
+    /// looks for an active bond (the count +16 of the list +168, from the head) of a d node of the type 15 or 24
+    /// whose first bond is on the node. With no flag, the result is `false`.
     ///
-    /// # Panics
-    ///
-    /// For a member of the types 4 to 6: the slots 204, 303, and 304 come with task N.6, part b.
+    /// The v records: slot 3 (`a_d_node`) and slot 65 give the d node, and slot 204 is `angle(false)`
+    /// ([`Self::lc_d_angle`]). The fixed records: slot 304 (`a_copy_g_node`, 0x31d7c0) gives 0, because the port makes
+    /// no `DCM2_copy_g_node`, thus slot 303 (`copy_parent`) is not read.
     fn lc_not_resolvable(&self, lc: &LastChance) -> bool {
-        if lc.sub.g.iter().any(|r| (4..=6).contains(&self.geometry(r.node).kind.0)) {
-            not_ported(
-                "lc_not_resolvable with a member that has active dependees",
-                0x67_7cc0,
-                "N.6 (part b)",
-            );
+        let mut flag = std::collections::BTreeSet::new();
+        for r in &lc.sub.g {
+            if self.lc_active_dependees(r.node) {
+                flag.insert(self.split_original(r.node));
+            }
         }
-        false
+        if self.globals.use_best_code {
+            return false;
+        }
+        lc.sub.v.iter().any(|r| {
+            let VNode::D(d) = r.node else { return false };
+            self.lc_d_angle(d)
+                && self
+                    .d_ends(d)
+                    .into_iter()
+                    .any(|g| flag.contains(&self.split_original(g)))
+        })
+    }
+
+    /// `DCM2_g_node::active_dependees()` (0x795e50). O(b) in the active bonds of `g`.
+    fn lc_active_dependees(&self, g: Id<GNode>) -> bool {
+        if !(4..=6).contains(&self.geometry(g).kind.0) {
+            return false;
+        }
+        self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            matches!(self.d_nodes[d].kind.0, 15 | 24) && self.bonds[self.d_nodes[d].bonds[0]].g_node == g
+        })
+    }
+
+    /// Slot 204 of a d node, `angle(false)`: the types 1, 4, 5, and 63 for the base (0x3fe120). A rigid star d node
+    /// (`DCM2_rigid_star_d_node::angle`, 0x9cb970: the pattern, symmetry, 2D pattern, and ERT star d nodes) gives
+    /// `an_angular_geometry(false)` of the node of its first bond and the component 2 (+552) of its rigid star. O(1).
+    fn lc_d_angle(&self, d: Id<DNode>) -> bool {
+        if let Some(star) = self.star_of_d(d)
+            && let Some(rigid) = self.g_nodes[star].rigid_star
+        {
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            return self.an_angular_geometry(first) && rigid.component == 2;
+        }
+        matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
     }
 }

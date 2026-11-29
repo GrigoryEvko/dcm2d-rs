@@ -32,7 +32,7 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::dependants::{LcStacks, LcVisitor, NO_LC_BOND};
+use super::dependants::{LcCf, LcStacks, LcVisitor, NO_LC_BOND};
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
 use crate::system::System;
@@ -127,6 +127,14 @@ impl LcVisitor for QueryWalk<'_> {
     /// equal size (`defining_equal_size`, 0xb864e0)
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
         !s.lc_defining_equal_size(d)
+    }
+    /// `DCM2_lc_dep_data::variable_v_hit` (0x67d310, `mov eax, 1`)
+    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>, _v: Id<GNode>) -> bool {
+        true
+    }
+    /// `DCM2_lc_dep_data::v_hit` (0x67d320, `mov eax, 1`)
+    fn v_hit<F: Application>(&mut self, _s: &System<F>, _v: Id<GNode>, _cf: LcCf) -> bool {
+        true
     }
 }
 
@@ -299,10 +307,11 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the d node 25 from the node 4 to the node 10 gives 0
     /// with no find, because the direction test comes before the test of the flag F.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (the d node +128, `inequality_variable`), and for a d node of a class that is
-    /// not measured (task N.6, part b).
+    /// A d node with a variable (+128) skips the direction test with two active bonds (LABEL_9), and with one passive
+    /// bond if its variable is an inequality variable (LABEL_11, `inequality_variable`, 0xb7e380, which gives `false`
+    /// in the port: `add_e` stops at the inequality types 2 and 4). The function reads the slots 82 and 106 of the d
+    /// node, which are the base functions for each class except the renormalised d node (read from the vtables of the
+    /// file), and no slot 119, 122, or 279.
     fn lq_d_hit(&self, w: &mut QueryWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -311,21 +320,17 @@ impl<F: Application> System<F> {
         if self.g_nodes[this].flags & NO_LC_BOND != 0 || self.g_nodes[other].flags & NO_LC_BOND != 0 || replaced {
             return false;
         }
-        if self.v_variable_g(VNode::D(d)).is_some() {
-            not_ported(
-                "d_hit of DCM2_lc_query_dep_data of a d node with a variable",
-                0x67_5960,
-                "N.6 (part b)",
-            );
-        }
-        self.lc_d_walk_class(d, "d_hit of DCM2_lc_query_dep_data of a d node class", 0x67_5960);
         if !self.d_directed(d) {
             let [first, second] = self.d_nodes[d].bonds;
-            if self.bonds[first].passive && self.bonds[second].passive {
+            let (p1, p2) = (self.bonds[first].passive, self.bonds[second].passive);
+            if p1 && p2 {
                 if !self.lc_double_passive_allowed(h, false) {
                     return false;
                 }
-            } else if !self.lc_direction_irrelevant(h, true) && self.d_towards_this(h) != -1 {
+            } else if (p1 || p2 || self.v_variable_g(VNode::D(d)).is_none())
+                && !self.lc_direction_irrelevant(h, true)
+                && self.d_towards_this(h) != -1
+            {
                 return false;
             }
         }
