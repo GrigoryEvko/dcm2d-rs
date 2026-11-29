@@ -588,8 +588,8 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::compute_succeeded(loose)` (0x75e170). O(n + m).
     ///
     /// Slot 392 of each row is empty (0x6cf370), and the subdiagram has no row in the list +320 and no inequality
-    /// row. With `loose`, the byte +360, or the state 3 (+196), each member gets the worst t status 1. The port keeps
-    /// no byte +360: the probe `the_numeric_compute_steps_agree` measures 0 there after `resolve_more`. A point and
+    /// row. With `loose`, the byte +360 ([`Subdiagram::inaccurate`]), or the state 3 (+196), each member gets the
+    /// worst t status 1. The probe `the_numeric_compute_steps_agree` measures 0 at +360 after `resolve_more`. A point and
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 11 and 13 call slot
     /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
     /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
@@ -599,7 +599,7 @@ impl<F: Application> System<F> {
     ///
     /// For a member of the types 7 to 9, 11, 13, or 27 that is not an equal size.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
-        if loose || s.state == 3 {
+        if loose || s.inaccurate || s.state == 3 {
             for r in &s.g {
                 self.set_worst_t_status(r.node, crate::model::status::TStatus::Resolution);
             }

@@ -734,6 +734,7 @@ impl<F: Application> System<F> {
         r.concentric_to = 0;
         r.identical = 0;
         (r.parallel_to, r.perpendicular_to) = (0, 0);
+        (r.radius_to, r.minor_radius_to) = (0, 0);
         r.fixed = vec![fixed; k];
         let kind = self.geometry(r.node).kind.0;
         assert!(
