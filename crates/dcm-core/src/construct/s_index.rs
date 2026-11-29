@@ -336,7 +336,9 @@ fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
 /// 4. Else the result is the case of `|w · d|`.
 fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     let linear = a1.globals.linear;
-    // The original reads `gm_value(a1)` first and does not use it.
+    // The original reads `gm_value(a1)` first and does not use it. A part child with no cache sends the read of the
+    // base point (measured with `gdb` in `cad_11625_30`: `DCM2_bond_data::gm_value`, then `gm_direction`).
+    let _ = a1.gm_value();
     let d = a1.gm_direction();
     let w = a1.gm_value_f() - a2.gm_value_f();
     let length = w.length();
