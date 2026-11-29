@@ -355,6 +355,10 @@ pub struct Subdiagram {
     /// 0x67d240) adds `k·n·m·m` (a 32-bit product), and `solve_numerically` (0x75fe60) gives k = 1. The base slot 4
     /// (0x687bd0) does nothing, thus the field stays 0 for each other subdiagram.
     pub last_chance_cost: i32,
+    /// The byte +378: the help-point residual of `DCM2_dimension_row::write_residual` (0x719da0) sets it if
+    /// `DCM2_dm_residual_distance` gives the side flag `false`. `compute` (0x762f50) reads it. The residual reads the
+    /// subdiagram only, thus the byte is a cell.
+    pub flag_378: std::cell::Cell<bool>,
 }
 
 impl Subdiagram {
@@ -426,6 +430,7 @@ impl Subdiagram {
             local_kind: None,
             last_chance: false,
             last_chance_cost: 0,
+            flag_378: std::cell::Cell::new(false),
         }
     }
 

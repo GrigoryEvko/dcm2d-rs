@@ -17,6 +17,8 @@ use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
+use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
+use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
     RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
     equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle, r_node_residual,
@@ -517,10 +519,10 @@ impl<F: Application> System<F> {
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
-        assert!(
-            root.is_minimum_distance(),
-            "the help-point residual of write_residual (0x719da0) is not in the slice"
-        );
+        if !root.is_minimum_distance() {
+            self.write_help_point_residual(s, row, d_id, r);
+            return;
+        }
         // The minimum residual (`dm_minimum_residual`) is only for the row that is `min_row()` (0x6f2ef0), the head of
         // the list +336 (`Subdiagram::min_rows`). This function reads only the rows of the list +304.
         assert!(
@@ -558,6 +560,65 @@ impl<F: Application> System<F> {
                 (measure, RowTarget::Effective(target))
             };
             r[number] = row_residual(measure, target, s.scales.scales[0]);
+        }
+    }
+
+    /// The residual of a dimension row of `d` with a help-point root (bit 6 of `circle_root(1)` set) and the byte +377
+    /// clear: the path of `write_residual` (0x719da0) where `v52` is false. O(k) in the components.
+    ///
+    /// For each component k with a row number of 0 or more:
+    ///
+    /// 1. The target is `DCM2_dimension_data::value` (slot 170 of the d node), with no root.
+    /// 2. The measure of `dm_residual` (LABEL_9) is not used. `DCM2_dm_residual_distance(&m, g1, g2, data, root,
+    ///    &side, f)` ([`dm_residual_distance`]) gives m with the geometries of the two g nodes (+208), and f is
+    ///    `use_hp_for_deriv_and_residual` or `solving_mode_localising` of the partition. If its result is false, the
+    ///    measure is `DCM2_dm_measured_distance(root, g1, g2, true, data)`.
+    /// 3. A side flag `false` sets the byte +378 of the subdiagram.
+    /// 4. The residual is m − t (LABEL_12), with no wrap: the row is not an angle row (v58 = 0).
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance or angle (an equal handler at +288), and for the type 7 with the bit 0x40
+    /// (`fa_residual`): task N.3. Also for the panics of [`dm_residual_distance`] and `dm_measured_distance`.
+    fn write_help_point_residual(&self, s: &Subdiagram, row: &MatrixRow, d_id: Id<DNode>, r: &mut [f64]) {
+        let d = &self.d_nodes[d_id];
+        assert!(
+            !self.an_internal_equal_dimension(d_id),
+            "the help-point residual of an internal equal distance or angle (write_residual, 0x719da0) comes with task \
+             N.3"
+        );
+        assert!(
+            !(d.data.kind.0 == 7 && d.data.flags & 0x40 != 0),
+            "fa_residual of a help-point root (write_residual, 0x719da0) comes with task N.3"
+        );
+        let [g1, g2] = self.d_ends(d_id);
+        let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+        let globals = self.bond_globals();
+        let res = &self.globals.resolutions;
+        let tol = PointTolerances {
+            linear: res.linear,
+            accuracy: globals.accuracy,
+            prepare_undone: self.globals.prepare_undone,
+            circle_help_points: globals.circle_help_points,
+        };
+        let localising =
+            self.use_hp_for_deriv_and_residual(s, d_id) || self.solving_mode_localising(self.partition_of_d(d_id));
+        let root = d.circle_roots[1];
+        let target = d.data.value();
+        for &number in &row.numbers {
+            let Ok(number) = usize::try_from(number) else {
+                continue;
+            };
+            let (ok, m, side) = dm_residual_distance(&b1, &b2, &d.data, root, globals, tol, localising);
+            let measure = if ok {
+                m
+            } else {
+                dm_measured_distance(root, &b1, &b2, true, &d.data, &globals.view, (res.linear, res.angular))
+            };
+            if !side {
+                s.flag_378.set(true);
+            }
+            r[number] = row_residual(measure, RowTarget::DataValue(target), s.scales.scales[0]);
         }
     }
 
