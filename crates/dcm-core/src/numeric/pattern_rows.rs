@@ -1251,12 +1251,12 @@ pub(crate) mod tests {
     }
 
     /// `post_iteration_check` (0x75d8a0) without `skip`: a linear pattern and a pattern star have no bound, thus
-    /// nothing changes. A circle (type 2) has a bound, which is not in the slice.
+    /// nothing changes. A set (type 7) has a bound, which is not in the slice.
     #[test]
     fn the_members_of_a_pattern_have_no_bound() {
         let (mut s, g, _, mut sub) = computed();
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, false));
-        s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(2);
+        s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(7);
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.post_iteration_check(&mut sub, &[0.0; 3], false, false)
         }));

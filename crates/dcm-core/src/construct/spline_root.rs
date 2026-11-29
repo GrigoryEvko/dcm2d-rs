@@ -50,11 +50,13 @@ pub struct SplineRef<'a> {
     pub best_code: bool,
     /// L, the linear resolution of the manager globals (+88), which the "app-spl" reads through its pointer +208
     pub linear: f64,
+    /// Lg, the linear accuracy of the g2 globals (+88), which the spline reads through its pointer +8
+    pub accuracy: f64,
 }
 
 impl<'a> SplineRef<'a> {
-    /// A reference to a spline that is not periodic, not scalable, with the byte "use best code" clear and the
-    /// default linear resolution 1e-8. O(1).
+    /// A reference to a spline that is not periodic, not scalable, with the byte "use best code" clear, and the
+    /// default linear resolution and linear accuracy 1e-8. O(1).
     #[must_use]
     pub const fn new(curve: &'a BsCurve, limits: ParametricLimits) -> Self {
         Self {
@@ -64,6 +66,7 @@ impl<'a> SplineRef<'a> {
             scalability: 0,
             best_code: false,
             linear: 1.0e-8,
+            accuracy: 1.0e-8,
         }
     }
 }
@@ -124,11 +127,14 @@ impl<'a> BondGeometry<'a> {
     /// calls the smooth evaluator (slot 62, 0x5dc1f0), thus the span comes from `span_index` with [`Side::Lower`]. The
     /// derivatives after the degree are zero.
     ///
+    /// With `transformed` in an apply state that is not 0, a transform T of the geometry that is not the identity to
+    /// E and Lg (`am_i_identity`) moves the point (`apply` with the tolerance E). The derivatives get only the
+    /// rotation of T: the scale and the translation do not apply to them.
+    ///
     /// # Panics
     ///
-    /// For a periodic spline (`map_to_period`), for a side other than 2 (`DCM2_parametric::discon_evaluator`), for a
-    /// transform that is not exactly the identity in an apply state that is not 0 (task B.3), and for the stops of
-    /// [`BsCurve::evaluate`].
+    /// For a periodic spline (`map_to_period`), for a side other than 2 (`DCM2_parametric::discon_evaluator`), and for
+    /// the stops of [`BsCurve::evaluate`].
     #[must_use]
     pub fn spline_evaluator(&self, ctx: &ViewContext, t: f64, transformed: bool, side: i32) -> CurveDerivatives {
         let spline = self.spline_curve();
@@ -152,26 +158,24 @@ impl<'a> BondGeometry<'a> {
         let s = curve.span_index(t, Side::Lower);
         let mut pairs = curve.evaluate(s, t, curve.degree.min(2));
         pairs.resize(3, [0.0, 0.0]);
-        if transformed && ctx.state.0 != 0 {
-            let tr = self.transform(ctx);
-            let identity = tr.c == 1.0
-                && tr.s == 0.0
-                && tr.offset_1 == 0.0
-                && tr.offset_2 == 0.0
-                && tr.tx == 0.0
-                && tr.ty == 0.0
-                && tr.scale.kind() == 0;
-            assert!(
-                identity,
-                "the transform of a spline point in DCM2_spline::smooth_evaluator (0x5dc1f0) comes with task B.3"
-            );
-        }
         let v = |i: usize| Vec2::new(pairs[i][0], pairs[i][1]);
-        CurveDerivatives {
+        let mut out = CurveDerivatives {
             point: v(0),
             first: v(1),
             second: v(2),
+        };
+        if transformed && ctx.state.0 != 0 {
+            let tr = self.transform(ctx);
+            if !tr.am_i_identity(ctx.epsilon, spline.accuracy) {
+                // `DCM2_transform_2d::apply(&P, E)` (0xb18cd0) for the point, and the rotation alone for the
+                // derivatives: (y·s) + (x·c) and (y·c) + (x·(−s)), with packed instructions (0x5dc446 thru 0x5dc486).
+                out.point = tr.apply_with_tolerance(out.point, ctx.epsilon);
+                let rotate = |d: Vec2| Vec2::new((d.y * tr.s) + (d.x * tr.c), (d.y * tr.c) + (d.x * -tr.s));
+                out.first = rotate(out.first);
+                out.second = rotate(out.second);
+            }
         }
+        out
     }
 
     /// The direction of the frame of a spline: slot 65, `DCM2_spline::parametric_direction(transformed, normalise)`
