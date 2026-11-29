@@ -4,14 +4,25 @@
 //! The trace of the original under `gdb` (task N.7) gives this path in the two numeric scenarios: no minimisation, no
 //! limited-dof pass, no fixed help-point pass, five calls of `try_this_pass`, and the pass 4 (1 1 1 1 0 0 1 0 0) with
 //! `process_for_compute` and `solve_numerically`. No failure, no homotopy, and no restore of a state cache occur.
+//!
+//! The census of the failed passes with `gdb` (task N.7, part h) in the generated CAD models of the seeds 17877, 1914,
+//! 2082, and 6093 and the COMSOL model of the seed 19564: the pass 4 fails with the result 0. Its f3 = 1 saves the
+//! failed state (`save_state_to_cache`), and the first cache gives back the start state with the detail 0. The pass
+//! 5 and the pass 6 do not apply. The pass 7 applies, and `attempt_old_near_pt_pass` gives 0. The passes 8 and 9 do
+//! not apply. A last chance (the flags 1 1 1 1) gets no homotopy. A numeric node (the flags x 1 0 1) gets the
+//! homotopy, which also gives 0. Then the tail restores the first cache (`restore_first`) or the second cache.
 
 use dcm_frustum::app::Application;
 
+use super::cache::{RESTORE_DETAIL_0, StateCache};
 use super::last_chance::LcModify;
 use super::newton::{NewtonParameters, SOLVED_LOOSE, SOLVED_TIGHT};
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
+use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
+use crate::options::keys::LARGE_CHANGE_SOLVING;
+use crate::system::nodes::{GNode, VNode};
 use crate::system::{Partition, System};
 
 /// The type bits that are not a geometry (0xA703800).
@@ -65,13 +76,10 @@ impl ComputeStatus {
     /// The pass does not apply if f0 is 0 without the limited-dof pass, or if f1 is 0 without the fixed help-point
     /// pass. With f5 = 1, the pass needs the byte +364 and no byte +21. With f1 = 2, `move_help_points` must succeed.
     /// With f6 = 0, the pass needs the byte +18. With f7 = 1, `contains_pp_symmetry` (0xaa34b0) must be true, and it
-    /// always gives 0. With f8 = 1, the result is the byte +378.
-    ///
-    /// # Panics
-    ///
-    /// For f1 = 2 (`move_help_points`) and for f8 = 1 (the byte +378).
+    /// always gives 0. With f8 = 1, the result is the byte +378 (`flag_378`). `move_help_points` is the call of
+    /// `DCM2_subdiagram::move_help_points(s, false)` (0x75bca0).
     #[must_use]
-    pub fn try_this_pass(&self, f: &[i32; 9]) -> bool {
+    pub fn try_this_pass(&self, f: &[i32; 9], flag_378: bool, move_help_points: impl FnOnce() -> bool) -> bool {
         if (!self.limited && f[0] == 0) || (!self.fixed_hp && f[1] == 0) {
             return false;
         }
@@ -79,18 +87,13 @@ impl ComputeStatus {
             // The byte +364 of the subdiagram: `compute` writes 0 there at its start.
             return false;
         }
-        assert!(
-            f[1] != 2,
-            "move_help_points of try_this_pass (0x75bf00) is not in the slice"
-        );
+        if f[1] == 2 && !move_help_points() {
+            return false;
+        }
         if (f[6] == 0 && !self.pattern) || f[7] == 1 {
             return false;
         }
-        assert!(
-            f[8] != 1,
-            "the byte +378 of try_this_pass (0x75bf00) is not in the slice"
-        );
-        true
+        f[8] != 1 || flag_378
     }
 }
 
@@ -111,26 +114,35 @@ impl<F: Application> System<F> {
     /// 5. With `limited`, [`Self::attempt_limited_dof_pass`]. Then [`Self::attempt_fixed_hp_pass`].
     /// 6. The pass loop: [`ComputeStatus::try_this_pass`] for each row of [`PASS_CONFIGS`]. The first pass that
     ///    applies gets the setup: +178 = 0, the restore of S_o, `propagate_support_transforms` with `propagate`,
-    ///    +369 = (f7 = 0), the word +448 = (f1 = 0, f1 = 2), and +377 = 0. Then
-    ///    [`Self::process_for_compute`] and [`Self::solve_numerically`] with the parameters of the pass. A limited-dof
-    ///    pass (0 or 1) whose `limit_dofs` gives `false` solves with the parameters of the pass 2 or 4.
-    /// 7. After the solve: `tidy_up` (0x75bd90) deletes the rows, `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes
-    ///    nothing, and [`Self::numerical_occs_solved`] ends the loop.
-    /// 8. `clear_transform_substitutions` (0xab97e0) has no substitution to clear. No member has active dependees,
-    ///    and `unacceptable_geometry_solution` (slot 608, 0x5e8160) is false for a point and a line. After the
-    ///    result 2, +370 becomes 1 if +371 is clear.
+    ///    +369 = (f7 = 0), the word +448 = (f1 = 0, f1 = 2), and +377 = 0. A pass with f4 = 1 that
+    ///    [`Self::attempt_old_near_pt_pass`] rejects goes to the next pass. Then [`Self::process_for_compute`]: a
+    ///    failure gives the result 0 and ends the loop. Then [`Self::solve_numerically`] with the parameters of the
+    ///    pass. A limited-dof pass (0 or 1) whose `limit_dofs` gives `false` solves with the parameters of the pass 2
+    ///    or 4, and the loop continues after that pass.
+    /// 7. After the solve: [`Self::try_again_with_safe_equations`] can set +373 and do the pass again. `tidy_up`
+    ///    (0x75bd90) deletes the rows, and `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes nothing. With a conic in
+    ///    the global data, a failed pass gets [`Self::fix_conic_rho_values`] one time. A result 2 or 3 with
+    ///    [`Self::numerical_occs_solved`] ends the loop. After a failed pass, a pass with f3 = 1 saves its state into
+    ///    the second cache, and the first cache gives back the start state (the detail 0).
+    /// 8. After all the passes fail, [`Self::try_homotopy_solving`].
+    /// 9. The tail ([`Self::compute_tail`]).
     ///
     /// # Panics
     ///
     /// For linear inequalities (+372), for a second `minimise`, for `propagate`
-    /// (`propagate_support_transforms`, 0x75ef90), for a failed pass, for the homotopy, for a last-chance subdiagram
-    /// with no `modify`, and for the panics of the steps.
+    /// (`propagate_support_transforms`, 0x75ef90), for the homotopy (`solve_numerically_using_homotopy`, 0x760300),
+    /// for a last-chance subdiagram with no `modify`, and for the panics of the steps.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "the four flags of the original and the data of the last chance"
+    )]
     pub fn subdiagram_compute(
         &mut self,
         p: Id<Partition>,
         s: &mut Subdiagram,
         normal: bool,
         propagate: bool,
+        restore_first: bool,
         limited: bool,
         modify: Option<&LcModify>,
     ) -> i32 {
@@ -149,6 +161,9 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| !(7..=9).contains(&self.geometry(r.node).kind.0)),
             "regenerate_scalable_parametrics (compute, 0x762f50) is not in the slice"
         );
+        // v93 and v110: two caches of the same state. A pass with f3 = 1 saves its failed state into the second.
+        let first = self.try_state_cache(s, false);
+        let mut saved = first.clone();
         let size_origin = s.size.map(|x| x.size_origin);
         // Slot 6 (+48): the base function (0x687be0) does nothing. A last-chance subdiagram has
         // `DCM2_last_chance_subdiag::lc_modify_transforms` (0x679c70).
@@ -171,22 +186,36 @@ impl<F: Application> System<F> {
             s.flag_373 = true;
             let result = self.minimise(p, s);
             assert!(
-                result.status > 1,
+                result.status > 1 || !s.flag_378.get(),
                 "the second minimise of compute (0x762f50) with the byte +378 is not in the slice"
             );
             status.result = result.status;
             status.residual = result.residual;
             status.done = result.done;
-            return Self::compute_tail(s, &status);
+            return self.compute_tail(s, &status, restore_first, &first, &saved);
         }
         if limited {
             status.limited = self.attempt_limited_dof_pass(s);
         }
         status.fixed_hp = self.attempt_fixed_hp_pass(s);
-        for (pass, f) in PASS_CONFIGS.iter().enumerate() {
-            if !status.try_this_pass(f) {
+        let mut conics = self.partitions[p].global_data.conics > 0;
+        // v22 (the pass) and v91 (the pass of the last solve, for the homotopy)
+        let mut pass = 0_usize;
+        let mut solved_pass = 0_usize;
+        while pass < PASS_CONFIGS.len() {
+            let mut f = &PASS_CONFIGS[pass];
+            if !status.try_this_pass(f, s.flag_378.get(), || self.move_help_points(s, false)) {
+                pass += 1;
                 continue;
             }
+            assert!(
+                f[1] != 2,
+                "the pass 6 of compute (0x762f50) after move_help_points is not in the slice"
+            );
+            assert!(
+                f[8] != 1,
+                "the pass 9 of compute (0x762f50, the byte +377) is not in the slice"
+            );
             s.modified = false;
             if let (Some(size), Some(origin)) = (s.size.as_mut(), size_origin) {
                 size.size_origin = origin;
@@ -195,24 +224,29 @@ impl<F: Application> System<F> {
                 self.propagate_support_transforms(s);
             }
             s.flag_369 = f[7] == 0;
-            assert!(
-                f[4] != 1,
-                "attempt_old_near_pt_pass (compute, 0x762f50) is not in the slice"
-            );
+            // +448 gets (f1 = 0, f1 = 2), and +377 gets the byte +378 for f8 = 1: `try_this_pass` gives the pass 0
+            // or 2 only with the fixed help-point pass, and it stops at f1 = 2 and at f8 = 1. The g2 globals byte +137
+            // becomes 0, and 1 for a pass of the old near point.
+            if f[4] == 1 && !self.attempt_old_near_pt_pass(s) {
+                pass += 1;
+                continue;
+            }
             let (processed, flag) = self.process_for_compute(p, s, f[0] == 0, f[1] == 0, f[6] == 0);
-            assert!(
-                processed,
-                "the pass {pass} of compute (0x762f50) after a failed process_for_compute is not in the slice"
-            );
-            // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: a limited-dof pass (f0 = 0) whose `limit_dofs`
-            // gives `false` solves with the configuration of the pass 2 (after the pass 0) or of the pass 4 (after the
-            // pass 1). The rows stay, and the translations (f6) stay those of the first pass.
+            if !processed {
+                status.result = 0;
+                self.delete_rows(s);
+                break;
+            }
+            // Decompiled lines 274 thru 278 and LABEL_38 and LABEL_99: `scaling_centre_fixed` gives 0, thus a
+            // limited-dof pass (f0 = 0) whose `limit_dofs` gives `false` solves with the configuration of the pass 2
+            // (after the pass 0) or of the pass 4 (after the pass 1), and the loop continues after that pass. The rows
+            // stay, and the translations (f6) stay those of the first pass.
             let translations = f[6] == 0;
-            let f = match (f[0] == 0 && !flag, pass) {
-                (true, 0) => &PASS_CONFIGS[2],
-                (true, _) => &PASS_CONFIGS[4],
-                (false, _) => f,
-            };
+            if f[0] == 0 && !flag {
+                pass = if pass == 0 { 2 } else { 4 };
+                f = &PASS_CONFIGS[pass];
+            }
+            solved_pass = pass;
             s.flag_363 = f[5] == 1;
             let params = NewtonParameters {
                 process_flag: flag,
@@ -225,41 +259,221 @@ impl<F: Application> System<F> {
             status.result = result.status;
             status.residual = result.residual;
             status.done = true;
+            if !s.flag_373 && self.try_again_with_safe_equations(s, &mut status) {
+                s.flag_373 = true;
+                // The same pass again (`--v22`).
+                pass = pass.wrapping_sub(1);
+            }
+            // LABEL_44: `tidy_up` (0x75bd90) and `tidy_up_after_fixed_hp_pass` (0x75a4c0), which changes nothing
+            // without the fixed help-point pass.
             self.delete_rows(s);
-            assert!(
-                matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT),
-                "a failed pass of compute (0x762f50) is not in the slice"
-            );
-            assert!(
-                self.numerical_occs_solved(s),
-                "the broken occurrence rows of compute (0x762f50) are not in the slice"
-            );
-            break;
+            let solved = matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT);
+            if conics && !solved {
+                // `fix_conic_rho_values` (0x75c510) adds e nodes for the conic members with a fixed rho. A count
+                // that is not 0 does the same pass again, one time.
+                assert!(
+                    self.fix_conic_rho_values(s) == 0,
+                    "the e nodes of fix_conic_rho_values (compute, 0x75c510) are not in the slice"
+                );
+                conics = false;
+            }
+            if solved {
+                // LABEL_47: the port makes no occurrence row (+312), thus LABEL_108.
+                assert!(
+                    self.numerical_occs_solved(s),
+                    "the broken occurrence rows of compute (0x762f50) are not in the slice"
+                );
+                break;
+            }
+            // LABEL_95 and LABEL_52: a pass with f3 = 1 saves its failed state into the second cache. Then the first
+            // cache gives back the state of the start.
+            if f[3] == 1 {
+                // `save_state_to_cache` (0xaa1a10): `release_cache` and the saves of the constructor.
+                saved = Ok(self.state_cache(s, false));
+            }
+            self.restore_state_from_cache(Self::cache_of(&first), s, RESTORE_DETAIL_0);
+            pass = pass.wrapping_add(1);
         }
-        assert!(
-            matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT),
-            "try_homotopy_solving (compute, 0x762f50) is not in the slice"
-        );
-        Self::compute_tail(s, &status)
+        if !matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT) && self.try_homotopy_solving(p, s) {
+            panic!(
+                "solve_numerically_using_homotopy (compute, 0x760300) of the pass {solved_pass} comes with task N.7 \
+                 (part h)"
+            );
+        }
+        self.compute_tail(s, &status, restore_first, &first, &saved)
     }
 
-    /// The tail of `compute` (0x762f50, LABEL_73) after a result 2 or 3: `clear_transform_substitutions` (0xab97e0) has
-    /// no substitution to clear, no member has active dependees, and `unacceptable_geometry_solution` (slot 608) is
-    /// false for a point and a line. After the result 2, +370 becomes 1 if +371 is clear. The result is the result of
-    /// the status. O(1).
+    /// The cache of a `Result` of [`Self::try_state_cache`]: the stop of a save that the port does not have is a
+    /// panic at the first use. O(1).
+    fn cache_of(cache: &Result<StateCache, String>) -> &StateCache {
+        match cache {
+            Ok(cache) => cache,
+            Err(stop) => panic!("{stop}"),
+        }
+    }
+
+    /// The tail of `compute` (0x762f50, LABEL_73). O(n + m).
+    ///
+    /// 1. `clear_transform_substitutions` (0xab97e0) has no substitution to clear. The g2 globals byte +137 becomes 0.
+    /// 2. After a result of 1 or less, the restore of a cache with the detail 0: the first cache (the state of the
+    ///    start) with `restore_first`, else the second cache (the last failed state of a pass with f3 = 1, or the
+    ///    state of the start).
+    /// 3. No member has active dependees, and `unacceptable_geometry_solution` (slot 608) is false for a point and a
+    ///    line. After the result 2, +370 becomes 1 if +371 is clear.
+    ///
+    /// The result is the result of the status.
     ///
     /// # Panics
     ///
-    /// For a result of 1 or less, which restores the state cache.
-    fn compute_tail(s: &mut Subdiagram, status: &ComputeStatus) -> i32 {
-        assert!(
-            status.result > 1,
-            "the restore of the state cache of compute (0x762f50) is not in the slice"
-        );
+    /// For a restore of a cache that the port could not make ([`Self::try_state_cache`]), and for the panics of
+    /// [`Self::restore_state_from_cache`].
+    pub fn compute_tail(
+        &mut self,
+        s: &mut Subdiagram,
+        status: &ComputeStatus,
+        restore_first: bool,
+        first: &Result<StateCache, String>,
+        saved: &Result<StateCache, String>,
+    ) -> i32 {
+        if !status.scaling_fixed && status.result <= 1 {
+            let cache = Self::cache_of(if restore_first { first } else { saved });
+            self.restore_state_from_cache(cache, s, RESTORE_DETAIL_0);
+        }
         if status.result == SOLVED_LOOSE && !s.flag_371 {
             s.flag_370 = true;
         }
         status.result
+    }
+
+    /// `DCM2_subdiagram_compute_helpers::try_again_with_safe_equations(s, status)` (0x75c480, inline in `compute`):
+    /// `true` if the pass must run again with the safe equations (+373). O(r) in the rows.
+    ///
+    /// After a result other than 2 and 3, the result is the byte +383, which only the change to the safe equation of
+    /// `pre_iteration_check` writes, and the port stops there. After a result 2 or 3, each row from the head of the
+    /// list +304 gets slot 57: `preferred_occ_row` (1) for each class other than a `DCM2_singular_tangent_row`, and
+    /// `original_constraints_satisfied` (0x6d01d0, slot 107 of the d node of its COINCIDENT) for that class. A row
+    /// with the result `false` writes the result 0 into the status. Then, if slot 58 (`safe_equations_possible`) of
+    /// the row is not 0, the result is `true`. Else the walk continues.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::d_node_satisfied`] and [`Self::safe_equations_possible`].
+    pub fn try_again_with_safe_equations(&self, s: &Subdiagram, status: &mut ComputeStatus) -> bool {
+        if !matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT) {
+            return false;
+        }
+        for row in s.rows.iter().rev() {
+            let Some(st) = &row.singular else {
+                continue;
+            };
+            let h = st.data.coincident.expect("the data of a row has a COINCIDENT (+48)");
+            if self.d_node_satisfied(self.bonds[h].d_node) {
+                continue;
+            }
+            status.result = 0;
+            if self.safe_equations_possible(st) != 0 {
+                return true;
+            }
+        }
+        false
+    }
+
+    /// `DCM2_subdiagram::fix_conic_rho_values(stack)` (0x75c510): the number of e nodes that the function adds for
+    /// the conic members (the type 6). O(n).
+    ///
+    /// With no more unknowns than rows (n − m ≤ 0), the result is 0. A conic member with a rho variable of the
+    /// conditions of the function gets a linear equation and an e node.
+    ///
+    /// # Panics
+    ///
+    /// For a conic member with more unknowns than rows: the variables of a conic are not in the port.
+    #[must_use]
+    pub fn fix_conic_rho_values(&self, s: &Subdiagram) -> i32 {
+        if s.n - s.m <= 0 {
+            return 0;
+        }
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 6),
+            "the rho variable of a conic member in fix_conic_rho_values (0x75c510) comes with task N.7 (part h)"
+        );
+        0
+    }
+
+    /// `DCM2_subdiagram::attempt_old_near_pt_pass()` (0xac30d0): `true` if the near point of an ellipse moves the help
+    /// point of the TANGENT of a circle. O(b) in the bonds of the member.
+    ///
+    /// The subdiagram must have one member, a circle (the types 2 and 12) with three bonds. A bond of a TANGENT (the
+    /// type 7) to an ellipse that is a fixed neighbour then needs `help_point_available` and two
+    /// `DCM2_ellipse_near_point`. With no such bond, the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the TANGENT to a fixed ellipse.
+    #[must_use]
+    pub fn attempt_old_near_pt_pass(&self, s: &Subdiagram) -> bool {
+        let [member] = s.g.as_slice() else {
+            return false;
+        };
+        let g = member.node;
+        if !matches!(self.geometry(g).kind.0, 2 | 12) {
+            return false;
+        }
+        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        if bonds.len() != 3 {
+            return false;
+        }
+        for h in bonds {
+            let d = self.bonds[h].d_node;
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            let other = self.bonds[pair].g_node;
+            let tangent = self.d_nodes[d].kind.0 == 7 && self.geometry(other).kind.0 == 3;
+            assert!(
+                !(tangent && s.fixed.iter().any(|r| r.node == other)),
+                "help_point_available and DCM2_ellipse_near_point of attempt_old_near_pt_pass (0xac30d0) come with \
+                 task N.7 (part h)"
+            );
+        }
+        false
+    }
+
+    /// `DCM2_subdiagram::try_homotopy_solving()` (0x75cc10): `true` if the compute can try a homotopy after the
+    /// failed passes. O(m).
+    ///
+    /// The conditions, in this order:
+    ///
+    /// 1. No user abort (`DCM2_user_abort` with option 10040).
+    /// 2. Option 10260 (`FLARGE_CHANGE_SOLVING`) is on.
+    /// 3. `should_use_homotopy` (slot 16): the base function gives `true` with no call, and a last chance gives 0.
+    /// 4. The dword +384 is −1: the constructor writes −1, and the port has no writer.
+    /// 5. No regenerated parametric (`contains_a_regenerated_parametric`, 0xaaffd0).
+    /// 6. The dimension system byte +2753 (`compute_in_steps`) is clear, or +2754 (the try-harder distance step mode,
+    ///    which the port does not make) is set.
+    /// 7. No v record is a linear inequality (`compute` stops at them before the passes).
+    #[must_use]
+    pub fn try_homotopy_solving(&mut self, p: Id<Partition>, s: &Subdiagram) -> bool {
+        if self.user_abort(false) || !self.globals.options.flag(LARGE_CHANGE_SOLVING) || s.last_chance {
+            return false;
+        }
+        !self.contains_a_regenerated_parametric(s) && !self.partitions[p].compute_in_steps
+    }
+
+    /// `DCM2_subdiagram::contains_a_regenerated_parametric()` (0xaaffd0): `true` if an end of a d node record is a
+    /// regenerated parametric (`a_regenerated_parametric(false)`) that is a member, or whose set (`my_set`) is a
+    /// member. O(m · n).
+    #[must_use]
+    pub fn contains_a_regenerated_parametric(&self, s: &Subdiagram) -> bool {
+        let member = |g: Id<GNode>| {
+            s.g.iter()
+                .any(|r| r.node == g || self.my_set(g).is_some_and(|set| set == r.node))
+        };
+        s.v.iter().any(|r| {
+            let VNode::D(d) = r.node else {
+                return false;
+            };
+            self.d_ends(d)
+                .into_iter()
+                .any(|g| self.a_regenerated_parametric(g, false) && member(g))
+        })
     }
 
     /// `DCM2_subdiagram::propagate_support_transforms()` (0x75ef90): move the members by the mean transform of the
@@ -390,22 +604,38 @@ mod tests {
         quick: false,
     };
 
+    /// No help point moves (`move_help_points` gives `false`).
+    fn applies(status: &ComputeStatus, f: &[i32; 9]) -> bool {
+        status.try_this_pass(f, false, || false)
+    }
+
     #[test]
     fn the_first_pass_that_applies_is_the_pass_4() {
-        let passes: Vec<bool> = PASS_CONFIGS.iter().take(5).map(|f| STATUS.try_this_pass(f)).collect();
+        let passes: Vec<bool> = PASS_CONFIGS.iter().take(5).map(|f| applies(&STATUS, f)).collect();
         assert_eq!(passes, [false, false, false, false, true]);
         let pattern = ComputeStatus {
             pattern: true,
             ..STATUS
         };
-        assert!(pattern.try_this_pass(&PASS_CONFIGS[3]));
+        assert!(applies(&pattern, &PASS_CONFIGS[3]));
         let limited = ComputeStatus {
             limited: true,
             fixed_hp: true,
             ..STATUS
         };
-        assert!(limited.try_this_pass(&PASS_CONFIGS[0]));
-        assert!(!STATUS.try_this_pass(&PASS_CONFIGS[5]));
+        assert!(applies(&limited, &PASS_CONFIGS[0]));
+        assert!(!applies(&STATUS, &PASS_CONFIGS[5]));
+    }
+
+    /// The passes after a failed pass 4 in the census of `gdb` (seed 17877 of the CAD profile): the pass 5 needs the
+    /// byte +364, the pass 6 needs a moved help point, the pass 7 applies (and `attempt_old_near_pt_pass` decides),
+    /// the pass 8 needs `contains_pp_symmetry`, and the pass 9 needs the byte +378.
+    #[test]
+    fn the_passes_after_the_pass_4() {
+        let passes: Vec<bool> = PASS_CONFIGS[5..].iter().map(|f| applies(&STATUS, f)).collect();
+        assert_eq!(passes, [false, false, true, false, false]);
+        assert!(STATUS.try_this_pass(&PASS_CONFIGS[6], false, || true));
+        assert!(STATUS.try_this_pass(&PASS_CONFIGS[9], true, || false));
     }
 
     #[test]
@@ -417,7 +647,7 @@ mod tests {
         assert!(!s.attempt_limited_dof_pass(&sub));
         assert!(!s.attempt_fixed_hp_pass(&sub));
         let main = s.main;
-        let result = s.subdiagram_compute(main, &mut sub, true, false, true, None);
+        let result = s.subdiagram_compute(main, &mut sub, true, false, false, true, None);
         assert_eq!(result, crate::numeric::newton::SOLVED_TIGHT);
         assert!(sub.rows.is_empty() && !sub.flag_370 && sub.flag_369);
         assert_eq!((sub.n, sub.m), (4, 4));
