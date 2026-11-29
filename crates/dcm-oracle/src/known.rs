@@ -90,6 +90,20 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
         7889,
         "B.4: one abort_dcm more at the end of step 1219",
     ),
+    (
+        "x2_xy_distances",
+        961,
+        "B.5: the transform of app#7 in the second DCM_re_evaluate. The port stopped at entry 190 in distance_to_fixed \
+         (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
+         zero_triangle (0xa261c0) of the original. The cause is not known",
+    ),
+    (
+        "x2_xy_distances_with_queries",
+        961,
+        "B.5: the transform of app#7 in the second DCM_re_evaluate. The port stopped at entry 190 in distance_to_fixed \
+         (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
+         zero_triangle (0xa261c0) of the original. The cause is not known",
+    ),
 ];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the

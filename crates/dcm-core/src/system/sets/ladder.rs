@@ -500,15 +500,11 @@ impl<F: Application> System<F> {
     /// pattern node P (16). The two external bonds X (the top) and Y must start at two points. Let L and M be the
     /// partners of X and Y.
     ///
-    /// - If L and M are lines: the result is `true` if L and M are parallel (the class +148) or if a path with an
-    ///   ANGLE goes from the reference of P to L ([`Self::angle_on_path`]). Else the fixed infos decide.
+    /// - If L and M are lines: the result is `true` if L and M are parallel (the class +148), if a path with an
+    ///   ANGLE goes from the reference of P to L ([`Self::angle_on_path`]), or if their fixed infos give parallel
+    ///   directions ([`Self::ladder_fixed_parallel`]). Else `false`.
     /// - Else, if X and Y are DISTANCE bonds: the result is `true` if the two points are patterned by P, L and M are
     ///   patterned by P, and the two multipliers are equal (`DCM2_g_node::patterned`, 0x7c0470).
-    ///
-    /// # Panics
-    ///
-    /// For two lines that are not parallel and have no angle path: the fixed infos of `DCM2_effectively_fixed`
-    /// (0x63ca60) and the test of their directions (0x9205db) come with task B.4.
     fn ladder_pattern_rejects(&self, h: Id<Bond>, externals: &[Id<Bond>]) -> bool {
         let d = self.bonds[h].d_node;
         if self.d_nodes[d].kind.0 != 42 {
@@ -530,15 +526,8 @@ impl<F: Application> System<F> {
         let (lx, ly) = (self.other_node(x), self.other_node(y));
         if self.geometry(lx).kind == GeometryKind::LINE && self.geometry(ly).kind == GeometryKind::LINE {
             // v44: the angle path gives its byte if it is 1, else the parallel test gives it. The fixed infos are
-            // reads only, and each of the two tests gives 0, thus a true v44 needs no fixed info.
-            if self.angle_on_path(reference, lx) || self.g_parallel(lx, ly) {
-                return true;
-            }
-            not_ported(
-                "the fixed infos of DCM2_effectively_fixed in ladder_resolved_set_resolvable",
-                0x92_05db,
-                "B.4",
-            );
+            // reads only, thus their test can come after v44.
+            return self.angle_on_path(reference, lx) || self.g_parallel(lx, ly) || self.ladder_fixed_parallel(lx, ly);
         }
         let distances =
             self.d_nodes[self.bonds[x].d_node].kind.0 == 0 && self.d_nodes[self.bonds[y].d_node].kind.0 == 0;
@@ -549,6 +538,24 @@ impl<F: Application> System<F> {
             return false;
         };
         self.ladder_patterned(lx, ly, pattern) == Some(m1)
+    }
+
+    /// The fixed infos of the two lines `lx` and `ly` in `ladder_resolved_set_resolvable` (decompiled lines 228 thru
+    /// 264 of 0x91fc90, `DCM2_idimension_system::fixed_info` at 0x9205db): `true` if the two infos exist, have the
+    /// byte +17, and do not have the byte +18, and A > |u × w| (`comisd` with `ja`). u and w are the directions (slot
+    /// 172 with `(true, true)`) of the private geometries of the infos of `lx` and `ly`, and A is the angular
+    /// resolution of `lx` (+64, +96). O(1).
+    fn ladder_fixed_parallel(&self, lx: Id<GNode>, ly: Id<GNode>) -> bool {
+        let (Some(x), Some(y)) = (self.fixed_info(lx), self.fixed_info(ly)) else {
+            return false;
+        };
+        if !x.angle || !y.angle || x.inconsistent || y.inconsistent {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        let u = x.geometry().direction(&view);
+        let w = y.geometry().direction(&view);
+        self.globals.resolutions.angular > u.cross(w).abs()
     }
 
     /// `DCM2_g_node::patterned(b, pattern, &m, null, null, false)` (0x7c0470) of `a`: the multiplier m if `pattern`
