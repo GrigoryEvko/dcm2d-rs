@@ -31,7 +31,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::children::Record;
+use super::children::{Record, index_record};
 use super::parametric_row::ParametricRow;
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
@@ -209,13 +209,15 @@ impl<F: Application> System<F> {
     /// consistent (`verify_row_numbers`). O(n + m) in the records and the rows.
     ///
     /// 1. `init_numerics` (slot 0) initialises the records. n and m become 0.
-    /// 2. `remove_children`, the symmetries, the rigid distances, `align_children`, and `initialise_rigid_centres`
-    ///    change nothing in the slice (refer to [`Self::process_children`]). After `fix_scaling_freedom`,
-    ///    [`Self::sort_equivalences`] and [`Self::remove_equivalences`] give the owners of the components.
+    /// 2. `remove_children` makes the child records, and the symmetries and the rigid distances change nothing in the
+    ///    slice (refer to [`Self::process_children`]). After `fix_scaling_freedom`, [`Self::sort_equivalences`] and
+    ///    [`Self::remove_equivalences`] give the owners of the components. Then [`Self::align_children`] and
+    ///    `initialise_rigid_centres`.
     /// 3. Each component of a fixed neighbour gets the next negative column.
-    /// 4. Each member component that a constraint constrains gets the next unknown, else a negative column. With
-    ///    `anti_coi`, `set_anti_coi` runs for each member, and a component of a different owner gets the column and
-    ///    the fixed type of the owner ([`Self::find_dof`]).
+    /// 4. A component of a child record (+60) gets the column and the fixed type of the component of its parent, if
+    ///    the parent has it. Each other member component that a constraint constrains gets the next unknown, else a
+    ///    negative column. With `anti_coi`, `set_anti_coi` runs for each member, and a component of a different owner
+    ///    gets the column and the fixed type of the owner ([`Self::find_dof`]).
     /// 5. Each required v record gets a matrix row (`d_node_overdef_row` with +374 set, else `d_node_diag_row`).
     /// 6. The angle scale of each member with an angle unknown comes from the angle array of step 4.
     /// 7. Slot 272 of each row ([`Self::allocate_row_variables`]): the help parameters of a parametric row get the
@@ -224,8 +226,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each path that the slice does not have: the children of a record, the scale row, and the panics of the
-    /// steps.
+    /// For each path that the slice does not have: the scale row, and the panics of the steps.
     pub fn process_for_resolve(&mut self, s: &mut Subdiagram, anti_coi: bool) -> bool {
         self.init_numerics(s);
         s.n = 0;
@@ -235,6 +236,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
+        self.align_children(s);
         self.initialise_rigid_centres(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
         let mut next_fixed = -1_i32;
@@ -269,10 +271,20 @@ impl<F: Application> System<F> {
                     r.fixed[c] = NO_INDEX;
                     continue;
                 }
-                assert!(
-                    r.children == 0,
-                    "the children of a record (process_for_resolve, 0xac7e40) are not in the slice"
-                );
+                // A child record (+60) gets the column and the fixed type of the component of its parent, if the
+                // parent has the component (decompiled lines 295 to 303).
+                let own_parent = r.children;
+                if own_parent != 0 {
+                    let parent = s.record(index_record(own_parent));
+                    if parent.columns.len() > c {
+                        let (column, fixed) = (parent.columns[c], parent.fixed[c]);
+                        let r = &mut s.g[i];
+                        r.columns[c] = column;
+                        r.fixed[c] = fixed;
+                        continue;
+                    }
+                }
+                let r = &mut s.g[i];
                 if r.fixed[c] != 0 {
                     r.columns[c] = next_fixed;
                     next_fixed -= 1;
@@ -384,6 +396,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.remove_equivalences(s);
         let _ = self.prune_equivalences(s);
+        self.align_children(s);
         self.initialise_rigid_centres(s);
         let limit = limited && self.attempt_limited_dof_pass(s) && self.limit_dofs(s);
         let mut angle_scales = vec![1.0_f64; 6 * s.g.len()];
@@ -803,15 +816,16 @@ impl<F: Application> System<F> {
     /// `remove_equivalences`, 0xac21a0), `solve_symmetries` (0xab5350), `solve_rigid_distances_with` (0xab5420),
     /// `align_children` (0xaae6e0), and `initialise_rigid_centres` (0xab0710). O(n).
     ///
-    /// In the slice, no record has children, and `remove_children` marks no duplicate
-    /// ([`Self::remove_children`]). The probe `the_original_process_for_resolve` of `dcm-oracle` measures the result:
-    /// each component has its own record (`ng_comp`), and +60 is 0 in each record.
+    /// `remove_children` makes the child records ([`Self::remove_children`]). The probe
+    /// `the_original_process_for_resolve` of `dcm-oracle` measures a subdiagram with no split children: each
+    /// component has its own record (`ng_comp`), and +60 is 0 in each record. `align_children` runs later
+    /// ([`Self::align_children`]).
     ///
     /// # Panics
     ///
     /// For a set record, which `collapse_children` can change, and where [`Self::remove_children`] panics. O(m²) in
     /// the v records.
-    pub fn process_children(&self, s: &Subdiagram) {
+    pub fn process_children(&mut self, s: &mut Subdiagram) {
         assert!(
             s.g.iter()
                 .chain(&s.fixed)
@@ -1038,15 +1052,21 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::component_constrained(g, c)` (0xab5db0): `true` if a constraint of a member with the same
     /// original (slot 496, `original`, 0x5eef90) constrains the component `c`. O(n·b) in the members and the bonds.
     ///
-    /// A record that is not a geometry gives `true`. The byte +381 is clear. In the slice no node has a split
-    /// original, thus only the record of the node itself goes to `component_constrained(record, c)` (0xab5fc0). The
-    /// node has no offsets.
+    /// A record that is not a geometry gives `true`. The byte +381 is clear. Each member with the identity class
+    /// (+144) of `g` (a class above 0), or else with the original of `g` (slot 62, [`Self::split_original`]), goes to
+    /// `component_constrained(record, c)` (0xab5fc0), from the record 0. Thus a split child gets the constraints of
+    /// the members of its original (measured with `gdb` in `g1_zero_triangle_class_test`: the component 0 of the
+    /// split child of the line 6 is an unknown). The node has no offsets.
     fn component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return true;
         }
-        s.g.iter()
-            .any(|r| r.node == g && (self.record_component_constrained(r.node, c) || self.active_term_component(g, c)))
+        let class = self.g_nodes[g].identity_class;
+        s.g.iter().any(|r| {
+            let same = (class > 0 && self.g_nodes[r.node].identity_class == class)
+                || self.split_original(g) == self.split_original(r.node);
+            same && (self.record_component_constrained(r.node, c) || self.active_term_component(r.node, c))
+        })
     }
 
     /// `DCM2_subdiagram::component_constrained(record, c, flag)` (0xab5fc0) for a point and a line. O(b) in the bonds.
@@ -1942,10 +1962,10 @@ mod tests {
         s.collect_members(&mut sub);
         s.estimate_size(&mut sub);
         s.init_numerics(&mut sub);
-        s.process_children(&sub);
+        s.process_children(&mut sub);
         assert!(s.old_fix_scaling_freedom(&sub));
         s.r_nodes[r14].g_node = c2;
-        let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&sub)));
+        let duplicate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.process_children(&mut sub)));
         assert!(duplicate.is_err());
         s.r_nodes[r14].g_node = c3;
         // The point 4 on the line 1 goes to the v records. The record of the radius r node 11 is not scale invariant
@@ -2143,13 +2163,13 @@ mod tests {
     fn a_d_node_on_one_record_is_not_in_the_slice() {
         let (mut s, mut sub, [_, l2, ..], d) = prepared();
         s.init_numerics(&mut sub);
-        s.process_children(&sub);
+        s.process_children(&mut sub);
         // The coincident 11 (the point 3 and the line 2, with the bit 0 of +296) moves to the line 2 at its two ends.
         let [first, second] = s.d_nodes[d[1]].bonds;
         s.bonds[first].g_node = l2;
         s.bonds[second].g_node = l2;
         s.d_nodes[d[1]].flags |= 1;
-        s.process_children(&sub);
+        s.process_children(&mut sub);
     }
 
     /// A distance with the value 0 goes to `check_zero_pp_dist_row`. The distance 12 has a line end, thus it gets no

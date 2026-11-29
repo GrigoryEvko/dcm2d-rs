@@ -17,7 +17,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::children::Record;
+use super::children::{Record, index_record};
 use super::process::{angle_component, required};
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
@@ -87,14 +87,16 @@ impl<F: Application> System<F> {
     /// 4. The other end `to` gives `true`. Else the walk continues from the other end if that node does not have the
     ///    flag.
     ///
-    /// After the bonds (LABEL_20), the walk of the parent (+60) and of the children of the record with the byte +362
-    /// gives nothing, because no record has a parent (+60 is 0). For the bond type 3, the offsets (`n_offsets`, +192)
-    /// of `from` and `to` give nothing, because the port has no offset geometry. The result is `false`.
+    /// After the bonds (LABEL_20), with the byte +362, a record with a parent (+60) walks to the node of its parent,
+    /// and a record with no parent walks to the node of each child (the members from the index +64 whose +60 is that
+    /// index). `to` gives `true`, and a node with no flag continues the walk. For the bond type 3, the offsets
+    /// (`n_offsets`, +192) of `from` and `to` give nothing, because the port has no offset geometry. The result is
+    /// `false`.
     ///
     /// # Panics
     ///
-    /// For a d node with no v record that is internal to a set (slot 2096, task B.5), for a record with a parent (+60),
-    /// and for the radius walk of the bond type 4 (the list +176) with the byte +374 clear.
+    /// For a d node with no v record that is internal to a set (slot 2096, task B.5), and for the radius walk of the
+    /// bond type 4 (the list +176) with the byte +374 clear.
     fn path_walk(
         &self,
         s: &Subdiagram,
@@ -151,11 +153,28 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if from_record.is_some() {
-            assert!(
-                s.g.iter().chain(&s.fixed).all(|r| r.children == 0),
-                "the walk of the parent (+60) in equivalence_path_between (0xab2bc0) is not in the slice"
-            );
+        // LABEL_20 with the byte +362: a child walks to its parent, and a record with no parent walks to its children
+        // (the members from the index +64 with +60 equal to that index).
+        if let Some(record) = from_record.filter(|_| s.children_collapsed) {
+            let own = s.record(record);
+            let next: Vec<Id<GNode>> = if own.children != 0 {
+                vec![s.record(index_record(own.children)).node]
+            } else {
+                let start = usize::try_from(own.index.max(0)).unwrap_or(0);
+                s.g.iter()
+                    .skip(start)
+                    .filter(|r| r.children == own.index)
+                    .map(|r| r.node)
+                    .collect()
+            };
+            for node in next {
+                if node == to {
+                    return true;
+                }
+                if !flagged.contains(&node) && self.path_walk(s, node, to, bond_type, flagged) {
+                    return true;
+                }
+            }
         }
         assert!(
             bond_type != RADIUS_BOND || s.params_374,

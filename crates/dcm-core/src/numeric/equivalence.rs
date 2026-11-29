@@ -21,11 +21,12 @@ use d3u::geom::Vec2;
 use d3u::maths;
 use dcm_frustum::app::Application;
 
-use super::children::Record;
+use super::children::{Record, index_record};
 use super::components::owner_component;
 use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
+use crate::measure::roots::lines_relation;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::list::nodes_of;
@@ -289,17 +290,30 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram::set_anti_coi(record)` (0xaae7f0) for the member `i`. O(1).
     ///
     /// The function acts only for a line (type 1) whose component 0 has a member record (+64 ≥ 0) as its owner. Then
-    /// `DCM2_dm_lines_root` and `relative_alignment` set the byte +120 of the numeric geometry.
+    /// `DCM2_dm_lines_root(line, owner)` (0x38cb40, [`lines_relation`] of the directions, slot 172 with `(true, true)`,
+    /// with the angular resolution A) gives the byte +120 of the numeric geometry: the byte of the owner record, or
+    /// its opposite for the root 2 (anti-aligned). A child record of a line gets its parent as the owner of its
+    /// component 0 (`remove_children`, 0xac7520).
     ///
     /// # Panics
     ///
-    /// For such a line: the step is not in the slice.
-    pub fn set_anti_coi(&self, s: &Subdiagram, i: usize) {
+    /// With "use best code": `relative_alignment` (0x3b9700) is not in the port.
+    pub fn set_anti_coi(&self, s: &mut Subdiagram, i: usize) {
         let r = &s.g[i];
+        if self.geometry(r.node).kind.0 != 1 || r.owned[0] || r.owners[0] < 0 {
+            return;
+        }
         assert!(
-            !(self.geometry(r.node).kind.0 == 1 && !r.owned[0] && r.owners[0] >= 0),
-            "set_anti_coi (0xaae7f0) of a line with a member owner is not in the slice"
+            !self.globals.use_best_code,
+            "relative_alignment (0x3b9700) of set_anti_coi (0xaae7f0) with \"use best code\" comes with task N.6 (part b)"
         );
+        let owner = s.record(index_record(r.owners[0]));
+        let view = self.bond_globals().view;
+        let d1 = self.bond_geometry(r.node).direction(&view);
+        let d2 = self.bond_geometry(owner.node).direction(&view);
+        let root = lines_relation(d1, d2, self.globals.resolutions.angular);
+        let reversed = owner.reversed != (root == 2);
+        s.g[i].reversed = reversed;
     }
 
     /// `DCM2_subdiagram::find_dof(record, c)` (0xaa3b90): a component with a different owner gets the column (+16) and
@@ -510,7 +524,9 @@ impl<F: Application> System<F> {
     ///    have their own steps.
     ///
     /// The g node +120 is the base `DCM2_g_node_data`: slot 96 (`offset_node`) gives false, and slot 104 gives the g
-    /// node (+8 of the data). The record +60 is 0 and the byte +368 is clear.
+    /// node (+8 of the data). The byte +368 is clear. The geometry functions of the steps (`DCM2_gm_make_identical`,
+    /// `DCM2_gm_make_concentric`, and the radii) take the geometry of [`Self::equivalence_geometry`] of the two
+    /// records. A child record owns no component, thus the loop skips it as a member.
     ///
     /// # Panics
     ///
@@ -545,10 +561,6 @@ impl<F: Application> System<F> {
             bits & SET_TYPE_BITS == 0,
             "remove_set_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
         );
-        assert!(
-            s.g.iter().chain(&s.fixed).all(|r| r.children == 0),
-            "the record +60 (remove_equivalence_with, 0xac0da0) is not in the slice"
-        );
         let mut query = (false, 0.0);
         for i in start..s.g.len() {
             let member = s.g[i].node;
@@ -569,6 +581,18 @@ impl<F: Application> System<F> {
             self.equal_radius_step(s, a, i);
         }
         query
+    }
+
+    /// The geometry of a record for the geometry functions of `remove_equivalence_with` (0xac0da0, decompiled lines
+    /// 93 to 112 and 144 to 163): the node of the parent record (+60), if the record has a parent and its node is
+    /// not unmovable (slot 94 with null) and not in a set (`my_set`). Else the node of the record. O(1).
+    #[must_use]
+    pub fn equivalence_geometry(&self, s: &Subdiagram, r: Record) -> Id<GNode> {
+        let record = s.record(r);
+        if record.children == 0 || self.unmovable(record.node) || self.my_set(record.node).is_some() {
+            return record.node;
+        }
+        s.record(index_record(record.children)).node
     }
 
     /// `DCM2_subdiagram::remove_equal_scalar_equivalence_with(record, start)` (0xabfb20) of the equal size of the
@@ -639,7 +663,11 @@ impl<F: Application> System<F> {
         if s.g.len() != 1 && !self.concentric_set_solved(s, a) {
             return;
         }
-        self.make_concentric(member, a_node);
+        let (to, moved) = (
+            self.equivalence_geometry(s, a),
+            self.equivalence_geometry(s, Record::Member(i)),
+        );
+        self.make_concentric(moved, to);
         s.modified = true;
         let owners = [s.record(a).owners[0], s.record(a).owners[1]];
         s.set_owner(Record::Member(i), 0, owners[0]);
@@ -856,8 +884,8 @@ mod tests {
         assert!(!s.equal_radius_classes(c2, p4));
     }
 
-    /// `set_anti_coi` of a line whose component 0 has a member owner is not in the slice. `find_dof` copies the
-    /// column and the fixed type of the owner.
+    /// `set_anti_coi` of a line whose component 0 has a member owner copies the byte +120 of the owner, or its opposite
+    /// for an anti-aligned owner. `find_dof` copies the column and the fixed type of the owner.
     #[test]
     fn set_anti_coi_of_a_line_and_find_dof() {
         let (sub_s, [_, l2, p3, _], _) = free_angle_lines();
@@ -867,7 +895,8 @@ mod tests {
         sub_s.init_numerics(&mut sub);
         let line = sub.g.iter().position(|r| r.node == l2).expect("the line 2");
         let point = sub.g.iter().position(|r| r.node == p3).expect("the point 3");
-        sub_s.set_anti_coi(&sub, line);
+        sub_s.set_anti_coi(&mut sub, line);
+        assert!(!sub.g[line].reversed);
         sub.g[point].columns = vec![7, 8];
         sub.g[point].fixed = vec![2, 3];
         let owner = sub.g[point].index;
@@ -877,9 +906,17 @@ mod tests {
         copy.set_owner(Record::Member(last), 1, owner);
         sub_s.find_dof(&mut copy, last, 1);
         assert_eq!((copy.g[last].columns[1], copy.g[last].fixed[1]), (8, 3));
+        // The line 2 against itself as the owner: the root 1 keeps the byte of the owner.
+        let own = sub.g[line].index;
+        sub.set_owner(Record::Member(line), 0, own);
+        sub.g[line].owned[0] = false;
+        sub.g[line].reversed = true;
+        sub_s.set_anti_coi(&mut sub, line);
+        assert!(sub.g[line].reversed);
+        // The point 3 as the owner: its direction (0, 0) gives the root 1, thus the byte of the point.
         sub.set_owner(Record::Member(line), 0, owner);
-        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| sub_s.set_anti_coi(&sub, line)));
-        assert!(panic.is_err());
+        sub_s.set_anti_coi(&mut sub, line);
+        assert!(!sub.g[line].reversed);
     }
 
     /// `make_concentric` moves the circle 3 onto the centre of the circle 2.

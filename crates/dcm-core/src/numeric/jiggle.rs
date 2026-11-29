@@ -332,10 +332,13 @@ impl<F: Application> System<F> {
                 self.geometry_mut(r.node).slots.slots[k].then_translate(t);
             }
             1 => {
-                let Some(GeometryValue::Line { direction, .. }) = self.geometry(r.node).cached else {
-                    panic!("DCM2_gm_canonical_modify (0x5c5d90) of a line needs its cached direction")
+                // A split child has no cache of its own: its bond geometry reads the values of its copy.
+                let d = if let Some(GeometryValue::Line { direction, .. }) = self.geometry(r.node).cached {
+                    self.line_direction(r.node, direction)
+                } else {
+                    let view = self.bond_globals().view;
+                    self.bond_geometry(r.node).line_direction(&view, true, true)
                 };
-                let d = self.line_direction(r.node, direction);
                 let n = Vec2::new(d.y, -d.x);
                 let t = n * -increments[0];
                 self.geometry_mut(r.node).slots.slots[k].then_translate(t);

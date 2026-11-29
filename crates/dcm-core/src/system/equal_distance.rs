@@ -1821,7 +1821,7 @@ pub(crate) mod tests {
         let mut full = sub.clone();
         assert!(s.remove_partial_equal_size_members(&mut sub));
         assert_eq!(sub.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
-        assert!(s.process_members(&sub));
+        assert!(s.process_members(&mut sub));
         full.v.push(NumericV::new(crate::system::nodes::VNode::D(internal[1])));
         assert!(s.all_active_in_subdiagram(size, &full));
         assert!(!s.remove_partial_equal_size_members(&mut full));

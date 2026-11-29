@@ -17,7 +17,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
 
@@ -64,7 +64,9 @@ pub struct NumericG {
     /// The index (+64): `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`. 0 if the record is not
     /// initialised.
     pub index: i32,
-    /// The number of children (+60): `add_child` (0x74da50) increments it
+    /// The parent (+60): the index (+64) of the record that this record is a child of, or 0. `remove_children`
+    /// (0xac7520) writes it, and `use_numericg` (0xab0670) follows it. The name of the field is older than this
+    /// meaning: the field holds no count of children.
     pub children: i32,
     /// The column of each component (+16)
     pub columns: Vec<i32>,
@@ -359,6 +361,9 @@ pub struct Subdiagram {
     /// `DCM2_dm_residual_distance` gives the side flag `false`. `compute` (0x762f50) reads it. The residual reads the
     /// subdiagram only, thus the byte is a cell.
     pub flag_378: std::cell::Cell<bool>,
+    /// The byte +362: `remove_children` (0xac7520) sets it when it makes a child record, and no step clears it.
+    /// `equivalence_path_between` (0xab2bc0) walks the parents and the children of the records only with it.
+    pub children_collapsed: bool,
 }
 
 impl Subdiagram {
@@ -431,6 +436,7 @@ impl Subdiagram {
             last_chance: false,
             last_chance_cost: 0,
             flag_378: std::cell::Cell::new(false),
+            children_collapsed: false,
         }
     }
 
@@ -493,6 +499,13 @@ struct MemberWalk {
     v_flagged: HashSet<VNode>,
     /// The unmovable neighbours (the stack at +2192)
     fixed: Vec<Id<GNode>>,
+    /// The flag +176 of the subdiagram: the byte +32 of the data is its opposite, and `child_hit` (0x26b600) gives
+    /// `false` with the flag
+    single: bool,
+    /// The renormalised d nodes (the flagged nodes at +3248)
+    renormalised: Vec<Id<DNode>>,
+    /// The flag of the flagged nodes at +3248
+    renormalised_flagged: HashSet<Id<DNode>>,
 }
 
 impl MemberWalk {
@@ -518,13 +531,15 @@ impl<F: Application> System<F> {
     ///
     /// At a node or a bond that is not in the slice: a lock r node, or a bond of a node to itself.
     pub fn collect_members(&self, s: &mut Subdiagram) {
-        let mut walk = MemberWalk::default();
+        let mut walk = MemberWalk {
+            single: s.single,
+            ..MemberWalk::default()
+        };
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG::new(node)).collect();
         s.v = walk.v.iter().rev().map(|&node| NumericV::new(node)).collect();
         s.fixed = walk.fixed.iter().rev().map(|&node| NumericG::new(node)).collect();
-        // The flagged nodes at +3248 get the d nodes for which slot 656 is true. The slice has no such d node.
-        s.renormalised = Vec::new();
+        s.renormalised = walk.renormalised.iter().rev().copied().collect();
     }
 
     /// `DCM2_depth_first_recursive_search::next(g, ap)` (0x26b490) with `DCM2_g_node_data::all_connected` (0x5df9b0):
@@ -544,6 +559,23 @@ impl<F: Application> System<F> {
             return;
         }
         self.member_bonds(walk, g, arriving);
+        // The split children (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0) and the split parent (slot 48,
+        // `parent`, 0x269a90). The data slots 11 and 10 are `child_hit` (0x26b600): the byte +32 of the data
+        // (`single` is clear) and no set (`my_set(false)`) of the child, or of `g` for the parent. The walk of
+        // `g1_zero_triangle_class_test` goes from the line 6 to its split child (measured with `gdb`).
+        if !walk.single {
+            let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+            for child in children {
+                if self.my_set(child).is_none() {
+                    self.member_next(walk, child, None);
+                }
+            }
+            if let Some(parent) = self.split_parent(g)
+                && self.my_set(g).is_none()
+            {
+                self.member_next(walk, parent, None);
+            }
+        }
         self.member_radius_bonds(g);
     }
 
@@ -650,8 +682,11 @@ impl<F: Application> System<F> {
     ///
     /// The result is `false` for a passive bond or a passive pair, if the node of the bond has the status 0 or 11, if
     /// the d node has the bit 2 at +296, or if the node of the bond has the status 1 and the other node the status 11.
-    /// Else the d node goes onto the flagged nodes at +1096 if the other node is unmovable, or has no flag of the
-    /// walk, or if `h` is the first bond of the d node (+120). The result is then `true`.
+    /// Else, if the other node is unmovable, or has no flag of the walk, or if `h` is the first bond of the d node
+    /// (+120): a renormalised d node (slot 82) goes onto the flagged nodes at +3248, and each other d node onto the
+    /// flagged nodes at +1096, except a d node of the type 46 with a variable (+128) between two unmovable nodes. The
+    /// result is then `true`. The test of slot 262 (`internal_to_set`) for a d node with no variable reads a set,
+    /// which the slice does not have.
     fn member_d_hit(&self, walk: &mut MemberWalk, h: Id<Bond>) -> bool {
         let bond = &self.bonds[h];
         let pair = bond.pair.expect("a bond of a d node has a pair");
@@ -671,9 +706,20 @@ impl<F: Application> System<F> {
             return false;
         }
         if self.unmovable(other) || !walk.visited.contains(&other) || h == self.d_nodes[d].bonds[0] {
-            // Slot 82 (+656) is false for each d node of the slice, and `member_bonds` panics for a v node +128
-            // that is not null. Thus the d node goes to the flagged nodes at +1096.
-            walk.push_v(VNode::D(d));
+            // Slot 82 (+656): a renormalised d node (0x3fe3a0 gives 1) goes to the flagged nodes at +3248, and no v
+            // record. Measured with `gdb` in `g1_zero_triangle_class_test`: the two PERPENDICULARs of the line 6 and
+            // its split child to the two internal lines give `true` in `d_hit` and have no v record.
+            if self.split_nodes.renormalised.contains_key(&d) {
+                if walk.renormalised_flagged.insert(d) {
+                    walk.renormalised.push(d);
+                }
+                return true;
+            }
+            let variable = self.v_variable_g(VNode::D(d)).is_some();
+            let both_unmovable = self.unmovable(bond.g_node) && self.unmovable(other);
+            if !(both_unmovable && variable && self.d_nodes[d].kind.0 == 46) {
+                walk.push_v(VNode::D(d));
+            }
         }
         true
     }
@@ -823,18 +869,18 @@ impl<F: Application> System<F> {
     ///    record clears +357 (measured in `o4_tangent_circles`: the v records 10, 15, and 11 give +357 = 1).
     /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267, the base
     ///    `equal_size` 0x277500 gives 0) that is not fully in the subdiagram leaves the g records and clears +357.
-    /// 3. The renormalised d nodes (+96) get a second walk, which clears +357.
+    /// 3. With renormalised d nodes (+96), `process_renormalised` keeps some of them and makes v records of the others,
+    ///    and +357 becomes 0.
     /// 4. Without the constructor flag, +357 becomes 1 again.
     ///
-    /// The slice has none of the nodes of the step 3, thus the result is `true`. `locate_subdiagram` removes the equal
-    /// size members of the step 2 first (`remove_partial_equal_size_members`).
+    /// `locate_subdiagram` removes the equal size members of the step 2 first (`remove_partial_equal_size_members`).
     ///
     /// # Panics
     ///
-    /// For a member of type 24 and for renormalised d nodes (task N.3), and for an equal size member that is not
-    /// fully in the subdiagram (task B.4).
+    /// For a member of type 24 (task N.3), and for an equal size member that is not fully in the subdiagram (task
+    /// B.4).
     #[must_use]
-    pub fn process_members(&self, s: &Subdiagram) -> bool {
+    pub fn process_members(&self, s: &mut Subdiagram) -> bool {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
@@ -843,11 +889,46 @@ impl<F: Application> System<F> {
             (s.g.iter()).all(|r| self.g_nodes[r.node].equal_size.is_none() || self.all_active_in_subdiagram(r.node, s)),
             "the equal size member of process_members (0xaa7a30) that is not fully in the subdiagram comes with task B.4"
         );
-        assert!(
-            s.renormalised.is_empty(),
-            "process_members (0xaa7a30) with renormalised d nodes comes with task N.3"
-        );
-        true
+        if s.renormalised.is_empty() {
+            return true;
+        }
+        self.process_renormalised(s);
+        !s.single
+    }
+
+    /// The step 3 of `process_members` (0xaa7a30): the renormalised d nodes (+96) that stay, and the d nodes that
+    /// become v records. O(r + m) in the renormalised d nodes and the v records.
+    ///
+    /// Each renormalised d node gets a flag. Then for each one, in the order of the array, with its partner p (slot
+    /// 162, `renormalise_partner`):
+    ///
+    /// - If p has the flag, the d node stays, unless a node of the ends of the two d nodes is in a set (`my_set`).
+    /// - Else the d node stays if the two ends of p are fixed (+140 is 0) and the constructor flag (+176) is clear.
+    ///
+    /// A d node that does not stay loses its flag (thus a later partner test sees no flag) and goes onto a stack. The
+    /// array keeps the d nodes with the flag, in their order, and the v records get one new record for each d node of
+    /// the stack, from the last push.
+    fn process_renormalised(&self, s: &mut Subdiagram) {
+        let mut flagged: HashSet<Id<DNode>> = s.renormalised.iter().copied().collect();
+        let mut moved = Vec::new();
+        for &d in &s.renormalised {
+            let partner = self.split_nodes.renormalised.get(&d).map_or(d, |r| r.partner);
+            let stays = if flagged.contains(&partner) {
+                self.d_ends(d)
+                    .into_iter()
+                    .chain(self.d_ends(partner))
+                    .all(|g| self.my_set(g).is_none())
+            } else {
+                let [a, b] = self.d_ends(partner);
+                self.g_nodes[a].fixed == FixedState::FIXED && self.g_nodes[b].fixed == FixedState::FIXED && !s.single
+            };
+            if !stays {
+                flagged.remove(&d);
+                moved.push(d);
+            }
+        }
+        s.renormalised.retain(|d| flagged.contains(d));
+        s.v.extend(moved.iter().rev().map(|&d| NumericV::new(VNode::D(d))));
     }
 
     /// `DCM2_subdiagram::move_to_list(list)` (0xaaa000): each member, from the record 0, goes to the head of `list`
@@ -1126,7 +1207,7 @@ pub(crate) mod tests {
         let mut sub = Subdiagram::new(l2, true);
         s.collect_members(&mut sub);
         assert!(sub.single && !sub.v.is_empty());
-        assert!(s.process_members(&sub));
+        assert!(s.process_members(&mut sub));
     }
 
     #[test]
@@ -1137,7 +1218,7 @@ pub(crate) mod tests {
         let before = sub.clone();
         s.re_order_nodes(&mut sub);
         assert_eq!(sub, before);
-        assert!(s.process_members(&sub));
+        assert!(s.process_members(&mut sub));
     }
 
     /// Without the backdoor, `g_hit` of a fixed node is false: the walk stops at the fixed seed.
@@ -1286,7 +1367,7 @@ pub(crate) mod tests {
         let mut sub = Subdiagram::new(c2, true);
         s.collect_members(&mut sub);
         assert!(sub.v.iter().any(|r| matches!(r.node, VNode::R(_))));
-        assert!(s.process_members(&sub));
+        assert!(s.process_members(&mut sub));
     }
 
     /// A passive radius bond is after the active count, and `g_hit` does not push its r node.
