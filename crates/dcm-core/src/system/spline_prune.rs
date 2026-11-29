@@ -303,12 +303,9 @@ impl<F: Application> System<F> {
         c.dependence.map(|h| self.other_node(h))
     }
 
-    /// `DCM2_g_node::parameter_node(d)` (0x854dc0) of the g node of the first bond of the PARAMETER_VALUE `d`: the
-    /// first p node of the p node list (+184) of the original of the g node (slot 63) whose parameter bond (+120) is a
-    /// bond of `d`, or `None`. O(n) in the p nodes of the g node.
-    ///
-    /// For the type 46, the function first tests `an_internal_equal_parameter_value` (+288 with the type 46: the
-    /// caller skips such a d node) and slot 78 (`var_para_d_node`, the base function gives null).
+    /// `DCM2_g_node::parameter_node(d)` (0x854dc0, [`Self::g_parameter_node`]) of the g node of the first bond of the
+    /// PARAMETER_VALUE `d`: the first p node of the p node list (+184) of the original of the g node (slot 63) whose
+    /// parameter bond (+120) is a bond of `d`, or `None`. O(n) in the p nodes of the g node.
     ///
     /// # Panics
     ///
@@ -322,15 +319,7 @@ impl<F: Application> System<F> {
             node.kind.0,
             node.equal.is_some()
         );
-        let g = self.bonds[node.bonds[0]].g_node;
-        let list = self.p_nodes.by_g.get(&self.split_original(g))?;
-        nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, *list)
-            .into_iter()
-            .find(|&p| {
-                self.p_nodes.nodes[p]
-                    .parameter_bond
-                    .is_some_and(|h| self.bonds[h].d_node == d)
-            })
+        self.g_parameter_node(self.bonds[node.bonds[0]].g_node, d)
     }
 }
 

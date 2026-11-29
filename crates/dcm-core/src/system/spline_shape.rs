@@ -33,6 +33,10 @@ const STATUSES_MODE: i32 = 17703;
 /// The bit 3 of the p node flag word +184, which `update_locked_hp` (0x8580e0) tests.
 const P_NODE_BIT_3: u32 = 8;
 
+/// The bit 0x40000 of the g node flag word +488: `add_transform_substitution` (0x63be40) sets it on the original of a
+/// substituted split child. `transform` (0x631560) and `find_substitute` (0x63bfb0) test it (the bit 2 of +490).
+pub const TRANSFORM_SUBSTITUTED: u32 = 0x4_0000;
+
 /// Stop at a part of the regenerate of a spline that no scenario reaches.
 fn not_ported(function: &str, address: u32) -> ! {
     panic!("{function} ({address:#x}) of the regenerate of a spline comes with task B.3 (part l)")
@@ -62,7 +66,8 @@ impl<F: Application> System<F> {
     ///    data: [`Self::regen_para_transform_subs`].
     /// 3. Slot 295 (`apply_shape_change`) is the base function, which calls slot 21 of the node data:
     ///    [`Self::apply_shape_change`]`(true, 0, a1, a2)`. A result of `false` stops here.
-    /// 4. `clear_transform_substitutions` (0x63c030): step 2 adds no substitution.
+    /// 4. `clear_transform_substitutions` (0x63c030) of the partition of `g`
+    ///    ([`Self::clear_transform_substitutions`]). A result of `false` in step 3 keeps the substitutions.
     /// 5. A new `DCM2_flag` of the controller (global data +140) is not on the node (+32), thus the node gets the
     ///    flag, [`Self::zero_transform`] runs, and the node loses the flag again.
     /// 6. With `a1`, and the step count of the partition (+2756) not more than 1: `pgm_loop_parametric` (slot 33 of
@@ -87,6 +92,8 @@ impl<F: Application> System<F> {
         if !self.apply_shape_change(g, true, 0, a1, a2) {
             return false;
         }
+        let p = self.idim_sys(g);
+        self.clear_transform_substitutions(p);
         self.zero_transform(g);
         if a1 && !matches!(self.globals.apply_state.0, 12 | 13) {
             self.update_parametric_help_data(g);
@@ -95,27 +102,78 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node_data::regen_para_transform_subs()` (0x8fc850, inline in 0x8fd980): each bond of `g` (the list
-    /// +168) with a d node of the type 15 or 24 gives `add_transform_substitution` (0x63be40) of the g node of its
-    /// other bond. O(b) in the bonds of `g`.
+    /// +168, all its bonds) with a d node of the type 15 or 24 gives [`Self::add_transform_substitution`] of the g
+    /// node of its other bond on the partition of `g` (slot 28). O(b) in the bonds of `g`.
     ///
-    /// `add_transform_substitution(n)` acts only if `original(n)` (slot 62) is not `n`: the original gets the bit
-    /// 0x40000 of +488, and `n` goes onto the substitution stack of the system (+2408). Only a split child has an
-    /// original that is not itself. `gdb` measured four calls in each regenerate of `b3_comsol_spline` (the four
-    /// control points, the type 15), each with no substitution.
-    ///
-    /// # Panics
-    ///
-    /// For a partner that is a split child: the substitution stack comes with task B.3 (part l).
-    pub(crate) fn regen_para_transform_subs(&self, g: Id<GNode>) {
+    /// `gdb` measured four calls in each regenerate of `b3_comsol_spline` (the four control points, the type 15),
+    /// each with no substitution.
+    pub(crate) fn regen_para_transform_subs(&mut self, g: Id<GNode>) {
+        let p = self.idim_sys(g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let kind = self.d_nodes[self.bonds[h].d_node].kind.0;
             if kind != 24 && kind != 15 {
                 continue;
             }
-            if self.split_nodes.parent.contains_key(&self.partner(h)) {
-                not_ported("add_transform_substitution of a split child", 0x63_be40);
-            }
+            let partner = self.partner(h);
+            self.add_transform_substitution(p, partner);
         }
+    }
+
+    /// Slot 28 of the g node `g` (`idim_sys`, 0x5e0010): the partition of the global data of the node (+56). O(1).
+    ///
+    /// A node of a partition list gives the owner of the list ([`Self::partition_of`]). A node in no such list (a
+    /// node of a subdiagram decomposition or a split child, which the solve of one partition makes) gives the
+    /// partition of the active g2 globals, which is the partition of the solve.
+    fn idim_sys(&self, g: Id<GNode>) -> Id<super::Partition> {
+        self.g_nodes[g]
+            .links
+            .list_field()
+            .and_then(|list| self.owner.get(&list).copied())
+            .unwrap_or(self.g2_owner)
+    }
+
+    /// `DCM2_idimension_system::add_transform_substitution(n)` (0x63be40) on the partition `p`. O(1).
+    ///
+    /// The function acts only if the original of `n` (slot 62, [`Self::split_original`]) is not `n`, that is for a
+    /// split child. Then the original gets the bit 0x40000 of +488, and `n` goes to the top of the substitution stack
+    /// (+2408). The first push makes the stack (0x420 bytes).
+    ///
+    /// The transform enquiry of the original (`DCM2_idimension_system::transform`, 0x631560) then gives the
+    /// transform of `n` ([`Self::find_substitute`]).
+    pub fn add_transform_substitution(&mut self, p: Id<super::Partition>, n: Id<GNode>) {
+        let original = self.split_original(n);
+        if original == n {
+            return;
+        }
+        self.g_nodes[original].flags |= TRANSFORM_SUBSTITUTED;
+        self.partitions[p].transform_substitutions.insert(0, n);
+    }
+
+    /// `DCM2_idimension_system::clear_transform_substitutions()` (0x63c030) on the partition `p`: each node of the
+    /// stack loses the bit 0x40000 of +488, and the stack goes. O(k) in the substitutions.
+    ///
+    /// The original pushes the split child and sets the bit on its original. Thus the bit of the original stays.
+    pub fn clear_transform_substitutions(&mut self, p: Id<super::Partition>) {
+        for n in std::mem::take(&mut self.partitions[p].transform_substitutions) {
+            self.g_nodes[n].flags &= !TRANSFORM_SUBSTITUTED;
+        }
+    }
+
+    /// `DCM2_idimension_system::find_substitute(g)` (0x63bfb0) and the inline copy at the start of
+    /// `DCM2_idimension_system::transform` (0x631560) on the partition `p`: the first node of the substitution
+    /// stack, from the top, whose original (slot 62) is `g`, if `g` has the bit 0x40000 of +488. Else `g`. O(k) in
+    /// the substitutions.
+    #[must_use]
+    pub fn find_substitute(&self, p: Id<super::Partition>, g: Id<GNode>) -> Id<GNode> {
+        if self.g_nodes[g].flags & TRANSFORM_SUBSTITUTED == 0 {
+            return g;
+        }
+        self.partitions[p]
+            .transform_substitutions
+            .iter()
+            .copied()
+            .find(|&n| self.split_original(n) == g)
+            .unwrap_or(g)
     }
 
     /// `DCM2_spline_g_node_data::apply_shape_change(a1, apply_type, a3, a4)` (slot 21 of the node data, 0x99b250) of
@@ -708,12 +766,24 @@ pub(crate) mod tests {
         assert!(s.app.take_log().is_empty());
     }
 
+    /// A split control point goes onto the substitution stack, and its original gets the bit 0x40000: the original
+    /// then gives the split child. The clear removes the stack and the bit of the child, and the bit of the original
+    /// stays.
     #[test]
-    #[should_panic(expected = "add_transform_substitution of a split child (0x63be40)")]
-    fn a_split_control_point_stops_the_transform_substitutions() {
+    fn a_split_control_point_is_a_transform_substitution_until_the_clear() {
         let (mut s, g, points, _) = processed();
         s.split_nodes.parent.insert(points[1], points[0]);
+        let p = s.partition_of(g);
         s.regen_para_transform_subs(g);
+        assert_eq!(s.partitions[p].transform_substitutions, [points[1]]);
+        assert_ne!(s.g_nodes[points[0]].flags & TRANSFORM_SUBSTITUTED, 0);
+        assert_eq!(s.find_substitute(p, points[0]), points[1]);
+        assert_eq!(s.find_substitute(p, points[2]), points[2]);
+        s.clear_transform_substitutions(p);
+        assert!(s.partitions[p].transform_substitutions.is_empty());
+        assert_eq!(s.find_substitute(p, points[0]), points[0]);
+        assert_ne!(s.g_nodes[points[0]].flags & TRANSFORM_SUBSTITUTED, 0);
+        assert_eq!(s.g_nodes[points[1]].flags & TRANSFORM_SUBSTITUTED, 0);
     }
 
     #[test]

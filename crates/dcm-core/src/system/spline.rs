@@ -779,12 +779,11 @@ impl<F: Application> System<F> {
     /// the span comes from `span_index` with [`Side::Lower`]. The curve is the curve of the "app-spl" (+520): the
     /// pointer +1384 to a different `DCM2_spl_2d` is null in the measured boxes of `b3_comsol_spline`, and the port does
     /// not keep it. In an apply state that is not 0, the transform of the geometry applies if
-    /// `DCM2_transform_2d::am_i_identity` is false.
+    /// `DCM2_transform_2d::am_i_identity(E, Lg)` is false: `apply(&P, E)` (0xb18cd0).
     ///
     /// # Panics
     ///
-    /// For a periodic spline, for a transform that is not exactly the identity (the tolerances of `am_i_identity` and
-    /// `apply`, task B.3), and for the stops of [`BsCurve::evaluate`].
+    /// For a periodic spline, and for the stops of [`BsCurve::evaluate`].
     pub(crate) fn spline_point(&self, g: Id<GNode>, t: f64) -> d3u::geom::Vec2 {
         let spline = self.spline(g);
         let limits = spline.limits;
@@ -802,23 +801,18 @@ impl<F: Application> System<F> {
         let curve = &spline.curve;
         let s = curve.span_index(t, Side::Lower);
         let [x, y] = curve.evaluate(s, t, 0)[0];
+        let point = d3u::geom::Vec2::new(x, y);
         let state = self.globals.apply_state;
-        if state.0 != 0 {
-            let r = &self.globals.resolutions;
-            let tr = self.geometry(g).slots.read(state, r.angular, r.relative);
-            let identity = tr.c == 1.0
-                && tr.s == 0.0
-                && tr.offset_1 == 0.0
-                && tr.offset_2 == 0.0
-                && tr.tx == 0.0
-                && tr.ty == 0.0
-                && tr.scale.kind() == 0;
-            assert!(
-                identity,
-                "the transform of a spline point in DCM2_spline::smooth_evaluator (0x5dc1f0) comes with task B.3"
-            );
+        if state.0 == 0 {
+            return point;
         }
-        d3u::geom::Vec2::new(x, y)
+        let r = &self.globals.resolutions;
+        let tr = self.geometry(g).slots.read(state, r.angular, r.relative);
+        if tr.am_i_identity(r.relative, self.globals.linear_accuracy) {
+            point
+        } else {
+            tr.apply_with_tolerance(point, r.relative)
+        }
     }
 
     /// `DCM2_g_node::add_application_g_node(b)` (slot 154, 0x5e7270) and `DCM2_g_node_origins::add_application_g_node`

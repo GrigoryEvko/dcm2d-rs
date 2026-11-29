@@ -154,8 +154,8 @@ impl<F: Application> System<F> {
     /// 1. The base `DCM2_matrix_row(v, −1, list, flags, 1)` (0x6da2b0): `set_nrows(1)` of the v record, and the row
     ///    number −1 (`make_rows` writes the count).
     /// 2. The base `DCM2_dimension_row` part calls `regenerate_if_necessary` (0x6df180) for the two ends of `d`.
-    ///    TODO(task N.3, dependence row): it calls `safe_regenerate` for a regenerated parametric member with active
-    ///    dependees (the spline), which the port does not do.
+    ///    `make_rows` calls it after this function (refer to [`Self::regenerate_if_necessary`]): the fields of the
+    ///    row do not read the geometries.
     /// 3. +80 and +88 get the dependent and `a`, and +96 a new list of children.
     /// 4. With A and 10ε the manager globals +96 and +104 of the dependent, S the size of the subdiagram (+240), and
     ///    S/(2π) its angle scale (+400): +128 = S·(10·A), and +120 = `fmax((1000·10ε)·S/(2π), 10·A)`.

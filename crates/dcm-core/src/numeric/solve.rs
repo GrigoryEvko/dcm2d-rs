@@ -1045,13 +1045,15 @@ impl<F: Application> System<F> {
     /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
     /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
     /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. A circle and an ellipse go
-    /// to `radius_bounds`. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// to [`Self::radius_bounds`]. The types 11 and 13 share one case of the two functions (slot 287,
+    /// `t_value_g_node`), which the port does not read. The type 12 has no case, thus no bound. Then, in the two
+    /// modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of a type with a bound other than a circle or an ellipse, and for a radius at its
-    /// bound (`DCM2_invert_circle`, `set_fixed(c, 4)`, and `removed_components`, task N.3).
+    /// Without `skip`, for a member of the types 7, 8, 9, 11, 13, or 27, and for the panics of
+    /// [`Self::radius_bounds`].
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         assert!(
@@ -1084,15 +1086,15 @@ impl<F: Application> System<F> {
     /// For each record with no children (+60), from the record 0, and each free component from 0: the radius of a
     /// circle (the component 2) and the radii of an ellipse (the components 3 and 4) have a minimum with the flag set
     /// (`variable_has_minimum`). Thus a circle radius asks `allow_zero_radius` (slot 472) at this point, which can call
-    /// the frustum function `circle_allow_zero_radius`. A free radius less than (L + L)·1.1 goes to
-    /// `DCM2_invert_circle` (a circle with no byte +68), or gets the fixed type 4 (`set_fixed`), and the last chance
-    /// object of slot 3 records it. The other components have no bound, and `variable_has_maximum` gives 0 for the two
-    /// types.
+    /// the frustum function `circle_allow_zero_radius`. A free radius less than (L + L)·1.1 (`comisd` with `ja`) goes
+    /// to `DCM2_invert_circle(g, 0)` (a circle with the record byte +68 clear), or gets the fixed type 4
+    /// (`set_fixed`), and the last chance object of slot 3 records it. The other components have no bound, and
+    /// `variable_has_maximum` gives 0 for the two types.
     ///
     /// # Panics
     ///
-    /// For a free radius less than (L + L)·1.1 (task N.3).
-    fn radius_bounds(&self, s: &Subdiagram) {
+    /// For a free radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed`, task N.3).
+    pub fn radius_bounds(&self, s: &Subdiagram) {
         let l = self.globals.resolutions.linear;
         let bound = (l + l) * 1.1;
         for r in &s.g {
@@ -1104,7 +1106,6 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 if let Some((value, _)) = self.variable_has_minimum(r.node, c) {
-                    // `comisd` of the bound with the value: the radius is fixed if the bound is more.
                     assert!(
                         branch::jbe(bound, value),
                         "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0) comes with \

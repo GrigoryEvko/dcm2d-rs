@@ -394,6 +394,10 @@ pub struct Partition {
     /// The degree of singularity (+3088): `update_degree_of_singularity` (0x97d050) writes the sum of the singular
     /// counts of the subdiagrams of the plan at the end of each `resolve_geometries`
     pub singularity_degree: i32,
+    /// The transform substitutions (+2408), the newest first: `add_transform_substitution` (0x63be40) pushes a split
+    /// child, and `clear_transform_substitutions` (0x63c030) deletes the stack. The constructor writes null, and an
+    /// empty vector is the null stack. `regenerate_during_compute` (0x8fd980) of a spline adds and clears them.
+    pub transform_substitutions: Vec<Id<GNode>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -466,6 +470,7 @@ impl Partition {
             effectively_fixed: None,
             compute_in_steps: false,
             singularity_degree: 0,
+            transform_substitutions: Vec::new(),
         }
     }
 }

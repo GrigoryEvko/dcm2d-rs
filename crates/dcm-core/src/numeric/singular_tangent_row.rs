@@ -84,8 +84,9 @@ pub struct SingularRowState {
     pub flagged: Vec<Id<DNode>>,
     /// The row of the last d node, if `check_singular_tangent_row` (0x97a920) made one
     pub made: Option<SingularTangentRow>,
-    /// The row of the last d node, if `d_node_overdef_row` (0xac5090) made a `DCM2_parametric_row`
-    pub parametric: Option<super::parametric_row::ParametricRow>,
+    /// The last d node, if `d_node_overdef_row` (0xac5090) makes a `DCM2_parametric_row` for it. `make_rows` calls
+    /// the constructor, because its base `DCM2_dimension_row` part regenerates the ends first.
+    pub parametric: Option<Id<DNode>>,
     /// The row of the last d node, if `d_node_row` (0xab1720) made a `DCM2_dependence_row`
     pub dependence: Option<super::dependence_row::DependenceRow>,
 }
