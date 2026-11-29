@@ -10,6 +10,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::no_cache::LineRead;
 use super::nodes::{Bond, DNode, GNode};
 use super::patterns::internal_freedoms_can_be_merged;
 use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
@@ -433,6 +434,10 @@ impl<F: Application> System<F> {
     /// is slot 50 of S, f and o are slot 51 (`line_base_point(true)`), f̂ and ô are slot 52 (`line_direction(true,
     /// true)`), and L is the linear resolution (g2 globals +88). `×` is `D3U_vec2::operator*` (0xb5f1a0).
     ///
+    /// The reads go in this order: f, f̂, s, o, ô. A part child with no cache records each read of its line. Measured
+    /// with `gdb` in the CAD model of the seed 89 (size 30): the fixed part child of the line 2 reads its base point,
+    /// then its direction.
+    ///
     /// `DCM2_temp_move_transforms::apply_to(F, S, null, null)` (0x6ff650) acts only with the last command 4 or 7.
     /// From reading: in the prune, the transform slots are the identity, thus the cache gives the values of the slots.
     /// Measured in `x2_comsol_model2`: S is P, and the two products are 0.
@@ -464,6 +469,7 @@ impl<F: Application> System<F> {
             let GeometryValue::Line { point, direction } = self.zero_triangle_value(g) else {
                 unreachable!("zero_triangle (0xa261c0) reads two lines")
             };
+            self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
             (s - point).cross(direction.normalised())
         };
         let on_fixed = distance(f);
