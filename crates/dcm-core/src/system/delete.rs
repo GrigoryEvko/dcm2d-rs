@@ -178,6 +178,19 @@ impl<F: Application> System<F> {
         self.erase_equations(main);
         let unknown = self.partitions[main].unknown;
         while let Some(g) = self.g_lists[unknown].head() {
+            // The origins step of `DCM2_g_node::erase` (0x5fb6e8 thru 0x5fb718): slot 44 (`on_erase`) of a spline that
+            // links the node, or of a pattern node of a reference, erases that node before the node (measured with
+            // `gdb` in the CAD models of the seeds 16303 and 3014). A spline or a pattern node that went before gave
+            // its links up, thus only a live one counts. The erase of a spline removes its own links first.
+            let origins = self.geometry(g).spline.is_none()
+                && self.g_nodes[g].app_g_nodes.iter().any(|&a| {
+                    self.g_nodes.contains(a) && (self.geometry(a).spline.is_some() || self.g_nodes[a].pattern.is_some())
+                });
+            assert!(
+                !origins,
+                "DCM2_spline_g_node_data::on_erase (0x98cd00) or DCM2_pattern_node::on_erase (0x79f630) of a linked node \
+                 in erase_all (0x630fb0) comes with task B.3"
+            );
             move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
             let node = self.g_nodes.remove(g).expect("a g node of the unknown list");
             // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an

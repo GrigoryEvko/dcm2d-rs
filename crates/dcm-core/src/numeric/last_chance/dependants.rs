@@ -977,7 +977,7 @@ impl<F: Application> System<F> {
     ///
     /// The classes with their own slot 58 (read from the vtables of the file, each one `mov eax, N`): a resolved set
     /// (`DCM2_resolved_set`, 0x9136c0) gives 5, a ladder resolved set (0xae7ee0) 7, a numeric node
-    /// (`DCM2_numerical_g_node`, 0x361190) 3, a chain (`DCM2_chain_g_node`, 0x2d9f20) 10, and a symmetric pair
+    /// (`DCM2_numerical_g_node`, 0x361190) 3, a partly over-defined node (`DCM2_part_od_sub_g_node`, 0x361200) 4, a chain (`DCM2_chain_g_node`, 0x2d9f20) 10, and a symmetric pair
     /// (`DCM2_symmetric_pair`, 0xae4d50) 6. The other classes with their own slot 58 (the scalable, affine, part,
     /// min dist, and arc height nodes, the equally local pairs, the spline and equal t resolved sets, and the equal
     /// distance chains) are not made in the port. Each other class has the base (0x5e5380): slot 58 of the
@@ -990,6 +990,8 @@ impl<F: Application> System<F> {
             7
         } else if node.subdiagram.is_some() {
             3
+        } else if node.part_od.is_some() {
+            4
         } else if node.chain.is_some() {
             10
         } else if node.symmetric_pair.is_some() {

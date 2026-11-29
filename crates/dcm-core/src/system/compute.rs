@@ -289,7 +289,8 @@ impl<F: Application> System<F> {
     /// Slot 186 of a resolved set is [`Self::set_restore_graph`] (0x912040), and of a split marker
     /// [`Self::marker_restore_graph`] (0x9b1b00 and 0x9b19a0). Slot 186 of a variable g node is
     /// `DCM2_variable_g_node::restore_graph` (0xb7bd80): slot 214 (`activate_transient_bonds`, 0xb7d5d0), then the
-    /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status.
+    /// status 11 becomes 13 (`set_status(13, 0)`), with no p node status. Slot 186 of a partly over-defined node is
+    /// [`Self::part_od_restore_graph`] (0x35d720).
     ///
     /// # Panics
     ///
@@ -324,6 +325,10 @@ impl<F: Application> System<F> {
         }
         if self.g_nodes[g].ladder_set.is_some() {
             self.ladder_set_restore_graph(g);
+            return;
+        }
+        if self.g_nodes[g].part_od.is_some() {
+            self.part_od_restore_graph(g);
             return;
         }
         if self.s_status(g) == RESOLVED {
@@ -984,11 +989,12 @@ impl<F: Application> System<F> {
     ///    the line (slot 52 with `(true, true)`).
     fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
         // 0x2f9336 (`cmp eax, 1`): only the type 1 jumps to the translation test at 0x2f94e8. The classes of the
-        // port give 3 (a numerical node), 5 (a resolved set), 6 (a symmetric pair), 7 (a ladder resolved set), and 10
+        // port give 3 (a numerical node), 4 (a partly over-defined node), 5 (a resolved set), 6 (a symmetric pair), 7 (a ladder resolved set), and 10
         // (a chain). The type 1 comes from a scalable g node (0x361120) or an equal distance chain (0x474ee0).
         if let Some(o) = self.g_nodes[self.partner(h)].computing_object {
             let n = &self.g_nodes[o];
             let not_type_1 = n.subdiagram.is_some()
+                || n.part_od.is_some()
                 || n.set.is_some()
                 || n.symmetric_pair.is_some()
                 || n.ladder_set.is_some()
@@ -1791,9 +1797,12 @@ impl<F: Application> System<F> {
             status_only: false,
         };
         let before = self.s_status(g);
-        // Slot 1 of the node: `DCM2_numerical_g_node::compute` (0x35ed80) for a numeric node.
+        // Slot 1 of the node: `DCM2_numerical_g_node::compute` (0x35ed80) for a numeric node, and
+        // `DCM2_part_od_sub_g_node::compute` (0x35e0f0) for a partly over-defined node.
         let ok = if self.g_nodes[g].subdiagram.is_some() {
             self.numerical_g_node_compute(p, g, &args)
+        } else if self.g_nodes[g].part_od.is_some() {
+            self.part_od_compute(g, &args)
         } else {
             self.g_node_compute(g, &args)
         };

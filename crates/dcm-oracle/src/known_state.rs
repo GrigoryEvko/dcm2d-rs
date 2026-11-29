@@ -32,7 +32,7 @@
 //! | `EQUAL_DISTANCE_EFFECTIVE_VALUE` | 2, then 4, then 6 (removed) |
 //! | `SPLIT_MARKER_COMPUTE` | 4 (removed) |
 //! | `EQUAL_DISTANCE_MEASURE` | 2 (from `NOT_MEASURED`, removed) |
-//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0, then 1 |
+//! | [`NOT_MEASURED`] | 24, then 20, then 22, then 24, then 25, then 29, then 14, then 5, then 0, then 6, then 2, then 0, then 1, then 0 |
 //!
 //! The merge of the zero triangle rule of `strip_zero_triangles` (0xa288e0, task B.5, part x) removed the 8 rows of
 //! the second COINCIDENT in `x2_comsol_model1`, `model2`, `polygon`, and `fillet`: the type 6 (the port had 4) and the
@@ -189,7 +189,6 @@ pub const KNOWN_STATE: &[(&str, &str, &str)] = &[
     ("x2_comsol_pattern", "order after step 1219, partition 2, list resolved, position 2, node 18: original 18, port 23", PATTERN_STEP_1219),
     ("x2_comsol_pattern", "parallel_class after step 1219, partition 2, list resolved, position 1, node 0: original Some(-1), port Some(1)", PATTERN_STEP_1219),
     ("x2_comsol_pattern", "status after step 1219, partition 2, list resolved, position 1, node 0: original 0, port 11", PATTERN_STEP_1219),
-    ("g1_zero_triangle_class_test", "status after step 65, partition 0, list dimensions, position 3, node 24: original 3, port 11", NOT_MEASURED),
 ];
 
 /// The cause of the 6 rows of `x2_comsol_pattern` after the step 1219: the positions 1 and 2 of the resolved list of

@@ -86,7 +86,13 @@ impl<F: Application> System<F> {
     ///   stops with the result `false`.
     /// - The state 1 makes a numeric node if option 10030 (`FSOLVE_NON_ALGEBRAIC`) is on, or `always_solve` is true,
     ///   or the mode is 2. The node goes into the plan ([`Self::new_numerical_g_node`] and
-    ///   [`Self::subdiagram_resolve`]), and the loop stops with the result `true`.
+    ///   [`Self::subdiagram_resolve`]), and the loop stops with the result `true`. Else, without `a3`, the subdiagram
+    ///   gives its nodes back to `unresolved_list`, and a node in `unknown_list` stops the loop with the result
+    ///   `true` (LABEL_43).
+    /// - The state 2 makes a partly over-defined node ([`Self::new_part_od_g_node`]), and the loop continues.
+    /// - The state 3 (singular) is a state 1 if `inserted` (a numeric solve of a singular subdiagram) is true. Else
+    ///   the nodes go back to `unresolved_list`, and the loop continues.
+    /// - A state above 3 continues the loop with no other step.
     ///
     /// With `a5` and no plan node, the nodes of `unresolved_list` get their order of the start again (O(n)).
     ///
@@ -97,7 +103,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// - For the states 2 and 3 of `resolvable`, and for a state 1 with no numeric solve (task N.7).
+    /// - For a state 1 with no numeric solve and `a3` (`set_non_algebraic`, task N.7), and for the panics of the
+    ///   steps.
     pub fn seek_numerical(
         &mut self,
         p: Id<Partition>,
@@ -128,7 +135,7 @@ impl<F: Application> System<F> {
         move_list(self, unresolved, temp);
         // `inserted` of the decompiled text (0x6491e5): a numeric solve of a result 3. +3280 is null, and
         // `solving_for_foa` is false.
-        let _solve_singular = a4 || (a3 && !single) || (!self.globals.singular_mode && !matches!(mode, 4 | 5));
+        let solve_singular = a4 || (a3 && !single) || (!self.globals.singular_mode && !matches!(mode, 4 | 5));
         let mut result = false;
         while let Some(seed) = self.g_lists[temp].head() {
             if self.not_a_numeric_seed(seed) {
@@ -171,15 +178,41 @@ impl<F: Application> System<F> {
                 }
                 continue;
             }
-            assert!(
-                state == 1,
-                "the result {state} of DCM2_subdiagram::resolvable (0xaca400) in seek_numerical comes with task N.7"
-            );
+            // The decompiled lines 291 to 333 compare the state unsigned: a negative state goes to LABEL_59 as a state
+            // above 3 does.
+            match state {
+                2 => {
+                    // A partly over-defined subdiagram: the new node takes the subdiagram, and the next seed follows
+                    // (LABEL_59).
+                    self.new_part_od_g_node(p, subdiagram);
+                    continue;
+                }
+                3 if !solve_singular => {
+                    // +3280 is null, thus only `inserted` decides. The subdiagram gives its nodes back to
+                    // `unresolved_list`, slot 11 deletes it, and the next seed follows.
+                    self.subdiagram_move_to_list(&subdiagram, unresolved);
+                    continue;
+                }
+                1 | 3 => {}
+                // A state above 3 goes to LABEL_59 with no move and no delete.
+                _ => continue,
+            }
             let solve = self.globals.options.flag(SOLVE_NON_ALGEBRAIC) || self.always_solve(&subdiagram) || mode == 2;
-            assert!(
-                solve,
-                "set_non_algebraic and DCM2_subdiagram::move_to_list in seek_numerical (0x648f90) come with task N.7"
-            );
+            if !solve {
+                // The decompiled lines 343 to 352. With `a3`, `set_non_algebraic` (0xaaa5f0) gives the members the
+                // status 0 and slot 99 (`numerical_resolve`) of each v record the status 0.
+                assert!(
+                    !a3,
+                    "DCM2_subdiagram::set_non_algebraic (0xaaa5f0) in seek_numerical comes with task N.7"
+                );
+                self.subdiagram_move_to_list(&subdiagram, unresolved);
+                // LABEL_43: a node in `unknown_list` stops the loop with the result 1.
+                if self.g_lists[self.partitions[p].unknown].head().is_some() {
+                    result = true;
+                    break;
+                }
+                continue;
+            }
             let node = self.new_numerical_g_node(p, subdiagram);
             let (resolved, unknown) = (self.partitions[p].resolved, self.partitions[p].unknown);
             self.subdiagram_resolve(p, node, resolved, unknown);

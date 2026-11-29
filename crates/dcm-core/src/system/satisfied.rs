@@ -187,6 +187,19 @@ impl<F: Application> System<F> {
         }
         if self.d_satisfied_measure(d) == SatisfiedMeasure::NotMeasured {
             self.assert_no_satisfied_reads(d);
+            // A PATTERNED of a partly over-defined subdiagram: its members are not solved, and the original measures
+            // the PATTERNED as not satisfied (measured with `gdb` in the CAD model of the seed 1942:
+            // `post_solve_satisfied` gives it the status 8).
+            let part_od = self.satisfied_ends(d).iter().any(|&g| {
+                self.g_nodes[g]
+                    .computing_object
+                    .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].part_od.is_some())
+            });
+            assert!(
+                !part_od,
+                "satisfied (0x40f150) of a PATTERNED of a partly over-defined subdiagram (DCM2_geometries_patterned, \
+                 0x5c1c20) comes with task S.3"
+            );
             return true;
         }
         assert!(

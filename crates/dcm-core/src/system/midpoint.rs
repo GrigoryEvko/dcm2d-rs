@@ -122,6 +122,76 @@ impl<F: Application> System<F> {
         node.s_status = [node.s_status[k]; 3];
     }
 
+    /// `DCM2_d_node::compute_pruned_output_status(&s)` (0x415330): the public status of a d node with two passive
+    /// bonds, or `None`. O(n + b) for the walk of `equivalence_chain` (0x415230).
+    ///
+    /// 1. The result is `None` unless the first bond (+120) and its pair (+64) are passive (+52 is 1), and one of the
+    ///    two ends is not fixed (+140 is not 0).
+    /// 2. With an equivalence chain: the d nodes of the stack from its top, with no bit 1 of +296
+    ///    (between fixed geometries), give `s = DCM2_worse_d_node_status(public status (+216), s)`, from `D_UNKNOWN`.
+    /// 3. Else the larger public status (+496, signed) of the two ends: 0, 1, and 2 give `None`, the statuses 3, 4,
+    ///    and 6 thru 9 stay, 10 and 11 give `D_SOLVED` (11), and each other status gives `D_UNKNOWN`.
+    #[must_use]
+    pub fn compute_pruned_output_status(&self, d: Id<DNode>) -> Option<i32> {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let free = |g: Id<GNode>| self.g_nodes[g].fixed.0 != 0;
+        if !self.bonds[h1].passive || !self.bonds[h2].passive || !(free(g1) || free(g2)) {
+            return None;
+        }
+        if let Some(chain) = self.equivalence_chain(d) {
+            let status = chain
+                .iter()
+                .rev()
+                .filter(|&&x| self.d_nodes[x].flags & D_BETWEEN_FIXED == 0)
+                .fold(0, |s, &x| {
+                    super::statuses::worse_d_node_status(self.d_nodes[x].status, s)
+                });
+            return Some(status);
+        }
+        let larger = self.g_nodes[g2].status.max(self.g_nodes[g1].status);
+        match larger {
+            0..=2 => None,
+            3 | 4 | 6..=9 => Some(larger),
+            10 | 11 => Some(11),
+            _ => Some(0),
+        }
+    }
+
+    /// `DCM2_d_node::correct_pruned_output_status()` (0x4154f0): the end of `process_statuses` (0x6480f0) for each d
+    /// node of the dimension list. The result is `true` if the d node lost a good public status. O(n + b) for the
+    /// walks.
+    ///
+    /// The manager globals byte +29 is 0 in the slice. With a status of [`Self::compute_pruned_output_status`],
+    /// slot 43 (`set_output_status`, [`Self::set_d_output_status`]) gets it. If the public status (+216) was good
+    /// (`good_solved_external_status`, 0xb86160: 1, 2, or 11) before the call and is not good after it, and slot 107
+    /// (`satisfied(0, 0, false)`, [`Self::d_node_satisfied`]) gives `false`, the node of the first bond gets slot 72
+    /// (`not_changed(true, g2, true, null)`, [`Self::not_changed`]) with the node of the second bond, and the result
+    /// is `true`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 16617 (step 296, `re_evaluate`): the COINCIDENT app#30 of a
+    /// partly over-defined subdiagram gets 9 from `set_list_output_statuses`, then 3 from this function (return
+    /// address 0x41554d).
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_d_output_status`], [`Self::d_node_satisfied`], and [`Self::not_changed`].
+    pub fn correct_pruned_output_status(&mut self, d: Id<DNode>) -> bool {
+        let Some(status) = self.compute_pruned_output_status(d) else {
+            return false;
+        };
+        let good = |s: i32| matches!(s, 1 | 2 | 11);
+        let before = good(self.d_nodes[d].status);
+        self.set_d_output_status(d, status);
+        if !before || good(self.d_nodes[d].status) || self.d_node_satisfied(d) {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        self.not_changed(g1, true, Some(g2), true, None);
+        true
+    }
+
     /// The status of the two ends of a pruned d node with no equivalence chain: the steps 1 to 4 of
     /// [`Self::correct_pruned_status`] (0x4155b0, decompiled lines 52 to 96). O(1).
     fn pruned_status_of_ends(&self, d: Id<DNode>) -> i32 {
