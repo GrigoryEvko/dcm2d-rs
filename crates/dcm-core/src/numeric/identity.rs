@@ -28,6 +28,7 @@ use super::children::Record;
 use super::process::angle_component;
 use super::subdiagram::Subdiagram;
 use crate::branch::jbe;
+use crate::construct::circle_centre::then_offset_1;
 use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -331,6 +332,8 @@ impl<F: Application> System<F> {
     /// - A line (the case 1): `DCM2_t_make_parallel(a, b, T)` (0xb1ead0). Then T translates by `q − p`, with p the
     ///   base point of `a` (slot 51, read two times) and q the projection of p onto `b` (`DCM2_gm_projected_point`,
     ///   which calls `DCM2_ln_projected_point`, 0x5c2d40).
+    /// - A circle (the case 2, with the last argument `false`): T translates by `c(b) − c(a)` (slot 169), and then
+    ///   `then_offset_1(r(b) − r(a))` with the radii of slot 54 (`b` first).
     ///
     /// The reads are in the present view, before T moves `a`.
     ///
@@ -353,6 +356,13 @@ impl<F: Application> System<F> {
                 let base = ga.line_base_point(&view);
                 let q = ln_projected_point(base, &gb, &view);
                 t.then_translate(q - p);
+            }
+            2 => {
+                let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+                let p = ga.value(&view);
+                t.then_translate(gb.value(&view) - p);
+                let rb = gb.radius(&view);
+                then_offset_1(&mut t, rb - ga.radius(&view));
             }
             kind => panic!("DCM2_t_make_identical (0xb20bb0) of the type {kind} is not in the slice"),
         }
