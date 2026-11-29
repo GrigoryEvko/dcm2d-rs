@@ -66,13 +66,15 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 ///   and `k3b_point_at_fixed_centre`.
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
-/// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`.
+/// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`. The port has the
+///   move of the points, the directions, the lines, the circles, and the ellipses. The mark stays for the other paths
+///   of the move ([`super::merge::MAKE_EQUIVALENT_MARK`]).
 pub(crate) const DEFERRED_MARKS: [&str; 5] = [
     "the type classes of the geometry type 17 (",
     "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
     "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true",
     super::merge::IDENTICAL_GEOMETRIES_MARK,
-    "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80)",
+    super::merge::MAKE_EQUIVALENT_MARK,
 ];
 
 /// The start of the text of the mark of the measured value of [`DEFERRED_MARKS`]

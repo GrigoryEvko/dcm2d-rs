@@ -497,8 +497,49 @@ impl<F: Application> System<F> {
         )
     }
 
+    /// `DCM2_g_node_util::zero_distance_to_point(a1, a2)` (0x608d70): `false` if `a2` is not a point. Else L > the
+    /// distance of the value of `a2` (slot 169 with `true`) from the geometry of `a1`
+    /// ([`crate::construct::identical::distance_to_point`]), with L the linear resolution (manager globals +88).
+    /// `comisd` with `seta`: a NaN gives `false`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a geometry of `a1` whose distance the port does not have (for example an ellipse): task G.7.
+    fn zero_distance_to_point(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        if self.geometry(a2).kind != GeometryKind::POINT {
+            return false;
+        }
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(a2).value(&view);
+        let distance = crate::construct::identical::distance_to_point(p, &self.bond_geometry(a1), &view)
+            .unwrap_or_else(|| {
+                not_ported(
+                    &format!(
+                        "DCM2_gm_distance_to_point (0x5c2ec0) of the geometry type {} in zero_distance_to_point",
+                        self.geometry(a1).kind.0
+                    ),
+                    0x60_8d70,
+                )
+            });
+        self.globals.resolutions.linear > distance
+    }
+
+    /// The direction class of `c` in [`Self::analyse_diamond_head`] ([`Self::direction_class_of`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a class with no direction class: the original reads it.
+    fn direction_class_in_diamond(&self, c: Id<TypeClass>) -> Id<TypeClass> {
+        self.direction_class_of(c).unwrap_or_else(|| {
+            not_ported(
+                "DCM2_type_class::type_class(1) (0xb340a0) of a class with no direction class in analyse_diamond",
+                0x37_8ce0,
+            )
+        })
+    }
+
     /// Slot 36 (`can_be_merged`) of the class `a` with `b`, or a panic with the error of the port. O(b).
-    fn classes_can_be_merged(&self, a: Id<TypeClass>, b: Id<TypeClass>) -> bool {
+    fn classes_can_be_merged(&mut self, a: Id<TypeClass>, b: Id<TypeClass>) -> bool {
         self.can_be_merged(a, b)
             .unwrap_or_else(|e| panic!("can_be_merged in analyse_diamond (0x378ce0) stops at {e}"))
     }
@@ -526,7 +567,7 @@ impl<F: Application> System<F> {
     ///
     /// For types tables that are not complete (a mark of the make), for a class with no direction class where the
     /// original reads one, and for the errors of slot 36.
-    fn analyse_diamond_head(&self, [a, b, _, d]: [Id<Bond>; 4]) -> Head {
+    fn analyse_diamond_head(&mut self, [a, b, _, d]: [Id<Bond>; 4]) -> Head {
         let pair = |h: Id<Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
         let kind_of = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].kind.0;
         let distance = kind_of(a) == 0 || kind_of(b) == 0;
@@ -567,25 +608,17 @@ impl<F: Application> System<F> {
         if rejected {
             return head;
         }
-        let direction = |c: Id<TypeClass>| {
-            self.direction_class_of(c).unwrap_or_else(|| {
-                not_ported(
-                    "DCM2_type_class::type_class(1) (0xb340a0) of a class with no direction class in analyse_diamond",
-                    0x37_8ce0,
-                )
-            })
-        };
         if distance {
-            c16 = direction(c16);
-            c18 = Some(direction(c18.expect("the class of the pair of B")));
+            c16 = self.direction_class_in_diamond(c16);
+            c18 = Some(self.direction_class_in_diamond(c18.expect("the class of the pair of B")));
         }
         let c18 = c18.expect("the class of the pair of B");
         head.v208 = self.classes_can_be_merged(c16, c18);
         if !head.v208 {
             let excited = self.excited_by_dimension(c16)
                 || self.excited_by_dimension(c18)
-                || self.excited_by_dimension(direction(c16))
-                || self.excited_by_dimension(direction(c18));
+                || self.excited_by_dimension(self.direction_class_in_diamond(c16))
+                || self.excited_by_dimension(self.direction_class_in_diamond(c18));
             head.excited = excited;
             head.v206 = true;
         }
@@ -616,7 +649,11 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of the steps.
-    pub(crate) fn analyse_diamond(&self, bonds: [Id<Bond>; 4], [a5, a6, a7, a8]: [Id<GNode>; 4]) -> DiamondAnalysis {
+    pub(crate) fn analyse_diamond(
+        &mut self,
+        bonds: [Id<Bond>; 4],
+        [a5, a6, a7, a8]: [Id<GNode>; 4],
+    ) -> DiamondAnalysis {
         let head = self.analyse_diamond_head(bonds);
         let mut analysis = DiamondAnalysis {
             excited: head.excited,
@@ -717,9 +754,11 @@ impl<F: Application> System<F> {
     ///    `v247` becomes empty. An `inserted` that is not 0 gives `v206` and `v19` true and `v212` null.
     /// 2. With F5 and F7: refer to [`Self::two_fixed_lines_of_analysis`].
     /// 3. Without `v19`: two concentric circles with a radius bond, each tangent to one of the two lines (refer to
-    ///    [`Self::concentric_tangent_circles`]), give `v19` true and `LABEL_118`. Then with one fixed set F of a line:
-    ///    the first COINCIDENT of the other line to a point with a fixed set, from the top. The port stops at
-    ///    `DCM2_g_node_util::zero_distance_to_point` of F and that set.
+    ///    [`Self::concentric_tangent_circles`]), give `v19` true and `LABEL_118`. Then with the fixed sets of the two
+    ///    lines: `LABEL_118`. With one fixed set F of a line: the first COINCIDENT of the other line to a point with a
+    ///    fixed set P, from the first push of the stack (`store_all_active`). If
+    ///    [`Self::zero_distance_to_point`] of F and P is `false`, `v206` and `v19` become true, `v212` null, and
+    ///    `inserted` 2, and the steps of `LABEL_52` follow.
     /// 4. `LABEL_50`: two parallel lines give `inserted` 1. Then `solve_to_fixed` of the two lines
     ///    ([`Self::lines_solve_to_parallel`]) gives `inserted` 1, and two perpendicular lines give `inserted` 2 with
     ///    `v212` the function `get_angle_path`. Each of the three makes `v206` and `v19` true.
@@ -732,7 +771,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// At `zero_distance_to_point`, and for the panics of the steps.
+    /// As [`Self::zero_distance_to_point`], and for the panics of the steps.
     fn analyse_diamond_fixed_sets(&self, st: &mut DiamondState, [a5, a6, a7, a8]: [Id<GNode>; 4]) -> bool {
         st.f5 = self.fixed_set_node(a5, None);
         st.f7 = self.fixed_set_node(a7, None);
@@ -760,18 +799,26 @@ impl<F: Application> System<F> {
                     st.label_118();
                     return true;
                 }
-                let line = if f5.is_some() { a7 } else { a5 };
+                let (line, fixed) = match (f5, f7) {
+                    (Some(f), _) => (a7, f),
+                    (None, f) => (a5, f.expect("one of the two lines has a fixed set")),
+                };
                 let mut stack = Vec::new();
                 self.store_active_bonds_of_kind(line, ConstraintKind::COINCIDENT, None, &mut stack);
-                let point =
-                    stack.iter().rev().map(|&h| self.other_node(h)).find(|&g| {
-                        self.geometry(g).kind == GeometryKind::POINT && self.fixed_set_node(g, None).is_some()
-                    });
-                if point.is_some() {
-                    not_ported(
-                        "DCM2_g_node_util::zero_distance_to_point of a fixed line and a fixed point in analyse_diamond",
-                        0x60_8d70,
-                    );
+                // The original reads the stack from the index 0 (decompiled line 1486), the first push.
+                let point = stack.iter().map(|&h| self.other_node(h)).find_map(|g| {
+                    (self.geometry(g).kind == GeometryKind::POINT)
+                        .then(|| self.fixed_set_node(g, None))
+                        .flatten()
+                });
+                if let Some(point) = point
+                    && !self.zero_distance_to_point(fixed, point)
+                {
+                    st.v206 = true;
+                    st.v19 = true;
+                    st.angle_function = false;
+                    st.inserted = 2;
+                    return true;
                 }
             }
         }

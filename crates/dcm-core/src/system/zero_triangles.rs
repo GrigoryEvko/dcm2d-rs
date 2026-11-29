@@ -492,20 +492,23 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the errors of slot 36: task B.5. As `internal_freedoms_can_be_merged` (the module `patterns::identical`).
-    pub(crate) fn causes_identical_contradiction(&self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
+    pub(crate) fn causes_identical_contradiction(&mut self, g: Id<GNode>, a1: Id<GNode>, tt: u8) -> bool {
         let kind = self.geometry(g).kind;
-        let classes = (0..)
-            .map_while(|i| sub_class(kind, i))
-            .filter_map(|comp| {
-                let this = self.type_classes.type_class(g, comp, tt)?;
-                let other = self.type_classes.type_class(a1, comp, tt)?;
-                Some((this, other))
-            })
-            .any(|(this, other)| {
-                !self
-                    .can_be_merged(this, other)
-                    .unwrap_or_else(|e| panic!("causes_tc_contradiction (0x5e6ac0) stops at {e}"))
-            });
+        let mut classes = false;
+        for comp in (0..).map_while(|i| sub_class(kind, i)) {
+            let this = self.type_classes.type_class(g, comp, tt);
+            let other = self.type_classes.type_class(a1, comp, tt);
+            let (Some(this), Some(other)) = (this, other) else {
+                continue;
+            };
+            let merged = self
+                .can_be_merged(this, other)
+                .unwrap_or_else(|e| panic!("causes_tc_contradiction (0x5e6ac0) stops at {e}"));
+            if !merged {
+                classes = true;
+                break;
+            }
+        }
         if classes || !matches!(kind.0, 2 | 3 | 12) {
             return classes;
         }
