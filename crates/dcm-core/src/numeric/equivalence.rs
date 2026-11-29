@@ -119,6 +119,12 @@ pub struct SorterItem {
 /// `DCM2_equivalences_sorter` (+464 of the subdiagram): the order in which `remove_equivalences` (0xac21a0) takes the
 /// fixed neighbours. The count (+0) is the length of the array (+8), and the sort byte (+24) tells if `sort` sorted
 /// the array. The pointer to the subdiagram (+16) gives only the size of the array.
+///
+/// The sort path, measured with `gdb` in the CAD models of the seeds 474, 510, 1060, 1205, and 1389 (task NS.5): in
+/// 12 calls of `sort` with the sort byte 1, the items before and after the sort (the index, the flag, and the bits of
+/// the value) agree with the port. Each call has one item with the cross product −5.98e-5 of a jiggled line (for
+/// example 0xbf0f53ece1b52000 in the seed 474) and no flagged item, thus the order stays the order of the indices.
+/// The order of the flagged items is from reading only.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct EquivalencesSorter {
     /// The array (+8), or `None` before the first `re_initialise`
