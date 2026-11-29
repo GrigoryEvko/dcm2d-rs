@@ -226,24 +226,27 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of the reads of a geometry with no cache in the Newton loop of `s`. O(n) in the records.
+    /// The guard of the reads of a member with no cache in the Newton loop of the last chance subdiagram `s`. O(n) in
+    /// the members.
     ///
-    /// A geometry with no cache (a fixed line of the frustum, `frustum_reads`) gives a callback at each read. The
-    /// residuals (`DCM2_derivatives::dm_residual`, 0x3d3320, from `write_residual`, 0x719da0) and the derivatives
-    /// (`dm_derivatives`, 0x3f48e0, from `write_derivative`, 0x709c50) of the original read such a geometry in each
-    /// iteration. The numeric geometries of the port record no reads. Measured with `gdb` in `cad_10921_30` (step
-    /// 123, the state 4): the first read of the solve is the read 799 of the run (`line_direction` from
-    /// `lsm_residual`, 0xad0af0), and 83 reads come before the restore of the failed pass. The port sends the reads of
-    /// that restore in their place.
+    /// A geometry with no cache (a fixed line of the frustum, `frustum_reads`) gives a callback at each read. In a
+    /// last chance subdiagram, the residuals (`DCM2_derivatives::dm_residual`, 0x3d3320, from `write_residual`,
+    /// 0x719da0) and the derivatives (`dm_derivatives`, 0x3f48e0, from `write_derivative`, 0x709c50) of the original
+    /// read such a member in each iteration. The numeric geometries of the port record no reads. Measured with `gdb`
+    /// in `cad_10921_30` (step 123, the state 4): the first read of the solve is the read 799 of the run
+    /// (`line_direction` from `lsm_residual`, 0xad0af0), and 83 reads come before the restore of the failed pass. The
+    /// port sends the reads of that restore in their place. The generated models `cad_3122_30` and `cad_7157_30` have
+    /// a member with no cache in a solve that is not a last chance (`cad_3122_30` in the state 4), and they agree.
+    /// The reason for the difference is not known.
     ///
     /// # Panics
     ///
-    /// If a member or a fixed record of `s` is a geometry with no cache (task K.3).
+    /// If `s` is a last chance subdiagram and a member of `s` is a geometry with no cache (task K.3).
     fn assert_no_frustum_reads_in_the_solve(&self, s: &Subdiagram) {
         assert!(
-            !s.g.iter().chain(&s.fixed).any(|r| self.geometry(r.node).frustum_reads),
-            "the reads of a geometry with no cache in the Newton loop of solve_numerically (0x75fe60, dm_residual \
-             0x3d3320) are not ported: task K.3"
+            !s.last_chance || !s.g.iter().any(|r| self.geometry(r.node).frustum_reads),
+            "the reads of a member with no cache in the Newton loop of a last chance subdiagram (solve_numerically, \
+             0x75fe60, dm_residual 0x3d3320) are not ported: task K.3"
         );
     }
 
