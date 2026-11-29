@@ -15,6 +15,8 @@
 //! [`SYMMETRIC_PAIR_G_SLOTS`] gives the slots of the class that differ from `DCM2_g_node`, measured with `gdb` in the
 //! vtable of the loaded library. The base class `DCM2_star_set_base` gives the slots 367 to 370.
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -91,6 +93,19 @@ pub struct SymmetricPairData {
     pub between: bool,
     /// The byte +561: the first support is on a line, and the pair has three supports.
     pub line_three: bool,
+}
+
+/// A support of `symmetric_pair_resolve_level` (0x91c260): the arrays at `rsp+190h` (the node of the bond), `rsp+1C0h`
+/// (the d node), and `rsp+130h` (the other node, or the axis for a support to the star partner or to the node itself).
+/// The array at `rsp+160h` (`DCM2_h_node::graph_node`) gives the same nodes in the port.
+#[derive(Clone, Copy, Debug)]
+struct PairSupport {
+    /// The node of the bond
+    own: Id<GNode>,
+    /// The d node of the bond
+    d: Id<DNode>,
+    /// The other node, or the axis
+    other: Id<GNode>,
 }
 
 /// The counts of `symmetric_pair_resolvable` (0x920ce0): the four dwords of the local block at `rsp+60h`.
@@ -545,35 +560,347 @@ impl<F: Application> System<F> {
             .star_partner_of(star, g)
             .expect("an end of a symmetry star has a partner");
         let mut valid = false;
-        let mut others = Vec::with_capacity(stack.len());
+        let mut supports = Vec::with_capacity(stack.len());
         for &h in stack.iter().rev() {
             let (own, other) = (self.bonds[h].g_node, self.other_node(h));
             valid |= own == partner;
-            if other == partner || other == g {
-                others.push(axis);
+            let other = if other == partner || other == g {
                 valid = true;
+                axis
             } else {
-                others.push(other);
-            }
+                other
+            };
+            supports.push(PairSupport {
+                own,
+                d: self.bonds[h].d_node,
+                other,
+            });
         }
         if !valid {
             return 0;
         }
-        match others[..] {
-            [other] => {
-                if self.resolvable_code(other) != 0 || self.resolvable_code(axis) != 0 {
+        match supports[..] {
+            [s] => {
+                if self.resolvable_code(s.other) != 0 || self.resolvable_code(axis) != 0 {
                     3
                 } else {
                     1
                 }
             }
-            [_, _] | [_, _, _] => not_ported(
-                "symmetric_pair_resolve_level with two or three supports",
-                0x91_c260,
-                "B.4",
-            ),
+            [s0, s1] => self.pair_level_two(g, axis, [s0, s1]),
+            [s0, s1, s2] => self.pair_level_three(g, axis, [s0, s1, s2]),
             _ => 0,
         }
+    }
+
+    /// The level of [`Self::symmetric_pair_resolve_level`] with three supports (decompiled lines 178 thru 299 and
+    /// the label 32). O(b) in the bonds, with a `resolvable` call for each test.
+    ///
+    /// - A line: the types of the three d nodes (PARALLEL or PERPENDICULAR, and slot 204, `angle`) must agree with
+    ///   [`Self::three_line_supports`], and the line must be parallel to the axis A (the parallel classes).
+    /// - A circle (the types 2 and 12): no pair of the other nodes may be bad (`bad_symmetric_supports` of the
+    ///   supports 0 and 1, 0 and 2, and 1 and 2, [`Self::bad_symmetric_supports`]).
+    /// - Each other type gives 0.
+    ///
+    /// Then the level is 2 − slot 94 (`unmovable`) of A if slot 165 (`resolvable(null, null, true, null)`) of the
+    /// three other nodes and of A is 0, and slot 94 of the three other nodes is true (the original asks in this
+    /// sequence and stops at the first that fails). Else the level is 2.
+    fn pair_level_three(&mut self, g: Id<GNode>, axis: Id<GNode>, s: [PairSupport; 3]) -> i32 {
+        let kind = self.geometry(g).kind;
+        if kind == GeometryKind::LINE {
+            if !self.three_line_supports(g, axis, [s[0].d, s[1].d, s[2].d]) {
+                return 0;
+            }
+        } else if matches!(kind, GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE) {
+            for (a, b, own) in [(0, 1, 0), (0, 2, 0), (1, 2, 1)] {
+                let flag = !self.pair_same_class(s[own].own, s[b].other);
+                if self.bad_symmetric_supports(s[a].other, s[b].other, axis, flag) {
+                    return 0;
+                }
+            }
+        } else {
+            return 0;
+        }
+        let o = [s[0].other, s[1].other, s[2].other];
+        if self.resolvable_code(o[0]) == 0
+            && self.resolvable_code(o[1]) == 0
+            && self.resolvable_code(o[2]) == 0
+            && self.resolvable_code(axis) == 0
+            && o.iter().all(|&x| self.unmovable(x))
+        {
+            2 - i32::from(self.unmovable(axis))
+        } else {
+            2
+        }
+    }
+
+    /// The test of the three d nodes `d` of [`Self::pair_level_three`] for a line `g` (decompiled lines 236 thru
+    /// 299). P(d) is a PARALLEL or a PERPENDICULAR (the types 4 and 5), and S(d) is slot 204 (`angle`, the types 1,
+    /// 4, 5, and 63). The decompiled flags v30, v31, and v33 follow the original. Three P give `false`. The result is
+    /// `true` if v30, v31, and v33 are set at the end and `g` is parallel to the axis (the parallel classes). O(1).
+    fn three_line_supports(&self, g: Id<GNode>, axis: Id<GNode>, [d0, d1, d2]: [Id<DNode>; 3]) -> bool {
+        /// The labels of the decompiled text after the tests of d0 and d1
+        enum Next {
+            /// The label 69 (the test of S(d2))
+            L69,
+            /// The label 77
+            L77,
+            /// The label 80
+            L80,
+        }
+        let p = |d: Id<DNode>| matches!(self.d_nodes[d].kind.0, 4 | 5);
+        let (mut v30, mut v31, mut v33) = (false, false, false);
+        let next = if p(d0) {
+            v30 = true;
+            if p(d1) {
+                if p(d2) {
+                    return false;
+                }
+                v33 = true;
+                Next::L69
+            } else {
+                Next::L80
+            }
+        } else if self.d_angle(d0) {
+            // v30 is S(d0), and then 0 on the way to the label 80.
+            if p(d1) { Next::L77 } else { Next::L80 }
+        } else {
+            v31 = true;
+            if p(d1) { Next::L77 } else { Next::L80 }
+        };
+        let l69 = match next {
+            Next::L69 => true,
+            Next::L80 => {
+                v31 |= !self.d_angle(d1);
+                if p(d2) {
+                    if !v30 {
+                        return false;
+                    }
+                    (v30, v33) = (true, true);
+                    false
+                } else {
+                    v33 = false;
+                    true
+                }
+            }
+            Next::L77 => {
+                v30 = true;
+                if p(d2) {
+                    v33 = true;
+                    false
+                } else {
+                    v33 = false;
+                    true
+                }
+            }
+        };
+        if l69 {
+            v31 |= !self.d_angle(d2);
+        }
+        v33 && v30 && v31 && self.same_parallel_class(g, axis)
+    }
+
+    /// The level of [`Self::symmetric_pair_resolve_level`] with two supports (decompiled lines 300 thru 405, then the
+    /// rigid supports of [`Self::pair_level_rigid`] and the label 61 of [`Self::pair_level_61`]). O(b) in the bonds.
+    ///
+    /// 1. `bad_symmetric_supports(O0, O1, A, f)` with f false only if the node of the support 0 and O1 have the same
+    ///    positive identity class. If `g`, O0, and O1 are lines, a bad pair is the valid case. Else a bad pair gives 0.
+    /// 2. A d node with a variable (+128) or an internal equal dimension gives 2.
+    /// 3. A d node whose effective type (slot 155) is not 0: the label 61 if slot 165 of O0, of O1 (if it is not O0),
+    ///    or of A is not 0. Else 1.
+    /// 4. Else [`Self::pair_level_rigid`].
+    fn pair_level_two(&mut self, g: Id<GNode>, axis: Id<GNode>, s: [PairSupport; 2]) -> i32 {
+        let (o0, o1) = (s[0].other, s[1].other);
+        let flag = !self.pair_same_class(s[0].own, o1);
+        let bad = self.bad_symmetric_supports(o0, o1, axis, flag);
+        let line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+        let valid = if line(g) && line(o0) && line(o1) { bad } else { !bad };
+        if !valid {
+            return 0;
+        }
+        let (d0, d1) = (s[0].d, s[1].d);
+        if self.dimension_has_variable(d0)
+            || self.dimension_has_variable(d1)
+            || self.an_internal_equal_dimension(d0)
+            || self.an_internal_equal_dimension(d1)
+        {
+            return 2;
+        }
+        if self.d_effective_type(d0) != ConstraintKind::DISTANCE
+            || self.d_effective_type(d1) != ConstraintKind::DISTANCE
+        {
+            let resolvable = self.resolvable_code(o0) != 0
+                || (o0 != o1 && self.resolvable_code(o1) != 0)
+                || self.resolvable_code(axis) != 0;
+            return if resolvable { self.pair_level_61(g, s) } else { 1 };
+        }
+        self.pair_level_rigid(g, axis, s)
+            .unwrap_or_else(|| self.pair_level_61(g, s))
+    }
+
+    /// The label 61 of [`Self::symmetric_pair_resolve_level`] with two supports: 3 if O0 and O1 are lines, or if `g`
+    /// is a line with two COINCIDENT supports whose nodes have the same positive identity class, or if the d node of
+    /// the support 0 is an angle (slot 204). Else 2 plus slot 204 of the d node of the support 1. O(1).
+    fn pair_level_61(&self, g: Id<GNode>, s: [PairSupport; 2]) -> i32 {
+        let line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+        let coincident = |d: Id<DNode>| self.d_nodes[d].kind == ConstraintKind::COINCIDENT;
+        if line(s[0].other) && line(s[1].other) {
+            return 3;
+        }
+        let same = line(g) && coincident(s[0].d) && coincident(s[1].d) && self.pair_same_class(s[0].own, s[1].own);
+        if same || self.d_angle(s[0].d) {
+            return 3;
+        }
+        2 + i32::from(self.d_angle(s[1].d))
+    }
+
+    /// The rigid supports of [`Self::pair_level_two`] (decompiled lines 406 thru 694). `None` is the label 61. O(n·b)
+    /// in the nodes of the two stacks and their bonds, with a `symmetric_to` call for each bond.
+    ///
+    /// 1. The node of each support gets a flag of its own (F1, F2), then `stack_rigid_supports` of O0 with F1 gives
+    ///    S1, and of O1 with F2 gives S2 ([`Self::stack_rigid_supports`]). Then the two nodes lose the flags.
+    /// 2. For each X of S1 from the top (only X with the positive identity class of O0, if O0 is a circle with three
+    ///    external freedoms): `unmovable` of X sets u1. Each active bond of X whose d node is not an angle, with a
+    ///    node Y = `symmetric_to(other node, A, true, null, false, false)` ([`Self::symmetric_to_through_all`]) whose
+    ///    status is not 11 and that is in S2 (and has the positive identity class of O1, if O1 is a circle with three
+    ///    external freedoms): the d node goes onto a stack E. `unmovable` of a node of S2 sets u2.
+    /// 3. E from the top: the first d node D with no variable (+128) that is not an internal equal dimension. For a
+    ///    point `g`, a TANGENT D with two COINCIDENT supports gives 1.
+    /// 4. For a point `g` (with or without D): two different lines O0 and O1 whose parallel classes a and b and the
+    ///    class c of A are not 0, and neither (b, a) = (c, −c) nor (a, b) = (c, −c), give 2.
+    /// 5. If O0 or O1 is not unmovable, no D or an end of D is a variable circle, and not u1 and u2 or O0 or O1 is a
+    ///    variable circle: the label 61.
+    /// 6. Else 1 if slot 165 of O0, O1, and A is 0, and 3 if it is not.
+    fn pair_level_rigid(&mut self, g: Id<GNode>, axis: Id<GNode>, s: [PairSupport; 2]) -> Option<i32> {
+        let (o0, o1) = (s[0].other, s[1].other);
+        let mut f1 = HashSet::from([s[0].own]);
+        let mut f2 = HashSet::from([s[1].own]);
+        let (mut s1, mut s2) = (Vec::new(), Vec::new());
+        self.stack_rigid_supports(o0, &mut f1, &mut s1);
+        self.stack_rigid_supports(o1, &mut f2, &mut s2);
+        let full_circle =
+            |x: Id<GNode>| self.geometry(x).kind == GeometryKind::CIRCLE && self.external_freedoms(x) == 3;
+        let (c0, c1) = (full_circle(o0), full_circle(o1));
+        let mut u1 = false;
+        let mut e = Vec::new();
+        for &x in s1.iter().rev() {
+            if c0 && !self.pair_same_class(x, o0) {
+                continue;
+            }
+            u1 |= self.unmovable(x);
+            for h in self.active_bonds(x) {
+                let d = self.bonds[h].d_node;
+                if self.d_angle(d) {
+                    continue;
+                }
+                let Some(y) = self.symmetric_to_through_all(self.other_node(h), axis) else {
+                    continue;
+                };
+                if self.s_status(y) != RESOLVED && (!c1 || self.pair_same_class(y, o1)) && s2.contains(&y) {
+                    e.push(d);
+                }
+            }
+        }
+        let u2 = s2.iter().rev().fold(false, |u, &y| u | self.unmovable(y));
+        let found = e
+            .iter()
+            .rev()
+            .copied()
+            .find(|&d| !self.dimension_has_variable(d) && !self.an_internal_equal_dimension(d));
+        let point = self.geometry(g).kind == GeometryKind::POINT;
+        if point {
+            let coincident = |d: Id<DNode>| self.d_nodes[d].kind == ConstraintKind::COINCIDENT;
+            if found.is_some_and(|d| self.d_nodes[d].kind == ConstraintKind::TANGENT)
+                && coincident(s[0].d)
+                && coincident(s[1].d)
+            {
+                return Some(1);
+            }
+            let line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+            if line(o0) && line(o1) && o0 != o1 {
+                let (a, b, c) = (
+                    self.g_nodes[o0].classes[0],
+                    self.g_nodes[o1].classes[0],
+                    self.g_nodes[axis].classes[0],
+                );
+                let m = c.wrapping_neg();
+                if b != 0 && a != 0 && c != 0 && (b != c || a != m) && (a != c || b != m) {
+                    return Some(2);
+                }
+            }
+        }
+        let ends_variable = found.is_none_or(|d| {
+            let h = self.d_nodes[d].bonds[0];
+            self.a_variable_circle(self.bonds[h].g_node) || self.a_variable_circle(self.other_node(h))
+        });
+        if (!self.unmovable(o0) || !self.unmovable(o1))
+            && ends_variable
+            && (!u1 || !u2 || self.a_variable_circle(o0) || self.a_variable_circle(o1))
+        {
+            return None;
+        }
+        let resolvable =
+            self.resolvable_code(o0) != 0 || self.resolvable_code(o1) != 0 || self.resolvable_code(axis) != 0;
+        Some(if resolvable { 3 } else { 1 })
+    }
+
+    /// `true` if the identity class (+144) of `a` is more than 0 and is the class of `b`. O(1).
+    fn pair_same_class(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let c = self.g_nodes[a].identity_class;
+        c > 0 && self.g_nodes[b].identity_class == c
+    }
+
+    /// `DCM2_g_node::external_freedoms()` (0x5e68d0): the freedoms (+136) minus slot 200 (`n_internal_constraints`),
+    /// or 0 for negative freedoms. O(r) in the radius bonds.
+    fn external_freedoms(&self, g: Id<GNode>) -> i32 {
+        i32::try_from(self.g_nodes[g].freedoms).map_or(0, |f| f - self.n_internal_constraints(g))
+    }
+
+    /// The static `bad_symmetric_supports(a, b, axis, flag)` (0x91c190): without `flag`, `DCM2_g_node::equivalent(a,
+    /// b)`. Else `false` for two geometry types, `true` if `DCM2_g_node::symmetric(a, b, axis, null)`, and else the
+    /// equivalence class of `b` is the class of `a` about the axis: `ladder_parallel_class(axis, +148 of a)` for a
+    /// line, `ladder_concentric_class(axis, +152 of a)` for a concentric geometry, and 0 for each other type. O(n + b)
+    /// in the identicals.
+    fn bad_symmetric_supports(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>, flag: bool) -> bool {
+        if !flag {
+            return self.equivalent(a, b);
+        }
+        let kind = self.geometry(a).kind;
+        if self.geometry(b).kind != kind {
+            return false;
+        }
+        if self.g_symmetric(a, b, axis) {
+            return true;
+        }
+        let class = if kind == GeometryKind::LINE {
+            self.ladder_parallel_class(axis, self.g_nodes[a].classes[0])
+        } else if super::effectively_fixed::a_concentric_geometry(kind) {
+            self.ladder_concentric_class(axis, self.g_nodes[a].classes[1])
+        } else {
+            0
+        };
+        self.equivalence_class(b) == class
+    }
+
+    /// `DCM2_g_node::symmetric_to(axis, true, null, false, false)` (0xae0730) of `g`: `g` if it is symmetric to itself
+    /// about `axis` (slot 261). Else the star partner of the top bond of `store_all_bonds_h_node_query` with the
+    /// query `DCM2_symmetry_to_given_axis` (0xae1930: a SYMMETRY d node whose star has no ignored d node and an axis
+    /// with the identity class of `axis`), passive bonds also, or `None`. O(n + b) in the identicals.
+    fn symmetric_to_through_all(&self, g: Id<GNode>, axis: Id<GNode>) -> Option<Id<GNode>> {
+        if self.self_symmetric(g, axis) {
+            return Some(g);
+        }
+        let query = |s: &Self, h: Id<Bond>| {
+            let d = s.bonds[h].d_node;
+            s.d_nodes[d].kind == ConstraintKind::SYMMETRY && s.symmetry_star_about(d, axis)
+        };
+        let mut stack = Vec::new();
+        self.store_all_bonds_query(g, &query, None, &mut stack);
+        let &h = stack.last()?;
+        let star = self
+            .symmetry_star_of_d(self.bonds[h].d_node)
+            .expect("a SYMMETRY d node (the type 40) is a star d node of a symmetry star");
+        self.star_partner_of(star, self.bonds[h].g_node)
     }
 
     /// `DCM2_g_node::symmetric_pair_resolve(R, U)` (0x918b10). The result is `true` if the pair resolves. O(b) in the

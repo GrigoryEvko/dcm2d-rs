@@ -80,10 +80,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each other type (task B.4): the type 3 has its own branch, and the node data of a conic (0x308720) and of a
-    /// spline (0x987f50) have their own slot 41. Also as [`Self::is_centre_on_line`]. A circle and the type 12 use the
-    /// walk of `is_centre_on_line` with a new flag, and the patterns (the types 16 and 17) give the `default` case,
-    /// `false`.
+    /// For the types 3, 5, and 6 (task B.4): the type 3 has its own branch, and the node data of a conic (0x308720) and
+    /// of a spline (0x987f50) have their own slot 41. Also as [`Self::is_centre_on_line`]. A circle and the type 12 use
+    /// the walk of `is_centre_on_line` with a new flag. Each other type, for example a star node (15) or a pattern (16
+    /// and 17), gives the `default` case, `false`.
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
         self.self_symmetric_with(g, axis, true)
     }
@@ -101,8 +101,11 @@ impl<F: Application> System<F> {
             0 => self.centre_on_line(g, axis, all_bonds),
             2 | 12 => self.is_centre_on_line(g, axis, all_bonds, &mut HashSet::new()),
             1 => self.line_self_symmetric(g, axis),
-            16 | 17 => false,
-            kind => panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"),
+            kind @ (3 | 5 | 6) => {
+                panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4")
+            }
+            // The `default` case of the switch, for example a star node (the type 15) or a pattern (16 and 17).
+            _ => false,
         }
     }
 

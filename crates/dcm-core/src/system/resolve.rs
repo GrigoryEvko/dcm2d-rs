@@ -1495,7 +1495,12 @@ impl<F: Application> System<F> {
 
     /// `stack_rigid_supports(g, F, S)` (0x922510, notes section 115.7): a depth-first walk over the rigid bonds.
     /// O(n) nodes.
-    fn stack_rigid_supports(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>, out: &mut Vec<Id<GNode>>) {
+    pub(super) fn stack_rigid_supports(
+        &self,
+        g: Id<GNode>,
+        flagged: &mut HashSet<Id<GNode>>,
+        out: &mut Vec<Id<GNode>>,
+    ) {
         if !flagged.insert(g) {
             return;
         }

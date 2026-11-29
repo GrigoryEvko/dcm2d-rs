@@ -12,14 +12,20 @@
 //! application frustum (0x5414a0 thru 0x542040), only in the calls of 0x8d0f00. The probe ran each generated model
 //! (size 30) with an EQUAL_DISTANCE that does not agree in the baseline of the two profiles (2953 `comsol` and 3245
 //! `cad` models). The rules in the table are the only rules with a hit. Each other rule changes no node and reads no
-//! geometry in these models.
+//! geometry in these models. A `comsol` model has no part child, thus no read.
 //!
-//! | Rule | Where | Port |
-//! |---|---|---|
-//! | `DCM2_prune_equal_distance_case_29` (0x88f4f0) | each circle | [`System::ed_case_29`] |
-//! | `DCM2_prune_equal_distance_case_p87` (0x8b2cd0) | each point of the last walk | [`System::ed_case_p87`] |
+//! | Rule | Where | Hits (models) | Port |
+//! |---|---|---|---|
+//! | `DCM2_prune_equal_distance_case_1` (0x8728f0) | each line with two COINCIDENT bonds or more | 1332 prunes (108 `comsol`), 1667 prunes and 28 reads (73 `cad`) | [`System::ed_case_1`] |
+//! | `DCM2_prune_equal_distance_case_29` (0x88f4f0) | each circle | 213 reads (27 `cad`) | [`System::ed_case_29`] |
+//! | `DCM2_prune_equal_distance_case_p87` (0x8b2cd0) | each point of the last walk | 865 reads (89 `cad`) | [`System::ed_case_p87`] |
+//! | `DCM2_prune_equal_distance_case_13` (0x8772e0) | each internal distance of `system_dimension_list` | 110 reads (5 `cad`: 8486, 17003, 18224, 18654, 19122) | none |
+//! | `DCM2_prune_equal_distance_case_14` (0x881a50) | the same | 92 reads in `trace_poly` (8 `cad`) | none |
+//! | `DCM2_prune_equal_distance_case_p96` (0x8b2e90) | each point | 20 reads (3 `cad`) | none |
+//! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | none |
 //!
-//! The rules that no measured model reaches with a change, in the sequence of the function:
+//! The rules that no measured model reaches with a change or a read, in the sequence of the function (the ported
+//! rules and the rules of the table are in the list also):
 //!
 //! - At the start: `DCM2_prune_equivalent_equal_distances` (0x8c5a60), `_case_26` (0x8977f0), and `_case_83`
 //!   (0x89d050).
