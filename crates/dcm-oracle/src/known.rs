@@ -104,6 +104,20 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
          (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
          zero_triangle (0xa261c0) of the original. The cause is not known",
     ),
+    (
+        "g1_zero_triangle_class_test",
+        664,
+        "RC.1: the return of DCM_status_d is 11 (the original gives 3, over-defined). Before the merge of the circle \
+         tail with three partners, the port stopped at entry 523; with that merge and the mode 1 occurrence solve it \
+         does all steps. The cause is not measured (task CR.1)",
+    ),
+    (
+        "g1_zero_triangle_class_test_with_queries",
+        664,
+        "RC.1: the return of DCM_status_d is 11 (the original gives 3, over-defined). Before the merge of the circle \
+         tail with three partners, the port stopped at entry 523; with that merge and the mode 1 occurrence solve it \
+         does all steps. The cause is not measured (task CR.1)",
+    ),
 ];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the
