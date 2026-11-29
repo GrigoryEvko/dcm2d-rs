@@ -23,7 +23,7 @@
 //! Measured with `gdb` in `x2_comsol_polygon` (step 633, the last chance calls at the aborts 473 and 577): the
 //! hits `g_hit`, `d_hit`, `child_hit`, `parent_hit`, `renormalised_bond_hit`, slot 13, `computing_object_hit`,
 //! `hes_hit`, `leaving_equal_size`, and `flag_equal_size` occur. `r_hit`, `offset_g_hit`, `set_hit`, `e_hit`, and the
-//! cf hits do not occur.
+//! cf hits do not occur. The CAD sessions with a circle radius give `r_hit` (refer to [`System::lc_r_hit`]).
 
 use std::collections::BTreeSet;
 
@@ -34,7 +34,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::directed::DirectedClass;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
 use crate::system::{Partition, System};
 
 /// The node status `UNDER_DEFINED` (13): `d_hit` and the other hits follow a bond to such a node
@@ -121,8 +121,6 @@ pub(super) trait LcVisitor {
     const NAME: &'static str;
     /// The name of the function that makes the walk, for the named stops of the walk
     const CALLER: &'static str;
-    /// The address of slot 5 (`r_hit`) of the visitor, for the named stop of a radius bond
-    const R_HIT: u32;
     /// The g nodes with the flag of the walk (+8 of the visitor)
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>>;
     /// Slot 21 (`abort`): each class walk (`all_connected` of a node, a resolved set, and an equal size) stops at its
@@ -132,6 +130,9 @@ pub(super) trait LcVisitor {
     fn g_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool;
     /// Slot 4 (`d_hit`) of the bond `h`: `true` if the walk goes to the node of the other bond
     fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool;
+    /// Slot 5 (`r_hit`) of the r node of the radius bond `h`: `true` if `all_con_hr` goes on to the variable and the
+    /// equal size of the r node
+    fn r_hit<F: Application>(&mut self, s: &System<F>, h: Id<RadiusBond>) -> bool;
     /// Slot 11 (`child_hit`) of the split child `c`
     fn child_hit<F: Application>(&mut self, s: &System<F>, c: Id<GNode>) -> bool;
     /// Slot 10 (`parent_hit`) of the split parent `parent` of the walked node
@@ -179,7 +180,6 @@ struct LcWalk<'a> {
 impl LcVisitor for LcWalk<'_> {
     const NAME: &'static str = "DCM2_last_chance_data";
     const CALLER: &'static str = "add_dependants";
-    const R_HIT: u32 = 0x66_d8a0;
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -191,6 +191,9 @@ impl LcVisitor for LcWalk<'_> {
     }
     fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
         s.lc_d_hit(self, h)
+    }
+    fn r_hit<F: Application>(&mut self, s: &System<F>, h: Id<RadiusBond>) -> bool {
+        s.lc_r_hit(self, h)
     }
     fn child_hit<F: Application>(&mut self, s: &System<F>, c: Id<GNode>) -> bool {
         s.lc_family_hit(self, c)
@@ -338,16 +341,12 @@ impl<F: Application> System<F> {
     ///    gives 0, thus the walk does not go there.
     /// 5. The computing object (+304) if `computing_object_hit` accepts.
     /// 6. `my_set` is null in the port.
-    /// 7. `all_con_hr`: the radius bonds (`r_hit`).
+    /// 7. `all_con_hr` ([`Self::lc_hr`]): the radius bonds.
     /// 8. Each bond of the list +168, from the head, whose d node is renormalised (slot 82): the node that
     ///    `renormalised_bond_hit` gives.
     ///
     /// The radius bonds of the list +176 also give the renormalised radius nodes (slot 159), and the lists +192 and
     /// +344 give the offset nodes and the constraint frames. The port has no such nodes.
-    ///
-    /// # Panics
-    ///
-    /// For a node with radius bonds: `r_hit` of the visitor is not measured (task N.6, part b).
     fn lc_node_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if w.abort() || !w.walked().insert(g) {
             return;
@@ -372,7 +371,7 @@ impl<F: Application> System<F> {
         {
             self.lc_next(w, object, None);
         }
-        self.lc_hr::<V>(g);
+        self.lc_hr(w, g);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if self.d_directed(self.bonds[h].d_node)
                 && let Some(next) = w.renormalised_bond_hit(self, h)
@@ -382,22 +381,64 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with a visitor of the last chance. O(1).
+    /// `DCM2_g_node_data::all_con_hr(search)` (0x5df600) with a visitor of the last chance: for each radius bond of
+    /// the list +176, from the head, also the passive bonds, `r_hit` of the visitor. O(r) in the radius bonds.
+    ///
+    /// After an `r_hit` that gives `true`, the variable of the r node (+128) goes to `cf_hit` (slot 7) of its cf
+    /// node, and then the equal size of the r node (slot 77) is the next node. Slot 77 of each r node class of the
+    /// port (`DCM2_r_node`, `DCM2_lock_r_node`, `DCM2_directed_r_node`, and `DCM2_renormalise_r_node`) is the base
+    /// `DCM2_v_node::equal_size` (0x287490), which the original does not call (measured with `gdb` in the vtables).
+    /// Thus only the variable can give a next node.
     ///
     /// # Panics
     ///
-    /// For a node with a radius bond: `r_hit` of the visitor is not measured (task N.6, part b).
-    fn lc_hr<V: LcVisitor>(&self, g: Id<GNode>) {
-        let has_radius = self.g_nodes[g]
-            .radius_bonds
-            .is_some_and(|list| !nodes_of(&self.radius_bonds, &self.radius_bond_lists, list).is_empty());
-        if has_radius {
+    /// For an r node with a variable: the port makes no such variable (`DCM_add_vr`, task B.2).
+    fn lc_hr<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+            if w.r_hit(self, h) && self.v_variable_g(VNode::R(self.radius_bonds[h].r_node)).is_some() {
+                not_ported(
+                    &format!("all_con_hr of an r node with a variable in {} (cf_hit)", V::CALLER),
+                    0x5d_f600,
+                    "B.2",
+                );
+            }
+        }
+    }
+
+    /// `DCM2_last_chance_data::r_hit(r)` (0x66d8a0) of the r node of the radius bond `h`. O(1).
+    ///
+    /// 1. A lock r node (slot 153, `lock_r_node`, gives the node only for `DCM2_lock_r_node`) gives `false`.
+    /// 2. A passive bond (+52) gives `false`, unless the computing object type (slot 58) of the node of the bond is 5
+    ///    or 6.
+    /// 3. Without the byte +147, the result is `true`.
+    /// 4. With the byte +147, an r node with no flag A gets it and goes onto the v stack (+48). The result is `true`.
+    ///
+    /// Measured with `gdb` in the CAD sessions 4420, 3909, 10201, 18560, 2552, and 634 (96 calls): each call has a
+    /// `DCM2_r_node` of the type 3 with an active bond, no variable, and no byte +147, and gives 1.
+    ///
+    /// # Panics
+    ///
+    /// For step 4: the v stack of the port holds only d nodes, and `process` and `build` do not read an r node (task
+    /// N.6, part b). Also where [`Self::lc_computing_object_type`] panics.
+    fn lc_r_hit(&self, w: &mut LcWalk<'_>, h: Id<RadiusBond>) -> bool {
+        let bond = &self.radius_bonds[h];
+        if self.r_nodes[bond.r_node].lock.is_some() {
+            return false;
+        }
+        if bond.passive && !matches!(self.lc_computing_object_type(bond.g_node), 5 | 6) {
+            return false;
+        }
+        if w.towards {
             not_ported(
-                &format!("{}::r_hit in {}", V::NAME, V::CALLER),
-                V::R_HIT,
+                "the push of an r node onto the v stack in DCM2_last_chance_data::r_hit (the byte +147)",
+                0x66_d8a0,
                 "N.6 (part b)",
             );
         }
+        true
     }
 
     /// `DCM2_g_node_data::all_con_hn(search, arriving)` (0x5df770) with a visitor of the last chance: for each bond of
@@ -511,7 +552,7 @@ impl<F: Application> System<F> {
             }
         }
         self.lc_hn(w, size, None);
-        self.lc_hr::<V>(size);
+        self.lc_hr(w, size);
     }
 
     /// A node that a hit follows: the status 13 or 12, unmovable (slot 94), or `lc_fixed`. O(1).

@@ -37,7 +37,7 @@ use super::{LastChance, not_ported};
 use crate::model::arena::Id;
 use crate::system::System;
 use crate::system::directed::DirectedClass;
-use crate::system::nodes::{Bond, DNode, GNode, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
 
 /// The type bits that give the flag F in `build` (0x4000380, decompiled line 224)
 const BUILD_TYPE_BITS: u32 = 0x0400_0380;
@@ -84,7 +84,6 @@ impl QueryWalk<'_> {
 impl LcVisitor for QueryWalk<'_> {
     const NAME: &'static str = "DCM2_lc_query_dep_data";
     const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
-    const R_HIT: u32 = 0x26_9af0;
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
     }
@@ -96,6 +95,10 @@ impl LcVisitor for QueryWalk<'_> {
     }
     fn d_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> bool {
         s.lq_d_hit(self, h)
+    }
+    /// The base `DCM2_all_connected_data::r_hit` (0x269af0): `true` for an active radius bond (+52 is 0)
+    fn r_hit<F: Application>(&mut self, s: &System<F>, h: Id<RadiusBond>) -> bool {
+        !s.radius_bonds[h].passive
     }
     fn child_hit<F: Application>(&mut self, _s: &System<F>, _c: Id<GNode>) -> bool {
         not_ported(
