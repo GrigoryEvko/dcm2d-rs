@@ -379,7 +379,6 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        self.stop_at_unresolved_equations(p);
         self.end_of_resolve(p);
         self.update_degree_of_singularity(p);
         true
