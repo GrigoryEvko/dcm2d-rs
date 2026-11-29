@@ -626,7 +626,13 @@ impl<F: Application> System<F> {
     /// an alias parametric node, which the slice does not have.
     ///
     /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
-    /// `all_connected` read the children, the sets, and the renormalised nodes, which are null in the slice.
+    /// `all_connected` read the children, the sets, and the renormalised nodes. TODO(task N.7): the renormalised
+    /// steps after `all_con_hr` are not in the port. In a walk that is not single, `renormalised_bond_hit` (slot 12,
+    /// 0x26a5f0) gives the node of the partner (slot 162) of a renormalised d node, and `renormalised_radius_hit`
+    /// (slot 15, 0x26a070) gives the circle of the next renormalise r node of the hren list (measured with `gdb` in
+    /// the COMSOL model of the seed 839, step 144: the walk goes from the circle 82 of a split to the circle 78). With
+    /// these steps and with the status 0 of a renormalise r record (refer to [`Self::init_numerics`]), the generated
+    /// CAD models 904 and 7208 of the baseline 2088bd45, which agree, stop later.
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(g) {
             return;

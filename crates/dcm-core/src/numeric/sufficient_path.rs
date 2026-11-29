@@ -78,9 +78,12 @@ impl<F: Application> System<F> {
     /// 1. For a member `from` (+64 > 0), a passive bond (+52) needs an active pair, the bit 0 of the flags (+296) or
     ///    the type 2 (+236) of the d node, and a member at the other end. For a fixed neighbour `from`, the other end
     ///    must have a record.
-    /// 2. The v record of the d node (slot 824) must be `required` and not `partially_occ`. The diagnostic step of
-    ///    slot 656 (slot 82, `renormalised`) is false for a plain d node and for a directed d node, and the byte +368
-    ///    is clear (measured). A d node with no v record counts only if slot 2096 (`internal_to_set`) is true. Measured
+    /// 2. The v record of the d node (slot 824) must be `required` and not `partially_occ`. In the diagnostic mode
+    ///    (+177), a renormalised d node (slot 82, 0x3fe3a0) counts only if its partner is between rigid nodes (slot
+    ///    147 of the partner). Measured with `gdb` in the COMSOL model of the seed 839 (step 144, the first
+    ///    `resolvable`): the walk from the line 21 skips the renormalised PERPENDICULAR to the line 26 (vtable
+    ///    0xdbbea0). The byte +368 is clear (measured). A d node with no v record counts only if slot 2096
+    ///    (`internal_to_set`) is true. Measured
     ///    with `gdb` in `x2_comsol_pattern` (step 801, the aborts 2644 and 2651): the IDENTICAL c134 and the PARALLEL
     ///    c135 of the fixed line c45 have no v record, and slot 2096 gives 0.
     /// 3. A set at the other end does not count for the bond types 0 to 2 and 4 to 6.
@@ -139,6 +142,16 @@ impl<F: Application> System<F> {
                     continue;
                 };
                 if !required(v) || v.partially_occ() {
+                    continue;
+                }
+                // The diagnostic step (decompiled lines 312 to 348): in the diagnostic mode (+177), a renormalised d
+                // node (slot 82) with a v record in `s` counts only if slot 147 (`between_rigid(false)`, 0x4008d0) of
+                // its partner (slot 162, `renormalise_partner`, 0x3fe4f0: +312) is true. The search of the v array
+                // finds the record of `d` itself.
+                if s.diagnostic
+                    && let Some(renormalised) = self.split_nodes.renormalised.get(&d)
+                    && !self.d_between_rigid(renormalised.partner, false)
+                {
                     continue;
                 }
                 let set = other_record.is_some_and(|r| self.geometry(s.record(r).node).type_bit & SET_TYPE_BITS != 0);

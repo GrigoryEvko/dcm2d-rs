@@ -1125,10 +1125,12 @@ impl<F: Application> System<F> {
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
             node.kind.0
         );
+        // `use_gnode` of the g node of the radius bond (+120, then +8 and +24): a split child after `split_position`.
+        let owner = self.radius_bond_owner(n);
         let record =
             s.g.iter()
                 .chain(&s.fixed)
-                .find(|x| x.node == node.g_node)
+                .find(|x| x.node == owner)
                 .expect("the geometry of a radius row has a record");
         let value = self.numeric_geometry(record).value;
         let circular = self.geometry(node.g_node).kind.0 == 17;
