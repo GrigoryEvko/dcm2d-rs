@@ -675,7 +675,8 @@ impl<F: Application> System<F> {
     /// An empty resolved list gives `true`. Else the byte +2813 becomes 1, and the walk goes from the head of the
     /// resolved list. A node with no incremental bit and no bit 6 of +488 gets slot 78 (`non_incremental_compute`, the
     /// base function, which the code does not call) and slot 186 ([`Self::restore_graph`]). Else the abort test, then
-    /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. At the end: the byte +2721 = 1,
+    /// `compute_node(node, true, false, false)`. A failure writes +2813 = 0. A success and a node with no incremental
+    /// bit get the flag of the computed nodes (+3112, [`super::Partition::computed`]). At the end: the byte +2721 = 1,
     /// `store_conic_and_spline_positions` (no conic or spline), `DCM2_dynamic_root_update` on each d node of the
     /// dimension list and the system dimension list, and the abort test (not after an abort).
     pub fn compute_incremental_core(&mut self, p: Id<Partition>) -> bool {
@@ -684,21 +685,26 @@ impl<F: Application> System<F> {
         if nodes.is_empty() {
             return true;
         }
+        self.partitions[p].computed = Some(std::collections::BTreeSet::new());
         self.partitions[p].compute_complete = true;
         let mut aborted = false;
         for g in nodes {
             if self.g_nodes[g].flags & (G_INCREMENTAL | G_COMPUTE_AGAIN) == 0 {
                 self.restore_graph(g);
+                self.mark_computed(p, g, true);
                 continue;
             }
             if self.user_abort(false) {
                 aborted = true;
                 break;
             }
-            if !self.compute_node(p, g, true, false, false) {
+            if self.compute_node(p, g, true, false, false) {
+                self.mark_computed(p, g, true);
+            } else {
                 self.partitions[p].compute_complete = false;
             }
         }
+        self.partitions[p].computed = None;
         self.partitions[p].walked = true;
         let q = &self.partitions[p];
         for list in [q.dimensions, q.system_dimensions] {

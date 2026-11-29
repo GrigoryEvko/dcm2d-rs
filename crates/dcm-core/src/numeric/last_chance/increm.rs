@@ -22,6 +22,7 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::directed::DirectedClass;
+use crate::system::e_node::ENode;
 use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
 
 /// The type bits that are not a geometry (0xA703800)
@@ -43,6 +44,8 @@ struct GetDepWalk<'a> {
     stack: &'a mut Vec<Id<GNode>>,
     /// The nodes with the flag `fl_d` of `set_increm` (the copy at +64, with the bit at +72)
     fl_d: &'a mut BTreeSet<Id<GNode>>,
+    /// The e nodes with the flag of the walk (+8)
+    walked_e: BTreeSet<Id<ENode>>,
 }
 
 impl GetDepWalk<'_> {
@@ -59,6 +62,14 @@ impl LcVisitor for GetDepWalk<'_> {
     const CALLER: &'static str = "set_increm";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
+    }
+    fn walked_e(&mut self) -> &mut BTreeSet<Id<ENode>> {
+        &mut self.walked_e
+    }
+    /// `DCM2_lc_dep_data::e_hit` (0x67d300, `mov eax, 1`, slot 6 of the vtable 0xde72c0 read from the relocations of
+    /// the file)
+    fn e_hit<F: Application>(&mut self, _s: &System<F>, _e: Id<ENode>) -> bool {
+        true
     }
     fn abort(&self) -> bool {
         false
@@ -157,6 +168,7 @@ impl<F: Application> System<F> {
                 walked: BTreeSet::new(),
                 stack: &mut stack,
                 fl_d: &mut fl_d,
+                walked_e: BTreeSet::new(),
             };
             self.lc_next(&mut walk, g, None);
         }

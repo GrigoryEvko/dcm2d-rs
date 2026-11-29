@@ -411,6 +411,11 @@ pub struct Partition {
     /// The soft reference list (+216): `process_soft_references` with listed nodes (0x980600) makes the soft
     /// references, and `clean_up_nodes` (0x640850) erases them
     pub soft_references: Vec<soft_reference::SoftReference>,
+    /// The auto-reset flag of the computed nodes (+3112): `do_the_compute` (0x64aff0) and `compute_incremental_core`
+    /// (0x65a900) make it, give it to each node that they compute (also a node that the incremental walk does not
+    /// compute), and delete it at the end. `lc_compute_flagged` (0x671790) also writes it, and
+    /// `DCM2_g_node_util::computed_already` (0x603ad0) reads it. `None` out of these two walks.
+    pub computed: Option<std::collections::BTreeSet<Id<GNode>>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -488,6 +493,7 @@ impl Partition {
             move_transforms_applied: false,
             move_inexact: false,
             soft_references: Vec::new(),
+            computed: None,
         }
     }
 }

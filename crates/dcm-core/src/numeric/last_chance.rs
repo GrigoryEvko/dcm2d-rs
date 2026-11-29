@@ -36,11 +36,12 @@ use dcm_frustum::app::Application;
 
 pub use self::dependants::{LcCf, LcFlags, LcStacks};
 pub use self::process::LcRecords;
-use super::subdiagram::{NumericG, NumericV, Subdiagram};
+use super::subdiagram::{NumericG, NumericV, Subdiagram, VRecord};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::directed::DirectedClass;
+use crate::system::e_node::ENode;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
@@ -105,8 +106,9 @@ pub struct LastChance {
     pub members: Vec<Id<GNode>>,
     /// The fixed supports (the stack +4744)
     pub fixed: Vec<Id<GNode>>,
-    /// The v nodes (the stack +5800): the d nodes that are not renormalised, and the r nodes of the radius bonds
-    pub dimensions: Vec<VNode>,
+    /// The v nodes (the stack +5800): the d nodes that are not renormalised, the r nodes of the radius bonds, and the
+    /// e nodes of the active cf nodes (`DCM2_e_node::lc_stack_as_support`, 0x6714a0)
+    pub dimensions: Vec<VRecord>,
     /// The renormalised d nodes (the stack +6856): `DCM2_v_node::lc_stack_as_support` (0x66d580) pushes slot 65
     /// (`actual_d_node`) of a renormalised d node there, not onto the stack +5800
     pub renormalised: Vec<Id<DNode>>,
@@ -147,9 +149,9 @@ pub struct LastChance {
     /// The stack of the members (+24944) that `compute` (0x678490) fills from the g record 0. The last item is the
     /// top. `lc_modify_transforms`, `set_increm`, and the t statuses read it from the top.
     pub member_stack: Vec<Id<GNode>>,
-    /// The stack of the v nodes (+23888) that `compute` (0x678490) fills from the v record 0. The last item is the
-    /// top. `activate_passive` and `passify_active` read it from the top.
-    pub v_stack: Vec<VNode>,
+    /// The stack of the v nodes (+23888) that `compute` (0x678490) fills from the v record 0, also the e records. The
+    /// last item is the top. `activate_passive` and `passify_active` read it from the top.
+    pub v_stack: Vec<VRecord>,
     /// The byte +21768: a walk of `add_dependants` went to a split child, a split parent, or a renormalised partner.
     /// The constructor writes 0.
     pub flag_21768: bool,
@@ -171,6 +173,8 @@ pub struct LastChance {
     /// the member and its cf node. The last item is the top. `activate_passive` and `passify_active` read it from
     /// the top.
     pub cf_stack: Vec<(Id<GNode>, LcCf)>,
+    /// The e nodes with the flag of the auto-reset flag +17416
+    pub flagged_e: Vec<Id<ENode>>,
 }
 
 impl LastChance {
@@ -207,6 +211,7 @@ impl LastChance {
             flagged_r: Vec::new(),
             circle_roots: Vec::new(),
             cf_stack: Vec::new(),
+            flagged_e: Vec::new(),
         }
     }
 
@@ -245,8 +250,12 @@ pub(super) trait SupportArg {
     fn flag_r(&mut self, r: Id<RNode>);
     /// A push onto the stack of the members (+8)
     fn push_member(&mut self, g: Id<GNode>);
+    /// `true` if `e` has the flag (+0)
+    fn e_flagged(&self, e: Id<ENode>) -> bool;
+    /// The flag (+0) on `e`
+    fn flag_e(&mut self, e: Id<ENode>);
     /// A push onto the stack of the v nodes (+16)
-    fn push_dimension(&mut self, v: VNode);
+    fn push_dimension(&mut self, v: VRecord);
     /// A push onto the stack of the renormalised d nodes (+24)
     fn push_renormalised(&mut self, d: Id<DNode>);
     /// A push onto the stack of the fixed supports (+32), and the byte at the pointer +64 with `af`
@@ -282,10 +291,16 @@ impl SupportArg for LastChance {
     fn flag_r(&mut self, r: Id<RNode>) {
         self.flagged_r.push(r);
     }
+    fn e_flagged(&self, e: Id<ENode>) -> bool {
+        self.flagged_e.contains(&e)
+    }
+    fn flag_e(&mut self, e: Id<ENode>) {
+        self.flagged_e.push(e);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.members.push(g);
     }
-    fn push_dimension(&mut self, v: VNode) {
+    fn push_dimension(&mut self, v: VRecord) {
         self.dimensions.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
@@ -346,10 +361,16 @@ impl SupportArg for FixedSupportArg<'_> {
     fn flag_r(&mut self, r: Id<RNode>) {
         self.flags.a_r.insert(r);
     }
+    fn e_flagged(&self, e: Id<ENode>) -> bool {
+        self.flags.a_e.contains(&e)
+    }
+    fn flag_e(&mut self, e: Id<ENode>) {
+        self.flags.a_e.insert(e);
+    }
     fn push_member(&mut self, g: Id<GNode>) {
         self.stacks.g.push(g);
     }
-    fn push_dimension(&mut self, v: VNode) {
+    fn push_dimension(&mut self, v: VRecord) {
         self.stacks.v.push(v);
     }
     fn push_renormalised(&mut self, d: Id<DNode>) {
@@ -455,7 +476,11 @@ impl<F: Application> System<F> {
                 self.lc_erase_radius_garbage(&lc);
                 return;
             }
-            let counts = (lc.sub.g.len(), lc.sub.v.len(), lc.sub.fixed.len());
+            let counts = (
+                lc.sub.g.len(),
+                lc.sub.v.len() + lc.sub.equations.len(),
+                lc.sub.fixed.len(),
+            );
             let compute = if counts.0 != last.0 || counts.1 != last.1 {
                 start <= pass && (last.1 >= counts.1 || lc.cost <= lc.cost_limit / 2)
             } else if counts.2 != last.2 {
@@ -763,7 +788,7 @@ impl<F: Application> System<F> {
     /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0) and for `build_empty` (task N.6, part b), and
     /// where `build`, `process`, and `flag_extra` panic.
     pub(crate) fn lc_collect(
-        &self,
+        &mut self,
         p: Id<Partition>,
         lc: &mut LastChance,
         build: bool,
@@ -967,7 +992,16 @@ impl<F: Application> System<F> {
     fn lc_initialise_arrays(lc: &mut LastChance, records: &LcRecords) {
         let s = &mut lc.sub;
         s.g = records.g.iter().rev().map(|&g| NumericG::new(g)).collect();
-        s.v = records.v.iter().rev().map(|&v| NumericV::new(v)).collect();
+        (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
+        for &v in records.v.iter().rev() {
+            match v {
+                VRecord::V(v) => s.v.push(NumericV::new(v)),
+                VRecord::E(e) => {
+                    s.equations.push(e);
+                    s.equation_slots.push(s.v.len());
+                }
+            }
+        }
         s.fixed = records.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
     }
 
@@ -1417,10 +1451,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), a symmetric pair
-    /// (0x670b30), a ladder resolved set (0x670bd0), and a chain (0x2d7250), which have their own slot 221: task N.6
-    /// (part b).
-    pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
+    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0) and a chain (0x2d7250), which have their own
+    /// slot 221, and for a two-point marker with no split child: task N.6 (part b). A two-point marker, a symmetric
+    /// pair, and a ladder resolved set have their own slot 221 too (read from the vtables 0xe18f58, 0xe1f0d0, and
+    /// 0xe208a8 of the file), which the port has.
+    pub(crate) fn enter_lc_subdiag(&mut self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
             // subdiagram (+528), from the record 0, with the same seed argument. The first `false` gives `false`.
@@ -1430,18 +1465,35 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
         }
-        if self.split_nodes.markers.contains_key(&g) {
-            not_ported("DCM2_two_point_marker::enter_lc_subdiag", 0x67_11c0, "N.6 (part b)");
+        if let Some(m) = self.split_nodes.markers.get(&g) {
+            // `DCM2_two_point_marker::enter_lc_subdiag` (0x6711c0): slot 221 of slot 373 (`get_child_node`, 0x9b0ab0:
+            // the child a +552 with the byte +568, else the child b +560 with the byte +569) with the same arguments.
+            let child = if m.split_a {
+                m.a
+            } else if m.split_b {
+                m.b
+            } else {
+                not_ported(
+                    "DCM2_two_point_marker::enter_lc_subdiag of a marker with no split child (a call on null)",
+                    0x67_11c0,
+                    "N.6 (part b)",
+                )
+            };
+            return self.enter_lc_subdiag(child, lc, seed);
         }
         let node = &self.g_nodes[g];
-        if node.symmetric_pair.is_some() {
-            not_ported("DCM2_symmetric_pair::enter_lc_subdiag", 0x67_0b30, "N.6 (part b)");
+        if let Some(pair) = node.symmetric_pair.as_deref() {
+            // `DCM2_symmetric_pair::enter_lc_subdiag` (0x670b30): the supports +528 (the count +536).
+            let supports = pair.supports.clone();
+            return self.lc_enter_supports(&supports, lc);
         }
-        if node.ladder_set.is_some() {
-            not_ported("DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0, "N.6 (part b)");
+        if let Some(ladder) = node.ladder_set.as_deref() {
+            // `DCM2_ladder_resolved_set::enter_lc_subdiag` (0x670bd0): the supports +544 (the count +536).
+            let supports = ladder.supports.clone();
+            return self.lc_enter_supports(&supports, lc);
         }
         if node.chain.is_some() {
-            not_ported("DCM2_chain_g_node::enter_lc_subdiag", 0x2d_7250, "N.6 (part b)");
+            return self.lc_enter_chain(g, lc, seed);
         }
         if lc.g_flagged(g) {
             return true;
@@ -1477,8 +1529,8 @@ impl<F: Application> System<F> {
     ///
     /// For a set with no support: the original reads the first item of the empty array. Also where slot 221 of a
     /// node of a support panics.
-    fn lc_enter_resolved_set(&self, set: Id<GNode>, lc: &mut LastChance) -> bool {
-        let supports = &self.set_data(set).supports;
+    fn lc_enter_resolved_set(&mut self, set: Id<GNode>, lc: &mut LastChance) -> bool {
+        let supports = self.set_data(set).supports.clone();
         let Some(&first) = supports.first() else {
             not_ported(
                 "DCM2_resolved_set::enter_lc_subdiag of a set with no support",
@@ -1490,6 +1542,85 @@ impl<F: Application> System<F> {
         supports
             .iter()
             .all(|&h| self.enter_lc_subdiag(self.bonds[h].g_node, lc, false))
+    }
+
+    /// The loop of `DCM2_symmetric_pair::enter_lc_subdiag` (0x670b30) and `DCM2_ladder_resolved_set::enter_lc_subdiag`
+    /// (0x670bd0) over the bonds `supports`. O(s) in the supports.
+    ///
+    /// A count of 0 or less gives `true`. Else, for each support from the first: the g node of the bond (+8, then +24)
+    /// of the first support becomes the seed (the third argument, also when the caller gave no seed pointer, as in
+    /// the original). Then slot 221 of that node with no seed, and the first `false` gives `false`.
+    fn lc_enter_supports(&mut self, supports: &[Id<Bond>], lc: &mut LastChance) -> bool {
+        for (i, &h) in supports.iter().enumerate() {
+            let g = self.bonds[h].g_node;
+            if i == 0 {
+                lc.sub.seed = g;
+            }
+            if !self.enter_lc_subdiag(g, lc, false) {
+                return false;
+            }
+        }
+        true
+    }
+
+    /// `DCM2_chain_g_node::enter_lc_subdiag(flag, stack, seed)` (0x2d7250) of the chain `chain`. O(1) plus the slot
+    /// 221 of one end.
+    ///
+    /// 1. A chain with the flag gives `true`.
+    /// 2. The end: the first member (+536) if the root number of the first end (+552) is 0 or more, else the last
+    ///    member if the root number of the last end (+556) is 0 or more. Else the end of the larger depth (+272), and
+    ///    for the same depth that is not −1 the last member if the heap key (+264) of the first member is not more
+    ///    than the heap key of the last (`comisd` and `cmovbe`, thus a NaN gives the last member). The depth −1 on the
+    ///    two ends gives `false`.
+    /// 3. Slot 221 of the end with the same arguments. Its result is not read.
+    /// 4. If the internal d node (+560) is passive (slot 106, the base `DCM2_d_node::passive` for its class: the two
+    ///    bonds are passive), the bond of the d node on the end (the first bond, else its pair) becomes active
+    ///    (`DCM2_h_node::activate`, [`Self::activate_bond`]). The result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a chain with no internal d node: the original reads the null d node.
+    fn lc_enter_chain(&mut self, chain: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
+        if lc.g_flagged(chain) {
+            return true;
+        }
+        let data = self.g_nodes[chain]
+            .chain
+            .as_deref()
+            .expect("a chain g node has its chain data");
+        let (first, last) = (data.members[0], data.members[data.members.len() - 1]);
+        let [root_first, root_last] = data.end_roots;
+        let d = data
+            .d_node
+            .expect("DCM2_chain_g_node::enter_lc_subdiag (0x2d7250) reads the internal d node (+560)");
+        let end = if root_first >= 0 {
+            first
+        } else if root_last >= 0 {
+            last
+        } else {
+            let (depth_first, depth_last) = (self.g_nodes[first].depth, self.g_nodes[last].depth);
+            if depth_first > depth_last {
+                first
+            } else if depth_first < depth_last {
+                last
+            } else if depth_first == -1 {
+                return false;
+            } else if crate::branch::jbe(self.g_nodes[first].heap_key, self.g_nodes[last].heap_key) {
+                last
+            } else {
+                first
+            }
+        };
+        let _ = self.enter_lc_subdiag(end, lc, seed);
+        let [h, pair] = self.d_nodes[d].bonds;
+        if self.bonds[h].passive && self.bonds[pair].passive {
+            if self.bonds[h].g_node == end {
+                self.activate_bond(h);
+            } else if self.bonds[pair].g_node == end {
+                self.activate_bond(pair);
+            }
+        }
+        true
     }
 
     /// `DCM2_h_node::d_towards_this()` (0x671680): 1 if the d node points to the g node of the bond `h`, −1 if it
@@ -1604,15 +1735,16 @@ impl<F: Application> System<F> {
     /// Slot 120 (`lc_stack_as_support`) of the owner of the cf node (+56), and a `false` gives `false`. For a d node
     /// (slot 65, `actual_d_node`), a d node that a directed d node replaces (`replaced_by`) also gives slot 220 of the
     /// two ends of the replacement and slot 120 of the replacement. Then slot 220 of the nodes of the first bond and
-    /// the second bond of the d node gives the result. An e node gives `true` after its slot 120.
+    /// the second bond of the d node gives the result. An e node gives the result of its slot 120
+    /// ([`Self::lc_e_stack_as_support`]): slot 65 of an e node gives null.
     ///
     /// # Panics
     ///
-    /// For an e node (`DCM2_e_node::lc_stack_as_support`, 0x6714a0) and for a d node with a replacement: task N.6
-    /// (part b).
+    /// For a d node with a replacement: task N.6 (part b).
     fn lc_stack_v_as_support<A: SupportArg>(&self, p: Id<Partition>, cf: LcCf, lc: &mut A) -> bool {
-        let Cf::Dimension(d) = cf.owner else {
-            not_ported("DCM2_e_node::lc_stack_as_support", 0x67_14a0, "N.6 (part b)")
+        let d = match cf.owner {
+            Cf::Dimension(d) => d,
+            Cf::Equation(e) => return self.lc_e_stack_as_support(p, e, lc),
         };
         if !self.lc_d_stack_as_support(p, d, lc) {
             return false;
@@ -1627,6 +1759,37 @@ impl<F: Application> System<F> {
         let [b0, b1] = self.d_nodes[d].bonds;
         self.lc_g_stack_as_support(p, self.bonds[b0].g_node, lc)
             && self.lc_g_stack_as_support(p, self.bonds[b1].g_node, lc)
+    }
+
+    /// `DCM2_e_node::lc_stack_as_support(arg)` (slot 120, 0x6714a0). O(t) in the terms of `e`.
+    ///
+    /// 1. The g node of each passive term (+52 is 1, from the top of the stack +240) gets slot 220
+    ///    (`lc_stack_as_support`), and a `false` gives `false`.
+    /// 2. An e node with no flag goes onto the stack of the v nodes (+16) with the flag (`set_flag` and the notify of
+    ///    the flag), and the byte `added` (the pointer +48) becomes 1. The result is `true`.
+    ///
+    /// Slot 18 (`set_flag`) of an e node is the base `DCM2_node::set_flag`, and slot 120 is this function (read from
+    /// the e node vtable 0xdbea40 of the file).
+    ///
+    /// Measured with `gdb` in the CAD session 6077 (step 30, the two `execute` calls): the e node 7 goes onto the
+    /// stack, and the records of the `compute` (0x678490) entry are the g records 3 6 5 2 (creation numbers) and the v
+    /// records r2 e7 d5 d6 d8, with no fixed record. The port gives the same records.
+    fn lc_e_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, e: Id<ENode>, lc: &mut A) -> bool {
+        let passive: Vec<Id<GNode>> = self.e_nodes[e]
+            .terms
+            .iter()
+            .filter(|t| t.passive)
+            .map(|t| t.variable)
+            .collect();
+        if !passive.into_iter().all(|g| self.lc_g_stack_as_support(p, g, lc)) {
+            return false;
+        }
+        if !lc.e_flagged(e) {
+            lc.push_dimension(VRecord::E(e));
+            lc.set_added();
+            lc.flag_e(e);
+        }
+        true
     }
 
     /// The radius bonds of `lc_stack_immediate_supports` (slot 219, 0x674ad0 thru 0x674c4f): for the first bonds
@@ -1660,7 +1823,7 @@ impl<F: Application> System<F> {
             if lc.r_flagged(r) {
                 continue;
             }
-            lc.push_dimension(VNode::R(r));
+            lc.push_dimension(VRecord::V(VNode::R(r)));
             lc.set_added();
             lc.flag_r(r);
         }
@@ -1705,7 +1868,7 @@ impl<F: Application> System<F> {
             if self.d_directed(d) {
                 lc.push_renormalised(d);
             } else {
-                lc.push_dimension(VNode::D(d));
+                lc.push_dimension(VRecord::V(VNode::D(d)));
             }
             lc.set_added();
             lc.flag_d(d);

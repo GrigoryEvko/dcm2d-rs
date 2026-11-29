@@ -17,6 +17,7 @@ use dcm_frustum::app::Application;
 use super::{LastChance, LcCf, not_ported};
 use crate::model::arena::Id;
 use crate::model::status::TStatus;
+use crate::numeric::subdiagram::VRecord;
 use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
@@ -78,10 +79,13 @@ impl<F: Application> System<F> {
             .iter()
             .flat_map(|&g| self.lc_cf_list(g).into_iter().map(move |cf| (g, cf)))
             .collect();
-        lc.v_stack = lc.sub.v.iter().map(|r| r.node).collect();
+        lc.v_stack = lc.sub.v_array();
         for i in 0..lc.v_stack.len() {
-            // Slot 65 (`actual_d_node`) of an r node gives null (0xb85430), thus an r node record has no circle root.
-            let VNode::D(d) = lc.v_stack[i] else { continue };
+            // Slot 65 (`actual_d_node`) of an r node and of an e node gives null (0xb85430), thus such a record has no
+            // circle root.
+            let VRecord::V(VNode::D(d)) = lc.v_stack[i] else {
+                continue;
+            };
             let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
             if self.d_nodes[d].kind.0 == TYPE_7
                 && self.d_ends(d).into_iter().any(circle)
@@ -161,8 +165,9 @@ impl<F: Application> System<F> {
     fn lc_solved(&mut self, lc: &mut LastChance, result: i32, incremental: bool) -> i32 {
         for &v in lc.v_stack.iter().rev() {
             let satisfied = match v {
-                VNode::D(d) => self.d_node_satisfied(d),
-                VNode::R(r) => self.r_node_satisfied(r),
+                VRecord::V(VNode::D(d)) => self.d_node_satisfied(d),
+                VRecord::V(VNode::R(r)) => self.r_node_satisfied(r),
+                VRecord::E(e) => self.e_node_satisfied(e),
             };
             if !satisfied {
                 return 2;
@@ -223,7 +228,7 @@ impl<F: Application> System<F> {
     pub(super) fn lc_activate_passive(&mut self, lc: &LastChance) -> Activations {
         let mut codes = Activations::default();
         for &v in lc.v_stack.iter().rev() {
-            let VNode::D(d) = v else { continue };
+            let VRecord::V(VNode::D(d)) = v else { continue };
             let [h0, h1] = self.d_nodes[d].bonds;
             let code = match (self.bonds[h0].passive, self.bonds[h1].passive) {
                 (true, true) => {
