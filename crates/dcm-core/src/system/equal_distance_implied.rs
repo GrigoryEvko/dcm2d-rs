@@ -2,9 +2,9 @@
 //! decompiled line 1283 of `prune_overconstrained`) that the port runs (task B.4).
 //!
 //! The function runs about 35 rules, and it calls each rule also after a rule that gives `true`. The port has only
-//! the guard of `imply_ed_constraints_case_1` (refer to [`System::guard_imply_ed_constraints_case_1`]) and
-//! `imply_ed_constraints_case_23` ([`System::imply_ed_constraints_case_23`]). The other rules are not ported: the
-//! port uses the result `false` for them.
+//! `imply_ed_constraints_case_1` ([`System::imply_ed_constraints_case_1`]) and `imply_ed_constraints_case_23`
+//! ([`System::imply_ed_constraints_case_23`]). The other rules are not ported: the port uses the result `false` for
+//! them.
 //!
 //! The function runs the rules only if `system_dimension_list` is not empty. With the count 0 (the EQUAL_DISTANCE count
 //! of the global data, +60), it runs only `DCM2_imply_ed_tangent_er_circles`.
@@ -32,7 +32,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::guard_imply_ed_constraints_case_1`] and [`Self::imply_ed_constraints_case_23`].
+    /// As [`Self::imply_ed_constraints_case_1`] and [`Self::imply_ed_constraints_case_23`].
     pub(crate) fn constraints_implied_by_equal_distances(&mut self, p: Id<Partition>) -> bool {
         let list = self.partitions[p].system_dimensions;
         if nodes_of(&self.d_nodes, &self.d_lists, list).is_empty()
@@ -40,8 +40,8 @@ impl<F: Application> System<F> {
         {
             return false;
         }
-        self.guard_imply_ed_constraints_case_1(p);
-        self.imply_ed_constraints_case_23(p)
+        let case_1 = self.imply_ed_constraints_case_1(p);
+        self.imply_ed_constraints_case_23(p) || case_1
     }
 
     /// The static `imply_ed_constraints_case_23(unknown_list, system_dimension_list, count, global data)` (0x8c3510):
