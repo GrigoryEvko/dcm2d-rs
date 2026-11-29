@@ -15,7 +15,7 @@ use super::System;
 use super::nodes::DNode;
 use crate::branch::jbe;
 use crate::construct::geometry::BondGeometry;
-use crate::measure::correct_points::{PointTolerances, correct_dimension_points};
+use crate::measure::correct_points::{PointTolerances, correct_dimension_points, failed_dimension_points};
 use crate::measure::dimension_points::HelpVector;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::VALUE_ARGUMENT;
@@ -30,14 +30,16 @@ pub fn has_help_vector(kind: GeometryKind) -> bool {
 }
 
 impl<F: Application> System<F> {
-    /// The help vector path of `DCM2_dm_update_help_points(g1, g2, data, +244, true, a2)` (0x395280) for the d node
+    /// The help vector path of `DCM2_dm_update_help_points(g1, g2, data, +244, a1, a2)` (0x395280) for the d node
     /// `d`, with `available` the result of `DCM2_dimension_data::help_point_available` (0x386220) for g1 and g2. The
     /// flag 0x40 of the data byte +122 is clear. O(1): at most seven calls of `find_help_points`.
     ///
     /// 1. v1 and v2 are new help vectors of g1 and g2 (`DCM2_help_point(g, unmapped)`, 0x61c740). The unmapped byte
     ///    has an effect only on a help parameter.
-    /// 2. [`correct_dimension_points`] with the target `a2` and the tolerances of the satisfied test (L and the linear
-    ///    accuracy of the g2 globals) writes v1 and v2.
+    /// 2. With a1 = `false` (a d node that is not solved): [`failed_dimension_points`] writes v1 and v2. A result 0
+    ///    changes nothing (the label 10), and another result goes to step 3.
+    ///    With a1 = `true`: [`correct_dimension_points`] with the target `a2` and the tolerances of the satisfied test
+    ///    (L and the linear accuracy of the g2 globals) writes v1 and v2.
     /// 3. A result other than 0 goes to the label 6 of the decompiled text. For end 0, then end 1, if the end is
     ///    available: `unlock_for_compute` (0x386470) writes 0 into +32 of the help object. Then
     ///    `DCM2_dim_end::set_help_point` (0x389850) acts if +28 and +32 of the help object are not 1: slot 28 of the
@@ -56,8 +58,8 @@ impl<F: Application> System<F> {
     /// - For the result 0 of [`correct_dimension_points`]: `DCM2_get_improved_dimension_points` (0x38ed50) and the
     ///   `pgm_frustum_pointer` reads at 0x3953ec (task G.7).
     /// - For an available end with no help vector (task G.7).
-    /// - For the panics of [`correct_dimension_points`].
-    pub(crate) fn update_vector_help_points(&mut self, d: Id<DNode>, available: [bool; 2], a2: f64) {
+    /// - For the panics of [`correct_dimension_points`] and [`failed_dimension_points`].
+    pub(crate) fn update_vector_help_points(&mut self, d: Id<DNode>, available: [bool; 2], a1: bool, a2: f64) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         assert!(
@@ -85,14 +87,33 @@ impl<F: Application> System<F> {
             })
         };
         let (mut v1, mut v2) = (new(&bg1), new(&bg2));
+        if !a1 {
+            // The label 10 of the decompiled text: a result 0 changes no help point.
+            if failed_dimension_points(&bg1, &bg2, &data, root, &mut v1, &mut v2, &view, tol) == 0 {
+                return;
+            }
+            self.set_vector_help_points(d, available, [v1, v2]);
+            return;
+        }
         let result = correct_dimension_points(&bg1, &bg2, &data, root, a2, &mut v1, &mut v2, &view, tol);
         assert!(
             result != 0,
             "DCM2_get_improved_dimension_points in DCM2_dm_update_help_points (0x395280) of the help vectors comes \
              with task G.7"
         );
-        let state = view.state;
-        let points = [v1, v2].map(|v| v.vector(state, true));
+        self.set_vector_help_points(d, available, [v1, v2]);
+    }
+
+    /// The label 6 of `DCM2_dm_update_help_points` (0x395280) for two help vectors: for end 0, then end 1, if the end
+    /// is available, `unlock_for_compute` (0x386470) and `DCM2_dim_end::set_help_point` (0x389850) with `vector(true)`
+    /// of the help vector of the end. Refer to [`Self::update_vector_help_points`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an available end with no help vector (task G.7).
+    fn set_vector_help_points(&mut self, d: Id<DNode>, available: [bool; 2], help: [HelpVector; 2]) {
+        let state = self.globals.apply_state;
+        let points = help.map(|v| v.vector(state, true));
         for (i, point) in points.into_iter().enumerate() {
             if !available[i] {
                 continue;

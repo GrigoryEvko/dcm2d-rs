@@ -340,6 +340,89 @@ pub fn get_improved_dimension_points(
     1
 }
 
+/// The dimension points of a constraint that is not solved: `failed_dimension_points(g1, g2, data, root, h1, h2)`
+/// (0x38fd90), from `DCM2_dm_update_help_points` (0x395280) with a5 = `false`. The function writes h1 and h2 and
+/// gives 0 for a failure, else 1 or 3. O(1): at most 7 calls of [`find_help_points`].
+///
+/// 1. If the manager globals byte +32 of g1 is set (0 in the port), or the two ends have no radius (the type bits
+///    0x404), the result is [`get_dimension_points_with_tolerances`] (0x38dea0).
+/// 2. T1 and T2 are `transform_from_start` (0x5b4a80) of g1 and g2: with the manager globals byte +33 clear, a copy
+///    of the slot of the state. `DCM2_save_geometry_transforms` keeps the slots, and slot 38 of each geometry
+///    (`apply_transform(set_inverse(T, E), false)`) moves it to its start position. The port moves two copies.
+/// 3. r = [`get_dimension_points_with_tolerances`] of the moved geometries. A result 0 gives 0.
+/// 4. v1 and v2 are new help points with `vector(true)` of h1 and h2 (slot 9 of a help vector is true). If r is not
+///    3, [`find_help_points`] of the moved geometries with the cases 1 to 7 stops at the first result 3. Then h1 and
+///    h2 get `vector(true)` of v1 and v2, and r counts as 3.
+/// 5. The geometries go back to their slots. If T1 and T2 are the identity to E and Lg (`am_i_identity`), the result
+///    is 3 if r counts as 3, else 1.
+/// 6. Else h1 gets `apply(T1, vector(true), E)` and h2 gets `apply(T2, …)`, and the result is
+///    [`get_dimension_points_with_tolerances`] of g1 and g2, with 1 for a result 2.
+///
+/// E is the double +104 of the manager globals ([`ViewContext::epsilon`]), and Lg is `tol.accuracy`.
+///
+/// Measured with `gdb` (a breakpoint on 0x38fd90, then `finish`, and the base vectors +64 of the help vectors at +16
+/// of h1 and h2) in the generated models of the profile `cad` with the seeds 244, 4929, and 12935: a point and a
+/// circle with the root 79. The result 3 and the bits of h1 and h2 agree with the port in each of the 14 compared calls, for
+/// example h2 = `0x3ff9abef95136776 0x3ffbc7af4f46d8fc` in 244.
+///
+/// # Panics
+///
+/// For a transform with a scale: `DCM2_transform_2d::set_inverse` (0xb17a40) of a scale is not measured against
+/// [`Transform2d::inverse`](crate::model::transform::Transform2d::inverse) (task B.3). Also for the panics of
+/// [`get_dimension_points_with_tolerances`] and [`find_help_points`].
+#[allow(clippy::too_many_arguments)]
+pub fn failed_dimension_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    h1: &mut HelpVector,
+    h2: &mut HelpVector,
+    view: &ViewContext,
+    tol: PointTolerances,
+) -> i32 {
+    use crate::model::transform::Scale;
+    if !(has_radius(g1) || has_radius(g2)) {
+        return get_dimension_points_with_tolerances(g1, g2, data, root, h1, h2, view, tol);
+    }
+    let state = view.state;
+    let from_start = [g1, g2].map(|g| g.slots.slots[state.slot()]);
+    assert!(
+        from_start.iter().all(|t| t.scale == Scale::Identity),
+        "DCM2_transform_2d::set_inverse (0xb17a40) of a scale in failed_dimension_points (0x38fd90) comes with task \
+         B.3"
+    );
+    let (mut s1, mut s2) = (*g1, *g2);
+    s1.apply_transform(&from_start[0].inverse(view.epsilon), view);
+    s2.apply_transform(&from_start[1].inverse(view.epsilon), view);
+    let r = get_dimension_points_with_tolerances(&s1, &s2, data, root, h1, h2, view, tol);
+    if r == 0 {
+        return 0;
+    }
+    let mut three = r == 3;
+    if !three {
+        let (mut v1, mut v2) = (HelpVector::default(), HelpVector::default());
+        v1.new_vector(h1.vector(state, true));
+        v2.new_vector(h2.vector(state, true));
+        if (1..8).any(|case| find_help_points(&s1, &s2, root, &mut v1, &mut v2, case, view, tol) == 3) {
+            h1.new_vector(v1.vector(state, true));
+            h2.new_vector(v2.vector(state, true));
+            three = true;
+        }
+    }
+    let identity = |t: &crate::model::transform::Transform2d| t.am_i_identity(view.epsilon, tol.accuracy);
+    if identity(&from_start[0]) && identity(&from_start[1]) {
+        return if three { 3 } else { 1 };
+    }
+    h1.new_vector(from_start[0].apply_with_tolerance(h1.vector(state, true), view.epsilon));
+    h2.new_vector(from_start[1].apply_with_tolerance(h2.vector(state, true), view.epsilon));
+    match get_dimension_points_with_tolerances(g1, g2, data, root, h1, h2, view, tol) {
+        0 => 0,
+        3 => 3,
+        _ => 1,
+    }
+}
+
 /// The distance of a constraint with a root other than 0 or a help point at an end: `DCM2_dm_distance(&m, g1, g2,
 /// data, root, correct, target, h1, h2, null, false)` (0x395570). g1 is the geometry of end 0 and g2 the geometry of
 /// end 1. The result is the flag of the original and m. O(1).
