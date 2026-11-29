@@ -43,6 +43,7 @@ pub mod equal_distance;
 mod equal_distance_cases;
 mod equal_distance_consistencies;
 mod equal_distance_implied;
+mod equal_distance_parallelogram;
 mod equal_distance_quadrilateral;
 pub mod equal_size;
 pub mod equations;

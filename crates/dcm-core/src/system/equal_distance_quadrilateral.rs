@@ -50,14 +50,16 @@ impl<F: Application> System<F> {
     /// 2. v24 and v23 are the lines through v4 and v8 and through v4 and v9, and v22 and v14 through v5 and v8 and
     ///    through v5 and v9. One of v24 and v23, and one of v22 and v14, must not be null.
     /// 3. With v24 and v14 not joined: if v24 and v14 are parallel (the parallel class) and
-    ///    `distances_block_paralellogram`, the rule goes to the next pair. Else [`Self::quadrilateral_case`] with the
-    ///    sides v24 and v14 ([`Self::quadrilateral_parallel`]).
-    /// 4. With v23 and v22 not joined, and not parallel or not `distances_block_paralellogram`:
-    ///    [`Self::quadrilateral_case`] with v9 and v8 in the opposite sequence and the sides v23 and v22.
+    ///    `distances_block_paralellogram(v4, v5, v8, v9, v26, v14, v25, v24)` ([`Self::distances_block_paralellogram`]),
+    ///    the rule goes to the next pair. Else [`Self::quadrilateral_case`] with the sides v24 and v14
+    ///    ([`Self::quadrilateral_parallel`]).
+    /// 4. With v23 and v22 not joined, and not parallel or not `distances_block_paralellogram(v4, v5, v9, v8, v26,
+    ///    v22, v25, v23)`: [`Self::quadrilateral_case`] with v9 and v8 in the opposite sequence and the sides v23 and
+    ///    v22.
     ///
     /// # Panics
     ///
-    /// At `distances_block_paralellogram` (0x8c7a10, task B.4), for an equal size with identicals, and as
+    /// For an equal size with identicals, and as [`Self::distances_block_paralellogram`] and
     /// [`Self::quadrilateral_parallel`].
     pub(crate) fn imply_ed_constraints_case_1(&mut self, p: Id<Partition>) -> bool {
         let list = self.partitions[p].system_dimensions;
@@ -134,17 +136,19 @@ impl<F: Application> System<F> {
         if let (Some(a), Some(b)) = (v24, v14)
             && !self.identity_joined(a, b)
         {
-            if self.same_parallel_class(a, b) {
-                not_ported_parallelogram();
+            // `jmp loc_8CAE28` (0x8cb24b): a blocked parallelogram goes to the next pair.
+            if self.same_parallel_class(a, b)
+                && self.distances_block_paralellogram([v4, v5, v8, v9], [q.l1, b, q.l2, a])
+            {
+                return made;
             }
             made |= self.quadrilateral_parallel(p, [v4, v5, v8, v9], q, [a, b]);
         }
         if let (Some(a), Some(b)) = (v23, v22)
             && !self.identity_joined(a, b)
+            && !(self.same_parallel_class(a, b)
+                && self.distances_block_paralellogram([v4, v5, v9, v8], [q.l1, b, q.l2, a]))
         {
-            if self.same_parallel_class(a, b) {
-                not_ported_parallelogram();
-            }
             made |= self.quadrilateral_parallel(p, [v4, v5, v9, v8], q, [a, b]);
         }
         made
@@ -279,11 +283,4 @@ impl<F: Application> System<F> {
         let class = self.g_nodes[a].classes[0];
         self.update_parallel_class(p, b, class);
     }
-}
-
-/// Stop at `distances_block_paralellogram` (0x8c7a10), which `imply_ed_constraints_case_1` calls for two parallel
-/// side lines. Its callees (`stack_coi_lines_and_original_point`, `one_distance`, `geoms_distanced`, and
-/// `lines_distanced`) are not ported.
-fn not_ported_parallelogram() -> ! {
-    panic!("distances_block_paralellogram (0x8c7a10) of imply_ed_constraints_case_1 comes with task B.4")
 }
