@@ -1037,8 +1037,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the patterns (type 81, task B.4), for a partner that is not a geometry and not a midpoint star (task B.4),
-    /// and for an end bond of a midpoint star (the form `false` of `midpoint_propagation_transform`, task B.4). A
+    /// For the patterns (type 81, task B.4), and for an end bond of a midpoint star (the form `false` of `midpoint_propagation_transform`, task B.4). A
     /// bond of the type 48 to a midpoint star uses [`Self::midpoint_propagation_transform`].
     pub fn rigid_set_g_compute(
         &mut self,
@@ -1087,14 +1086,10 @@ impl<F: Application> System<F> {
                 g.apply_transform(&p, &view);
             }
             p.compose_onto(t, view.angular, view.epsilon, false);
-        } else if self.d_nodes[d].rows <= 1 && prop && !b4 {
-            if self.geometry(partner).type_bit & NOT_GEOMETRY_BITS != 0 {
-                not_ported(
-                    "a_midstar_node of a partner that is not a geometry in DCM2_rigid_set_g_compute",
-                    0x2f_a020,
-                    "B.4",
-                );
-            }
+        } else if self.d_nodes[d].rows <= 1 && prop && !b4 && self.geometry(partner).type_bit & NOT_GEOMETRY_BITS == 0 {
+            // A partner that is not a geometry and not a midpoint star (slot 112 gives `false`, decompiled line 222)
+            // goes to LABEL_71: no propagation transform. The star partner of a SYMMETRY bond with 1 row after
+            // `split_angular` of an end line (the seed 5070, COMSOL) takes this path.
             // The equal parameter form occurs only for a node that is not a point, with bit 0x40 of d node +296 and a
             // partner of the alias 3. Its loop finds a bond with `an_internal_equal_parameter_value` (0x40caa0): a d node
             // with a helper object (+288) and the type 46. A d node of the slice has no helper object, thus the loop

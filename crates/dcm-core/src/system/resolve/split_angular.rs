@@ -193,7 +193,9 @@ impl<F: Application> System<F> {
     /// 1. The child (the constructor 0x35f0d0, `new_angular_g_node`).
     /// 2. The loop reads the active count n of the bond list one time, at its start. It walks the first n bonds from
     ///    the head, and reads the next bond before the move. A bond whose d node is an angle (slot 204,
-    ///    `angle(false)`) or of the type 73 goes to the child ([`Self::move_bond_to_g_node`]). A bond of the star
+    ///    `angle(false)`, `slot_204_angle`: also a star d node of a rigid star with the component 2) or of the
+    ///    type 73 goes to the child ([`Self::move_bond_to_g_node`]). Measured with `gdb` in the seed 5070 (COMSOL):
+    ///    the third split moves the AXIS_SYMMETRY bond of a star with the component 2 to the child. A bond of the star
     ///    types 40, 41, 42, and 64 with 2 rows (slot 64, `n_constraints`) gets slot 269 of its d node
     ///    (`prune_non_angle_component`, 0x9cb690, [`Self::prune_rigid_star_non_angle_component`]), then goes to the
     ///    child. The type 41 keeps the star of its d node (slot 288) before slot 269. A star bond with other rows
@@ -231,7 +233,7 @@ impl<F: Application> System<F> {
             next = self.bonds[h].links.next();
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind.0;
-            if self.d_angle(d) || kind == TYPE_73 {
+            if self.slot_204_angle(d) || kind == TYPE_73 {
                 self.move_bond_to_g_node(h, child);
                 continue;
             }
@@ -1010,6 +1012,33 @@ mod tests {
         assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(2));
         assert_eq!(s.star_third_node(star), child);
         assert_eq!(new_symmetry(&s), ([g[0], g[1], g[2]], 1, [1; 3]));
+    }
+
+    /// The star tests of `resolve_level` after the split of an axis: the old star keeps the angle (the component 2),
+    /// and the new star keeps the centre (the component 1).
+    #[test]
+    fn the_star_tests_of_resolve_level_read_the_components() {
+        let (mut s, g, old) = symmetric_lines();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let child = s.split_angular(main, g[2], unknown);
+        let list = s.partitions[main].system_dimensions;
+        let new = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .find_map(|d| (s.d_nodes[d].kind == ConstraintKind::SYMMETRIC).then(|| s.d_nodes[d].star))
+            .flatten()
+            .expect("the new star");
+        let [o1, ..] = s.star_d_nodes(old);
+        let [n1, n2, _] = s.star_d_nodes(new);
+        // Two SYMMETRY d nodes with no angle component give the level 0. A d node of the old star has the angle.
+        assert!(s.line_star_level(n1, n2));
+        assert!(!s.line_star_level(o1, n1));
+        // The old star has no centre: the negative of the parallel class of its axis, which is the child.
+        assert_eq!(s.star_axis_class(n1), 0);
+        assert_eq!(s.star_axis_class(o1), s.g_nodes[child].classes[0].wrapping_neg());
+        // A slot 204 angle: the star d node of the component 2 on a line.
+        assert!(s.slot_204_angle(o1));
+        assert!(!s.slot_204_angle(n1));
     }
 
     /// A star bond with a row count other than 2 stays on the line, with no new d node.
