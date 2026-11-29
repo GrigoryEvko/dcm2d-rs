@@ -89,9 +89,11 @@ pub enum ZeroRadius {
     Stop,
     /// The caller can give the answer on request
     Ask,
-    /// The root function needs the answer for the geometry that moves in the bond of this index of the solver: the
-    /// result of the root is not valid
-    Asked(usize),
+    /// The root function needs the answer for the geometry that moves in the bond of the first index of the solver:
+    /// the result of the root is not valid. The second value is the number of reads in the read log of the thread at
+    /// the ask (`construct::geometry::frustum_read_count`): the reads of a part child before that point occur
+    /// before the callback.
+    Asked(usize, usize),
     /// The answer of the frustum: `true` if the circle can have the radius zero
     Answer(bool),
 }

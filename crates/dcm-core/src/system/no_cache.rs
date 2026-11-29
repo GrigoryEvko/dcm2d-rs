@@ -18,7 +18,10 @@ use dcm_frustum::app::Application;
 use super::nodes::{FixedState, GNode};
 use super::type_classes::GComp;
 use super::{Partition, System};
-use crate::construct::geometry::{FrustumRead, record_frustum_read, take_frustum_reads};
+use crate::construct::dispatch::{GeometrySolver, ZeroRadius};
+use crate::construct::geometry::{
+    FrustumRead, frustum_read_count, frustum_reads_of, record_frustum_read, remove_frustum_reads, take_frustum_reads,
+};
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -86,6 +89,50 @@ impl<F: Application> System<F> {
     /// the last refresh, thus the application must not change a geometry during a solve.
     pub fn send_frustum_reads(&mut self) {
         self.app.send_frustum_reads();
+    }
+
+    /// Run the root function `run` on `solver`, with the answer of geometry slot 59 (`allow_zero_radius`) if the root
+    /// asks it, and the reads of a part child in the order of the original (refer to [`ZeroRadius`]). O(r) in the
+    /// reads.
+    ///
+    /// The original calls the root one time, and asks the frustum at the point of the ask. The port runs the root on
+    /// a copy with [`ZeroRadius::Ask`] first. If the copy asks, the reads of the copy before the ask stay in the read
+    /// log: they occur before the answer. The port removes the reads of the copy after the ask, gets the answer for
+    /// the geometry `moving(i)` of the bond `i` that asks, and runs the root again with the answer. The second run
+    /// reads the same values up to the ask, thus the port removes those reads of the second run.
+    ///
+    /// Found in the CAD model of the seed 979 (size 30): `DCM2_variable_circle_set_g_g_g_root` (0x9474c0) calls
+    /// `DCM2_r_cp_pp_l` one time, and the original reads the line with no cache three times.
+    ///
+    /// # Panics
+    ///
+    /// If the second run does not read the same values as the first run up to the ask.
+    pub(crate) fn run_asking_zero_radius<'a, R>(
+        &self,
+        solver: &mut GeometrySolver<'a>,
+        moving: impl FnOnce(usize) -> Id<GNode>,
+        run: impl Fn(&mut GeometrySolver<'a>) -> R,
+    ) -> R {
+        let start = frustum_read_count();
+        let mut first = solver.clone();
+        first.zero_radius = ZeroRadius::Ask;
+        let result = run(&mut first);
+        let ZeroRadius::Asked(i, asked) = first.zero_radius else {
+            *solver = first;
+            return result;
+        };
+        let _after_the_ask = remove_frustum_reads(asked..frustum_read_count());
+        let prefix = frustum_reads_of(start..asked);
+        solver.zero_radius = ZeroRadius::Answer(self.allow_zero_radius(moving(i)));
+        let base = frustum_read_count();
+        let result = run(solver);
+        let again = remove_frustum_reads(base..base + prefix.len());
+        assert!(
+            again == prefix,
+            "the second run of a root with the answer of allow_zero_radius (0x5b16d0) reads other values of a part \
+             child before the ask: task K.3"
+        );
+        result
     }
 
     /// The part children with no cache in the unknown list of `p`, from the head. O(n).

@@ -457,7 +457,7 @@ fn c_ppl_estimate_errors_int(k: i32, f: [Vec2; 3], u: Vec2, d: [f64; 3], l: f64,
 ///    direction u of `a3` again.
 ///
 /// With [`ZeroRadius::Ask`], the path of step 5 writes [`ZeroRadius::Asked`] with `moving`, the index of `a1` in the
-/// solver, and gives −1 at once.
+/// solver, and the length of the read log, and gives −1 at once.
 ///
 /// # Panics
 ///
@@ -645,8 +645,8 @@ fn pp_l_candidates(x: PpLInput, (zero_radius, moving): (&mut ZeroRadius, usize))
     if l > v18 {
         let allow = match *zero_radius {
             ZeroRadius::Answer(answer) => answer,
-            ZeroRadius::Ask | ZeroRadius::Asked(_) => {
-                *zero_radius = ZeroRadius::Asked(moving);
+            ZeroRadius::Ask | ZeroRadius::Asked(..) => {
+                *zero_radius = ZeroRadius::Asked(moving, crate::construct::geometry::frustum_read_count());
                 return None;
             }
             ZeroRadius::Stop => panic!(
@@ -854,7 +854,8 @@ mod tests {
         let mut a3 = centre;
         let mut zero = ZeroRadius::Ask;
         assert_eq!(r_cp_pp_l(&a1, &a2, &mut a3, (&mut zero, 1)), -1);
-        assert_eq!(zero, ZeroRadius::Asked(1));
+        // The geometries have a cache, thus the read log stays empty.
+        assert_eq!(zero, ZeroRadius::Asked(1, 0));
         for answer in [true, false] {
             let mut a3 = centre;
             let mut zero = ZeroRadius::Answer(answer);
