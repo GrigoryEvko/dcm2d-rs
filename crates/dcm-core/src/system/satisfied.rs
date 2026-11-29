@@ -223,10 +223,9 @@ impl<F: Application> System<F> {
                 for g in order {
                     self.record_line_reads(g, &[LineRead::Direction]);
                 }
-                let (d1, d2) = (
-                    g1.line_direction(&view, true, true),
-                    g2.line_direction(&view, true, true),
-                );
+                // Slot 172 (`direction(true, true)`): slot 52 of a line, slot 94 of a linear pattern (the internal
+                // PARALLEL of a pattern node, `passify_unusable_dimensions`).
+                let (d1, d2) = (g1.direction(&view), g2.direction(&view));
                 let m = if node.kind.0 == 4 {
                     d1.cross(d2).abs()
                 } else {
@@ -528,12 +527,8 @@ impl<F: Application> System<F> {
         for h in [h1, h2] {
             self.record_line_reads(self.bonds[h].g_node, &[LineRead::Direction]);
         }
-        let d1 = self
-            .quiet_geometry(self.bonds[h1].g_node)
-            .line_direction(&view, true, true);
-        let d2 = self
-            .quiet_geometry(self.bonds[h2].g_node)
-            .line_direction(&view, true, true);
+        let d1 = self.quiet_geometry(self.bonds[h1].g_node).direction(&view);
+        let d2 = self.quiet_geometry(self.bonds[h2].g_node).direction(&view);
         let a = self.globals.resolutions.angular;
         let r = node.circle_roots[1].wrapping_sub(1);
         let m;
@@ -562,26 +557,42 @@ impl<F: Application> System<F> {
 
     /// `DCM2_d_node::split_satisfied()` (0x40aa10): `true` if each end is identical to its split parent. O(1).
     ///
-    /// `DCM2_g_node_util::identical_to_split_parent` (0x608de0) gives `true` for a node with no split parent (slot
-    /// 48, `parent`). Slot 48 of an angular child is the base `DCM2_g_node::parent` (0x269a90): slot 3 of the object
-    /// +112 gives null (measured with `gdb` in `x2_comsol_model3`), thus the result is `true`. A position child has the
-    /// same slot 48, and its constructor (0x35f390) calls the g node constructor with the arguments of the angular child
-    /// of a line, thus the result is also `true` (interpretation, not measured).
-    ///
-    /// # Panics
-    ///
-    /// For an end with a parent ([`super::nodes::GNode::original`]) that is a radius child: the compare with the
-    /// parent comes with task S.3.
+    /// [`Self::identical_to_split_parent`] of g1, then of g2. If one of the two is `false`, the two calls run again
+    /// (for their reads), and the result is `false`.
     #[must_use]
     pub fn split_satisfied(&self, d: Id<DNode>) -> bool {
-        for g in self.satisfied_ends(d) {
-            let node = &self.g_nodes[g];
-            assert!(
-                !node.radius_child(),
-                "identical_to_split_parent (0x608de0) of a node with a parent comes with task S.3"
-            );
+        let [g1, g2] = self.satisfied_ends(d);
+        if self.identical_to_split_parent(g1) && self.identical_to_split_parent(g2) {
+            return true;
         }
-        true
+        // The second calls make the same reads again. Their results are not used.
+        let _ = (self.identical_to_split_parent(g1), self.identical_to_split_parent(g2));
+        false
+    }
+
+    /// `DCM2_g_node_util::identical_to_split_parent(g)` (0x608de0). O(1).
+    ///
+    /// With no parent (slot 48, [`Self::split_parent`]), the result is `true`. Slot 48 of an angular child, a radius
+    /// child, and a position child is the base `DCM2_g_node::parent` (0x269a90): slot 3 of the object +112. Their
+    /// constructors (0x35f0d0, 0x35f530, 0x35f390) call the g node constructor (0x5e4ee0) with the argument a10
+    /// false, thus +112 is a `DCM2_split_parent_data`, whose parent is null (measured with `gdb` for the angular
+    /// child in `x2_comsol_model3`). A split child of `make_split_child` gives its parent.
+    ///
+    /// With a parent P: if slot 113 (`angle_only`) of `g` or of P is true, `DCM2_geometries_parallel(g, P, L, A)`
+    /// (0x5c00e0). Else `DCM2_geometry::identical(g, P, L, A, false)` (0x5c35e0).
+    #[must_use]
+    pub fn identical_to_split_parent(&self, g: Id<GNode>) -> bool {
+        let Some(parent) = self.split_parent(g) else {
+            return true;
+        };
+        let view = self.bond_globals().view;
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let (a, b) = (self.bond_geometry(g), self.bond_geometry(parent));
+        if self.angle_only(g) || self.angle_only(parent) {
+            super::failure::rig::geometries_parallel(&a, &b, angular, &view)
+        } else {
+            crate::construct::identical::identical(&a, &b, linear, angular, false, &view)
+        }
     }
 
     /// Tell if the port measures slot 107 of an r node. O(1).

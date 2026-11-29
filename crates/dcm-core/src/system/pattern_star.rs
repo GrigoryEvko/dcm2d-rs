@@ -701,31 +701,25 @@ impl<F: Application> System<F> {
     /// The case 4 of `passify_unusable_dimensions` with `a3` (0x6305b0, decompiled lines 266 to 305) for the internal
     /// constraint of a pattern node. The d node does not change. O(1).
     ///
-    /// Slot 254 (`an_interp_d_node`) gives 0. If slot 107 (`satisfied(1, 0, 0)`, 0x40f150) is true, the two calls of
-    /// slot 276 with the graphs 2 and 0 follow. The measure with `gdb` of the two scenarios of the patterns gives
-    /// `satisfied` true and the states 4 and 4 (a free pattern node), thus no change.
+    /// Slot 254 (`an_interp_d_node`) gives 0. If slot 107 (`satisfied(1, 0, 0)`, 0x40f150, [`Self::d_node_satisfied`])
+    /// is false, the d node does not change (`LABEL_27`). Else the two calls of slot 276 with the graphs 2 and 0
+    /// follow. The measure with `gdb` of the two scenarios of the patterns gives `satisfied` true and the states 4 and
+    /// 4 (a free pattern node), thus no change.
     ///
-    /// The port reads `satisfied` only for the measured case: the PARALLEL of a linear pattern and its line with the
-    /// same direction, and the CONCENTRIC of a circular pattern and its point at the same centre.
+    /// `satisfied` of the internal PARALLEL measures |d(g) × d(r)| with slot 172 (`direction(true, true)`) of the
+    /// linear pattern (its axis) and of the line, and then compares A with it. The internal CONCENTRIC measures
+    /// |c(r) − c(g)| with slot 169 (`value(true)`) of the point and of the circular pattern (its centre, slot 95), and
+    /// then compares L with it. Slot 152 (`a_circular_conic`) of the two ends is 0.
     ///
     /// # Panics
     ///
-    /// For each other case: the type 4 and the type 2 of `satisfied` with a pattern geometry are not read (task B.4),
-    /// and the graph 2 of a node that is not free is task L.3.
+    /// The graph 2 of a node that is not free is task L.3. Also for the panics of [`Self::d_node_satisfied`].
     pub fn passify_pattern_internal(&self, d: Id<DNode>) {
-        let [h1, h2] = self.d_nodes[d].bonds;
-        let (g, reference) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-        let view = self.bond_globals().view;
-        let same = if self.d_nodes[d].kind == ConstraintKind::PARALLEL {
-            let u = self.bond_geometry(g).pattern_direction(&view, true, true);
-            u == self.bond_geometry(reference).direction(&view)
-        } else {
-            self.pattern_centre(g) == self.bond_geometry(reference).value(&view)
-        };
-        assert!(
-            same,
-            "satisfied (0x40f150) of the internal constraint of a pattern node that is not exact comes with task B.4"
-        );
+        let [h1, _] = self.d_nodes[d].bonds;
+        let g = self.bonds[h1].g_node;
+        if !self.d_node_satisfied(d) {
+            return;
+        }
         let node = &self.g_nodes[g];
         assert!(
             node.flags & 0x800_0000 == 0 && node.flags_492 & 8 == 0 && node.fixed == super::nodes::FixedState::FREE,
@@ -1098,6 +1092,28 @@ mod tests {
         assert_eq!(s.level_pattern_star_partner(g[1], d1), 4, "no bias: a tie");
         s.g_nodes[g[1]].active_bias = Some((2, 0.0));
         assert_eq!(s.level_pattern_star_partner(g[1], d1), 3, "the partner comes first");
+    }
+
+    #[test]
+    fn an_internal_parallel_that_is_not_satisfied_does_not_change() {
+        let (mut s, g, _) = patterned();
+        let main = s.main;
+        s.initialise_g_node(main, g[3]);
+        let system = s.partitions[main].system_dimensions;
+        let d = s.d_lists[system].head().expect("the internal PARALLEL");
+        assert!(s.d_node_satisfied(d), "the axis is the direction of the line");
+        assert!(!s.failing_bond_constraints(g[3]));
+        if let Some(data) = &mut s.geometry_mut(g[3]).pattern {
+            data.axis = d3u::geom::Vec2::new(0.6, 0.8);
+        }
+        assert!(!s.d_node_satisfied(d), "|u × d| is 0.8");
+        assert!(
+            s.failing_bond_constraints(g[3]),
+            "the internal PARALLEL is an active bond"
+        );
+        // A node that is not free stops only after a satisfied test.
+        s.g_nodes[g[3]].flags |= 0x800_0000;
+        s.passify_pattern_internal(d);
     }
 
     /// Make the pattern star of the system of [`patterned`] and return its first star d node.

@@ -226,13 +226,11 @@ impl<F: Application> System<F> {
     ///    `false`.
     /// 4. `the_internal_compute_method(args byte 1, null)`: [`TStatus::Failed`] gives `false`.
     /// 5. Slot 186 (`restore_graph`), then the transform of the geometry (`DCM2_geometry::transform`, 0x5b4480).
-    ///    With the incremental byte (2) and a transform that is not an offset identity, `mark_incremental`.
+    ///    With the incremental byte (2) and a transform that is not an offset identity (with the relative resolution
+    ///    of the manager globals +104 and the angular resolution), [`Self::mark_incremental`]: a pattern node is not a
+    ///    parametric curve or a set, thus only its bit 0 of +488 changes.
     ///
     /// The function writes no t status, and the byte 3 (`status_only`) has no effect.
-    ///
-    /// # Panics
-    ///
-    /// For `mark_incremental` (task K.5).
     pub(crate) fn pattern_node_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         use crate::model::status::TStatus;
         let node = &self.g_nodes[g];
@@ -252,10 +250,9 @@ impl<F: Application> System<F> {
                 .geometry(g)
                 .slots
                 .read(self.globals.apply_state, r.angular, r.relative);
-            assert!(
-                t.am_i_offset_identity(r.relative, r.angular),
-                "mark_incremental of a pattern node (0x79def0) comes with task K.5"
-            );
+            if !t.am_i_offset_identity(r.relative, r.angular) {
+                self.mark_incremental(g);
+            }
         }
         true
     }

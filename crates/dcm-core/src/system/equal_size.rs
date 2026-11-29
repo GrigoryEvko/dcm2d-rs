@@ -190,15 +190,15 @@ impl<F: Application> System<F> {
     ///
     /// 1. A node for which slot 94 (`unmovable`) is true, or with a root that is not −1 and a status that is not 11,
     ///    gives `true` with no change.
-    /// 2. With the byte +560 clear: slot 367 ([`Self::equal_dist_compute_size`]). A failure with the root −1 is a
-    ///    success.
+    /// 2. With the byte +560 clear: with the incremental byte (2), [`Self::mark_incremental`] (an equal size is not a
+    ///    parametric curve or a set, thus only its bit 0 of +488 changes). Then slot 367
+    ///    ([`Self::equal_dist_compute_size`]). A failure with the root −1 (read after slot 367) is a success.
     /// 3. Slot 186 (`DCM2_equal_size::restore_graph`, 0x480320) is the base, thus a node with the status 11 gets slot
     ///    29 (`set_status(13, 0)`).
     ///
     /// # Panics
     ///
-    /// For the byte +560 (the x2d workflow or the localised solve, task K.5), and for an incremental compute
-    /// (`mark_incremental`, task B.4).
+    /// For the byte +560 (the x2d workflow or the localised solve, task K.5).
     pub fn equal_scalar_compute(&mut self, g: Id<GNode>, args: &crate::compute::ComputeArgs) -> bool {
         let root = self.g_nodes[g].root_number;
         if self.unmovable(g) || (root != -1 && self.s_status(g) != RESOLVED) {
@@ -208,11 +208,11 @@ impl<F: Application> System<F> {
             !self.equal_size(g).scalar_size,
             "the byte +560 of DCM2_equal_scalar::compute (0x4826d0) comes with task K.5"
         );
-        assert!(
-            !args.incremental,
-            "mark_incremental in DCM2_equal_scalar::compute (0x4826d0) comes with task B.4"
-        );
-        let ok = self.equal_dist_compute_size(g) || root == -1;
+        if args.incremental {
+            self.mark_incremental(g);
+        }
+        // The original reads the root number again after slot 367.
+        let ok = self.equal_dist_compute_size(g) || self.g_nodes[g].root_number == -1;
         if self.s_status(g) == RESOLVED {
             self.set_g_status(g, COMPUTED);
         }
