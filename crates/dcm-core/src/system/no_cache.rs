@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
     }
 
     /// The part children with no cache in the unknown list of `p`, from the head. O(n).
-    pub(super) fn no_cache_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
+    fn no_cache_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
         nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
             .into_iter()
             .filter(|&g| self.geometry(g).frustum_reads)
@@ -264,14 +264,6 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Make sure that a part child is a fixed line: the shape that the probe measures.
-    pub(super) fn assert_fixed_line(&self, g: Id<GNode>, function: &str) {
-        assert!(
-            self.geometry(g).kind == GeometryKind::LINE && self.g_nodes[g].fixed == FixedState::FIXED,
-            "the reads of {function} for a part child that is not a fixed line: task K.3"
-        );
-    }
-
     /// Make sure that the read log of this thread is empty at the start of a public call. O(1).
     ///
     /// # Panics
@@ -403,11 +395,13 @@ mod tests {
     fn the_prune_reads_of_a_part_child_follow_the_probe() {
         let (mut s, p1, p2, _) = shared_line();
         s.type_class_reads(p1);
-        s.effectively_fixed_reads(p1, true);
+        s.new_effectively_fixed(p1);
+        assert!(s.effectively_fixed_process(p1), "the first round gives an update");
         assert!(!s.imply_constraints_to_pseudo_fixed_lines(p1));
         // The line in P2 has a cache: no callback.
         s.type_class_reads(p2);
-        s.effectively_fixed_reads(p2, true);
+        s.new_effectively_fixed(p2);
+        let _ = s.effectively_fixed_process(p2);
         assert!(!s.imply_constraints_to_pseudo_fixed_lines(p2));
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
@@ -438,11 +432,12 @@ mod tests {
     #[test]
     fn a_pass_after_a_start_again_reads_only_the_second_round() {
         let (mut s, p1, _, _) = shared_line();
-        s.effectively_fixed_reads(p1, true);
+        s.new_effectively_fixed(p1);
+        let _ = s.effectively_fixed_process(p1);
         s.send_frustum_reads();
         s.app.take_log();
-        // The fixed infos of the first call stay in the partition.
-        s.effectively_fixed_reads(p1, false);
+        // The fixed infos of the first call stay in the object of the partition.
+        assert!(!s.effectively_fixed_process(p1));
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(s.app.take_log(), [d, d, p, d]);
@@ -463,10 +458,11 @@ mod tests {
         let list = s.partitions[p1].system_dimensions;
         let d = s.make_unpruned_constraint(child, x, ConstraintKind::COINCIDENT, list);
         assert_eq!(s.d_nodes[d].flags & 1, 1, "an identity d node");
-        assert_eq!(s.identical_stack(child), [child, x]);
+        assert_eq!(s.ctf_stack_identicals(child), [child, x]);
         s.send_frustum_reads();
         s.app.take_log();
-        s.effectively_fixed_reads(p1, true);
+        s.new_effectively_fixed(p1);
+        let _ = s.effectively_fixed_process(p1);
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(
