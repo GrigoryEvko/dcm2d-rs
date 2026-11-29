@@ -19,6 +19,7 @@ use d3u::geom::Vec2;
 use super::bond::BondGlobals;
 use super::ellipse::{help_point_available_at, plain_end_help_point};
 use super::geometry::{BondGeometry, ViewContext};
+use crate::branch::jbe;
 use crate::measure::dimension_points::HelpVector;
 use crate::model::dimension::DimensionData;
 use crate::model::help_parameter::{HelpParameter, ParametricLimits};
@@ -40,6 +41,31 @@ pub struct SplineRef<'a> {
     pub curve: &'a BsCurve,
     /// The parametric limits (slot 66)
     pub limits: ParametricLimits,
+    /// The periodic flag of the "app-spl" (byte +216 of the `DCM2_spl_2d` at +520)
+    pub periodic: bool,
+    /// The scalability (+1224, `DCM2_spline::set_scalability`, 0x5dd440): 2 and 3 are `UNI_SCALABLE` and
+    /// `BI_SCALABLE`
+    pub scalability: i32,
+    /// The byte "use best code" of the manager globals (+19), which the spline reads through its pointer +16
+    pub best_code: bool,
+    /// L, the linear resolution of the manager globals (+88), which the "app-spl" reads through its pointer +208
+    pub linear: f64,
+}
+
+impl<'a> SplineRef<'a> {
+    /// A reference to a spline that is not periodic, not scalable, with the byte "use best code" clear and the
+    /// default linear resolution 1e-8. O(1).
+    #[must_use]
+    pub const fn new(curve: &'a BsCurve, limits: ParametricLimits) -> Self {
+        Self {
+            curve,
+            limits,
+            periodic: false,
+            scalability: 0,
+            best_code: false,
+            linear: 1.0e-8,
+        }
+    }
 }
 
 impl PartialEq for SplineRef<'_> {
@@ -147,6 +173,121 @@ impl<'a> BondGeometry<'a> {
             second: v(2),
         }
     }
+
+    /// The direction of the frame of a spline: slot 65, `DCM2_spline::parametric_direction(transformed, normalise)`
+    /// (0x5dddb0). Slot 172 (`direction(true, true)`) of a spline calls it. O(p²) in the degree.
+    ///
+    /// The curve is the "app-spl" (+520), because the pointer +1384 is null (refer to `System::spline_point`). The
+    /// steps:
+    ///
+    /// 1. With the byte "use best code" (manager globals +19): `DCM2_spl_2d::parametric_direction(null)` (refer to
+    ///    [`spline_2d_direction`]), the rotation of the present state with `transformed` and a state other than 0,
+    ///    and `D3U_vec2::normalise` with `normalise`.
+    /// 2. Else, the scalabilities 2 and 3 give the scale direction with the rotation.
+    /// 3. Else, the direction of an open curve (end − start) gets `D3U_vec2::normalise` also without `normalise`. Then,
+    ///    with `transformed` and a state other than 0, the rotation applies.
+    /// 4. Else (a closed curve), with `transformed` the direction comes from a copy of the spline with the transformed
+    ///    control points (`DCM2_spl_2d(spline, "for parametric_dir")`, 0x9868a0). Then `normalise` applies.
+    ///
+    /// # Panics
+    ///
+    /// For a copy of a spline (`DCM2_copy_parametric::parametric_direction`, 0x5d28b0), for the scalabilities 2 and 3
+    /// (the port does not keep the scale direction +688), for the copy of step 4 with a transform that is not exactly
+    /// the identity, and for the panics of [`spline_2d_direction`]. All are task B.3.
+    #[must_use]
+    pub fn spline_direction(&self, ctx: &ViewContext, transformed: bool, normalise: bool) -> Vec2 {
+        assert!(
+            !self.copy,
+            "DCM2_copy_parametric::parametric_direction (0x5d28b0) of a copy of a spline comes with task B.3"
+        );
+        let spline = self.spline_curve();
+        let rotates = transformed && ctx.state.0 != 0;
+        if spline.best_code {
+            let (mut d, _) = spline_2d_direction(spline);
+            if rotates {
+                d = self.apply_rotation_to(d, ctx);
+            }
+            return if normalise { d.normalised() } else { d };
+        }
+        assert!(
+            !matches!(spline.scalability, 2 | 3),
+            "the scale direction (+688) of the scalability {} in DCM2_spline::parametric_direction (0x5dddb0) comes \
+             with task B.3",
+            spline.scalability
+        );
+        let (d, open) = spline_2d_direction(spline);
+        if open {
+            let d = d.normalised();
+            return if rotates { self.apply_rotation_to(d, ctx) } else { d };
+        }
+        if transformed {
+            // The copy reads the control points with slot 142 (`transformed` true). An exact identity gives the
+            // same control points, thus the same direction.
+            let t = self.transform(ctx);
+            let identity = t.c == 1.0
+                && t.s == 0.0
+                && t.offset_1 == 0.0
+                && t.offset_2 == 0.0
+                && t.tx == 0.0
+                && t.ty == 0.0
+                && t.scale.kind() == 0;
+            assert!(
+                ctx.state.0 == 0 || identity,
+                "the copy \"for parametric_dir\" (0x9868a0) of a closed spline with a transform in \
+                 DCM2_spline::parametric_direction (0x5dddb0) comes with task B.3"
+            );
+        }
+        if normalise { d.normalised() } else { d }
+    }
+}
+
+/// `DCM2_spl_2d::parametric_direction(bool *open)` (0x9863c0) of the "app-spl": the direction and the flag `open`.
+/// O(p²) in the degree.
+///
+/// For a curve that is not periodic, the code evaluates the start (`DCM2_bs2_curve::start`, 0x2c7d90, the knot p) and
+/// the end (0x2c7de0, the knot n − p − 1). A parameter with the side −1 gives the span of `span_index` with
+/// [`Side::Lower`], and the sums of the evaluator (0x2c7510) add the products from the left to the right, as
+/// [`BsCurve::evaluate`] does. If |end − start| is more than L (`comisd` with `jbe`, thus a NaN gives a closed
+/// curve), the result is end − start and `open` is true. Else the result is P1 − start, with P1 the second control
+/// point (the array +384 of the application points), and `open` is false.
+///
+/// # Panics
+///
+/// For the scalabilities 2 and 3 of the "app-spl" (+704, the scale direction +688), for a periodic spline (P1 − P0),
+/// for a rational curve (the points +384 are the points of the application, not w x and w y), and for the panics of
+/// [`BsCurve::evaluate`]. All are task B.3.
+#[must_use]
+pub fn spline_2d_direction(spline: SplineRef<'_>) -> (Vec2, bool) {
+    assert!(
+        !matches!(spline.scalability, 2 | 3),
+        "the scale direction (+688) of the scalability {} in DCM2_spl_2d::parametric_direction (0x9863c0) comes with \
+         task B.3",
+        spline.scalability
+    );
+    assert!(
+        !spline.periodic,
+        "DCM2_spl_2d::parametric_direction (0x9863c0) of a periodic spline comes with task B.3"
+    );
+    let curve = spline.curve;
+    let p = curve.degree;
+    let at = |t: f64| {
+        let s = curve.span_index(t, Side::Lower);
+        let [x, y] = curve.evaluate(s, t, 0)[0];
+        Vec2::new(x, y)
+    };
+    let start = at(curve.knots[p]);
+    let end = at(curve.knots[curve.knots.len() - p - 1]);
+    let d = end - start;
+    if !jbe(d.length(), spline.linear) {
+        return (d, true);
+    }
+    let [x, y, w] = curve.points[1];
+    assert!(
+        w == 1.0,
+        "the control point +384 of a rational spline in DCM2_spl_2d::parametric_direction (0x9863c0) comes with task \
+         B.3"
+    );
+    (Vec2::new(x, y) - start, false)
 }
 
 /// `DCM2_spline::smooth_evaluator(t, P, D1, D2, …, true)` (0x5dc1f0) of the spline `curve` with the transform of
@@ -1196,7 +1337,7 @@ mod tests {
     /// A spline geometry that borrows `curve`, with the limits [0, 1].
     fn spline(curve: &BsCurve) -> BondGeometry<'_> {
         BondGeometry {
-            spline: Some(SplineRef { curve, limits: UNIT }),
+            spline: Some(SplineRef::new(curve, UNIT)),
             ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
         }
     }
@@ -1468,12 +1609,40 @@ mod tests {
         assert_eq!(cubic(), cubic());
         assert_ne!(cubic(), spline(&copy));
         let wide = ParametricLimits { hi: 2.0, ..UNIT };
-        assert_ne!(
-            cubic().spline,
-            Some(SplineRef {
-                curve: &CUBIC,
-                limits: wide
-            })
+        assert_ne!(cubic().spline, Some(SplineRef::new(&CUBIC, wide)));
+    }
+
+    #[test]
+    fn the_direction_of_an_open_spline_is_the_unit_chord() {
+        let view = globals().view;
+        // The clamped cubic goes from (0, 0) to (4, 0).
+        assert_eq!(cubic().spline_direction(&view, true, false), Vec2::new(1.0, 0.0));
+        assert_eq!(cubic().direction(&view), Vec2::new(1.0, 0.0));
+    }
+
+    #[test]
+    fn the_direction_of_a_closed_spline_goes_to_the_second_control_point() {
+        let closed = BsCurve::new(
+            3,
+            vec![0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0],
+            vec![[0.0, 0.0, 1.0], [1.0, 2.0, 1.0], [3.0, 2.0, 1.0], [0.0, 0.0, 1.0]],
         );
+        let g = spline(&closed);
+        let view = globals().view;
+        assert_eq!(g.spline_direction(&view, true, false), Vec2::new(1.0, 2.0));
+        assert_eq!(g.spline_direction(&view, true, true), Vec2::new(1.0, 2.0).normalised());
+    }
+
+    #[test]
+    #[should_panic(expected = "the scale direction (+688) of the scalability 2")]
+    fn the_direction_of_a_scalable_spline_stops() {
+        let g = BondGeometry {
+            spline: Some(SplineRef {
+                scalability: 2,
+                ..SplineRef::new(&CUBIC, UNIT)
+            }),
+            ..cubic()
+        };
+        let _ = g.spline_direction(&globals().view, true, true);
     }
 }

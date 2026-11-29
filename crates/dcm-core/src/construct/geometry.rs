@@ -388,12 +388,13 @@ impl BondGeometry<'_> {
 
     /// The direction in the present view: slot 172, `direction(true, true)` (`DCM2_geometry::direction`, 0x5b0bd0).
     ///
-    /// A line gives slot 52 with `(true, true)`, and a linear pattern slot 94 with `(true, true)`. A point and a circle
-    /// give (0.0, 0.0).
+    /// A line gives slot 52 with `(true, true)`, and a linear pattern slot 94 with `(true, true)`. An ellipse gives slot
+    /// 56 and a spline slot 65 ([`Self::spline_direction`]), each with `(true, true)`. A point and a circle give
+    /// (0.0, 0.0).
     ///
     /// # Panics
     ///
-    /// For a type other than a point, a line, or a circle (the curves come with task B.3).
+    /// For the other curves (task B.3), and for the panics of the slots.
     #[must_use]
     pub fn direction(&self, ctx: &ViewContext) -> Vec2 {
         match self.kind {
@@ -401,6 +402,8 @@ impl BondGeometry<'_> {
             GeometryKind::LINEAR_PATTERN => self.pattern_direction(ctx, true, true),
             // `DCM2_ellipse::direction` (0x43ed80) is slot 56 with `(true, true)`.
             GeometryKind::ELLIPSE => self.ellipse_direction(ctx, true, true),
+            // `DCM2_parametric::direction` (0x76d2e0) is slot 65 with `(true, true)`.
+            GeometryKind::SPLINE => self.spline_direction(ctx, true, true),
             GeometryKind::POINT | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => Vec2::ZERO,
             kind => panic!("the direction (slot 172) of a geometry of type {kind} comes with task B.3"),
         }
@@ -549,7 +552,7 @@ mod tests {
             hi: 1.0,
         };
         let g = BondGeometry {
-            spline: Some(super::super::spline_root::SplineRef { curve: &curve, limits }),
+            spline: Some(super::super::spline_root::SplineRef::new(&curve, limits)),
             ..BondGeometry::new(GeometryKind::SPLINE, GeometryValue::Spline)
         };
         let _ = g.detached("the read", 0x5b_0f50, "B.3");
