@@ -16,8 +16,8 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::dependants::{LcVisitor, NO_LC_BOND};
-use super::{LastChance, not_ported};
+use super::LastChance;
+use super::dependants::{LcCf, LcVisitor, NO_LC_BOND};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::System;
@@ -114,6 +114,14 @@ impl LcVisitor for GetDepWalk<'_> {
     /// equal size (`defining_equal_size`, 0xb864e0)
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
         !s.lc_defining_equal_size(d)
+    }
+    /// `DCM2_lc_dep_data::variable_v_hit` (0x67d310, `mov eax, 1`)
+    fn variable_v_hit<F: Application>(&mut self, _s: &System<F>, _d: Id<DNode>, _v: Id<GNode>) -> bool {
+        true
+    }
+    /// `DCM2_lc_dep_data::v_hit` (0x67d320, `mov eax, 1`)
+    fn v_hit<F: Application>(&mut self, _s: &System<F>, _v: Id<GNode>, _cf: LcCf) -> bool {
+        true
     }
 }
 
@@ -213,27 +221,21 @@ impl<F: Application> System<F> {
     ///    inequality variable gives `true`. Else `direction_irrelevant(h, C, false)` gives `true`, or the direction −1
     ///    of `d_towards_this` gives `true`.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (the inequality variable test), and for a d node of a class that is not measured
-    /// (task N.6, part b).
+    /// The port has no inequality e node (`add_e` stops at the types 2 and 4), thus `inequality_variable` (0xb7e380)
+    /// gives `false`. The function reads the slots 82 and 106 of the d node, which are the base functions for each
+    /// class except the renormalised d node (read from the vtables of the file).
     fn lg_d_hit(&self, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let variable = self.v_variable_g(VNode::D(d)).is_some();
-        if variable {
-            not_ported(
-                "d_hit of DCM2_lc_dep_data of a d node with a variable",
-                0x67_5b20,
-                "N.6 (part b)",
-            );
+        if variable && self.bonds[h].passive == self.bonds[pair].passive {
+            return true;
         }
         let (this, other) = (self.bonds[h].g_node, self.bonds[pair].g_node);
         let replaced = matches!(self.d_nodes[d].directed_class, Some(DirectedClass::Original { .. }));
         if self.g_nodes[this].flags & NO_LC_BOND != 0 || self.g_nodes[other].flags & NO_LC_BOND != 0 || replaced {
             return false;
         }
-        self.lc_d_walk_class(d, "d_hit of DCM2_lc_dep_data of a d node class", 0x67_5b20);
         if self.d_directed(d) {
             return true;
         }

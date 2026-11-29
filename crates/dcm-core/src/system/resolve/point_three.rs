@@ -449,19 +449,23 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse (0x2fb8f0, task B.3) and a variable circle (0x2fbad0, task G.7): no scenario has one.
+    /// For an ellipse (0x2fb8f0, task B.3), and as [`Self::variable_circle_set_g_g_g_compute`] (with the node of
+    /// `h1`, `prop`, and no star set).
     pub fn g_g_g_g_compute(&mut self, h: [Id<Bond>; 3], prop: bool) -> TStatus {
-        let _ = prop;
         let n = self.bonds[h[0]].g_node;
-        match self.geometry(n).kind.0 {
-            0 => {}
+        let circle = match self.geometry(n).kind.0 {
+            0 => false,
             3 => not_in_slice("DCM2_ellipse_set_g_g_g_compute", 0x2f_b8f0, "B.3"),
-            2 | 12 => not_in_slice("DCM2_variable_circle_set_g_g_g_compute", 0x2f_bad0, "G.7"),
+            2 | 12 => true,
             _ => return TStatus::Failed,
-        }
+        };
         let root = self.g_nodes[n].root_number;
         let mut t = Transform2d::IDENTITY;
-        let r = self.two_equal_d_plus_one_compute(h, root, &mut t);
+        let r = if circle {
+            self.variable_circle_set_g_g_g_compute(n, h, root, prop, &mut t)
+        } else {
+            self.two_equal_d_plus_one_compute(h, root, &mut t)
+        };
         if r != TStatus::Failed {
             self.gm_transform(n, &t);
         }

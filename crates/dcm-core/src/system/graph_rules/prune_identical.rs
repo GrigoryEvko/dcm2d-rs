@@ -354,7 +354,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence (the paths of
-    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa4bb90): task B.5.
+    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa8bb90): task B.5. That function needs the
+    /// help points of `DCM2_collect_bond_data`, `DCM2_gm_near_point`, `DCM2_gm_turning_point`,
+    /// `DCM2_parametric_turning_bounds`, and the geometry slots 680 and 576, and no generated model reaches it.
     fn identity_coincident_test(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let (d, e) = (self.bonds[h].d_node, self.bonds[k].d_node);
         assert!(
@@ -381,7 +383,7 @@ impl<F: Application> System<F> {
         };
         assert!(
             !same_coincident,
-            "DCM2_st_same_coincident (0xa4bb90) of the COINCIDENT pair of the types {outer} and {inner} in \
+            "DCM2_st_same_coincident (0xa8bb90) of the COINCIDENT pair of the types {outer} and {inner} in \
              gn_prune_identical (0xa3f4e0) comes with task B.5"
         );
         false

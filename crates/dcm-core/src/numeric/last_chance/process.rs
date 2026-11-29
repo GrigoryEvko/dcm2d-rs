@@ -46,7 +46,7 @@ impl<F: Application> System<F> {
     /// 1. Each g node from the top with no set (`my_set`) goes onto the new g stack, and each fixed support from the
     ///    top goes onto the new fixed stack.
     /// 2. The flags `gflag` (the fixed supports and the g nodes) and `gsflag` (the g nodes). Only the branch of a
-    ///    renormalised r node reads `gflag` ([`Self::lc_process_keeps_r`]).
+    ///    renormalised r node reads and writes `gflag` ([`Self::lc_process_keeps_r`]).
     /// 3. Each v node from the top goes onto the new v stack, except: a d node that does not define its equal size,
     ///    whose two ends are in the same set of the type 10; a d node with a variable that has no flag A; an
     ///    internal equal parameter value (`an_internal_equal_parameter_value`, 0x40caa0) with no end in `gsflag`;
@@ -68,10 +68,11 @@ impl<F: Application> System<F> {
         out.g
             .extend(input.g.iter().rev().copied().filter(|&g| self.my_set(g).is_none()));
         out.fixed.extend(input.fixed.iter().rev().copied());
+        let mut gflag: BTreeSet<Id<GNode>> = input.fixed.iter().chain(&input.g).copied().collect();
         for &v in input.v.iter().rev() {
             let keep = match v {
                 VNode::D(d) => self.lc_process_keeps(d, flags),
-                VNode::R(r) => self.lc_process_keeps_r(r, flags),
+                VNode::R(r) => self.lc_process_keeps_r(r, flags, &mut gflag),
             };
             if keep {
                 out.v.push(v);
@@ -143,23 +144,30 @@ impl<F: Application> System<F> {
     /// itself) gives 0 for `DCM2_r_node`, `DCM2_lock_r_node`, and `DCM2_directed_r_node` (0x93dd40). Thus such an
     /// r node goes onto the stack.
     ///
-    /// # Panics
-    ///
-    /// For a `DCM2_renormalise_r_node` (slot 82 is 0x93dec0, which gives 1): the tests of `gflag` with slot 62 of
-    /// the g node of the bond, slot 163 (+1304), and slot 160 (+1280) come with task N.6, part b.
-    fn lc_process_keeps_r(&self, r: Id<RNode>, flags: &LcFlags) -> bool {
+    /// For a `DCM2_renormalise_r_node` (slot 82 is 0x93dec0, which gives 1, decompiled lines 302 thru 326): an
+    /// original (slot 62) of the g node of the radius bond (+120, then +8 and +24) with `gflag` gives `false`. Else
+    /// a radius freedom (slot 163, `radius_freedom`, 0x93e5c0) with `gflag`, or slot 160 (`defining`, 0x93efb0) that
+    /// gives `true`, gives `false`. Else the radius freedom gets `gflag`, and the result is `true`. `gflag` starts on
+    /// the fixed supports and the g nodes of `build`.
+    fn lc_process_keeps_r(&self, r: Id<RNode>, flags: &LcFlags, gflag: &mut BTreeSet<Id<GNode>>) -> bool {
         if let Some(variable) = self.v_variable_g(VNode::R(r))
             && !flags.a_g.contains(&variable)
         {
             return false;
         }
-        if self.r_nodes[r].renormalise.is_some() {
-            not_ported(
-                "process of a DCM2_renormalise_r_node (the flag gflag)",
-                0x67_a7a0,
-                "N.6 (part b)",
-            );
+        if !self.r_renormalised(r) {
+            return true;
         }
+        if gflag.contains(&self.split_original(self.radius_bond_owner(r))) {
+            return false;
+        }
+        let freedom = self
+            .r_radius_freedom(r)
+            .expect("a renormalise r node has its radius freedom (slot 163)");
+        if gflag.contains(&freedom) || self.r_defining(r) {
+            return false;
+        }
+        gflag.insert(freedom);
         true
     }
 

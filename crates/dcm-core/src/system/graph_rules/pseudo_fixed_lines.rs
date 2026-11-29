@@ -41,7 +41,7 @@ const D_IDENTITY: u32 = 1;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PseudoFixedLineLoop {
     /// The calls on the loop, in their sequence: `add` (0x3174e0) of the new d node and of the d nodes of the two
-    /// COINCIDENT bonds, then the four paths. Then `loop_complete` (0x316910).
+    /// COINCIDENT bonds, then the four paths, each resolved to its d nodes. Then `loop_complete` (0x316910).
     pub steps: Vec<CircleLoopStep>,
 }
 
@@ -268,6 +268,7 @@ impl<F: Application> System<F> {
         for (set, h) in sets.into_iter().zip(bonds) {
             steps.push(CircleLoopStep::Path(set, self.other_node(h), GComp::POSITION));
         }
+        let steps = self.add_path_steps(steps);
         self.partitions[p]
             .plan
             .pseudo_fixed_line_loops

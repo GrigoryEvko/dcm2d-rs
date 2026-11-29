@@ -13,20 +13,23 @@ use d3u::geom::Vec2;
 use d3u::maths;
 
 use super::bond::{BondData, RADIUS_TYPE_BITS};
-use super::circle_centre::then_offset_1;
+use super::circle_centre::valid_radius;
+use super::circle_centre::{t_c_cp_1d, then_offset_1};
 use super::circle_three::current_signed_distance;
-use super::dispatch::GeometrySolver;
+use super::dispatch::{GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
-use super::points_lines::two_bonds::r_2d;
-use super::points_lines::{r_p_l, r_p_p};
+use super::points_lines::two_bonds::{r_2d, t_2d};
+use super::points_lines::{r_p_l, r_p_p, t_p_l, t_p_p};
 use super::s_index::singular_index;
-use crate::branch::jbe;
+use crate::branch::{jb, jbe};
+use crate::measure::correct_points::gm_has_two_sides;
 use crate::measure::roots::CircleRoot;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
+use crate::system::dynamic_root::{LOOP_PARAMETRIC_REVERSAL, adjust_roots_for_swapped_centres, dimension_root_changed};
 
 /// Panic for a function of the non-rigid s index that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -476,6 +479,273 @@ fn t_c_pl(a1: &BondData, a2: &BondData, root: i32, negative: bool, t: &mut Trans
     TStatus::Exact
 }
 
+/// Move a variable circle to two distances from two partners of the alias 0 (points or circles):
+/// `DCM2_t_c_pp(a1, a2, root, negative, T)` (0x2e2c60). The function writes the values (+64) of the two bonds and T,
+/// and gives the status of `DCM2_t_2d`. O(1) plus [`t_2d`].
+///
+/// With L the linear resolution (manager globals +88), Lg the linear accuracy (g2 globals +88), R the radius (slot
+/// 54) of the circle of `a1`, and x = |p1 − p2| of the partners:
+///
+/// 1. k = root − 1 (a byte). With `negative`, k becomes k XOR 1 and the root k + 1.
+/// 2. si = [`dm_signed_distance`] of the bond i, with its partner, value (+64), order byte (+40), and root (+44). The
+///    side k1 is ±1 by the alignment byte (+240) of a specified alignment of `a1` (1 for clear), else 1 if s1 > L,
+///    else −1. The side k2 of `a2` is ±1.0 the same way, else −1.0 if L is not less than s2 (`cmpnltsd` with
+///    `blendvpd`, thus also for a NaN).
+/// 3. With L > |x|: if L > |s1|, or L > |s2|, the two sides are −1. Else f1 = k1. e1 = |s1|·f1 and e2 = |s2|·k2, and
+///    q = (e1 − e2)² − x².
+/// 4. q < −L (two solutions on one side): with u = ((−x − e1) − e2)/2 and w = ((x − e1) − e2)/2, the target radius
+///    is R if u − Lg > R or w + Lg ≤ R, else u if u + Lg > R, else w if w − Lg ≤ R, else u with the bit 4 of k and
+///    u > L, else w, plus |o1| of the transform of the circle in the states of [`adds_radius_change`].
+/// 5. q ≤ L: the target is R.
+/// 6. q > L: w must be a valid radius (else `Failed`). With u as in step 4: in the states 12 and 13, or in a state
+///    without the radius change, the target is u if u > R, w if R > w, else R. In the other states with the radius
+///    change, o1 limits the change of the radius (0x2e2fb0 thru 0x2e3603).
+/// 7. The values become |f1·r + |s1|| and |k2·r + |s2|| for the target r. `DCM2_t_2d(a1, a2, root, T, false, flag,
+///    r)` ([`t_2d`]) runs, with the flag set for a target that is not R (in step 6 also for some targets that are
+///    R). A failure gives `Failed`. Then `then_offset_1(T, r − R)`, with r = R if the flag of step 6 is clear.
+///
+/// The original reads `gm_value_f` of the two bonds a second time, and does not use the values.
+///
+/// Measured with `gdb` in the CAD seed 6459 (two calls from the row 0 of
+/// [`GeometrySolver::variable_circle_compute_from_two`]): the root 4, `negative` false, the values 0 before, 0.45
+/// after (0x3fdccccccccccccd), and the status 2.
+///
+/// # Panics
+///
+/// As [`dm_signed_distance`], [`valid_radius`], [`t_2d`], and [`then_offset_1`].
+#[allow(clippy::too_many_lines)]
+fn t_c_pp(a1: &mut BondData, a2: &mut BondData, root: i32, negative: bool, t: &mut Transform2d) -> TStatus {
+    let linear = a1.globals.linear;
+    let accuracy = a1.globals.accuracy;
+    let view = *a1.view();
+    let circle = *a1.moving();
+    let r = circle.radius(&view);
+    let x = (a1.gm_value_f() - a2.gm_value_f()).length();
+    let mut root = root;
+    let mut k = root.wrapping_sub(1) as u8;
+    if negative {
+        let flipped = root.wrapping_sub(1) ^ 1;
+        k = flipped as u8;
+        root = flipped.wrapping_add(1);
+    }
+    let s1 = dm_signed_distance(a1.fixed.as_ref(), a1.value, a1.order, a1.root_argument, &view);
+    let s2 = dm_signed_distance(a2.fixed.as_ref(), a2.value, a2.order, a2.root_argument, &view);
+    let side1 = if a1.alignment_specified() {
+        if a1.alignment { -1 } else { 1 }
+    } else {
+        2 * i32::from(s1 > linear) - 1
+    };
+    let mut f2 = if a2.alignment_specified() {
+        if a2.alignment { -1.0 } else { 1.0 }
+    } else if linear < s2 {
+        1.0
+    } else {
+        -1.0
+    };
+    let (m1, m2) = (s1.abs(), s2.abs());
+    let f1 = if linear > x.abs() && (linear > m1 || !jbe(linear, m2)) {
+        f2 = -1.0;
+        -1.0
+    } else {
+        f64::from(side1)
+    };
+    let e1 = m1 * f1;
+    let e2 = m2 * f2;
+    let q = (e1 - e2) * (e1 - e2) - x * x;
+    let near = ((-x - e1) - e2) * 0.5;
+    let far = ((x - e1) - e2) * 0.5;
+    let state = view.state;
+    let offset_1 = || circle.transform(&view).offset_1;
+    // The target radius, the flag of `DCM2_t_2d`, and the radius of `then_offset_1`.
+    let (target, flag, last) = if -linear > q {
+        if near - accuracy > r {
+            (r, false, r)
+        } else if !jbe(near + accuracy, r) {
+            (near, true, near)
+        } else if jbe(far - accuracy, r) {
+            if jbe(accuracy + far, r) {
+                (r, false, r)
+            } else {
+                (far, true, far)
+            }
+        } else if k & 4 != 0 && near > linear {
+            (near, true, near)
+        } else if adds_radius_change(state) {
+            let w = offset_1().abs() + far;
+            (w, true, w)
+        } else {
+            (far, true, far)
+        }
+    } else if jbe(q, linear) {
+        (r, false, r)
+    } else {
+        if !valid_radius(far, linear) {
+            return TStatus::Failed;
+        }
+        if !matches!(state.0, 12 | 13) && adds_radius_change(state) {
+            let o = offset_1();
+            let rest = r - o;
+            let (w, flag) = if near > rest {
+                (if o + near > far { far } else { o + near }, true)
+            } else if rest > far {
+                let w = far - o;
+                (if near > w { near } else { w }, true)
+            } else {
+                let gap = far - rest;
+                if jb(o, (far - near) * 0.5) {
+                    if o > gap { (rest - o, true) } else { (r, false) }
+                } else if rest - near > gap {
+                    let w = rest - o;
+                    (if jbe(near, w) { w } else { near }, true)
+                } else if r > far {
+                    (far, true)
+                } else {
+                    (r, false)
+                }
+            };
+            (w, flag, if flag { w } else { r })
+        } else if near > r {
+            (near, true, near)
+        } else if r > far {
+            (far, true, far)
+        } else {
+            (r, false, r)
+        }
+    };
+    a1.value = (f1 * target + m1).abs();
+    a2.value = (target * f2 + m2).abs();
+    let status = t_2d(a1, a2, root, t, false, flag.then_some(target));
+    if status == TStatus::Failed {
+        return status;
+    }
+    then_offset_1(t, last - r);
+    status
+}
+
+/// Move a variable circle onto two partners of the alias 0 (the bonds `a1` and `a2`, on the circle) with its centre
+/// at a distance from a third point (the bond `a3`, to the centre): `DCM2_t_cp_pp_p(a1, a2, a3, root, T)`
+/// (0x2e4590). The function writes T and gives the status 1 or 2, or 0. O(1).
+///
+/// With L the linear resolution (manager globals +88), v the value (+64) of `a3`, k = root − 1, c the centre of the
+/// circle (`gm_value` of `a1`), and p1, p2, p3 the partners (`gm_value_f`):
+///
+/// 1. A negative v becomes −v, and k becomes 1 − k unless k is −1.
+/// 2. The signed distances ([`dm_signed_distance`]) of `a1` and `a2` must not be more than L in magnitude (`comisd`
+///    with `ja`, thus a NaN continues). Else 0.
+/// 3. w = p1 − p2. If L > |w| (one point): e = p1 − p3 and u = c − p3. The direction is e/|e| if |e| > L (−e/|e| if
+///    L > (e/|e|)·u), else u/|u| if |u| > L, else (1, 0). The new centre is p3 + v·direction, and the status 1.
+/// 4. Else, with ŵ = w/|w|, q = (ŵ·((p1 + p2)·0.5 − p3))·ŵ and h = |q|: 0 if h − L > |v|. The offset along
+///    (ŵ.y, −ŵ.x) is s = √((v + h)(v − h)) with the status 2 if |v| > L + h, else 0.0 with the status 1. s changes its
+///    sign for k > 0, and for k = −1 with (c − p3) × ŵ < 0. The new centre is (p3 + q) + s·(ŵ.y, −ŵ.x).
+/// 5. The radius is |centre − p1|. A radius that is not valid gives 0. Else T gets the translation centre − c and
+///    `then_offset_1(radius − R)`, with R the radius of the circle (slot 54).
+///
+/// `·` is `D3U_vec2::operator%` and `×` is `D3U_vec2::operator*`.
+///
+/// # Panics
+///
+/// As [`dm_signed_distance`], [`valid_radius`], and [`then_offset_1`].
+fn t_cp_pp_p(a1: &BondData, a2: &BondData, a3: &BondData, root: i32, t: &mut Transform2d) -> TStatus {
+    let linear = a1.globals.linear;
+    let view = *a1.view();
+    let circle = *a1.moving();
+    let mut k = root.wrapping_sub(1);
+    let mut v = a3.value;
+    if 0.0 > v {
+        v = -v;
+        if k != -1 {
+            k = 1i32.wrapping_sub(k);
+        }
+    }
+    let s1 = dm_signed_distance(a1.fixed.as_ref(), a1.value, a1.order, a1.root_argument, &view);
+    let s2 = dm_signed_distance(a2.fixed.as_ref(), a2.value, a2.order, a2.root_argument, &view);
+    if !(jbe(s1.abs(), linear) && jbe(s2.abs(), linear)) {
+        return TStatus::Failed;
+    }
+    let (p1, p2, p3) = (a1.gm_value_f(), a2.gm_value_f(), a3.gm_value_f());
+    let c = a1.gm_value();
+    let w = p1 - p2;
+    let d = w.length();
+    let (centre, status) = if linear > d {
+        let u = c - p3;
+        let m = u.length();
+        let e = p1 - p3;
+        let n = e.length();
+        let direction = if n > linear {
+            let e = divided(e, n);
+            if linear > e.dot(u) { -e } else { e }
+        } else if jbe(m, linear) {
+            Vec2::new(1.0, 0.0)
+        } else {
+            divided(u, m)
+        };
+        (p3 + direction * v, TStatus::Resolution)
+    } else {
+        let w = divided(w, d);
+        let q = w * w.dot((p1 + p2) * 0.5 - p3);
+        let h = q.length();
+        let m = v.abs();
+        if h - linear > m {
+            return TStatus::Failed;
+        }
+        let (mut s, status) = if m > linear + h {
+            (maths::sqrt((v + h) * (v - h)), TStatus::Exact)
+        } else {
+            (0.0, TStatus::Resolution)
+        };
+        let flip = if k == -1 { jb((c - p3).cross(w), 0.0) } else { k > 0 };
+        if flip {
+            s = -s;
+        }
+        let across = Vec2::new(w.y, -w.x) * s;
+        ((p3 + q) + across, status)
+    };
+    let radius = (centre - p1).length();
+    if !valid_radius(radius, linear) {
+        return TStatus::Failed;
+    }
+    t.then_translate(centre - c);
+    then_offset_1(t, radius - circle.radius(&view));
+    status
+}
+
+/// `DCM2_dynamic_root_update(DCM2_bond_data *)` (0x43aa00): the swapped centres test of one bond. O(1).
+///
+/// g1 is the geometry that moves (+0) and g2 the partner (+8) if the order byte (+40) is set, else the reverse. Only
+/// the dimension types 0 and 7 continue. One end must be a circle (the type 2 or 12) and the other end must have two
+/// sides (`DCM2_gm_has_two_sides`): first g1 as the circle, then g2. Then, if `DCM2_dimension_root_changed(g1, g2,
+/// dd, 1)` gives `true` and dd slot 30 gives `false`, the root (+44) becomes
+/// [`adjust_roots_for_swapped_centres`]`(g1, g2, dd, root)`, which can also write root 1 of dd with the byte g2
+/// globals +138.
+///
+/// The bond of the original points to the dimension data of the d node. The port changes the copy of the bond.
+///
+/// # Panics
+///
+/// For a bond with no geometry that moves, no partner, or no dimension data, and as [`dimension_root_changed`].
+pub fn bond_dynamic_root_update(b: &mut BondData) {
+    let mut data = b
+        .dimension
+        .expect("DCM2_dynamic_root_update (0x43aa00) reads the dimension data of the bond (+16)");
+    let kind = data.kind.0;
+    if kind != 0 && kind != 7 {
+        return;
+    }
+    let (moving, fixed) = (*b.moving(), *b.fixed());
+    let (g1, g2) = if b.order { (moving, fixed) } else { (fixed, moving) };
+    let circle = |g: &BondGeometry| matches!(g.kind.0, 2 | 12);
+    let pair = (circle(&g1) && gm_has_two_sides(g2.kind)) || (circle(&g2) && gm_has_two_sides(g1.kind));
+    if !pair || !dimension_root_changed(&g1, &g2, &data, 1, b.globals) || LOOP_PARAMETRIC_REVERSAL {
+        return;
+    }
+    let root = CircleRoot(b.root_argument);
+    let adjusted = adjust_roots_for_swapped_centres(g1.kind, g2.kind, &mut data, root, b.globals.root_writes);
+    b.dimension = Some(data);
+    if adjusted != root {
+        b.root_argument = adjusted.0;
+    }
+}
+
 /// The s index of two bonds of a variable circle: `DCM2_singular_index_ud(a1, a2)` (0x96dfc0). O(1).
 ///
 /// The row is `4·p1 + p2`, with p1 and p2 the aliases of the partners (`gm_alias_f`). The original reads p1 first.
@@ -685,6 +955,13 @@ impl GeometrySolver<'_> {
         if b1.to_centre {
             row = row.wrapping_add(32);
         }
+        if row == 0 {
+            // `DCM2_t_c_pp(b0, b1, root, v0·v1 < 0.0, T)`. The row has no bond to the centre, thus the result is the
+            // status of the function.
+            let root = self.root;
+            let (first, second) = self.bonds.split_at_mut(1);
+            return t_c_pp(&mut first[0], &mut second[0], root, 0.0 > v0 * v1, t);
+        }
         let stop = |function: &str, address: u32| -> TStatus {
             not_ported(
                 &format!("{function} (the row {row}) of variable_circle_compute_from_two"),
@@ -692,24 +969,161 @@ impl GeometrySolver<'_> {
                 "G.7",
             )
         };
-        // The bond of a row with a bond to the centre: its byte +88 selects `DCM2_t_p_p` (0xb21670) or `DCM2_t_p_l`
-        // (0xb21b20, or `DCM2_t_p_l_vcs`, 0xb21cb0, with +1664), then `DCM2_t_c_cp_1d`.
-        let centre = |b: &BondData| -> TStatus {
-            if b.value_valid {
-                stop("DCM2_t_p_p, DCM2_t_p_l, and DCM2_t_c_cp_1d", 0xb2_1670)
-            } else {
-                TStatus::Failed
-            }
-        };
-        match row {
-            0 => stop("DCM2_t_c_pp", 0x2e_2c60),
+        // The bond to the centre of a row 16 thru 45: its byte +88 selects `DCM2_t_p_p` (0xb21670) or `DCM2_t_p_l`
+        // (0xb21b20) into T'. The solver byte +1664 selects `DCM2_t_p_l_vcs` (0xb21cb0): only the constructors and
+        // `init` write it (0), thus the port does not keep it.
+        let mut tp = Transform2d::IDENTITY;
+        let r = match row {
             1 => t_c_pl(b0, b1, self.root, 0.0 > v0, t),
             4 => t_c_pl(b1, b0, self.root, 0.0 > v1, t),
             3 | 7 | 12 | 13 => stop("DCM2_t_c_gtpa", 0x79_3e40),
             5 => stop("DCM2_t_c_ll", 0x2e_1440),
-            16 | 17 | 19 | 23 | 28 | 29 | 20 | 21 => centre(b0),
-            32 | 36 | 44 | 45 | 33 | 37 => centre(b1),
+            16 | 17 | 19 | 23 | 28 | 29 if b0.value_valid => t_p_p(b0, &mut tp),
+            20 | 21 if b0.value_valid => t_p_l(b0, &mut tp),
+            32 | 36 | 44 | 45 if b1.value_valid => t_p_p(b1, &mut tp),
+            33 | 37 if b1.value_valid => t_p_l(b1, &mut tp),
             _ => TStatus::Failed,
+        };
+        let (c0, c1) = (b0.to_centre, b1.to_centre);
+        if r == TStatus::Failed || c0 == c1 {
+            return r;
+        }
+        let other = usize::from(!c1);
+        self.circle_from_moved_centre(other, &tp, t)
+    }
+
+    /// Construct a variable circle with three bonds into the transform T:
+    /// `DCM2_geometry_solver::variable_circle_compute_from_three(T)` (0x5902a0). [`GeometrySolver::compute`] calls it
+    /// for three bonds, a circle geometry, and not three bonds to the centre. O(1) plus the construction.
+    ///
+    /// 1. The three bonds go through `convert_from_midpoint`.
+    /// 2. The row is `16·alias(b0) + 4·alias(b1) + alias(b2)` of the partners. A bond to the centre (+129) with its
+    ///    byte +88 clear gives the status 0. Else it adds 1024 for b0, 256 for b1, and 64 for b2.
+    /// 3. The rows with one bond to the centre or none go to the `DCM2_t_c_*` and `DCM2_t_cp_*` constructions of the
+    ///    table at 0x5902a0 (each with the bonds in its sequence and the root +1644). After `DCM2_t_c_ppp` (the row 0)
+    ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040), `circle_inverted` with the root function can set T to the
+    ///    identity and give 0.
+    /// 4. Two bonds to the centre (the rows 320, 1088, and 1280 plus the bits of 0x330033): `compute_from_two_rigid` of
+    ///    the two bonds to the centre ([`GeometrySolver::compute_from_two_rigid`]). After a success, T moves a copy of
+    ///    the geometry of the solver (+1672). A copy of the third bond gets it (`load_geom`), and the result is
+    ///    `DCM2_t_c_cp_1d(copy, bond, T)` ([`t_c_cp_1d`]). For the rows 1280, the copy of the bond gets
+    ///    `DCM2_dynamic_root_update` ([`bond_dynamic_root_update`]) first.
+    /// 5. Each other row gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For the constructions of step 3 (task G.7), for a solver with no geometry in step 4, and as the functions of
+    /// step 4.
+    pub fn variable_circle_compute_from_three(&mut self, t: &mut Transform2d) -> TStatus {
+        for b in &mut self.bonds[..3] {
+            b.convert_from_midpoint();
+        }
+        let alias = [0, 1, 2].map(|i| self.bonds[i].gm_alias_f().0);
+        let mut row = alias[2].wrapping_add(alias[1].wrapping_add(alias[0].wrapping_mul(4)).wrapping_mul(4));
+        for (i, add) in [(0, 1024), (1, 256), (2, 64)] {
+            let b = &self.bonds[i];
+            if b.to_centre {
+                if !b.value_valid {
+                    return TStatus::Failed;
+                }
+                row = row.wrapping_add(add);
+            }
+        }
+        let in_mask = |base: i32| u32::try_from(row - base).is_ok_and(|bit| bit <= 0x15 && 0x33_0033 & (1 << bit) != 0);
+        let (pair, third) = if in_mask(320) {
+            ((1, 2), 0)
+        } else if in_mask(1088) {
+            ((0, 2), 1)
+        } else if in_mask(1280) {
+            ((0, 1), 2)
+        } else {
+            let root = self.root;
+            let b = &self.bonds;
+            match row {
+                64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
+                256 => return t_cp_pp_p(&b[0], &b[2], &b[1], root, t),
+                1024 => return t_cp_pp_p(&b[1], &b[2], &b[0], root, t),
+                _ => {}
+            }
+            let function = match row {
+                0 => "DCM2_t_c_ppp",
+                1 | 4 | 16 => "DCM2_t_c_ppl",
+                3 | 12 | 48 => "DCM2_t_c_pppa",
+                5 | 17 | 20 => "DCM2_t_c_pll",
+                21 => "DCM2_t_c_lll",
+                64 | 256 | 1024 => "DCM2_t_cp_pp_p",
+                65 | 260 | 1040 => "DCM2_t_cp_pp_l",
+                68 | 80 | 257 | 272 | 1025 | 1028 => "DCM2_t_cp_pl_p",
+                69 | 81 | 261 | 276 | 1041 | 1044 => "DCM2_t_cp_pl_l",
+                84 | 273 | 1029 => "DCM2_t_cp_ll_p",
+                85 | 277 | 1045 => "DCM2_t_cp_ll_l",
+                _ => return TStatus::Failed,
+            };
+            not_ported(
+                &format!("{function} of variable_circle_compute_from_three"),
+                0x59_02a0,
+                "G.7",
+            );
+        };
+        let r = self.compute_from_two_rigid(t, pair.0, pair.1);
+        if r == TStatus::Failed {
+            return r;
+        }
+        let geometry = match &self.geometry {
+            SolverGeometry::Other(g) => **g,
+            SolverGeometry::Moving => *self.bonds[0].moving(),
+            SolverGeometry::None => {
+                panic!("variable_circle_compute_from_three (0x5902a0) reads the geometry of the solver (+1672)")
+            }
+        };
+        let view = *self.bonds[third].view();
+        let mut copy = BondGeometry { copy: true, ..geometry };
+        copy.apply_transform(t, &view);
+        let mut bond = self.bonds[third];
+        bond.load_geom(copy, false);
+        if third == 2 {
+            bond_dynamic_root_update(&mut bond);
+        }
+        t_c_cp_1d(&copy, false, &bond, t)
+    }
+
+    /// The end of [`Self::variable_circle_compute_from_two`] for a row with one bond to the centre (0x58fe9b thru
+    /// 0x58ff1e): the bond `i` is the bond that does not go to the centre, and T' moved the centre. O(1).
+    ///
+    /// 1. T' moves a copy of the geometry that moves of the bond `i` (`DCM2_gm_transform`), and T' goes onto T
+    ///    (`DCM2_transform_2d::apply(T', T, A, E, false)`).
+    /// 2. `DCM2_dynamic_root_update` of the bond `i` ([`bond_dynamic_root_update`]).
+    /// 3. A copy of the bond gets the moved copy (`load_geom`), and the result is `DCM2_t_c_cp_1d(copy, bond, T)`
+    ///    ([`t_c_cp_1d`]). The copy is not the partner.
+    /// 4. With g1 the moved copy and g2 the partner if the order byte (+40) is set, else the reverse: a dimension type
+    ///    that is not 14, with `DCM2_dimension_root_changed(g1, g2, dd, 1)` and not dd slot 30, gives the status 0.
+    ///    The original also writes 1 into the byte +1692, which only the solver writes.
+    ///
+    /// # Panics
+    ///
+    /// As [`t_c_cp_1d`] and [`dimension_root_changed`].
+    fn circle_from_moved_centre(&mut self, i: usize, tp: &Transform2d, t: &mut Transform2d) -> TStatus {
+        let b = &self.bonds[i];
+        let view = *b.view();
+        let mut copy = BondGeometry {
+            copy: true,
+            ..*b.moving()
+        };
+        copy.apply_transform(tp, &view);
+        tp.compose_onto(t, b.globals.angular, b.globals.epsilon, false);
+        bond_dynamic_root_update(&mut self.bonds[i]);
+        let mut bond = self.bonds[i];
+        bond.load_geom(copy, false);
+        let r = t_c_cp_1d(&copy, false, &bond, t);
+        let data = bond
+            .dimension
+            .expect("variable_circle_compute_from_two (0x58fed0) reads the dimension data of the bond (+16)");
+        let fixed = *bond.fixed();
+        let (g1, g2) = if bond.order { (copy, fixed) } else { (fixed, copy) };
+        if data.kind.0 == 14 || !dimension_root_changed(&g1, &g2, &data, 1, bond.globals) || LOOP_PARAMETRIC_REVERSAL {
+            r
+        } else {
+            TStatus::Failed
         }
     }
 }
@@ -1138,12 +1552,16 @@ mod tests {
         let mut t2 = Transform2d::IDENTITY;
         let direct = t_c_pl(&on_partner, &on_line, 1, 0.0 > on_partner.effective_value, &mut t2);
         assert_eq!((status, t1), (direct, t2));
-        // The row 0 (two point partners) stops at `DCM2_t_c_pp`.
+        // The row 0 (two point partners) goes to `DCM2_t_c_pp`.
         let mut s = solver(on_partner, on_partner);
-        let row0 = text(std::panic::catch_unwind(move || {
-            s.variable_circle_compute_from_two(&mut t)
-        }));
-        assert!(row0.contains("DCM2_t_c_pp (the row 0)"), "{row0}");
+        s.root = 1;
+        let mut t1 = Transform2d::IDENTITY;
+        let status = s.variable_circle_compute_from_two(&mut t1);
+        let (mut a, mut b) = (on_partner, on_partner);
+        let mut t2 = Transform2d::IDENTITY;
+        let negative = 0.0 > a.effective_value * b.effective_value;
+        let direct = t_c_pp(&mut a, &mut b, 1, negative, &mut t2);
+        assert_eq!((status, t1), (direct, t2));
     }
 
     #[test]

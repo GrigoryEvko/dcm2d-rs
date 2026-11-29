@@ -113,14 +113,15 @@ impl<F: Application> System<F> {
     /// 3. `DCM2_satisfied_in_parallel_with_dependence::find(e)` (0x8bdfa0) is false (refer to
     ///    [`Self::satisfied_in_parallel_found`]). Then slot 107 (`satisfied(0, 0, 0)`, [`Self::d_node_satisfied`]).
     /// 4. A satisfied e with no bit 2 of +296 gets slot 58 (`DCM2_d_node::prune(14)`, 0x4145f0) and then the bit 2.
-    ///    Then c gets slot 58 and the bit 2, with no test of the bit. Each prune makes the result `true`.
+    ///    Then c gets slot 58 and the bit 2, with no test of the bit. Each prune makes the result `true`. An e that is
+    ///    not satisfied gets slot 29 (`set_status(2, false)`), and c does not change.
     ///
     /// `gdb` measured the 48 calls of `x2_comsol_spline`: slot 58 is 0x4145f0 for each d node, `interp_parameter_bond`
     /// gives 0, `find` gives 0, and each `satisfied` gives 1.
     ///
     /// # Panics
     ///
-    /// For an e that is not satisfied (slot 29 with the status 2), for `interp_parameter_bond` with the result 1 and a
+    /// For `interp_parameter_bond` with the result 1 and a
     /// p node (the prune of the COINCIDENT and slot 203), and for a slot 58 with a helper object (+288): task B.3. Also
     /// for the panics of the called functions.
     pub(crate) fn p_node_prune_in_parallel_with_dependence(&mut self, d: Id<DNode>) -> bool {
@@ -148,11 +149,11 @@ impl<F: Application> System<F> {
                     .map(|p| self.bonds[self.p_nodes.nodes[p].bond].d_node);
             }
             let satisfied = self.satisfied_in_parallel_found(e) || self.d_node_satisfied(e);
-            assert!(
-                satisfied,
-                "set_status(2) (slot 29) of a parallel constraint that is not satisfied in \
-                 p_node_prune_in_parallel_with_dependence (0x632fa0) comes with task B.3"
-            );
+            if !satisfied {
+                // Slot 29 (`DCM2_d_node::set_status(2, false)`, 0x4132e0) in the apply state 0, then the next pop.
+                self.set_d_status(e, 2);
+                continue;
+            }
             if self.d_nodes[e].flags & D_PARALLEL_PRUNED == 0 {
                 self.prune_parallel_constraint(e);
                 result = true;

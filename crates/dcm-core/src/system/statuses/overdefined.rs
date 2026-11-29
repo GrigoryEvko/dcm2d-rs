@@ -12,6 +12,7 @@
 //! 0x63ed40) write 0, and the port has no writer. Manager slot 21 (`configuring_state`) is the base function, thus
 //! the manager is not in the configuring state.
 
+pub mod loop_paths;
 pub mod one_point;
 
 use std::collections::BTreeSet;
@@ -125,8 +126,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of a symmetry star and of
-    /// an equal relative transform star (task B.4), and for the loops whose members the port does not know (the
-    /// paths of `add_path`, 0x318e10).
+    /// an equal relative transform star (task B.4).
     pub fn set_loop_statuses(&mut self, p: Id<Partition>) -> LoopAlgorithm {
         let algorithm = self.select_loop_algorithm(p);
         assert!(
@@ -217,18 +217,15 @@ impl<F: Application> System<F> {
     /// - A lock direction (0x942240): the lock r node and its PARALLEL.
     /// - A directed distance: the original DISTANCE, the d stack, and the r stack.
     /// - `copy_bond` (0x9b52f0): the d node and the copy (the implied d node), or the PARALLEL and its implied d node.
-    /// - The other kinds: the d nodes that the port keeps, and the implied d node.
+    /// - The other kinds: the d nodes that the port keeps, and the implied d node. The d nodes of each `add_path`
+    ///   (0x318e10) come from the rule, which reads the path at the time of the call
+    ///   ([`Self::add_path_steps`]).
     ///
     /// # Panics
     ///
-    /// For a loop with `add_path` (0x318e10): the zero triangle and each loop with a path step (tasks B.5, G.7, X.4,
-    /// B.4, and K.3). For a rigid star of a 2D pattern or an equal relative transform (task B.4).
+    /// For a rigid star of a 2D pattern or an equal relative transform (task B.4).
     fn constraint_loops(&self, p: Id<Partition>) -> Vec<Vec<LoopMember>> {
         let plan = &self.partitions[p].plan;
-        assert!(
-            plan.zero_triangle_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of a zero triangle (add_path, 0x318e10) comes with task B.5"
-        );
         assert!(
             plan.repeating_symmetric_loops.is_empty(),
             "old_algorithm (0x319750) on a loop of DCM2_repeating_constraint::prune_symmetric (add_path, 0x318e10) \
@@ -288,21 +285,24 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
-        let added = |steps: &[crate::system::graph_rules::CircleLoopStep], name: &str| -> Vec<LoopMember> {
+        for members in &plan.zero_triangle_loops {
+            push(self, ds(members));
+        }
+        // The rules resolve each `add_path` at the time of the call ([`Self::add_path_steps`]), thus a record has no
+        // path step.
+        let added = |steps: &[crate::system::graph_rules::CircleLoopStep]| -> Vec<LoopMember> {
             steps
                 .iter()
                 .map(|step| match *step {
                     crate::system::graph_rules::CircleLoopStep::Add(d) => LoopMember::D(d),
                     crate::system::graph_rules::CircleLoopStep::Path(..) => {
-                        panic!(
-                            "old_algorithm (0x319750) on a loop of {name} with add_path (0x318e10) comes with task B.4"
-                        )
+                        unreachable!("a loop record has its add_path (0x318e10) steps resolved by its rule")
                     }
                 })
                 .collect()
         };
         for record in plan.identical_circle_loops.iter().chain(&plan.identical_ellipse_loops) {
-            let mut nodes = added(&record.steps, "the identical circles or ellipses");
+            let mut nodes = added(&record.steps);
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
@@ -310,12 +310,12 @@ impl<F: Application> System<F> {
             push(self, ds(pair));
         }
         for record in &plan.zero_diamond_loops {
-            let mut nodes = added(&record.steps, "impose_coincidents_from_stacks (0x37bbf0)");
+            let mut nodes = added(&record.steps);
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
         for record in &plan.pseudo_fixed_line_loops {
-            push(self, added(&record.steps, "pseudo_fixed_lines_case_1 (0x9dcdc0)"));
+            push(self, added(&record.steps));
         }
         loops
     }

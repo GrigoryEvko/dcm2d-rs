@@ -657,17 +657,20 @@ impl<F: Application> System<F> {
     /// 1. With the PATTERNED count of the global data (+80), the circular pattern nodes (the type 17) of the resolved
     ///    list with no bit 5 of +488 go onto a stack (`stack_patterns`, 0x6fece0).
     /// 2. For each entry of the model changes: the flags [`SHAPE_CHANGE`] give the shape change (task B.3). Else
-    ///    [`Self::set_move_transform`] with the transform of the entry, the stack of the dependent parametrics (task
-    ///    B.3), the transfer of a spline or a conic (task B.3), and for a line each active PARALLEL bond to an
+    ///    [`Self::set_move_transform`] with the transform of the entry, the stack of the dependent parametrics
+    ///    (`stack_dependent_parametrics`, 0x6fe810), the transfer of a spline or a conic (task B.3), and for a line each
+    ///    active PARALLEL bond to an
     ///    `angle_only` partner (slot 113), which gets `set_move_transform` too. A clone g node is not in the port. Each
     ///    pattern node of the stack (from the top) with the moved node as its reference gets `set_move_transform`
     ///    with the transform with its offsets 0.
-    /// 3. The regenerates of the stacks (task B.3), and `DCM2_dynamic_root_update_non_regenerated` on the dimension
+    /// 3. The regenerates of the stack, from the top: `apply_shape_change(false, 0, true, false)` (slot 21 of the node
+    ///    data, 0x99b250), and `DCM2_dynamic_root_update_non_regenerated` on the dimension
     ///    list, the system dimension list, and the auto-dimension list. The byte +2537 becomes 1.
     ///
     /// # Panics
     ///
-    /// For a shape change, a dependent parametric, or a moved spline or conic (task B.3).
+    /// For a shape change or a moved spline or conic (task B.3), and for the stops of `stack_dependent_parametrics`
+    /// and `apply_shape_change`.
     pub fn apply_move_transforms(&mut self, p: Id<Partition>) -> bool {
         if !matches!(self.partitions[p].last_command, 4 | 7) {
             return false;
@@ -684,13 +687,15 @@ impl<F: Application> System<F> {
             Vec::new()
         };
         let changes = self.partitions[p].model_changes.clone().unwrap_or_default();
+        // v61: the stack of the regenerates.
+        let mut regenerates = Vec::new();
         for (i, &g) in changes.nodes.iter().enumerate() {
             let t = changes.transforms[i];
             if changes.flags[i] == SHAPE_CHANGE {
                 not_ported("the shape change of apply_move_transforms", 0x70_1400, "B.3");
             }
             self.set_move_transform(g, &t);
-            self.stop_at_dependent_parametrics(g);
+            self.stack_dependent_parametrics(g, &mut regenerates);
             let kind = self.geometry(g).kind.0;
             if matches!(kind, 5 | 6) {
                 not_ported(
@@ -720,28 +725,70 @@ impl<F: Application> System<F> {
                 }
             }
         }
+        // The pops of v61 (decompiled lines 220 to 232): slot 295 of the g node is the base `apply_shape_change`, thus
+        // slot 21 of the node data with (0, 0, 1, 0). The two stacks of the shape changes (v62 and v64) are empty:
+        // the shape changes stop above.
+        while let Some(g) = regenerates.pop() {
+            let _ = self.apply_shape_change(g, false, 0, true, false);
+        }
         self.dynamic_root_update_lists(p);
         self.partitions[p].move_transforms_applied = true;
         true
     }
 
-    /// `stack_dependent_parametrics(g, flag)` (0x6fe810): a DEPENDENCE (15) or a type 24 bond of `g` whose dependent
-    /// node is a regenerated parametric goes onto the stack of the regenerates. O(b) in the bonds of `g`.
+    /// `stack_dependent_parametrics(g, flag)` (0x6fe810): a DEPENDENCE (15) or a type 24 bond of `g`, from the head,
+    /// whose dependent node is a regenerated parametric (`a_regenerated_parametric(false)`) for which slot 18 of the
+    /// node data (`should_be_regenerated`, [`Self::spline_should_be_regenerated`]) gives `true` goes onto the stack
+    /// of the regenerates. The flag of the stack (`DCM2_flagged_nodes_base::push`) pushes each node one time. O(b) in
+    /// the bonds of `g`.
     ///
     /// # Panics
     ///
-    /// For such a bond (task B.3).
-    fn stop_at_dependent_parametrics(&self, g: Id<GNode>) {
+    /// For a dependent parametric that is not a spline (task B.3), and for the stops of
+    /// [`Self::spline_should_be_regenerated`].
+    fn stack_dependent_parametrics(&self, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
             if !matches!(self.d_nodes[d].kind.0, 15 | 24) {
                 continue;
             }
-            let dependent = self.other_node(h);
-            if self.a_regenerated_parametric(dependent, false) {
-                not_ported("stack_dependent_parametrics of apply_move_transforms", 0x6f_e810, "B.3");
+            // `DCM2_d_node::dependent` (0x795270): the g node of the first bond.
+            let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            if !self.a_regenerated_parametric(dependent, false) {
+                continue;
+            }
+            if self.geometry(dependent).kind.0 != 5 {
+                not_ported(
+                    "stack_dependent_parametrics of a parametric that is not a spline",
+                    0x6f_e810,
+                    "B.3",
+                );
+            }
+            if self.spline_should_be_regenerated(dependent) && !stack.contains(&dependent) {
+                stack.push(dependent);
             }
         }
+    }
+
+    /// `DCM2_spline_g_node_data::should_be_regenerated()` (slot 18, 0x989750) of the spline `g`: `false` for a `RIGID`
+    /// spline (slot 24 is the base `rigid`, +36 is 0) and for a fixed g node (+140 is 0). Else
+    /// `fixed_offsets` is false (the port has no offset node), and the result is `!relative_has_dependees(g)`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a split spline: `relative_has_dependees` (0x988c30) comes with task B.3.
+    fn spline_should_be_regenerated(&self, g: Id<GNode>) -> bool {
+        if self.spline(g).rigidity == 0 || self.g_nodes[g].fixed == super::nodes::FixedState::FIXED {
+            return false;
+        }
+        if self.split_nodes.parent.values().any(|&parent| parent == g) || self.split_nodes.parent.contains_key(&g) {
+            not_ported(
+                "relative_has_dependees (0x988c30) of a split spline in should_be_regenerated",
+                0x98_9750,
+                "B.3",
+            );
+        }
+        true
     }
 
     /// `DCM2_idimension_system::tidy_up(null, 0, &outcome)` (0x6486b0) with the outcome of a move: the outcome starts

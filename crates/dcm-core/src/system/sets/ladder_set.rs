@@ -32,7 +32,8 @@ use crate::model::list::{NodeList, move_to_list};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::{ApplyState, ViewModelMode, view_state};
-use crate::system::nodes::{Bond, GNode, Geometry};
+use crate::system::local_subdiagram::LocalQuery;
+use crate::system::nodes::{Bond, DNode, GNode, Geometry};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
 
@@ -926,33 +927,106 @@ impl<F: Application> System<F> {
     /// 5. B1 = `DCM2_bond_data(g, copy, dim_end(X), circle_root(1) of X, 0.0)` and B2 = the same with the partner of Y
     ///    and Y. The value is the value of `DCM2_singular_index_ud` (0x96dfc0) for a variable circle `g`, else of
     ///    `DCM2_singular_index` (0x96d5d0).
-    /// 6. Else: the local subdiagram of `g` with a ladder query (`ladder_bond_fully_defining`,
-    ///    `ladder_bond_centre_defining`, or `ladder_bond_identity_defining`) and its `mark_resolved(&s, 0)`.
+    /// 6. Else: the local subdiagram of `g` with a ladder query ([`Self::ladder_bond_fully_defining`],
+    ///    [`Self::ladder_bond_centre_defining`], or [`Self::ladder_bond_identity_defining`]: the constructor 0x683a60)
+    ///    and its `mark_resolved(&s, 0)` ([`Self::local_mark_resolved_with_query`]). A result other than 1 gives 0.0,
+    ///    else the value is the estimate.
+    ///
+    /// Measured with `gdb` in the generated CAD models: the point of seed 17370 gives the result 1 and the estimate
+    /// 0x3fb2da70de70e616, and the point of seed 17122 gives the result 0, thus 0.0.
     ///
     /// # Panics
     ///
-    /// For step 6: the local subdiagram with a ladder query (constructor 0x683910 with a query) comes with task B.4.
-    /// Also for the panics of the support objects and of the s index functions.
+    /// For the panics of the support objects, of the s index functions, and of the local subdiagram.
     pub fn calculate_ladder_resolved_set_s_index(&mut self, g: Id<GNode>) -> f64 {
-        let (along, kind, query) = match self.geometry(g).kind.0 {
-            1 => (0, 3, "ladder_bond_fully_defining"),
-            0 | 2 | 12 => (1, 0, "ladder_bond_centre_defining"),
-            _ => (0, 0, "ladder_bond_identity_defining"),
+        let (along, kind, query): (u32, i32, LocalQuery<F>) = match self.geometry(g).kind.0 {
+            1 => (0, 3, Self::ladder_bond_fully_defining),
+            0 | 2 | 12 => (1, 0, Self::ladder_bond_centre_defining),
+            _ => (0, 0, Self::ladder_bond_identity_defining),
         };
-        if query != "ladder_bond_identity_defining" {
-            let saved = self.globals.apply_state;
-            self.globals.apply_state = ApplyState(11);
-            let value = self.ladder_s_index_of_bonds(g, along, kind);
-            self.globals.apply_state = saved;
-            if let Some(value) = value {
-                return value;
-            }
+        if !matches!(self.geometry(g).kind.0, 1 | 0 | 2 | 12) {
+            return self.ladder_local_s_index(g, query);
         }
-        not_ported(
-            &format!("the local subdiagram with the query {query} of calculate_ladder_resolved_set_s_index"),
-            0x92_0760,
-            "B.4",
-        )
+        let saved = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(11);
+        let value = self.ladder_s_index_of_bonds(g, along, kind);
+        self.globals.apply_state = saved;
+        value.unwrap_or_else(|| self.ladder_local_s_index(g, query))
+    }
+
+    /// Step 6 of [`Self::calculate_ladder_resolved_set_s_index`] (0x9208b2 thru 0x9208f3): the estimate of the local
+    /// subdiagram of `g` with the query, or 0.0 if `mark_resolved` does not give 1. O(n²) and the cost of the rank
+    /// test.
+    fn ladder_local_s_index(&mut self, g: Id<GNode>, query: LocalQuery<F>) -> f64 {
+        let mut estimate = 0.0;
+        if self.local_mark_resolved_with_query(g, query, &mut estimate) != 1 {
+            return 0.0;
+        }
+        estimate
+    }
+
+    /// `ladder_bond_fully_defining(d)` (0x918090): [`Self::ladder_defining_bond`] or bit 0 of the property bits
+    /// (+284). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_fully_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || self.d_nodes[d].properties & 1 != 0
+    }
+
+    /// `ladder_bond_centre_defining(d)` (0x9181b0): [`Self::ladder_defining_bond`] or bit 1 of the property bits
+    /// (+284, `sar 1` and `and 1`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_centre_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || (self.d_nodes[d].properties >> 1) & 1 != 0
+    }
+
+    /// `ladder_bond_identity_defining(d)` (0x918120): [`Self::ladder_defining_bond`] or bit 2 of the property bits
+    /// (+284). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_identity_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || (self.d_nodes[d].properties >> 2) & 1 != 0
+    }
+
+    /// The type test of the three ladder queries (0x918090, 0x9181b0, 0x918120). The result `false` goes to the test
+    /// of the property bit. O(1).
+    ///
+    /// - The type 42 (a star d node of a pattern star) gives `true` if the g node of its first bond is not a pattern
+    ///   node (`sub 16`, `cmp 1`, and `ja`: the types 16 and 17 fail) and the pattern node of `d` (slot 290) is not a
+    ///   circular pattern (17).
+    /// - The type 64 gives `a_localised_solving_mode` (0x635b20) of the system of `d` (slot 28): the solving mode
+    ///   (+2432) minus 4 is 1 or less, unsigned.
+    /// - The type 40 (`SYMMETRY`) gives `true`. The other types give `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the type 42 without a pattern star (refer to `pattern_of_pattern_d`).
+    #[must_use]
+    pub fn ladder_defining_bond(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        match node.kind.0 {
+            42 => {
+                let first = self.bonds[node.bonds[0]].g_node;
+                !matches!(self.geometry(first).kind.0, 16 | 17)
+                    && self.geometry(self.pattern_of_pattern_d(d)).kind != GeometryKind::CIRCULAR_PATTERN
+            }
+            64 => {
+                let p = self.partition_of(self.bonds[node.bonds[0]].g_node);
+                matches!(self.partitions[p].mode, 4 | 5)
+            }
+            40 => true,
+            _ => false,
+        }
     }
 
     /// The steps 2 thru 5 of [`Self::calculate_ladder_resolved_set_s_index`]. The result is `None` for step 6. O(n ·

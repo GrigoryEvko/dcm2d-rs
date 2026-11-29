@@ -439,12 +439,24 @@ impl<F: Application> System<F> {
             .active_centre()
     }
 
+    /// `DCM2_baddata::conflicting_par_nos(c1, c2)` (0x2b38f0) of the bad data of the global data (+224): `true` if the
+    /// list has the pair of parallel classes (c1, c2). O(1) in the port.
+    ///
+    /// `DCM2_baddata::zero` (0x2b3820) empties the list in `prune_equivalent` and in `DCM2_global_data::zero`. The only
+    /// writer, `set_conflicting_par_nos` (0x2b3830), is in the conflict of two classes of `partition_parallels`
+    /// (0x490130), and the port stops there before the write (refer to `parallel_bonds` in `system/prune.rs`). Thus
+    /// the list is empty in each state of the port, and the result is `false`. A port of that conflict must also keep
+    /// the list.
+    fn conflicting_par_nos(_classes: (i32, i32)) -> bool {
+        false
+    }
+
     /// The imply mode of the body (LABEL_26, 0xa9e9a0): the result and the rung bond of the recursion. O(1) plus the
     /// new d node.
     ///
     /// 1. Sides that are equivalent by the type T give 0, and the rung d node goes into `hits`.
-    /// 2. Two fixed sides (+140 is 0), a result 0 of `allowed_implication`, and the types 4 and 5 (the test
-    ///    `conflicting_par_nos`, task B.4) give 0.
+    /// 2. Two fixed sides (+140 is 0), a result 0 of `allowed_implication`, and for the types 4 and 5 the parallel
+    ///    classes (+148) of the sides in the bad data ([`Self::conflicting_par_nos`]) give 0.
     /// 3. With no rung bond: `build_symmetric_dimension` of the bond of T between a1 and a2, then
     ///    `make_constraint(s1, T, s2, list, null, null, NOT_SPECIFIED, 0, 1)` (0x5f12d0) and the type classes of the
     ///    new d node, and the constraint loop of the new d node ([`Self::record_ladder_loop`]). The result is 1, and
@@ -455,8 +467,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 4 and 5, for a help point of `build_symmetric_dimension` (0xa9d940), and for a TANGENT ladder
-    /// (task B.4). For the sides of a constraint loop, as [`Self::record_ladder_loop`].
+    /// For a help point of `build_symmetric_dimension` (0xa9d940), and for a TANGENT ladder (task B.4). For the sides
+    /// of a constraint loop, as [`Self::record_ladder_loop`].
     #[allow(clippy::too_many_arguments)]
     fn ladder_imply(
         &mut self,
@@ -480,11 +492,10 @@ impl<F: Application> System<F> {
         if (self.g_nodes[s1].fixed.0 == 0 && self.g_nodes[s2].fixed.0 == 0) || !self.allowed_implication(s1, s2) {
             return (false, rung_bond);
         }
-        assert!(
-            !matches!(ladder.kind.0, 4 | 5),
-            "DCM2_baddata::conflicting_par_nos (0xa9f3e7) of a symmetry ladder of the type {} comes with task B.4",
-            ladder.kind
-        );
+        let classes = (self.g_nodes[s1].classes[0], self.g_nodes[s2].classes[0]);
+        if matches!(ladder.kind.0, 4 | 5) && Self::conflicting_par_nos(classes) {
+            return (false, rung_bond);
+        }
         let mut result = false;
         let mut next = rung_bond;
         if rung_d.is_none() {

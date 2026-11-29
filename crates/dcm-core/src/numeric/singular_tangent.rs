@@ -856,8 +856,9 @@ impl<F: Application> System<F> {
     ///
     /// The walk uses a stack (128 entries, then the heap) and a new `DCM2_auto_reset_flag`. `a1` gets the flag and
     /// goes onto the stack. Each pop compares the node with `a2`. Else each bond of the list +168 of the node, from
-    /// the head, for the count +16, is a candidate if its d node (+56) is not `a4` and is of the type. The node of
-    /// the other bond (+64) gets the flag and goes onto the stack if it does not have the flag. Slot 18 (`set_flag`)
+    /// the head, for the count +16 (the active bonds), is a candidate if its d node (+56) is not `a4` and is of the
+    /// type. The node of the other bond (+64) gets the flag and goes onto the stack if it does not have the flag.
+    /// `DCM2_pre_resolve_general::are_constrained` calls it with the types 1 and 3. Slot 18 (`set_flag`)
     /// of each g node class is the base `DCM2_node::set_flag` (0x263c20): only the classes of the lists, of the
     /// symmetry loop, and of `DCM2_sing_tang_data` override it. The flag clears at the end, thus the visited nodes
     /// are a local list.
@@ -869,7 +870,7 @@ impl<F: Application> System<F> {
             if g == a2 {
                 return true;
             }
-            for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            for h in self.active_bonds(g) {
                 let d = self.bonds[h].d_node;
                 if Some(d) == a4 || !self.am_i_of_type(d, bond_type) {
                     continue;

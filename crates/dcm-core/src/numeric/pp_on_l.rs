@@ -440,8 +440,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a geometry in a numerical set (`convert_to_set_derivatives`), and where
-    /// [`Self::write_equal_dist_and_angle_derivative`] panics.
+    /// For a geometry in a numerical set (`convert_to_set_derivatives`).
     pub fn pp_on_l_write_derivative(
         &self,
         s: &Subdiagram,
@@ -484,7 +483,7 @@ impl<F: Application> System<F> {
             self.write_derivative_terms(s, record, number, derivative, j, limits);
         }
         self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
-        self.write_equal_dist_and_angle_derivative(s, d);
+        self.write_equal_dist_and_angle_derivative(s, d, number, j);
     }
 
     /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0) of the row of the d node `d`. O(b) in the

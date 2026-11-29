@@ -34,13 +34,15 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-pub use self::dependants::{LcFlags, LcStacks};
+pub use self::dependants::{LcCf, LcFlags, LcStacks};
 pub use self::process::LcRecords;
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
+use crate::system::directed::DirectedClass;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
+use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
 
 /// The node status `RESOLVED` (11)
@@ -165,6 +167,10 @@ pub struct LastChance {
     /// The g nodes with the auto-reset flag +19600: `compute` (0x678490) gives it to the two ends of a d node of the
     /// type 7 whose circle root changes. `lc_modify_transforms` reads its bits (+19608).
     pub circle_roots: Vec<Id<GNode>>,
+    /// The stack of the cf nodes (+26000) that `compute` (0x678490) fills from the cf lists (+344) of the members:
+    /// the member and its cf node. The last item is the top. `activate_passive` and `passify_active` read it from
+    /// the top.
+    pub cf_stack: Vec<(Id<GNode>, LcCf)>,
 }
 
 impl LastChance {
@@ -200,6 +206,7 @@ impl LastChance {
             sub_dependants: Vec::new(),
             flagged_r: Vec::new(),
             circle_roots: Vec::new(),
+            cf_stack: Vec::new(),
         }
     }
 
@@ -250,6 +257,9 @@ pub(super) trait SupportArg {
     fn all_fixed(&self) -> bool;
     /// The root (+72) and the first pass (+56)
     fn root_and_first(&self) -> (Id<GNode>, bool);
+    /// The g nodes of the auto-reset flag `fl_dragged` (the pointer +80) and the drag mode (the dword at the pointer
+    /// +88, the subdiagram +26056)
+    fn drag(&mut self) -> (&mut Vec<Id<GNode>>, &mut i32);
 }
 
 /// The argument of `add_supports` (0x66f690): the stacks and the flag +17416 of the subdiagram, and the byte +40 is 0.
@@ -294,10 +304,14 @@ impl SupportArg for LastChance {
     fn root_and_first(&self) -> (Id<GNode>, bool) {
         (self.root, self.first)
     }
+    fn drag(&mut self) -> (&mut Vec<Id<GNode>>, &mut i32) {
+        (&mut self.dragged, &mut self.drag_mode)
+    }
 }
 
 /// The argument of `add_fixed_supports` (0x66f8e0): the four stacks of `collect` and its flag A, the byte +40 is 1,
-/// and the pointers +48 (a local byte) and +64 (null) do not reach the subdiagram.
+/// and the pointers +48 (a local byte) and +64 (null) do not reach the subdiagram. The pointers +80 and +88 are the
+/// collect argument +48 and +56: `fl_dragged` and the drag mode of the subdiagram.
 struct FixedSupportArg<'a> {
     /// The stacks of `collect`
     stacks: &'a mut LcStacks,
@@ -307,6 +321,10 @@ struct FixedSupportArg<'a> {
     root: Id<GNode>,
     /// The first pass (+56, the collect argument +8)
     first: bool,
+    /// The g nodes of `fl_dragged` (+80)
+    dragged: &'a mut Vec<Id<GNode>>,
+    /// The drag mode (+88)
+    drag_mode: &'a mut i32,
 }
 
 impl SupportArg for FixedSupportArg<'_> {
@@ -347,6 +365,9 @@ impl SupportArg for FixedSupportArg<'_> {
     }
     fn root_and_first(&self) -> (Id<GNode>, bool) {
         (self.root, self.first)
+    }
+    fn drag(&mut self) -> (&mut Vec<Id<GNode>>, &mut i32) {
+        (&mut *self.dragged, &mut *self.drag_mode)
     }
 }
 
@@ -512,16 +533,22 @@ impl<F: Application> System<F> {
     /// The port has no inequality variable: `add_e` stops at the inequality types 2 and 4, thus no e node makes a
     /// variable an inequality variable (`inequality_variable`, 0xb7e380). Thus step 2 gives `false`.
     ///
+    /// 3. Else (the drag mode 0, a dragged node, and the option or a configuring manager): the drag mode becomes 2,
+    ///    the collect argument dword +64 becomes 1, and the count of the dragged nodes goes into `v71`. Then the next
+    ///    collect, with no byte +24. Slot 21 of the manager (`configuring_state`) is the base function in the port.
+    ///
     /// # Panics
     ///
-    /// For a dragged node with the drag mode 0: the drag mode 2 of `execute` (the option 10080 and slot 21 of the
-    /// manager) comes with task N.6, part b.
+    /// For step 3: the drag mode 2 of `execute` (`change_drag_configuration` and the steps after it) comes with task
+    /// N.6, part b.
     fn lc_quiet_pass(&self, lc: &mut LastChance) -> bool {
+        /// `last_chance_solve_drag` (`FRESOLVE_NOT_CONSISTENT_DRAG`)
+        const SOLVE_DRAG: i32 = 10080;
         if lc.first && lc.artificial_support {
             lc.first = false;
             return true;
         }
-        if lc.drag_mode == 0 && !lc.dragged.is_empty() {
+        if lc.drag_mode == 0 && !lc.dragged.is_empty() && self.globals.options.get(SOLVE_DRAG) == 2 {
             not_ported(
                 "the drag mode 2 of execute after a collect that added nothing",
                 0x67_cca0,
@@ -790,12 +817,14 @@ impl<F: Application> System<F> {
     ///
     /// For each node of the list, from the head:
     ///
-    /// 1. A variable g node (slot 309) that is not resolved (11) and has no flag A reads the bonds of its cf node
-    ///    (`variable_v`, then slot 65).
+    /// 1. A variable g node (slot 309) that is not resolved (11) and has no flag A reads its v node (`variable_v`,
+    ///    0xb7c3c0). No v node goes to the next node. For a d node (slot 65), if its first bond is passive and the
+    ///    node of its first bond or of its second bond has the flag A, and its second bond is also passive, the
+    ///    variable goes onto the stack +11048 with the flag +18496.
     /// 2. A node with no split marker (slot 50) goes to the next node. A marker with the status 11 that is not the
     ///    root (+3680) also goes to the next node.
     /// 3. Each other marker reads its child (slot 373) and the parent of the child (slot 48 or slot 316) with the flag
-    ///    A, and can call `check_repos_ok` and push the marker.
+    ///    A, and can call `check_repos_ok` and push the marker ([`Self::lc_flag_extra_marker`]).
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the call at the abort 3401): no node of the list is a
     /// variable g node, and the seven markers (six two-point markers and one one-point marker) have the status 11.
@@ -804,27 +833,124 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a variable g node of step 1 (0x66fdd8) and for a marker of step 3 (0x66fbd7): task N.6, part b.
-    fn lc_flag_extra(&self, p: Id<Partition>, lc: &LastChance, flags: &LcFlags) -> bool {
+    /// Where [`Self::lc_flag_extra_marker`] panics.
+    fn lc_flag_extra(&self, p: Id<Partition>, lc: &mut LastChance, flags: &LcFlags) -> bool {
         let list = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.is_variable_g(g) && self.s_status(g) != RESOLVED && !flags.a_g.contains(&g) {
-                not_ported(
-                    "flag_extra of a variable g node that is not resolved and has no flag A",
-                    0x66_fdd8,
-                    "N.6 (part b)",
-                );
+                let Some(v) = self.lc_variable_v(g) else {
+                    continue;
+                };
+                if let VNode::D(d) = v {
+                    let [b0, b1] = self.d_nodes[d].bonds;
+                    let flagged = |h: Id<Bond>| flags.a_g.contains(&self.bonds[h].g_node);
+                    if self.bonds[b0].passive && (flagged(b0) || flagged(b1)) && self.bonds[b1].passive {
+                        lc.extra.push(g);
+                    }
+                }
             }
             if !self.lc_split_marker(g) || (self.s_status(g) == RESOLVED && g != lc.root) {
                 continue;
             }
-            not_ported(
-                "flag_extra of a split marker that is not resolved, or that is the root",
-                0x66_fbd7,
-                "N.6 (part b)",
-            );
+            match self.lc_flag_extra_marker(g, flags) {
+                Some(true) => lc.extra.push(g),
+                Some(false) => {}
+                None => return true,
+            }
         }
         true
+    }
+
+    /// Step 3 of `flag_extra` (0x66fb30, decompiled lines 103 thru 224) for the split marker `marker`: `Some(true)`
+    /// if the marker goes onto the stack +11048, `Some(false)` for the next node, and `None` if `flag_extra` gives 1
+    /// at once. O(1).
+    ///
+    /// 1. The child (slot 373, `get_child_node`): the child a (+552) of a two-point marker with the byte +568, else
+    ///    the child b (+560) with the byte +569 (0x9b0ab0), and the child +544 of a one-point marker (0x9b4a10).
+    /// 2. The parent of the child (slot 48). With no parent, a base slot 316 (`part_parent`, 0x277730) gives `None`,
+    ///    and else slot 316 gives the parent. A parent that is the child gives `None`.
+    /// 3. With no flag A on the child and on the parent: the next node. Else slot 377 (`split_d_node`) and slot 162
+    ///    of its result read the flag +18520, which `add_internal_bonds` gives to no d node in the port: thus go on.
+    /// 4. With the flag A on one of the two: `check_repos_ok` gives 1 at once (one of the two has no flag A), and the
+    ///    marker goes onto the stack.
+    /// 5. With the flag A on the two: if the parent has a set (`my_set`) or the child has none, `check_repos_ok`, and
+    ///    the marker goes onto the stack only if one of the two has a set. Else (the child has a set and the parent
+    ///    none), slot 376 (`two_point`) that gives `false` goes to the next node, and else `check_repos_ok` and the
+    ///    push.
+    ///
+    /// `check_repos_ok(child, A, byte +528)` (0x66f9e0) gives 1 at once if the child or its parent has no flag A, or
+    /// if their two sets are the same. Else it walks from the child with a visitor (vtable 0xde7470).
+    ///
+    /// # Panics
+    ///
+    /// For a two-point marker with no split child, and for the walk of `check_repos_ok` (two flagged nodes with
+    /// different sets): task N.6 (part b).
+    fn lc_flag_extra_marker(&self, marker: Id<GNode>, flags: &LcFlags) -> Option<bool> {
+        let child = if let Some(m) = self.split_nodes.markers.get(&marker) {
+            if m.split_a {
+                m.a
+            } else if m.split_b {
+                m.b
+            } else {
+                not_ported(
+                    "flag_extra of a two-point marker with no split child",
+                    0x9b_0ab0,
+                    "N.6 (part b)",
+                )
+            }
+        } else {
+            self.split_nodes.one_point_markers[&marker].child
+        };
+        let parent = match self.split_parent(child) {
+            Some(parent) => parent,
+            None => self.g_nodes[child].part_parent?,
+        };
+        if parent == child {
+            return None;
+        }
+        let (a, b) = (flags.a_g.contains(&child), flags.a_g.contains(&parent));
+        if !a && !b {
+            return Some(false);
+        }
+        let (set_c, set_p) = (self.my_set(child), self.my_set(parent));
+        let check_repos_ok = || {
+            if a && b && set_c != set_p {
+                not_ported(
+                    "the walk of check_repos_ok (two flagged nodes with different sets)",
+                    0x66_f9e0,
+                    "N.6 (part b)",
+                );
+            }
+        };
+        if !(a && b) {
+            check_repos_ok();
+            return Some(true);
+        }
+        if set_p.is_some() || set_c.is_none() {
+            check_repos_ok();
+            return Some(set_c.is_some() || set_p.is_some());
+        }
+        if !self.split_nodes.markers.contains_key(&marker) {
+            return Some(false);
+        }
+        check_repos_ok();
+        Some(true)
+    }
+
+    /// `DCM2_variable_g_node::variable_v()` (0xb7c0c0) of the variable g node `v`: the owner of the first active cf
+    /// node that is not an e node (slot 4, `an_e_node`). Else null if the variable has no v node (+528), and else
+    /// the owner of the first passive cf node that is not an e node and not the v node, or at the end the v node.
+    /// O(t) in the cf nodes.
+    ///
+    /// In the port, the only cf node that is not an e node is the cf node of the d node (the v node of a public
+    /// variable, or the d node of a chain). Thus the result is that d node, or `None`.
+    fn lc_variable_v(&self, v: Id<GNode>) -> Option<VNode> {
+        let node = &self.g_nodes[v];
+        match (node.public_variable.as_ref(), node.variable.as_ref()) {
+            (Some(public), _) => public.dimension,
+            (None, Some(chain)) => Some(VNode::D(chain.d_node)),
+            (None, None) => None,
+        }
     }
 
     /// `DCM2_subdiagram::initialise_arrays(g, v, fixed)` (0xaa67c0) and the fill of the arrays in `collect`
@@ -1059,7 +1185,8 @@ impl<F: Application> System<F> {
     /// cannot do better than the construction. O(b) in the bonds of the top member.
     ///
     /// A root for which slot 49 (`a_midstar_node`, the base 0x5e4600 gives null) is not null gives `false`. The roots
-    /// of the port are plain nodes ([`Self::lc_plain`]). A top member of the type 4, 5, 6, or 27 gives `false`. The
+    /// of the port have the base slot 49 (read from the vtables of the file, also the stars, the variables, the
+    /// symmetric pairs, and the chains). A top member of the type 4, 5, 6, or 27 gives `false`. The
     /// item 0 of a stack is its top, and the item 1 is the item under the top.
     ///
     /// - One member: `true` for a point or a type bit of 0xA703800. Else `true` if the two extensions of the geometry
@@ -1162,51 +1289,44 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// Stop for a node of a class that the last chance of the port does not have. Each class with data in the node
-    /// (a set, a variable, a star, an equal size, a symmetric pair, a chain, or a part child) overrides the slots of
-    /// the last chance. O(1).
+    /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
-    /// The angular, position, and radius split children have the base slots 26, 36, 48, 58, 94, 219 thru 222, 267,
+    /// The slots of the last chance of the node classes of the port: the angular, position, and radius split children have the base slots 26, 36, 48, 58, 94, 219 thru 222, 267,
     /// 309, and 310 (read with `gdb` in the vtables by the coordinator of the port). Only slot 59
     /// (`position_only_partner`) and slot 115 (`centre_only`) of the radius child are its own, and the port reads them
     /// with [`Self::position_only_partner`] and [`Self::centre_only`].
     ///
     /// A numeric node (`DCM2_numerical_g_node`, vtable 0xdb3f90) has the base slots 26, 94, 219, 220, 309, and 310
-    /// (read from the vtable of the file), thus the three callers (slot 222, `lc_fixed`, and slot 219) accept it.
-    /// Only its slots 125 (`get_subdiagram`), 221 (`enter_lc_subdiag`, [`Self::enter_lc_subdiag`]), and 222
+    /// (read from the vtable of the file). Only its slots 125 (`get_subdiagram`), 221 (`enter_lc_subdiag`, [`Self::enter_lc_subdiag`]), and 222
     /// (`ok_for_last_chance_subdiag`, [`Self::lc_ok`]) are its own.
-    fn lc_plain(&self, g: Id<GNode>, function: &str, address: u32) {
-        let node = &self.g_nodes[g];
-        let special = node.set.is_some()
-            || node.variable.is_some()
-            || node.public_variable.is_some()
-            || node.star.is_some()
-            || node.rigid_star.is_some()
-            || node.equal_size.is_some()
-            || node.symmetric_pair.is_some()
-            || node.chain.is_some()
-            || node.part_parent.is_some();
-        if special {
-            not_ported(function, address, "N.6 (part b)");
-        }
-    }
-
-    /// `DCM2_g_node::ok_for_last_chance_subdiag()` (slot 222, 0x671670): `true` if the type is not 23. O(1).
     ///
-    /// A resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`, 0x489cd0) give 1
-    /// (measured with `gdb` in the vtables). A ladder resolved set (vtable 0xe208b8) has the base slots 219 and 222,
-    /// thus it gives 0 for its type 23. A numeric node gives 1 (`DCM2_numerical_g_node::ok_for_last_chance_subdiag`,
-    /// 0x3611d0).
+    /// A variable g node (`DCM2_variable_g_node`, vtable 0xde12b8, a public variable or the variable of a chain) has
+    /// the base slots 26, 36, 48, 58, 94, 115, 120 thru 122, 168, 219 thru 221, 252, and 267 (read from the vtable of
+    /// the file). Only its slot 222 (0x287bb0, gives 1) and slots 309 and 310 (`variable_g`, 0x287b90 and 0x287ba0,
+    /// the node itself) are its own: [`Self::lc_ok`] and [`Self::lc_fixed`] read them.
     ///
-    /// # Panics
+    /// A star (`node.star`: `DCM2_midpt_star`, `DCM2_symmetry_star`, `DCM2_pattern_star`, `DCM2_patt2d_star`, and
+    /// `DCM2_equal_relative_transform_star`, also the rigid stars, which have the star data) has the same base slots
+    /// as a variable g node, also slot 222. Only its slot 220 is its own ([`Self::lc_star_stack_as_support`]). The
+    /// pattern nodes and the part children (`DCM2_part_g_node`) have the base slots 26, 36, 48, 58, 94, 115, 120 thru
+    /// 122, 168, 219 thru 222, 252, 267, 309, and 310.
     ///
-    /// For a node of a different class (task N.6, part b).
+    /// The resolved sets, the equal sizes, the ladder resolved sets, the symmetric pairs, and the chains have the base
+    /// slots 26, 94, 219, 220, and 310 (read from the vtables of the file). Thus each class of the port has the base
+    /// slots 219 and 220 and the base part of `lc_fixed`. Only slot 221 (`enter_lc_subdiag`,
+    /// [`Self::enter_lc_subdiag`]) and slot 222 differ.
+    ///
+    /// Slot 222: a resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`,
+    /// 0x489cd0) give 1. A ladder resolved set, a symmetric pair, and a chain have the base slot 222, thus a ladder
+    /// resolved set gives 0 for its type 23. A numeric node gives 1 (`DCM2_numerical_g_node::ok_for_last_chance_subdiag`,
+    /// 0x3611d0), and a variable g node gives 1 (`DCM2_variable_g_node::ok_for_last_chance_subdiag`, 0x287bb0). The
+    /// other classes with their own slot 222 (the min dist inequalities, the instance markers, the spline resolved
+    /// sets, the equal distance chains, and the curve length solve objects) are not made in the port.
     fn lc_ok(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        if node.set.is_some() || node.equal_size.is_some() || node.subdiagram.is_some() {
+        if node.set.is_some() || node.equal_size.is_some() || node.subdiagram.is_some() || self.is_variable_g(g) {
             return true;
         }
-        self.lc_plain(g, "ok_for_last_chance_subdiag of a node class", 0x67_1670);
         self.geometry(g).kind.0 != RESOLVED_SET
     }
 
@@ -1217,9 +1337,13 @@ impl<F: Application> System<F> {
     /// set and an equal size have the same base slots 26 and 310 (measured with `gdb` in the vtables), thus the part
     /// also gives `false` for them.
     ///
+    /// For a variable g node, slot 310 (`DCM2_variable_g_node::variable_g`, 0x287ba0) gives the node itself, thus
+    /// the part gives bit 14 of +488 ([`dependants::NO_LC_BOND`]). Its slot 26 is the base, and `my_set` is null.
+    /// The other classes of the port have the base slots 26 and 310 (refer to [`Self::lc_ok`]).
+    ///
     /// # Panics
     ///
-    /// For a node of a different class (task N.6, part b).
+    /// For a node in a set (`my_set`): the loop of the part through the set comes with task N.6 (part b).
     #[must_use]
     pub(crate) fn lc_fixed(&self, g: Id<GNode>) -> bool {
         if self.unmovable(g) {
@@ -1228,40 +1352,37 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
             return false;
         }
-        self.lc_plain(g, "lc_fixed of a node class", 0x66_e280);
         assert!(
             self.my_set(g).is_none(),
             "lc_fixed (0x66e280) of a node in a set comes with task N.6 (part b)"
         );
-        false
+        self.is_variable_g(g) && self.g_nodes[g].flags & dependants::NO_LC_BOND != 0
     }
 
-    /// `DCM2_lc_util::lc_being_dragged(g)` (0x6739d0): `false` if slot 48 (`parent`) gives a node, else the result
-    /// of `being_dragged_directly(false)` (0x42ecb0: the drag status is not 0) with the tests of the drag partner.
-    /// O(1).
+    /// `DCM2_lc_util::lc_being_dragged(g)` (0x6739d0): `true` if `g` is dragged directly, and no bond of `g` gives
+    /// the direction to `g`. O(b) in the bonds of `g`.
     ///
-    /// A split child gives `false` at once, because slot 48 ([`Self::split_parent`]) gives its parent. A split child
-    /// gets the drag status of its parent (`DCM2_split_child_data`, 0x9ae470), thus this test comes first.
-    ///
-    /// A dragged node with bit 23 of +488 (the byte +490 is negative, for example after the radius drag of
-    /// `apply_drag`) or with a drag partner gives `true` (measured in `comsol_drag_failed`).
-    ///
-    /// # Panics
-    ///
-    /// For a dragged node with bit 23 clear and no drag partner: the walk of its bonds (`d_towards_this`) comes with
-    /// task N.6, part b.
+    /// 1. Slot 48 (`parent`, [`Self::split_parent`]) that gives a node gives `false`. A split child gets the drag
+    ///    status of its parent (`DCM2_split_child_data`, 0x9ae470), thus this test comes first.
+    /// 2. `being_dragged_directly(false)` (0x42ecb0: the drag status is not 0) that gives `false` gives `false`.
+    /// 3. Bit 23 of +488 (the byte +490 is negative, 0x673a11) or a drag partner (0x673a25) gives `false`.
+    /// 4. Each bond of the list +168 from the head, also the passive bonds: a d node that is renormalised (slot 82)
+    ///    and whose slot 164 is `true`, or a minimum d node (slot 122), goes to the next bond. Slot 164 is the base
+    ///    `DCM2_d_node::positioned` (0x3fe240, `xor eax, eax`) for each d node class (read from the vtables of the
+    ///    file). The d node of the object at +72 of the drag data (+328, then +32) also goes to the next bond: only
+    ///    `change_drag_configuration` (0x66d1a0, the drag mode 2, a named stop of the port) writes that object, thus
+    ///    it is null. A bond for which `d_towards_this` gives 1 gives `false`.
+    /// 5. Else the result is `true`.
     fn lc_being_dragged(&self, g: Id<GNode>) -> bool {
         if self.split_parent(g).is_some() || self.drag_status(g) == 0 {
             return false;
         }
         if self.g_nodes[g].flags & 0x80_0000 != 0 || self.drag_partner(g).is_some() {
-            return true;
+            return false;
         }
-        not_ported(
-            "the bond walk of lc_being_dragged of a dragged node",
-            0x67_39d0,
-            "N.6 (part b)",
-        )
+        !nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .any(|h| !self.is_a_minimum(self.bonds[h].d_node) && self.d_towards_this(h) == 1)
     }
 
     /// `DCM2_lc_util::illegal_lc_support(g)` (0x6742e0): `true` for a free node with the status 11 that is not a rim
@@ -1296,8 +1417,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), and a node of a
-    /// different class (task N.6, part b).
+    /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), a symmetric pair
+    /// (0x670b30), a ladder resolved set (0x670bd0), and a chain (0x2d7250), which have their own slot 221: task N.6
+    /// (part b).
     pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
@@ -1310,6 +1432,16 @@ impl<F: Application> System<F> {
         }
         if self.split_nodes.markers.contains_key(&g) {
             not_ported("DCM2_two_point_marker::enter_lc_subdiag", 0x67_11c0, "N.6 (part b)");
+        }
+        let node = &self.g_nodes[g];
+        if node.symmetric_pair.is_some() {
+            not_ported("DCM2_symmetric_pair::enter_lc_subdiag", 0x67_0b30, "N.6 (part b)");
+        }
+        if node.ladder_set.is_some() {
+            not_ported("DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0, "N.6 (part b)");
+        }
+        if node.chain.is_some() {
+            not_ported("DCM2_chain_g_node::enter_lc_subdiag", 0x2d_7250, "N.6 (part b)");
         }
         if lc.g_flagged(g) {
             return true;
@@ -1391,56 +1523,110 @@ impl<F: Application> System<F> {
     /// other end of each active bond that points to the node, or that has no direction inside a set. O(b) in the
     /// bonds.
     ///
-    /// A bond is skipped if it points away and its d node does not define an equal size, or if it has no direction
-    /// and its d node is not inside a set (slot 263, `within_set`) or its first bond is passive. Each other bond
-    /// calls slot 120 of the d node (`lc_stack_as_support`) and slot 220 of the other end, and a `false` gives
-    /// `false`. Then the variable of the d node (`variable_g`) adds its supports, but a d node with a variable stops
-    /// in slot 120. Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]). The
-    /// constraint frames (+344) add nothing, because `n_active_cf` is 0 in the slice.
+    /// For each active bond (the count +16 of the list +168) from the head:
+    ///
+    /// 1. A bond that points away (`d_towards_this` gives −1) is skipped if its d node does not define its equal size
+    ///    (`defining_equal_size`). A bond with no direction is skipped if its d node is not inside a set (slot 263,
+    ///    `within_set`) or its first bond is passive.
+    /// 2. Slot 120 of the d node (`lc_stack_as_support`), and then slot 220 of the other end. A `false` gives `false`.
+    ///    The object at +72 of the drag data (+328) would add the supports of a drag minimum distance, but only
+    ///    `change_drag_configuration` (the drag mode 2) writes it, thus it is null.
+    /// 3. A variable g node of the d node (`variable_g`) with bit 14 of +488 gets the part 0x673dc0 of slot 220 if it
+    ///    has no flag, `ok_for_last_chance_subdiag` gives `true`, and it is not an illegal support. Its result is not
+    ///    read.
+    ///
+    /// Then the active radius bonds add their r nodes ([`Self::lc_stack_radius_supports`]). Then the active cf nodes
+    /// (`n_active_cf`) of the cf list (+344) from the head give `DCM2_cf_node::lc_stack_v_as_support`
+    /// ([`Self::lc_stack_v_as_support`]), and a `false` gives `false`.
     ///
     /// A renormalised d node has the same slot 263 (`DCM2_d_node::within_set`, 0x400a40) and slot 120 (0x674d90) as
-    /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it.
+    /// a plain d node (read with `gdb` in the vtables 0xdb7590 and 0xdbbea0). Thus the same tests apply to it. Each g
+    /// node class of the port has this slot 219 (refer to [`Self::lc_ok`]).
     ///
     /// # Panics
     ///
-    /// For a node of a different class, an equal size, a drag partner (task N.6, part b), and where
-    /// the d and g `lc_stack_as_support` panic.
+    /// Where the d and g `lc_stack_as_support` panic.
     fn lc_stack_immediate_supports<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
-        self.lc_plain(g, "lc_stack_immediate_supports of a node class", 0x67_4a10);
         let node = &self.g_nodes[g];
         let active = usize::try_from(node.bond_counts.0[0]).expect("the active bond count is not negative");
         let bonds = nodes_of(&self.bonds, &self.bond_lists, node.bonds);
         for &h in bonds.iter().take(active) {
             let d = self.bonds[h].d_node;
-            if self.equal_size_of_d(d).is_some() {
-                not_ported(
-                    "lc_stack_immediate_supports of an equal size",
-                    0x67_4a10,
-                    "N.6 (part b)",
-                );
-            }
+            let defining = self.lc_defining_equal_size(d);
             let towards = self.d_towards_this(h);
             let first_passive = self.bonds[self.d_nodes[d].bonds[0]].passive;
-            if towards == -1 || (towards == 0 && (!self.within_set(d) || first_passive)) {
+            if (towards == -1 && !defining) || (towards == 0 && (!self.lc_within_set(d) || first_passive)) {
                 continue;
             }
             if !self.lc_d_stack_as_support(p, d, lc) {
                 return false;
             }
-            if self.g_nodes[g].drag.is_some() {
-                not_ported(
-                    "the drag partner of lc_stack_immediate_supports",
-                    0x67_4a10,
-                    "N.6 (part b)",
-                );
-            }
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             if !self.lc_g_stack_as_support(p, self.bonds[pair].g_node, lc) {
                 return false;
             }
+            if let Some(v) = self.v_variable_g(VNode::D(d))
+                && self.g_nodes[v].flags & dependants::NO_LC_BOND != 0
+                && !lc.g_flagged(v)
+                && self.lc_ok(v)
+                && !self.lc_illegal_support(v)
+            {
+                self.lc_g_stack_as_support_part(p, v, lc);
+            }
         }
         self.lc_stack_radius_supports(g, lc);
-        true
+        let cfs: Vec<LcCf> = self.lc_cf_list(g).into_iter().filter(|cf| !cf.passive).collect();
+        cfs.into_iter().all(|cf| self.lc_stack_v_as_support(p, cf, lc))
+    }
+
+    /// Slot 263 (`within_set`) of a d node: `DCM2_star_d_node::within_set` (0x9cba10) for a star d node, which needs
+    /// the same set (`my_set`) of the gact node, the goth node, and the third node of its star, and the base
+    /// (`System::within_set`) for each other class. `DCM2_curve_length_d_node` (0x2f3ae0) has its own slot. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a curve length d node (task N.6, part b), and where `System::within_set` panics.
+    fn lc_within_set(&self, d: Id<DNode>) -> bool {
+        if let Some(star) = self.star_of_d(d) {
+            let set = self.my_set(self.gact_node(star));
+            return set.is_some()
+                && set == self.my_set(self.goth_node(star))
+                && set == self.my_set(self.star_third_node(star));
+        }
+        if self.d_nodes[d].kind == ConstraintKind::CURVE_LENGTH {
+            not_ported("DCM2_curve_length_d_node::within_set", 0x2f_3ae0, "N.6 (part b)");
+        }
+        self.within_set(d)
+    }
+
+    /// `DCM2_cf_node::lc_stack_v_as_support(arg)` (0x6714f0) of the active cf node `cf`. O(1).
+    ///
+    /// Slot 120 (`lc_stack_as_support`) of the owner of the cf node (+56), and a `false` gives `false`. For a d node
+    /// (slot 65, `actual_d_node`), a d node that a directed d node replaces (`replaced_by`) also gives slot 220 of the
+    /// two ends of the replacement and slot 120 of the replacement. Then slot 220 of the nodes of the first bond and
+    /// the second bond of the d node gives the result. An e node gives `true` after its slot 120.
+    ///
+    /// # Panics
+    ///
+    /// For an e node (`DCM2_e_node::lc_stack_as_support`, 0x6714a0) and for a d node with a replacement: task N.6
+    /// (part b).
+    fn lc_stack_v_as_support<A: SupportArg>(&self, p: Id<Partition>, cf: LcCf, lc: &mut A) -> bool {
+        let Cf::Dimension(d) = cf.owner else {
+            not_ported("DCM2_e_node::lc_stack_as_support", 0x67_14a0, "N.6 (part b)")
+        };
+        if !self.lc_d_stack_as_support(p, d, lc) {
+            return false;
+        }
+        if matches!(self.d_nodes[d].directed_class, Some(DirectedClass::Original { .. })) {
+            not_ported(
+                "lc_stack_v_as_support of a d node with a replacement (replaced_by)",
+                0x67_14f0,
+                "N.6 (part b)",
+            );
+        }
+        let [b0, b1] = self.d_nodes[d].bonds;
+        self.lc_g_stack_as_support(p, self.bonds[b0].g_node, lc)
+            && self.lc_g_stack_as_support(p, self.bonds[b1].g_node, lc)
     }
 
     /// The radius bonds of `lc_stack_immediate_supports` (slot 219, 0x674ad0 thru 0x674c4f): for the first bonds
@@ -1488,29 +1674,32 @@ impl<F: Application> System<F> {
     /// (`renormalised`, [`Self::d_directed`]) is `false` or slot 7 (`an_r_node`, 0xb85550) is `true`. Else slot 65
     /// (`actual_d_node`, 0x287640: the d node itself) goes onto the stack +6856 ([`LastChance::renormalised`]). Then
     /// the part 0x66d580 reads slot 122 (`is_a_minimum`). For a minimum d node, the dword at the pointer of the
-    /// argument +88 becomes 1 if it is 0. Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts
-    /// the address of the drag mode (+26056, [`LastChance::drag_mode`]) into the collect argument, and the argument
-    /// +88 holds that address.
+    /// argument +88 becomes 1 if it is 0. `collect` (0x67b480, decompiled lines 520 thru 551) gives the collect
+    /// argument +56 to `add_dependants` as `DCM2_lc_drag_min_dist_mode*`, and to `add_fixed_supports` as the argument
+    /// +88. Interpretation, not measured: `execute` (0x67c830, decompiled line 127) puts the address of the drag mode
+    /// (+26056, [`LastChance::drag_mode`]) there.
+    ///
+    /// A d node with a variable (the cf node +128) whose cf node is passive (+52 is 1) first gives slot 220 of the
+    /// variable g node (the g node of the cf node), and a `false` gives `false`.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633): the three d nodes of the supports are renormalised d
     /// nodes (vtable 0xdbbea0), with slot 82 0x3fe3a0, slot 7 0xb85550, and slot 65 0x287640.
     ///
-    /// # Panics
+    /// Each d node class has this slot 120 (read from the vtables of the file: also the star d nodes, the midpoint,
+    /// symmetric, patterned, minimum, copy, and directed d nodes). Slot 119 gives 1 for each class (0x66d390, and
+    /// 0x6f05b0 for the star d nodes). `equal_para_pnode` (0x40b7c0) reads the handler +288: the port makes a
+    /// handler only for an internal distance, and that handler gives null (0x471360).
     ///
-    /// For a d node with a variable and a d node with an equal link (`equal_para_pnode`, `equal_size`): task N.6,
-    /// part b. For a minimum d node, because the target of the pointer +88 is not verified (task N.6, part b).
+    /// Then a d node with an equal size (slot 77) that does not define it, whose size has a defining hes node
+    /// (`DCM2_equal_size::defining`): the size gets slot 220 (the base, thus a size with no flag needs
+    /// `ok_for_last_chance_subdiag` and no illegal support, and else gives `false`), and then slot 120 of the defining
+    /// d node (`DCM2_hes_node::dimension_node`) and slot 220 of the nodes of its two bonds give the result.
     fn lc_d_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut A) -> bool {
-        let _ = p;
-        let node = &self.d_nodes[d];
-        if self.dimension_has_variable(d) {
-            not_ported(
-                "lc_stack_as_support of a d node with a variable",
-                0x67_4d90,
-                "N.6 (part b)",
-            );
-        }
-        if node.star.is_some() || node.equal.is_some() || node.extra.iter().any(Option::is_some) {
-            not_ported("lc_stack_as_support of a d node class", 0x67_4d90, "N.6 (part b)");
+        if let Some(v) = self.v_variable_g(VNode::D(d))
+            && self.lc_dimension_cf_passive(v)
+            && !self.lc_g_stack_as_support(p, v, lc)
+        {
+            return false;
         }
         if !lc.d_flagged(d) {
             if self.d_directed(d) {
@@ -1521,72 +1710,140 @@ impl<F: Application> System<F> {
             lc.set_added();
             lc.flag_d(d);
             if self.is_a_minimum(d) {
-                not_ported(
-                    "lc_stack_as_support of a minimum d node (the dword +88 of the argument)",
-                    0x66_d580,
-                    "N.6 (part b)",
-                );
+                let (_, mode) = lc.drag();
+                if *mode == 0 {
+                    *mode = 1;
+                }
             }
         }
-        if self.equal_size_of_d(d).is_some() {
-            not_ported(
-                "lc_stack_as_support of a d node with an equal size",
-                0x67_4d90,
-                "N.6 (part b)",
-            );
+        let Some(size) = self.equal_size_of_d(d) else {
+            return true;
+        };
+        if self.lc_defining_equal_size(d) {
+            return true;
         }
-        true
+        let Some(defining) = self.equal_size_defining(size) else {
+            return true;
+        };
+        if !lc.g_flagged(size) {
+            if !self.lc_ok(size) || self.lc_illegal_support(size) {
+                return false;
+            }
+            self.lc_g_stack_as_support_part(p, size, lc);
+        }
+        let [b0, b1] = self.d_nodes[defining].bonds;
+        self.lc_d_stack_as_support(p, defining, lc)
+            && self.lc_g_stack_as_support(p, self.bonds[b0].g_node, lc)
+            && self.lc_g_stack_as_support(p, self.bonds[b1].g_node, lc)
     }
 
     /// `DCM2_g_node::lc_stack_as_support(arg)` (slot 220, 0x6744e0 and its part 0x673dc0) of a plain node. O(1).
     ///
     /// A node with the flag gives `true`. A node for which `ok_for_last_chance_subdiag` is `false`, or that is an
-    /// illegal support, gives `false`. A fixed support (`fixed_lc_support`) goes onto the fixed stack (+32), and each
-    /// other node goes onto the members (+8). With the argument byte +40 (`add_fixed_supports`), each node goes onto
-    /// the fixed stack: the part 0x673dc0 tests `!fixed && !byte_40` for the members. Then the byte `added` becomes
-    /// `true`, and the node gets the flag.
+    /// illegal support, gives `false`. Else the part 0x673dc0 ([`Self::lc_g_stack_as_support_part`]).
+    ///
+    /// A star has its own slot 220 ([`Self::lc_star_stack_as_support`]). Each other class of the port has this slot
+    /// (refer to [`Self::lc_ok`]).
     ///
     /// # Panics
     ///
-    /// For a resolved set and an equal size (slot 220 of these classes is not read), a star (type 15), an equal size
-    /// (slot 267), and the drag marks of a point, a circle, or the type 12 in a drag (the last commands 3 and 5): task
-    /// N.6, part b.
+    /// Where the part panics.
     fn lc_g_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) -> bool {
         if lc.g_flagged(g) {
             return true;
         }
-        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
-            not_ported(
-                "lc_stack_as_support of a resolved set or an equal size",
-                0x67_44e0,
-                "N.6 (part b)",
-            );
+        if self.g_nodes[g].star.is_some() {
+            return self.lc_star_stack_as_support(p, g, lc);
         }
         if !self.lc_ok(g) || self.lc_illegal_support(g) {
             return false;
         }
+        self.lc_g_stack_as_support_part(p, g, lc);
+        true
+    }
+
+    /// `DCM2_star_node::lc_stack_as_support(arg)` (slot 220, 0x674fc0) of the star `star`: the slot 220 of the star
+    /// class of each star (`DCM2_midpt_star`, `DCM2_symmetry_star`, `DCM2_pattern_star`, `DCM2_patt2d_star`, and
+    /// `DCM2_equal_relative_transform_star`, read from the vtables of the file). O(1).
+    ///
+    /// 1. Slot 220 of the gact node, the goth node, and the third node (the node of the first bond of the d node
+    ///    +544), in this sequence. A `false` gives `false`.
+    /// 2. Slot 120 of the three star d nodes (+528, +536, +544), in this sequence. A `false` gives `false`.
+    /// 3. A star with the flag gives `true`. Else the part 0x673dc0 ([`Self::lc_g_stack_as_support_part`]) if
+    ///    `ok_for_last_chance_subdiag` gives `true` and the star is not an illegal support, and else `false`.
+    fn lc_star_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, star: Id<GNode>, lc: &mut A) -> bool {
+        let ends = [self.gact_node(star), self.goth_node(star), self.star_third_node(star)];
+        if !ends.into_iter().all(|g| self.lc_g_stack_as_support(p, g, lc)) {
+            return false;
+        }
+        let d_nodes = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("a star g node has its star data")
+            .d_nodes;
+        for d in d_nodes {
+            let d = d.expect("a star g node has three star d nodes");
+            if !self.lc_d_stack_as_support(p, d, lc) {
+                return false;
+            }
+        }
+        if lc.g_flagged(star) {
+            return true;
+        }
+        if !self.lc_ok(star) || self.lc_illegal_support(star) {
+            return false;
+        }
+        self.lc_g_stack_as_support_part(p, star, lc);
+        true
+    }
+
+    /// `DCM2_g_node::lc_stack_as_support(arg)` (the part 0x673dc0). The result is `true`. O(b) in the bonds of `g`
+    /// (`lc_being_dragged`).
+    ///
+    /// 1. A star (type 15) or an equal size (slot 267) goes onto the members (+8). Else a fixed support
+    ///    (`fixed_lc_support`) goes onto the fixed stack (+32), and an artificially fixed one sets the byte at the
+    ///    pointer +64. Else, with the argument byte +40 (`add_fixed_supports`), the node goes onto the fixed stack,
+    ///    and without it onto the members.
+    /// 2. LABEL_6, the drag marks: a point, a circle, or the type 12 (the type & ~2 is 0, or 12), in the last command
+    ///    3 or 5 (+2800 of the partition), with the bits 0x600000 of +488 or `lc_being_dragged`, gets the flag
+    ///    `fl_dragged` (the pointer +80) if it has no such flag and the byte +40 is 0.
+    /// 3. The byte at the pointer +48 becomes 1, and the node gets the flag (+0).
+    fn lc_g_stack_as_support_part<A: SupportArg>(&self, p: Id<Partition>, g: Id<GNode>, lc: &mut A) {
         let kind = self.geometry(g).kind.0;
         if kind == STAR || self.g_nodes[g].equal_size.is_some() {
-            not_ported(
-                "lc_stack_as_support of a star or an equal size",
-                0x67_3dc0,
-                "N.6 (part b)",
-            );
-        }
-        let (root, first) = lc.root_and_first();
-        let (fixed, af) = self.fixed_lc_support(g, root, first);
-        if fixed || lc.all_fixed() {
-            lc.push_fixed(g, af);
-        } else {
             lc.push_member(g);
+        } else {
+            let (root, first) = lc.root_and_first();
+            let (fixed, af) = self.fixed_lc_support(g, root, first);
+            if fixed || lc.all_fixed() {
+                lc.push_fixed(g, af);
+            } else {
+                lc.push_member(g);
+            }
         }
-        let drag = matches!(self.partitions[p].last_command, 3 | 5);
-        if drag && (kind & !2 == 0 || kind == 12) {
-            not_ported("the drag marks of lc_stack_as_support", 0x67_3dc0, "N.6 (part b)");
+        if self.lc_drag_mark(p, g) && !lc.all_fixed() {
+            let (dragged, _) = lc.drag();
+            if !dragged.contains(&g) {
+                dragged.push(g);
+            }
         }
         lc.set_added();
         lc.flag_g(g);
-        true
+    }
+
+    /// The test of the drag marks of `lc_stack_as_support` (0x673dc0, LABEL_6) and `g_hit` (0x674540): a point, a
+    /// circle, or the type 12, in the last command 3 or 5 (the partition +2800), with the bits 0x600000 of +488 or
+    /// `lc_being_dragged`. O(b) in the bonds of `g`.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 1715 (a drag): the records at the entry of the first
+    /// `compute` (0x678490) (g 6 4, v 66 44 11, fixed 5, by the creation numbers) and the residual of
+    /// `solve_numerically` (0x3f804568a6a0d38f) are the same in the port. The next pass of the original goes to the
+    /// drag mode 2 with a new v record (the creation number 192), where the port stops by name.
+    pub(super) fn lc_drag_mark(&self, p: Id<Partition>, g: Id<GNode>) -> bool {
+        let kind = self.geometry(g).kind.0;
+        (kind & !2 == 0 || kind == TYPE_12)
+            && matches!(self.partitions[p].last_command, 3 | 5)
+            && (self.g_nodes[g].flags & 0x60_0000 != 0 || self.lc_being_dragged(g))
     }
 
     /// `DCM2_last_chance_subdiag::add_fixed_supports(arg)` (0x66f8e0): slot 219 ([`Self::lc_stack_immediate_supports`])
@@ -1605,7 +1862,7 @@ impl<F: Application> System<F> {
     fn lc_add_fixed_supports(
         &self,
         p: Id<Partition>,
-        lc: &LastChance,
+        lc: &mut LastChance,
         stacks: &mut LcStacks,
         flags: &mut LcFlags,
     ) -> bool {
@@ -1614,6 +1871,8 @@ impl<F: Application> System<F> {
             flags,
             root: lc.root,
             first: lc.first,
+            dragged: &mut lc.dragged,
+            drag_mode: &mut lc.drag_mode,
         };
         let mut count = arg.stacks.g.len();
         let mut index = 0;

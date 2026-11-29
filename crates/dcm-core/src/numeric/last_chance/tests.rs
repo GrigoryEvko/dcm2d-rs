@@ -79,13 +79,15 @@ fn the_first_collect_of_o4_stacks_the_root_and_its_fixed_supports_and_stops() {
     assert_eq!(lc.flagged_d.len(), 2);
 }
 
+/// A minimum d node of the supports writes 1 into the drag mode 0 (the dword at the pointer +88 of the argument).
 #[test]
-#[should_panic(expected = "lc_stack_as_support of a minimum d node (the dword +88 of the argument) (0x66d580)")]
-fn the_collect_of_a_minimum_d_node_stops_with_a_named_panic() {
+fn the_collect_of_a_minimum_d_node_writes_the_drag_mode_1() {
     let (mut s, [.., c], [d1, _]) = o4();
     s.minimum_d_nodes.insert(d1);
     let mut lc = LastChance::new(c);
-    collect(&s, &mut lc);
+    assert!(!collect(&s, &mut lc));
+    assert_eq!(lc.drag_mode, 1);
+    assert!(lc.dimensions.contains(&VNode::D(d1)));
 }
 
 #[test]
@@ -187,17 +189,24 @@ fn a_bond_that_points_away_from_the_root_adds_no_support() {
 }
 
 #[test]
-#[should_panic(expected = "ok_for_last_chance_subdiag of a node class (0x671670) comes with task N.6")]
+#[should_panic(expected = "DCM2_symmetric_pair::enter_lc_subdiag (0x670b30) comes with task N.6")]
 fn a_root_of_a_different_class_stops() {
     let (mut s, [a, _, c], _) = o4();
-    s.g_nodes[c].part_parent = Some(a);
+    s.g_nodes[c].symmetric_pair = Some(Box::new(crate::system::symmetric_pair::SymmetricPairData {
+        supports: Vec::new(),
+        star: a,
+        equal_radius: None,
+        between: false,
+        line_three: false,
+    }));
     let mut lc = LastChance::new(c);
     let _ = s.enter_lc_subdiag(c, &mut lc, true);
 }
 
+/// A dragged root whose bonds come from the fixed nodes a and b (`d_towards_this` gives 1) is not being dragged
+/// (0x673a95), thus it enters the subdiagram.
 #[test]
-#[should_panic(expected = "lc_being_dragged of a dragged node (0x6739d0) comes with task N.6")]
-fn a_dragged_root_stops() {
+fn a_dragged_root_with_a_bond_towards_it_is_not_being_dragged() {
     let (mut s, [.., c], _) = o4();
     s.g_nodes[c].drag = Some(crate::system::drag_plan::DragData {
         kind: 0,
@@ -205,8 +214,10 @@ fn a_dragged_root_stops() {
         position: d3u::geom::Vec2::new(0.0, 0.0),
         ..crate::system::drag_plan::DragData::NEW
     });
+    assert!(!s.lc_being_dragged(c));
     let mut lc = LastChance::new(c);
-    let _ = s.enter_lc_subdiag(c, &mut lc, true);
+    assert!(s.enter_lc_subdiag(c, &mut lc, true));
+    assert_eq!(lc.members, [c]);
 }
 
 #[test]
@@ -250,8 +261,9 @@ fn the_slots_of_the_classes_that_the_port_does_not_make_give_false() {
     assert!(s.lc_fixed(a));
 }
 
+/// Bit 23 of +488 (the byte +490 is negative) gives `false` (0x673a11 jumps to `xor r12d, r12d`).
 #[test]
-fn a_circle_with_a_radius_drag_is_being_dragged() {
+fn a_circle_with_a_radius_drag_is_not_being_dragged() {
     let mut s = system();
     let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
     // No drag data: the drag status 0.
@@ -259,17 +271,18 @@ fn a_circle_with_a_radius_drag_is_being_dragged() {
     s.init_drag(c, 2);
     s.apply_drag(c, 2);
     assert_eq!(s.g_nodes[c].flags & 0x80_0000, 0x80_0000);
-    assert!(s.lc_being_dragged(c));
+    assert!(!s.lc_being_dragged(c));
 }
 
+/// A dragged node with no partner, no bit 23, and no bond is being dragged.
 #[test]
-#[should_panic(expected = "the bond walk of lc_being_dragged of a dragged node (0x6739d0)")]
-fn a_dragged_node_with_no_partner_and_no_bit_23_stops() {
+fn a_dragged_node_with_no_bond_is_being_dragged() {
     let mut s = system();
     let c = add(&mut s, 7, Shape::Circle([0.0, 0.0], 2.0));
     s.init_drag(c, 2);
     s.set_drag_status(c, 3);
-    let _ = s.lc_being_dragged(c);
+    assert_eq!(s.g_nodes[c].flags & 0x80_0000, 0);
+    assert!(s.lc_being_dragged(c));
 }
 
 /// The square of the split-off tests after its two-point split, with each geometry node and each child in the
@@ -376,7 +389,7 @@ fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
     assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
     assert!(!lc.flag_21769);
     let before = stacks.clone();
-    assert!(s.lc_add_fixed_supports(s.main, &lc, &mut stacks, &mut flags));
+    assert!(s.lc_add_fixed_supports(s.main, &mut lc, &mut stacks, &mut flags));
     assert_eq!(stacks.g, [c]);
     let bonds = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[c].bonds);
     assert!(!bonds.is_empty());
@@ -440,14 +453,18 @@ fn an_equal_size_root_stops() {
     let _ = s.enter_lc_subdiag(e, &mut lc, true);
 }
 
+/// An equal size has the base slot 220: the part 0x673dc0 puts it onto the members (slot 267 gives the node).
 #[test]
-#[should_panic(expected = "lc_stack_as_support of a resolved set or an equal size (0x6744e0) comes with task N.6")]
-fn an_equal_size_support_stops() {
+fn an_equal_size_support_goes_onto_the_members() {
     let (mut s, [.., c], _) = o4();
     let p = s.main;
     let e = s.new_equal_dist(p, 1);
+    // A free node with the status 11 is an illegal support: the status 13 is not.
+    s.g_nodes[e].s_status = [13; 3];
     let mut lc = LastChance::new(c);
-    let _ = s.lc_g_stack_as_support(p, e, &mut lc);
+    assert!(s.lc_g_stack_as_support(p, e, &mut lc));
+    assert_eq!(lc.members, [e]);
+    assert!(lc.fixed.is_empty() && lc.added);
 }
 
 /// A split child of c with the status 6 (not consistent) makes `child_hit` set the byte +144.
@@ -776,21 +793,28 @@ fn flag_extra_skips_a_resolved_split_marker() {
     crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, marker, Some(resolved), None);
     s.g_nodes[marker].s_status = [RESOLVED; 3];
     let root = s.split_nodes.markers[&marker].a;
-    let lc = LastChance::new(root);
-    assert!(s.lc_flag_extra(s.main, &lc, &LcFlags::default()));
+    let mut lc = LastChance::new(root);
+    assert!(s.lc_flag_extra(s.main, &mut lc, &LcFlags::default()));
     assert!(lc.extra.is_empty());
 }
 
-/// A split marker that is the root goes to the branch of the child and the parent, which stops by name.
+/// A split marker that is the root goes to the branch of the child and the parent. With no flag A on the two, the
+/// marker does not go onto the stack. With the flag A on the child only, it goes onto the stack.
 #[test]
-#[should_panic(expected = "flag_extra of a split marker that is not resolved, or that is the root (0x66fbd7)")]
-fn flag_extra_stops_at_a_split_marker_that_is_the_root() {
+fn flag_extra_of_a_split_marker_that_is_the_root() {
     let (mut s, marker) = split_square_in_resolved();
     let resolved = s.partitions[s.main].resolved;
     crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, marker, Some(resolved), None);
     s.g_nodes[marker].s_status = [RESOLVED; 3];
-    let lc = LastChance::new(marker);
-    s.lc_flag_extra(s.main, &lc, &LcFlags::default());
+    let mut lc = LastChance::new(marker);
+    assert!(s.lc_flag_extra(s.main, &mut lc, &LcFlags::default()));
+    assert!(lc.extra.is_empty());
+    let m = s.split_nodes.markers[&marker];
+    let child = if m.split_a { m.a } else { m.b };
+    let mut flags = LcFlags::default();
+    flags.a_g.insert(child);
+    assert!(s.lc_flag_extra(s.main, &mut lc, &flags));
+    assert_eq!(lc.extra, [marker]);
 }
 
 /// `activate_passive` reads the v stack from the top and makes each passive bond active. `passify_active` makes the

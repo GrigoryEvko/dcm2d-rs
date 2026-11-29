@@ -337,10 +337,12 @@ impl<F: Application> System<F> {
         system: Id<GNode>,
         steps: Vec<CircleLoopStep>,
     ) {
-        let looped = self.collect_constraint_loops(self.partition_of(system), 2);
+        let looped = self
+            .collect_constraint_loops(self.partition_of(system), 2)
+            .then(|| self.add_path_steps(steps));
         let list = self.partitions[p].system_dimensions;
         let implied = self.make_identical(p, g1, g2, list);
-        if looped {
+        if let Some(steps) = looped {
             let record = IdenticalCircleLoop { steps, implied };
             self.partitions[p].plan.identical_ellipse_loops.push(record);
         }

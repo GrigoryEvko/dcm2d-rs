@@ -27,6 +27,7 @@ pub(crate) mod equivalent;
 pub(crate) mod internal_freedom;
 pub(crate) mod make;
 pub(crate) mod merge;
+pub(crate) mod symmetric_about;
 
 pub use alignment::{AlignmentClass, AlignmentNode};
 pub use coincident::MutualCoincident;
