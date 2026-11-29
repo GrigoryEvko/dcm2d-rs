@@ -782,7 +782,18 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_resolved_set::resolve_set_internal(keep)` (0x912570). O(n) in the supports.
+    /// `DCM2_resolved_set::resolve_set_internal(keep)` (0x912570). O(n) in the supports, plus the walk of
+    /// [`Self::stack_equivalent`] for `keep` false.
+    ///
+    /// With `keep` false (the decompiled lines 25 thru 64), the undo flags of a dynamic solve are cleared:
+    ///
+    /// 1. Slot 114 (`set_undo_for_dynamic(false)`, 0x416690) of the d node of each support, in the array +528.
+    /// 2. `DCM2_g_node::stack_equivalent(stack, kind, flag, null, null)` (0x5ee8a0) from the member of the first support,
+    ///    with the set bond kind (+548). Each node from the top of the stack gets slot 75
+    ///    (`set_undo_for_dynamic(false, false, true)`, 0x5ee770), then its flag is reset.
+    ///
+    /// `DCM2_roots::calculate` writes `keep` false for the combinations of inequalities, and a root construction of
+    /// the supports can write `false` (for example `root_from_one` before `DCM2_r_p_pa`).
     ///
     /// For each support (the last loop of 0x912570): the d node gets the status `RESOLVED` (slot 29), the bond of the
     /// partner (h +64) becomes passive, slot 61 of the d node runs (`free_subgraph`, offset 488,
@@ -794,14 +805,26 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `keep` false: the reset of the roots and of the equivalent members (`stack_equivalent`, task B.5, second
-    /// part). `DCM2_roots::calculate` writes `keep` false for the combinations of inequalities, and a root construction
-    /// of the supports can write `false` (for example `root_from_one` before `DCM2_r_p_pa`).
+    /// For `keep` false, for a node of the stack with its own slot 75: a variable (0xb7be10) or a set g node
+    /// (0x964820), task B.5. Also for the panics of `set_g_undo_for_dynamic` (the module `undo_dynamic`).
     pub fn resolve_set_internal(&mut self, set: Id<GNode>, keep: bool) {
-        if !keep {
-            not_in_slice("resolve_set_internal with keep false", 0x91_2570, "B.5");
-        }
         let supports = self.set_data(set).supports.clone();
+        if !keep {
+            for &h in &supports {
+                self.set_v_undo_for_dynamic(super::super::nodes::VNode::D(self.bonds[h].d_node), false);
+            }
+            let first = self.set_first_member(set);
+            let mut stack = Vec::new();
+            self.stack_equivalent(first, self.set_data(set).kind, None, &mut stack);
+            for &g in stack.iter().rev() {
+                assert!(
+                    !self.is_variable_g(g) && self.geometry(g).type_bit & 0x0400_0380 == 0,
+                    "slot 75 (set_undo_for_dynamic) of a variable or a set g node in resolve_set_internal (0x912570) \
+                     comes with task B.5"
+                );
+                self.set_g_undo_for_dynamic(g, false);
+            }
+        }
         for h in supports {
             let d = self.bonds[h].d_node;
             self.set_d_status(d, RESOLVED);
@@ -812,5 +835,79 @@ impl<F: Application> System<F> {
             let member = self.bonds[h].g_node;
             self.g_nodes[member].computing_object = Some(set);
         }
+    }
+
+    /// `DCM2_g_node::stack_equivalent(stack, kind, flag, from, null)` (0x5ee8a0) with no invalid test: push `g` if it
+    /// has no flag, then walk each active bond of `g` (the first n of the list +168 from the head, with n the active
+    /// count +16, [`Self::active_bonds`]) whose d node is not `from`. A d node that is a set bond of `kind` (`resolvable_set_bond(kind, false)`) continues the walk at the
+    /// partner, with that d node as `from`. The result is in the sequence of the pushes: the top of the stack of the
+    /// original is the last item. O(n · b) in the nodes and the bonds of the walk (the flag test is a search of the
+    /// stack).
+    ///
+    /// The walk of the offset tree (slot 12 of the node data, `n_offsets`, `gather_offset_tree`) gives nothing: the
+    /// port has no offset geometry.
+    pub fn stack_equivalent(
+        &self,
+        g: Id<GNode>,
+        kind: i32,
+        from: Option<Id<super::super::nodes::DNode>>,
+        stack: &mut Vec<Id<GNode>>,
+    ) {
+        if stack.contains(&g) {
+            return;
+        }
+        stack.push(g);
+        for h in self.active_bonds(g) {
+            let d = self.bonds[h].d_node;
+            if Some(d) == from || !self.resolvable_set_bond(d, kind, false) {
+                continue;
+            }
+            self.stack_equivalent(self.bond_partner_g(h), kind, Some(d), stack);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+
+    /// Three circles: a CONCENTRIC joins 1 and 2, and a second CONCENTRIC joins 2 and 3. A DISTANCE joins 1 and 3.
+    fn circles() -> (System<TestApp>, [Id<GNode>; 3]) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Circle([0.0, 0.0], 1.0)),
+            (2, Shape::Circle([0.0, 0.0], 2.0)),
+            (3, Shape::Circle([0.0, 0.0], 3.0)),
+        ]);
+        app.dimensions.extend([
+            (10, (DType::Concentric, 0.0)),
+            (11, (DType::Concentric, 0.0)),
+            (12, (DType::Distance, 1.0)),
+        ]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a circle"));
+        for (d, a, b) in [(10, 0, 1), (11, 1, 2), (12, 0, 2)] {
+            s.add_d(AppPtr::from_addr(d), g[a], g[b]).expect("a constraint");
+        }
+        (s, g)
+    }
+
+    #[test]
+    fn stack_equivalent_follows_the_set_bonds_of_the_kind_in_the_sequence_of_the_pushes() {
+        let (s, g) = circles();
+        let mut stack = Vec::new();
+        s.stack_equivalent(g[0], 0, None, &mut stack);
+        assert_eq!(stack, g, "the CONCENTRIC d nodes are set bonds of the kind 0");
+        let mut stack = Vec::new();
+        s.stack_equivalent(g[2], 3, None, &mut stack);
+        assert_eq!(
+            stack,
+            [g[2]],
+            "a DISTANCE of two circles is not a set bond of the kind 3"
+        );
     }
 }

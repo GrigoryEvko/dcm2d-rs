@@ -310,16 +310,14 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_drag_transform(type, T, value, a4)` (slot 108, 0x430690) for a node with no set and the types
     /// 0, 1, 8, and 9 (`type & ~9` is 0). O(n) in the nodes that `collect_splitting_equivalent` gives.
     ///
-    /// 1. A node with a lock that fixes it does not change. A node with no split data has no parent.
+    /// 1. A node with a parent (slot 48, [`Self::split_parent`]) and the status 1 does not change. A node with a lock
+    ///    that fixes it does not change.
     /// 2. `collect_splitting_equivalent(flag, 0, stack)` puts the node and its splitting equivalents on a stack. Each
     ///    node from the top of the stack: an unmovable node with the drag status 5, or a movable node with the status
-    ///    11, no set, and `a4` or a root number that is not −1, gets `set_forward_transform(T)` and
+    ///    11, no set, and `a4` or a root number that is not −1, gets [`Self::set_forward_transform`] and
     ///    [`Self::mark_incremental`].
-    /// 3. The drag status 6. A point with a PATTERNED constraint (global data +80) needs the concentric step. A point
-    ///    then writes its position (geometry slot 169) into the drag data (+56).
-    ///
-    /// `set_forward_transform` (0x430630): `computing_object_type` is 0 for a plain node, thus the slot of the state
-    /// becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the manager globals byte +33 clear).
+    /// 3. `drag_transform_tail`: the drag status 6, slot 108 of each split child, the concentric step of the
+    ///    pattern nodes, and the position of a point.
     ///
     /// A node with a drag partner (decompiled lines 274 thru 306) does not do the step 2. The slot of the state is
     /// saved (`dcm_transform_from_start`, 0x5b4cd0), and T goes into it (`set_transform_for_drag`). If
@@ -332,13 +330,17 @@ impl<F: Application> System<F> {
     /// path in the original.
     ///
     /// The types 2 thru 4 (`type & ~9` is not 0, LABEL_88) do not read T: with a value,
-    /// [`Self::set_drag_radius_value`]. Then the drag status 6. The step 3 has no effect on a node that is not a point.
+    /// [`Self::set_drag_radius_value`]. Then the drag status 6 and slot 108 of each split child. The concentric step
+    /// does not run (`type & ~9` is not 0), and the position step has no effect on a node that is not a point.
     ///
     /// # Panics
     ///
-    /// For the offset, scale, and other drag types, a set, and a point with a PATTERNED constraint (task K.5). For a
-    /// node that a chain computes (task K.6c). Also where [`Self::set_drag_radius_value`] panics.
+    /// For the offset, scale, and other drag types, a set, and a point with a radius drag (task K.5). Also where
+    /// [`Self::set_forward_transform`] and [`Self::set_drag_radius_value`] panic.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
+        if self.split_parent(g).is_some() && self.s_status(g) == 1 {
+            return;
+        }
         if self.fixing_by_lock(g) {
             return;
         }
@@ -347,6 +349,7 @@ impl<F: Application> System<F> {
                 self.set_drag_radius_value(g, kind, v);
             }
             self.set_drag_status(g, DRAG_TRANSFORMED);
+            self.drag_split_children(g, kind, t, value);
             assert!(
                 self.geometry(g).kind.0 != 0,
                 "the position of a point with a radius drag in set_drag_transform (0x430690) comes with task K.5"
@@ -365,7 +368,7 @@ impl<F: Application> System<F> {
                 self.geometry_mut(g).slots.slots[k] = saved;
                 self.mark_incremental(g);
             }
-            self.set_drag_status(g, DRAG_TRANSFORMED);
+            self.drag_transform_tail(g, kind, t, value);
             return;
         }
         if self.drag_trans_only_line(g).is_some() {
@@ -373,7 +376,7 @@ impl<F: Application> System<F> {
             self.geometry_mut(g).slots.slots[k] = *t;
             self.mark_incremental(g);
             self.set_drag_partner_transform(g, kind);
-            self.set_drag_status(g, DRAG_TRANSFORMED);
+            self.drag_transform_tail(g, kind, t, value);
             return;
         }
         for x in self.collect_splitting_equivalent(g) {
@@ -385,42 +388,98 @@ impl<F: Application> System<F> {
                     && (a4 || self.g_nodes[x].root_number != -1)
             };
             if moves {
-                assert!(
-                    self.g_nodes[x]
-                        .computing_object
-                        .is_none_or(|c| self.g_nodes[c].chain.is_none()),
-                    "set_forward_transform (0x430630) of a node that a chain computes (computing_object_type 10) \
-                     comes with task K.6c"
-                );
-                assert!(
-                    self.g_nodes[x]
-                        .computing_object
-                        .is_none_or(|c| self.g_nodes[c].symmetric_pair.is_none()),
-                    "set_forward_transform (0x430630) of a node that a symmetric pair computes (computing_object_type \
-                     6) comes with task B.4"
-                );
-                assert!(
-                    self.g_nodes[x]
-                        .computing_object
-                        .is_none_or(|c| self.g_nodes[c].ladder_set.is_none()),
-                    "set_forward_transform (0x430630) of a node that a ladder resolved set computes \
-                     (computing_object_type 7) comes with task B.4"
-                );
-                let k = self.globals.apply_state.slot();
-                self.geometry_mut(x).slots.slots[k] = *t;
+                self.set_forward_transform(x, t);
                 self.mark_incremental(x);
             }
         }
+        self.drag_transform_tail(g, kind, t, value);
+    }
+
+    /// Slot 108 of each split child of `g` (`DCM2_g_node::child(i)`, 0x9b2eb0, from the index 0 until the null
+    /// child), with the same type, transform, and value, and `a4` false (`LABEL_13` of 0x430690). O(c) in the
+    /// children, plus their calls.
+    fn drag_split_children(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>) {
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for child in children {
+            self.set_drag_transform(child, kind, t, value, false);
+        }
+    }
+
+    /// The step 3 of [`Self::set_drag_transform`] for the drag types 0, 1, 8, and 9 (`LABEL_13` thru the end of
+    /// 0x430690): the drag status 6, slot 108 of each split child ([`Self::drag_split_children`]), the concentric
+    /// step ([`Self::drag_concentric_patterns`]), and the position of a point (geometry slot 169) in the drag data
+    /// (+56). The node has no set (the step of the geometry types 5 and 6 with a set). O(b) in the bonds of `g`.
+    fn drag_transform_tail(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>) {
         self.set_drag_status(g, DRAG_TRANSFORMED);
+        self.drag_split_children(g, kind, t, value);
+        self.drag_concentric_patterns(g, t);
         if self.geometry(g).kind.0 == 0 {
-            let p = self.partition_of(g);
-            assert!(
-                self.partitions[p].global_data.patterned == 0,
-                "the concentric step of set_drag_transform (0x430690) with a PATTERNED constraint comes with task K.5"
-            );
             let position = self.bond_geometry(g).value(&self.bond_globals().view);
             if let Some(d) = &mut self.g_nodes[g].drag {
                 d.position = position;
+            }
+        }
+    }
+
+    /// `DCM2_g_node::set_forward_transform(T)` (0x430630): if slot 58 (`computing_object_type`, 0x5e5380) is not 1
+    /// or 2, the slot of the present state becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the
+    /// manager globals byte +33 clear). O(1).
+    ///
+    /// `computing_object_type` is 0 for a plain node (no computing object at +304).
+    ///
+    /// # Panics
+    ///
+    /// For a node that a chain (the type 10, task K.6c), a symmetric pair (6, task B.4), or a ladder resolved set (7,
+    /// task B.4) computes.
+    pub fn set_forward_transform(&mut self, x: Id<GNode>, t: &Transform2d) {
+        let computing = self.g_nodes[x].computing_object;
+        assert!(
+            computing.is_none_or(|c| self.g_nodes[c].chain.is_none()),
+            "set_forward_transform (0x430630) of a node that a chain computes (computing_object_type 10) comes with \
+             task K.6c"
+        );
+        assert!(
+            computing.is_none_or(|c| self.g_nodes[c].symmetric_pair.is_none()),
+            "set_forward_transform (0x430630) of a node that a symmetric pair computes (computing_object_type 6) comes \
+             with task B.4"
+        );
+        assert!(
+            computing.is_none_or(|c| self.g_nodes[c].ladder_set.is_none()),
+            "set_forward_transform (0x430630) of a node that a ladder resolved set computes (computing_object_type 7) \
+             comes with task B.4"
+        );
+        let k = self.globals.apply_state.slot();
+        self.geometry_mut(x).slots.slots[k] = *t;
+    }
+
+    /// The concentric step of `set_drag_transform` (0x430690, decompiled lines 556 thru 592) for the drag types 0, 1,
+    /// 8, and 9 (`type & ~9` is 0). O(b) in the bonds of `g`.
+    ///
+    /// If `g` is a concentric geometry (`a_concentric_geometry`, 0x5913b0: the types 0, 2, 3, 12, and 17) and the
+    /// PATTERNED count of the global data (+80) is more than 0, each active bond of `g` (the first n of the list +168,
+    /// with n the active count +16, [`Self::active_bonds`]) with a CONCENTRIC d node (the type 2) to a pattern node
+    /// (the types 16 and 17) with the drag status 0 gives the pattern node [`Self::set_forward_transform`] and
+    /// `mark_incremental`. The CONCENTRIC is the internal constraint of a circular pattern node and its reference.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::set_forward_transform`].
+    fn drag_concentric_patterns(&mut self, g: Id<GNode>, t: &Transform2d) {
+        let kind = self.geometry(g).kind.0;
+        let concentric = u32::try_from(kind).is_ok_and(|k| k <= 17 && (0x2100D >> k) & 1 != 0);
+        if !concentric || self.partitions[self.partition_of(g)].global_data.patterned <= 0 {
+            return;
+        }
+        for h in self.active_bonds(g) {
+            if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::CONCENTRIC {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
+            let other = self.bonds[pair].g_node;
+            let pattern = matches!(self.geometry(other).kind.0, 16 | 17);
+            if pattern && self.drag_status(other) == 0 {
+                self.set_forward_transform(other, t);
+                self.mark_incremental(other);
             }
         }
     }
@@ -956,6 +1015,28 @@ mod tests {
         s.globals.apply_state = ApplyState(2);
         s.set_drag_transform(g1, 0, &t, None, true);
         assert_eq!(s.geometry(g1).slots.slots[2], Transform2d::IDENTITY);
+    }
+
+    #[test]
+    fn the_drag_of_the_centre_of_a_circular_pattern_moves_the_pattern_node_with_a_patterned_constraint() {
+        let (mut s, [g1, _], p) = system();
+        let pattern = s.add_pattern(AppPtr::from_addr(10), g1).expect("a circular pattern");
+        s.initialise_g_node(p, pattern);
+        s.prepare_drag(p, &[drag(g1)], 5).expect("no abort");
+        s.globals.apply_state = ApplyState(2);
+        s.set_g_status(g1, RESOLVED);
+        let t = s.partitions[p].drag_arrays.transforms[0];
+        s.set_drag_transform(g1, 0, &t, None, true);
+        assert_eq!(
+            s.geometry(pattern).slots.slots[2],
+            Transform2d::IDENTITY,
+            "no PATTERNED constraint"
+        );
+        assert_eq!(s.g_nodes[pattern].flags & G_INCREMENTAL, 0);
+        s.partitions[p].global_data.patterned = 1;
+        s.set_drag_transform(g1, 0, &t, None, true);
+        assert_eq!(s.geometry(pattern).slots.slots[2], t);
+        assert_ne!(s.g_nodes[pattern].flags & G_INCREMENTAL, 0);
     }
 
     #[test]

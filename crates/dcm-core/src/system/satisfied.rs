@@ -222,10 +222,9 @@ impl<F: Application> System<F> {
                 for g in order {
                     self.record_line_reads(g, &[LineRead::Direction]);
                 }
-                let (d1, d2) = (
-                    g1.line_direction(&view, true, true),
-                    g2.line_direction(&view, true, true),
-                );
+                // Slot 172 (`direction(true, true)`): slot 52 of a line, slot 94 of a linear pattern (the internal
+                // PARALLEL of a pattern node, `passify_unusable_dimensions`).
+                let (d1, d2) = (g1.direction(&view), g2.direction(&view));
                 let m = if node.kind.0 == 4 {
                     d1.cross(d2).abs()
                 } else {
@@ -501,12 +500,8 @@ impl<F: Application> System<F> {
         for h in [h1, h2] {
             self.record_line_reads(self.bonds[h].g_node, &[LineRead::Direction]);
         }
-        let d1 = self
-            .quiet_geometry(self.bonds[h1].g_node)
-            .line_direction(&view, true, true);
-        let d2 = self
-            .quiet_geometry(self.bonds[h2].g_node)
-            .line_direction(&view, true, true);
+        let d1 = self.quiet_geometry(self.bonds[h1].g_node).direction(&view);
+        let d2 = self.quiet_geometry(self.bonds[h2].g_node).direction(&view);
         let a = self.globals.resolutions.angular;
         let r = node.circle_roots[1].wrapping_sub(1);
         let m;
