@@ -831,6 +831,10 @@ impl<F: Application> System<F> {
         self.move_pre_res_lists_back(p);
         self.erase_system_dimensions(p);
         self.erase_system_radii(p);
+        // Slot 21 (`DCM2_soft_reference::erase`, 0x980970) of each node of the soft reference list (+216).
+        self.partitions[p].soft_references.clear();
+        // The byte +2537 of `apply_move_transforms` (the decompiled line 210).
+        self.partitions[p].move_transforms_applied = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
             self.clean_up_d_node(d);
         }
@@ -1130,29 +1134,47 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600) with no listed node (COMSOL gives n =
-    /// 0) or a localised mode: the array index of each node of the resolved, the unresolved, and the unknown list
-    /// becomes −1. The result is `true`. O(n).
+    /// `DCM2_idimension_system::process_soft_references(n, list)` (0x980600). O(n) with no listed node, plus the walks
+    /// of the soft references.
+    ///
+    /// With no listed node (COMSOL gives n = 0) or a localised mode: the array index of each node of the resolved, the
+    /// unresolved, and the unknown list becomes −1, and the result is `true`. With listed nodes in a different mode:
+    /// the abort test with no reset, `process_soft_reference(true)` ([`Self::process_soft_reference`]), the abort test
+    /// again, `process_soft_reference(false)`, the array indexes −1, and then the index of each listed node in the
+    /// list. An abort gives `false`.
     ///
     /// # Panics
     ///
-    /// For option 10040 on (the user abort test comes with the manager layer), and for listed nodes in a mode
-    /// that is not localised: `process_soft_reference` (0x9800c0, the soft references of the listed nodes with
-    /// `large_all_connected` and `DCM2_body_freedom`) comes with task T.4.
+    /// For option 10040 on with no listed node (the user abort test of this path is not ported), and where
+    /// [`Self::process_soft_reference`] panics.
     pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
-        assert!(
-            !self.globals.options.flag(CALL_ABORT),
-            "the user abort test comes with the manager layer"
-        );
         // `solving_mode_localising` is read as the modes 4 and 5 (interpretation from the name).
         let localising = matches!(self.partitions[p].mode, 4 | 5);
-        assert!(
-            localising || list.is_empty(),
-            "process_soft_reference (0x9800c0) of listed nodes outside the modes 4 and 5 comes with task T.4"
-        );
+        if localising || list.is_empty() {
+            assert!(
+                !self.globals.options.flag(CALL_ABORT),
+                "the user abort test comes with the manager layer"
+            );
+        } else {
+            // The listed nodes of a move: the two calls of `process_soft_reference`, each after an abort test with no
+            // reset, and then each listed node gets its index in +312.
+            if self.user_abort(false) {
+                return false;
+            }
+            self.process_soft_reference(p, list, true);
+            if self.user_abort(false) {
+                return false;
+            }
+            self.process_soft_reference(p, list, false);
+        }
         let partition = &self.partitions[p];
         for l in [partition.resolved, partition.unresolved, partition.unknown] {
             self.set_array_index(l, -1);
+        }
+        if !(localising || list.is_empty()) {
+            for (i, &g) in list.iter().enumerate() {
+                self.g_nodes[g].array_index = i32::try_from(i).expect("the index of a listed node fits in an int");
+            }
         }
         true
     }

@@ -37,6 +37,7 @@ use super::nodes::{Bond, DNode, GNode, VNode};
 use super::resolve::RESOLVED;
 use crate::branch::jbe;
 use crate::compute::ComputeArgs;
+use crate::construct::geometry::BondGeometry;
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
@@ -355,20 +356,39 @@ impl<F: Application> System<F> {
         other: Option<(Id<GNode>, Id<GNode>)>,
         rotate: bool,
     ) -> (Transform2d, bool) {
+        let (ga, gpa) = (self.bond_geometry(a), self.bond_geometry(pa));
+        let pair = other.map(|(b, pb)| (self.bond_geometry(b), self.bond_geometry(pb)));
+        self.gm_align_geometries(&ga, &gpa, pair.as_ref().map(|(b, pb)| (b, pb)), rotate)
+    }
+
+    /// [`Self::gm_align`] with the geometries: `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260) from the identity.
+    /// The callers with a copy geometry (`DCM2_body_freedom::align`, 0x53fb70) give the copies here. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::gm_align`].
+    #[must_use]
+    pub fn gm_align_geometries(
+        &self,
+        ga: &BondGeometry,
+        gpa: &BondGeometry,
+        other: Option<(&BondGeometry, &BondGeometry)>,
+        rotate: bool,
+    ) -> (Transform2d, bool) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let mut t = Transform2d::IDENTITY;
-        let pair_kind = other.map(|(b, _)| self.geometry(b).kind.class_alias());
+        let pair_kind = other.map(|(b, _)| b.kind.class_alias());
         // The switch on the type of `a` (+24): the types 0, 2, and 12 take the point helpers with the value (slot 169,
         // the centre of a circle). Slot 3 of `b` selects the helper of the pair: for a point `a`, a type that is not 0
         // takes `points_and_lines`, and for a line `a`, a type that is not 1 takes `lines_and_points`.
-        let family = match self.geometry(a).kind.0 {
+        let family = match ga.kind.0 {
             0 | 2 | 12 => GeometryKind::POINT,
             1 => GeometryKind::LINE,
             3..=10 | 18..=21 => not_ported(
                 &format!(
                     "DCM2_gm_align of the type {} (the concentric, parallel, and set helpers)",
-                    self.geometry(a).kind
+                    ga.kind
                 ),
                 0x5c_7260,
             ),
@@ -382,22 +402,22 @@ impl<F: Application> System<F> {
         });
         match (family, pair_kind) {
             (GeometryKind::LINE, Some(GeometryKind::LINE)) => {
-                let (b, pb) = other.expect("the second pair");
-                let (t, aligned) = self.two_pairs_lines(a, pa, b, pb, rotate);
+                let (gb, gpb) = other.expect("the second pair");
+                let (t, aligned) = self.two_pairs_lines(ga, gpa, gb, gpb, rotate);
                 (t, aligned)
             }
             (GeometryKind::POINT, None) => {
-                let p = self.bond_geometry(a).value(&view);
-                let q = self.bond_geometry(pa).value(&view);
+                let p = ga.value(&view);
+                let q = gpa.value(&view);
                 t.then_translate(q - p);
                 (t, true)
             }
             (GeometryKind::POINT, Some(GeometryKind::POINT)) => {
-                let (b, pb) = other.expect("the second pair");
-                let p1 = self.bond_geometry(a).value(&view);
-                let q1 = self.bond_geometry(pa).value(&view);
-                let p2 = self.bond_geometry(b).value(&view);
-                let q2 = self.bond_geometry(pb).value(&view);
+                let (gb, gpb) = other.expect("the second pair");
+                let p1 = ga.value(&view);
+                let q1 = gpa.value(&view);
+                let p2 = gb.value(&view);
+                let q2 = gpb.value(&view);
                 let (u, v) = (p1 - p2, q1 - q2);
                 if rotate && u.length() > r.linear && !jbe(v.length(), r.linear) {
                     let (u, v) = (u.normalised(), v.normalised());
@@ -410,10 +430,9 @@ impl<F: Application> System<F> {
                 (t, r.linear > (moved - q2).length())
             }
             (GeometryKind::POINT, Some(GeometryKind::LINE)) => {
-                let (b, pb) = other.expect("the second pair");
-                let p = self.bond_geometry(a).value(&view);
-                let q = self.bond_geometry(pa).value(&view);
-                let (gb, gpb) = (self.bond_geometry(b), self.bond_geometry(pb));
+                let (gb, gpb) = other.expect("the second pair");
+                let p = ga.value(&view);
+                let q = gpa.value(&view);
                 let db = gb.line_direction(&view, true, true);
                 let dpb = gpb.line_direction(&view, true, true);
                 if rotate {
@@ -427,7 +446,7 @@ impl<F: Application> System<F> {
                 (t, r.linear > offset.abs())
             }
             (GeometryKind::LINE, None) => {
-                let (ga, gp) = (self.bond_geometry(a), self.bond_geometry(pa));
+                let gp = gpa;
                 let da = ga.line_direction(&view, true, true);
                 let p = ga.line_base_point(&view);
                 let dp = gp.line_direction(&view, true, true);
@@ -443,14 +462,14 @@ impl<F: Application> System<F> {
                 (t, true)
             }
             (GeometryKind::LINE, Some(GeometryKind::POINT)) => {
-                let (b, pb) = other.expect("the second pair");
-                let (ga, gp) = (self.bond_geometry(a), self.bond_geometry(pa));
+                let (gb, gpb) = other.expect("the second pair");
+                let gp = gpa;
                 let da = ga.line_direction(&view, true, true);
                 let mut p = ga.line_base_point(&view);
                 let dp = gp.line_direction(&view, true, true);
                 let q = gp.line_base_point(&view);
-                let p2 = self.bond_geometry(b).value(&view);
-                let q2 = self.bond_geometry(pb).value(&view);
+                let p2 = gb.value(&view);
+                let q2 = gpb.value(&view);
                 if rotate {
                     let dot = dp.dot(da);
                     let cross = dp.cross(da);
@@ -488,17 +507,16 @@ impl<F: Application> System<F> {
     /// direction is less than the linear resolution L.
     fn two_pairs_lines(
         &self,
-        a: Id<GNode>,
-        pa: Id<GNode>,
-        b: Id<GNode>,
-        pb: Id<GNode>,
+        a: &BondGeometry,
+        pa: &BondGeometry,
+        b: &BondGeometry,
+        pb: &BondGeometry,
         rotate: bool,
     ) -> (Transform2d, bool) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let mut t = Transform2d::IDENTITY;
-        let line = |g: Id<GNode>| {
-            let geometry = self.bond_geometry(g);
+        let line = |geometry: &BondGeometry| {
             (
                 geometry.line_direction(&view, true, true),
                 geometry.line_base_point(&view),
@@ -643,7 +661,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::transform_geometry(T, true)` (slot 236, 0x591660): geometry slot 38 (`apply_transform(T, true)`)
     /// if the type bit has no bit of 0xA703800. In the state 4 the rigid concatenation also gets T. O(1).
-    fn transform_geometry_rigid(&mut self, g: Id<GNode>, t: &Transform2d) {
+    pub(crate) fn transform_geometry_rigid(&mut self, g: Id<GNode>, t: &Transform2d) {
         if self.geometry(g).type_bit & NOT_GEOMETRY_BITS != 0 {
             return;
         }

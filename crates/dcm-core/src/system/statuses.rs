@@ -1082,7 +1082,15 @@ impl<F: Application> System<F> {
         use crate::model::kinds::ConstraintKind;
         const NOT_SATISFIED: i32 = 8;
         const UNUSABLE_OPTION: i32 = 1_000_570;
+        use dcm_types::enums::MAndEOutcome;
         let mut result = true;
+        // The outcome argument of a move: 0 (`DCM_M_AND_E_SOLVED`) at the start, and 2 (`DCM_M_AND_E_FAILED`) for
+        // each node that is not solved (`solved(false)`, the statuses 1, 2, and 11) or not satisfied.
+        let with_outcome = self.post_solve_outcome.is_some();
+        if with_outcome {
+            self.post_solve_outcome = Some(MAndEOutcome::Solved);
+        }
+        let solved = |status: i32| matches!(status, 1 | 2 | D_SOLVED);
         let dimensions = self.partitions[p].dimensions;
         for two_passive in [false, true] {
             for d in nodes_of(&self.d_nodes, &self.d_lists, dimensions) {
@@ -1091,6 +1099,9 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let Some(state_2) = self.satisfied_gate(d) else {
+                    if with_outcome && !solved(self.d_nodes[d].status) {
+                        self.post_solve_outcome = Some(MAndEOutcome::Failed);
+                    }
                     continue;
                 };
                 if !matches!(
@@ -1109,6 +1120,9 @@ impl<F: Application> System<F> {
                      task L.3"
                 );
                 result = false;
+                if with_outcome {
+                    self.post_solve_outcome = Some(MAndEOutcome::Failed);
+                }
                 let [g1, g2] = [h1, h2].map(|h| self.bonds[h].g_node);
                 self.not_changed(g1, true, Some(g2), true, None);
                 if state_2 {
@@ -1120,8 +1134,17 @@ impl<F: Application> System<F> {
         }
         if let Some(radii) = self.partitions[p].radii {
             for r in nodes_of(&self.r_nodes, &self.r_lists, radii) {
-                if self.r_nodes[r].status != D_SOLVED || self.r_node_satisfied(r) {
+                if self.r_nodes[r].status != D_SOLVED {
+                    if with_outcome && !solved(self.r_nodes[r].status) {
+                        self.post_solve_outcome = Some(MAndEOutcome::Failed);
+                    }
                     continue;
+                }
+                if self.r_node_satisfied(r) {
+                    continue;
+                }
+                if with_outcome {
+                    self.post_solve_outcome = Some(MAndEOutcome::Failed);
                 }
                 assert!(
                     !self.globals.options.flag(UNUSABLE_OPTION),
@@ -1135,6 +1158,14 @@ impl<F: Application> System<F> {
             }
         }
         self.post_solve_satisfied_equations(p);
+        if with_outcome && let Some(list) = self.partitions[p].equations {
+            let unsolved = nodes_of(&self.e_nodes, &self.e_lists, list)
+                .into_iter()
+                .any(|e| !solved(self.e_nodes[e].status));
+            if unsolved {
+                self.post_solve_outcome = Some(MAndEOutcome::Failed);
+            }
+        }
         result
     }
 
@@ -1320,6 +1351,10 @@ impl<F: Application> System<F> {
             failed = true;
             self.process_statuses(p, 3);
         }
+        // The outcome of a move: `DCM_M_AND_E_SOLVED` becomes `DCM_M_AND_E_SOLVED_EXACTLY` with `solved_exactly`.
+        if self.post_solve_outcome == Some(dcm_types::enums::MAndEOutcome::Solved) && self.solved_exactly(p) {
+            self.post_solve_outcome = Some(dcm_types::enums::MAndEOutcome::SolvedExactly);
+        }
         self.update_help_points(p);
         let resolved = self.partitions[p].resolved;
         for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
@@ -1340,16 +1375,6 @@ impl<F: Application> System<F> {
         partition.tidied = true;
         partition.undo_position = 1;
         failed
-    }
-
-    /// `DCM2_idimension_system::position_soft_references(0, null, true)` (0x980980). The result is `true`. O(1).
-    ///
-    /// The argument `true` skips the compare of the listed nodes. The soft reference list (+216) is empty in the slice
-    /// (`process_soft_references` with no listed node makes none), thus no reference moves, and the dynamic root
-    /// update of the d lists does not run.
-    pub fn position_soft_references(&mut self, p: Id<Partition>) -> bool {
-        let _ = p;
-        true
     }
 
     /// `DCM2_idimension_system::reset_changed_status(a1, a2)` (0x65a2d0). O(n).

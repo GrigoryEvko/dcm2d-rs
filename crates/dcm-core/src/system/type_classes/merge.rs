@@ -778,10 +778,10 @@ impl<F: Application> System<F> {
             if !self.unmovable(g) {
                 return Ok(true);
             }
-            if matches!(self.partitions[c.partition].last_command, 4 | 7) {
+            if self.temp_move_transform_applies(c.partition, g) {
                 return Err(
-                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_dir_type_class::satisfied (0xb30e40) with \
-                     the last command 4 or 7 (task B.5, part u)"
+                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_dir_type_class::satisfied (0xb30e40) of a \
+                     node with a move transform (task B.5, part u)"
                         .to_owned(),
                 );
             }
@@ -826,10 +826,10 @@ impl<F: Application> System<F> {
             if self.global_fixed_state(g) != 0 {
                 continue;
             }
-            if matches!(self.partitions[c.partition].last_command, 4 | 7) {
+            if self.temp_move_transform_applies(c.partition, g) {
                 return Err(
-                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_pos_type_class::satisfied (0xb31960) with \
-                     the last command 4 or 7 (task B.5, part u)"
+                    "DCM2_temp_move_transforms::apply_to (0x6ff650) of DCM2_pos_type_class::satisfied (0xb31960) of a \
+                     node with a move transform (task B.5, part u)"
                         .to_owned(),
                 );
             }
@@ -1636,8 +1636,18 @@ mod tests {
         s.geometry_mut(g[1]).frustum_reads = false;
         s.type_classes.classes[point].members = vec![g[6], g[0]];
         s.partitions[main].last_command = 7;
+        // With no move transform on the fixed members, `apply_to` does nothing.
+        assert_eq!(
+            s.satisfied(point),
+            Ok(true),
+            "the last command 7 with no move transform"
+        );
+        s.g_nodes[g[6]].flags |= crate::system::move_evaluate::G_MOVE_TRANSFORM;
+        s.g_nodes[g[0]].flags |= crate::system::move_evaluate::G_MOVE_TRANSFORM;
         let error = s.satisfied(point).expect_err("the last command 7");
         assert!(error.contains("apply_to"), "{error}");
+        s.partitions[main].move_transforms_applied = true;
+        assert_eq!(s.satisfied(point), Ok(true), "the byte +2537");
     }
 
     #[test]

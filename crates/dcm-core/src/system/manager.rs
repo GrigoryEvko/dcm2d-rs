@@ -691,14 +691,17 @@ impl<F: Application> System<F> {
     /// after each `reset_for_compute`. The outcomes of the partitions combine: 3 wins, then 2, then 0, then 1. The
     /// stack of the partitions gets `output_data`.
     ///
+    /// The port is in `move_evaluate` ([`Self::move_and_evaluate_manager`]). The C++ function calls the manager with
+    /// no PGM (the manager globals +344 is null). The frustum reads of the geometries with no cache go out at the end.
+    ///
     /// # Panics
     ///
-    /// Always: the manager function and its callees come with task T.4.
+    /// Where [`Self::move_and_evaluate_manager`] panics.
     pub fn move_and_evaluate(&mut self, moves: &[Move], mode: SolvingMode) -> dcm_types::enums::MAndEOutcome {
-        panic!(
-            "DCM2_idim_sys_manager::move_and_evaluate (0x69df50) for {} nodes in the mode {mode:?} comes with task T.4",
-            moves.len()
-        )
+        self.assert_no_frustum_reads();
+        let outcome = self.move_and_evaluate_manager(moves, mode);
+        self.send_frustum_reads();
+        outcome
     }
 
     /// `dimension_system::old_transform_and_evaluate` (0x3a6460, 0x3a6910, 0x3a6e80): the drag of the previous
