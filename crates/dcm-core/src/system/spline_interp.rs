@@ -87,6 +87,9 @@ pub struct InterpCondition {
     /// The byte +216: [`Self::initialise`] sets it if the last command of the partition (+2800) is 9. The constructor
     /// writes 0
     pub last_command_9: bool,
+    /// The vector of the copy +96 (its +8): `set_data` (0x622710) copies the vector of the data. Only
+    /// [`Self::restore_data_to_previous`] reads it
+    pub original_vector: [f64; 2],
 }
 
 impl InterpCondition {
@@ -108,6 +111,20 @@ impl InterpCondition {
             previous_statuses: [0, 0],
             solve_status: 0,
             last_command_9: false,
+            original_vector: [0.0, 0.0],
+        }
+    }
+
+    /// `DCM2_ic_node::restore_data_to_previous()` (0x622880): with a duration of 3 or less (an unsigned compare) and a
+    /// copy +96, the parameter gets the parameter of the copy, and a `COI` condition also gets the vector of the copy.
+    /// Each condition of the port has the copy of `set_data`. O(1).
+    pub fn restore_data_to_previous(&mut self) {
+        // A negative duration is a large unsigned value.
+        if u32::try_from(self.duration).is_ok_and(|d| d <= 3) {
+            self.parameter = self.original_parameter;
+            if self.kind == COI {
+                self.vector = self.original_vector;
+            }
         }
     }
 
@@ -1088,6 +1105,8 @@ fn interp_conditions(data: &SplineInput<'_>, params: &[f64]) -> Vec<InterpCondit
         if m & INTERP_VECTORS != 0 && condition.kind != G_COI {
             condition.vector = data.interp.vectors[i];
         }
+        // `set_data` (0x622710) also copies the vector of the data into +96.
+        condition.original_vector = condition.vector;
         if m & INTERP_G_NODES != 0 && condition.kind == G_COI {
             condition.g_node = data.interp.g_nodes[i];
         }

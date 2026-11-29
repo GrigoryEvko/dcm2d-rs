@@ -1630,6 +1630,45 @@ mod tests {
     }
 
     #[test]
+    fn the_undo_of_a_flexible_spline_exchanges_its_curves() {
+        let (mut s, g, _) = linked();
+        assert!(s.partition());
+        let p = s.partition_of(g);
+        s.spline_mut(g).curve.points[1] = [5.0, 6.0, 1.0];
+        s.spline_mut(g).inter.points[2] = [7.0, 8.0, 1.0];
+        let (curve, previous, inter) = {
+            let spline = s.spline(g);
+            (spline.curve.clone(), spline.previous.clone(), spline.inter.clone())
+        };
+        // The undo to the initial state takes the curve "previous", and the undo to the previous state the curve
+        // "inter".
+        let list = s.partitions[p].unknown;
+        s.globals.apply_state = crate::model::view::ApplyState(1);
+        s.invert_transforms(list);
+        assert_eq!((&s.spline(g).curve, &s.spline(g).previous), (&previous, &curve));
+        s.globals.apply_state = crate::model::view::ApplyState(4);
+        s.invert_transforms_last_step(list);
+        assert_eq!((&s.spline(g).curve, &s.spline(g).inter), (&inter, &previous));
+        // A rigid spline is not a regenerated parametric, thus its curve stays.
+        s.spline_mut(g).rigidity = 0;
+        s.invert_transforms(list);
+        assert_eq!(s.spline(g).curve, inter);
+    }
+
+    #[test]
+    fn the_undo_of_a_condition_restores_the_data_of_its_add() {
+        let mut c = super::super::spline_interp::InterpCondition::new(0, super::super::spline_interp::COI);
+        (c.original_parameter, c.original_vector) = (0.25, [1.0, 2.0]);
+        (c.parameter, c.vector) = (0.5, [3.0, 4.0]);
+        c.restore_data_to_previous();
+        assert_eq!((c.parameter, c.vector), (0.25, [1.0, 2.0]));
+        // A duration of more than 3 (also a negative duration) keeps the data.
+        (c.parameter, c.duration) = (0.5, -1);
+        c.restore_data_to_previous();
+        assert_eq!(c.parameter, 0.5);
+    }
+
+    #[test]
     #[should_panic(expected = "update_spline (0x99c9f0) of a periodic spline")]
     fn a_periodic_spline_stops() {
         let data = SplineInput {

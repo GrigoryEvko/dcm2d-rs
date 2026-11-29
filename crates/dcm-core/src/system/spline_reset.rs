@@ -190,6 +190,47 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The spline steps of `DCM2_spline_g_node_data::invert_transform` (slot 19 of the node data, 0x98e5d0), or with
+    /// `last_step` of `invert_transform_last_step` (slot 20, 0x988e40), after the base function of `DCM2_g_node_data`.
+    /// The undo of the partition calls them for each spline of its lists. O(n) in the control points and the
+    /// conditions, plus the bonds of `a_regenerated_parametric`.
+    ///
+    /// 1. `invert_transform`: `in_configuring_workflow` (0x63cb30) is false for the base manager (manager slots 21 and
+    ///    22 are the base functions), thus the shape changer is not read. If `a_regenerated_parametric(g, false)`
+    ///    ([`Self::a_regenerated_parametric`]) is true, `DCM2_spline::undo` (0x5ddf80) on the spline of the original
+    ///    (slot 62) exchanges the curve (+520) and the curve "previous" (+2816), and `update_dcm_spline_geometry(false)`
+    ///    (0x5db6f0) writes the limits (`SplineGeometry::update_limits`). Then
+    ///    `undo_interp_data_to_previous` (0x98e520) gives `DCM2_ic_node::restore_data_to_previous` (0x622880) to each
+    ///    condition of `g`, from the head ([`super::spline_interp::InterpCondition::restore_data_to_previous`]).
+    /// 2. `invert_transform_last_step`: if `a_regenerated_parametric(g, false)` is true, `DCM2_spline::undo_last_step`
+    ///    (0x5ddfb0) on the spline of the original exchanges the curve and the curve "inter" (+2104), and
+    ///    `update_dcm_spline_geometry(false)` writes the limits. The conditions do not change.
+    ///
+    /// `gdb` measured the CAD model of the seed 1948: in `DCM_undo_evaluation(0)`, `invert_transform` calls
+    /// `DCM2_spline::undo`, and the curve of the next drag is the curve "previous" of the last drag. The discontinuities,
+    /// the cache of slot 175, and the length cache of `update_dcm_spline_geometry` are not in the port.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::a_regenerated_parametric`].
+    pub fn spline_invert_transform(&mut self, g: Id<GNode>, last_step: bool) {
+        if self.a_regenerated_parametric(g, false) {
+            let original = self.split_original(g);
+            let spline = self.spline_mut(original);
+            if last_step {
+                std::mem::swap(&mut spline.curve, &mut spline.inter);
+            } else {
+                std::mem::swap(&mut spline.curve, &mut spline.previous);
+            }
+            spline.update_limits();
+        }
+        if !last_step {
+            for c in &mut self.spline_mut(g).conditions {
+                c.restore_data_to_previous();
+            }
+        }
+    }
+
     /// `DCM2_spl_2d::reload(spline)` (0x985b40) of the spline `g`: `DCM2_spl_2d::init(spline, true)` (0x9856d0) reads
     /// each control point with slot 142 (`spline_control_point(i, false, true)`, 0x5db040), the weights, and the knots,
     /// and `update_bs2_curve` (0x9854e0) makes the curve again. O(n) in the control points.

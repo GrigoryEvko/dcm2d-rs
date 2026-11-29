@@ -466,10 +466,15 @@ impl<F: Application> System<F> {
     /// `b3_comsol_spline`). The port keeps no discontinuity map. A spline with limits (slot 66) and the alias 3 gives
     /// `true` if the parametric accuracy (slot 187) is more than |a − b| (`comisd` with `ja` at 0x76df93).
     ///
+    /// Else the evaluation branch: slot 61 (`transformed`, the side 2) gives P(a), P′(a), P(b), and P′(b). If L
+    /// (manager globals +88) is not more than |P(a) − P(b)|, the result is `false`. The mean speed s = (|P′(b)| +
+    /// |P′(a)|) · 0.5: s ≤ Lg (g2 globals +88, `jbe`, also for a NaN) gives `true`. Else the result is L / s > |a − b|
+    /// (`setnbe`).
+    ///
     /// # Panics
     ///
-    /// For a geometry that is not a spline, for a spline with no limits (the branch of `map_to_period`), and for |a −
-    /// b| not less than the accuracy (the branch of the evaluation, slot 61): task B.3.
+    /// For a geometry that is not a spline, and for a spline with no limits (the branch of `map_to_period`): task
+    /// B.3.
     pub(crate) fn parameter_values_equal(&self, g: Id<GNode>, a: f64, b: f64) -> bool {
         let kind = self.geometry(g).kind;
         assert!(
@@ -483,11 +488,25 @@ impl<F: Application> System<F> {
             "the periodic branch of DCM2_geometry::parameter_values_equal (0x76dee0) comes with task B.3"
         );
         let accuracy = limits.accuracy(self.globals.resolutions.relative);
-        assert!(
-            accuracy > (a - b).abs(),
-            "the evaluation branch of DCM2_geometry::parameter_values_equal (0x76dee0) comes with task B.3"
+        let difference = (a - b).abs();
+        if accuracy > difference {
+            return true;
+        }
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let (e1, e2) = (
+            geometry.spline_evaluator(&view, a, true, 2),
+            geometry.spline_evaluator(&view, b, true, 2),
         );
-        true
+        let linear = self.globals.resolutions.linear;
+        if crate::branch::jbe(linear, (e1.point - e2.point).length()) {
+            return false;
+        }
+        let speed = (e2.first.length() + e1.first.length()) * 0.5;
+        if crate::branch::jbe(speed, self.globals.linear_accuracy) {
+            return true;
+        }
+        linear / speed > difference
     }
 }
 
@@ -661,11 +680,15 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the evaluation branch of DCM2_geometry::parameter_values_equal (0x76dee0)")]
-    fn a_parameter_far_from_the_knot_stops() {
-        let (s, p, _, _) = comsol();
+    fn a_parameter_far_from_the_knot_compares_the_points() {
+        let (s, p, g, _) = comsol();
         let coincident = nodes(&s, p)[3].0;
-        let _ = s.fixed_parameter_at(s.d_nodes[coincident].bonds[0], 0.5);
+        // The two points are far apart, thus the values are not equal.
+        assert!(!s.fixed_parameter_at(s.d_nodes[coincident].bonds[0], 0.5));
+        // Two values whose points are nearer than L, with a speed of the order of 1, are equal if the difference is
+        // less than L / s.
+        assert!(s.parameter_values_equal(g, 0.5, 0.5 + 1.0e-12));
+        assert!(!s.parameter_values_equal(g, 0.5, 0.5 + 1.0e-6));
     }
 
     #[test]

@@ -143,6 +143,10 @@ pub struct ResolvingUtil {
     /// The geometry type of the partner of a `PARAMETER_VALUE` or of the parametric of a t star (+1156). `None` is
     /// the start value 23 (the constructor writes the qword 0x1700000000 at +1152).
     pub pv_partner_type: Option<i32>,
+    /// c73, the type 73 of a curve (+1064)
+    pub c73: i32,
+    /// e1, the internal equal parameter values of p1 (+1140)
+    pub e1: i32,
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -428,8 +432,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types 7 to 11, 13, and 14 (task B.5), for the bond types 46 and 71 (tasks B.3 and K.5), and where the
-    /// loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
+    /// For the types 7 to 11, 13, and 14 (task B.5), for the bond type 71 (task K.5), for the bond type 46 of a star g
+    /// node (task B.3), and where the loop of a curve (the types 4 to 6 and 18 to 21, `count_active_curve`) panics.
     #[must_use]
     pub fn resolving_util(&self, g: Id<GNode>) -> ResolvingUtil {
         let node = &self.g_nodes[g];
@@ -483,6 +487,12 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let t = self.d_nodes[d].kind.0;
             match (kind.0, t) {
+                (0 | 1 | 2 | 12, 46) => {
+                    // The first end of a PARAMETER_VALUE ends the loop (decompiled lines 278 to 284 and 358 to 363).
+                    if self.count_parameter_value(&mut u, h, kind.0 != 1) {
+                        return u;
+                    }
+                }
                 (_, 46) => not_in_slice("the type 46 of count_active", 0x92_3070, "B.3"),
                 (_, 71) => not_in_slice("the type 71 of count_active", 0x92_3070, "K.5"),
                 (15, _) => not_in_slice("count_active of a star g node", 0x92_3070, "B.4"),
@@ -515,11 +525,12 @@ impl<F: Application> System<F> {
                     } else {
                         u.d += self.d_rows(d);
                     }
-                    if u.d > 2 || (u.d == 2 && u.ac > 0) {
-                        break;
-                    }
                 }
                 _ => not_in_slice("count_active of a set, a size, or a vector", 0x92_3070, "B.5"),
+            }
+            // `LABEL_44` of the loop of a line: the test follows each bond.
+            if kind.0 == 1 && (u.d > 2 || (u.d == 2 && u.ac > 0)) {
+                break;
             }
         }
         u
@@ -528,31 +539,101 @@ impl<F: Application> System<F> {
     /// The loop of `count_active` (0x923070, decompiled lines 80 to 201) for a curve: the types of the mask 0x3C0070
     /// (4 to 6 and 18 to 21). O(n) in the bonds of the util.
     ///
-    /// For each bond, from the top of the stack (the last active bond of the list, as in the loop of a line): slot 204
-    /// (`angle(false)`, [`Self::slot_204_angle`]) gives Ac + 1, the types 15, 24, and 55 give Dep + 1, and the other
-    /// types give D + `n_constraints` (slot 64). After each bond, the loop stops when D is more than dof (+1080, the
-    /// freedoms +136 of the node), or when D is dof and Ac is more than 0.
+    /// For each bond, from the top of the stack (the last active bond of the list, as in the loop of a line):
+    ///
+    /// 1. The types 73 to 80 other than 74, 78, and 79 (the mask −158 of `_bittest64`) give c7x + 1 (+1076). Then 75
+    ///    gives c75 + 1 and 80 gives c80 + 1, with no other count. 73 gives c73 + 1 (+1064), and the other types go to
+    ///    step 2.
+    /// 2. Slot 204 (`angle(false)`, [`Self::slot_204_angle`]) gives Ac + 1.
+    /// 3. A `PARAMETER_VALUE` (46) whose first bond is on the node gives p1 + 1, e1 + 1 if it is an internal equal
+    ///    dimension (+288), and the partner type (+1156) of the g node of the other bond of its first bond. Else p2 + 1
+    ///    and e2 + 1 for an internal equal dimension.
+    /// 4. The type 66 gives c66 + 1, the types 15, 24, and 55 give Dep + 1, and the other types give D +
+    ///    `n_constraints` (slot 64).
+    ///
+    /// After each bond, the loop stops when D is more than dof (+1080, the freedoms +136 of the node), or when D is dof
+    /// and Ac is more than 0.
     ///
     /// # Panics
     ///
-    /// For the types 73 to 80 (c73, c75, c80, and c7x), 46 (p1, p2, e1, e2, and t46), 66 (c66), and 71 (a t star):
-    /// no scenario gives such a bond to a curve (task B.3).
+    /// For the type 71 (a t star, `DCM2_t_star::my_parametric`): task K.5.
     fn count_active_curve(&self, u: &mut ResolvingUtil) {
-        for &h in u.bonds.iter().rev() {
+        /// The types 74, 78, and 79: the bits 1, 5, and 6 of −158 (0x…62).
+        const NOT_C7X: i32 = 0x62;
+        for &h in u.bonds.clone().iter().rev() {
             let d = self.bonds[h].d_node;
             let t = self.d_nodes[d].kind.0;
-            match t {
-                73..=80 => not_in_slice("count_active of a curve with a type 73 to 80", 0x92_3070, "B.3"),
-                46 => not_in_slice("count_active of a curve with a PARAMETER_VALUE", 0x92_3070, "B.3"),
-                66 | 71 => not_in_slice("count_active of a curve with the type 66 or 71", 0x92_3070, "B.3"),
-                _ if self.slot_204_angle(d) => u.ac += 1,
-                15 | 24 | 55 => u.dep += 1,
-                _ => u.d += self.d_rows(d),
+            let counted = if (73..=80).contains(&t) && NOT_C7X & (1 << (t - 73)) == 0 {
+                u.c7x += 1;
+                match t {
+                    75 => {
+                        u.c75 += 1;
+                        true
+                    }
+                    80 => {
+                        u.c80 += 1;
+                        true
+                    }
+                    73 => {
+                        u.c73 += 1;
+                        false
+                    }
+                    _ => false,
+                }
+            } else {
+                false
+            };
+            if !counted {
+                match t {
+                    _ if self.slot_204_angle(d) => u.ac += 1,
+                    46 => {
+                        let first = self.d_nodes[d].bonds[0];
+                        let equal = self.d_nodes[d].equal.is_some();
+                        if self.bonds[first].g_node == self.bonds[h].g_node {
+                            u.p1 += 1;
+                            u.e1 += i32::from(equal);
+                            let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+                            u.pv_partner_type = Some(self.geometry(self.bonds[pair].g_node).kind.0);
+                        } else {
+                            u.p2 += 1;
+                            u.e2 += i32::from(equal);
+                        }
+                    }
+                    66 => u.c66 += 1,
+                    71 => not_in_slice("count_active of a curve with a t star (the type 71)", 0x92_3070, "K.5"),
+                    15 | 24 | 55 => u.dep += 1,
+                    _ => u.d += self.d_rows(d),
+                }
             }
             if u.d > u.dof || (u.d == u.dof && u.ac > 0) {
                 break;
             }
         }
+    }
+
+    /// The `PARAMETER_VALUE` (46) bond `h` in the loops of `count_active` (0x923070) for a point or a circle (`point`)
+    /// and for a line. Return `true` if `count_active` returns after the bond. O(1).
+    ///
+    /// The node is the first end if the g node of the first bond of the d node is the node of `h`. Then p1 + 1 (+1132),
+    /// e1 + 1 (+1140) for an internal equal parameter value (+288), and `count_active` returns. Else D + 1, p2 + 1
+    /// (+1136), and e2 + 1 (+1144) for +288 (`an_internal_equal_parameter_value` for a point,
+    /// `an_internal_equal_dimension` for a line: the two read +288 of a d node of the type 46). A point also gives C +
+    /// 1 if `to_circle_centre(h)`.
+    fn count_parameter_value(&self, u: &mut ResolvingUtil, h: Id<Bond>, point: bool) -> bool {
+        let d = self.bonds[h].d_node;
+        let equal = i32::from(self.d_nodes[d].equal.is_some());
+        if self.bonds[self.d_nodes[d].bonds[0]].g_node == self.bonds[h].g_node {
+            u.p1 += 1;
+            u.e1 += equal;
+            return true;
+        }
+        u.d += 1;
+        u.p2 += 1;
+        u.e2 += equal;
+        if point && self.to_circle_centre(h) {
+            u.c += 1;
+        }
+        false
     }
 
     /// `DCM2_resolving_util::not_resolvable()` (0x922f90): `true` if a bond has a d node with the status 2, or if the
