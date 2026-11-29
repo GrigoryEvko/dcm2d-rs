@@ -74,8 +74,8 @@ impl<F: Application> System<F> {
     ///    a member that is not a set. Then slot 29 of the r node of each active radius bond (+176).
     /// 2. The second walk of the radius bonds of the member writes only an r node whose slot 656 (`defining`,
     ///    0x93dd40) is true, and that slot gives 0.
-    /// 3. Each v record gets slot 232 with `min(status, 11)`, then `set_p_node_compute_statuses` (0x8563d0), which
-    ///    changes nothing for a d node with no parameter node.
+    /// 3. Each v record gets slot 232 with `min(status, 11)`, then `DCM2_subdiagram::set_p_node_compute_statuses`
+    ///    (0xaaa0e0, `subdiagram_set_p_node_compute_statuses`) with `status`.
     ///
     /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status. For a
     /// last-chance subdiagram, the slot is `DCM2_last_chance_subdiag::allowed_to_overwrite_status` (0x66d400): a
@@ -107,6 +107,9 @@ impl<F: Application> System<F> {
         for v in &s.v {
             if allowed(self.v_node_status(v.node)) {
                 self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
+                if let VNode::D(d) = v.node {
+                    self.subdiagram_set_p_node_compute_statuses(s, d, status);
+                }
             }
         }
         // The e records of the v array get slot 29 (the base `DCM2_s_node::set_status`, 0x9d6660, of the e node vtable
@@ -115,6 +118,31 @@ impl<F: Application> System<F> {
         for &e in &s.equations {
             if allowed(self.e_nodes[e].s_status[k]) {
                 self.set_e_status(e, status.min(LARGEST_V_STATUS));
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::set_p_node_compute_statuses(v, status)` (0xaaa0e0) of the d node `d`. O(n + f) in the
+    /// members and the fixed records.
+    ///
+    /// A d node (slot 3, `a_d_node`) with the bit 0x10 of +296 (a p node on a bond) gets `find_pnodes` (0x8564b0).
+    /// The p node of the first bond (+120) gets slot 232 (`DCM2_s_node::set_status(status, false)`) if the g node of
+    /// that bond is a member (or `my_set` of it is a member) or a fixed record. Then the same for the p node of the
+    /// other bond (+64). The status has no limit of 11, unlike the status of the v record.
+    fn subdiagram_set_p_node_compute_statuses(&mut self, s: &Subdiagram, d: Id<DNode>, status: i32) {
+        if self.d_nodes[d].flags & crate::system::p_node::D_HAS_P_NODE == 0 {
+            return;
+        }
+        let first = self.d_nodes[d].bonds[0];
+        let other = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        let k = status_slot(self.globals.apply_state.0);
+        for (p, h) in self.find_pnodes(d).into_iter().zip([first, other]) {
+            if let Some(p) = p
+                && Self::subdiagram_contains(s, self.bonds[h].g_node)
+            {
+                self.p_nodes.nodes[p].s_status[k] = status;
             }
         }
     }
