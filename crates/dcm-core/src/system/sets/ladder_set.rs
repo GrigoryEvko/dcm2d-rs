@@ -39,6 +39,8 @@ use crate::system::{Partition, System};
 
 /// The internal status 13 (`UNDER_DEF`) that `restore_graph` writes.
 const UNDER_DEF: i32 = 13;
+/// The internal status 10 (`NOT_CHANGED`) that `not_changed` writes
+const NOT_CHANGED: i32 = 10;
 /// The bit 0x1000 of the flags of the dimension data (+120): the root changes with an odd count of reflections.
 const FLIP_ALIGNMENT: u32 = 0x1000;
 /// The type bits 0x404 of a geometry that `update_tangent_aligned` (0x2be0b0) compares.
@@ -46,9 +48,7 @@ const TANGENT_ALIGNED_BITS: u32 = 0x404;
 
 /// The slots of `DCM2_ladder_resolved_set` (0xe208b8) that differ from the g node vtable and that the port does not
 /// have: the slot, the name, and the address.
-const LADDER_SET_G_SLOTS: [(u16, &str, u32); 6] = [
-    (72, "DCM2_ladder_resolved_set::not_changed", 0xae_4df0),
-    (74, "DCM2_ladder_resolved_set::not_consistent", 0xae_5c80),
+const LADDER_SET_G_SLOTS: [(u16, &str, u32); 4] = [
     (221, "DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0),
     (318, "DCM2_ladder_resolved_set::generate_foa_data", 0x53_3640),
     (358, "DCM2_ladder_resolved_set::export_class", 0x59_35b0),
@@ -1077,6 +1077,71 @@ impl<F: Application> System<F> {
             0.0,
             self.bond_globals(),
         )
+    }
+
+    /// `DCM2_ladder_resolved_set::not_changed(a1, other, a3, flag)` (slot 72, 0xae4df0). O(l + n) in the support
+    /// objects and the supports, and the cost of the walk of `not_changed`.
+    ///
+    /// 1. The star (slot 279 of the d node of its bond) of each support object, from the index 0, gets slot 30
+    ///    (`set_worse_status`) with 10 (`NOT_CHANGED`).
+    /// 2. The own node of each support, from the index 0, gets slot 69 (`set_not_changed`) with 1 if `flag` is null,
+    ///    else with 0.
+    /// 3. Slot 72 (`DCM2_g_node::not_changed`, 0x931530) of the own node of the support 0 (X) with the same
+    ///    arguments.
+    ///
+    /// # Panics
+    ///
+    /// For a null support object, and for the panics of `not_changed`.
+    pub fn ladder_set_not_changed(
+        &mut self,
+        set: Id<GNode>,
+        a1: bool,
+        other: Option<Id<GNode>>,
+        a3: bool,
+        flag: Option<&mut crate::system::failure::FlaggedNodes>,
+    ) {
+        let data = self.ladder_set_data(set).clone();
+        for &link in &data.links {
+            let star = self.link_star(link);
+            self.set_worse_g_status(star, NOT_CHANGED);
+        }
+        for &h in &data.supports {
+            self.set_not_changed(self.bonds[h].g_node, flag.is_none());
+        }
+        let first = self.bonds[data.supports[0]].g_node;
+        self.not_changed(first, a1, other, a3, flag);
+    }
+
+    /// `DCM2_ladder_resolved_set::not_consistent(s)` (slot 74, 0xae5c80). O(l + n) in the support objects and the
+    /// supports, and the cost of the walks of `not_consistent_propagation`.
+    ///
+    /// 1. The supports (the array +544), from the index 0, go onto a stack.
+    /// 2. For each support object, from the index 0: its star (slot 279 of the d node of its bond) gets slot 29
+    ///    (`set_status(s, 0)`). Then the first bonds (+120) of the three star d nodes of the star (+528, +536, +544) go
+    ///    onto the stack.
+    /// 3. `not_consistent_propagation(stack, s)` (0x5fcce0) of the set. The stack has 5 bonds or more, thus the
+    ///    function does no step of the chain ends, and it walks from the g node of each bond, from the top.
+    /// 4. The own node of each support, from the index 0, gets slot 70 (`set_not_consistent(s)`).
+    ///
+    /// # Panics
+    ///
+    /// For a null support object, for a star with fewer than three star d nodes, and for the panics of the walks.
+    pub fn ladder_set_not_consistent(&mut self, set: Id<GNode>, s: i32) {
+        let data = self.ladder_set_data(set).clone();
+        let mut stack = data.supports.clone();
+        for &link in &data.links {
+            let star = self.link_star(link);
+            self.set_node_status(star, s);
+            for d in self.star_d_nodes(star) {
+                stack.push(self.d_nodes[d].bonds[0]);
+            }
+        }
+        // The stack from the top: the last push first.
+        stack.reverse();
+        self.not_consistent_propagation(&stack, s);
+        for &h in &data.supports {
+            let _ = self.set_not_consistent(self.bonds[h].g_node, s);
+        }
     }
 
     /// The own node of the support 0 (X). `DCM2_ladder_resolved_set::reset_not_changed_transforms` (slot 73,
