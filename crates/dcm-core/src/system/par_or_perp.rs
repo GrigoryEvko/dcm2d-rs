@@ -24,11 +24,6 @@ const D_IDENTITY: u32 = 1;
 /// The depth limit of the walk in the flag pass of `jiggle_resolved_list` (the argument 2 at 0x64c283).
 const JIGGLE_WALK_DEPTH: i32 = 2;
 
-/// Panic for a step of the original that the port does not have.
-fn not_in_slice(function: &str, address: u32, task: &str) -> ! {
-    panic!("{function} ({address:#x}) comes with task {task}")
-}
-
 impl<F: Application> System<F> {
     /// `DCM2_g_node::parent()` (slot 48, 0x269a90): slot 3 of the node data at +112. A split child gives its parent
     /// (`DCM2_split_child_data::parent`, 0x5991b0: the data +24). The other node data gives null
@@ -48,10 +43,6 @@ impl<F: Application> System<F> {
     /// A node that is not a line gives an empty stack. Else the walk has a new flag (`DCM2_auto_reset_flag`), and `g`
     /// gets the flag. With `push`, `g` goes onto the stack. Then the walk `store_par_or_perp` (0x5ff4e0) starts from
     /// `g` at the depth 0.
-    ///
-    /// # Panics
-    ///
-    /// For a PERPENDICULAR bond between two lines in the walk (task G.7).
     #[must_use]
     pub fn store_all_par_or_perp(&self, g: Id<GNode>, push: bool, limit: i32, all: bool) -> Vec<Id<GNode>> {
         let mut stack = Vec::new();
@@ -74,20 +65,15 @@ impl<F: Application> System<F> {
     ///    +16.
     /// 3. A bond whose other end has the flag, or is not a line, goes to the next bond.
     /// 4. The type (+236) of the d node gives the push flag p of the other end: a PARALLEL gives `push`. A d node with
-    ///    bit 0 of +296 (an identity) gives `push`, or the type 5 when `push` is false. A PERPENDICULAR gives
-    ///    `!push`. Each other bond goes to the next bond.
+    ///    bit 0 of +296 (an identity) gives `push`, or the type 5 when `push` is false. A PERPENDICULAR with no
+    ///    identity bit gives `!push`. Each other bond goes to the next bond.
     /// 5. With p, the other end goes onto the stack. It gets the flag, and the walk continues from it with p and the
-    ///    depth + 1.
+    ///    depth + 1. Without p, the other end also gets the flag, and the walk continues from it with false.
     ///
-    /// Thus the stack holds the lines that the PARALLEL d nodes join, and the flag stops a second visit. A line at the
-    /// depth `limit` + 1 is on the stack, but the walk does not continue from it. Measured with `gdb` in
-    /// `x2_comsol_polygon` (step 538): the PARALLEL and the identity type 6 (+296 = 0x101) with push, the flagged
-    /// ends, and the depth 3 return.
-    ///
-    /// # Panics
-    ///
-    /// For a PERPENDICULAR bond between two lines. No scenario measured the parity branches (0x5ff5b3, 0x5ff690,
-    /// task G.7).
+    /// Thus the stack holds the lines that the PARALLEL d nodes join to `g` and the lines at an even number of
+    /// PERPENDICULAR d nodes from `g` (with `push`). The flag stops a second visit. A line at the depth `limit` + 1 is
+    /// on the stack, but the walk does not continue from it. Measured with `gdb` in `x2_comsol_polygon` (step 538):
+    /// the PARALLEL and the identity type 6 (+296 = 0x101) with push, the flagged ends, and the depth 3 return.
     #[allow(clippy::too_many_arguments)]
     fn store_par_or_perp(
         &self,
@@ -113,13 +99,13 @@ impl<F: Application> System<F> {
                 continue;
             }
             let d = &self.d_nodes[self.bonds[h].d_node];
+            // The original tests the identity bit before the type 5: an identity PERPENDICULAR always pushes.
             let pushed = if d.kind == ConstraintKind::PARALLEL {
                 push
-            } else if d.kind == ConstraintKind::PERPENDICULAR {
-                not_in_slice("store_par_or_perp of a PERPENDICULAR bond", 0x5f_f4e0, "G.7")
             } else if d.flags & D_IDENTITY != 0 {
-                // The original gives `push || type 5`, and the type is not 5 here.
-                push
+                push || d.kind == ConstraintKind::PERPENDICULAR
+            } else if d.kind == ConstraintKind::PERPENDICULAR {
+                !push
             } else {
                 continue;
             };
@@ -137,10 +123,6 @@ impl<F: Application> System<F> {
     /// For each node from the head: a node that is not fixed (+140 not 0), is a line, and has a parent (slot 48,
     /// [`Self::split_parent`]) that is fixed (+140 = 0) gives `store_all_par_or_perp(stack, true, 2, true)`
     /// ([`Self::store_all_par_or_perp`]). Each node of the stack gets the flag.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`Self::store_all_par_or_perp`].
     #[must_use]
     pub fn lines_parallel_to_fixed_parents(&self, nodes: &[Id<GNode>]) -> BTreeSet<Id<GNode>> {
         let mut flagged = BTreeSet::new();
@@ -225,10 +207,31 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "store_par_or_perp of a PERPENDICULAR bond (0x5ff4e0) comes with task G.7")]
-    fn a_perpendicular_stops_the_walk() {
-        let (s, g) = lines(&[(31, DType::Perpendicular, 0, 1)]);
-        let _ = s.store_all_par_or_perp(g[0], true, 2, true);
+    fn a_perpendicular_inverts_the_push_flag() {
+        // The chain 1 - 2 - 3 of PERPENDICULAR d nodes and the PARALLEL 1 - 4. With push, the line 2 is flagged but
+        // not pushed, and the line 3 (two PERPENDICULAR d nodes from the line 1) is pushed.
+        let dims = [
+            (31, DType::Perpendicular, 0, 1),
+            (32, DType::Perpendicular, 1, 2),
+            (33, DType::Parallel, 0, 3),
+        ];
+        let (mut s, g) = lines(&dims);
+        // The newest bond (33) is at the head of the list of the line 1, thus the walk goes to the line 4 first.
+        assert_eq!(s.store_all_par_or_perp(g[0], true, 2, true), [g[0], g[3], g[2]]);
+        // With no push at the start, only the line 2 is pushed.
+        assert_eq!(s.store_all_par_or_perp(g[0], false, 2, true), [g[1]]);
+        // An identity bit on the PERPENDICULAR 31 pushes the line 2 also with push. Then the line 3 is not pushed.
+        let ends =
+            |s: &System<TestApp>, d: Id<crate::system::nodes::DNode>| s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        let d31 = s
+            .d_nodes
+            .iter()
+            .map(|(id, _)| id)
+            .find(|&d| ends(&s, d) == [g[0], g[1]])
+            .expect("the PERPENDICULAR 31");
+        assert_eq!(s.d_nodes[d31].kind, crate::model::kinds::ConstraintKind::PERPENDICULAR);
+        s.d_nodes[d31].flags |= 1;
+        assert_eq!(s.store_all_par_or_perp(g[0], true, 2, true), [g[0], g[3], g[1]]);
     }
 
     #[test]

@@ -154,8 +154,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// With t nodes (`remove_t_values`), for an outer EQUAL_RELATIVE_TRANSFORM_END (64), for an inner SYMMETRY of a
-    /// different star (slot 287), for a TANGENT or a rigid DISTANCE pair, for a root of the types 4 to 6 (`n_external_bonds`), for the swap of the bonds after
-    /// `requires_move`, and for the panics of the called functions. These paths are not measured (task B.5).
+    /// different star (slot 287), for a TANGENT or a rigid DISTANCE pair, for a root of the types 4 to 6
+    /// (`n_external_bonds`), and for the panics of the called functions. These paths are not measured (task B.5).
     fn gn_prune_identical(&mut self, p: Id<Partition>, a1: Id<GNode>, offsets: bool, flags: &mut IdentityFlags) {
         if flags.g.contains(&a1) || self.geometry(a1).type_bit & SKIPPED_TYPES != 0 {
             return;
@@ -250,20 +250,22 @@ impl<F: Application> System<F> {
                      task B.5",
                     self.geometry(a1).kind.0
                 );
+                // Decompiled lines 774 thru 782: the bonds change places if the point of the outer COINCIDENT must
+                // move (1) and the point of the inner COINCIDENT is on its fixed line (2).
+                let swap = kind == ConstraintKind::COINCIDENT
+                    && self.requires_move(d) == 1
+                    && self.d_nodes[e].kind == ConstraintKind::COINCIDENT
+                    && self.requires_move(e) == 2;
+                let (first, last) = if swap { (k, h) } else { (h, k) };
+                let (g_first, g_last) = (self.bonds[first].g_node, self.bonds[last].g_node);
+                let last_class = self.g_nodes[g_last].identity_class;
                 assert!(
-                    kind != ConstraintKind::COINCIDENT || self.requires_move(d) != 1,
-                    "the swap of the bonds after requires_move (0xa269b0) in gn_prune_identical (0xa3f4e0) comes with \
-                     task B.5"
-                );
-                let (gh, gk) = (self.bonds[h].g_node, self.bonds[k].g_node);
-                let other_class = self.g_nodes[gk].identity_class;
-                assert!(
-                    other_class <= 0 || other_class != self.g_nodes[gh].identity_class,
+                    last_class <= 0 || last_class != self.g_nodes[g_first].identity_class,
                     "DCM2_id_pruner (0xa2e560) of two bonds of one identity class in gn_prune_identical (0xa3f4e0) \
                      comes with task B.5"
                 );
-                let second = self.bonds[k].pair.expect("a bond of a d node has a pair");
-                self.do_prune_identical(p, h, second);
+                let second = self.bonds[last].pair.expect("a bond of a d node has a pair");
+                self.do_prune_identical(p, first, second);
             }
         }
     }
@@ -387,26 +389,35 @@ impl<F: Application> System<F> {
 
     /// `requires_move(d)` (0xa269b0, the part of the COINCIDENT) of `d`. O(1).
     ///
-    /// The function puts the point end first (a swap if the first end is not a point), and gives 0 unless the
-    /// other end is a fixed line and the point is not fixed. The measured path (2 calls in `x2_comsol_pattern`): the
-    /// first end is a free line and the second end a free point, thus the swap, and the result 0 because the line is
-    /// not fixed.
+    /// 1. The ends of the first bond (+120) and of its pair (+64). If the first end is not a point, the two ends
+    ///    change places, but two ends that are not points give 0.
+    /// 2. The result is 0 if the other end is not a line, if the point is fixed (+140 is 0), or if the line is not
+    ///    fixed (+140 is not 0).
+    /// 3. With p the position of the point (slot 50, `value(true)`) and L the linear resolution (manager globals
+    ///    +88): 2 if L > |`DCM2_gm_distance_to_point(p, line)`|, else 1 (`ucomisd` with `cmova`: a NaN gives 1).
     ///
-    /// # Panics
-    ///
-    /// For each other path: a first end that is a point, two ends that are not points, an end that is not a line, a
-    /// fixed point, and a fixed line (`DCM2_gm_distance_to_point`). These paths are not measured (task B.5).
+    /// Measured in `x2_comsol_pattern`: 2 calls with a free line first and a free point, thus the swap and 0.
     fn requires_move(&self, d: Id<DNode>) -> i32 {
         let h = self.d_nodes[d].bonds[0];
-        let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
-        let (t1, t2) = (self.geometry(g1).kind.0, self.geometry(g2).kind.0);
-        let measured = t1 == 1 && t2 == 0 && self.g_nodes[g2].fixed.0 != 0 && self.g_nodes[g1].fixed.0 != 0;
-        assert!(
-            measured,
-            "requires_move (0xa269b0) of the types {t1} and {t2} with the fixed states {} and {} comes with task B.5",
-            self.g_nodes[g1].fixed.0, self.g_nodes[g2].fixed.0
-        );
-        0
+        let (mut point, mut other) = (self.bonds[h].g_node, self.other_node(h));
+        if self.geometry(point).kind != GeometryKind::POINT {
+            if self.geometry(other).kind != GeometryKind::POINT {
+                return 0;
+            }
+            std::mem::swap(&mut point, &mut other);
+        }
+        let line_fixed = self.g_nodes[other].fixed.0 == 0;
+        if self.geometry(other).kind != GeometryKind::LINE || self.g_nodes[point].fixed.0 == 0 || !line_fixed {
+            return 0;
+        }
+        let view = self.bond_globals().view;
+        let p = self.bond_geometry(point).value(&view);
+        let distance = crate::measure::geometries::gm_distance_to_point(p, &self.bond_geometry(other), &view);
+        if self.globals.resolutions.linear > distance.abs() {
+            2
+        } else {
+            1
+        }
     }
 
     /// `DCM2_id_pruner::ranking(d)` (0xa2e5e0) of the partition `p` for the measured rank 0. O(1).
@@ -660,25 +671,27 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "requires_move (0xa269b0) of the types 1 and 0 with the fixed states 0 and 2")]
-    fn a_fixed_line_stops_at_requires_move() {
-        let (mut s, g, _) = shape();
+    fn requires_move_gives_2_for_a_free_point_on_a_fixed_line() {
+        let (mut s, g, d) = shape();
         s.fix(g[2]);
+        // The line first (10) and the point first (11): the point (0, 0) is on the fixed line L1.
+        assert_eq!(s.requires_move(d[0]), 2);
+        assert_eq!(s.requires_move(d[1]), 2);
+        // A fixed point gives 0, and the identity of two points gives 0.
+        s.fix(g[0]);
+        assert_eq!(s.requires_move(d[0]), 0);
+        assert_eq!(s.requires_move(d[4]), 0);
+        // The prune with a fixed line: no outer COINCIDENT gives 1, thus the bonds do not change places.
         s.prune_identical(s.main, false);
+        assert!(passive(&s, d[1]) && passive(&s, d[2]));
     }
 
     #[test]
     fn requires_move_gives_0_for_a_free_line_and_a_free_point() {
         let (s, _, d) = shape();
         assert_eq!(s.requires_move(d[0]), 0);
+        assert_eq!(s.requires_move(d[1]), 0);
         assert_eq!(s.requires_move(d[3]), 0);
         assert!(!s.make_equal_parameter_test(s.d_nodes[d[0]].bonds[0], s.d_nodes[d[1]].bonds[0]));
-    }
-
-    #[test]
-    #[should_panic(expected = "requires_move (0xa269b0) of the types 0 and 1")]
-    fn a_point_first_stops_at_requires_move() {
-        let (s, _, d) = shape();
-        let _ = s.requires_move(d[1]);
     }
 }

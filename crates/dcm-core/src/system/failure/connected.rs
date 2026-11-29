@@ -37,6 +37,7 @@ use dcm_frustum::app::Application;
 
 use super::FlaggedNodes;
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
@@ -468,7 +469,7 @@ impl<F: Application> System<F> {
             return;
         }
         assert!(
-            !self.geometry(g).is_not_geometry(),
+            !self.geometry(g).is_not_geometry() || self.plain_walk_node(g),
             "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry comes with task B.5"
         );
         walk.marked.insert(g);
@@ -477,6 +478,26 @@ impl<F: Application> System<F> {
         }
         self.all_con_hn(g, caller, walk, next);
         self.all_con_hr(g, walk);
+    }
+
+    /// `true` for a node that is not a geometry, but whose walk has only the steps of a plain node: a
+    /// `DCM2_pattern_star` (type 15) and a `DCM2_linear_pattern_node` (type 16). O(1).
+    ///
+    /// Measured with `gdb` in the generated seed 3343 (`jiggle_unresolved_list`, `transform_unresolved`): the two
+    /// classes use `DCM2_g_node_data::all_connected` (0x5df9b0). Their computing object (+304), offset list (+192), and
+    /// list +344 are null, and the slots 48 and 59 are the base functions. The linear pattern node has one radius
+    /// bond (+176), the value of the pattern. `transform_geometry` (0x591660) does not transform a geometry with a
+    /// type bit of 0xA703800, thus `g_hit` writes nothing into the two nodes.
+    fn plain_walk_node(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        match self.geometry(g).kind {
+            GeometryKind::STAR_NODE => node
+                .star
+                .as_ref()
+                .is_some_and(|s| s.kind == crate::system::star::StarKind::Pattern),
+            GeometryKind::LINEAR_PATTERN => node.pattern.is_some(),
+            _ => false,
+        }
     }
 
     /// `DCM2_g_node_data::all_con_hn(search, caller)` (0x5df770): the bonds of `g`. O(b).
@@ -684,18 +705,27 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5). For an
-    /// equal size: its slot 241 (`DCM2_equal_scalar::reset_geometry_transform`, 0x47f860) calls
-    /// `DCM2_scalar_freedom::reset_transform` (0x599a60) of its scalar freedom, which has no port (task X.6).
+    /// For a slot with a scale that is not the identity, and for the identity of the types 8 and 9 (task B.5).
+    ///
+    /// An equal size has its own slot 241 (`DCM2_equal_scalar::reset_geometry_transform`, 0x47f860): it calls slot 27
+    /// of its scalar freedom (+208), `DCM2_scalar_freedom::reset_transform(true)` (0x599a60). Refer to
+    /// [`crate::model::scalar_freedom::reset_transform`].
     pub(crate) fn reset_geometry_transform(&mut self, g: Id<GNode>) {
-        assert!(
-            self.g_nodes[g].equal_size.is_none(),
-            "DCM2_scalar_freedom::reset_transform (0x599a60) of an equal size in reset_geometry_transform (0x47f860) \
-             comes with task X.6"
-        );
         let state = self.globals.apply_state;
         let epsilon = self.globals.resolutions.relative;
         let undone = self.globals.prepare_undone;
+        if let Some(size) = self.g_nodes[g].equal_size.as_deref_mut() {
+            let undo_for_dynamic = size.undo_for_dynamic;
+            crate::model::scalar_freedom::reset_transform(
+                &mut size.transforms,
+                state,
+                true,
+                undo_for_dynamic,
+                undone,
+                epsilon,
+            );
+            return;
+        }
         let geometry = self.geometry_mut(g);
         if geometry.is_not_geometry() {
             return;

@@ -370,7 +370,9 @@ impl<F: Application> System<F> {
     ///
     /// 1. The flag D and the prune of the pruned d nodes: refer to [`Self::prg_prune_pruned`].
     /// 2. `DCM2_do_pre_resolve(g, true)`: refer to [`Self::do_pre_resolve_g_with_roots`].
-    /// 3. Slot 185 of the d node: [`Self::pre_resolve_and_passify`] gives the next node (`v323`).
+    /// 3. Slot 185 of the d node with `g` gives the next node (`v323`): [`Self::pre_resolve_and_passify`] for a star
+    ///    d node (0x861720), else [`Self::d_pre_resolve_and_passify`] (0x8617c0, for example a DISTANCE or a
+    ///    COINCIDENT).
     /// 4. For each bond of the full list of `g` with a d node of [`Self::prg_pre_res_support`] whose two bonds are
     ///    passive, `DCM2_do_pre_resolve(star, false)` of its star (slot 279).
     /// 5. A line with a linear pattern d node (`DCM2_d_node_util::is_linear_pattern`, 0x417440) or an identity
@@ -381,9 +383,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a d node that is not a star d
-    /// node (the other slots 185), and for a line with an identity that is not a linear pattern d node (slot 268 of
-    /// that d node): task B.4.
+    /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a supported d node of step 4 that
+    /// is not a star d node (slot 279), and for a line with an identity that is not a linear pattern d node (slot 268
+    /// of that d node): task B.4.
     pub fn prg_pre_resolve_nodes(&mut self, g: Id<GNode>, level: i32) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
         self.prg_pre_resolve_nodes_with(g, level, &mut HashSet::new())
     }
@@ -405,11 +407,12 @@ impl<F: Application> System<F> {
         let d = candidate.kept;
         self.prg_prune_pruned(g, &candidate.pruned);
         self.do_pre_resolve_g_with_roots(g, true);
-        assert!(
-            self.star_of_d(d).is_some(),
-            "slot 185 of a d node that is not a star d node in DCM2_pre_resolve_general (0x862fd2) comes with task B.4"
-        );
-        let next = self.pre_resolve_and_passify(d);
+        // Slot 185 at 0x862fd2 with `g` (r12): 0x861720 for a star d node, else 0x8617c0.
+        let next = if self.star_of_d(d).is_some() {
+            self.pre_resolve_and_passify(d)
+        } else {
+            self.d_pre_resolve_and_passify(d, g)
+        };
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let x = self.bonds[h].d_node;
             if !self.prg_pre_res_support(x, level) || !self.d_nodes[x].bonds.iter().all(|&b| self.bonds[b].passive) {
