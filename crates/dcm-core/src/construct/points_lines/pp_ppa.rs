@@ -208,13 +208,34 @@ fn stop(what: &str, address: u32) -> ! {
     panic!("{what} ({address:#x}) of DCM2_t_pp_ppa (0x78dc90) comes with task G.7")
 }
 
-/// `pp_ppa_constraints_solved(C, t, side, v, F, dA)` (0x785e70, static).
+/// `pp_ppa_constraints_solved(C, t, side, v, F, dA)` (0x785e70, static): 2 if the offset point of the curve at `t`
+/// is at the distance |dA| from F to Lg, 1 if it is to L, else 0. O(p²) in the degree.
 ///
-/// # Panics
-///
-/// Always: the function has no port.
-fn pp_ppa_constraints_solved() -> i32 {
-    stop("pp_ppa_constraints_solved", 0x78_5e70)
+/// Slot 61 of C at `t` with `transformed` = 1 and `side` gives P and P′. The normal is n = (P′.y, −P′.x), divided by
+/// |P′| only if |P′| > E (`comisd` with `jbe`, thus a NaN keeps n). Then e = | |P + v·n − F| − |dA| |. Lg > e
+/// (`comisd` with `ja`) gives 2, L > e (`setnbe`) gives 1, else 0 (also for a NaN). Lg is +88 of the g2 globals of C
+/// (its +8), and L and E are +88 and +104 of its manager globals (its +16).
+fn pp_ppa_constraints_solved(
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+    t: f64,
+    side: i32,
+    value: f64,
+    point: Vec2,
+    distance: f64,
+) -> i32 {
+    let (p, first) = parametric_point(curve, &globals.view, t, side);
+    let len = first.length();
+    let mut n = normal(first);
+    if len > globals.epsilon {
+        n = Vec2::new(n.x / len, n.y / len);
+    }
+    let e = ((p + n * value - point).length() - distance.abs()).abs();
+    if globals.accuracy > e {
+        2
+    } else {
+        i32::from(globals.linear > e)
+    }
 }
 
 /// The construction `DCM2_t_pp_ppa(A, B, root, T)` (0x78dc90) of a point with the point bond `a` and the curve bond
@@ -236,9 +257,12 @@ fn pp_ppa_constraints_solved() -> i32 {
 ///    different (0x78e24b thru 0x78e8c6), the original looks for the other solution.
 /// 7. `then_translate(m)`, and `DCM2_dm_set_help_parameter` of the curve end of B with t. The result is s.
 ///
+/// A failed first solve with no byte gives `pp_ppa_constraints_solved` (0x785e70) at the last x of the solve: 0 fails the
+/// function, else the status and the parameter are the result and that x.
+///
 /// # Panics
 ///
-/// For a failed first solve with no byte (`pp_ppa_constraints_solved`), for the byte +113 (the start at the point,
+/// For the byte +113 (the start at the point,
 /// slot 199 of the curve with its bound handler), for the search of the other solution of step 6
 /// (`DCM2_parametric_projected_point`, `DCM2_gm_distance_to_point`, and `current_parameter_f`), and for the panics of
 /// `run_solver`, of `dm_get_parameter`, and of the evaluator.
@@ -289,8 +313,13 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
         if data.at_point {
             stop("the start at the point (the byte +113)", 0x78_e338);
         }
-        // 0x78e2b9: the parameter of the constraints is the field +264 of the `nr_info` of the solve.
-        status = pp_ppa_constraints_solved();
+        // 0x78e2b9: the parameter of the constraints is the field +48 of a copy of the `nr_info` (+56) of the solver,
+        // that is the last x of the solve (+104).
+        status = pp_ppa_constraints_solved(&curve, &globals, solver.result, discon_side, value, f, distance);
+        if status == 0 {
+            return TStatus::Failed;
+        }
+        parameter = solver.result;
     }
     if data.turning {
         // 0x78dfe7: the second solve reuses the solver. A failure fails the function only if the first solve failed
@@ -301,11 +330,17 @@ pub fn t_pp_ppa(a: &BondData, b: &mut BondData, root: i32, t: &mut Transform2d) 
             offset,
             globals,
         };
-        let (second, value) = solver.run_solver(&mut turning, data.kept, option, 0, globals.angular, globals.epsilon);
-        let constraints = if second { pp_ppa_constraints_solved() } else { 0 };
+        let (second, solution) =
+            solver.run_solver(&mut turning, data.kept, option, 0, globals.angular, globals.epsilon);
+        let at = solution.unwrap_or(data.kept);
+        let constraints = if second {
+            pp_ppa_constraints_solved(&curve, &globals, at, discon_side, value, f, distance)
+        } else {
+            0
+        };
         if constraints != 0 {
             status = constraints;
-            parameter = value.unwrap_or(data.kept);
+            parameter = at;
         } else if !ok {
             return TStatus::Failed;
         }

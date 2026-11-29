@@ -232,7 +232,8 @@ impl<F: Application> System<F> {
     ///    0x389400). If |P′| > E (the manager globals +104, `comisd` with `ja`), τ = `maxsd((10.0 · Lg) / |P′|, τ)`.
     /// 4. The p node +144 (a variable g node) is null: no function of the port makes such a variable.
     /// 5. The worse t status of the two g nodes of the d node, each the worse of +216 and the t status of the slot of
-    ///    `at` (2 for `at` = 0). The status 1 or `f` multiplies τ by L / (10.0 · Lg) (not ported).
+    ///    `at` (2 for `at` = 0). The status 1 or `f` gives τ = (L / (10.0 · Lg)) · τ, with L the linear resolution of
+    ///    the manager globals (+88) and Lg the linear accuracy of the g2 globals (+88), in that order of operations.
     /// 6. Slot 6 of the dimension data (`single_geometry`) is `false` for the data of the port. Thus v1 is slot 198
     ///    (`enquire_computed_help_parameter`, 0x400930) in the state `at` (`DCM2_apply_transforms`), and v0 is slot 198
     ///    in the present state.
@@ -245,8 +246,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a p node on a geometry that is not a spline (the slots 187, 227, and 61 of the other parametric types), for
-    /// the worse t status 1 or `f` (the scale of step 5), and for the panics of the called functions.
+    /// For a p node on a geometry that is not a spline (the slots 187, 227, and 61 of the other parametric types),
+    /// and for the panics of the called functions.
     #[must_use]
     pub fn p_node_values_differ(&self, p: Id<PNode>, f: bool, at: ApplyState) -> bool {
         let g = self.parametric(p);
@@ -290,11 +291,8 @@ impl<F: Application> System<F> {
             node.t_status[0].worse(t_at)
         };
         if worse(h1).worse(worse(h2)) == TStatus::Resolution || f {
-            not_ported(
-                "the scale L / (10 Lg) of the tolerance of DCM2_p_node::values_differ for the t status 1 or the box \
-                 flag",
-                0x85_3860,
-            );
+            // 0x853860: `divsd` of L by 10·Lg, then `mulsd` with τ (a product of two values is commutative).
+            tolerance *= r.linear / (TOLERANCE_FACTOR * lg);
         }
         let then = self.computed_help_parameter(d, g, at);
         let now = self.computed_help_parameter(d, g, self.globals.apply_state);

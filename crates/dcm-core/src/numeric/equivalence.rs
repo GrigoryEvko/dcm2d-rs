@@ -28,11 +28,12 @@ use crate::branch;
 use crate::measure::roots::lines_relation;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 use crate::system::System;
 use crate::system::failure::rig::geometries_parallel;
-use crate::system::nodes::{FixedState, GNode};
+use crate::system::nodes::{FixedState, GNode, VNode};
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -46,6 +47,53 @@ const CONCENTRIC_TYPES: u32 = 0x2_100D;
 /// The bond type 1 of `equivalence_path_between`: a concentric bond.
 const CONCENTRIC_BOND: i32 = 1;
 
+/// The bond type 4 of `equivalence_path_between`: an equal radius.
+const RADIUS_BOND: i32 = 4;
+
+/// The bond type 5 of `equivalence_path_between`: an equal major radius.
+const MAJOR_RADIUS_BOND: i32 = 5;
+
+/// The bond type 6 of `equivalence_path_between`: an equal minor radius.
+const MINOR_RADIUS_BOND: i32 = 6;
+
+/// The factor of Lg in the tail of `check_accuracy` (0xaade90): the double at 0xb883e0.
+const TOLERANCE_FACTOR: f64 = 10.0;
+
+/// The factor of τ in the tail of `check_accuracy` (0xaade90): the double at 0xb8fa10.
+const ACCURACY_FACTOR: f64 = 5.0;
+
+/// The dword +384 of a subdiagram: the constructor (0xabd7d0) writes −1, and no function of the port writes it.
+const SUBDIAGRAM_384: i32 = -1;
+
+/// The component of `ng_comp(c)` (0x74d390): `c` if it is a component of the record, else the component 0. O(1).
+fn ng_comp(r: &NumericG, c: usize) -> usize {
+    if c < r.owners.len() { c } else { 0 }
+}
+
+/// `*ng_comp(r, c) == r`: the record owns the component of `ng_comp(c)`. O(1).
+///
+/// # Panics
+///
+/// For a record with no component: the original reads the null array.
+fn comp_owned(r: &NumericG, c: usize) -> bool {
+    r.owned[ng_comp(r, c)]
+}
+
+/// `*ng_comp(r, c)`: the owner of the component of `ng_comp(c)`, as its index (+64). O(1).
+///
+/// # Panics
+///
+/// For a record with no component.
+fn comp_owner(r: &NumericG, c: usize) -> i32 {
+    r.owners[ng_comp(r, c)]
+}
+
+/// `*ng_comp(r, c) = owner` for the record `r` of `s`. O(1).
+fn set_comp_owner(s: &mut Subdiagram, r: Record, c: usize, owner: i32) {
+    let c = ng_comp(s.record(r), c);
+    s.set_owner(r, c, owner);
+}
+
 /// The factor of the tolerance of `concentric_set_solved` (0xaadad0): the double at 0xba80f0.
 const CONCENTRIC_SET_FACTOR: f64 = 2.25;
 
@@ -54,6 +102,121 @@ const CONCENTRIC_SET_SOLVED: i32 = 1;
 
 /// The state 2 of the record +56 (`concentric_set_solved`, 0xaadad0): the concentric set is not solved.
 const CONCENTRIC_SET_NOT_SOLVED: i32 = 2;
+
+/// An item of the array of `DCM2_equivalences_sorter` (16 bytes): the index of the fixed neighbour (+0), the flag
+/// (+4), and the value (+8) of `remove_equivalence_with` with a query.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SorterItem {
+    /// The index of the fixed neighbour (+0)
+    pub index: i32,
+    /// The flag (+4): the query found an angle, and the absolute value of the angle is less than A
+    pub flag: bool,
+    /// The value of the query (+8)
+    pub value: f64,
+}
+
+/// `DCM2_equivalences_sorter` (+464 of the subdiagram): the order in which `remove_equivalences` (0xac21a0) takes the
+/// fixed neighbours. The count (+0) is the length of the array (+8), and the sort byte (+24) tells if `sort` sorted
+/// the array. The pointer to the subdiagram (+16) gives only the size of the array.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct EquivalencesSorter {
+    /// The array (+8), or `None` before the first `re_initialise`
+    pub items: Option<Vec<SorterItem>>,
+    /// The sort byte (+24): an item has an absolute value more than E
+    pub sort: bool,
+}
+
+impl EquivalencesSorter {
+    /// `DCM2_equivalences_sorter()` (0x493e60): the count 0, no array, and the sort byte clear.
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            items: None,
+            sort: false,
+        }
+    }
+
+    /// The count (+0): the number of items since the last `re_initialise`. O(1).
+    #[must_use]
+    pub fn count(&self) -> usize {
+        self.items.as_ref().map_or(0, Vec::len)
+    }
+
+    /// `re_initialise()` (0x493eb0): a new array for `fixed` items (the count +80 of the subdiagram), the count 0,
+    /// and the sort byte clear. O(1).
+    pub fn re_initialise(&mut self, fixed: usize) {
+        self.items = Some(Vec::with_capacity(fixed));
+        self.sort = false;
+    }
+
+    /// `add(index, flag, value, globals)` (0x493ef0). O(1).
+    ///
+    /// The flag clears if |value| ≥ `angular` (the manager globals +96, `comisd` with `jnb`, thus a NaN keeps the
+    /// flag). The sort byte becomes 1 if |value| > `relative` (+104, `comisd` with `jbe` to the end, thus a NaN does
+    /// not set it).
+    ///
+    /// # Panics
+    ///
+    /// Before the first `re_initialise`: the original writes through the null array.
+    pub fn add(&mut self, index: i32, flag: bool, value: f64, angular: f64, relative: f64) {
+        let abs = value.abs();
+        let items = self
+            .items
+            .as_mut()
+            .expect("DCM2_equivalences_sorter::add (0x493ef0) after re_initialise");
+        items.push(SorterItem {
+            index,
+            flag: flag && branch::jb(abs, angular),
+            value,
+        });
+        if abs > relative {
+            self.sort = true;
+        }
+    }
+
+    /// `sort()` (0x493f40): with the sort byte, `D3U_heapsort` of the array with `equiv_sorter_order_fn`
+    /// ([`sorter_order`]). O(n log n).
+    pub fn sort(&mut self) {
+        if let (true, Some(items)) = (self.sort, self.items.as_mut()) {
+            d3u::sort::heapsort(items, sorter_order);
+        }
+    }
+
+    /// `ordered_index(i)` (0x493f70): the index of the item `i` if the array exists and the sort byte is set, else
+    /// `i`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an `i` that is not less than the count of a sorted array: the original reads past the items.
+    #[must_use]
+    pub fn ordered_index(&self, i: usize) -> usize {
+        match (&self.items, self.sort) {
+            (Some(items), true) => usize::try_from(items[i].index).expect("an item has the index of a fixed neighbour"),
+            _ => i,
+        }
+    }
+}
+
+/// `equiv_sorter_order_fn(a, b)` (0x493e00): the flagged items come first, in the increasing sequence of |value|,
+/// then the other items in the increasing sequence of their index. The result is never 0. O(1).
+///
+/// For two flagged items, `comisd |b|, |a|` with `sbb` gives 1 if |b| < |a| or a NaN, else −1. For two other items,
+/// the result is 1 if the index of `a` is more than the index of `b` (signed), else −1.
+#[must_use]
+pub fn sorter_order(a: &SorterItem, b: &SorterItem) -> i32 {
+    match (a.flag, b.flag) {
+        (true, true) => {
+            if branch::jb(b.value.abs(), a.value.abs()) {
+                1
+            } else {
+                -1
+            }
+        }
+        (true, false) => -1,
+        (false, true) => 1,
+        (false, false) => 2 * i32::from(a.index > b.index) - 1,
+    }
+}
 
 impl Record {
     /// The record with the index +64 of a record: `i + 1` for the member `i`, and `!j` for the fixed neighbour `j`.
@@ -226,31 +389,31 @@ impl<F: Application> System<F> {
     /// The sort of the equivalences in `process_for_resolve` (0xac7e40), before `remove_equivalences`. O(n²) in the
     /// records.
     ///
-    /// `DCM2_equivalences_sorter::re_initialise` (0x493eb0). For each fixed neighbour `j`,
-    /// `remove_equivalence_with(j, 0, a3, a4)` gives a flag and a value, and `add` (0x493ef0) stores them. A value
-    /// with an absolute value above manager globals +104 makes `sort` (0x493f40) sort the records. Without a sort,
-    /// `ordered_index` (0x493f70) gives the order of the array.
+    /// The steps of `order_equivalences` (0xac2110), which `process_for_resolve` has inline: `re_initialise`
+    /// (0x493eb0) of the sorter of the subdiagram ([`Subdiagram::sorter`]), then for each fixed neighbour `j`,
+    /// `remove_equivalence_with(j, 0, a3, a4)` gives a flag and a value, and `add(j, flag, value)` (0x493ef0) stores
+    /// them. Then `sort` (0x493f40). Refer to [`EquivalencesSorter`].
     ///
     /// # Panics
     ///
-    /// For a value that makes the sorter sort (`D3U_heapsort`), and for the panics of
-    /// [`Self::remove_equivalence_with`].
+    /// For the panics of [`Self::remove_equivalence_with`].
     pub fn sort_equivalences(&mut self, s: &mut Subdiagram) {
-        let relative = self.globals.resolutions.relative;
+        let r = self.globals.resolutions;
+        s.sorter.re_initialise(s.fixed.len());
         for j in 0..s.fixed.len() {
-            let (_, value) = self.remove_equivalence_with(s, Record::Fixed(j), 0, true);
-            assert!(
-                value.abs() <= relative,
-                "the sort of DCM2_equivalences_sorter (0x493f40) is not in the slice"
-            );
+            let (flag, value) = self.remove_equivalence_with(s, Record::Fixed(j), 0, true);
+            let index = i32::try_from(j).expect("a fixed neighbour index fits in a dword");
+            s.sorter.add(index, flag, value, r.angular, r.relative);
         }
+        s.sorter.sort();
     }
 
     /// `DCM2_subdiagram::remove_equivalences()` (0xac21a0). O(n² + n·b) in the records and the bonds.
     ///
     /// 1. `remove_fixed_equivalence_with(j, j + 1)` for each fixed neighbour.
-    /// 2. `remove_equivalence_with(j, 0, null, null)` for each fixed neighbour, in the order of the sorter
-    ///    ([`Self::sort_equivalences`]).
+    /// 2. `remove_equivalence_with(k, 0, null, null)` for each fixed neighbour `j`: k is
+    ///    `EquivalencesSorter::ordered_index(j)` if `j` is less than the count of the sorter, else `j`. The sorter
+    ///    keeps the order of the last [`Self::sort_equivalences`] of the subdiagram.
     /// 3. With two members or more: `remove_equivalence_with(i, i + 1, null, null)` for each member `i` (except the
     ///    last) with no active dependees and with freedoms.
     /// 4. `process_fixed_radius_circles` runs only with "use best code" (manager globals +19).
@@ -264,7 +427,12 @@ impl<F: Application> System<F> {
             self.remove_fixed_equivalence_with(s, j, j + 1);
         }
         for j in 0..s.fixed.len() {
-            let _ = self.remove_equivalence_with(s, Record::Fixed(j), 0, false);
+            let k = if s.sorter.count() <= j {
+                j
+            } else {
+                s.sorter.ordered_index(j)
+            };
+            let _ = self.remove_equivalence_with(s, Record::Fixed(k), 0, false);
         }
         if s.g.len() > 1 {
             for i in 0..s.g.len() - 1 {
@@ -402,29 +570,46 @@ impl<F: Application> System<F> {
     /// (`DCM2_geometries_parallel`, 0x5c00e0) or perpendicular (`DCM2_geometries_perpendicular`, 0x5c0160: E > |d1 ·
     /// d2|) with the linear accuracy and E (10ε) give nothing more. The directions are slot 172 with `(true, true)`.
     ///
-    /// # Panics
-    ///
-    /// For two fixed geometries that are not parallel or not perpendicular: the tail (`store_all_active` and the
-    /// byte +360) is not in the slice.
-    pub fn check_accuracy(&self, a: Id<GNode>, b: Id<GNode>, kind: i32) {
+    /// Else the tail (0xaadf2c): τ = `sqrt(Lg · L / E)` (Lg the g2 globals +88, L and E the manager globals +88 and
+    /// +104), then the directions d2 of `b` and d1 of `a`, in this order. If 10·Lg ≤ (τ · 5.0) · |d1 · d2|
+    /// (`comisd` with `ja` to the end, thus a NaN continues), `store_all_active(a, DISTANCE)` (0x5ea880,
+    /// `store_active_bonds_of_kind`) gives the bonds, and a bond whose d node has a v record in `s` sets the
+    /// byte +360 ([`Subdiagram::inaccurate`]). `DCM2_subdiagram::contains` also accepts a v record of a d node with an
+    /// internal equal derivative, which the port does not make (refer to
+    /// [`Self::all_active_in_subdiagram`]). O(b · v) in the bonds and the v records.
+    pub fn check_accuracy(&self, s: &mut Subdiagram, a: Id<GNode>, b: Id<GNode>, kind: i32) {
         if self.g_nodes[a].fixed != FixedState::FIXED || self.g_nodes[b].fixed != FixedState::FIXED {
             return;
         }
         let view = self.bond_globals().view;
         let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
-        let relative = self.globals.resolutions.relative;
+        let res = self.globals.resolutions;
         let ok = match kind {
-            4 => geometries_parallel(&ga, &gb, relative, &view),
+            4 => geometries_parallel(&ga, &gb, res.relative, &view),
             5 => {
                 let (db, da) = (gb.direction(&view), ga.direction(&view));
-                !branch::jbe(relative, da.dot(db).abs())
+                !branch::jbe(res.relative, da.dot(db).abs())
             }
             _ => return,
         };
-        assert!(
-            ok,
-            "the tail of check_accuracy (0xaade90) for two fixed geometries is not in the slice"
-        );
+        if ok {
+            return;
+        }
+        let lg = self.globals.linear_accuracy;
+        let tolerance = maths::sqrt(lg * res.linear / res.relative);
+        let (db, da) = (gb.direction(&view), ga.direction(&view));
+        // `D3U_vec2::operator*` (0xb5f1a0) is the cross product.
+        if !branch::jbe(TOLERANCE_FACTOR * lg, tolerance * ACCURACY_FACTOR * da.cross(db).abs()) {
+            return;
+        }
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(a, ConstraintKind::DISTANCE, None, &mut bonds);
+        if bonds
+            .iter()
+            .any(|&h| s.v.iter().any(|r| r.node == VNode::D(self.bonds[h].d_node)))
+        {
+            s.inaccurate = true;
+        }
     }
 
     /// `DCM2_subdiagram::remove_fixed_equivalence_with(record, start)` (0xabf460) for the slice: the fixed neighbour
@@ -444,13 +629,17 @@ impl<F: Application> System<F> {
     ///    `between_fixed_path_ok(b, a, 1)`: the components 0 and 1 of `b` get the owners of `a`.
     /// 4. The radius: two circles (type 2) with one equal radius class, the component 2 owned, and
     ///    `between_fixed_path_ok(b, a, 4)`: the component 2 of `b` gets the owner of `a`.
+    /// 5. Two ellipses: `equal_major_radius(a, b)` with the component 3 owned and `between_fixed_path_ok(b, a, 5)`,
+    ///    then `equal_minor_radius(a, b)` with the component 4 and the bond type 6. Each gives the component the owner
+    ///    of `a`.
+    /// 6. A set `b` with an angular `a` and the angle component of `b` owned walks the member list of the set.
     ///
     /// The offset data (slot 96) of each node of the slice is the base, which gives `false`.
     ///
     /// # Panics
     ///
     /// For a set or a geometry that is not a geometry at `j`, an angular parametric `b` (`a_regenerated_parametric`),
-    /// an ellipse, a set `b`, and the panics of [`Self::check_accuracy`].
+    /// and the walk of step 6 (the port keeps no member list of a set).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -490,7 +679,7 @@ impl<F: Application> System<F> {
                     None
                 };
                 if let Some(kind) = kind {
-                    self.check_accuracy(b, a, kind);
+                    self.check_accuracy(s, b, a, kind);
                     let owner = s.fixed[j].owners[usize::try_from(a_angle).expect("a has an angle component")];
                     s.set_owner(Record::Fixed(k), c, owner);
                 }
@@ -513,10 +702,28 @@ impl<F: Application> System<F> {
                 let owner = s.fixed[j].owners[2];
                 s.set_owner(Record::Fixed(k), 2, owner);
             }
-            assert!(
-                ta != 3 && self.geometry(b).type_bit & SET_TYPE_BITS == 0,
-                "remove_fixed_equivalence_with (0xabf460) of an ellipse or a set is not in the slice"
-            );
+            // The decompiled lines 183 to 213: two ellipses with an equal major (minor) radius class.
+            if ta == 3 && tb == 3 {
+                for (c, bond_type, minor) in [(3, MAJOR_RADIUS_BOND, false), (4, MINOR_RADIUS_BOND, true)] {
+                    let equal = if minor {
+                        self.equal_minor_radius(a, b)
+                    } else {
+                        self.equal_major_radius(a, b)
+                    };
+                    if equal && comp_owned(&s.fixed[k], c) && self.between_fixed_path_ok(s, b, a, bond_type) {
+                        let owner = comp_owner(&s.fixed[j], c);
+                        set_comp_owner(s, Record::Fixed(k), c, owner);
+                    }
+                }
+            }
+            // LABEL_24: a set `b` walks its member list (slot 26).
+            if self.geometry(b).type_bit & SET_TYPE_BITS != 0 && self.an_angular_geometry(a) {
+                let c = usize::try_from(self.subdiagram_angle_component(s, b)).unwrap_or(usize::MAX);
+                assert!(
+                    !comp_owned(&s.fixed[k], c),
+                    "the member list (slot 26) of a set in remove_fixed_equivalence_with (0xabf460) is not in the port"
+                );
+            }
         }
     }
 
@@ -535,8 +742,8 @@ impl<F: Application> System<F> {
     ///    same concentric class (+152) asks `equivalence_path_between(a, member, 1)`. With one member or with
     ///    [`Self::concentric_set_solved`], a path makes the member concentric ([`Self::make_concentric`]), sets +178,
     ///    and gives the components 0 and 1 the owners of `a`. The member record +88 gets `a`.
-    /// 4. LABEL_74: two circles with the same equal radius class ask `path_enforcing_equivalence`. Ellipses and sets
-    ///    have their own steps.
+    /// 4. LABEL_74: the radius steps of two circles and of an ellipse, then the set step (refer to
+    ///    `equal_radius_step`).
     ///
     /// The g node +120 is the base `DCM2_g_node_data`: slot 96 (`offset_node`) gives false, and slot 104 gives the g
     /// node (+8 of the data). The byte +368 is clear. The geometry functions of the steps (`DCM2_gm_make_identical`,
@@ -546,8 +753,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
-    /// `remove_set_equivalence_with`, `path_enforcing_equivalence` of the equal radius step, the ellipses, the sets,
-    /// and "use best code".
+    /// `remove_set_equivalence_with`, the member list of a set member, and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
@@ -690,18 +896,153 @@ impl<F: Application> System<F> {
         s.g[i].concentric_to = s.record(a).index;
     }
 
-    /// LABEL_74 of `remove_equivalence_with` (0xac0da0): two circles with the same equal radius class. O(1).
-    fn equal_radius_step(&self, s: &Subdiagram, a: Record, i: usize) {
+    /// LABEL_74 thru LABEL_77 of `remove_equivalence_with` (0xac0da0, decompiled lines 395 to 619): the radius steps
+    /// and the set step for the record `a` and the member `i`. O(b) in the bonds of the walks.
+    ///
+    /// The owner tests use `ng_comp` (0x74d390), which gives the component 0 for a number that is not a component
+    /// ([`comp_owned`]).
+    ///
+    /// 1. Two circles (type 2): if the member owns its component 2, `DCM2_g_node::equal_radius(a, member, false)`
+    ///    ([`Self::equal_radius_classes`]) is true, and the subdiagram dword +384 is −1 (the constructor writes −1,
+    ///    and the port has no writer), `path_enforcing_equivalence(a, member, 4)` (0xabfe50: a new flag, thus
+    ///    [`Self::equivalence_path_between`]) decides. A path makes the radius of the member the radius of `a`
+    ///    ([`Self::make_radii_equal`] of the geometries of [`Self::equivalence_geometry`]), sets +178, gives the
+    ///    component 2 the owner of `a`, and writes `a` into the record +112.
+    /// 2. An ellipse `a` (type 3): `equal_major_radius` (0x48d2a0, [`Self::equal_major_radius`]) with the component
+    ///    3 owned, then `equal_minor_radius` (0x48d2d0, [`Self::equal_minor_radius`]) with the component 4 owned.
+    ///    Each asks `equivalence_path_between` with the bond type 5 or 6, and a path makes the radius of the member
+    ///    the radius of `a` (`equivalence_ellipse_radii`).
+    /// 3. LABEL_77: a member that is a set (the type bits 0x4000380), with an angular `a` and the angle component of
+    ///    the member owned, walks the member list of the set (slot 26).
+    ///
+    /// `gdb` measured the CAD seed 12402: `equal_major_radius` of an ellipse `a` and a point member gives false, and
+    /// so does `equal_minor_radius`. No member is a set. In the CAD seed 7881, the two calls of
+    /// `path_enforcing_equivalence` find a direct bond, and `DCM2_gm_make_radii_equal` follows each one.
+    ///
+    /// # Panics
+    ///
+    /// For the walk of step 3 (the port keeps no member list of a set), and for the panics of
+    /// [`Self::equivalence_path_between`], [`Self::make_radii_equal`], and the ellipse radii (a scale of a kind other
+    /// than 0).
+    fn equal_radius_step(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
+        if ta == 2
+            && tm == 2
+            && comp_owned(&s.g[i], 2)
+            && self.equal_radius_classes(a_node, member)
+            && SUBDIAGRAM_384 == -1
+            && self.equivalence_path_between(s, a_node, member, RADIUS_BOND)
+        {
+            let (to, moved) = (
+                self.equivalence_geometry(s, a),
+                self.equivalence_geometry(s, Record::Member(i)),
+            );
+            self.make_radii_equal(moved, to);
+            s.modified = true;
+            let owner = comp_owner(s.record(a), 2);
+            set_comp_owner(s, Record::Member(i), 2, owner);
+            s.g[i].radius_to = s.record(a).index;
+        }
+        if ta == 3 {
+            if self.equal_major_radius(a_node, member)
+                && comp_owned(&s.g[i], 3)
+                && self.equivalence_path_between(s, a_node, member, MAJOR_RADIUS_BOND)
+            {
+                self.equivalence_ellipse_radii(s, a, i, false);
+            }
+            if self.equal_minor_radius(a_node, member)
+                && comp_owned(&s.g[i], 4)
+                && self.equivalence_path_between(s, a_node, member, MINOR_RADIUS_BOND)
+            {
+                self.equivalence_ellipse_radii(s, a, i, true);
+            }
+        }
+        if self.geometry(member).type_bit & SET_TYPE_BITS == 0 || !self.an_angular_geometry(a_node) {
+            return;
+        }
+        let angle = self.equivalence_angle_component(s, member);
         assert!(
-            !(ta == 2 && tm == 2 && s.g[i].owned[2] && self.equal_radius_classes(a_node, member)),
-            "path_enforcing_equivalence (remove_equivalence_with, 0xac0da0) is not in the slice"
+            !comp_owned(&s.g[i], angle),
+            "the member list (slot 26) of a set in remove_equivalence_with (0xac0da0) is not in the port"
         );
-        assert!(
-            ta != 3 && self.geometry(member).type_bit & SET_TYPE_BITS == 0,
-            "the ellipse and set steps of remove_equivalence_with (0xac0da0) are not in the slice"
+    }
+
+    /// The path step of an equal major radius (`minor` false, decompiled lines 451 to 458) or of an equal minor radius
+    /// (`minor` true, lines 490 to 497) of `remove_equivalence_with`: the radius of the member `i` becomes the radius
+    /// of the record `a`, +178 is set, the component 3 (or 4) gets the owner of `a`, and the record +112 (or +120)
+    /// gets `a`. O(1).
+    ///
+    /// `DCM2_gm_make_major_radii_equal(g, to)` (0x5c6f50) with `DCM2_t_make_major_radii_equal` (0xb1f290): the identity
+    /// transform gets the offset 1 `a(to) − a(g)` (slot 57 with `true`, in this sequence), and slot 38 applies it.
+    /// `DCM2_gm_make_minor_radii_equal` (0x5c7050, 0xb1f300) gives the offset 2 `b(to) − b(g)` with slot 58
+    /// (`then_offset_2` of the identity adds the value). The geometries are those of [`Self::equivalence_geometry`].
+    fn equivalence_ellipse_radii(&mut self, s: &mut Subdiagram, a: Record, i: usize, minor: bool) {
+        let (to, moved) = (
+            self.equivalence_geometry(s, a),
+            self.equivalence_geometry(s, Record::Member(i)),
         );
+        let view = self.bond_globals().view;
+        let radius = |g: Id<GNode>| {
+            let geometry = self.bond_geometry(g);
+            if minor {
+                geometry.ellipse_minor_radius(&view, true)
+            } else {
+                geometry.ellipse_major_radius(&view, true)
+            }
+        };
+        let r2 = radius(to);
+        let r1 = radius(moved);
+        let mut t = Transform2d::IDENTITY;
+        if minor {
+            t.offset_2 += r2 - r1;
+        } else {
+            t.offset_1 += r2 - r1;
+        }
+        self.gm_transform(moved, &t);
+        s.modified = true;
+        let c = if minor { 4 } else { 3 };
+        let owner = comp_owner(s.record(a), c);
+        set_comp_owner(s, Record::Member(i), c, owner);
+        let index = s.record(a).index;
+        if minor {
+            s.g[i].minor_radius_to = index;
+        } else {
+            s.g[i].radius_to = index;
+        }
+    }
+
+    /// The angle component of a member in `remove_equivalence_with` (0xac0da0, decompiled lines 264 to 279): 2 for
+    /// the types of the mask 0x4080788, `angle_component` (0xab3be0, [`Self::subdiagram_angle_component`]) for the
+    /// mask 0x340070, 1 for the mask 0x10002, and −1 for the other types and for a type more than 26 (an unsigned
+    /// compare). [`comp_owned`] maps −1 to the component 0. O(n).
+    fn equivalence_angle_component(&self, s: &Subdiagram, g: Id<GNode>) -> usize {
+        let kind = self.geometry(g).kind.0;
+        let bit = |mask: u64| u32::try_from(kind).is_ok_and(|k| k <= 26 && (mask >> k) & 1 != 0);
+        let c = if bit(0x408_0788) {
+            2
+        } else if bit(0x34_0070) {
+            self.subdiagram_angle_component(s, g)
+        } else if bit(0x1_0002) {
+            1
+        } else {
+            -1
+        };
+        usize::try_from(c).unwrap_or(usize::MAX)
+    }
+
+    /// `DCM2_g_node::equal_major_radius(other)` (0x48d2a0): the two geometries have the same type, and the equal
+    /// radius class (+156) of `a` is not 0 and is the class of `b`. O(1).
+    fn equal_major_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].classes[2];
+        self.geometry(a).kind == self.geometry(b).kind && class != 0 && self.g_nodes[b].classes[2] == class
+    }
+
+    /// `DCM2_g_node::equal_minor_radius(other)` (0x48d2d0): the class +160 of `a` is not 0 and is the class of `b`.
+    /// The function does not compare the types. O(1).
+    fn equal_minor_radius(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let class = self.g_nodes[a].classes[3];
+        class != 0 && self.g_nodes[b].classes[3] == class
     }
 }
 
@@ -710,6 +1051,61 @@ mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::{free_angle_lines, tangent_circles};
     use crate::system::nodes::VNode;
+
+    /// The resolutions of the sorter tests: A = 0.1 and E = 0.001.
+    const SORT_A: f64 = 0.1;
+    /// The relative tolerance E of the sorter tests
+    const SORT_E: f64 = 0.001;
+
+    /// The flagged items come first by |value|, then the other items by index. The value 0.5 (not less than A)
+    /// clears its flag, and a value more than E sets the sort byte.
+    #[test]
+    fn the_sorter_puts_the_flagged_items_first_by_their_absolute_value() {
+        let mut sorter = EquivalencesSorter::new();
+        sorter.re_initialise(5);
+        for (j, flag, value) in [
+            (0, false, 0.0),
+            (1, true, -0.05),
+            (2, true, 0.01),
+            (3, true, 0.5),
+            (4, false, 0.0),
+        ] {
+            sorter.add(j, flag, value, SORT_A, SORT_E);
+        }
+        assert!(sorter.sort);
+        assert!(!sorter.items.as_ref().is_some_and(|items| items[3].flag));
+        sorter.sort();
+        let order: Vec<usize> = (0..sorter.count()).map(|i| sorter.ordered_index(i)).collect();
+        assert_eq!(order, [2, 1, 0, 3, 4]);
+    }
+
+    /// With no value more than E, the sorter keeps the sequence. A NaN keeps its flag and does not set the sort byte
+    /// (`comisd` with `jnb` and `jbe`).
+    #[test]
+    fn the_sorter_without_the_sort_byte_gives_the_index() {
+        let mut sorter = EquivalencesSorter::new();
+        assert_eq!(sorter.ordered_index(3), 3);
+        sorter.re_initialise(2);
+        sorter.add(0, true, f64::NAN, SORT_A, SORT_E);
+        sorter.add(1, true, 0.0005, SORT_A, SORT_E);
+        assert!(!sorter.sort);
+        assert!(sorter.items.as_ref().is_some_and(|items| items[0].flag));
+        sorter.sort();
+        assert_eq!((sorter.ordered_index(0), sorter.ordered_index(1)), (0, 1));
+    }
+
+    /// The compare function never gives 0, and a NaN value is after each other flagged value.
+    #[test]
+    fn the_compare_function_of_the_sorter() {
+        let item = |index: i32, flag: bool, value: f64| SorterItem { index, flag, value };
+        assert_eq!(sorter_order(&item(0, true, 2.0), &item(1, true, -1.0)), 1);
+        assert_eq!(sorter_order(&item(0, true, 1.0), &item(1, true, 1.0)), -1);
+        assert_eq!(sorter_order(&item(0, true, f64::NAN), &item(1, true, 1.0)), 1);
+        assert_eq!(sorter_order(&item(5, false, 0.0), &item(5, false, 0.0)), -1);
+        assert_eq!(sorter_order(&item(6, false, 0.0), &item(5, false, 0.0)), 1);
+        assert_eq!(sorter_order(&item(6, false, 0.0), &item(5, true, 0.0)), 1);
+        assert_eq!(sorter_order(&item(6, true, 0.0), &item(5, false, 0.0)), -1);
+    }
 
     #[test]
     fn a_record_index_gives_the_member_or_the_fixed_neighbour() {
@@ -824,23 +1220,25 @@ mod tests {
         assert!(!s.between_fixed_path_ok(&sub, l1, p4, 3));
     }
 
-    /// Two fixed lines that are perpendicular need no more test. Two fixed lines at a different angle stop the port
-    /// in the tail of `check_accuracy`. A node that is not fixed gives nothing.
+    /// Two fixed lines that are perpendicular need no more test. Two fixed lines at a different angle go to the tail
+    /// of `check_accuracy`, and a subdiagram with no v record keeps the byte +360 clear. A node that is not fixed
+    /// gives nothing.
     #[test]
     fn check_accuracy_of_two_fixed_perpendicular_lines() {
         let (mut s, [l1, l2, ..], _) = free_angle_lines();
-        s.check_accuracy(l1, l2, 5);
+        let mut sub = Subdiagram::new(l1, false);
+        s.check_accuracy(&mut sub, l1, l2, 5);
         s.g_nodes[l2].fixed = FixedState::FIXED;
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.check_accuracy(l1, l2, 5)));
-        assert!(stop.is_err());
+        s.check_accuracy(&mut sub, l1, l2, 5);
+        assert!(!sub.inaccurate);
         s.geometry_mut(l2).cached = Some(GeometryValue::Line {
             point: Vec2::new(1.0, 1.0),
             direction: Vec2::new(0.0, 1.0),
         });
-        s.check_accuracy(l1, l2, 5);
-        s.check_accuracy(l1, l2, 6);
-        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.check_accuracy(l1, l2, 4)));
-        assert!(stop.is_err());
+        s.check_accuracy(&mut sub, l1, l2, 5);
+        s.check_accuracy(&mut sub, l1, l2, 6);
+        s.check_accuracy(&mut sub, l1, l2, 4);
+        assert!(!sub.inaccurate);
     }
 
     /// A component of a fixed neighbour with a different owner gets the column and the fixed type of the owner.
