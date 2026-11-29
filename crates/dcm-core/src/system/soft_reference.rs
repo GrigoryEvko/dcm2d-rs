@@ -200,11 +200,11 @@ impl<F: Application> System<F> {
     ///
     /// With soft references: [`Self::position_soft_reference`] on each, from the head. Then
     /// `DCM2_dynamic_root_update` on the dimension list, the system dimension list, and the auto-dimension list (none
-    /// in the port), and `store_conic_and_spline_positions` (task B.3 for a spline or a conic).
+    /// in the port), and `store_conic_and_spline_positions` (0x634480) in the apply state of the caller.
     ///
     /// # Panics
     ///
-    /// For a spline or a conic of the partition, and where the positioning panics.
+    /// For a conic of the partition (`DCM2_conic::store_computed`), and where the positioning panics.
     pub fn position_soft_references(&mut self, p: Id<Partition>) -> bool {
         let references = self.partitions[p].soft_references.clone();
         if references.is_empty() {
@@ -218,15 +218,7 @@ impl<F: Application> System<F> {
                 self.d_dynamic_root_update(d);
             }
         }
-        let q = &self.partitions[p];
-        for list in [q.unknown, q.resolved, q.unresolved] {
-            for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-                assert!(
-                    !matches!(self.geometry(g).kind.0, 5 | 6),
-                    "store_conic_and_spline_positions (0x634480) of position_soft_references comes with task B.3"
-                );
-            }
-        }
+        self.store_conic_and_spline_positions(p);
         true
     }
 

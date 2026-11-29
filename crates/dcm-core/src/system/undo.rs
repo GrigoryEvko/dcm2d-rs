@@ -318,7 +318,8 @@ impl<F: Application> System<F> {
     /// member list. O(n).
     ///
     /// Slot 211 of a variable g node is `DCM2_variable_g_node::invert_transform` (0xb7e1f0): slot 22 of its scalar
-    /// freedom ([`crate::model::scalar_freedom::invert_transform`]), with no test of the type bits.
+    /// freedom ([`crate::model::scalar_freedom::invert_transform`]), with no test of the type bits. The node data of a
+    /// spline adds the steps of [`Self::spline_invert_transform`] after the base function.
     pub fn invert_transforms(&mut self, list: Id<NodeList<GNode>>) {
         let k = self.globals.apply_state.slot();
         let epsilon = self.globals.resolutions.relative;
@@ -329,11 +330,13 @@ impl<F: Application> System<F> {
                 continue;
             }
             let geometry = self.geometry_mut(g);
-            if geometry.type_bit & NOT_INVERTED != 0 {
-                continue;
+            if geometry.type_bit & NOT_INVERTED == 0 {
+                let inverse = geometry.slots.slots[k].inverse(epsilon);
+                geometry.slots.slots[k].copy_from(&inverse);
             }
-            let inverse = geometry.slots.slots[k].inverse(epsilon);
-            geometry.slots.slots[k].copy_from(&inverse);
+            if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
+                self.spline_invert_transform(g, false);
+            }
         }
     }
 
@@ -345,7 +348,8 @@ impl<F: Application> System<F> {
     /// (+344). A copy that does not exist starts as a new identity.
     ///
     /// Slot 212 of a variable g node is `DCM2_variable_g_node::invert_transform_last_step` (0xb7e200): slot 23 of its
-    /// scalar freedom ([`crate::model::scalar_freedom::invert_transform_last_step`]).
+    /// scalar freedom ([`crate::model::scalar_freedom::invert_transform_last_step`]). The node data of a spline adds
+    /// the steps of [`Self::spline_invert_transform`] after the base function.
     pub fn invert_transforms_last_step(&mut self, list: Id<NodeList<GNode>>) {
         let epsilon = self.globals.resolutions.relative;
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
@@ -355,22 +359,24 @@ impl<F: Application> System<F> {
                 continue;
             }
             let geometry = self.geometry_mut(g);
-            if geometry.type_bit & NOT_INVERTED != 0 {
-                continue;
+            if geometry.type_bit & NOT_INVERTED == 0 {
+                let slots = &mut geometry.slots;
+                let i0 = slots.slots[0].inverse(epsilon);
+                let i1 = slots.slots[1].inverse(epsilon);
+                slots.slots[0].copy_from(&i1);
+                slots.slots[1].copy_from(&i0);
+                if let Some(rigid) = slots.rigid.as_mut() {
+                    let copy = slots
+                        .rigid_copy
+                        .get_or_insert(crate::model::transform::Transform2d::IDENTITY);
+                    let mut old = crate::model::transform::Transform2d::IDENTITY;
+                    old.copy_from(rigid);
+                    rigid.copy_from(copy);
+                    copy.copy_from(&old);
+                }
             }
-            let slots = &mut geometry.slots;
-            let i0 = slots.slots[0].inverse(epsilon);
-            let i1 = slots.slots[1].inverse(epsilon);
-            slots.slots[0].copy_from(&i1);
-            slots.slots[1].copy_from(&i0);
-            if let Some(rigid) = slots.rigid.as_mut() {
-                let copy = slots
-                    .rigid_copy
-                    .get_or_insert(crate::model::transform::Transform2d::IDENTITY);
-                let mut old = crate::model::transform::Transform2d::IDENTITY;
-                old.copy_from(rigid);
-                rigid.copy_from(copy);
-                copy.copy_from(&old);
+            if self.geometry(g).kind == crate::model::kinds::GeometryKind::SPLINE {
+                self.spline_invert_transform(g, true);
             }
         }
     }

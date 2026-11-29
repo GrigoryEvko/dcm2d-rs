@@ -617,17 +617,13 @@ impl<F: Application> System<F> {
             || (angles_stop && self.d_angle(d)))
     }
 
-    /// `true` for an unmovable plain geometry: the constraint test of `DCM2_soft_reference_data`. O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a spline: slot 53 of its node data (`a_locally_solved_spline`) comes with task B.3.
+    /// `true` for an unmovable plain geometry, or for a node whose node data gives slot 53 (`a_locally_solved_spline`):
+    /// the constraint test of `DCM2_soft_reference_data::g_hit` (0x26d300). The spline node data gives the solving
+    /// mode (+44) 1 (`DCM2_spline_g_node_data::a_locally_solved_spline`, 0x987ee0), and the other node data give
+    /// `false`. O(1).
     fn soft_constraint(&self, g: Id<GNode>) -> bool {
-        assert!(
-            self.geometry(g).kind.0 != 5,
-            "a_locally_solved_spline (slot 53) of a spline in the walk of a soft reference comes with task B.3"
-        );
-        self.unmovable(g) && !self.geometry(g).is_not_geometry()
+        (self.unmovable(g) && !self.geometry(g).is_not_geometry())
+            || (self.geometry(g).kind.0 == 5 && self.spline(g).solving_mode == 1)
     }
 
     /// One step of `not_consistent_propagation` for the d node of a rigid support: slot 30 (`set_worse_status`) with

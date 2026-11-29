@@ -369,10 +369,13 @@ impl<F: Application> System<F> {
     /// then `then_offset_1(a(b) − a(a))` and `then_offset_2(b(b) − b(a))` with the major radii (slot 57) and the minor
     /// radii (slot 58) with `true`, `b` first each time.
     ///
+    /// A spline (the case 5): `DCM2_t_make_parallel(a, b, 1, T)` (0xb1ed50, the direction of `b` keeps its sign), then
+    /// the translation `value(b) − value(a)` (slot 169: the point at the lower limit).
+    ///
     /// # Panics
     ///
-    /// For the types other than a point, a line, a circle, and an ellipse (the types 0, 1, 2, 3, and 12), and for a
-    /// scaled transform (`then_offset_1` and `then_offset_2`).
+    /// For the types other than a point, a line, a circle, an ellipse, and a spline (the types 0, 1, 2, 3, 5, and 12),
+    /// for a scaled transform (`then_offset_1` and `then_offset_2`), and for the panics of the spline direction.
     #[must_use]
     pub fn t_make_identical_to(&self, a: Id<GNode>, gb: &BondGeometry<'_>) -> Transform2d {
         let view = self.bond_globals().view;
@@ -404,6 +407,12 @@ impl<F: Application> System<F> {
                 then_offset_1(&mut t, major - ga.ellipse_major_radius(&view, true));
                 let minor = gb.ellipse_minor_radius(&view, true);
                 then_offset_2(&mut t, minor - ga.ellipse_minor_radius(&view, true));
+            }
+            5 => {
+                // `DCM2_t_make_parallel(a, b, 1, T)` (0xb1ed50), then `LABEL_6`: the translation `value(b) − value(a)`.
+                self.t_make_parallel_to(a, gb, ParallelMode::Root(1), &mut t);
+                let p = ga.value(&view);
+                t.then_translate(gb.value(&view) - p);
             }
             kind => panic!("DCM2_t_make_identical (0xb20bb0) of the type {kind} is not in the slice"),
         }

@@ -60,24 +60,52 @@ impl<F: Application> System<F> {
     /// With the spline count of the global data (+28) at 0, the result is `false`. Else `process_splines(unknown,
     /// unknown, system dimension list)`, `debug_plot` (no effect), and `process_splines_wrt_sets(unknown, system
     /// dimension list)`, and the result is `true`. The last commands 4 and 7 (+2800) also call
-    /// `apply_spline_shape_changes` (0x9898f0) before and after.
+    /// [`Self::apply_spline_shape_changes`] on the unknown list before (with `true`) and after (with `false`).
     ///
     /// # Panics
     ///
-    /// For the last commands 4 and 7 (`apply_spline_shape_changes`, task B.3), and for the stops of
-    /// [`Self::process_spline`] and [`Self::process_splines_wrt_sets`].
+    /// For the stops of [`Self::apply_spline_shape_changes`], [`Self::process_spline`], and
+    /// [`Self::process_splines_wrt_sets`].
     pub(crate) fn process_spline_g_nodes(&mut self, p: Id<Partition>) -> bool {
         if self.partitions[p].global_data.splines == 0 {
             return false;
         }
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "apply_spline_shape_changes (0x9898f0) in process_spline_g_nodes (0x9a3d80) comes with task B.3"
-        );
         let (unknown, system) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
+        let shape_changes = matches!(self.partitions[p].last_command, 4 | 7);
+        if shape_changes {
+            self.apply_spline_shape_changes(unknown);
+        }
         self.process_splines(unknown, unknown, system);
         self.process_splines_wrt_sets(unknown, system);
+        if shape_changes {
+            self.apply_spline_shape_changes(unknown);
+        }
         true
+    }
+
+    /// `apply_spline_shape_changes(list, a2)` (0x9898f0) of the list `list`, from the head. O(n) in the nodes.
+    ///
+    /// Slot 64 of the node data of each spline is `DCM2_spline_g_node_data::change_shape` (0x988f60). It acts only
+    /// with a shape changer (+392): with `a2`, `apply_shape_change` of a changer whose byte +8 is set, and without
+    /// `a2`, a changer with the byte +8 clear sets it and calls slot 134 of its spline with 0. Only
+    /// `initialise_shape_changer` (0x997f70) makes a shape changer, and the port does not call it (task B.3): the
+    /// node data +392 is null, and the function changes nothing. A node that is not a spline walks its member list
+    /// (slot 26) with the same `a2`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 15411: the two calls of the `move_and_evaluate` (with `a2` 1
+    /// and then 0) see one spline with the changer +392 null, and `initialise_shape_changer` has no hit.
+    ///
+    /// # Panics
+    ///
+    /// For a set node: the port has no member list (task B.5).
+    fn apply_spline_shape_changes(&self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            let geometry = self.geometry(g);
+            assert!(
+                geometry.kind == GeometryKind::SPLINE || geometry.type_bit & SET_TYPE_BITS == 0,
+                "the members of a set in apply_spline_shape_changes (0x9898f0) come with task B.5"
+            );
+        }
     }
 
     /// `process_splines(a1, a2, D)` (0x9a1a30): [`Self::process_spline`] on each spline of the list `a1`, from the
@@ -1183,10 +1211,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "apply_spline_shape_changes (0x9898f0)")]
-    fn the_shape_changes_of_a_drag_stop() {
+    fn the_shape_changes_of_a_drag_change_nothing_with_no_shape_changer() {
         let (mut s, p, _, _) = comsol(&UNIFORM);
         s.partitions[p].last_command = 4;
-        s.process_spline_g_nodes(p);
+        assert!(s.process_spline_g_nodes(p));
+        assert!(s.app.take_log().iter().all(|line| !line.starts_with("spline_update")));
     }
 }

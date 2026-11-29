@@ -292,12 +292,12 @@ impl BondGeometry<'_> {
     /// gives `circle_centre(true)`, and an ellipse gives `ellipse_centre(true)` (slot 55). The state 0 gives the cached
     /// value with no transform. The ellipse is measured with `gdb` in `b3_cad_concentric_ellipse`: the calls of
     /// `DCM2_t_make_concentric` (state 1) and of `DCM2_t_p_p_dd` through `DCM2_copy_geometry::value` (states 4 and 12)
-    /// give the cached centre.
+    /// give the cached centre. A spline gives the point at its lower limit.
     ///
     /// # Panics
     ///
-    /// For a type other than a point, a line, a circle, an ellipse, or a pattern (the other curves come with task
-    /// B.3), or if the cached value does not agree with the type.
+    /// For a type other than a point, a line, a circle, an ellipse, a spline, or a pattern (the other curves come with
+    /// task B.3), or if the cached value does not agree with the type.
     #[must_use]
     pub fn value(&self, ctx: &ViewContext) -> Vec2 {
         let raw = match (self.kind, self.value) {
@@ -314,6 +314,16 @@ impl BondGeometry<'_> {
             (GeometryKind::LINEAR_PATTERN, GeometryValue::Pattern { .. }) => return Vec2::ZERO,
             // The type 17 gives slot 95, `pattern_centre(true)` (0x5b77e0): the centre (+408) with the transform.
             (GeometryKind::CIRCULAR_PATTERN, GeometryValue::Pattern { axis, .. }) => axis,
+            // The types 4, 5, 18, 20, and 21: slot 61 (`transformed`, the side 2) at the second output of slot 66 (the
+            // lower limit).
+            (GeometryKind::SPLINE, GeometryValue::Spline) => {
+                assert!(
+                    !self.copy,
+                    "DCM2_copy_parametric::parametric_evaluator (0x5d2c50) of a copy of a spline comes with task B.3"
+                );
+                let lo = self.spline_limits().lo;
+                return self.spline_evaluator(ctx, lo, true, 2).point;
+            }
             (kind, value) => {
                 panic!("the value of a geometry of type {kind} with the value {value:?} comes with task B.3")
             }
