@@ -308,7 +308,7 @@ impl<F: Application> System<F> {
             if !flagged.contains(&d) {
                 flagged.extend(self.prune_repeated_constraint(d, false, true));
             }
-            self.guard_prune_repeated_equal_distance(d);
+            self.prune_repeated_equal_distance(d);
         }
     }
 
@@ -422,7 +422,7 @@ impl<F: Application> System<F> {
                 let node = &self.d_nodes[d];
                 if active(self, d) && help_points_pass(self.help_point_combination(d), node.help_point_class) {
                     self.prune_repeated_constraint(d, true, false);
-                    self.guard_prune_repeated_equal_distance(d);
+                    self.prune_repeated_equal_distance(d);
                 }
             }
         }
@@ -542,7 +542,7 @@ impl<F: Application> System<F> {
     ///
     /// An EQUAL_DISTANCE (13) gives no ladder. Else a `DCM2_repeating_constraint` with `d` in its hit d nodes, and the
     /// pair of the classes of the two ends in the visited pairs. Then `prune_symmetric` (refer to
-    /// [`Self::guard_prune_symmetric`]), `prune_equal_distance` if `a5` ([`Self::guard_prune_equal_distance`]), and
+    /// [`Self::guard_prune_symmetric`]), `prune_equal_distance` if `a5` ([`Self::rc_prune_equal_distance`]), and
     /// `prune_all_pinned` ([`Self::rc_prune_all_pinned`]).
     ///
     /// # Panics
@@ -579,7 +579,7 @@ impl<F: Application> System<F> {
         rc.visited.insert(self.rc_pair(g1, g2));
         self.rc_prune_symmetric(&mut rc, g1, g2);
         if rc.equal_distance {
-            self.guard_prune_equal_distance(g1, g2);
+            self.rc_prune_equal_distance(&mut rc, g1, g2);
         }
         self.rc_prune_all_pinned(&mut rc, g1, g2, None);
         rc.pruned
@@ -621,22 +621,52 @@ impl<F: Application> System<F> {
         self.rc_prune_all_pinned(&mut rc, g1, g2, None);
     }
 
-    /// The guard of `DCM2_prune_repeated_equal_distance(d, used)` (0x8e62a0), from `analyse_symmetry_ladders`:
-    /// `prune_equal_distance` on the two ends of `d` ([`Self::guard_prune_equal_distance`]). O(n + b).
-    pub(crate) fn guard_prune_repeated_equal_distance_of_used(&self, d: Id<DNode>) {
-        self.guard_prune_repeated_equal_distance(d);
+    /// `DCM2_prune_repeated_equal_distance(d, used)` (0x8e62a0), from `analyse_symmetry_ladders`: a new
+    /// `DCM2_repeating_constraint` of `d` (`DCM2_ladder_base(d, null)`) whose hit d nodes are the d nodes of `used`,
+    /// with no visited pair, and `prune_equal_distance` on the two ends of the first bond of `d`
+    /// ([`Self::rc_prune_equal_distance`]). O(L·b²).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::rc_prune_equal_distance`].
+    pub(crate) fn prune_repeated_equal_distance_of_used(&mut self, d: Id<DNode>, used: &[Id<DNode>]) {
+        self.prune_repeated_equal_distance_with_hits(d, used);
+    }
+
+    /// `DCM2_prune_repeated_equal_distance(d, d, a3)` (0x8e63f0) of `DCM2_prune_simple_constraints`: as
+    /// [`Self::prune_repeated_equal_distance_of_used`] with `d` as the only hit d node. The byte a3 (+3288) does not
+    /// change `prune_equal_distance`. O(L·b²).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::rc_prune_equal_distance`].
+    fn prune_repeated_equal_distance(&mut self, d: Id<DNode>) {
+        self.prune_repeated_equal_distance_with_hits(d, &[d]);
+    }
+
+    /// The `DCM2_repeating_constraint` of `d` with the hit d nodes `hits`, and `prune_equal_distance` on the two ends
+    /// of the first bond of `d`. O(L·b²).
+    fn prune_repeated_equal_distance_with_hits(&mut self, d: Id<DNode>, hits: &[Id<DNode>]) {
+        let mut rc = Repeating {
+            p: self.partition_of_d(d),
+            d,
+            kind: self.d_nodes[d].kind,
+            class: self.class_number(d),
+            hits: hits.iter().copied().collect(),
+            visited: BTreeSet::new(),
+            self_symmetry: false,
+            equal_radius_test: false,
+            equal_distance: true,
+            pruned: Vec::new(),
+        };
+        let h = self.d_nodes[d].bonds[0];
+        let (g1, g2) = (self.bonds[h].g_node, self.other_node(h));
+        self.rc_prune_equal_distance(&mut rc, g1, g2);
     }
 
     /// The pair of the identity classes (+144) of two nodes, with the lower class first. O(1).
     fn rc_pair(&self, a: Id<GNode>, b: Id<GNode>) -> (i32, i32) {
         class_pair(self.g_nodes[a].identity_class, self.g_nodes[b].identity_class)
-    }
-
-    /// The guard of `DCM2_prune_repeated_equal_distance(d, d, a3)` (0x8e63f0): a new ladder of `d` and
-    /// `prune_equal_distance` on its two ends ([`Self::guard_prune_equal_distance`]). O(n + b).
-    fn guard_prune_repeated_equal_distance(&self, d: Id<DNode>) {
-        let h = self.d_nodes[d].bonds[0];
-        self.guard_prune_equal_distance(self.bonds[h].g_node, self.other_node(h));
     }
 
     /// `DCM2_repeating_constraint::prune_symmetric(a1, a2)` (0x8e6530): the symmetric rungs of the ladder. S1 and S2
@@ -733,7 +763,7 @@ impl<F: Application> System<F> {
         rc.visited.insert(self.rc_pair(side1, side2));
         self.rc_prune_symmetric(rc, side1, side2);
         if rc.equal_distance {
-            self.guard_prune_equal_distance(side1, side2);
+            self.rc_prune_equal_distance(rc, side1, side2);
         }
         self.rc_prune_all_pinned(rc, side1, side2, None);
         for d in rung.into_iter().flatten() {
@@ -785,27 +815,103 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// The guard of `DCM2_repeating_constraint::prune_equal_distance(a1, a2)` (0x8e5dc0). O(n + b).
+    /// `DCM2_repeating_constraint::prune_equal_distance(a1, a2)` (0x8e5dc0): the rungs of the ladder along the
+    /// internal equal distances of `a1`. O(L·b²) for the L rungs and the b bonds of their ends.
     ///
-    /// The function returns unless `a1` is a line and `a2` is a line or a circle (the types 1, 2, and 12), or `a1` is a
-    /// circle and `a2` is a line. Then it puts the pair of their classes into the visited pairs (the caller has the pair
-    /// already), and returns if `a1` has no active DISTANCE bond.
+    /// 1. The function returns unless `a1` is a line and `a2` is a line or a circle (the types 1, 2, and 12), or `a1` is
+    ///    a circle and `a2` is a line. Then the pair of their classes goes into the visited pairs.
+    /// 2. For each active DISTANCE bond of `a1` (`store_all_active(0)`, from the top) with an internal equal distance
+    ///    d node (`an_internal_equal_distance`) and a partner X that does not have the positive class of `a2`: for each
+    ///    active bond of X with the type of the ladder (+40, from the top) to a partner Y that does not have the
+    ///    positive class of `a1`, if `equal_distance_with(a1, X, a2, Y)` ([`Self::equal_distance_with`]) and the d
+    ///    node D of the bond is not a hit d node:
+    ///    - If the pair of the classes of X and Y is a visited pair, the function returns.
+    ///    - If D and the d node of the ladder (+32) are both internal equal distances, or both not, D gets slot 58
+    ///      (`prune(14)`, [`Self::prg_prune_d_node`]). The original first calls `DCM2_g_node::concentric` for two
+    ///      circles, and does not use the result.
+    ///    - Then the function on X and Y.
     ///
     /// # Panics
     ///
-    /// For an active DISTANCE bond of `a1` after the type test: task B.4.
-    fn guard_prune_equal_distance(&self, a1: Id<GNode>, a2: Id<GNode>) {
+    /// As [`Self::prg_prune_d_node`] (a d node with a helper object, task B.4).
+    fn rc_prune_equal_distance(&mut self, rc: &mut Repeating, a1: Id<GNode>, a2: Id<GNode>) {
         let (t1, t2) = (self.geometry(a1).kind.0, self.geometry(a2).kind.0);
         let types = (t1 == 1 && matches!(t2, 1 | 2 | 12)) || (matches!(t1, 2 | 12) && t2 == 1);
         if !types {
             return;
         }
+        rc.visited.insert(self.rc_pair(a1, a2));
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
         let mut distances = Vec::new();
         self.store_active_bonds_of_kind(a1, ConstraintKind::DISTANCE, None, &mut distances);
-        assert!(
-            distances.is_empty(),
-            "DCM2_repeating_constraint::prune_equal_distance (0x8e5dc0) of a line with a DISTANCE comes with task B.4"
-        );
+        for &h in distances.iter().rev() {
+            if !self.an_internal_equal_distance(self.bonds[h].d_node) {
+                continue;
+            }
+            let x = self.other_node(h);
+            if class(self, x) > 0 && class(self, x) == class(self, a2) {
+                continue;
+            }
+            let mut rungs = Vec::new();
+            self.store_active_bonds_of_kind(x, rc.kind, None, &mut rungs);
+            for &h2 in rungs.iter().rev() {
+                let y = self.other_node(h2);
+                if class(self, y) > 0 && class(self, y) == class(self, a1) {
+                    continue;
+                }
+                let d = self.bonds[h2].d_node;
+                if !self.equal_distance_with(a1, x, a2, y) || rc.hits.contains(&d) {
+                    continue;
+                }
+                if rc.visited.contains(&self.rc_pair(x, y)) {
+                    return;
+                }
+                if self.an_internal_equal_distance(d) == self.an_internal_equal_distance(rc.d) {
+                    self.prg_prune_d_node(d);
+                }
+                self.rc_prune_equal_distance(rc, x, y);
+            }
+        }
+    }
+
+    /// `DCM2_g_node::equal_distance_with(a, b, c, d, null, null)` (0x464c00): `true` if an internal equal distance of
+    /// `a` to a node of the class of `b` and one of `c` to a node of the class of `d` have the same equal size class.
+    /// O(b1·b2) in the internal equal distances of `a` and `c`.
+    ///
+    /// S1 and S2 are the active bonds of `a` and `c` with internal equal distances (`store_all_active_equal_dist`).
+    /// For each bond of S1 (from the top) whose partner has the positive identity class (+144) of `b`, and each bond
+    /// of S2 (from the top) whose partner has the positive class of `d`: the result is `true` if the size classes
+    /// (+544) of the equal sizes (slot 77) of the two d nodes are the same.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance with no equal size: the original reads a null pointer.
+    fn equal_distance_with(&self, a: Id<GNode>, b: Id<GNode>, c: Id<GNode>, d: Id<GNode>) -> bool {
+        let (mut s1, mut s2) = (Vec::new(), Vec::new());
+        self.store_all_active_equal_dist(a, None, &mut s1);
+        if s1.is_empty() {
+            return false;
+        }
+        self.store_all_active_equal_dist(c, None, &mut s2);
+        let in_class = |h: Id<Bond>, g: Id<GNode>| {
+            let class = self.g_nodes[self.other_node(h)].identity_class;
+            class > 0 && class == self.g_nodes[g].identity_class
+        };
+        let size_class = |h: Id<Bond>| {
+            let size = self
+                .equal_size_of_d(self.bonds[h].d_node)
+                .expect("equal_distance_with (0x464c00) reads the equal size (slot 77) of an internal equal distance");
+            self.g_nodes[size]
+                .equal_size
+                .as_ref()
+                .expect("an equal size node has its data")
+                .class
+        };
+        s1.iter().rev().filter(|&&h1| in_class(h1, b)).any(|&h1| {
+            s2.iter()
+                .rev()
+                .any(|&h2| in_class(h2, d) && size_class(h1) == size_class(h2))
+        })
     }
 
     /// `DCM2_repeating_constraint::prune_all_pinned(a1, a2, exclude, flag)` (0x84e980): `prune_pinned` for each hub of
@@ -855,7 +961,7 @@ impl<F: Application> System<F> {
         rc.visited.insert(self.rc_pair(a1, a2));
         self.rc_prune_symmetric(rc, a1, a2);
         if rc.equal_distance {
-            self.guard_prune_equal_distance(a1, a2);
+            self.rc_prune_equal_distance(rc, a1, a2);
         }
         self.rc_prune_all_pinned(rc, a1, a2, Some(hub));
     }
@@ -1166,6 +1272,31 @@ mod tests {
             s.d_nodes[coincident].bonds.iter().all(|&h| !s.bonds[h].passive),
             "the d node of the ladder is a hit d node, and stays active"
         );
+    }
+
+    /// `prune_equal_distance` of two lines puts their pair into the visited pairs, and with no internal equal distance
+    /// it prunes nothing. A point and a line give no pair.
+    #[test]
+    fn the_equal_distance_prune_of_two_lines_with_no_equal_distance_only_visits_the_pair() {
+        let (mut s, g, coincident) = ladder_model();
+        let mut rc = Repeating {
+            p: s.main,
+            d: coincident,
+            kind: ConstraintKind::COINCIDENT,
+            class: 0,
+            hits: HashSet::from([coincident]),
+            visited: BTreeSet::new(),
+            self_symmetry: false,
+            equal_radius_test: false,
+            equal_distance: true,
+            pruned: Vec::new(),
+        };
+        s.rc_prune_equal_distance(&mut rc, g[1], g[3]);
+        assert!(rc.visited.is_empty(), "a point and a line");
+        s.rc_prune_equal_distance(&mut rc, g[3], g[0]);
+        assert_eq!(rc.visited, BTreeSet::from([(1, 4)]));
+        assert!(!s.equal_distance_with(g[3], g[0], g[0], g[3]));
+        assert!(s.d_nodes[coincident].bonds.iter().all(|&h| !s.bonds[h].passive));
     }
 
     /// With the PATTERNED count 0 and no relative transform, the rule returns at once.

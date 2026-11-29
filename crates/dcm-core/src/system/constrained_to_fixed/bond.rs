@@ -639,7 +639,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::prune_repeated_constraint_of_used`] and of the guard of `prune_equal_distance`.
+    /// For the panics of [`Self::prune_repeated_constraint_of_used`] and of
+    /// [`Self::prune_repeated_equal_distance_of_used`].
     pub(super) fn ctf_analyse_symmetry_ladders(&mut self, g: Id<GNode>, used: &[Id<DNode>]) {
         let mut bonds = Vec::new();
         self.ctf_store_all_bonds(g, None, &mut bonds);
@@ -649,7 +650,7 @@ impl<F: Application> System<F> {
             }
             let d = self.bonds[h].d_node;
             self.prune_repeated_constraint_of_used(d, used);
-            self.guard_prune_repeated_equal_distance_of_used(d);
+            self.prune_repeated_equal_distance_of_used(d, used);
         }
     }
 

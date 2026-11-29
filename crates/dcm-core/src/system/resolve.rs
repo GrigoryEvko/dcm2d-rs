@@ -1464,16 +1464,21 @@ impl<F: Application> System<F> {
         self.bonds[own].g_node
     }
 
-    /// The normalised direction of a line from its cache: slot 52 `line_direction(true, true)` in the
-    /// apply-transforms state 0.
+    /// The normalised direction of a line: slot 52 `line_direction(true, true)` in the apply-transforms state 0. The
+    /// state 0 applies no rotation. O(k) in the copies of the geometry.
+    ///
+    /// A `DCM2_line` (0x5b9fc0) reads its cached direction (+440). A part child is a plain `DCM2_geometry` with no
+    /// cache: `DCM2_geometry::line_direction` (0x5b99e0) calls `DCM_line_direction` of the application, thus the port
+    /// records the read ([`Self::record_line_reads`]) and uses the last answer ([`Self::read_value`]).
     ///
     /// # Panics
     ///
-    /// If the geometry is not a line with a cache.
+    /// If the geometry is not a line with a cache or with the answers of the application.
     fn cached_line_direction(&self, g: Id<GNode>) -> d3u::geom::Vec2 {
-        match self.cached_value(g) {
+        self.record_line_reads(g, &[super::no_cache::LineRead::Direction]);
+        match self.read_value(g) {
             Some(crate::model::geometry::GeometryValue::Line { direction, .. }) => direction.normalised(),
-            _ => panic!("the cross test of resolve_level needs two lines with a cache"),
+            _ => panic!("the cross test of resolve_level needs two lines with a cache or with the answers of a part"),
         }
     }
 

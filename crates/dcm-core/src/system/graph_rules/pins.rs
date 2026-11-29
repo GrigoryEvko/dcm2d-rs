@@ -453,24 +453,114 @@ impl<F: Application> System<F> {
         false
     }
 
-    /// `DCM2_tangent_pins(circles, unknown_list, false)` (0x848620). The result is `false`. O(n).
+    /// `DCM2_tangent_pins(circles, unknown_list, false)` (0x848620). The result is the OR of the results of
+    /// [`Self::tangent_pin_process`] for each hub of [`Self::pin_hubs`]. O(h) for h hubs, plus the walks.
     ///
-    /// The function returns at once if the circle count (+12) is 1 or less. Else each hub of [`Self::pin_hubs`] gets
-    /// `DCM2_tangent_pin::process` (0x8480f0), which returns 0 if the circle count or the TANGENT count (+44) of the
-    /// global data of the hub is 0. Measured: the three hubs of `x2_comsol_pattern` return at the TANGENT count.
+    /// The function returns at once if the circle count (+12) is 1 or less. Measured: the three hubs of
+    /// `x2_comsol_pattern` return at the TANGENT count.
     ///
     /// # Panics
     ///
-    /// For a hub with circles and TANGENT constraints: the walk of the tangents of `process` comes with task B.4.
+    /// As [`Self::tangent_pin_process`].
     fn tangent_pins(&self, p: Id<Partition>) -> bool {
-        let data = &self.partitions[p].global_data;
-        if data.circles <= 1 {
+        if self.partitions[p].global_data.circles <= 1 {
             return false;
         }
-        assert!(
-            data.tangents == 0 || self.pin_hubs(p).is_empty(),
-            "DCM2_tangent_pin::process (0x8480f0) with TANGENT constraints comes with task B.4"
-        );
+        let mut result = false;
+        for hub in self.pin_hubs(p) {
+            result |= self.tangent_pin_process(p, hub);
+        }
+        result
+    }
+
+    /// `DCM2_tangent_pin::process()` (0x8480f0) of the hub `hub` with the byte +8 false. The result is `true` if the
+    /// function makes a pin. O(b·(c1 + c2·c1)) for the b active bonds of the hub and the c COINCIDENT bonds of the
+    /// two ends of each pin.
+    ///
+    /// 1. The result is `false` if the circle count (+12) or the TANGENT count (+44) of the global data is 0, or if
+    ///    the hub is not a linear pattern node (slot 137, `linear_pattern_node`). R is the reference of the pattern
+    ///    (slot 369, [`Self::pattern_reference`]).
+    /// 2. For each active bond of the hub (the active count at the start) whose d node has the type 42: the ends A
+    ///    (`gact_node`) and B (`goth_node`) of its pattern star. A must be a point. S1 and S2 are the active COINCIDENT
+    ///    bonds of A and B (`store_all_active(6)`). The bond goes to the next if S1 or S2 is empty.
+    /// 3. From the top of S1: the first partner L that is a line (the type 1), in the parallel class of R
+    ///    (`DCM2_g_node::parallel`, [`Self::same_parallel_class`]), and coincident to B (`coincident_to` with S2). With no
+    ///    L, the next bond.
+    /// 4. m is slot 293 of the d node (`pattern_multiplier(A, B)`).
+    /// 5. For each partner C1 of S1 from the top that is a circle (the types 2 and 12) with a TANGENT bond T1 to L
+    ///    (`tangent_to`), and for each partner C2 of S2 from the top that is a circle with a TANGENT bond T2 to L and
+    ///    `equal_radius(C2, C1, false)`: if the bond data of T1 and T2 (`DCM2_collect_bond_data`) are on the same side
+    ///    (`DCM2_st_same_circle_line_tangent_side`), and if `pinned(C1, C2, hub)` is `false`: `make_pinned(C1, C2, hub,
+    ///    m)`, and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a type 42 d node with no pattern star, and at `DCM2_st_same_circle_line_tangent_side` (0xa88490, the help
+    /// points of the bond data): task B.4.
+    fn tangent_pin_process(&self, p: Id<Partition>, hub: Id<GNode>) -> bool {
+        let data = &self.partitions[p].global_data;
+        if data.circles == 0 || data.tangents == 0 || self.geometry(hub).kind != GeometryKind::LINEAR_PATTERN {
+            return false;
+        }
+        let reference = self.pattern_reference(hub);
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let coincident_bonds = |g: Id<GNode>| {
+            let mut bonds = Vec::new();
+            self.store_active_bonds_of_kind(g, ConstraintKind::COINCIDENT, None, &mut bonds);
+            bonds.reverse();
+            bonds
+        };
+        for h in self.active_bonds(hub) {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind != PATTERN_STAR_D {
+                continue;
+            }
+            let star = self
+                .pattern_star_of_d(d)
+                .expect("slot 279 of a type 42 d node in DCM2_tangent_pin::process (0x8480f0) gives its star");
+            let a = self.gact_node(star);
+            if self.geometry(a).kind != GeometryKind::POINT {
+                continue;
+            }
+            let b = self.goth_node(star);
+            let first = coincident_bonds(a);
+            if first.is_empty() {
+                continue;
+            }
+            let second = coincident_bonds(b);
+            if second.is_empty() {
+                continue;
+            }
+            let line = first.iter().map(|&h1| self.other_node(h1)).find(|&l| {
+                self.geometry(l).kind == GeometryKind::LINE
+                    && self.same_parallel_class(l, reference)
+                    && self.coincident_to(b, l)
+            });
+            let Some(line) = line else {
+                continue;
+            };
+            let _multiplier = self.pin_multiplier(d, a, b);
+            for &h1 in &first {
+                let c1 = self.other_node(h1);
+                if !circle(c1) {
+                    continue;
+                }
+                let Some(t1) = self.tangent_bond_to(c1, line) else {
+                    continue;
+                };
+                for &h2 in &second {
+                    let c2 = self.other_node(h2);
+                    if !circle(c2) || self.tangent_bond_to(c2, line).is_none() || !self.equal_radius_classes(c2, c1) {
+                        continue;
+                    }
+                    let _ = t1;
+                    panic!(
+                        "DCM2_st_same_circle_line_tangent_side (0xa88490) of DCM2_tangent_pin::process (0x8480f0) \
+                         comes with task B.4"
+                    );
+                }
+            }
+        }
         false
     }
 
@@ -926,14 +1016,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_tangent_pin::process (0x8480f0) with TANGENT constraints")]
-    fn the_tangent_pins_stop_with_circles_and_tangents() {
+    fn the_tangent_pins_of_a_hub_with_no_circle_on_the_pinned_point_give_false() {
         let (mut s, _, _) = ladder_model();
         let p = s.main;
         s.partitions[p].global_data.circles = 2;
         assert!(!s.tangent_pins(p), "no TANGENT");
         s.partitions[p].global_data.tangents = 1;
-        let _ = s.tangent_pins(p);
+        assert!(!s.tangent_pins(p), "no circle on the point of the pin");
     }
 
     /// Two circles 2 and 3 of a PATTERNED d node (with its star) of a linear pattern of the line 1, as c157 of

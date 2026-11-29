@@ -8,9 +8,11 @@
 //! for the code 22764.
 
 mod roots;
+mod s_c;
 
 use d3u::geom::Vec2;
 pub use roots::{r_c_ppl, r_c_ppp, r_cp_pl_p, r_cp_pp_l, r_cp_pp_p};
+pub use s_c::{s_c_lll, s_c_ppl, s_c_ppp};
 
 use super::bond::BondData;
 use super::dispatch::GeometrySolver;
@@ -205,8 +207,10 @@ impl GeometrySolver<'_> {
     /// | 21980, 44688, 87809 | `DCM2_s_cp_pp_l` ([`s_cp_pp_l`]) | (1, 2, 0), (2, 0, 1), (0, 1, 2) |
     /// | 21981, 22764 | `DCM2_s_cp_pl_l` ([`s_cp_pp_l`]) | (1, 2, 0), (2, 1, 0) |
     /// | 44689, 44716, 87837, 88593 | `DCM2_s_cp_pl_l` ([`s_cp_pp_l`]) | (0, 2, 1), (2, 0, 1), (1, 0, 2), (0, 1, 2) |
-    /// | 0, 1, 28, 784 | `DCM2_s_c_ppp`, `DCM2_s_c_ppl` | |
-    /// | 29, 785, 812, 813 | `DCM2_s_c_pll`, `DCM2_s_c_lll` | |
+    /// | 0 | `DCM2_s_c_ppp` ([`s_c_ppp`]) | (0, 1, 2) |
+    /// | 1, 28, 784 | `DCM2_s_c_ppl` ([`s_c_ppl`]) | (0, 1, 2), (1, 2, 0), (0, 2, 1) |
+    /// | 29, 785, 812 | `DCM2_s_c_pll` | (1, 0, 2), (0, 1, 2), (2, 0, 1) |
+    /// | 813 | `DCM2_s_c_lll` ([`s_c_lll`]) | (0, 1, 2) |
     /// | other | the case 1 | |
     ///
     /// `DCM2_s_cp_pl_l` (0x2e9300) and `DCM2_s_cp_pp_l` (0x2e92f0) each call the static `s_cp_pp_l`. Measured with
@@ -215,8 +219,8 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the codes of `DCM2_s_c_ppp`, `DCM2_s_c_ppl`, `DCM2_s_c_pll`, and `DCM2_s_c_lll` (task K.5), and as
-    /// [`Self::variable_circle_root_from_three`] and [`s_cp_pp_l`].
+    /// For the codes of `DCM2_s_c_pll` (task K.5), and as [`Self::variable_circle_root_from_three`], [`s_cp_pp_l`],
+    /// and [`s_c_lll`].
     pub fn circle_s_index_from_three(&mut self) -> SIndex {
         if self.apply || self.variable_circle_root_from_three() < 0 {
             return SIndex::new(SIndexCase::NOT_RESOLVABLE);
@@ -233,14 +237,14 @@ impl GeometrySolver<'_> {
             44_689 => s_cp_pp_l(b0, b2, b1),
             87_809 | 88_593 => s_cp_pp_l(b0, b1, b2),
             87_837 => s_cp_pp_l(b1, b0, b2),
-            0 | 1 | 28 | 784 => not_ported_root(
-                &format!("DCM2_s_c_ppp and DCM2_s_c_ppl (the code {code}) of circle_s_index_from_three"),
-                0x58_d7a0,
-                "K.5",
-            ),
-            29 | 785 | 812 | 813 => not_ported_root(
-                &format!("DCM2_s_c_pll and DCM2_s_c_lll (the code {code}) of circle_s_index_from_three"),
-                0x58_d7a0,
+            0 => s_c_ppp(b0, b1, b2),
+            1 => s_c_ppl(b0, b1, b2),
+            28 => s_c_ppl(b1, b2, b0),
+            784 => s_c_ppl(b0, b2, b1),
+            813 => s_c_lll(b0, b1, b2),
+            29 | 785 | 812 => not_ported_root(
+                &format!("DCM2_s_c_pll (the code {code}) of circle_s_index_from_three"),
+                0x2f_2860,
                 "K.5",
             ),
             _ => SIndex::new(SIndexCase::NO_VALUE),
