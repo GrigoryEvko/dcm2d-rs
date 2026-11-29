@@ -31,10 +31,10 @@ use dcm_frustum::app::Application;
 
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::directed::DirectedClass;
 use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
+use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
 
 /// The node status `UNDER_DEFINED` (13): `d_hit` and the other hits follow a bond to such a node
@@ -43,8 +43,6 @@ const UNDER_DEFINED: i32 = 13;
 const STATUS_12: i32 = 12;
 /// The geometry type 15 (a star)
 const STAR: i32 = 15;
-/// The geometry type 12, which `g_hit` treats as a circle for the drag marks
-const TYPE_12: i32 = 12;
 /// The constraint type 25 (`CURVE_LENGTH`): `all_con_hn` reads the solve object of such a d node on one node
 const CURVE_LENGTH: i32 = 25;
 /// The constraint type 46: `all_con_hn` reads the parameter node of such a d node inside a set
@@ -162,6 +160,21 @@ pub(super) trait LcVisitor {
     fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool;
     /// Slot 17 (`leaving_equal_size`) of the hes node of the d node `d`
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool;
+    /// Slot 7 (`variable_v_hit`) of the cf node (+128) of the d node `d`, whose variable g node is `v`: `true` if
+    /// `all_con_hn` goes on to the variable
+    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, d: Id<DNode>, v: Id<GNode>) -> bool;
+    /// Slot 8 (`v_hit`) of the cf node `cf` of the cf list (+344) of the g node `v`: `true` if `all_connected` goes
+    /// on to the owner of the cf node (+56)
+    fn v_hit<F: Application>(&mut self, s: &System<F>, v: Id<GNode>, cf: LcCf) -> bool;
+}
+
+/// A cf node of the cf list (+344) of a variable g node: the owner (+56) and the passive dword (+52).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LcCf {
+    /// The owner of the cf node (+56): an e node (a term) or the d node of a dimension variable
+    pub owner: Cf,
+    /// The dword +52 is 1: the cf node is passive
+    pub passive: bool,
 }
 
 /// The state of one walk: the `DCM2_last_chance_data` object of `add_dependants` (0x6701f0, decompiled lines 99 thru
@@ -187,8 +200,11 @@ struct LcWalk<'a> {
     artificial: bool,
     /// The root of the subdiagram (+160)
     root: Id<GNode>,
-    /// The drag minimum-distance mode (the dword at the pointer +152)
-    drag_mode: i32,
+    /// The drag minimum-distance mode (the dword at the pointer +152, the subdiagram +26056): a minimum d node of
+    /// `d_hit` writes 1 into a 0
+    drag_mode: &'a mut i32,
+    /// The g nodes with the auto-reset flag `fl_dragged` of `execute` (the pointer +136): the drag marks of `g_hit`
+    dragged: &'a mut Vec<Id<GNode>>,
     /// The partition of the last chance: its state (+2800) gives the drag marks of `g_hit`
     partition: Id<Partition>,
 }
@@ -229,6 +245,13 @@ impl LcVisitor for LcWalk<'_> {
     }
     fn leaving_equal_size<F: Application>(&mut self, s: &System<F>, d: Id<DNode>) -> bool {
         s.lc_leaving_equal_size(self, d)
+    }
+    fn variable_v_hit<F: Application>(&mut self, s: &System<F>, d: Id<DNode>, v: Id<GNode>) -> bool {
+        s.lc_variable_v_hit(self, d, v)
+    }
+    fn v_hit<F: Application>(&mut self, s: &System<F>, v: Id<GNode>, cf: LcCf) -> bool {
+        let _ = v;
+        s.lc_v_hit(self, cf)
     }
 }
 
@@ -272,7 +295,8 @@ impl<F: Application> System<F> {
                 first: lc.first,
                 artificial: false,
                 root: lc.root,
-                drag_mode: lc.drag_mode,
+                drag_mode: &mut lc.drag_mode,
+                dragged: &mut lc.dragged,
                 partition: p,
             };
             self.lc_next(&mut walk, g, None);
@@ -310,23 +334,20 @@ impl<F: Application> System<F> {
     /// The angular, position, and radius split children (`DCM2_angular_g_node`, `DCM2_position_g_node`, and
     /// `DCM2_radius_g_node`) have the base slot 36 (`all_connected`), read with `gdb` in the vtables by the
     /// coordinator of the port. Thus the walk goes through them as through a plain node.
+    ///
+    /// A variable g node (`DCM2_variable_g_node`, vtable 0xde12b8), the stars (the five classes of `node.star`, also
+    /// the rigid stars), the pattern nodes (`DCM2_linear_pattern_node`, `DCM2_circular_pattern_node`, and
+    /// `DCM2_patt2d_g_node`), and the part children (`DCM2_part_g_node`) have the base slot 36 (0x2834a0, read from
+    /// the vtables of the file), thus the walk goes through them as through a plain node. A variable also has its cf
+    /// list (+344). The numeric nodes (`DCM2_numerical_g_node`), the symmetric pairs, the ladder resolved sets, and
+    /// the split markers (`DCM2_two_point_marker`, `DCM2_one_point_marker`) also have the base slot 36. The chains
+    /// (`DCM2_chain_g_node`) have it too, but their other slots of the last chance are not ported.
     fn lc_walk_class<V: LcVisitor>(&self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
-        let other = node.subdiagram.is_some()
-            || node.variable.is_some()
-            || node.public_variable.is_some()
-            || node.star.is_some()
-            || node.rigid_star.is_some()
-            || node.symmetric_pair.is_some()
-            || node.ladder_set.is_some()
-            || node.chain.is_some()
-            || node.part_parent.is_some()
-            || node.pattern.is_some()
-            || node.pattern_2d.is_some()
-            || self.is_split_marker(g);
-        if other {
+        let class = if node.chain.is_some() { "a chain" } else { "" };
+        if !class.is_empty() {
             not_ported(
-                &format!("the walk of {} through a node class", V::NAME),
+                &format!("the walk of {} through a node class ({class})", V::NAME),
                 0x60_cc00,
                 "N.6 (part b)",
             );
@@ -365,8 +386,10 @@ impl<F: Application> System<F> {
     /// 8. Each bond of the list +168, from the head, whose d node is renormalised (slot 82): the node that
     ///    `renormalised_bond_hit` gives.
     ///
-    /// The radius bonds of the list +176 also give the renormalised radius nodes (slot 159), and the lists +192 and
-    /// +344 give the offset nodes and the constraint frames. The port has no such nodes.
+    /// 9. The cf list (+344, [`Self::lc_cf_walk`]).
+    ///
+    /// The radius bonds of the list +176 also give the renormalised radius nodes (slot 159), and the list +192 gives
+    /// the offset nodes. The port has no such nodes.
     fn lc_node_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if w.abort() || !w.walked().insert(g) {
             return;
@@ -398,6 +421,149 @@ impl<F: Application> System<F> {
             {
                 self.lc_next(w, next, None);
             }
+        }
+        self.lc_cf_walk(w, g);
+    }
+
+    /// The cf list (+344) of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0): for each cf node from the head, also
+    /// the passive ones, `v_hit` (slot 8) of the visitor, and with `true` `next(v_node)` (0x26d8b0) of the owner of
+    /// the cf node (+56). O(t) in the cf nodes, plus the walk below each owner.
+    ///
+    /// `next(v_node)` calls slot 36 of the owner. A d node (`DCM2_d_node::all_connected`, 0x3fe1c0) gives `next` of
+    /// the node of its first bond, and then of the node of its second bond, each with no arriving bond.
+    ///
+    /// # Panics
+    ///
+    /// For an e node of the cf list (`DCM2_e_node::all_connected`, 0x458b10, with `e_hit`): task N.6 (part b).
+    fn lc_cf_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
+        for cf in self.lc_cf_list(g) {
+            if !w.v_hit(self, g, cf) {
+                continue;
+            }
+            match cf.owner {
+                Cf::Dimension(d) => {
+                    let [b0, b1] = self.d_nodes[d].bonds;
+                    self.lc_next(w, self.bonds[b0].g_node, None);
+                    self.lc_next(w, self.bonds[b1].g_node, None);
+                }
+                Cf::Equation(_) => not_ported(
+                    &format!("the e node of a cf list (e_hit) in the walk of {}", V::NAME),
+                    0x45_8b10,
+                    "N.6 (part b)",
+                ),
+            }
+        }
+    }
+
+    /// The cf list (+344) of the g node `v`, from the head. O(t) in the terms, and O(e·t) for a geometry.
+    ///
+    /// The list of a public variable holds the cf nodes of its terms, the newest first, and then the cf node of its
+    /// d node, which the constructor (0xb7db30) makes first. `DCM2_ap_node::passify` (0x61da80) moves a passive cf
+    /// node to the tail. The port keeps no sequence of the passive cf nodes: it puts them after the active ones in
+    /// the sequence of the terms (an assumption, not measured). The variable of a chain has the cf node of its d
+    /// node, which is active. A geometry has one cf node (`DCM2_gcf_node`) for each g node term of an equation: the
+    /// port gives one item for each term, the e node with the newest creation number first (as the walk of the
+    /// decomposition, `search_cf_list`).
+    ///
+    /// # Panics
+    ///
+    /// For the variable of an r node (`DCM_add_vr`, task B.2).
+    pub(super) fn lc_cf_list(&self, v: Id<GNode>) -> Vec<LcCf> {
+        let node = &self.g_nodes[v];
+        if !self.is_variable_g(v) {
+            let mut terms: Vec<(i32, LcCf)> = self
+                .e_nodes
+                .iter()
+                .flat_map(|(e, node)| {
+                    node.terms.iter().filter(|t| t.variable == v).map(move |t| {
+                        (
+                            node.creation_number,
+                            LcCf {
+                                owner: Cf::Equation(e),
+                                passive: t.passive,
+                            },
+                        )
+                    })
+                })
+                .collect();
+            terms.sort_by_key(|&(number, _)| std::cmp::Reverse(number));
+            return terms.into_iter().map(|(_, cf)| cf).collect();
+        }
+        let Some(public) = node.public_variable.as_ref() else {
+            return node
+                .variable
+                .as_ref()
+                .map(|chain| LcCf {
+                    owner: Cf::Dimension(chain.d_node),
+                    passive: false,
+                })
+                .into_iter()
+                .collect();
+        };
+        let mut all: Vec<LcCf> = public
+            .equations
+            .iter()
+            .map(|&e| LcCf {
+                owner: Cf::Equation(e),
+                passive: self.e_nodes[e].terms.iter().any(|t| t.variable == v && t.passive),
+            })
+            .collect();
+        match public.dimension {
+            Some(VNode::D(d)) => all.push(LcCf {
+                owner: Cf::Dimension(d),
+                passive: public.dimension_passive,
+            }),
+            Some(VNode::R(_)) => not_ported("the cf node of the variable of an r node", 0x5d_f9b0, "B.2"),
+            None => {}
+        }
+        let (mut active, passive): (Vec<LcCf>, Vec<LcCf>) = all.into_iter().partition(|cf| !cf.passive);
+        active.extend(passive);
+        active
+    }
+
+    /// The passive dword (+52) of the cf node (+128) of the d node of the variable `v`. O(1).
+    pub(super) fn lc_dimension_cf_passive(&self, v: Id<GNode>) -> bool {
+        self.g_nodes[v]
+            .public_variable
+            .as_ref()
+            .is_some_and(|p| p.dimension_passive)
+    }
+
+    /// `DCM2_last_chance_data::variable_v_hit(cf)` (0x66e9f0) of the cf node of the d node `d`, whose variable g node
+    /// (slot 309 of the g node of the cf node) is `v`. O(1).
+    ///
+    /// 1. A variable with bit 14 of +488 gives `false`.
+    /// 2. A passive cf node (+52 is 1) without the byte +147 gives `false`: slot 78 (`var_para_d_node`) of the d node
+    ///    is the base 0x270ba0 for each d node class of the port. `inequality_variable` (0xb7e380) with the byte +150
+    ///    would go on, but the port has no inequality e node (`add_e` stops at the types 2 and 4).
+    /// 3. A variable that is under-defined (13), has the status 12, is unmovable, or is `lc_fixed` gives `true`.
+    fn lc_variable_v_hit(&self, w: &LcWalk<'_>, d: Id<DNode>, v: Id<GNode>) -> bool {
+        let _ = d;
+        if self.g_nodes[v].flags & NO_LC_BOND != 0 {
+            return false;
+        }
+        if self.lc_dimension_cf_passive(v) && !w.towards {
+            return false;
+        }
+        self.lc_support_like(v)
+    }
+
+    /// `DCM2_last_chance_data::v_hit(cf)` (0x66ec40). O(1).
+    ///
+    /// An active cf node (+52 is 0) without the byte +147 gives `false`. For a d node (slot 65, `actual_d_node`, gives
+    /// the d node, and null for an e node), the nodes of its two bonds must be under-defined (13), have the status
+    /// 12, be unmovable, or be `lc_fixed`. Slot 67 (0xb85430) gives null for a d node and an e node. Then the result
+    /// is `true`.
+    fn lc_v_hit(&self, w: &LcWalk<'_>, cf: LcCf) -> bool {
+        if !cf.passive && !w.towards {
+            return false;
+        }
+        match cf.owner {
+            Cf::Dimension(d) => {
+                let [b0, b1] = self.d_nodes[d].bonds;
+                self.lc_support_like(self.bonds[b0].g_node) && self.lc_support_like(self.bonds[b1].g_node)
+            }
+            Cf::Equation(_) => true,
         }
     }
 
@@ -471,10 +637,12 @@ impl<F: Application> System<F> {
     /// equal size (slot 77), with its hes node (slot 76) as the arriving node. `in_scalable_set` is `false` in the port
     /// (refer to `system/spline_resolve.rs`).
     ///
+    /// A d node with a variable (the cf node +128) asks `variable_v_hit` (slot 7) after the visit of the other node.
+    /// With `true`, the variable g node is the next node, with no arriving bond.
+    ///
     /// # Panics
     ///
-    /// For a d node of the type 46 inside a set, a bond of a node to itself, and a d node with a variable (task N.6,
-    /// part b).
+    /// For a d node of the type 46 inside a set and a bond of a node to itself (task N.6, part b).
     fn lc_hn<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving {
@@ -506,12 +674,13 @@ impl<F: Application> System<F> {
                 not_ported(kind, 0x5d_f770, "N.6 (part b)");
             }
             self.lc_next(w, other, Some(pair));
-            if variable {
-                not_ported(
-                    "all_con_hn of a d node with a variable (v_hit)",
-                    0x5d_f770,
-                    "N.6 (part b)",
-                );
+            if let Some(v) = self.v_variable_g(VNode::D(d)) {
+                // LABEL_10: `variable_v_hit` (slot 7) of the cf node, and then the variable (slot 309 of the g node
+                // of the cf node). A d node with a variable does not go to its equal size.
+                if w.variable_v_hit(self, d, v) {
+                    self.lc_next(w, v, None);
+                }
+                continue;
             }
             if self.an_internal_equal_dimension(d) {
                 let size = self
@@ -584,24 +753,23 @@ impl<F: Application> System<F> {
     /// O(1).
     ///
     /// 1. A node with the flag B gives `false`.
-    /// 2. A resolved set (slot 120) gives `true` with no push. The slots 121 (`my_symmetric_pair`), 122
-    ///    (`my_ladder_resolved_set`), and 168 (`equally_local_pair`) give null for the classes of the walk, and slot
-    ///    252 (`partial_resolve_node`, 0x799330) gives 0 (measured with `gdb` in the vtables).
+    /// 2. A resolved set (slot 120, 0x9136b0), a symmetric pair (slot 121, `my_symmetric_pair`, 0xae4d60), and a
+    ///    ladder resolved set (slot 122, `my_ladder_resolved_set`, 0xae7ef0) give `true` with no push. Each other
+    ///    class of the port has the base slots 120 thru 122 and 168 (`equally_local_pair`), which give null, and slot
+    ///    252 (`partial_resolve_node`, 0x799330) gives 0 (read from the vtables of the file).
     /// 3. A node for which `ok_for_last_chance_subdiag` (slot 222) is `false`, or that is a fixed support
     ///    (`fixed_lc_support`) and an illegal support, sets the byte +144 and gives `false`.
     /// 4. A node with no flag A goes onto the fixed stack if `fixed_lc_support` gives `true` (an artificially fixed
-    ///    support also sets +149), and else onto the g stack. Then it gets the flag A.
-    /// 5. The node gets the flag B and the result is `true`.
-    ///
-    /// # Panics
-    ///
-    /// For the drag mode 2, and for the drag marks of a point, a circle, or the type 12 in the states 3 and 5 (task
-    /// N.6, part b).
+    ///    support also sets +149), and else onto the g stack. In the drag mode 2, a node with `fl_dragged` and with
+    ///    bit 21 of +488 clear goes onto the g stack with no test. Then it gets the flag A.
+    /// 5. The drag marks ([`Self::lc_drag_mark`]): a node with no flag `fl_dragged` gets it if the drag mode is 0.
+    /// 6. The node gets the flag B and the result is `true`.
     fn lc_g_hit(&self, w: &mut LcWalk<'_>, g: Id<GNode>) -> bool {
         if w.flags.b_g.contains(&g) {
             return false;
         }
-        if self.g_nodes[g].set.is_some() {
+        let node = &self.g_nodes[g];
+        if node.set.is_some() || node.symmetric_pair.is_some() || node.ladder_set.is_some() {
             return true;
         }
         let ok = self.lc_ok(g);
@@ -610,14 +778,13 @@ impl<F: Application> System<F> {
             return false;
         }
         if !w.flags.a_g.contains(&g) {
-            if self.g_nodes[g].flags & DRAG_BIT_21 == 0 && w.drag_mode == 2 {
-                not_ported(
-                    "g_hit of DCM2_last_chance_data in the drag mode 2",
-                    0x67_4540,
-                    "N.6 (part b)",
-                );
-            }
-            let (fixed, af) = self.fixed_lc_support(g, w.root, w.first);
+            let dragged_in_mode_2 =
+                self.g_nodes[g].flags & DRAG_BIT_21 == 0 && *w.drag_mode == 2 && w.dragged.contains(&g);
+            let (fixed, af) = if dragged_in_mode_2 {
+                (false, false)
+            } else {
+                self.fixed_lc_support(g, w.root, w.first)
+            };
             if fixed {
                 w.stacks.fixed.push(g);
                 w.artificial |= af;
@@ -626,14 +793,8 @@ impl<F: Application> System<F> {
             }
             w.flags.a_g.insert(g);
         }
-        let kind = self.geometry(g).kind.0;
-        let drag = matches!(self.partitions[w.partition].last_command, 3 | 5);
-        if drag && (kind & !2 == 0 || kind == TYPE_12) {
-            not_ported(
-                "the drag marks of DCM2_last_chance_data::g_hit",
-                0x67_4540,
-                "N.6 (part b)",
-            );
+        if self.lc_drag_mark(w.partition, g) && !w.dragged.contains(&g) && *w.drag_mode == 0 {
+            w.dragged.push(g);
         }
         w.flags.b_g.insert(g);
         true
@@ -644,20 +805,22 @@ impl<F: Application> System<F> {
     ///
     /// 1. A node of the two bonds with bit 14 of +488, or a d node that a directed d node replaces (`replaced_by`,
     ///    +272), gives `false`.
-    /// 2. A d node that is not renormalised (slot 82) gets the direction test. Slot 106 (`passive`) is the base
-    ///    function for each d node class of the port (measured with `gdb` in the vtables). Two passive bonds need
-    ///    `double_passive_allowed`. Else `direction_irrelevant` or the direction of `d_towards_this` decides: −1 goes
-    ///    on, and 1 goes on only with the byte +147.
+    /// 2. A d node that is not renormalised (slot 82) gets the direction test ([`Self::lc_d_hit_direction`]).
     /// 3. If the node of the bond is not a star, the other node must be under-defined (13), have the status 12, be
     ///    unmovable or `lc_fixed`, or have the flag A.
-    /// 4. Slot 279 (`star_node`, 0x269300) gives null, and slot 119 (`ok_for_last_chance_subdiag`, 0x66d390) gives
-    ///    `true`.
-    /// 5. A d node with no flag A gets it and goes onto the d stack if it is renormalised, and else onto the v stack.
+    /// 4. The star (slot 279, `star_node`) of a star d node, if it is not the node of the bond, gives the star test
+    ///    ([`Self::lc_d_hit_star`]).
+    /// 5. Slot 119 (`ok_for_last_chance_subdiag`) gives `true` for each d node class (0x66d390, and 0x6f05b0 for the
+    ///    star d nodes).
+    /// 6. A d node with no flag A gets it and goes onto the d stack if it is renormalised, and else onto the v stack.
+    ///    Then a minimum d node (slot 122, `is_a_minimum`, `DCM2_minimum_d_node` 0x6f2670) writes 1 into the drag
+    ///    mode (the dword at the pointer +152) if it is 0.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a variable, a d node of a class that is not measured ([`Self::lc_d_walk_class`]), and a
-    /// minimum d node, which writes the drag mode (task N.6, part b).
+    /// The slots 82, 106, 119, 122, and 279 of the d node classes, read from the vtables of the file: only the star d
+    /// nodes (`DCM2_star_d_node`, `DCM2_midstar_d_node`, `DCM2_pattern_d_node`, `DCM2_symmetry_d_node`,
+    /// `DCM2_rigid_star_d_node`, `DCM2_patt2d_star_d_node`, `DCM2_ert_d_node`, and the t, tcl, and ted star d nodes)
+    /// replace 119 and 279, only `DCM2_minimum_d_node` replaces 122, and only `DCM2_renormalise_d_node` replaces 82.
+    /// Slot 106 is the base `DCM2_d_node::passive` (0x281430) for each class.
     fn lc_d_hit(&self, w: &mut LcWalk<'_>, h: Id<Bond>) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -666,30 +829,17 @@ impl<F: Application> System<F> {
         if self.g_nodes[this].flags & NO_LC_BOND != 0 || self.g_nodes[other].flags & NO_LC_BOND != 0 || replaced {
             return false;
         }
-        if self.v_variable_g(VNode::D(d)).is_some() {
-            not_ported(
-                "d_hit of DCM2_last_chance_data of a d node with a variable",
-                0x67_5e20,
-                "N.6 (part b)",
-            );
+        if !self.d_directed(d) && !self.lc_d_hit_direction(w, h) {
+            return false;
         }
-        self.lc_d_walk_class(d, "d_hit of DCM2_last_chance_data of a d node class", 0x67_5e20);
-        if !self.d_directed(d) {
-            let [first, second] = self.d_nodes[d].bonds;
-            if self.bonds[first].passive && self.bonds[second].passive {
-                if !self.lc_double_passive_allowed(h, true) {
-                    return false;
-                }
-            } else if !self.lc_direction_irrelevant(h, false) {
-                let towards = self.d_towards_this(h);
-                if towards != -1 && (towards != 1 || !w.towards) {
-                    return false;
-                }
-            }
+        let accepted = |g: Id<GNode>| self.lc_support_like(g) || w.flags.a_g.contains(&g);
+        if self.geometry(this).kind.0 != STAR && !accepted(other) {
+            return false;
         }
-        let accepted =
-            self.geometry(this).kind.0 == STAR || self.lc_support_like(other) || w.flags.a_g.contains(&other);
-        if !accepted {
+        if let Some(star) = self.star_of_d(d)
+            && star != this
+            && !self.lc_d_hit_star(star, d, this, &accepted)
+        {
             return false;
         }
         if w.flags.a_d.insert(d) {
@@ -698,58 +848,89 @@ impl<F: Application> System<F> {
             } else {
                 w.stacks.v.push(VNode::D(d));
             }
-            if self.is_a_minimum(d) {
-                not_ported(
-                    "d_hit of DCM2_last_chance_data of a minimum d node (the drag mode)",
-                    0x67_5e20,
-                    "N.6 (part b)",
-                );
+            if self.is_a_minimum(d) && *w.drag_mode == 0 {
+                *w.drag_mode = 1;
             }
         }
         true
     }
 
-    /// Stop for a d node of a class whose slots 82, 106, 119, 122, and 279 are not measured. The measured classes
-    /// (read with `gdb` in the vtables): `DCM2_d_node`, `DCM2_copy_d_node`, `DCM2_renormalise_d_node`, and
-    /// `DCM2_equal_distance_d_node`. `DCM2_directed_d_node` replaces only slot 166 (refer to [`Self::d_directed`]).
-    /// The other classes: a midpoint or a symmetric d node (a star), a `DCM2_directed_support_d_node`, and a d node
-    /// with a third geometry that is not an EQUAL_DISTANCE. `function` and `address` name the stop. O(1).
-    pub(super) fn lc_d_walk_class(&self, d: Id<DNode>, function: &str, address: u32) {
-        let node = &self.d_nodes[d];
-        let other = node.star.is_some()
-            || matches!(node.directed_class, Some(DirectedClass::Support { .. }))
-            || (node.extra.iter().any(Option::is_some) && node.kind != ConstraintKind::EQUAL_DISTANCE);
-        if other {
-            not_ported(function, address, "N.6 (part b)");
+    /// The direction test of `DCM2_last_chance_data::d_hit` (0x675e20, decompiled lines 50 thru 90) for the bond `h`
+    /// of a d node that is not renormalised. O(1).
+    ///
+    /// 1. Two passive bonds (+52) give `double_passive_allowed(h, true)`.
+    /// 2. With two active bonds, a d node with a variable (+128) goes on (LABEL_10). With one passive bond, a d node
+    ///    whose variable is an inequality variable goes on (LABEL_12). The port has no inequality e node (`add_e`
+    ///    stops at the types 2 and 4), thus `inequality_variable` (0xb7e380) gives `false`.
+    /// 3. Else (LABEL_14) `direction_irrelevant(h, C, false)` goes on, or the direction of `d_towards_this`: −1 goes
+    ///    on, and 1 goes on only with the byte +147.
+    fn lc_d_hit_direction(&self, w: &LcWalk<'_>, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        let [first, second] = self.d_nodes[d].bonds;
+        let (p1, p2) = (self.bonds[first].passive, self.bonds[second].passive);
+        if p1 && p2 {
+            return self.lc_double_passive_allowed(h, true);
         }
+        if !p1 && !p2 && self.v_variable_g(VNode::D(d)).is_some() {
+            return true;
+        }
+        if self.lc_direction_irrelevant(h, false) {
+            return true;
+        }
+        let towards = self.d_towards_this(h);
+        towards == -1 || (towards == 1 && w.towards)
     }
 
-    /// Slot 58 (`computing_object_type`) of a g node: 5 for a resolved set (0x9136c0), 7 for a ladder resolved set
-    /// (0xae7ee0), else slot 58 of the computing object (+304) of the base (0x5e5380), or 0 with no computing object.
-    /// Slot 58 of a numeric node (`DCM2_numerical_g_node`, 0x361190) gives 3. O(1).
+    /// The star test of `DCM2_last_chance_data::d_hit` (0x675e20, decompiled lines 102 thru 146) for the star d node
+    /// `d` of the star `star` from the node `this`. `accepted` is the test of a node: under-defined (13), the status
+    /// 12, unmovable, `lc_fixed`, or the flag A. The result is `false` if a node of the star is not accepted. O(1).
     ///
-    /// # Panics
+    /// For the third star d node (+544), the gact node and then the goth node of the star must be accepted. For each
+    /// other star d node, the partner of `this` (`DCM2_star_node::partner`, 0x9ccee0) and then the third node (the
+    /// node of the first bond of the d node +544) must be accepted.
+    fn lc_d_hit_star(
+        &self,
+        star: Id<GNode>,
+        d: Id<DNode>,
+        this: Id<GNode>,
+        accepted: &dyn Fn(Id<GNode>) -> bool,
+    ) -> bool {
+        let third = self.g_nodes[star].star.as_ref().and_then(|data| data.d_nodes[2]);
+        let (first, second) = if third == Some(d) {
+            (self.gact_node(star), self.goth_node(star))
+        } else {
+            let partner = self
+                .star_partner_of(star, this)
+                .expect("the node of a star d node is an end of its star (DCM2_star_node::partner, 0x9ccee0)");
+            (partner, self.star_third_node(star))
+        };
+        accepted(first) && accepted(second)
+    }
+
+    /// Slot 58 (`computing_object_type`) of a g node. O(k) in the length of the chain of the computing objects.
     ///
-    /// For a computing object that is not a resolved set or a numeric node (task N.6, part b).
-    fn lc_computing_object_type(&self, g: Id<GNode>) -> i32 {
-        if self.g_nodes[g].set.is_some() {
-            return 5;
-        }
-        if self.g_nodes[g].ladder_set.is_some() {
-            return 7;
-        }
-        if self.g_nodes[g].subdiagram.is_some() {
-            return 3;
-        }
-        match self.g_nodes[g].computing_object {
-            None => 0,
-            Some(object) if self.g_nodes[object].set.is_some() => 5,
-            Some(object) if self.g_nodes[object].subdiagram.is_some() => 3,
-            Some(_) => not_ported(
-                "computing_object_type of a computing object that is not a resolved set",
-                0x5e_5380,
-                "N.6 (part b)",
-            ),
+    /// The classes with their own slot 58 (read from the vtables of the file, each one `mov eax, N`): a resolved set
+    /// (`DCM2_resolved_set`, 0x9136c0) gives 5, a ladder resolved set (0xae7ee0) 7, a numeric node
+    /// (`DCM2_numerical_g_node`, 0x361190) 3, a chain (`DCM2_chain_g_node`, 0x2d9f20) 10, and a symmetric pair
+    /// (`DCM2_symmetric_pair`, 0xae4d50) 6. The other classes with their own slot 58 (the scalable, affine, part,
+    /// min dist, and arc height nodes, the equally local pairs, the spline and equal t resolved sets, and the equal
+    /// distance chains) are not made in the port. Each other class has the base (0x5e5380): slot 58 of the
+    /// computing object (+304), or 0 with no computing object.
+    pub(crate) fn lc_computing_object_type(&self, g: Id<GNode>) -> i32 {
+        let node = &self.g_nodes[g];
+        if node.set.is_some() {
+            5
+        } else if node.ladder_set.is_some() {
+            7
+        } else if node.subdiagram.is_some() {
+            3
+        } else if node.chain.is_some() {
+            10
+        } else if node.symmetric_pair.is_some() {
+            6
+        } else {
+            node.computing_object
+                .map_or(0, |object| self.lc_computing_object_type(object))
         }
     }
 
@@ -763,11 +944,6 @@ impl<F: Application> System<F> {
     /// 59) and bit 0 of +296 with two equal sizes (slot 266) give `true`. `my_set` is null in the port. A fixed end on
     /// the passive side gives `false`. At last a node with a computing object type from 1 thru 7, but not 4, gives
     /// `true`, and the partial resolve nodes (+464, null in the port) give `false`.
-    ///
-    /// # Panics
-    ///
-    /// With `star`, for an other node of the type 15: no scenario measured the query walk to a star (task N.6, part
-    /// b).
     pub(super) fn lc_direction_irrelevant(&self, h: Id<Bond>, star: bool) -> bool {
         let d = self.bonds[h].d_node;
         if self.d_directed(d) || self.lc_defining_equal_size(d) {
@@ -781,11 +957,7 @@ impl<F: Application> System<F> {
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
         let (this, other) = (self.bonds[h].g_node, self.bonds[pair].g_node);
         if star && self.geometry(other).kind.0 == STAR {
-            not_ported(
-                "direction_irrelevant of the query walk to a star",
-                0x67_55de,
-                "N.6 (part b)",
-            );
+            return true;
         }
         if self.position_only_partner(this) == Some(other) || self.position_only_partner(other) == Some(this) {
             return true;
