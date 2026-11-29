@@ -25,3 +25,4 @@ pub mod m_1d;
 pub mod parametric;
 pub mod residual;
 pub mod roots;
+pub mod turning_point;
