@@ -900,8 +900,8 @@ impl<F: Application> System<F> {
     ///
     /// The measured family: a partition has one, two, or three equal sizes, each equal size has two hes nodes, each
     /// hes node is a DISTANCE of two points, and the two pairs have three or four different ends (no pair of the same
-    /// two points). The rules that act in this family have their own guards: refer to the crate function
-    /// `guard_imply_ed_constraints_case_1`.
+    /// two points). The rules that act in this family have their own ports: refer to the crate function
+    /// `imply_ed_constraints_case_1`.
     ///
     /// The measure of the generated models (task T.2) with `gdb` puts a breakpoint on each of 596 functions whose
     /// name has an equal distance word, on 37 graph functions, and on the results of the rules that 0x644410 calls.
@@ -1075,83 +1075,6 @@ impl<F: Application> System<F> {
             }
         }
         Some(unique)
-    }
-
-    /// The guard of `imply_ed_constraints_case_1(system_dimension_list, global data)` (0x8cac90), the first rule of
-    /// `DCM2_constraints_implied_by_equal_distances` (0x8d03c0, decompiled line 1283 of `prune_overconstrained`, after
-    /// `DCM2_symmetry_implies_pattern` and one abort test). O(d·h²·b²) in the d nodes of the list, the active hes nodes,
-    /// and the COINCIDENT bonds of their ends.
-    ///
-    /// The rule walks the internal equal distances of `system_dimension_list` (+144) from the head, one time for each
-    /// equal size (a flag on the identicals). For each two active hes nodes (v4, v5) and (v8, v9) of the equal size
-    /// (`DCM2_equal_size_util::get_next_hes`), it needs a quadrilateral of lines (decompiled lines 60 thru 140):
-    ///
-    /// 1. The four ends are points. A line v26 goes through v4 and v5, and a line v25 through v8 and v9
-    ///    (`DCM2_g_node::line_through_points`, 0x5f18d0). The two lines have different identity classes.
-    /// 2. No identity class (+144, more than 0) joins v4 and v5, v8 and v9, or an end of the first pair and an end of
-    ///    the second pair.
-    /// 3. A line goes through v4 and v8 or through v4 and v9, and a line goes through v5 and v8 or through v5 and v9.
-    ///
-    /// Then `quadrilateral_case` (and `distances_block_paralellogram` for two parallel lines) can make a PARALLEL of two
-    /// lines with `make_constraint`, and the rule gives `true`. The port does not have these steps.
-    ///
-    /// Measured with `gdb` (the probe of each call of 0x644410 in all solves, with breakpoints on the functions of
-    /// the guard [`Self::assert_measured_equal_size`]): in the generated models of 10 seeds of the profile `comsol`
-    /// (1290, 1351, 2136, 2853, 3013, 4028, 10641, 13267, 14641, and 17917), this rule makes a PARALLEL and gives
-    /// `true`, and `DCM2_prune_equal_distance_case_1` (0x8728f0) of `DCM2_prune_equal_distance_consistencies` prunes
-    /// an equal distance in the same prune. Each of these models has such a quadrilateral.
-    ///
-    /// # Panics
-    ///
-    /// If an equal size has such a quadrilateral of lines: the steps of `quadrilateral_case` come with task B.4.
-    pub(crate) fn guard_imply_ed_constraints_case_1(&self, p: Id<Partition>) {
-        let system = self.partitions[p].system_dimensions;
-        let mut seen: Vec<Id<GNode>> = Vec::new();
-        for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
-            let Some(size) = self.equal_size_of_d(d).filter(|_| self.an_internal_equal_distance(d)) else {
-                continue;
-            };
-            if seen.contains(&size) {
-                continue;
-            }
-            seen.push(size);
-            let es = self.equal_size(size);
-            let pairs: Vec<[Id<GNode>; 2]> = es.hes[..es.active].iter().map(|&x| self.equal_ends(x)).collect();
-            for &first in &pairs {
-                for &second in &pairs {
-                    assert!(
-                        !self.equal_distance_quadrilateral(first, second),
-                        "the quadrilateral of lines of two pairs of an equal size in imply_ed_constraints_case_1 \
-                         (0x8cac90, quadrilateral_case) comes with task B.4"
-                    );
-                }
-            }
-        }
-    }
-
-    /// `true` if the pairs `[v4, v5]` and `[v8, v9]` of an equal size make the quadrilateral of lines of
-    /// [`Self::guard_imply_ed_constraints_case_1`]. O(b²) in the COINCIDENT bonds of the ends.
-    fn equal_distance_quadrilateral(&self, [v4, v5]: [Id<GNode>; 2], [v8, v9]: [Id<GNode>; 2]) -> bool {
-        let class = |x: Id<GNode>| self.g_nodes[x].identity_class;
-        let joined = |x: Id<GNode>, y: Id<GNode>| class(x) > 0 && class(x) == class(y);
-        let points = [v4, v5, v8, v9]
-            .iter()
-            .all(|&x| self.geometry(x).kind == GeometryKind::POINT);
-        if !points || joined(v4, v5) || joined(v8, v9) {
-            return false;
-        }
-        if [v4, v5].iter().any(|&x| joined(x, v8) || joined(x, v9)) {
-            return false;
-        }
-        let (Some(v26), Some(v25)) = (self.line_through_points(v4, v5), self.line_through_points(v8, v9)) else {
-            return false;
-        };
-        if joined(v26, v25) {
-            return false;
-        }
-        let side =
-            |x: Id<GNode>| self.line_through_points(x, v8).is_some() || self.line_through_points(x, v9).is_some();
-        side(v4) && side(v5)
     }
 
     /// The end that the first two hes nodes of the equal size `g` share, if they share exactly one end. O(h).
@@ -1757,16 +1680,12 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.partitions[main].plan.identity_count = s.prune_identity(main);
-        s.guard_imply_ed_constraints_case_1(main);
+        assert!(!s.imply_ed_constraints_case_1(main));
     }
 
-    /// A rectangle of the points 1 thru 4 and its four lines, with the equal distance of the pairs (1, 2) and (4, 3) on
-    /// two opposite sides: the quadrilateral of `imply_ed_constraints_case_1` (0x8cac90).
-    #[test]
-    #[should_panic(
-        expected = "the quadrilateral of lines of two pairs of an equal size in imply_ed_constraints_case_1"
-    )]
-    fn the_rectangle_stops_at_the_quadrilateral_of_imply_ed_constraints_case_1() {
+    /// A rectangle of the points 1 thru 4 and its four lines 5 thru 8, with the equal distance of the pairs (1, 2) and
+    /// (4, 3) on two opposite sides, and the identity classes of `prune_identity`.
+    fn rectangle() -> (System<TestApp>, Vec<Id<GNode>>) {
         let points = [[0.0, 0.0], [2.0, 0.0], [2.0, 1.0], [0.0, 1.0]];
         let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
         for (k, p) in points.iter().enumerate() {
@@ -1788,7 +1707,37 @@ pub(crate) mod tests {
         let main = s.main;
         s.process_equal_distance_constraints(main);
         s.partitions[main].plan.identity_count = s.prune_identity(main);
-        s.guard_imply_ed_constraints_case_1(main);
+        (s, g)
+    }
+
+    /// With no parallel classes, `quadrilateral_case` gives 0 for the rectangle: no PARALLEL.
+    #[test]
+    fn the_rectangle_with_no_parallel_classes_makes_no_parallel() {
+        let (mut s, _) = rectangle();
+        let main = s.main;
+        assert!(!s.imply_ed_constraints_case_1(main));
+    }
+
+    /// The lines 5 and 7 of the equal distances are parallel and the sides 6 and 8 are not: `quadrilateral_case`
+    /// gives 2 (the side lines do not intersect, thus no bow tie), and the rule makes the PARALLEL of the sides 8 and
+    /// 6. The line 6 gets the parallel class of the line 8.
+    #[test]
+    fn the_rectangle_with_parallel_pair_lines_makes_the_parallel_of_its_sides() {
+        let (mut s, g) = rectangle();
+        let main = s.main;
+        s.g_nodes[g[4]].classes[0] = 1;
+        s.g_nodes[g[6]].classes[0] = 1;
+        s.g_nodes[g[7]].classes[0] = 2;
+        let list = s.partitions[main].system_dimensions;
+        let before = nodes_of(&s.d_nodes, &s.d_lists, list).len();
+        assert!(s.imply_ed_constraints_case_1(main));
+        let after = nodes_of(&s.d_nodes, &s.d_lists, list);
+        assert_eq!(after.len(), before + 1);
+        let d = after[0];
+        assert_eq!(s.d_nodes[d].kind, ConstraintKind::PARALLEL);
+        let ends = s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        assert_eq!(ends, [g[7], g[5]]);
+        assert_eq!(s.g_nodes[g[5]].classes[0], 2);
     }
 
     /// The internal distances of the polygon model: the pair (1, 2) and the pair (3, 4).
