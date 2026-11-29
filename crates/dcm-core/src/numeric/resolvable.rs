@@ -42,6 +42,9 @@ const CHECK_DERIVATIVES: i32 = 1_000_530;
 /// type.
 const TYPE_12: GeometryKind = GeometryKind(12);
 
+/// The key of option 10240 (`FAUTODIM_V56`).
+const AUTODIM_V56: i32 = 10_240;
+
 impl<F: Application> System<F> {
     /// The internal status of a d node: `DCM2_s_node::status` (0x9d6f90) in the present state.
     fn v_status(&self, d: Id<DNode>) -> i32 {
@@ -535,9 +538,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. A subdiagram with no member is not resolvable.
     /// 2. For each v record: a d node with the status 2 makes the result `true`. The dependences (the types 15 and
-    ///    24), the rigid copies (66), a coincident (6) with an end of the type 12, and an internal equal curvature (51)
-    ///    have their own tests. A minimum d node (slot 976, `is_a_minimum`, 0xab9edd) sets +356. The loop skips an r
-    ///    node record: its vtable offset 24 is the base `DCM2_node::a_d_node` (0x277030), which is false. The later
+    ///    24, the decompiled lines 413 to 493), the rigid copies (66), a coincident (6) with an end of the type 12, and
+    ///    an internal equal curvature (51) have their own tests. A minimum d node (slot 976, `is_a_minimum`, 0xab9edd)
+    ///    sets +356. The loop skips an r node record: its vtable offset 24 is the base `DCM2_node::a_d_node`
+    ///    (0x277030), which is false. The later
     ///    loop of the e nodes (vtable offset 32, `an_e_node`, 0xb85870) is false for an r node too, because its vtable
     ///    offset 560 is the base `actual_d_node` (0xb85430).
     /// 3. One member that is a set, with no v record, is not resolvable.
@@ -551,14 +555,16 @@ impl<F: Application> System<F> {
     ///    member has its own test.
     /// 7. For each member: `linear_pattern_not_resolvable` (0xaa8900) and `regenerated_parametric_not_resolvable`
     ///    (0xaa8d60). The first returns 0 when slot 1096 is the base `linear_pattern_node` (0x270bc0). The second
-    ///    returns 0 when `a_regenerated_parametric` (0x590f40) is false, that is for a type outside 4 to 6.
+    ///    returns 0 when `a_regenerated_parametric` (0x590f40) is false, for example for a type outside 4 to 6.
     /// 8. For each fixed neighbour, `t_node()` (slot 2232, 0x2775c0) of a plain g node is null.
     /// 9. The test of the application-fixed neighbours runs only with t nodes (+376, `use_t_nodes` in the constructor).
     ///
     /// # Panics
     ///
-    /// For each path of the original that the slice does not have: the types 15, 24, 51, and 66, a coincident with
-    /// an end of the type 12, an alias parametric member that is not an ellipse, and a regenerated parametric member.
+    /// For each path of the original that the slice does not have: the types 51 and 66, a coincident with an end of
+    /// the type 12, a dependent of the type 6 with an angle (`DCM2_g_node::rotating_line_bond`), an alias parametric
+    /// member that is an offset curve, and a split parent in `has_angle` or in
+    /// `regenerated_parametric_not_resolvable`.
     pub fn not_resolvable(&self, s: &mut Subdiagram) -> bool {
         if s.g.is_empty() {
             return true;
@@ -573,10 +579,9 @@ impl<F: Application> System<F> {
                 return true;
             }
             let kind = self.d_nodes[d].kind;
-            assert!(
-                !matches!(kind.0, 15 | 24),
-                "the dependence path of not_resolvable (0xab9bb0) is not in the slice"
-            );
+            if matches!(kind.0, 15 | 24) && self.dependence_not_resolvable(s, d) {
+                return true;
+            }
             assert!(
                 kind.0 != 66,
                 "the rigid copy path of not_resolvable (0xab9bb0) is not in the slice"
@@ -603,19 +608,121 @@ impl<F: Application> System<F> {
                 return true;
             }
             // An alias parametric member (an ellipse, the types 4 to 6, and 18 to 21) with slot 12 of its node data
-            // false (the base `offset_node`) gathers its offset tree (0x76aa90). A node of the tree after the member
-            // with the fixed state (+140) 1 or less makes the result `true`. The port has no offset curve, thus the
-            // tree is the member only.
+            // false (the base `offset_node`) gathers its offset tree (0x76aa90): the offsets of the list +192 first
+            // (with recursion), then the member at the top. The first node off the stack is the member, and a later
+            // node with the fixed state (+140) 1 or less makes the result `true`. The port has no offset curve, thus
+            // the tree is the member only, for each type.
             assert!(
-                !self.an_alias_parametric(r.node) || self.geometry(r.node).kind.0 == 3,
-                "an alias parametric member (not_resolvable, 0xab9bb0) that is not an ellipse is not in the slice"
+                !self.an_alias_parametric(r.node) || (3..=6).contains(&self.geometry(r.node).kind.0),
+                "an alias parametric member (not_resolvable, 0xab9bb0) that is an offset curve is not in the slice"
             );
         }
+        s.g.iter()
+            .any(|r| self.regenerated_parametric_not_resolvable(s, r.node))
+    }
+
+    /// `DCM2_subdiagram::regenerated_parametric_not_resolvable(g)` (0xaa8d60). O(m + f) in the members and the fixed
+    /// neighbours.
+    ///
+    /// With `a_regenerated_parametric(g, false)` ([`Self::a_regenerated_parametric`]), each node of
+    /// `stack_family_tree` of the original of `g` (slot 62: the original and its split children), from the top, that
+    /// is not resolved (`DCM2_s_node::resolved`, the status 6 thru 15) must be a member of `s` (or its set must be) or
+    /// a fixed neighbour. Else the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For an original with split children (the recursion of `stack_family_tree`, 0x5f8db0, task G.7), and for the
+    /// panics of [`Self::a_regenerated_parametric`].
+    fn regenerated_parametric_not_resolvable(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        if !self.a_regenerated_parametric(g, false) {
+            return false;
+        }
+        let original = self.split_original(g);
         assert!(
-            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
-            "regenerated_parametric_not_resolvable (0xaa8d60) is not in the slice"
+            self.split_nodes.children.get(&original).is_none_or(Vec::is_empty),
+            "stack_family_tree (0x5f8db0) of a split parent in regenerated_parametric_not_resolvable (0xaa8d60) comes \
+             with task G.7"
         );
-        false
+        let resolved = (6..=15).contains(&self.s_status(original));
+        !resolved && !self.subdiagram_member(s, original) && !s.fixed.iter().any(|r| r.node == original)
+    }
+
+    /// `true` if `g` or its set (`DCM2_g_node::my_set(false)`) is a member of `s`. The port has no set, thus the test
+    /// is the node itself. O(m) in the members.
+    fn subdiagram_member(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        let set = self.my_set(g);
+        s.g.iter().any(|r| r.node == g || set == Some(r.node))
+    }
+
+    /// The dependence path of [`Self::not_resolvable`] (0xab9bb0, decompiled lines 413 to 493) for the d node `d` of
+    /// the type 15 (DEPENDENCE) or 24 (SIMPLE_DEPENDENCE). `true` gives the result `true` of `not_resolvable`, and
+    /// `false` continues with the other tests of `d`. O(m + b) in the members and the bonds of the dependent.
+    ///
+    /// G is the dependent (`DCM2_d_node::dependent`, 0x795270: the g node of the first bond +120), and c the last
+    /// command of the system (+2800).
+    ///
+    /// 1. With c = 8, option 10240 (`FAUTODIM_V56`), a G that is not a spline (the type 5), and G a member: `true`.
+    /// 2. With `has_angle(G)` ([`Self::subdiagram_has_angle`]) and c 5, 6, 8, or 9 (the object at the system +3280 is
+    ///    null in the port): for a G that is not of the type 6, `true` if G is not dragged directly
+    ///    (`being_dragged_directly(false)`) or has no bond. Else the walk of the bonds of G finds no star partner with
+    ///    a set (the port has no set), and the result is `true`. For a G of the type 6, c 8 or 9 gives `true`.
+    /// 3. A fixed state (+140) of G that is 0 or 1 (`jbe`), or a set of G: `true`.
+    ///
+    /// Each `true` result also writes 1 into the system byte +2534. Only
+    /// `DCM2_autodim_applier::overdefined_due_to_angled_dependent_parametric` (0x2a6df0) reads it, thus the port
+    /// does not keep it.
+    ///
+    /// # Panics
+    ///
+    /// For a G of the type 6 with `has_angle` and c 5 or 6: `DCM2_g_node::rotating_line_bond` (0x42fea0) and
+    /// `trans_only_line_bond` come with task G.7.
+    fn dependence_not_resolvable(&self, s: &Subdiagram, d: Id<DNode>) -> bool {
+        let dependent = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+        let last = self.partitions[self.subdiagram_partition(s)].last_command;
+        let kind = self.geometry(dependent).kind;
+        if last == 8
+            && self.globals.options.flag(AUTODIM_V56)
+            && kind != GeometryKind::SPLINE
+            && self.subdiagram_member(s, dependent)
+        {
+            return true;
+        }
+        if self.subdiagram_has_angle(s, dependent) && matches!(last, 5 | 6 | 8 | 9) {
+            if kind.0 != 6 {
+                return true;
+            }
+            assert!(
+                matches!(last, 8 | 9),
+                "DCM2_g_node::rotating_line_bond (0x42fea0) of a dependent of the type 6 in not_resolvable (0xab9bb0) \
+                 comes with task G.7"
+            );
+            return true;
+        }
+        let fixed = u32::from_ne_bytes(self.g_nodes[dependent].fixed.0.to_ne_bytes());
+        fixed <= 1 || self.my_set(dependent).is_some()
+    }
+
+    /// `DCM2_subdiagram::has_angle(g) const` (0xab9880): `true` if a node of `stack_children` of the original of `g`
+    /// (slot 62) is a member of `s` (or its set is), and one of its active bonds (the first active count, +16, of the
+    /// list +168 from the head) has a d node that is not of the type 73 and is an angle (slot 204, `angle(false)`).
+    /// O(m + b).
+    ///
+    /// # Panics
+    ///
+    /// For an original with split children: `stack_children` (0x607c40) of a split parent comes with task G.7.
+    fn subdiagram_has_angle(&self, s: &Subdiagram, g: Id<GNode>) -> bool {
+        let original = self.split_original(g);
+        assert!(
+            self.split_nodes.children.get(&original).is_none_or(Vec::is_empty),
+            "stack_children (0x607c40) of a split parent in DCM2_subdiagram::has_angle (0xab9880) comes with task G.7"
+        );
+        if !self.subdiagram_member(s, original) {
+            return false;
+        }
+        self.active_bonds(original).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            self.d_nodes[d].kind.0 != 73 && matches!(self.d_nodes[d].kind.0, 1 | 4 | 5 | 63)
+        })
     }
 
     /// The g nodes of the two bonds of a d node: the first bond (+120) and its pair (+64). O(1).
