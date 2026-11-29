@@ -411,6 +411,12 @@ pub struct Subdiagram {
     /// The byte +145: `remove_overconstraining_equation` (0x765490) sets it when it removes one component of a row
     /// (the second choice of its walk). The occurrence path of `solve_constraints` (0x766e70) clears it.
     pub removed_occ_component: bool,
+    /// The byte +377: the setup of each pass of `compute` (0x762f50) writes the byte +378 for the pass 9 (f8 = 1)
+    /// and 0 for each other pass. The constructor (0xabd7d0) writes 0 with the qword at +377. No other function
+    /// writes it, thus the value of the last pass stays for the next compute. With the byte set, the row of a
+    /// help-point root takes the residual of a minimum-distance root (`write_residual`, 0x719da0), and
+    /// `use_hp_for_deriv_and_residual` (0x709b90) gives `false`.
+    pub flag_377: bool,
 }
 
 impl Subdiagram {
@@ -488,6 +494,7 @@ impl Subdiagram {
             sorter: super::equivalence::EquivalencesSorter::new(),
             inaccurate: false,
             removed_occ_component: false,
+            flag_377: false,
         }
     }
 

@@ -605,9 +605,8 @@ impl<F: Application> System<F> {
     ///    is `false`.
     /// 2. The geometry of the first bond (+120) and of its pair (+64) must be a point (type 0) and a circle (type 2 or
     ///    12), in one of the two orders.
-    /// 3. The type (+236) must be 6 (a COINCIDENT), and the byte +377 of the subdiagram must be clear. The port has no
-    ///    field for +377: only the second `minimise` of `compute` writes 1 (refer to `numeric/compute.rs`). Thus the
-    ///    port can give `true` where the original gives `false`, but not the opposite.
+    /// 3. The type (+236) must be 6 (a COINCIDENT), and the byte +377 of the subdiagram ([`Subdiagram::flag_377`])
+    ///    must be clear.
     /// 4. The result is slot 104 of the subdiagram: `contains_pp_symmetry` (0xaa34b0, 0) for a plain subdiagram, and
     ///    `local_subdiagram()` (0x683300, 1) for a local subdiagram.
     ///
@@ -625,7 +624,7 @@ impl<F: Application> System<F> {
             2 | 12 => t2 == 0,
             _ => false,
         };
-        point_and_circle && node.kind.0 == 6 && s.local
+        point_and_circle && node.kind.0 == 6 && !s.flag_377 && s.local
     }
 
     /// `DCM2_matrix_row::write_variable_derivative(v, J, row)` (0x7098d0) with v = `DCM2_v_node::variable_g` of the
