@@ -240,12 +240,13 @@ impl<F: Application> System<F> {
     ///
     /// For a point (the types 0 and 12), the reads of slot 169 (`value(true)`) of M and then of gact, and M gets the
     /// translation of the difference (`DCM2_geometry::then_translate(v, false)`, 0x5ba830) in the slot of the present
-    /// state.
+    /// state. For a line (the type 1), `DCM2_gm_make_parallel(M, gact, 1)` turns M parallel to gact about its base
+    /// point. Then the reads of the base point of M (slot 51) two times, and M gets the translation from the base
+    /// point to its projection onto gact.
     ///
     /// # Panics
     ///
-    /// For each other type: the line (`DCM2_gm_make_parallel` of a copy, then the projection) and the other cases of
-    /// 0x5c75b0 come with task B.4.
+    /// For each other type: the other cases of 0x5c75b0 come with task B.4.
     pub fn pair_solve_geometry(&self, pair: Id<GNode>, h: Id<Bond>, m: &mut BondGeometry<'_>) {
         let gact = self.gact_node(self.pair_data(pair).star);
         if self.bonds[h].g_node == gact {
@@ -256,6 +257,27 @@ impl<F: Application> System<F> {
             0 | 12 => {
                 let p = m.value(&view);
                 let q = self.bond_geometry(gact).value(&view);
+                m.slots.slots[view.state.slot()].then_translate(q - p);
+            }
+            1 => {
+                // `DCM2_gm_make_parallel(M, gact, 1)` (0x5c6800): `DCM2_t_make_parallel(M, gact, 1, T)` (0xb1ed50)
+                // from the identity, then slot 38 of M. The root 1 keeps the direction of gact.
+                let target = self.bond_geometry(gact);
+                let d2 = target.direction(&view);
+                let d1 = m.direction(&view);
+                let centre = if m.type_bit() & crate::construct::bond::POSITION_TYPE_BITS != 0 {
+                    m.value(&view)
+                } else {
+                    d3u::geom::Vec2::ZERO
+                };
+                let r = self.globals.resolutions;
+                let mut t = Transform2d::IDENTITY;
+                t.then_rotate_composed(centre, d2.cross(d1), d2.dot(d1), r.linear, r.angular, r.relative);
+                m.apply_transform(&t, &view);
+                // The base point (slot 51) two times, then its projection onto gact (`DCM2_gm_projected_point`).
+                let p = m.line_base_point(&view);
+                let base = m.line_base_point(&view);
+                let q = crate::system::compute::ln_projected_point(base, &target, &view);
                 m.slots.slots[view.state.slot()].then_translate(q - p);
             }
             kind => not_ported(

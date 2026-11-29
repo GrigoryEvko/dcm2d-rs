@@ -1461,12 +1461,14 @@ impl<F: Application> System<F> {
     ///
     /// For a point (the types 0 and 12 of `a`): with p = slot 169 (`value(true, root)`) of `b` and q = slot 169 of
     /// `a`, T gets the translation `DCM2_gm_reflect(p, axis) − q` (`then_translate`). A line gives
-    /// [`crate::construct::three_ended::t_make_ll_symmetric`] with the root.
+    /// [`crate::construct::three_ended::t_make_ll_symmetric`] with the root. A circle (the type 2) gets the translation
+    /// of a point, then `DCM2_t_make_radii_equal(a, b, T)` (0xb1f220): `then_offset_1` of T with r(b) − r(a) (slot
+    /// 54, in this sequence).
     ///
     /// # Panics
     ///
-    /// For a circle (`DCM2_t_make_radii_equal`) and an ellipse (`t_make_ee_symmetric`): task B.4. The type 12 reads
-    /// the position of a circle, which is the same read.
+    /// For an ellipse (`t_make_ee_symmetric`, task B.4), and for a scaled T in `then_offset_1` (task B.5). The type 12
+    /// reads the position of a circle, which is the same read.
     pub fn t_make_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>, root: i32, t: &mut Transform2d) {
         self.t_make_symmetric_geometry(
             &self.bond_geometry(a),
@@ -1490,16 +1492,23 @@ impl<F: Application> System<F> {
         root: i32,
         t: &mut Transform2d,
     ) {
+        let view = self.bond_globals().view;
+        let reflect = |t: &mut Transform2d| {
+            let p = b.value(&view);
+            let reflected = super::rigid_star::gm_reflect(p, axis, &view);
+            let q = a.value(&view);
+            t.then_translate(reflected - q);
+        };
         match a.kind.0 {
-            0 | 12 => {
-                let view = self.bond_globals().view;
-                let p = b.value(&view);
-                let reflected = super::rigid_star::gm_reflect(p, axis, &view);
-                let q = a.value(&view);
-                t.then_translate(reflected - q);
-            }
+            0 | 12 => reflect(t),
             1 => crate::construct::three_ended::t_make_ll_symmetric(a, b, axis, root, t, &self.bond_globals()),
-            2 => not_ported("DCM2_t_make_radii_equal of DCM2_t_make_symmetric", 0xad_ccd0, "B.4"),
+            2 => {
+                reflect(t);
+                // `DCM2_t_make_radii_equal(a, b, T)` (0xb1f220): the radius of `b` (slot 54), then of `a`.
+                let rb = b.radius(&view);
+                let delta = rb - a.radius(&view);
+                crate::construct::circle_centre::then_offset_1(t, delta);
+            }
             3 => not_ported("t_make_ee_symmetric", 0xad_ccd0, "B.4"),
             _ => {}
         }
