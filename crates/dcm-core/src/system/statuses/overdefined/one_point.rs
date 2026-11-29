@@ -171,16 +171,12 @@ impl<F: Application> System<F> {
     /// `store_bonds_on_family(g, bond_type, h_stack, g_stack, flag, null)` (0x76afb0): if `g` has no flag, it gets the
     /// flag and goes on the g stack (`family`). Each bond of its list from the head with the bit `bond_type` in the
     /// property bits (+284) of its d node goes on the h stack (`bonds`). Then the parent (slot 48) and each split
-    /// child (`DCM2_g_node::child`, 0x9b2eb0) get the same walk. O(b) in the bonds of `g`.
+    /// child (`DCM2_g_node::child`, 0x9b2eb0) get the same walk, with the same flag. O(b) in the bonds of the family.
     ///
     /// Slot 48 of a g node calls slot 3 (`parent`) of its split data (+112). The parent data
     /// (`DCM2_split_parent_data::parent`, 0x9b05f0) gives null, and the child data (0x5991b0) gives its +24. The port
     /// keeps them in [`crate::system::split_off::SplitNodes`]. The radius child of [`GNode::original`] has
     /// parent data, thus no parent. The port makes no `DCM2_clone_g_node`, whose slot 48 (0x2f5fc0) gives +528.
-    ///
-    /// # Panics
-    ///
-    /// For a node with a split parent or with split children: task K.2.
     fn store_bonds_on_family(
         &self,
         g: Id<GNode>,
@@ -199,11 +195,14 @@ impl<F: Application> System<F> {
                 bonds.push(h);
             }
         }
-        let split = &self.split_nodes;
-        assert!(
-            !split.parent.contains_key(&g) && split.children.get(&g).is_none_or(Vec::is_empty),
-            "the family of a split node in store_bonds_on_family (0x76afb0) comes with task K.2"
-        );
+        if let Some(parent) = self.split_parent(g) {
+            self.store_bonds_on_family(parent, bond_type, flagged, family, bonds);
+        }
+        // `DCM2_g_node::child(g, i)` for i = 0, 1, ... until null.
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for child in children {
+            self.store_bonds_on_family(child, bond_type, flagged, family, bonds);
+        }
     }
 }
 
@@ -285,10 +284,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the family of a split node in store_bonds_on_family (0x76afb0) comes with task K.2")]
-    fn a_split_child_in_the_family_stops_the_walk() {
-        let (mut s, [l5, l6, ..], _) = angle_lines();
+    fn the_family_of_a_node_includes_its_split_parent_and_children() {
+        let (mut s, [l5, l6, l7, l8], _) = angle_lines();
+        let (mut flagged, mut family, mut bonds) = (BTreeSet::new(), Vec::new(), Vec::new());
+        s.store_bonds_on_family(l6, 3, &mut flagged, &mut family, &mut bonds);
+        assert_eq!(family, [l6]);
+        // The line 5 is the split parent of the lines 6 and 7: the walk from 6 goes to 5, and then to 7 (6 has the
+        // flag).
         s.split_nodes.parent.insert(l6, l5);
-        s.find_one_point_components(l5, 3);
+        s.split_nodes.parent.insert(l7, l5);
+        s.split_nodes.children.insert(l5, vec![l6, l7]);
+        let (mut flagged, mut family, mut bonds) = (BTreeSet::new(), Vec::new(), Vec::new());
+        s.store_bonds_on_family(l6, 3, &mut flagged, &mut family, &mut bonds);
+        assert_eq!(family, [l6, l5, l7]);
+        assert!(!family.contains(&l8));
     }
 }
