@@ -40,7 +40,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::e_node::{ENode, EType};
+use crate::system::e_node::{CfOwner, ENode, EType};
 use crate::system::nodes::{Bond, DNode, GNode, VNode};
 
 /// The constraint type 46: `all_con_hn` reads the parameter node of such a d node in a set.
@@ -267,51 +267,16 @@ impl<F: Application> System<F> {
     /// slot 8 of the two searches (0x269ae0) gives `true`, and the owner of the cf node (+56) goes into `next` with
     /// no caller node (`next(v_node)`, 0x26d580). O(t) in the cf nodes of `g`, and O(e·t) for a geometry.
     ///
-    /// - A public variable: the e nodes of its terms, the newest first, and then the d node of a dimension variable
-    ///   (its constructor makes that cf node first).
-    /// - The variable of a chain: its d node.
-    /// - A geometry: one cf node (`DCM2_gcf_node`) for each freedom of each g node term of a non-linear equation. The
-    ///   port keeps no list in the geometry. It takes the e nodes from the newest creation number, and assumes that
-    ///   the terms of the e nodes come in the sequence of the e nodes.
+    /// The cf list and its sequence come from [`Self::cf_list`].
     ///
     /// # Panics
     ///
     /// For the variable of an r node (`DCM_add_vr`, task B.2).
     fn search_cf_list(&self, g: Id<GNode>, next: &mut NextNodes) {
-        let node = &self.g_nodes[g];
-        if let Some(public) = node.public_variable.as_ref() {
-            next.extend(public.equations.iter().map(|&e| (WalkNode::E(e), None)));
-            match public.dimension {
-                Some(VNode::D(d)) => next.push((WalkNode::D(d), None)),
-                Some(VNode::R(_)) => not_in_slice(
-                    "the cf node of the variable of an r node in all_connected",
-                    0x5d_f9b0,
-                    "B.2",
-                ),
-                None => {}
-            }
-            return;
-        }
-        if let Some(chain) = node.variable.as_ref() {
-            next.push((WalkNode::D(chain.d_node), None));
-            return;
-        }
-        let mut equations: Vec<(i32, Id<ENode>, usize)> = self
-            .e_nodes
-            .iter()
-            .map(|(e, node)| {
-                (
-                    node.creation_number,
-                    e,
-                    node.terms.iter().filter(|t| t.variable == g).count(),
-                )
-            })
-            .filter(|&(_, _, count)| count > 0)
-            .collect();
-        equations.sort_by_key(|&(number, _, _)| std::cmp::Reverse(number));
-        for (_, e, count) in equations {
-            next.extend(std::iter::repeat_n((WalkNode::E(e), None), count));
-        }
+        next.extend(self.cf_list(g).into_iter().map(|(owner, _)| match owner {
+            CfOwner::E(e) => (WalkNode::E(e), None),
+            CfOwner::D(d) => (WalkNode::D(d), None),
+        }));
     }
 
     /// `DCM2_e_node::all_connected(search, caller)` (0x458b10) with a search. O(t) in the terms of `e`.

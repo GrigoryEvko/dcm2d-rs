@@ -659,6 +659,9 @@ pub struct System<F> {
     /// (`DCM2_idim_sys_manager::check`, 0x690530) sets the starts and writes 1. `evaluate`, `re_evaluate_compute`,
     /// `undo`, and `undo_to_last_step` write 0. The constructor (0x6a01c0) writes 0.
     pub second_jiggle_starts_set: bool,
+    /// The number of `DCM2_part_od_sub_g_node` objects that `seek_numerical` made in the life of the system. The port
+    /// keeps it for the named stop of [`System::new_part_od_g_node`]. The original has no such counter.
+    pub part_od_nodes: u32,
 }
 
 impl<F: Application> System<F> {
@@ -731,6 +734,7 @@ impl<F: Application> System<F> {
             midpoint_symmetries: std::collections::HashMap::new(),
             symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
+            part_od_nodes: 0,
         }
     }
 }

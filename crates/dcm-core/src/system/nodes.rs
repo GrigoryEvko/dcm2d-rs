@@ -440,6 +440,10 @@ pub struct GNode {
     /// other node. The parent of the child (+528) is [`Self::original`]. Refer to
     /// [`super::resolve::split_position`].
     pub position: Option<super::resolve::split_position::PositionData>,
+    /// The subdiagram of a `DCM2_part_od_sub_g_node` (+528), or `None` for each other node. The class has the base
+    /// `get_subdiagram` (slot 125) and the base `numerical_g_node` (slot 124), thus the port keeps the subdiagram
+    /// apart from [`Self::subdiagram`]. Refer to [`crate::numeric::part_od`].
+    pub part_od: Option<Box<crate::numeric::subdiagram::Subdiagram>>,
 }
 
 impl GNode {
@@ -512,6 +516,7 @@ impl GNode {
             radius_freedom: None,
             ladder_set: None,
             position: None,
+            part_od: None,
         }
     }
 

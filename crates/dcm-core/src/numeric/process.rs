@@ -685,8 +685,13 @@ impl<F: Application> System<F> {
     ///
     /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
     /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
-    /// 1352 (`allocate_matrix_row`, 0x93de00) of the r node gives 0. The two give 1 for a plain r node. The g node of
-    /// the r node has a record (+296), because it is a member. The last loop acts only if that g node is in a set.
+    /// 1352 (`allocate_matrix_row`, [`Self::r_allocate_matrix_row`]) of the r node gives 0. The two give 1 for a plain
+    /// r node. TODO(task N.7): a renormalise r node of a subdiagram that is not single gives 0 for
+    /// `allocate_matrix_row` (measured with `gdb` in the CAD models of the seeds 16617 and 3960), thus the original
+    /// makes no radius row for it. With the status 0, ten CAD models of the baseline 62001e16 that agree stop or
+    /// diverge later (the satisfied test of slot 82 in `DCM2_r_node::satisfied`, 0x93fc50, and the occurrence rows of
+    /// `numerical_occs_solved`), thus the port keeps the row. `new_part_od_g_node` stops at such a record. The g node
+    /// of the r node has a record (+296), because it is a member. The last loop acts only if that g node is in a set.
     ///
     /// # Panics
     ///
@@ -748,6 +753,30 @@ impl<F: Application> System<F> {
         if s.last_chance {
             self.lc_numeric_statuses(s);
         }
+    }
+
+    /// Slot 169 of an r node (`allocate_matrix_row(subdiagram)`): `DCM2_r_node::allocate_matrix_row` (0x93de00, the
+    /// class of each r node of the port but the renormalise r node) gives `true`. O(r) in the hren list.
+    ///
+    /// `DCM2_renormalise_r_node::allocate_matrix_row` (0x940ed0): with the manager globals byte +19 ("use best
+    /// code"), `allocate_matrix_row_branch` (0x940ce0). Else a single subdiagram (+176) gives `true`. Else the circle
+    /// of the radius bond (+120) in a scalable set (`in_scalable_set`) gives `true`, the circle in a set (`my_set`)
+    /// gives `false`, and a circle of a hren node of the radius freedom in a set gives `true`. The port has no set,
+    /// thus the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a renormalise r node with "use best code" (`allocate_matrix_row_branch`, task B.5).
+    #[must_use]
+    pub fn r_allocate_matrix_row(&self, r: Id<crate::system::nodes::RNode>, s: &Subdiagram) -> bool {
+        if !self.r_renormalised(r) {
+            return true;
+        }
+        assert!(
+            !self.globals.use_best_code,
+            "DCM2_renormalise_r_node::allocate_matrix_row_branch (0x940ce0) comes with task B.5"
+        );
+        s.single
     }
 
     /// `DCM2_subdiagram::init_numeric_g(record, index, flag)` (0xab7f00) with `DCM2_numeric_g::initialise(k, index)`

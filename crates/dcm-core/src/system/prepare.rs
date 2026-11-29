@@ -829,7 +829,7 @@ impl<F: Application> System<F> {
     ///    is true, it erases the node (slot 21): a split child ([`Self::erase_split_child`]), a child of
     ///    `make_split_child` or a marker ([`Self::clean_up_split_node`], before the test of `system`), a chain g node and its
     ///    variable g node ([`Self::erase_chain_node`]), a resolved set ([`Self::erase_resolved_set`]), a numeric
-    ///    g node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, an internal
+    ///    g node or a partly over-defined node ([`Self::erase_numerical_g_node`]), or the drag partner of a line (`erase_drag_partner`, an internal
     ///    geometry with no application pointer). Else `remove_chains` (0x2d98a0) empties the chain array (+248),
     ///    and the computing object (+304) becomes null. The other objects of that function have no state in the port.
     /// 6. `set_undo_for_dynamic(true)` on the unknown list and on the dimension list
@@ -904,7 +904,7 @@ impl<F: Application> System<F> {
                 self.erase_split_child(g);
             } else if node.chain.is_some() || node.variable.is_some() {
                 self.erase_chain_node(g);
-            } else if node.subdiagram.is_some() {
+            } else if node.subdiagram.is_some() || node.part_od.is_some() {
                 self.erase_numerical_g_node(g);
             } else if node.star.is_some() {
                 self.erase_star_g_node(g);
@@ -1168,8 +1168,7 @@ impl<F: Application> System<F> {
     /// For option 10040 on with no listed node (the user abort test of this path is not ported), and where
     /// [`Self::process_soft_reference`] panics.
     pub fn process_soft_references(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
-        // `solving_mode_localising` is read as the modes 4 and 5 (interpretation from the name).
-        let localising = matches!(self.partitions[p].mode, 4 | 5);
+        let localising = self.solving_mode_localising(p);
         if localising || list.is_empty() {
             assert!(
                 !self.globals.options.flag(CALL_ABORT),
