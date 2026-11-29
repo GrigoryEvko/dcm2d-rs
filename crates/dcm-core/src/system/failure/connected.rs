@@ -178,6 +178,13 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
+        if let Some(targets) = self.marker_targets(g) {
+            let mut flag = flag;
+            for x in targets {
+                self.not_changed(x, a1, other, a3, flag.as_deref_mut());
+            }
+            return;
+        }
         self.stop_at_pair_slot(g, 72);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
@@ -223,6 +230,12 @@ impl<F: Application> System<F> {
     /// Slot 73 of a resolved set (0x9116c0) calls this function on the member of its first support
     /// ([`Self::set_first_member`]).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        if let Some(targets) = self.marker_targets(g) {
+            for x in targets {
+                self.reset_not_changed_transforms(x, flag);
+            }
+            return;
+        }
         self.stop_at_pair_slot(g, 73);
         let g = if self.g_nodes[g].set.is_some() {
             self.set_first_member(g)
@@ -254,6 +267,23 @@ impl<F: Application> System<F> {
     ///
     /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40).
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
+        if let Some(m) = self.split_nodes.markers.get(&g) {
+            // `DCM2_two_point_marker::not_consistent` (0x9b1070): R2, or its partner R1 if R2 is not `defining`
+            // (slot 164, the byte +320).
+            let r2 = m.split;
+            let r = &self.split_nodes.renormalised[&r2];
+            let d = if r.active { r2 } else { r.partner };
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            self.not_consistent_between(a, Some(b), s);
+            return;
+        }
+        if let Some(targets) = self.marker_targets(g) {
+            for x in targets {
+                self.not_consistent(x, s);
+            }
+            return;
+        }
         self.stop_at_pair_slot(g, 74);
         if self.g_nodes[g].set.is_some() {
             self.set_not_consistent_supports(g, s);
@@ -350,6 +380,70 @@ impl<F: Application> System<F> {
             walk.marked.extend(blocked.iter().copied());
             let start = self.bonds[h].g_node;
             let visits = self.large_all_connected(WalkNode::G(start), &mut walk);
+            walk.unmark(&visits);
+        }
+    }
+
+    /// The nodes to which slot 72 (`not_changed`), slot 73 (`reset_not_changed_transforms`), and slot 74
+    /// (`not_consistent`, only the one-point marker) of a split marker `g` give the call, in the sequence of the
+    /// calls. `None` for a node that is not a marker. O(log n).
+    ///
+    /// - `DCM2_two_point_marker` (0x9b0d10 and 0x9b0ef0): the ends c1 and c2 of the first and the second bond of R2
+    ///   (`split_d_node`, slot 377, +544), then the ends p1 and p2 of its partner R1 (slot 162,
+    ///   `renormalise_partner`, +312): p1 if it is not c1, and p2 if it is not c2.
+    /// - `DCM2_one_point_marker` (0x9b1d50, 0x9b1c10, and 0x9b1ba0): the child (+544), then the parent of the child
+    ///   (slot 48). The flag of slot 72 stays in r8 for the first call (0x9b1d78), thus the two calls get it.
+    ///
+    /// The marker itself gets no walk. The two classes have the base slot 71 (`set_uncomputed_statuses`, 0x931150),
+    /// which calls the three slots.
+    ///
+    /// Measured with `gdb` in the generated seed 13663 (CAD): the original gives slot 36 (`all_connected`) to no
+    /// marker, and the port stopped at the walk of a two-point marker before this function.
+    ///
+    /// # Panics
+    ///
+    /// If the data of the marker, of its renormalised d nodes, or of the parent of its child is missing.
+    fn marker_targets(&self, g: Id<GNode>) -> Option<Vec<Id<GNode>>> {
+        if let Some(m) = self.split_nodes.markers.get(&g) {
+            let r2 = m.split;
+            let r1 = self.split_nodes.renormalised[&r2].partner;
+            let ends = |d: Id<DNode>| self.d_nodes[d].bonds.map(|h| self.bonds[h].g_node);
+            let ([c1, c2], [p1, p2]) = (ends(r2), ends(r1));
+            let mut targets = vec![c1, c2];
+            if p1 != c1 {
+                targets.push(p1);
+            }
+            if p2 != c2 {
+                targets.push(p2);
+            }
+            return Some(targets);
+        }
+        let child = self.split_nodes.one_point_markers.get(&g)?.child;
+        let parent = *self
+            .split_nodes
+            .parent
+            .get(&child)
+            .expect("the child of a one-point marker has its parent (slot 48)");
+        Some(vec![child, parent])
+    }
+
+    /// `DCM2_g_node::not_consistent_between(a, b, s)` (0x5fd6b0). O((n + b) log n) for each of the two walks.
+    ///
+    /// Slot 70 (`set_not_consistent(s)`, [`Self::set_not_consistent`]) of `a`, then a walk from `a` with a
+    /// `DCM2_not_consistent_data` (refer to [`Self::not_consistent_propagation`] for its hits). The visits lose the
+    /// flag of the data. Then, with `b`, slot 70 of `b` and a walk from `b` with the same data and `release`.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    fn not_consistent_between(&mut self, a: Id<GNode>, b: Option<Id<GNode>>, s: i32) {
+        let mut walk = Walk {
+            hits: Hits::NotConsistent(s),
+            marked: FlaggedNodes::new(),
+        };
+        for g in std::iter::once(a).chain(b) {
+            self.set_not_consistent(g, s);
+            let visits = self.large_all_connected(WalkNode::G(g), &mut walk);
             walk.unmark(&visits);
         }
     }
