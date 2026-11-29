@@ -14,6 +14,7 @@
 //! - [`subdiagram`]: `DCM2_subdiagram` and the collection of its members (`collect_members`, 0xabdff0).
 //! - `resolvable`: `DCM2_subdiagram::resolvable` (0xaca400) and its steps.
 //! - [`node`]: the plan node `DCM2_numerical_g_node` (0x360200) and `DCM2_subdiagram::resolve` (0x75ea10).
+//! - [`part_od`]: the plan node `DCM2_part_od_sub_g_node` (0x3605f0) of a partly over-defined subdiagram.
 //! - [`newton`]: the class `DCM2_subdiagram_nr` of the node compute, `initialise_internal_data` (0xad66c0), and
 //!   `initialise_accuracies` (0x75cae0).
 //! - [`process`]: `DCM2_subdiagram::process_for_resolve` (0xac7e40), the unknowns and the matrix rows.
@@ -94,6 +95,7 @@ pub mod parameter_bounds;
 mod parametric_derivative;
 pub mod parametric_row;
 pub mod params;
+pub mod part_od;
 pub mod pattern_rows;
 pub mod pp_on_l;
 pub mod pre_solve;

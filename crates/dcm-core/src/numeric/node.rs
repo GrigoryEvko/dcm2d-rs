@@ -484,13 +484,16 @@ impl<F: Application> System<F> {
     /// Measured: the original erases the node in `clean_up_nodes` of the reset of `merge_all` at the delete of the
     /// system, after one `re_initialise` in the second solve of `n3_angle_lines_numerical`.
     ///
+    /// `DCM2_part_od_sub_g_node::erase()` (slot 21, 0x35d060) has the same steps: slot 11 of the subdiagram (+528) if
+    /// it is not null, then `DCM2_g_node::erase`. Thus the function also erases a node with [`GNode::part_od`].
+    ///
     /// # Panics
     ///
     /// If the node has no subdiagram, or if it has a bond.
     pub(crate) fn erase_numerical_g_node(&mut self, g: Id<GNode>) {
         let node = &self.g_nodes[g];
         assert!(
-            node.subdiagram.is_some(),
+            node.subdiagram.is_some() || node.part_od.is_some(),
             "DCM2_numerical_g_node::erase (0x35d040) of a node with no subdiagram"
         );
         let list = node.bonds;
