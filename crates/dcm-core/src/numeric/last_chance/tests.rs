@@ -364,13 +364,30 @@ fn a_resolved_set_root_enters_the_nodes_of_its_supports_and_gives_the_seed() {
 }
 
 /// The collect of a resolved set root does not ask `wont_solve`. Each d node of c points to c from a fixed node,
-/// thus `add_dependants` adds nothing and does not set +21769, and the collect stops at `add_fixed_supports`.
+/// thus `add_dependants` adds nothing and does not set +21769. `add_fixed_supports` then gives the supports of c:
+/// its two d nodes go onto the v stack, and the fixed ends a and b go onto the fixed stack.
 #[test]
-#[should_panic(expected = "DCM2_last_chance_subdiag::add_fixed_supports (0x66f8e0)")]
 fn the_collect_of_a_resolved_set_root_does_not_ask_wont_solve() {
-    let (s, r, _) = o4_with_a_set_root();
+    let (s, r, c) = o4_with_a_set_root();
     let mut lc = LastChance::new(r);
-    let _ = collect(&s, &mut lc);
+    assert!(s.enter_lc_subdiag(r, &mut lc, true));
+    let mut stacks = LcStacks::copy_of(&lc);
+    let mut flags = LcFlags::of(&stacks);
+    assert!(s.lc_add_dependants(s.main, &mut lc, &mut stacks, &mut flags));
+    assert!(!lc.flag_21769);
+    let before = stacks.clone();
+    assert!(s.lc_add_fixed_supports(s.main, &lc, &mut stacks, &mut flags));
+    assert_eq!(stacks.g, [c]);
+    let bonds = crate::model::list::nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[c].bonds);
+    assert!(!bonds.is_empty());
+    // The fixed ends a and b of the bonds of c, in the sequence of the bonds.
+    let ends: Vec<Id<GNode>> = bonds
+        .iter()
+        .map(|&h| s.bonds[s.bonds[h].pair.expect("the other bond")].g_node)
+        .collect();
+    assert_eq!(stacks.fixed[before.fixed.len()..], ends[..]);
+    assert!(bonds.iter().all(|&h| flags.a_d.contains(&s.bonds[h].d_node)));
+    assert_eq!(stacks.v.len(), before.v.len() + bonds.len());
 }
 
 #[test]
