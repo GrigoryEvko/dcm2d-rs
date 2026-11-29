@@ -322,6 +322,8 @@ pub struct CurvePoint {
     pub point: Vec2,
     /// P′(t)
     pub first: Vec2,
+    /// The help parameter t
+    pub parameter: f64,
 }
 
 /// Return the measure of one row component: `DCM2_derivatives::dm_residual(g1, g2, data, k)` (0x3d3320), with the
@@ -1000,6 +1002,7 @@ mod tests {
         let at = CurvePoint {
             point: Vec2::new(0.0, 1.0),
             first: Vec2::new(-2.0, 0.0),
+            parameter: FRAC_PI_2,
         };
         let second = |first: bool| {
             assert!(!first, "the curve is g2");

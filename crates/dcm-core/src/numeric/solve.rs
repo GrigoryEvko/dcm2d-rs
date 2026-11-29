@@ -886,9 +886,9 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// The point P(t) and P′(t) of the curve end of the d node `d` at its help parameter, for `dm_residual` (0x3d3320).
-    /// `ends` gives the g nodes of the two ends, and `first` selects g1 (the dim end +32 of the data) as the curve. The
-    /// other end is the other geometry. O(k) in the iterations of the projection.
+    /// The point P(t) and P′(t) of the curve end of the d node `d` at its help parameter t, for `dm_residual` (0x3d3320)
+    /// and `dm_derivatives` (0x3f48e0). `ends` gives the g nodes of the two ends, and `first` selects g1 (the dim end
+    /// +32 of the data) as the curve. The other end is the other geometry. O(k) in the iterations of the projection.
     ///
     /// The original calls `DCM2_dim_end::dm_get_parameter(end, &t, curve, other, nr_info)` (0x392ea0, refer to
     /// [`dm_get_parameter`]) and ignores its result. Then slot 61 of the curve gives P and P′ at t in the present view.
@@ -896,7 +896,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a curve that is not an ellipse (the evaluator of slot 61), and for the panics of [`dm_get_parameter`].
-    fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
+    pub(super) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
         let (curve, other) = if first { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
         let (curve, other) = (self.bond_geometry(curve), self.bond_geometry(other));
         let globals = self.bond_globals();
@@ -905,6 +905,7 @@ impl<F: Application> System<F> {
         CurvePoint {
             point: at.point,
             first: at.first,
+            parameter: t,
         }
     }
 
