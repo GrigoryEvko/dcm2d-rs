@@ -214,8 +214,25 @@ impl<F: Application> System<F> {
             "the SYMMETRIC test of an angular diamond (LABEL_244, 0xa7afb0, DCM2_sym_top_diamond) in \
              DCM2_symmetry_diamonds comes with task B.4"
         );
-        for (x, y) in [Some((p, q)), concentric].into_iter().flatten() {
-            self.another_symmetry_pair(!pairs, x, y, (a, o));
+        assert!(
+            self.another_symmetry_pair(!pairs, p, q, (axis, a, o)).is_none(),
+            "the SYMMETRIC test of another symmetry pair (LABEL_113, 0xa79fa1, DCM2_sym_top_diamond) in \
+             DCM2_symmetry_diamonds comes with task B.4"
+        );
+        if let Some((cp, cq)) = concentric
+            && let Some((h1, h2)) = self.another_symmetry_pair(!pairs, cp, cq, (axis, a, o))
+        {
+            let (r, s) = (self.other_node(h1), self.other_node(h2));
+            let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+            assert!(
+                !(self.d_nodes[self.bonds[h1].d_node].kind == ConstraintKind::COINCIDENT
+                    && line(r)
+                    && line(s)
+                    && self.coincident_to(r, a)
+                    && self.coincident_to(s, o)),
+                "the SYMMETRIC test of the symmetry pair of two concentric points (LABEL_113, 0xa7ac50, \
+                 DCM2_sym_top_diamond) in DCM2_symmetry_diamonds comes with task B.4"
+            );
         }
         DiamondStop::NoOtherPair
     }
@@ -318,44 +335,63 @@ impl<F: Application> System<F> {
         centre && angle
     }
 
-    /// The static `another_symmetry_pair(h1, h2, a3, P, Q, X, A, O, flagged, null, null)` (0xa572a0) with the result
-    /// 0. O(b) in the active bonds of P. `ends` is (A, O).
+    /// The static `another_symmetry_pair(h1, h2, a3, P, Q, X, A, O, flagged, null, null)` (0xa572a0): the bond h1 of P
+    /// to R and the bond h2 of Q to S of the first pair with R and S symmetric about X, or `None`. `ends` is (X, A, O).
+    /// O(b²) in the active bonds of P and Q, plus the symmetry tests.
     ///
-    /// The function looks for a bond of P to R and a bond of Q to S of the same type, with R and S symmetric about X.
-    /// It reads the active bonds of P (`store_all_active`, 0x5e85d0) from the top of the stack. A bond of P goes on if
-    /// its d node has the type 2, 4 to 7, or 0 with a class number, and if `a3` is `true` or the d node is not an
-    /// angle (slot 204, `angle(false)`). R must not be a spline (the type 5), and an identity class of R more than 0
-    /// must not be the class of Q, A, or O. Then the loop of the bonds of Q (0xa57492) tests the pair.
+    /// 1. The active bonds of P and of Q (`store_all_active`, 0x5e85d0). Each bond h1 of P from the top of its stack
+    ///    goes on if its d node has the type 2, 4 to 7, or 0 with a class number, and if `a3` is `true` or the d node
+    ///    is not an angle (slot 204, `angle(false)`). R must not be a spline (the type 5), and an identity class of R
+    ///    more than 0 must not be the class of Q, A, or O.
+    /// 2. Each bond h2 of Q from the top of its stack (the loop at 0xa57492): its d node must have the type of the d
+    ///    node of h1 (and a class number for the type 0). If the class number of h1 is not 0, the two class numbers
+    ///    must agree. An identity class of S more than 0 must not be the class of P, O, or A.
+    /// 3. The first pair with `DCM2_g_node::symmetric(R, S, X)` ([`Self::g_symmetric`]) is the result.
+    ///
+    /// With a pair, the original also pushes the two d nodes onto `flagged` and adds the equivalence paths of the pair
+    /// (0xa576b6 thru 0xa578a2). The port does not keep the flagged d nodes, because the caller stops at a pair. The
+    /// last two arguments of the original are null in the calls of the port: they exclude two more identity classes.
     ///
     /// The measured path (`x2_comsol_mirror`, the four calls at the abort 2846): `a3` is `true`, and the only active
-    /// bond of P goes to A. Thus the loop of the bonds of Q does not occur, and the result is 0.
-    ///
-    /// # Panics
-    ///
-    /// For `a3` false, and for a bond of P that goes to the loop of the bonds of Q: task B.4. With a pair, the
-    /// original also pushes the two d nodes onto `flagged` and adds the equivalence paths of the pair (0xa576b6 thru
-    /// 0xa578a2), and the diamond rule can make a SYMMETRIC (`LABEL_113`).
-    fn another_symmetry_pair(&self, a3: bool, p: Id<GNode>, q: Id<GNode>, (a, o): (Id<GNode>, Id<GNode>)) {
-        assert!(
-            a3,
-            "another_symmetry_pair (0xa572a0) with a3 false (slot 204, angle) comes with task B.4"
-        );
-        let mut p_bonds = Vec::new();
+    /// bond of P goes to A. Thus the loop of the bonds of Q does not occur, and the result is null.
+    fn another_symmetry_pair(
+        &self,
+        a3: bool,
+        p: Id<GNode>,
+        q: Id<GNode>,
+        (axis, a, o): (Id<GNode>, Id<GNode>, Id<GNode>),
+    ) -> Option<(Id<Bond>, Id<Bond>)> {
+        let (mut p_bonds, mut q_bonds) = (Vec::new(), Vec::new());
         self.store_active_bonds(p, None, &mut p_bonds);
+        self.store_active_bonds(q, None, &mut q_bonds);
         let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
-        for &h1 in p_bonds.iter().rev() {
-            if !self.diamond_type(self.bonds[h1].d_node) {
-                continue;
+        let excluded = |g: Id<GNode>, others: [Id<GNode>; 3]| {
+            let c = class(g);
+            c > 0 && others.into_iter().any(|x| class(x) == c)
+        };
+        p_bonds.iter().rev().find_map(|&h1| {
+            let d1 = self.bonds[h1].d_node;
+            if !self.diamond_type(d1) || (!a3 && self.slot_204_angle(d1)) {
+                return None;
             }
             let r = self.other_node(h1);
-            let c = class(r);
-            let excluded = self.geometry(r).kind == GeometryKind::SPLINE
-                || (c > 0 && [q, a, o].into_iter().any(|x| class(x) == c));
-            assert!(
-                excluded,
-                "the loop of the bonds of Q in another_symmetry_pair (0xa57492) comes with task B.4"
-            );
-        }
+            if self.geometry(r).kind == GeometryKind::SPLINE || excluded(r, [q, a, o]) {
+                return None;
+            }
+            let number = self.class_number(d1);
+            let h2 = q_bonds.iter().rev().copied().find(|&h2| {
+                let d2 = self.bonds[h2].d_node;
+                if self.d_nodes[d2].kind != self.d_nodes[d1].kind || !self.diamond_type(d2) {
+                    return false;
+                }
+                if number != 0 && number != self.class_number(d2) {
+                    return false;
+                }
+                let s = self.other_node(h2);
+                !excluded(s, [p, o, a]) && self.g_symmetric(r, s, axis)
+            })?;
+            Some((h1, h2))
+        })
     }
 }
 
@@ -423,7 +459,7 @@ mod tests {
             sorted_stops(&s, d3),
             [DiamondStop::Type, DiamondStop::NoOtherPair, DiamondStop::NoOtherPair]
         );
-        s.another_symmetry_pair(true, g[3], g[4], (g[0], g[1]));
+        assert_eq!(s.another_symmetry_pair(true, g[3], g[4], (g[2], g[0], g[1])), None);
     }
 
     #[test]
@@ -487,11 +523,11 @@ mod tests {
         assert!(s.angular_diamond(g[1], g[4], z));
     }
 
+    /// A COINCIDENT is not an angle (slot 204), thus `a3` false keeps it.
     #[test]
-    #[should_panic(expected = "another_symmetry_pair (0xa572a0) with a3 false")]
-    fn another_symmetry_pair_of_parallels_stops() {
+    fn another_symmetry_pair_of_parallels_keeps_a_coincident() {
         let (s, g, ..) = mirror();
-        s.another_symmetry_pair(false, g[3], g[4], (g[0], g[1]));
+        assert_eq!(s.another_symmetry_pair(false, g[3], g[4], (g[2], g[0], g[1])), None);
     }
 
     #[test]
@@ -556,11 +592,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the loop of the bonds of Q in another_symmetry_pair (0xa57492)")]
-    fn a_second_bond_of_a_partner_stops_at_the_loop_of_the_bonds_of_q() {
+    #[should_panic(expected = "the SYMMETRIC test of another symmetry pair (LABEL_113")]
+    fn a_symmetric_pair_of_the_partners_stops_at_the_symmetric_test() {
         let (mut s, g, d3, _) = mirror();
-        // The lines 7 and 8, symmetric about X, with a COINCIDENT to P and to the first Q. A COINCIDENT of two points is
-        // an identity, which `store_all_active` walks through.
+        // The lines 7 and 8, symmetric about X, with a COINCIDENT to P and to the first Q: `another_symmetry_pair`
+        // finds the pair (7, 8).
         s.app.shapes.insert(7, Shape::Line([0.0, 2.0], [1.0, 0.0]));
         s.app.shapes.insert(8, Shape::Line([0.0, -2.0], [1.0, 0.0]));
         s.app.dimensions.insert(20, (DType::Symmetric, 0.0));
