@@ -25,7 +25,7 @@ use super::nodes::{GNode, RNode};
 use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::{NodeList, nodes_of};
+use crate::model::list::{NodeList, move_to_list, nodes_of};
 use dcm_types::AppPtr;
 
 /// The drag type 2 (`DCM_DT_RADIUS`): COMSOL gives it for a circle (`DragCircleTransform`, notes section 6.7).
@@ -118,86 +118,97 @@ impl<F: Application> System<F> {
         (6..=15).contains(&self.r_nodes[r].s_status[k])
     }
 
-    /// `DCM2_g_node::drag_radius(t)` (0x42f820): the r node of a radius drag of `g` with the constraint type `t`. O(b)
-    /// in the radius bonds of `g`, plus the active bonds of a circle with no such r node.
+    /// `DCM2_g_node::drag_radius(t)` (0x42f820): the r node of a radius drag of `g` with the constraint type `t`. O(n·b)
+    /// in the nodes of the walk and their bonds.
     ///
-    /// The walk goes along the list at g node +176 from the head. The result is the first r node that is a system r
-    /// node (slot 129, [`Self::r_system`]), has no variable (+128), is not renormalised (slot 82), and has the type
-    /// `t`. The r nodes of the port have no variable. A renormalise r node of a split circle
-    /// ([`Self::r_renormalised`]) does not count.
+    /// The walk goes along the list at g node +176 from the head, also over the passive bonds. The result is the first
+    /// r node that is a system r node (slot 129, [`Self::r_system`]), has no variable (+128), is not renormalised
+    /// (slot 82), and has the type `t`. The r nodes of the port have no variable. A renormalise r node of a split
+    /// circle ([`Self::r_renormalised`]) does not count.
     ///
-    /// With no such r node (LABEL_3), a circle (the types 2 and 12) walks its active bonds for an `EQUAL_RADIUS`, and
-    /// an ellipse (the type 3) walks them for a d node of the type 44 with `t` 10, or of the type 45 with `t` 11. An
-    /// ellipse with another `t`, and the other geometry types, give `None`.
+    /// With no such r node (LABEL_3), a circle (the types 2 and 12) walks its active bonds (the count +16 of the list
+    /// +168, read again after each slot 59 call) for an `EQUAL_RADIUS` (type 12) whose other end has slot 59
+    /// (`position_only_partner`, [`Self::position_only_partner`]) equal to the node. That other end becomes the node,
+    /// and the walk starts again with its list +176. An ellipse (the type 3) does the same with a d node of the type
+    /// 44 for `t` 10, or of the type 45 for `t` 11. An ellipse with another `t`, the other geometry types, and a walk
+    /// that finds no such bond give `None`.
     ///
-    /// # Panics
-    ///
-    /// For a circle with an active `EQUAL_RADIUS` bond and for an ellipse with an active bond of the type 44 or 45:
-    /// the walk to the other end of the bond (slot 59 of that node) comes with task K.5.
+    /// Measured with `gdb` (`cad_13417_30`): a circle with a fixed CONCENTRIC point has an internal `EQUAL_RADIUS` to
+    /// its `DCM2_position_g_node`. The drag r node is on the position node, after the application r node.
     #[must_use]
     pub fn drag_radius(&self, g: Id<GNode>, t: ConstraintKind) -> Option<Id<RNode>> {
-        if let Some(list) = self.g_nodes[g].radius_bonds {
-            for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
-                let r = self.radius_bonds[h].r_node;
-                if self.r_system(r) && !self.r_renormalised(r) && self.r_nodes[r].kind == t {
-                    return Some(r);
+        let mut this = g;
+        loop {
+            if let Some(list) = self.g_nodes[this].radius_bonds {
+                for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
+                    let r = self.radius_bonds[h].r_node;
+                    if self.r_system(r) && !self.r_renormalised(r) && self.r_nodes[r].kind == t {
+                        return Some(r);
+                    }
                 }
             }
-        }
-        match self.geometry(g).kind {
-            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-                let equal = self
-                    .active_bonds(g)
-                    .into_iter()
-                    .any(|h| self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::EQUAL_RADIUS);
-                assert!(
-                    !equal,
-                    "the walk of drag_radius (0x42f820) through an EQUAL_RADIUS comes with task K.5"
-                );
-                None
-            }
-            GeometryKind::ELLIPSE => {
-                let equal = match t.0 {
-                    10 => ConstraintKind(44),
-                    11 => ConstraintKind(45),
-                    _ => return None,
-                };
-                let found = self
-                    .active_bonds(g)
-                    .into_iter()
-                    .any(|h| self.d_nodes[self.bonds[h].d_node].kind == equal);
-                assert!(
-                    !found,
-                    "the walk of drag_radius (0x42f820) of an ellipse through an equal radius of the type {} comes \
-                     with task K.5",
-                    equal.0
-                );
-                None
-            }
-            _ => None,
+            let equal = match (self.geometry(this).kind, t.0) {
+                (GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE, _) => ConstraintKind::EQUAL_RADIUS,
+                (GeometryKind::ELLIPSE, 10) => ConstraintKind(44),
+                (GeometryKind::ELLIPSE, 11) => ConstraintKind(45),
+                _ => return None,
+            };
+            this = self.equal_radius_partner(this, equal)?;
         }
     }
 
-    /// `DCM2_g_node::unfix_radius_freedom(type, last, U)` (0x42fa50). The result is 0 or 2. O(b), as
+    /// The walk of LABEL_3 in `drag_radius` (0x42f820): the other end of the first active bond of `g` with a d node of
+    /// the type `equal` whose slot 59 (`position_only_partner`) is `g`. O(b) in the active bonds of `g`.
+    ///
+    /// The loop counts the bonds from the head of the list +168 up to the active count (+16). The original reads the
+    /// count again only after a slot 59 call. Slot 59 does not change the count in the port, thus one read is
+    /// sufficient.
+    fn equal_radius_partner(&self, g: Id<GNode>, equal: ConstraintKind) -> Option<Id<GNode>> {
+        let list = self.g_nodes[g].bonds;
+        let mut next = self.bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].bond_counts.0[0] {
+            let h = next?;
+            if self.d_nodes[self.bonds[h].d_node].kind == equal {
+                let other = self.bond_partner_g(h);
+                if self.position_only_partner(other) == Some(g) {
+                    return Some(other);
+                }
+            }
+            next = self.bonds[h].links.next();
+            i += 1;
+        }
+        None
+    }
+
+    /// `DCM2_g_node::unfix_radius_freedom(type, last, U)` (0x42fa50). The result is 0 or 2. O(n·b), as
     /// [`Self::drag_radius`].
     ///
     /// The r node of the drag ([`Self::drag_radius`] with [`drag_radius_type`]) that does not exist or that is
-    /// resolved gives 0. Else `DCM2_hr_node::passify` of its bond, slot 20 (`move_to_list(U)`) of the graph node of the
-    /// bond, slot 29 (`set_status(11)`) of the r node, and the result 2.
+    /// resolved gives 0. Else:
     ///
-    /// # Panics
+    /// 1. `DCM2_hr_node::passify` (0x61e0d0) of its bond (+120, `passify_radius_bond`): the bond goes to the
+    ///    tail of its list, and the active count decreases by 1.
+    /// 2. Slot 20 (`move_to_list(U, null)`) of the graph node (`DCM2_g_node::graph_node`, the node itself in the port)
+    ///    of the owner of the bond. The owner can be a `DCM2_position_g_node`, not `g`.
+    /// 3. Slot 29 (`DCM2_r_node::set_status(11)`, 0x942a30) of the r node: the status 11 in the slot of the state.
     ///
-    /// For an r node that is not resolved: the passive radius bonds come with task K.5.
+    /// The result is 2. The arguments `type` 3 and 4 give the r node types 10 and 11, else 3.
     pub fn unfix_radius_freedom(&mut self, g: Id<GNode>, kind: i32, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
-        let _ = (last, unknown);
+        let _ = last;
         let Some(r) = self.drag_radius(g, drag_radius_type(kind)) else {
             return 0;
         };
-        assert!(
-            self.r_resolved(r),
-            "the passify of the radius bond in unfix_radius_freedom (0x42fa50) comes with task K.5"
-        );
-        0
+        if self.r_resolved(r) {
+            return 0;
+        }
+        let bond = self.r_nodes[r].bond;
+        self.passify_radius_bond(bond);
+        let owner = self.radius_bonds[bond].g_node;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, owner, Some(unknown), None);
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = 11;
+        2
     }
 
     /// `DCM2_r_node::set_value(v)` (slot 166, 0x93e830). The result is `false` for an r node with a variable (+128,
@@ -266,26 +277,61 @@ impl<F: Application> System<F> {
     /// The radius part of `DCM2_g_node::set_drag_transform(type, T, value, a4)` (0x430690, LABEL_41) for the types 2
     /// thru 4 with a value. O(b), as [`Self::drag_radius`].
     ///
-    /// If the r node of the drag exists, `set_value` gives `true`, and its radius bond is active (+52 is 0), the node
-    /// gets [`Self::mark_incremental`]. A radius bond of the port is always active, thus the test of
-    /// `computing_object_type` does not run. A node in a set or of the type 12 also gets only `mark_incremental`.
+    /// The node gets only [`Self::mark_incremental`] (LABEL_48) in these conditions, in this order:
     ///
-    /// # Panics
+    /// 1. The r node of the drag exists, `set_value` (slot 166) gives `true`, and its radius bond is active (+52 is 0)
+    ///    or slot 58 (`computing_object_type`) of the owner of the bond gives 1.
+    /// 2. The node is in a set, has the type 12, or has a split parent (slot 48).
     ///
-    /// For a node with no r node of the drag: the change of the radius of the geometry (`then_offset_1` and
-    /// `DCM2_geometry::transform` with the identity) comes with task K.5.
+    /// Else the radius of the geometry changes to the value in the slot of the state: the r node type 3 reads slot 54
+    /// (`circle_radius(true)`) and adds `value − radius` to the offset 1. The type 10 reads slot 57 and adds to the
+    /// offset 1. The type 11 reads slot 58 and adds to the offset 2. `DCM2_geometry::transform` with the identity
+    /// (LABEL_65) only reads the transform. Then `mark_incremental`.
+    ///
+    /// `set_value` writes the value also when the bond is passive: `unfix_radius_freedom` passifies the radius bond of
+    /// an r node that the resolve did not resolve.
     pub fn set_drag_radius_value(&mut self, g: Id<GNode>, kind: i32, value: f64) {
-        if let Some(r) = self.drag_radius(g, drag_radius_type(kind))
+        let t = drag_radius_type(kind);
+        if let Some(r) = self.drag_radius(g, t)
             && self.set_r_value(r, value)
+        {
+            let bond = self.r_nodes[r].bond;
+            if !self.radius_bonds[bond].passive || self.computing_object_type_1(self.radius_bonds[bond].g_node) {
+                self.mark_incremental(g);
+                return;
+            }
+        }
+        if self.my_set(g).is_some()
+            || self.geometry(g).kind == GeometryKind::FIXED_RADIUS_CIRCLE
+            || self.split_parent(g).is_some()
         {
             self.mark_incremental(g);
             return;
         }
-        assert!(
-            self.my_set(g).is_some() || self.geometry(g).kind == GeometryKind::FIXED_RADIUS_CIRCLE,
-            "the radius change of a geometry with no drag r node in set_drag_transform (0x430690) comes with task K.5"
-        );
+        match t.0 {
+            10 => {
+                let radius = self.ellipse_major_radius(g, true);
+                self.then_offset_1(g, value - radius);
+            }
+            11 => {
+                let radius = self.ellipse_minor_radius(g, true);
+                self.then_offset_2(g, value - radius);
+            }
+            _ => {
+                let view = self.bond_globals().view;
+                let radius = self.bond_geometry(g).radius(&view);
+                self.then_offset_1(g, value - radius);
+            }
+        }
         self.mark_incremental(g);
+    }
+
+    /// Slot 58 (`DCM2_g_node::computing_object_type`, 0x5e5380) of `g` is 1: the computing object (+304) is a
+    /// `DCM2_equal_dist_chain_g_node` (0x474ee0). The port makes no such computing object, and the other computing
+    /// objects (a chain 10, a symmetric pair 6, a ladder resolved set 7) give other types. O(1).
+    fn computing_object_type_1(&self, g: Id<GNode>) -> bool {
+        let _ = self.g_nodes[g].computing_object;
+        false
     }
 }
 
@@ -295,12 +341,15 @@ mod tests {
     use crate::system::test_app::{Shape, TestApp};
     use dcm_types::enums::DType;
 
-    /// The circle 2 at (0.05, 0) with the radius 2.4, and the radius 10 of the application on the circle 3.
+    /// The circle 2 at (0.05, 0) with the radius 2.4, and the radius 10 of the application on the circle 3. The
+    /// application also has the point 4 and the CONCENTRIC 5, which the tests can add.
     fn system() -> (System<TestApp>, Id<GNode>, Id<GNode>) {
         let mut app = TestApp::default();
         app.shapes.insert(2, Shape::Circle([0.05, 0.0], 2.4));
         app.shapes.insert(3, Shape::Circle([5.0, 0.0], 1.0));
+        app.shapes.insert(4, Shape::Point([0.05, 0.0]));
         app.dimensions.insert(10, (DType::Radius, 1.5));
+        app.dimensions.insert(5, (DType::Concentric, 0.0));
         let mut s = System::new(app, 1.0e-8, 1000.0);
         let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
         let other = s.add_g(AppPtr::from_addr(3)).expect("a circle");
@@ -381,13 +430,61 @@ mod tests {
         assert_eq!(s.unfix_radius_freedom(c, DRAG_RADIUS, true, unknown), 0);
     }
 
+    /// The model of `cad_15739_30` (measured with `gdb`): an application r node and the r node of the drag on one
+    /// circle. The drag bond is at the head with the active count 2. After the passify, it is at the tail with the
+    /// count 1.
     #[test]
-    #[should_panic(expected = "the passify of the radius bond in unfix_radius_freedom (0x42fa50)")]
-    fn unfix_radius_freedom_of_an_unresolved_r_node_stops() {
+    fn unfix_radius_freedom_passifies_the_bond_of_an_unresolved_r_node() {
+        let (mut s, _, c) = system();
+        let p = s.partition_of(c);
+        let unknown = s.partitions[p].unknown;
+        let app_r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let r = s.set_drag_radius(c, DRAG_RADIUS).expect("an r node");
+        let list = s.g_nodes[c].radius_bonds.expect("a radius bond list");
+        let order = |s: &System<TestApp>| -> Vec<Id<RNode>> {
+            nodes_of(&s.radius_bonds, &s.radius_bond_lists, list)
+                .into_iter()
+                .map(|h| s.radius_bonds[h].r_node)
+                .collect()
+        };
+        assert_eq!((order(&s), s.g_nodes[c].radius_bond_counts.0), (vec![r, app_r], [2, 2]));
+        assert_eq!(s.unfix_radius_freedom(c, DRAG_RADIUS, true, unknown), 2);
+        assert_eq!((order(&s), s.g_nodes[c].radius_bond_counts.0), (vec![app_r, r], [1, 2]));
+        assert!(s.radius_bonds[s.r_nodes[r].bond].passive);
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.r_nodes[r].s_status[k], 11);
+        assert_eq!(s.g_lists[unknown].head(), Some(c));
+        // A passive drag bond: `set_value` writes the value, and the radius of the geometry changes.
+        s.set_drag_radius_value(c, DRAG_RADIUS, 2.5);
+        assert_eq!(s.r_nodes[r].data.value(), 2.5);
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(c).radius(&view), 2.5);
+        // The erase of the passive bond keeps the active count of the application bond.
+        s.erase_system_radii(p);
+        assert_eq!((order(&s), s.g_nodes[c].radius_bond_counts.0), (vec![app_r], [1, 1]));
+    }
+
+    /// The model of `cad_13417_30`: a circle with a CONCENTRIC point and a split position child. The radius bonds are
+    /// on the child, thus `drag_radius` of the circle walks the internal EQUAL_RADIUS to the child.
+    #[test]
+    fn drag_radius_walks_the_equal_radius_to_the_position_child() {
         let (mut s, c, _) = system();
-        let unknown = s.partitions[s.partition_of(c)].unknown;
-        s.set_drag_radius(c, DRAG_RADIUS).expect("an r node");
-        s.unfix_radius_freedom(c, DRAG_RADIUS, true, unknown);
+        let point = s.add_g(AppPtr::from_addr(4)).expect("a point");
+        s.add_d(AppPtr::from_addr(5), point, c).expect("a concentric");
+        let app_r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let r = s.set_drag_radius(c, DRAG_RADIUS).expect("an r node");
+        let p = s.partition_of(c);
+        let (unknown, list) = (s.partitions[p].unknown, s.partitions[p].system_dimensions);
+        let child = s.split_position(p, c, unknown, list, true);
+        assert_eq!(s.radius_bonds[s.r_nodes[r].bond].g_node, child);
+        assert_eq!(s.radius_bonds[s.r_nodes[app_r].bond].g_node, child);
+        assert_eq!(s.drag_radius(c, ConstraintKind::RADIUS), Some(r));
+        assert_eq!(s.drag_radius(child, ConstraintKind::RADIUS), Some(r));
+        assert_eq!(s.drag_radius(c, ConstraintKind::MAJOR_RADIUS), None);
+        // The passify acts on the list of the child, and the child goes to the head of `U`.
+        assert_eq!(s.unfix_radius_freedom(c, DRAG_RADIUS, true, unknown), 2);
+        assert_eq!(s.g_nodes[child].radius_bond_counts.0, [1, 2]);
+        assert_eq!(s.g_lists[unknown].head(), Some(child));
     }
 
     #[test]
