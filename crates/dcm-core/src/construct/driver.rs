@@ -110,7 +110,7 @@ impl GeometrySolver<'_> {
             1 => self.compute_from_one(t),
             2 => match self.geometry_kind() {
                 None => self.compute_from_two_rigid(t, 0, 1),
-                Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_two", 0x58_f350, "B.3"),
+                Some(GeometryKind::ELLIPSE) => self.ellipse_compute_from_two(t),
                 Some(kind) => {
                     let (a, b) = (&self.bonds[0], &self.bonds[1]);
                     let curve = GeometryKind(3);
@@ -188,7 +188,7 @@ impl GeometrySolver<'_> {
                     }
                 }
                 if kind == Some(GeometryKind::ELLIPSE) {
-                    not_ported("ellipse_root_from_two", 0x58_ca90, "B.3");
+                    return self.ellipse_root_from_two();
                 }
                 self.root_from_two_rigid(0, 1)
             }
@@ -197,6 +197,105 @@ impl GeometrySolver<'_> {
                 Some(GeometryKind::ELLIPSE) => not_ported("ellipse_root_from_three", 0x58_daf0, "B.3"),
                 _ => -1,
             },
+            _ => -1,
+        }
+    }
+
+    /// The construction of an ellipse with two bonds into T: `DCM2_geometry_solver::ellipse_compute_from_two(T)`
+    /// (0x58f350). O(1), plus the constructions.
+    ///
+    /// With c1 and c2 the classes of the two bonds b0 and b1 (`classify_type`) and k = c2 + 13·c1:
+    ///
+    /// | k | Construction |
+    /// |---|---|
+    /// | 1 | `DCM2_t_1d_1a(b0, b1, T, null)` ([`t_1d_1a`](super::points_lines::two_bonds::t_1d_1a)) |
+    /// | 13 | `DCM2_t_1d_1a(b1, b0, T, null)` |
+    /// | 17 | `DCM2_t_pa_l_a(b0, T)` ([`t_pa_l_a`](super::line_curve::t_pa_l_a)), then the result of `DCM2_t_p_p_dd(b1, T)` ([`t_p_p_dd`](super::points_lines::t_p_p_dd)) |
+    /// | 53 | `DCM2_t_pa_l_a(b1, T)`, then the result of `DCM2_t_p_p_dd(b0, T)` |
+    /// | 18 | `DCM2_t_1gp_1a(b1, b0, T)` ([`t_1gp_1a`](super::pattern_star::t_1gp_1a)) |
+    /// | 66 | `DCM2_t_1gp_1a(b0, b1, T)` |
+    /// | 4, 52 | `DCM2_t_e_conp_1dx` or `DCM2_t_e_conp_1d`, by the dword +224 of the DISTANCE bond and the internal freedoms (+1660) |
+    /// | 15, 27 | `DCM2_t_pa_l_a`, then `DCM2_t_make_centre_symmetric` |
+    /// | 30, 54 | `DCM2_t_make_angle_symmetric`, then `DCM2_t_p_p_dd` |
+    /// | 57, 69 | `DCM2_t_make_angle_cpatterned`, then `DCM2_t_p_p_dd` |
+    /// | other | `Failed` (0) |
+    ///
+    /// A CONCENTRIC to a point partner and a PARALLEL to a line (the helpers of a dragged ellipse) give 17 or 53.
+    ///
+    /// # Panics
+    ///
+    /// For the cases 4, 15, 27, 30, 52, 54, 57, and 69 (task B.3), and for the panics of the constructions.
+    fn ellipse_compute_from_two(&mut self, t: &mut Transform2d) -> TStatus {
+        use super::line_curve::t_pa_l_a;
+        use super::points_lines::t_p_p_dd;
+        let (b0, b1) = (&self.bonds[0], &self.bonds[1]);
+        let k = b1.classify_type() + 13 * b0.classify_type();
+        match k {
+            1 => super::points_lines::two_bonds::t_1d_1a(b0, b1, t, None),
+            13 => super::points_lines::two_bonds::t_1d_1a(b1, b0, t, None),
+            17 => {
+                t_pa_l_a(b0, t);
+                t_p_p_dd(b1, t)
+            }
+            53 => {
+                t_pa_l_a(b1, t);
+                t_p_p_dd(b0, t)
+            }
+            18 => super::pattern_star::t_1gp_1a(b1, b0, t),
+            66 => super::pattern_star::t_1gp_1a(b0, b1, t),
+            4 | 15 | 27 | 30 | 52 | 54 | 57 | 69 => {
+                not_ported(&format!("the case {k} of ellipse_compute_from_two"), 0x58_f350, "B.3")
+            }
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// The root of an ellipse with two bonds: `DCM2_geometry_solver::ellipse_root_from_two()` (0x58ca90). O(1).
+    ///
+    /// With c1 and c2 the classes of the two bonds (`DCM2_bond_data::classify_type`, 0x2be3c0), a1 and a2 the
+    /// aliases of their partners (`gm_alias_f`), and k = c2 + 13·c1:
+    ///
+    /// | k | Root |
+    /// |---|---|
+    /// | 1 and 4 | 0. If a1 is an ellipse, the flag (+1648) becomes `false` |
+    /// | 13 | 0. If a2 is an ellipse, the flag becomes `false` |
+    /// | 15 | −1 if bond 1 is an angle, else 0 |
+    /// | 17, 18, 53, 57, 66, and 69 | 0 |
+    /// | 27 | −1 if bond 0 is an angle, else 0 |
+    /// | 30 | 0 if bond 0 is an angle, else −1 |
+    /// | 52 | 0, and the flag becomes `false` |
+    /// | 54 | 0 if bond 1 is an angle, else −1 |
+    /// | other | −1 |
+    ///
+    /// The root writes no dimension data.
+    fn ellipse_root_from_two(&mut self) -> i32 {
+        let (c1, c2) = (self.bonds[0].classify_type(), self.bonds[1].classify_type());
+        let (a1, a2) = (self.bonds[0].gm_alias_f(), self.bonds[1].gm_alias_f());
+        let angle = |b: &super::bond::BondData<'_>| i32::from(b.angle());
+        let k = c2 + 13 * c1;
+        let clear_flag = |solver: &mut Self| {
+            if let Some(flag) = solver.flag.as_mut() {
+                *flag = false;
+            }
+        };
+        match k {
+            1 | 4 if a1 == GeometryKind::ELLIPSE => {
+                clear_flag(self);
+                0
+            }
+            13 if a2 == GeometryKind::ELLIPSE => {
+                clear_flag(self);
+                0
+            }
+            52 => {
+                clear_flag(self);
+                0
+            }
+            1 | 4 | 13 | 17 | 18 | 53 | 57 | 66 | 69 => 0,
+            15 => -angle(&self.bonds[1]),
+            27 => -angle(&self.bonds[0]),
+            30 => angle(&self.bonds[0]) - 1,
+            54 => angle(&self.bonds[1]) - 1,
             _ => -1,
         }
     }

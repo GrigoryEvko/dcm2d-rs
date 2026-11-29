@@ -113,7 +113,7 @@ impl<F: Application> System<F> {
     /// one path. Then with `a1`, [`Self::set_drag_transform`] gives T to the node. Without `a1`, slot 236
     /// (`transform_geometry(T, false)`) applies T to the geometry in the present state. Then the translation-only line
     /// (drag data +24), the rotating line (+40), and the drag partner get T in the same way (decompiled lines 111
-    /// thru 125). The port has no rotating line. If the byte +2592 is clear, v becomes
+    /// thru 125). If the byte +2592 is clear, v becomes
     /// v + 1, and 1 after 10. At the end, the manager globals byte +27 becomes 1. The port has no reader of that byte.
     ///
     /// The radius drag (type 2, measured in `c8_radius_drag`): the value is `r + o`, with r the radius in the present
@@ -150,11 +150,13 @@ impl<F: Application> System<F> {
                     "a_regenerated_parametric (0x7953c0) in jiggle_dragged_geometries comes with task B.3"
                 );
                 self.transform_geometry(g, &t);
-                if let Some(line) = self.drag_trans_only_line(g) {
-                    self.transform_geometry(line, &t);
-                }
-                if let Some(partner) = self.drag_partner(g) {
-                    self.transform_geometry(partner, &t);
+                let helpers = [
+                    self.drag_trans_only_line(g),
+                    self.drag_rotating_line(g),
+                    self.drag_partner(g),
+                ];
+                for helper in helpers.into_iter().flatten() {
+                    self.transform_geometry(helper, &t);
                 }
             }
             if !self.partitions[p].drag_a8 {
@@ -324,10 +326,9 @@ impl<F: Application> System<F> {
     /// [`Self::set_drag_partner_transform`] gives `true`, the saved slot goes back (`dcm_set_transform_for_drag`,
     /// 0x5b5fc0), and the node becomes incremental. Then the step 3 (LABEL_11).
     ///
-    /// A node with no partner and a translation-only line (refer to `drag_trans_only`) also does not do the step 2: T
-    /// goes into the slot of the state, the node becomes incremental, and [`Self::set_drag_partner_transform`] turns
-    /// the translation-only line onto the node. Then the step 3. The port has no rotating line, which takes the same
-    /// path in the original.
+    /// A node with no partner and a translation-only line (refer to `drag_trans_only`) or a rotating line (refer to
+    /// `drag_ellipse`) also does not do the step 2: T goes into the slot of the state, the node becomes incremental,
+    /// and [`Self::set_drag_partner_transform`] turns the lines onto the node. Then the step 3.
     ///
     /// The types 2 thru 4 (`type & ~9` is not 0, LABEL_88) do not read T: with a value,
     /// [`Self::set_drag_radius_value`]. Then the drag status 6 and slot 108 of each split child. The concentric step
@@ -371,7 +372,7 @@ impl<F: Application> System<F> {
             self.drag_transform_tail(g, kind, t, value);
             return;
         }
-        if self.drag_trans_only_line(g).is_some() {
+        if self.drag_trans_only_line(g).is_some() || self.drag_rotating_line(g).is_some() {
             let k = self.globals.apply_state.slot();
             self.geometry_mut(g).slots.slots[k] = *t;
             self.mark_incremental(g);

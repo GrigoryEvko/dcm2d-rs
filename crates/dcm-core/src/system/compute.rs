@@ -636,7 +636,7 @@ impl<F: Application> System<F> {
     ///
     /// `find_root_number` (0x907f40) gives b = !`a_variable_circle(n)`, with n the node of `h1`. Thus:
     ///
-    /// 1. An ellipse: `DCM2_ellipse_set_g_g_root`.
+    /// 1. An ellipse: [`Self::ellipse_set_g_g_root_keep`].
     /// 2. A variable circle, and the rows (d node slot 64) of the two d nodes add to the freedoms of n (+136): −1 if
     ///    the partner of `h1` or of `h2` is not a geometry (a type bit of 0xA703800). Else the root 0. An ellipse
     ///    partner also clears the flag `ok`.
@@ -645,7 +645,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse and for an ellipse partner in step 2 (task B.3).
+    /// For an ellipse partner in step 2 (task B.3), and as [`Self::ellipse_set_g_g_root_keep`].
     pub fn g_g_g_root(&mut self, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         self.g_g_g_root_keep(h1, h2, None)
     }
@@ -658,7 +658,7 @@ impl<F: Application> System<F> {
     pub fn g_g_g_root_keep(&mut self, h1: Id<Bond>, h2: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let n = self.bonds[h1].g_node;
         if self.geometry(n).kind == GeometryKind::ELLIPSE {
-            not_ported("DCM2_ellipse_set_g_g_root", 0x61_3dc0, "B.3");
+            return self.ellipse_set_g_g_root_keep(n, h1, h2, ok);
         }
         if !self.a_variable_circle(n) {
             return self.rigid_set_g_g_root_keep(h1, h2, false, ok);
@@ -723,6 +723,111 @@ impl<F: Application> System<F> {
         self.store_bond_roots(h1, data1);
         self.store_bond_roots(h2, data2);
         root
+    }
+
+    /// The root of two bonds of an ellipse `g` (the node of `h1`): `DCM2_ellipse_set_g_g_root(h1, h2, ok)`
+    /// (0x944910). O(1).
+    ///
+    /// The solver `(2, ok)` (0x58a880) gets the geometry of `g` ([`GeometrySolver::set_geometry`]), thus the byte
+    /// +1656 is 0 and +1657 is 1. Each bond comes from the loader (d node slot 326) with no node and no value. Then
+    /// the root of the solver (`ellipse_root_from_two`, 0x58ca90). That root writes no dimension data, but the port
+    /// writes the copies back to the d nodes, as for the other roots.
+    ///
+    /// # Panics
+    ///
+    /// As the loader.
+    pub fn ellipse_set_g_g_root_keep(
+        &mut self,
+        g: Id<GNode>,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        ok: Option<&mut bool>,
+    ) -> i32 {
+        let (b1, _) = self.load_into_bond(h1, false);
+        let (b2, _) = self.load_into_bond(h2, false);
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.apply = true;
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        let root = root_with_flag(&mut solver, ok);
+        let (data1, data2) = (solver.bonds[0].dimension, solver.bonds[1].dimension);
+        self.store_bond_roots(h1, data1);
+        self.store_bond_roots(h2, data2);
+        root
+    }
+
+    /// Move an ellipse `g` with two bonds: `DCM2_ellipse_set_g_g_compute(g, h1, h2, root, prop, T, null)`
+    /// (0x2fb4f0). The construction writes T, and the caller applies it. O(n) in the bonds of the node, plus the
+    /// construction.
+    ///
+    /// 1. The solver `(2, null)` gets the geometry of `g` ([`GeometrySolver::set_geometry`]: +1656 = 0, +1657 = 1),
+    ///    and the root `root` (+1644).
+    /// 2. Each bond comes from the loader (d node slot 326) with no node and the value. A loader that gives `false`
+    ///    gives `Failed` (0): the second loader runs only after a first `true`.
+    /// 3. Each bond gets a copy of its geometry that moves (`DCM2_copy_geometry`, then `load_geom(copy, false)`).
+    /// 4. The status of the values is the worse `value_t_status` (d node slot 96) of the two d nodes: `Exact` for a d
+    ///    node with no value node, as in [`Self::variable_circle_set_g_g_compute`].
+    /// 5. With `prop` and two partners with a type bit of 0xF047F: P is the propagation transform
+    ///    ([`Self::set_propagation_transform`]). P goes onto T (`DCM2_transform_2d::apply(T, A, E, false)`), and P
+    ///    moves the two copies (`DCM2_gm_transform`).
+    /// 6. A bond with the effective type 0 (DISTANCE) and a line partner gets the dword +224: 2 if the partner and
+    ///    the ellipse are `parallel` (the parallel class), 1 if they are `perpendicular`, else 0. Only
+    ///    `DCM2_t_e_conp_1d` and `DCM2_t_e_conp_1dx` of `ellipse_compute_from_two` read it, and the port does not
+    ///    have them, thus the port does not keep it.
+    /// 7. The result is the worse of `compute(T)` and the status of the step 4.
+    ///
+    /// # Panics
+    ///
+    /// For "use best code" (the manager globals byte +19) in the copies, and as the loader and the construction.
+    pub fn ellipse_set_g_g_compute(
+        &mut self,
+        g: Id<GNode>,
+        h1: Id<Bond>,
+        h2: Id<Bond>,
+        root: i32,
+        prop: bool,
+        t: &mut Transform2d,
+    ) -> TStatus {
+        let (b1, ok) = self.load_into_bond(h1, true);
+        if !ok {
+            return TStatus::Failed;
+        }
+        let (b2, ok) = self.load_into_bond(h2, true);
+        if !ok {
+            return TStatus::Failed;
+        }
+        let (mut b1, mut b2) = (b1, b2);
+        assert!(
+            !self.globals.use_best_code,
+            "the copies of DCM2_ellipse_set_g_g_compute (0x2fb4f0) with use best code are not ported"
+        );
+        for b in [&mut b1, &mut b2] {
+            let copy = BondGeometry {
+                copy: true,
+                ..b.moving.expect("a loaded bond has the geometry of its node")
+            };
+            b.load_geom(copy, false);
+        }
+        let st = TStatus::Exact.worse(TStatus::Exact);
+        let positioned =
+            |s: &Self, h: Id<Bond>| s.geometry(s.partner(h)).type_bit & crate::measure::allowed::DISTANCE_MASK != 0;
+        if prop && positioned(self, h1) && positioned(self, h2) {
+            let mut p = Transform2d::IDENTITY;
+            self.set_propagation_transform(&mut p, h1, h2);
+            let view = *b1.view();
+            p.compose_onto(t, view.angular, view.epsilon, false);
+            for b in [&mut b1, &mut b2] {
+                if let Some(m) = b.moving.as_mut() {
+                    m.apply_transform(&p, &view);
+                }
+            }
+        }
+        let mut solver = GeometrySolver::new(vec![b1, b2]);
+        solver.translate_only = true;
+        solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
+        solver.root = root;
+        let r = solver.compute(t);
+        r.worse(st)
     }
 
     /// The root of two bonds as a rigid body: `DCM2_rigid_set_g_g_root(h1, h2, tr, null, ok)` (0x946e30).
@@ -1257,7 +1362,8 @@ impl<F: Application> System<F> {
     ///
     /// `compute_root` gives b = !`a_variable_circle(n)`, with n the node of `h1`:
     ///
-    /// 1. An ellipse: `DCM2_ellipse_set_g_g_compute`.
+    /// 1. An ellipse: [`Self::ellipse_set_g_g_compute`] with the root number of n. A result that is not `Failed`
+    ///    gives `DCM2_gm_transform(T, geometry)`. A `Failed` result is the result.
     /// 2. A variable circle, and the rows of the two d nodes add to the freedoms of n (+136): the average
     ///    propagation transform (with `prop`), then `var_circ_compute` of the CONCENTRIC bond
     ///    (the function `variable_circle_g_g_g_compute` of `compute/variable_circle.rs`). This step applies no
@@ -1271,13 +1377,19 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ellipse (task B.3), for the subdiagram of the step 4 (task B.3), as
+    /// As [`Self::ellipse_set_g_g_compute`], for the subdiagram of the step 4 (task B.3), as
     /// [`Self::variable_circle_set_g_g_compute`], and in the step 2 for the root flips of `var_circ_compute`
     /// (task G.7) and the branches of `DCM2_t_c_cp_1d` that the port does not have.
     pub fn g_g_g_compute(&mut self, h1: Id<Bond>, h2: Id<Bond>, prop: bool, b: bool) -> TStatus {
         let n = self.bonds[h1].g_node;
         if self.geometry(n).kind == GeometryKind::ELLIPSE {
-            not_ported("DCM2_ellipse_set_g_g_compute", 0x2f_b4f0, "B.3");
+            let mut t = Transform2d::IDENTITY;
+            let root = self.g_nodes[n].root_number;
+            let r = self.ellipse_set_g_g_compute(n, h1, h2, root, prop, &mut t);
+            if r != TStatus::Failed {
+                self.gm_transform(n, &t);
+            }
+            return r;
         }
         let variable = self.a_variable_circle(n);
         let rows = |h: Id<Bond>| self.d_nodes[self.bonds[h].d_node].rows;

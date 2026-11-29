@@ -127,13 +127,13 @@ impl<F: Application> System<F> {
     /// ([`Self::r_renormalised`]) does not count.
     ///
     /// With no such r node (LABEL_3), a circle (the types 2 and 12) walks its active bonds for an `EQUAL_RADIUS`, and
-    /// an ellipse (the type 3) walks them for an `EQUAL_MAJOR_RADIUS` or `EQUAL_MINOR_RADIUS` with `t` 10 or 11. The
-    /// other geometry types give `None`.
+    /// an ellipse (the type 3) walks them for a d node of the type 44 with `t` 10, or of the type 45 with `t` 11. An
+    /// ellipse with another `t`, and the other geometry types, give `None`.
     ///
     /// # Panics
     ///
-    /// For a circle with an active `EQUAL_RADIUS` bond and for an ellipse: the walk to the other end of the bond
-    /// (slot 59 of that node) comes with task K.5.
+    /// For a circle with an active `EQUAL_RADIUS` bond and for an ellipse with an active bond of the type 44 or 45:
+    /// the walk to the other end of the bond (slot 59 of that node) comes with task K.5.
     #[must_use]
     pub fn drag_radius(&self, g: Id<GNode>, t: ConstraintKind) -> Option<Id<RNode>> {
         if let Some(list) = self.g_nodes[g].radius_bonds {
@@ -156,7 +156,24 @@ impl<F: Application> System<F> {
                 );
                 None
             }
-            GeometryKind::ELLIPSE => panic!("drag_radius (0x42f820) of an ellipse comes with task B.3"),
+            GeometryKind::ELLIPSE => {
+                let equal = match t.0 {
+                    10 => ConstraintKind(44),
+                    11 => ConstraintKind(45),
+                    _ => return None,
+                };
+                let found = self
+                    .active_bonds(g)
+                    .into_iter()
+                    .any(|h| self.d_nodes[self.bonds[h].d_node].kind == equal);
+                assert!(
+                    !found,
+                    "the walk of drag_radius (0x42f820) of an ellipse through an equal radius of the type {} comes \
+                     with task K.5",
+                    equal.0
+                );
+                None
+            }
             _ => None,
         }
     }

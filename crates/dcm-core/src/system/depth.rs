@@ -12,7 +12,9 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::{Partition, System};
-use crate::construct::ellipse::{ellipse_parameter_line, ellipse_projected_point_of, help_parameter_point};
+use crate::construct::ellipse::{
+    ellipse_near_projected_point, ellipse_parameter_line, ellipse_projected_point_of, help_parameter_point,
+};
 use crate::measure::allowed::DISTANCE_MASK;
 use crate::measure::dimension_points::HelpVector;
 use crate::measure::residual::dm_measured_value;
@@ -372,9 +374,20 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an `origin` that is not a point or a line (the other cases of `DCM2_ellipse_near_point`), and for a `g`
-    /// that is not an ellipse: task K.5.
+    /// that is not an ellipse: task K.5. An ellipse `origin` with a point `g` takes
+    /// [`Self::point_ellipse_origin_distance`]. An ellipse `origin` with a line `g` takes the case 3 of
+    /// `DCM2_gm_near_point` directly, which the line `origin` reaches through `line_near_point`: the same steps with
+    /// the two ends in the other sequence. m is the length of the opposite vector, which has the same bits.
     fn ellipse_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
         let (origin_kind, kind) = (self.geometry(origin).kind, self.geometry(g).kind);
+        if origin_kind == GeometryKind::ELLIPSE && kind == GeometryKind::POINT {
+            return self.point_ellipse_origin_distance(origin, g);
+        }
+        let (origin, g, origin_kind, kind) = if origin_kind == GeometryKind::ELLIPSE && kind == GeometryKind::LINE {
+            (g, origin, kind, origin_kind)
+        } else {
+            (origin, g, origin_kind, kind)
+        };
         assert!(
             matches!(origin_kind, GeometryKind::POINT | GeometryKind::LINE) && kind == GeometryKind::ELLIPSE,
             "the depth key (set_depth, 0x431690) of the origin type {} and the geometry type {} with an ellipse \
@@ -399,6 +412,35 @@ impl<F: Application> System<F> {
         let mut vector = HelpVector::default();
         vector.new_vector(super::compute::ln_projected_point(on_ellipse, &start, ctx));
         (vector.vector(ctx.state, true) - on_ellipse).length()
+    }
+
+    /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with an ellipse `origin` and a point `g`. O(k)
+    /// in the iterations of the projection.
+    ///
+    /// `DCM2_gm_near_point(&q, &p, g, origin, &failed)` (0x5ccef0) takes its case 3 (the type of `origin`): the help
+    /// points of the ellipse and of the point (`DCM2_help_point(x, false)`, 0x61c740), then
+    /// `DCM2_ellipse_near_point(ellipse, point, …)` (0x446980). Its case 0 reads p = `value(true)` of the point, and
+    /// [`ellipse_near_projected_point`] gives t and the status. A status that is not 0 gives the help parameter of the
+    /// ellipse `new_parameter(t)` (slot 8) and the help vector of the point `new_vector(p)` (slot 7). Then m = |p′ −
+    /// q|, with p′ the vector of the help vector and q the vector of the help parameter (slot 3 with `true`).
+    ///
+    /// The status 0 sets `failed`: `DCM2_dm_measured_value` gives `false` and does not write m, thus the key stays
+    /// 0.0.
+    fn point_ellipse_origin_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        let globals = self.bond_globals();
+        let ctx = &globals.view;
+        let (ellipse, point) = (self.bond_geometry(origin), self.bond_geometry(g));
+        let p = point.value(ctx);
+        let (t, status) = ellipse_near_projected_point(p, &ellipse, &globals);
+        if status == 0 {
+            return 0.0;
+        }
+        let mut help = HelpParameter::new(false);
+        help.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+        let q = help_parameter_point(&ellipse, &help, ctx);
+        let mut vector = HelpVector::default();
+        vector.new_vector(p);
+        (vector.vector(ctx.state, true) - q).length()
     }
 
     /// `DCM2_d_node::equivalence()` (0x405fd0). O(1).

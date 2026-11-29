@@ -110,13 +110,13 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_g_node::make_drag_partner(type, a2)` (0x432c20) for a line with a line partner (the type 1), and for a
-    /// line or a circle with a point partner (the type 0), with `a2`. The result is the partner. O(b) in the bonds of
-    /// the node.
+    /// line, a circle, or an ellipse with a point partner (the type 0), with `a2`. The result is the partner. O(b) in
+    /// the bonds of the node.
     ///
     /// 1. The partner: a new `DCM2_line` (0x5c9c10) with slot 169 (`value(true)`) and slot 172 (`direction(true,
     ///    true)`) of the line, a new `DCM2_point` at slot 51 plus slot 52 (`line_base_point(true)` plus
-    ///    `line_direction(true, true)`) of a line, or a new `DCM2_point` with slot 169 (the centre) of the circle, in
-    ///    the present view. Its
+    ///    `line_direction(true, true)`) of a line, or a new `DCM2_point` with slot 169 (the centre) of the circle or
+    ///    the ellipse, in the present view. Its
     ///    geometry is internal (+32 is 0) and has no application pointer. The g node constructor (0x5e4ee0, a6 = 1)
     ///    puts the partner at the head of the unknown list (+56), and `make_geometry_data` takes the geometry with the
     ///    next creation number.
@@ -125,8 +125,8 @@ impl<F: Application> System<F> {
     /// 3. The depth (+272) of the node. The drag data of the partner with the drag type of the node.
     ///    `DCM2_geometry::store_in_cache` (0x8251c0) has no positions cache in the port. The graph depth (+448) of
     ///    the node is −1 in the port, thus `set_graph_depth` does not run.
-    /// 4. The switch on the type of the node: the case 1 for a line, and `concentric_drag_partner` (the case 2) for a
-    ///    circle.
+    /// 4. The switch on the type of the node: the case 1 for a line, and `concentric_drag_partner` (the cases 2 and 3)
+    ///    for a circle and an ellipse.
     ///
     /// The case 1 of a line:
     ///
@@ -154,7 +154,10 @@ impl<F: Application> System<F> {
         let line = kind == GeometryKind::LINE && own == GeometryKind::LINE;
         assert!(
             line || (kind == GeometryKind::POINT
-                && matches!(own, GeometryKind::CIRCLE | GeometryKind::POINT | GeometryKind::LINE)),
+                && matches!(
+                    own,
+                    GeometryKind::CIRCLE | GeometryKind::ELLIPSE | GeometryKind::POINT | GeometryKind::LINE
+                )),
             "make_drag_partner (0x432c20) of the geometry type {} with the partner type {} comes with task K.5",
             own.0,
             kind.0
@@ -230,14 +233,16 @@ impl<F: Application> System<F> {
         partner
     }
 
-    /// The case 2 of the switch of `make_drag_partner` (0x432c20, 0x433290 thru 0x4332c5 and LABEL_36): the point
-    /// partner of a circle `g`. O(n + b) in the nodes and the bonds of [`Self::fixed_equivalence`].
+    /// The cases 2 and 3 of the switch of `make_drag_partner` (0x432c20, 0x433290 thru 0x4332c5 and LABEL_36): the
+    /// point partner of a circle or an ellipse `g`. O(n + b) in the nodes and the bonds of
+    /// [`Self::fixed_equivalence`].
     ///
-    /// 1. If [`Self::fixed_equivalence`] of the circle is `true`: the partner gets the identity class (+144) +2508 + 1
-    ///    and the concentric class (+152) of the circle. No constraint occurs.
-    /// 2. Else the partner gets the splittable state 2. Then `make_constraint(circle, partner, CONCENTRIC, +144, null,
-    ///    0, null, 0, NOT_SPECIFIED, 3, 0)` (0x5f0ff0), the identity class +2508 + 1, and the concentric class of the
-    ///    circle. The CONCENTRIC gets the drag construction bit, bit 19, slot 125, and bit 20 of +296.
+    /// 1. If [`Self::fixed_equivalence`] of `g` is `true`: the partner gets the identity class (+144) +2508 + 1 and
+    ///    the concentric class (+152) of `g`. No constraint occurs.
+    /// 2. Else the partner of a circle gets the splittable state 2 (the case 3 of an ellipse jumps to LABEL_36 with no
+    ///    splittable state). Then `make_constraint(g, partner, CONCENTRIC, +144, null, 0, null, 0, NOT_SPECIFIED, 3,
+    ///    0)` (0x5f0ff0), the identity class +2508 + 1, and the concentric class of `g`. The CONCENTRIC gets the drag
+    ///    construction bit, bit 19, slot 125, and bit 20 of +296.
     ///
     /// Measured in `c8_circle_tangent_lines`: `fixed_equivalence` gives 0, the partner has the classes (5, 0, 3), and
     /// the CONCENTRIC has the flag word 0x190100.
@@ -246,7 +251,9 @@ impl<F: Application> System<F> {
         let concentric = if self.fixed_equivalence(g) {
             None
         } else {
-            self.set_splittable_state(partner, SPLITTABLE_2);
+            if self.geometry(g).kind == GeometryKind::CIRCLE {
+                self.set_splittable_state(partner, SPLITTABLE_2);
+            }
             Some(self.make_unpruned_constraint(g, partner, ConstraintKind::CONCENTRIC, list))
         };
         self.partitions[p].plan.identity_count += 1;
@@ -518,9 +525,10 @@ impl<F: Application> System<F> {
     /// `clean_up_nodes` erased the PARALLEL and the COINCIDENT of the system dimension list already). Then the
     /// partner leaves its list, and the erase frees the bond list, the geometry, and the node.
     ///
-    /// The same function erases a translation-only line (`make_trans_only_line`, 0x4325c0). The original keeps the
-    /// pointer to the erased partner or line in the drag data of the dragged node until `initialise` deletes the
-    /// data. The port removes that link, because an arena can give the id to a new node.
+    /// The same function erases a translation-only line (`make_trans_only_line`, 0x4325c0) and a rotating line
+    /// (`make_rotating_line`, 0x4322c0). The original keeps the pointer to the erased partner or line in the drag
+    /// data of the dragged node until `initialise` deletes the data. The port removes that link, because an arena can
+    /// give the id to a new node.
     ///
     /// # Panics
     ///
@@ -545,17 +553,16 @@ impl<F: Application> System<F> {
             .filter(|(_, other)| {
                 other
                     .drag
-                    .is_some_and(|d| d.partner == Some(g) || d.trans_only == Some(g))
+                    .is_some_and(|d| d.partner == Some(g) || d.trans_only == Some(g) || d.rotating == Some(g))
             })
             .map(|(x, _)| x)
             .collect();
         for x in linked {
             if let Some(data) = &mut self.g_nodes[x].drag {
-                if data.partner == Some(g) {
-                    data.partner = None;
-                }
-                if data.trans_only == Some(g) {
-                    data.trans_only = None;
+                for link in [&mut data.partner, &mut data.trans_only, &mut data.rotating] {
+                    if *link == Some(g) {
+                        *link = None;
+                    }
                 }
             }
         }
@@ -574,7 +581,9 @@ impl<F: Application> System<F> {
     /// 1. A COINCIDENT of the partner that is not resolved ([`Self::drag_partner_bond`]): the d node goes (slot 21,
     ///    `DCM2_d_node::erase` 0x414e70). The g node of its first bond (the line) goes to the head of `unknown`. The
     ///    partner gets the identity class (+144) +2508 + 1, and goes to the head of `unknown`. The result is 1.
-    /// 2. Else a PARALLEL of the partner that is not resolved: the result is 2 (not in the scenarios of the slice).
+    /// 2. Else a PARALLEL of the partner that is not resolved: the d node goes (slot 21). The g node of its first bond
+    ///    goes to the head of `unknown`, then the partner. The line has no partner (`set_partner(null)`), and the
+    ///    result is 2. The partner stays in the unknown list until the next `reset` erases it.
     /// 3. Else 0.
     ///
     /// A fixed line becomes free (`set_fixed_state(2, 0)`). A resolved line gives 0. Else the line goes to the head of
@@ -585,7 +594,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the result 2: the erase of the PARALLEL and `set_partner(null)` come with task K.5.
+    /// Where [`Self::make_drag_partner`] panics.
     pub fn unfix_line_rotate(&mut self, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.g_nodes[g].fixed != FixedState::FIXED {
             if let Some(d) = self.drag_partner_bond(g, ConstraintKind::COINCIDENT)
@@ -603,12 +612,21 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
                 return 1;
             }
-            let parallel = self.drag_partner_bond(g, ConstraintKind::PARALLEL);
-            assert!(
-                parallel.is_none_or(|d| self.d_resolved(d)),
-                "the release of the PARALLEL of the drag partner in unfix_line_rotate (0xb41140) comes with task K.5"
-            );
-            return 0;
+            let Some(d) = self
+                .drag_partner_bond(g, ConstraintKind::PARALLEL)
+                .filter(|&d| !self.d_resolved(d))
+            else {
+                return 0;
+            };
+            let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
+            self.erase_between_fixed(d);
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, first, Some(unknown), None);
+            let partner = self
+                .drag_partner(g)
+                .expect("the drag partner of a line with a partner bond");
+            move_to_list(&mut self.g_nodes, &mut self.g_lists, partner, Some(unknown), None);
+            self.set_partner(g, None);
+            return 2;
         }
         self.set_fixed_state(g, FixedState::FREE, 0);
         if (6..=15).contains(&self.s_status(g)) {
@@ -645,11 +663,11 @@ impl<F: Application> System<F> {
     ///
     /// Then a translation-only line (refer to `drag_trans_only`) gets `DCM2_gm_make_parallel(line, node, 1)`
     /// (0x5c6800): `DCM2_t_make_parallel` with the root 1, then geometry slot 38. This step also runs for a node with
-    /// no partner, and the result stays `false`.
+    /// no partner, and the result stays `false`. The rotating line of an ellipse (refer to `drag_ellipse`) gets the
+    /// same step after the translation-only line.
     ///
-    /// `my_partial_resolve_node` of the partner is the g node +464, which is null in the port (the partial resolve
-    /// is not permitted). The port has no rotating line (refer to [`DragData`]), thus the last step of
-    /// `DCM2_gm_make_parallel` does not run.
+    /// `my_partial_resolve_node` of the partner and of the lines is the g node +464, which is null in the port (the
+    /// partial resolve is not permitted).
     ///
     /// Measured in `c8_arc` (the drag of a point on a circle): the first drag calls the function two times, first
     /// with the jiggle transform and then with the target. The node and the partner are points each time.
@@ -674,7 +692,10 @@ impl<F: Application> System<F> {
             }
             result = true;
         }
-        if let Some(line) = self.drag_trans_only_line(g) {
+        for line in [self.drag_trans_only_line(g), self.drag_rotating_line(g)]
+            .into_iter()
+            .flatten()
+        {
             let mut t = crate::model::transform::Transform2d::IDENTITY;
             self.t_make_parallel(line, g, crate::numeric::identity::ParallelMode::Root(1), &mut t);
             self.gm_transform(line, &t);
@@ -1097,6 +1118,37 @@ mod tests {
         let h = s.bond_lists[s.g_nodes[partner].bonds].head().expect("a bond");
         s.bonds[h].passive = true;
         assert_eq!(s.drag_partner_bond(line, ConstraintKind::PARALLEL), None);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 0);
+    }
+
+    /// The third call of the drag of a line with a locked direction (the CAD model of the seed 218, measured with
+    /// `gdb`: the results 1, 1, and 2): the PARALLEL of the partner is not resolved, thus it goes, and the line has no
+    /// partner.
+    #[test]
+    fn unfix_line_rotate_erases_the_parallel_and_releases_the_partner() {
+        let (mut s, [_, line, _]) = drag_line();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        s.g_nodes[line].fixed = FixedState::FIXED;
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 1);
+        let partner = s.drag_partner(line).expect("a partner");
+        let resolved = s.partitions[main].resolved;
+        for g in [partner, line] {
+            move_to_list(&mut s.g_nodes, &mut s.g_lists, g, Some(resolved), None);
+        }
+        let parallel = s
+            .drag_partner_bond(line, ConstraintKind::PARALLEL)
+            .expect("the PARALLEL of the partner");
+        assert_eq!(s.bonds[s.d_nodes[parallel].bonds[0]].g_node, line);
+        assert_eq!(s.unfix_line_rotate(line, unknown), 2);
+        assert_eq!(s.drag_partner(line), None);
+        assert_eq!(s.g_nodes[partner].flags & G_DRAG_PARTNER, 0);
+        assert!(bond_kinds(&s, partner).is_empty());
+        assert!(s.d_lists[s.partitions[main].system_dimensions].is_empty());
+        // The line and then the partner go to the head of the unknown list.
+        let order = nodes_of(&s.g_nodes, &s.g_lists, unknown);
+        assert_eq!(order[..2], [partner, line]);
         assert_eq!(s.unfix_line_rotate(line, unknown), 0);
     }
 

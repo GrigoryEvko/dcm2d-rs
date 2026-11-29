@@ -11,8 +11,8 @@
 //!
 //! A dragged line that the first `resolve_more` does not resolve gets a drag partner (refer to `drag_partner`). A
 //! dragged circle gets a point partner (refer to `drag_circle`). The radius drag (type 2) of a circle gets an r node
-//! (refer to `drag_radius`). The port has no rotating line and no translation-only line. The paths that make them
-//! stop with a panic that gives the address and the task.
+//! (refer to `drag_radius`). A translated line or ellipse gets a translation-only line (refer to `drag_trans_only`),
+//! and a dragged ellipse gets a point partner and, for a rotation, a rotating line (refer to `drag_ellipse`).
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -60,9 +60,9 @@ const CIRCLE_TYPE_BITS: u32 = 0x404;
 /// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
 ///
 /// The constructor writes the type 9, the status 0, and zero into the other fields. `make_drag_partner` (0x432c20)
-/// writes the drag partner (refer to `drag_partner`), and `make_trans_only_line` (0x4325c0) writes the
-/// translation-only line (+24, refer to `drag_trans_only`). The rotating line (+40) stays null.
-/// `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
+/// writes the drag partner (refer to `drag_partner`), `make_trans_only_line` (0x4325c0) writes the
+/// translation-only line (+24, refer to `drag_trans_only`), and `make_rotating_line` (0x4322c0) writes the rotating
+/// line of an ellipse (+40, refer to `drag_ellipse`). `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct DragData {
     /// The drag type (+0)
@@ -84,6 +84,9 @@ pub struct DragData {
     /// The fixed set (+32): `make_trans_only_line` (0x4325c0) writes the result of `fixed_set(3, true)` there when
     /// that result is not null. The reader is not known.
     pub fixed_set: Option<Id<GNode>>,
+    /// The rotating line (+40): `make_rotating_line` (0x4322c0) writes it, and `DCM2_g_node::drag_rotating_line`
+    /// (0x42de40) reads it
+    pub rotating: Option<Id<GNode>>,
 }
 
 impl DragData {
@@ -97,6 +100,7 @@ impl DragData {
         pos_only_allowed: false,
         trans_only: None,
         fixed_set: None,
+        rotating: None,
     };
 }
 
@@ -443,24 +447,39 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::set_drag_rotate()` (0x433890) for a line with no set: the line becomes fixed
-    /// (`set_fixed_state(0, 1)`). O(1).
+    /// `DCM2_g_node::set_drag_rotate()` (0x433890). O(n + b), as [`Self::make_drag_partner`].
+    ///
+    /// - A line with no set, and the type 4: the node becomes fixed (`set_fixed_state(0, 1)`).
+    /// - An ellipse (the type 3): a point partner (`make_drag_partner(POINT, true)`, refer to `drag_partner`), then
+    ///   `make_rotating_line(true, false)` (refer to `drag_ellipse`). The PARALLEL of the rotating line gets the drag
+    ///   construction bit. The ellipse stays free.
+    /// - The other types (0, 2, and more than 10) do not change.
     ///
     /// # Panics
     ///
-    /// For a line in a set (`make_drag_partner(LINE)`, task B.5), and for the types 3 to 10 (the partners and the
-    /// rotating lines of the ellipses, the parametric curves, and the sets, task K.5).
+    /// For a line in a set (`make_drag_partner(LINE)`, task B.5), for the types 5 and 6 (the point partner of a
+    /// parametric curve, task B.3), and for the sets (the types 7 to 10, task B.5).
     pub fn set_drag_rotate(&mut self, g: Id<GNode>) {
-        let kind = self.geometry(g).kind.0;
-        assert!(
-            kind == 1,
-            "set_drag_rotate (0x433890) of the geometry type {kind} comes with task K.5"
-        );
-        assert!(
-            self.my_set(g).is_none(),
-            "set_drag_rotate (0x433890) of a line in a set comes with task B.5"
-        );
-        self.set_fixed_state(g, FixedState::FIXED, 1);
+        match self.geometry(g).kind.0 {
+            1 => {
+                assert!(
+                    self.my_set(g).is_none(),
+                    "set_drag_rotate (0x433890) of a line in a set comes with task B.5"
+                );
+                self.set_fixed_state(g, FixedState::FIXED, 1);
+            }
+            3 => {
+                self.make_drag_partner(g, GeometryKind::POINT, true);
+                let parallel = self.make_rotating_line(g, true, false);
+                self.set_drag_construction(parallel);
+            }
+            4 => self.set_fixed_state(g, FixedState::FIXED, 1),
+            kind @ 5..=10 => panic!(
+                "set_drag_rotate (0x433890) of the geometry type {kind} comes with task B.3 (the parametric curves) or \
+                 task B.5 (the sets)"
+            ),
+            _ => {}
+        }
     }
 
     /// `DCM2_g_node::unfix_drag_freedom(type, last, unknown_list)` (0xb41f00) for a point (`unfix_point_position`,
@@ -471,12 +490,14 @@ impl<F: Application> System<F> {
     /// `unfix_point_position`. A line with the drag type 1 gets [`Self::unfix_line_translate`], and with a drag type
     /// other than 1 and 9 `unfix_line_rotate`. A circle (the
     /// types 2 and 12) with the drag type 2 gets [`Self::unfix_radius_freedom`], and with a drag type other than 2 and
-    /// 8 [`Self::unfix_circle_position`] with `last`. Slot 92 (`update_unmovable_status`) at the end changes nothing
-    /// for a node of a partition list.
+    /// 8 [`Self::unfix_circle_position`] with `last`. An ellipse (the type 3) with the drag type 1 gets
+    /// [`Self::unfix_ellipse_translate`], and with the drag type 0 or 9 [`Self::unfix_ellipse_rotate`]. Slot 92
+    /// (`update_unmovable_status`) at the end changes nothing for a node of a partition list.
     ///
     /// # Panics
     ///
-    /// For the other cases of the switch (task K.5), and where `unfix_point_position` and `unfix_line_rotate` panic.
+    /// For the other cases of the switch (task K.5), and where `unfix_point_position`, `unfix_line_rotate`, and the
+    /// ellipse functions panic.
     pub fn unfix_drag_freedom(&mut self, g: Id<GNode>, kind: i32, last: bool, unknown: Id<NodeList<GNode>>) -> i32 {
         if self.drag_status(g) == DRAG_NOT_APPLIED {
             return 0;
@@ -487,6 +508,8 @@ impl<F: Application> System<F> {
             (1, k) if k != 9 => self.unfix_line_rotate(g, unknown),
             (2 | 12, DRAG_RADIUS) => self.unfix_radius_freedom(g, kind, last, unknown),
             (2 | 12, k) if k != 8 => self.unfix_circle_position(g, last, unknown),
+            (3, DRAG_TRANSLATION) => self.unfix_ellipse_translate(g, last, unknown),
+            (3, DRAG_GENERAL | 9) => self.unfix_ellipse_rotate(g, last, unknown),
             (geometry_kind, _) => panic!(
                 "unfix_drag_freedom (0xb41f00) of the geometry type {geometry_kind} with the drag type {kind} comes \
                  with task K.5"
@@ -679,9 +702,9 @@ impl<F: Application> System<F> {
     /// O(b) in the active bonds of the drag partner and of the translation-only line.
     ///
     /// A node with the status 3 and the fixed state 0 becomes free (`set_fixed_state(2, 0)`). A node with the status 3
-    /// that is not fixed: each active bond of the drag partner, then of the translation-only line, gets
-    /// `DCM2_d_node::make_passive` (0x4077b0). The port has no rotating line, which the original walks two times. A
-    /// node with the status 3 or 4 then gets the status 5. `reset_drag_children` acts only on the split children,
+    /// that is not fixed: each active bond of the drag partner, then of the translation-only line, then of the
+    /// rotating line gets `DCM2_d_node::make_passive` (0x4077b0). A node with the status 3 or 4 then gets the status
+    /// 5. `reset_drag_children` acts only on the split children,
     /// which the port does not have.
     ///
     /// # Panics
@@ -698,7 +721,13 @@ impl<F: Application> System<F> {
             if self.g_nodes[g].fixed == FixedState::FIXED {
                 self.set_fixed_state(g, FixedState::FREE, 0);
             } else {
-                let helpers = [self.drag_partner(g), self.drag_trans_only_line(g)];
+                // The original walks the rotating line two times. The first walk makes its bonds passive, thus the
+                // active count of the second walk is 0.
+                let helpers = [
+                    self.drag_partner(g),
+                    self.drag_trans_only_line(g),
+                    self.drag_rotating_line(g),
+                ];
                 for helper in helpers.into_iter().flatten() {
                     for h in self.active_bonds(helper) {
                         self.make_passive(self.bonds[h].d_node);
