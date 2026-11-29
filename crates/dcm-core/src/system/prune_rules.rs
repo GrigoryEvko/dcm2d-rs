@@ -120,11 +120,11 @@
 //! calls with the same result, and `x2_comsol_erase` and `x2_comsol_spline` give no call.
 //!
 //! The ellipse cases of `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80) run in the scenarios with an
-//! ellipse and stay skipped: `prune_ellipse_case_1`, `_2`, `_3`, `_4`, `_6`, and `_9`,
-//! `DCM2_process_circle_ellipse_concentrics` (0xa0fb40), and `prune_ellipse_rigid_distances` (0xa2aa60) give `false` in
-//! each call (measured with `gdb`: 1, 5, and 1 calls of each case in `b3_cad_concentric_ellipse`,
-//! `b3_cad_centre_defined_ellipse`, and `b3_ellipse_point_radii`, and 8 in the generated CAD model of seed 12854). The
-//! reads of a part child in `prune_ellipse_rigid_distances` stop by name (`prune_overconstrained_circle_cases`).
+//! ellipse: `prune_ellipse_case_1`, `_2`, `_3`, `_4`, `_6`, and `_9`, `DCM2_process_circle_ellipse_concentrics`
+//! (0xa0fb40), and `prune_ellipse_rigid_distances` (0xa2aa60) give `false` in each call (measured with `gdb`: 1, 5,
+//! and 1 calls of each case in `b3_cad_concentric_ellipse`, `b3_cad_centre_defined_ellipse`, and
+//! `b3_ellipse_point_radii`, and 8 in the generated CAD model of seed 12854). The module `graph_rules::ellipse_cases`
+//! has the port, with the reads of a part child in the `satisfied` calls of `prune_ellipse_rigid_distances`.
 //!
 //! The bodies of 0x6ee770, 0x7f1ea0, 0x7e5ba0, 0x7f8160, 0x84ffe0, 0x6ed320, 0x6f02f0, 0x2677a0, and 0x454620 do not
 //! run, because the scenarios do not pass their entry tests. 0x7d38c0 gets no call.

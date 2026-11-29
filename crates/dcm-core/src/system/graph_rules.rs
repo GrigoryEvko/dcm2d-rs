@@ -12,6 +12,9 @@
 //!   983 and 1683).
 //! - `circle_on_curve`: `DCM2_prune_implied_circle_on_curve` (0x9f1920, decompiled line 1232 and through
 //!   `DCM2_prune_overconstrained_circle_and_ellipse_cases`, 0xa41d80, at line 1676).
+//! - `ellipse_cases`: the ellipse cases of `DCM2_prune_overconstrained_circle_and_ellipse_cases` (0xa41d80, decompiled
+//!   lines 1234 to 1869), with `DCM2_process_circle_ellipse_concentrics` (0xa0fb40) and
+//!   `prune_ellipse_rigid_distances` (0xa2aa60).
 //! - `implied_coincidences`: `DCM2_add_implied_line_point_coincidences` (0x9f2340, decompiled line 804) with
 //!   `solve_geometry` (0x9eabd0) and `DCM2_fixed_finder` (0x4c2290).
 //! - `implied_parallels`: the loop of slot 253 (`DCM2_d_node::add_implied_parallel`, 0x408890, decompiled lines 709
@@ -36,6 +39,7 @@
 
 mod circle_on_curve;
 mod concentric_points;
+mod ellipse_cases;
 mod identical_circles;
 mod identical_ellipses;
 mod implied_coincidences;

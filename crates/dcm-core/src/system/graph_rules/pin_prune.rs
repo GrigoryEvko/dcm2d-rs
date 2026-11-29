@@ -554,6 +554,23 @@ impl<F: Application> System<F> {
         equal_radius_test: bool,
         equal_distance: bool,
     ) -> Vec<Id<DNode>> {
+        self.prune_repeated_constraint_with(d, Some(d), equal_radius_test, equal_distance)
+    }
+
+    /// `DCM2_prune_repeated_constraint(d, second, null, a4, a5)` (0x8e70d0): as [`Self::prune_repeated_constraint`],
+    /// but the hit d nodes are `second` only (the constructor pushes the second argument, also a d node that is not
+    /// `d`), or none for a null `second`. The result is the d nodes that the ladder pruned. O(L).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_repeated_constraint`].
+    pub(crate) fn prune_repeated_constraint_with(
+        &mut self,
+        d: Id<DNode>,
+        second: Option<Id<DNode>>,
+        equal_radius_test: bool,
+        equal_distance: bool,
+    ) -> Vec<Id<DNode>> {
         let kind = self.d_nodes[d].kind;
         if kind.0 == 13 {
             return Vec::new();
@@ -567,7 +584,7 @@ impl<F: Application> System<F> {
             d,
             kind,
             class: self.class_number(d),
-            hits: HashSet::from([d]),
+            hits: second.into_iter().collect(),
             visited: BTreeSet::new(),
             self_symmetry: true,
             equal_radius_test,
@@ -594,6 +611,16 @@ impl<F: Application> System<F> {
     ///
     /// As [`Self::prune_repeated_constraint`].
     pub(crate) fn prune_repeated_constraint_of_used(&mut self, d: Id<DNode>, used: &[Id<DNode>]) {
+        self.prune_repeated_constraint_of_stack(d, used, false);
+    }
+
+    /// `DCM2_prune_repeated_constraint(d, used, a3)` (0x8e72d0): as [`Self::prune_repeated_constraint_of_used`], with
+    /// `a3` in the self symmetry byte (+3288, `mov [rsp+0xce8], bl` at 0x8e7367). O(L).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prune_repeated_constraint`].
+    pub(crate) fn prune_repeated_constraint_of_stack(&mut self, d: Id<DNode>, used: &[Id<DNode>], a3: bool) {
         let kind = self.d_nodes[d].kind;
         if kind.0 == 13 {
             return;
@@ -609,7 +636,7 @@ impl<F: Application> System<F> {
             class: self.class_number(d),
             hits: used.iter().copied().collect(),
             visited: BTreeSet::new(),
-            self_symmetry: false,
+            self_symmetry: a3,
             equal_radius_test: false,
             equal_distance: false,
             pruned: Vec::new(),
@@ -646,7 +673,7 @@ impl<F: Application> System<F> {
 
     /// The `DCM2_repeating_constraint` of `d` with the hit d nodes `hits`, and `prune_equal_distance` on the two ends
     /// of the first bond of `d`. O(L·b²).
-    fn prune_repeated_equal_distance_with_hits(&mut self, d: Id<DNode>, hits: &[Id<DNode>]) {
+    pub(crate) fn prune_repeated_equal_distance_with_hits(&mut self, d: Id<DNode>, hits: &[Id<DNode>]) {
         let mut rc = Repeating {
             p: self.partition_of_d(d),
             d,
