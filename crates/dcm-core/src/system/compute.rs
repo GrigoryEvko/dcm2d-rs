@@ -1882,28 +1882,54 @@ impl<F: Application> System<F> {
     /// event observer and no PGM object, thus the steps of those objects and the text "Jiggled compute failure" do
     /// not occur.
     ///
-    /// The step handlers are not ported. The angle handler (+2768) that `is_needed` (slot 2) with `steps_off` false
-    /// sends the compute to `compute_in_steps` (0x64c620): the port stops there by name (the flag `angle_steps`
-    /// of [`Self::initialise_step_handlers`]). The distance handler (+2760), which can run `compute_in_steps` again
-    /// after a compute that is not complete, is open.
+    /// The step handlers: the `DCM2_step_handler_janitor` gives slot 6 (`initialise_for_compute`) of the angle handler
+    /// (+2768) first, and slot 4 (`tidy_up`) at the end, also for an empty `resolved_list`. With an angle handler
+    /// that `is_needed` (slot 2: it has a stepper) and `steps_off` false, `compute_in_steps` (0x64c620) replaces
+    /// `do_the_compute`, with a `DCM2_status_cache` of the partition. Refer to
+    /// `system/compute/steps.rs`. The distance handler (+2760), which can run `compute_in_steps` again after a compute
+    /// that is not complete, is open: it has steppers only with the g2 byte +156.
     ///
     /// # Panics
     ///
-    /// With the flag `angle_steps` and `steps_off` false: `compute_in_steps` comes with task S.2.
+    /// For the panics of the angle steps (`system/compute/steps.rs`).
     pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
+        let mut handler = self.partitions[p].angle_handler.take();
+        if let Some(h) = handler.as_mut() {
+            self.angle_handler_initialise_for_compute(h);
+        }
+        let result = self.compute_resolved_with(p, handler.as_mut(), jiggled, incremental, steps_off);
+        if let Some(h) = handler.as_mut() {
+            self.angle_handler_tidy_up(h);
+        }
+        self.partitions[p].angle_handler = handler;
+        result
+    }
+
+    /// The steps of `compute_resolved` (0x64c890) between the constructor and the destructor of the janitor, with the
+    /// angle handler `handler` of the partition.
+    fn compute_resolved_with(
+        &mut self,
+        p: Id<Partition>,
+        handler: Option<&mut steps::AngleStepHandler>,
+        jiggled: bool,
+        incremental: bool,
+        steps_off: bool,
+    ) -> bool {
         self.partitions[p].compute_complete = true;
         let list = self.partitions[p].resolved;
         if self.g_lists[list].is_empty() {
             return true;
         }
-        if self.partitions[p].angle_steps && !steps_off {
-            not_ported(
-                "DCM2_idimension_system::compute_in_steps for an ANGLE that changes by pi/4 or more",
-                0x64_c620,
-                "S.2",
-            );
+        // `DCM2_status_cache::store` only reads the system, thus the port stores it only for the steps.
+        match handler {
+            Some(h) if !steps_off => {
+                let cache = self.store_status_cache(p);
+                self.compute_in_steps(p, h, &cache, jiggled, incremental);
+            }
+            _ => {
+                self.do_the_compute(p, jiggled, incremental);
+            }
         }
-        self.do_the_compute(p, jiggled, incremental);
         !self.user_abort(false)
     }
 }
@@ -1924,6 +1950,7 @@ mod circles;
 mod common_line;
 mod equal_radius;
 mod renormalised;
+pub mod steps;
 #[cfg(test)]
 mod tests;
 mod variable_circle;

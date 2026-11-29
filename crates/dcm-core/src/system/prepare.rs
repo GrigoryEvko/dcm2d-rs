@@ -1214,18 +1214,19 @@ impl<F: Application> System<F> {
     /// angle handler (+2768) go. With `a1`, `make_distance_handler` and `make_angle_handler` make new handlers in
     /// the apply-transforms state 0. The result is `true`.
     ///
-    /// The port keeps only the test of the angle handler: `angle_steps_needed` (`system/satisfied.rs`) in the state 0
-    /// goes to the flag `angle_steps` of the partition, which `compute_resolved` reads. Open (not ported): the two
-    /// handlers and the compute in steps, which the compute stage owns.
+    /// The port keeps the angle handler (`angle_step_handler`, `system/satisfied.rs`) in the partition, which
+    /// `compute_resolved` reads. Open (not ported): the distance handler, whose steppers need the g2 byte +156.
     pub fn initialise_step_handlers(&mut self, p: Id<Partition>, a1: bool) -> bool {
-        let needed = a1 && {
+        let handler = if a1 {
             let state = self.globals.apply_state;
             self.globals.apply_state = ApplyState(0);
-            let needed = self.angle_steps_needed(p);
+            let handler = self.angle_step_handler(p);
             self.globals.apply_state = state;
-            needed
+            handler
+        } else {
+            None
         };
-        self.partitions[p].angle_steps = needed;
+        self.partitions[p].angle_handler = handler;
         true
     }
 

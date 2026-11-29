@@ -19,6 +19,7 @@ use std::f64::consts::TAU;
 use dcm_frustum::app::Application;
 
 use super::System;
+use super::compute::steps::{AngleStepHandler, AngleStepper};
 use super::no_cache::LineRead;
 use super::nodes::{DNode, GNode, RNode};
 use crate::branch::{jb, jbe};
@@ -295,19 +296,24 @@ impl<F: Application> System<F> {
         linear > (m.abs() - t.abs()).abs()
     }
 
-    /// The test of the angle step handler that `make_angle_handler` (0x9d50a0) makes: `true` if the constructor of
-    /// `DCM2_angle_step_handler` (0x9d4f60) adds a stepper, thus `is_needed` (slot 2, 0x9d0610) is `true`. The caller
-    /// sets the apply-transforms state 0 first. O(n) in the d nodes of the two lists.
+    /// The constructor of `DCM2_angle_step_handler` (0x9d4f60) that `make_angle_handler` (0x9d50a0) calls: the
+    /// steppers and the step count (+16). `None` if the handler has no stepper, thus `is_needed` (slot 2, 0x9d0610)
+    /// is `false`. The caller sets the apply-transforms state 0 first. O(n) in the d nodes of the two lists.
     ///
     /// 1. The help point count of the global data (+2400, its +124) must not be 0. Only `DCM2_d_node::activate`
     ///    (0x414b30) adds to it (`n_help_points` of the d node, measured with a `gdb` watchpoint), and `zero` clears
     ///    it. The port gives the sum of the help objects of the d nodes of the two lists.
     /// 2. `find_angles` (0x9d4d20) on the dimension list (+104), then on the system dimension list (+144): an ANGLE
     ///    with no variable (`DCM2_v_node::variable_g`), its value t (slot 95, [`Self::solved_value`]), and the measure
-    ///    m (slot 93). If |t − `map_into_range(m, t − π, t + π)`| is π/4 or more (the double +24 of the handler,
-    ///    0x3FE921FB54442D18), the ANGLE gets a stepper.
+    ///    m (slot 93, [`Self::angle_measure`]). If d = |t − `map_into_range(m, t − π, t + π)`| is π/4 or more (the
+    ///    double +24 of the handler, 0x3FE921FB54442D18), the ANGLE gets a stepper, and the step count becomes the
+    ///    maximum of the count and `(int) ceil(d / (π/4))` (`roundsd` with the mode 10).
     ///
-    /// The port measures m with `DCM2_dm_measured_value` of the two lines, as the ANGLE case of `satisfied`.
+    /// The steppers are in the sequence of the two lists: `find_angles` pushes the ANGLEs onto a stack, the constructor
+    /// pops them and pushes each stepper onto the stack of the handler, and the handler reads its stack from the top.
+    /// The constructor of each stepper (`DCM2_angle_stepper`, 0x9d3de0) also measures the ANGLE and makes its mode. The
+    /// janitor of `compute_resolved` does these steps again (`initialise_for_compute`) before a reader, thus the port
+    /// does them only there.
     ///
     /// Measured with `gdb` in the generated model of the seed 1528 (the profile `comsol`): in the fifteenth solve, the
     /// handler has one stepper and the step count 2 (+16), the help point count is 5, and `compute_resolved`
@@ -315,8 +321,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an ANGLE with an end that is not a line: the measure of slot 93 for it is not ported (task S.2).
-    pub(super) fn angle_steps_needed(&self, p: Id<super::Partition>) -> bool {
+    /// For an ANGLE with an end that is not a line (refer to [`Self::angle_measure`]).
+    pub(crate) fn angle_step_handler(&self, p: Id<super::Partition>) -> Option<AngleStepHandler> {
         let lists = [self.partitions[p].dimensions, self.partitions[p].system_dimensions];
         let ds: Vec<Id<DNode>> = lists
             .into_iter()
@@ -332,28 +338,49 @@ impl<F: Application> System<F> {
             })
             .sum();
         if help == 0 {
-            return false;
+            return None;
         }
-        let angular = self.globals.resolutions.angular;
-        ds.into_iter().any(|d| {
+        let pi = std::f64::consts::PI;
+        let mut handler = AngleStepHandler::default();
+        for d in ds {
             if self.d_nodes[d].kind != ConstraintKind::ANGLE || self.dimension_has_variable(d) {
-                return false;
+                continue;
             }
-            let ends = self.satisfied_ends(d);
-            assert!(
-                ends.iter().all(|&g| self.geometry(g).kind == GeometryKind::LINE),
-                "the measure (slot 93) of an ANGLE with an end that is not a line in find_angles (0x9d4d20) comes \
-                 with task S.2"
-            );
-            let [v1, v2] = ends.map(|g| self.quiet_value(g));
-            let Some(m) = dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, angular) else {
-                return false;
-            };
             let t = self.solved_value(d);
-            let pi = std::f64::consts::PI;
+            let Some(m) = self.angle_measure(d) else {
+                continue;
+            };
             let mapped = super::patterns::map_into_range(m, t - pi, t + pi);
-            !jb((t - mapped).abs(), std::f64::consts::FRAC_PI_4)
-        })
+            let change = (t - mapped).abs();
+            if jb(change, std::f64::consts::FRAC_PI_4) {
+                continue;
+            }
+            let n = super::jiggle::cvttsd2si((change / std::f64::consts::FRAC_PI_4).ceil());
+            handler.n_steps = handler.n_steps.max(n);
+            handler.steppers.push(AngleStepper::new(d));
+        }
+        (!handler.steppers.is_empty()).then_some(handler)
+    }
+
+    /// The measure of an ANGLE for the angle steps: `DCM2_d_node::measured_value(&m, true, …)` (d node slot 93) of
+    /// `find_angles` (0x9d4d20) and of `DCM2_dimension_stepper_base::initialise` (0x9d2ae0). `None` if the slot gives
+    /// `false`. O(1).
+    ///
+    /// The port measures m with `DCM2_dm_measured_value` of the two lines in the present view, as the ANGLE case of
+    /// `satisfied`, with no read log.
+    ///
+    /// # Panics
+    ///
+    /// For an ANGLE with an end that is not a line: the measure of slot 93 for it is not ported (task S.2).
+    pub(crate) fn angle_measure(&self, d: Id<DNode>) -> Option<f64> {
+        let ends = self.satisfied_ends(d);
+        assert!(
+            ends.iter().all(|&g| self.geometry(g).kind == GeometryKind::LINE),
+            "the measure (slot 93) of an ANGLE with an end that is not a line in find_angles (0x9d4d20) comes with \
+             task S.2"
+        );
+        let [v1, v2] = ends.map(|g| self.quiet_value(g));
+        dm_measured_value(ConstraintKind::ANGLE, &v1, &v2, self.globals.resolutions.angular)
     }
 
     /// The DISTANCE (0), COINCIDENT (6), and TANGENT (7) part of `DCM2_d_node::satisfied` (0x40f150). O(1).
