@@ -788,7 +788,7 @@ mod tests {
         assert!(!s.subdiagram_pre_iteration_check(&sub));
         s.update_inequalities(&mut sub);
         assert_eq!(sub.m, 1);
-        assert!(s.prune_equivalences(&sub).is_empty());
+        assert!(s.prune_equivalences(&mut sub).is_empty());
     }
 
     /// `prune_equivalences` (0xab2720) collects the d nodes of the types 2, 4, and 5 whose two ends have different
@@ -801,9 +801,10 @@ mod tests {
         let (processed, _) = s.process_for_compute(main, &mut sub, false, false, false);
         assert!(processed);
         s.d_nodes[d10].kind = crate::model::kinds::ConstraintKind(4);
-        assert_eq!(s.prune_equivalences(&sub), [d10]);
+        assert_eq!(s.prune_equivalences(&mut sub), [d10]);
         s.d_nodes[d11].kind = crate::model::kinds::ConstraintKind(4);
-        assert_eq!(s.prune_equivalences(&sub), [d11, d10]);
+        assert_eq!(s.prune_equivalences(&mut sub), [d11, d10]);
+        assert!(sub.v.iter().all(|r| !r.duplicate));
     }
 
     /// Make a numeric point.
