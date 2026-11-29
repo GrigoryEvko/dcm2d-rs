@@ -727,6 +727,10 @@ impl<F: Application> System<F> {
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
         }
+        // The loop of the v records (decompiled line 405) clears the duplicate mark of each record.
+        for r in &mut s.v {
+            r.set_duplicate(false, -1);
+        }
         // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function first.
         if s.last_chance {
             self.lc_numeric_statuses(s);
@@ -1274,7 +1278,9 @@ impl<F: Application> System<F> {
         let mut next_equation = 0;
         for j in 0..s.v.len() {
             self.make_equation_rows(s, &mut next_equation, j);
-            if self.pattern_row_flagged(s, j) || !required(&s.v[j]) {
+            // A duplicate record (+48) gets no row: the r branch needs no mark, and the d branch then needs a d node
+            // with no mark (0xac7e40, decompiled lines 437 and 439, and 0xac8e20, lines 458 and 489).
+            if self.pattern_row_flagged(s, j) || !required(&s.v[j]) || s.v[j].duplicate {
                 continue;
             }
             let minimum = matches!(s.v[j].node, VNode::D(d) if self.minimum_row_list(s, d));
@@ -2355,10 +2361,10 @@ mod tests {
         assert_eq!(s.n_freedoms(p3), 2);
     }
 
-    /// A d node with its two ends on one record is a duplicate in `remove_children`.
+    /// A d node with its two ends on one record is a duplicate in `remove_children`, and `init_numerics` clears the
+    /// mark.
     #[test]
-    #[should_panic(expected = "two ends in one record")]
-    fn a_d_node_on_one_record_is_not_in_the_slice() {
+    fn a_d_node_on_one_record_is_a_duplicate() {
         let (mut s, mut sub, [_, l2, ..], d) = prepared();
         s.init_numerics(&mut sub);
         s.process_children(&mut sub);
@@ -2367,7 +2373,17 @@ mod tests {
         s.bonds[first].g_node = l2;
         s.bonds[second].g_node = l2;
         s.d_nodes[d[1]].flags |= 1;
+        let k = sub
+            .v
+            .iter()
+            .position(|r| r.node == VNode::D(d[1]))
+            .expect("the coincident 11");
+        assert!(k + 1 < sub.v.len(), "the outer loop stops before the last record");
         s.process_children(&mut sub);
+        assert!(sub.v[k].duplicate);
+        assert_eq!(sub.v[k].duplicate_of, -1);
+        s.init_numerics(&mut sub);
+        assert!(!sub.v[k].duplicate);
     }
 
     /// A distance with the value 0 goes to `check_zero_pp_dist_row`. The distance 12 has a line end, thus it gets no

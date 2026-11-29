@@ -113,7 +113,8 @@ impl<F: Application> System<F> {
     pub fn remove_children(&mut self, s: &mut Subdiagram) {
         self.collapse_records(s);
         // The two duplicate tests run with two or more v records (+64), and the outer loops stop before the last
-        // record (`while (n - 1 > i)`).
+        // record (`while (n - 1 > i)`). Each test reads the duplicate mark (+48) of a record when it gets to the
+        // record, thus a mark of an earlier step counts.
         let outer = s.v.len().saturating_sub(1);
         let ends: Vec<Option<DuplicateKey>> =
             s.v.iter()
@@ -122,30 +123,32 @@ impl<F: Application> System<F> {
                     VNode::R(_) => None,
                 })
                 .collect();
-        for (i, a) in ends.iter().enumerate().take(outer) {
-            let Some((kind, flags, [g1, g2])) = *a else { continue };
-            if !matches!(kind.0, 2 | 4) && flags & 1 == 0 {
+        for i in 0..outer {
+            let Some((kind, flags, [g1, g2])) = ends[i] else {
+                continue;
+            };
+            if s.v[i].duplicate || (!matches!(kind.0, 2 | 4) && flags & 1 == 0) {
                 continue;
             }
             let [r1, r2] = [g1, g2].map(|g| self.use_numericg(s, g));
-            assert!(
-                r1 != r2,
-                "set_duplicate of a d node with its two ends in one record (remove_children, 0xac7520) is not in the \
-                 slice"
-            );
-            for b in ends.iter().skip(i + 1).flatten() {
-                let (other, _, [h1, h2]) = *b;
-                if other != kind {
+            // The original calls `set_duplicate(1, −1)` two times (decompiled lines 271 and 272).
+            if r1 == r2 {
+                s.v[i].set_duplicate(true, -1);
+            }
+            let [n1, n2] = [g1, g2].map(Self::graph_node);
+            let of = i32::try_from(i).unwrap_or(i32::MAX);
+            for (k, b) in ends.iter().enumerate().skip(i + 1) {
+                let Some((other, _, [h1, h2])) = *b else { continue };
+                if s.v[k].duplicate || other != kind {
                     continue;
                 }
                 let [q1, q2] = [h1, h2].map(|g| self.use_numericg(s, g));
-                let same = r1 == q1 && r2 == q2 && h1 != g1 && h2 != g2;
-                let opposite = r2 == q1 && r1 == q2 && h1 != g2 && h2 != g1;
-                assert!(
-                    !same && !opposite,
-                    "set_duplicate of two d nodes on one pair of records (remove_children, 0xac7520) is not in the \
-                     slice"
-                );
+                let [m1, m2] = [h1, h2].map(Self::graph_node);
+                let same = r1 == q1 && r2 == q2 && m1 != n1 && m2 != n2;
+                let opposite = r2 == q1 && r1 == q2 && m1 != n2 && m2 != n1;
+                if same || opposite {
+                    s.v[k].set_duplicate(true, of);
+                }
             }
         }
         // Slot 536 (the r node) of each v record, if the r node is renormalised (slot 82, 0x93dec0): the g node of the
@@ -157,21 +160,27 @@ impl<F: Application> System<F> {
                     _ => None,
                 })
                 .collect();
-        for (i, a) in radii.iter().enumerate().take(outer) {
-            let Some(g) = *a else { continue };
-            if !matches!(self.geometry(g).kind.0, 2 | 12) {
+        for i in 0..outer {
+            let Some(g) = radii[i] else { continue };
+            if s.v[i].duplicate || !matches!(self.geometry(g).kind.0, 2 | 12) {
                 continue;
             }
-            let record = self.use_numericg(s, g);
-            for &h in radii[i + 1..].iter().flatten() {
-                assert!(
-                    self.use_numericg(s, h) != record,
-                    "set_duplicate of two renormalised r nodes on one record (remove_children, 0xac7520) is not in \
-                     the slice"
-                );
+            let of = i32::try_from(i).unwrap_or(i32::MAX);
+            for (k, b) in radii.iter().enumerate().skip(i + 1) {
+                let Some(h) = *b else { continue };
+                if !s.v[k].duplicate && self.use_numericg(s, g) == self.use_numericg(s, h) {
+                    s.v[k].set_duplicate(true, of);
+                }
             }
         }
         self.find_overdefined_angle_loops(s);
+    }
+
+    /// `DCM2_h_node::graph_node` (0x61db60) of a bond to `g`: `DCM2_g_node::graph_node` (0x5e52e0) gives the set of
+    /// the list of the node (slots 10 and 7 of the list at +8), else the node. `init_numerics` stops for a d node
+    /// with an end in a set, thus the graph node is the node. O(1).
+    const fn graph_node(g: Id<GNode>) -> Id<GNode> {
+        g
     }
 
     /// The step 1 of `remove_children` (0xac7520): the child records. O(n·(n + f)) in the members and the fixed
@@ -395,37 +404,39 @@ impl<F: Application> System<F> {
     /// two d nodes or more, a flag F3 goes on the d nodes of the stack. Then the first v record `a` of a d node with
     /// F3 and no duplicate mark, for which a later v record `b` has the same type, a d node with F3, and no duplicate
     /// mark, makes `b` a duplicate of `a` (`set_duplicate(true, a)`), and the same fixed neighbour goes through the
-    /// walk again. Else the loop goes to the next fixed neighbour.
-    ///
-    /// # Panics
-    ///
-    /// Where the original marks a duplicate: the duplicate mark (+48) of a v record is not in the port.
-    pub fn find_overdefined_angle_loops(&self, s: &Subdiagram) {
+    /// walk again. Else the loop goes to the next fixed neighbour. The outer loop of `a` stops before the last record.
+    /// Each new walk has new flags F2 and F3, and the walk takes no d node with a duplicate mark, thus the loop
+    /// stops.
+    pub fn find_overdefined_angle_loops(&self, s: &mut Subdiagram) {
         let f1: HashSet<VNode> = s.v.iter().map(|r| r.node).collect();
-        for r in &s.fixed {
-            if self.geometry(r.node).kind != GeometryKind::LINE || self.g_nodes[r.node].fixed == FixedState::FROZEN {
+        let mut j = 0;
+        while j < s.fixed.len() {
+            let line = s.fixed[j].node;
+            if self.geometry(line).kind != GeometryKind::LINE || self.g_nodes[line].fixed == FixedState::FROZEN {
+                j += 1;
                 continue;
             }
             let mut f2 = AngleLoopFlags::default();
             let mut stack = Vec::new();
-            if !self.path_to_fixed(s, r.node, &mut stack, &mut f2, &f1) || stack.len() <= 1 {
+            if !self.path_to_fixed(s, line, &mut stack, &mut f2, &f1) || stack.len() <= 1 {
+                j += 1;
                 continue;
             }
-            let on_loop = |v: &super::subdiagram::NumericV| match v.node {
-                VNode::D(d) => stack.contains(&d).then_some(d),
-                VNode::R(_) => None,
+            // The flag F3 on the d nodes of the stack.
+            let f3 = |v: &super::subdiagram::NumericV| match v.node {
+                VNode::D(d) if !v.duplicate && stack.contains(&d) => Some(d),
+                _ => None,
             };
-            for (a, first) in s.v.iter().enumerate() {
-                let Some(da) = on_loop(first) else { continue };
-                let duplicate = s.v[a + 1..]
-                    .iter()
-                    .filter_map(on_loop)
-                    .any(|db| self.d_nodes[db].kind == self.d_nodes[da].kind);
-                assert!(
-                    !duplicate,
-                    "set_duplicate of an overdefined angle loop (find_overdefined_angle_loops, 0xac7170): the \
-                     duplicate mark of a v record comes with task N.6 (part b)"
-                );
+            let pair = (0..s.v.len().saturating_sub(1)).find_map(|a| {
+                let da = f3(&s.v[a])?;
+                let kind = self.d_nodes[da].kind;
+                (a + 1..s.v.len())
+                    .find(|&b| f3(&s.v[b]).is_some_and(|db| self.d_nodes[db].kind == kind))
+                    .map(|b| (a, b))
+            });
+            match pair {
+                Some((a, b)) => s.v[b].set_duplicate(true, i32::try_from(a).unwrap_or(i32::MAX)),
+                None => j += 1,
             }
         }
     }
@@ -486,7 +497,7 @@ impl<F: Application> System<F> {
                 } else {
                     geometries_perpendicular(&g1, &g2, angular, &view)
                 };
-                if !aligned || !s.v.iter().any(|r| r.node == VNode::D(d)) {
+                if !aligned || !s.v.iter().any(|r| r.node == VNode::D(d) && !r.duplicate) {
                     continue;
                 }
                 let other = self.bonds[pair].g_node;
@@ -601,11 +612,60 @@ mod tests {
         s.bonds[first].g_node = l1;
         s.bonds[second].g_node = l2;
         s.remove_children(&mut sub);
+        assert!(sub.v.iter().all(|r| !r.duplicate));
+    }
+
+    /// The marks of the v records of `sub`: the index of each duplicate record and the dword +52.
+    fn duplicates(sub: &Subdiagram) -> Vec<(usize, i32)> {
+        sub.v
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| r.duplicate)
+            .map(|(i, r)| (i, r.duplicate_of))
+            .collect()
+    }
+
+    /// Two d nodes of one type join the same two records: the d node of the first v record moves to the line 2 and
+    /// the point 3, and the d node of a later record to the same two nodes in the opposite sequence. The later record
+    /// is a duplicate of the first only if the graph nodes are different.
+    #[test]
+    fn two_d_nodes_on_one_pair_of_records_through_different_nodes_are_duplicates() {
+        let (mut s, mut sub, [_, l2, p3, _], _) = subdiagram();
+        let VNode::D(first) = sub.v[0].node else {
+            panic!("the first v record has a d node")
+        };
+        let (k, second) = sub
+            .v
+            .iter()
+            .enumerate()
+            .skip(1)
+            .find_map(|(k, r)| match r.node {
+                VNode::D(d) => Some((k, d)),
+                VNode::R(_) => None,
+            })
+            .expect("a second d node record");
+        for (d, ends) in [(first, [l2, p3]), (second, [p3, l2])] {
+            let [b1, b2] = s.d_nodes[d].bonds;
+            s.bonds[b1].g_node = ends[0];
+            s.bonds[b2].g_node = ends[1];
+            s.d_nodes[d].kind = ConstraintKind(2);
+        }
+        // The same records through the same graph nodes: no duplicate.
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        s.remove_children(&mut sub);
+        assert!(duplicates(&sub).is_empty());
+        // The point 3 becomes a child of the line 2: the first d node has its two ends in one record, and the
+        // second d node joins the same pair of records through the opposite graph nodes.
+        let parent = sub.g.iter().find(|r| r.node == l2).expect("the line 2").index;
+        let child = sub.g.iter().position(|r| r.node == p3).expect("the point 3");
+        sub.g[child].children = parent;
+        s.remove_children(&mut sub);
+        assert_eq!(duplicates(&sub), [(0, -1), (k, 0)]);
     }
 
     #[test]
-    #[should_panic(expected = "two ends in one record")]
-    fn a_d_node_with_its_two_ends_in_one_record_stops() {
+    fn a_d_node_with_its_two_ends_in_one_record_is_a_duplicate() {
         let (mut s, mut sub, [_, l2, ..], _) = subdiagram();
         // The outer loop stops before the last v record, thus the test takes the d node of the first v record.
         assert!(sub.v.len() > 1);
@@ -617,13 +677,18 @@ mod tests {
         s.bonds[second].g_node = l2;
         s.d_nodes[d].kind = ConstraintKind::PARALLEL;
         s.remove_children(&mut sub);
+        assert_eq!(duplicates(&sub), [(0, -1)]);
+        s.estimate_size(&mut sub);
+        s.init_numerics(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 
     #[test]
     fn one_parallel_record_with_a_fixed_line_gives_no_loop() {
-        let (mut s, sub, _, d) = subdiagram();
+        let (mut s, mut sub, _, d) = subdiagram();
         s.d_nodes[d[0]].kind = ConstraintKind::PARALLEL;
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 
     /// The fixed line 1 on the x axis, the line 2 at y = 1, and the line 3 through (0, 2) with the unit direction
@@ -666,36 +731,42 @@ mod tests {
 
     #[test]
     fn two_parallels_from_one_fixed_line_give_no_loop() {
-        let (s, sub, line) = three_lines(&[(1, 2), (1, 3)], [1.0, 0.0]);
+        let (s, mut sub, line) = three_lines(&[(1, 2), (1, 3)], [1.0, 0.0]);
         let (found, stack) = walk(&s, &sub, line);
         assert!(!found);
         assert!(stack.is_empty());
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 
+    /// A loop of three PARALLELs: the first two records of the loop make the second a duplicate of the first. The
+    /// next walk takes no d node with a duplicate mark, thus it finds no loop, and the loop goes to the next fixed
+    /// neighbour.
     #[test]
-    #[should_panic(expected = "set_duplicate of an overdefined angle loop")]
-    fn a_loop_of_three_parallels_stops_at_the_duplicate() {
-        let (s, sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
+    fn a_loop_of_three_parallels_makes_one_duplicate() {
+        let (s, mut sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
         let (found, stack) = walk(&s, &sub, line);
         assert!(found);
         assert_eq!(stack.len(), 3);
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert_eq!(duplicates(&sub), [(1, 0)]);
+        assert!(!walk(&s, &sub, line).0);
     }
 
     /// The line 3 is not parallel to the lines 1 and 2, thus the two PARALLELs of the line 3 do not count, and the walk
     /// finds no loop.
     #[test]
     fn a_loop_that_is_not_numerically_parallel_is_not_a_loop() {
-        let (s, sub, _) = three_lines(&[(1, 2), (2, 3), (1, 3)], [0.6, 0.8]);
-        s.find_overdefined_angle_loops(&sub);
+        let (s, mut sub, _) = three_lines(&[(1, 2), (2, 3), (1, 3)], [0.6, 0.8]);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 
     /// The walk of `path_to_fixed` from the fixed line 1 goes through the two PARALLELs to the line 2 and the point 3,
     /// and gets back to no node with the flag: no loop, thus no duplicate.
     #[test]
     fn two_parallel_records_with_no_loop_give_no_duplicate() {
-        let (mut s, sub, [l1, ..], d) = subdiagram();
+        let (mut s, mut sub, [l1, ..], d) = subdiagram();
         for &x in &d[..2] {
             s.d_nodes[x].kind = ConstraintKind::PARALLEL;
         }
@@ -703,15 +774,15 @@ mod tests {
         let mut stack = Vec::new();
         assert!(!s.path_to_fixed(&sub, l1, &mut stack, &mut AngleLoopFlags::default(), &f1));
         assert!(stack.is_empty());
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 
     /// A loop of two PARALLELs between the fixed line 1 and the line 2 puts the two d nodes onto the stack. The two
-    /// have the same type, thus the second v record is a duplicate, which the port does not keep.
+    /// have the same type, thus the later v record is a duplicate of the earlier one.
     #[test]
-    #[should_panic(expected = "set_duplicate of an overdefined angle loop")]
     fn a_loop_of_two_parallels_makes_a_duplicate() {
-        let (mut s, sub, [l1, l2, ..], d) = subdiagram();
+        let (mut s, mut sub, [l1, l2, ..], d) = subdiagram();
         for &x in &d[..2] {
             s.d_nodes[x].kind = ConstraintKind::PARALLEL;
             let [first, second] = s.d_nodes[x].bonds;
@@ -722,13 +793,20 @@ mod tests {
         let line_1 = s.geometry(l1).slots.slots[k];
         s.geometry_mut(l2).slots.slots[k] = line_1;
         s.geometry_mut(l2).cached = s.geometry(l1).cached;
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        let [a, b] = [d[0], d[1]].map(|x| sub.v.iter().position(|r| r.node == VNode::D(x)).expect("a record"));
+        let (first, second) = (a.min(b), a.max(b));
+        assert_eq!(
+            duplicates(&sub),
+            [(second, i32::try_from(first).expect("a small index"))]
+        );
     }
 
     #[test]
     fn a_frozen_fixed_line_gives_no_walk() {
-        let (mut s, sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
+        let (mut s, mut sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
         s.g_nodes[line].fixed = FixedState::FROZEN;
-        s.find_overdefined_angle_loops(&sub);
+        s.find_overdefined_angle_loops(&mut sub);
+        assert!(duplicates(&sub).is_empty());
     }
 }
