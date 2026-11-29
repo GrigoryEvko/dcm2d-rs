@@ -279,7 +279,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the geometry has no value (`System::read_value`), and for a type other than a point, a line, or a circle.
+    /// If the geometry has no value (`System::read_value`), and for a type other than a point, a line, a circle, an
+    /// ellipse, or a spline.
     pub fn numeric_geometry(&self, r: &NumericG) -> NumericGeometry {
         let bond = self.numeric_bond_geometry(r);
         let view = self.bond_globals().view;
@@ -303,6 +304,8 @@ impl<F: Application> System<F> {
                 major_radius: bond.ellipse_major_radius(&view, true),
                 minor_radius: bond.ellipse_minor_radius(&view, true),
             },
+            // The curve of a spline is in the spline data of the system: the measures read it there.
+            GeometryKind::SPLINE => GeometryValue::Spline,
             kind => panic!("the numeric geometry of the type {kind} is not in the slice"),
         };
         NumericGeometry {

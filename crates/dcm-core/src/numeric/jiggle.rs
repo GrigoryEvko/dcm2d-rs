@@ -107,7 +107,8 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
-            0 | 1 | 15 | 16 => None,
+            // The default of the switch: a point, a line, a spline (5), a pattern star, and a linear pattern.
+            0 | 1 | 5 | 15 | 16 => None,
             // A variable g node: slot 287 (`t_value_g_node`, 0x270bf0) gives null, thus the case 13 returns 0.
             13 => None,
             2 if c == 2 => {
@@ -199,12 +200,12 @@ impl<F: Application> System<F> {
                 continue;
             }
             // `variable_has_maximum` gives `false` outside the types 11, 13, and 27, and `variable_has_minimum` gives
-            // `false` for the default of its switch, which holds the types 0, 1, 15, and 16. A circle has a minimum for
+            // `false` for the default of its switch, which holds the types 0, 1, 5, 15, and 16. A circle has a minimum for
             // its radius. A variable g node (type 13): slot 311 (`a_rho_variable`) is the base, and `use_t_nodes` is
             // false, thus the code goes to LABEL_24. The two bound tests then give `false`, because slot 287
             // (`t_value_g_node`, 0x270bf0) gives null.
             assert!(
-                matches!(kind.0, 0..=3 | 13 | 15 | 16),
+                matches!(kind.0, 0..=3 | 5 | 13 | 15 | 16),
                 "the variable bounds (0x75d750, 0x75cf20) of the type {} in jiggle_and_restart are not in the slice",
                 kind.0
             );
@@ -238,7 +239,8 @@ impl<F: Application> System<F> {
     ///    the numeric geometry changes the sign of the component 0, and the byte +52 of the record the sign of the
     ///    angle component. Then `canonical_modify` (slot 1984, [`Self::canonical_modify`]).
     /// 3. The linear accuracy (g2 +88) becomes min(Lg, E·S_o) for the regeneration of the members with active
-    ///    dependees (the types 4 to 6, not in the slice), and then gets its old value back.
+    ///    dependees (the types 4 to 6), and then gets its old value back
+    ///    ([`Self::regenerate_members_with_dependees`]).
     /// 4. For each row from the head of the list: the vtable offsets 640 and 352, and the offset 368. The offsets 640
     ///    and 352 are empty for each row class except the offset 352 of a parametric row (`update_variables`,
     ///    [`Self::parametric_update_variables`]). For a dimension row and a parametric row, the offset 368 is
@@ -247,7 +249,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of the types 4 to 6, and for the panics of [`Self::canonical_modify`] and of the dynamic root
+    /// For the panics of [`Self::canonical_modify`], [`Self::regenerate_members_with_dependees`], and of the dynamic root
     /// update.
     pub fn modify_geometries(&mut self, s: &mut Subdiagram, v: &[f64]) {
         s.modified = true;
@@ -289,10 +291,7 @@ impl<F: Application> System<F> {
                 r.reference = r.reference + Vec2::new(increments[0], increments[1]);
             }
         }
-        assert!(
-            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
-            "safe_regenerate in modify_geometries (0x761600) is not in the slice"
-        );
+        self.regenerate_members_with_dependees(s);
         for index in (0..s.rows.len()).rev() {
             if s.rows[index].parametric.is_some() {
                 self.parametric_update_variables(s, index, v);

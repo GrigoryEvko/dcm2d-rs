@@ -969,7 +969,7 @@ impl<F: Application> System<F> {
             // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse. A variable
             // (13) has no bound: slot 287 (`t_value_g_node`, 0x270bf0) gives null in the two functions.
             assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=3 | 13 | 15 | 16),
+                matches!(self.geometry(r.node).kind.0, 0..=3 | 5 | 13 | 15 | 16),
                 "the variable bounds of check_step (0x75deb0) are not in the slice"
             );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
@@ -989,7 +989,7 @@ impl<F: Application> System<F> {
         }
         for row in s.rows.iter().rev() {
             let limit = match &row.parametric {
-                Some(p) => self.parametric_check_step(s, p),
+                Some(p) => self.parametric_check_step(s, p, delta),
                 None => ROW_STEP_LIMIT,
             };
             scale = minsd(limit, scale);
@@ -1057,7 +1057,6 @@ impl<F: Application> System<F> {
     /// bound (`set_fixed(c, 4)` and `removed_components`, task N.3).
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
-        let _ = (delta, flag);
         assert!(
             skip || s
                 .g
@@ -1073,7 +1072,7 @@ impl<F: Application> System<F> {
         let mut again = false;
         for index in (0..s.rows.len()).rev() {
             let asks = if s.rows[index].parametric.is_some() {
-                self.parametric_post_iteration_check(s, index)
+                self.parametric_post_iteration_check(s, index, delta, flag)
             } else {
                 s.rows[index].singular.is_some() && self.singular_post_iteration_check(&s.rows[index])
             };

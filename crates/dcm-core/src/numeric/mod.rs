@@ -95,6 +95,7 @@ pub mod pre_solve;
 pub mod process;
 mod prune;
 mod rank;
+mod regenerate;
 mod resolvable;
 pub mod scale_row;
 pub mod scales;

@@ -819,18 +819,41 @@ impl<F: Application> System<F> {
         set_curvature_scale(r);
     }
 
-    /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(1).
+    /// `DCM2_subdiagram::n_freedoms(g)` (0xab7560): the freedoms of the node (+136). O(b) in the bonds of a node of
+    /// the types 4 to 6.
     ///
-    /// The node has no active dependees, the offset data at +120 is the base (slot 96 is false), and the node is not
-    /// a rigid copy (slot 2432, `rigid_copy_base`, 0x31d7c0, is 0).
+    /// 1. `g_has_active_dependees` ([`Self::g_has_active_dependees`]) gives 0: a regenerated parametric (the types 4
+    ///    to 6, a spline for example) with an active DEPENDENCE or OFFSET bond has no freedoms of its own. Measured
+    ///    with `gdb` in the generated CAD model of seed 7987: the record of the spline of `modify_geometries` has no
+    ///    component.
+    /// 2. Else +136. The offset data at +120 is the base (slot 96 is false), and the node is not a rigid copy (slot
+    ///    2432, `rigid_copy_base`, 0x31d7c0, is 0).
+    ///
+    /// The port has no subdiagram here: the steps of `g_has_active_dependees` after `active_dependees` give `true`
+    /// only for a split child of the original that is a member with active dependees, which the guard stops.
     ///
     /// # Panics
     ///
-    /// For a fixed-radius circle (type 12) with "use best code", which adds one freedom.
+    /// For a fixed-radius circle (type 12) with "use best code", which adds one freedom, and for a regenerated
+    /// parametric with no active dependees whose original has split children (`stack_children`, 0x607c40).
     #[must_use]
     pub fn n_freedoms(&self, g: Id<GNode>) -> usize {
+        let kind = self.geometry(g).kind.0;
+        if (4..=6).contains(&kind) {
+            if self.active_dependees(g) {
+                return 0;
+            }
+            assert!(
+                self.split_nodes
+                    .children
+                    .get(&self.split_original(g))
+                    .is_none_or(Vec::is_empty),
+                "the split children of g_has_active_dependees (stack_children, 0x607c40) in n_freedoms (0xab7560) are \
+                 not in the slice"
+            );
+        }
         assert!(
-            !(self.globals.use_best_code && self.geometry(g).kind.0 == 12),
+            !(self.globals.use_best_code && kind == 12),
             "n_freedoms (0xab7560) of a fixed-radius circle with \"use best code\" is not in the slice"
         );
         usize::try_from(self.g_nodes[g].freedoms).unwrap_or(0)
