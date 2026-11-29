@@ -20,7 +20,7 @@ use crate::branch;
 use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
-    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
+    EffectiveValue, RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
     equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle, r_node_residual,
     row_residual,
 };
@@ -28,6 +28,7 @@ use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::ConstraintKind;
 use crate::system::System;
 use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
@@ -35,6 +36,10 @@ use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
 /// The type bits of a circle (+28 of the geometry) that `write_residual` (0x719da0) tests for the radii of the target
 /// of an internal equal distance.
 const CIRCLE_TYPE_BITS: u32 = 0x404;
+
+/// The start value of the target v62 of each component in `write_residual` (0x719da0): the qword 0xba0fd0,
+/// −1.2345e66.
+const ROW_TARGET_START: f64 = f64::from_bits(0xcda7_71ce_78db_cd5f);
 
 /// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. `solve_constraints(check, rank,
 /// count)` (0x766e70) has an inline copy. The other value 215 needs option 17803, which `resolvable` stops at.
@@ -620,13 +625,19 @@ impl<F: Application> System<F> {
     /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a parametric row to its slot 304 (0x71b0d0,
     /// [`Self::parametric_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
-    /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
+    /// 156, with the circle root at +244, `row_effective_value`), because the circle root is a
+    /// minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
     /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
     ///
+    /// Measured with `gdb` in the generated CAD model of seed 344 (the stores at 0x719f54): the 12 residuals of the
+    /// renormalised d nodes (vtable 0xdbbea0) have the target 0x3ff90b410d07f01d and the residuals 0x3f80517b658a2480,
+    /// 0, 0xbf804fa881161680, 0x3cb0000000000000, and so on. The port gives the same bits.
+    ///
     /// # Panics
     ///
-    /// For a help-point root, the type 43 (`directed_vector`), and the type 7 with the bit 0x40 (`fa_residual`).
+    /// For the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and an internal equal
+    /// angle.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         if row.singular.is_some() {
             self.write_singular_residual(s, row, r);
@@ -681,14 +692,35 @@ impl<F: Application> System<F> {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else {
                 assert!(
-                    !self.loader_writes(d_id),
-                    "slot 156 of a renormalised d node in write_residual (0x719da0) comes with task B.5"
+                    !self.an_internal_equal_dimension(d_id),
+                    "the residual of an internal equal angle in write_residual (0x719da0) comes with task B.5"
                 );
-                let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
-                (measure, RowTarget::Effective(target))
+                (measure, RowTarget::Effective(self.row_effective_value(d_id, &v1, &v2)))
             };
             r[number] = row_residual(measure, target, s.scales.scales[0]);
         }
+    }
+
+    /// The target of one component of the dimension row of `d` in `write_residual` (0x719da0, the decompiled lines
+    /// 203 to 219): the type v58 and the value v62 that slot 156 (`effective_value(&v58, &v62, null, null)`) writes.
+    /// `v1` and `v2` are the values of the two ends. O(log n) in the renormalised d nodes.
+    ///
+    /// Before the call, the original writes v58 = 0 and v62 = −1.2345e66 for each component. A plain d node gives
+    /// `DCM2_d_node::effective_value` (0x403810, [`d_node_effective_value`]). A renormalised d node gives
+    /// [`System::renormalised_effective_written`]: if no member of its ring has the byte +320, the slot writes
+    /// nothing, and the two start values stay. Then the type 1 (ANGLE) gives `angle_in_range(v62)`
+    /// ([`RowTarget::resolve`]).
+    fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
+        let node = &self.d_nodes[d];
+        if !self.d_renormalised(d) {
+            let root = CircleRoot(node.circle_roots[1]);
+            return d_node_effective_value(&node.data, root, v1, v2, self.globals.resolutions.linear);
+        }
+        self.renormalised_effective_written(d).unwrap_or(EffectiveValue {
+            kind: ConstraintKind(0),
+            value: ROW_TARGET_START,
+            valid: false,
+        })
     }
 
     /// The residual of a dimension row of `d` with a help-point root (bit 6 of `circle_root(1)` set) and the byte +377
