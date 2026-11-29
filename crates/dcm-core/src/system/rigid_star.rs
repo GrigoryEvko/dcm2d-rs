@@ -621,6 +621,80 @@ impl<F: Application> System<F> {
     }
 }
 
+/// `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0): the switch on the type of `a` (an unsigned
+/// compare with 12). O(1).
+///
+/// - A point, a circle, or a fixed radius circle: with p the base point of the axis (slot 51), u its direction (slot
+///   52 with `(true, true)`), and the positions of `a` and `b` (slot 169, in this sequence): `L + L > |(b − p) * u +
+///   (a − p) * u|` (the cross products, `comisd` with `seta`).
+/// - A line: [`geometries_centre_symmetric_lines`].
+/// - An ellipse: with the centres of `b` and `a` (slot 55, in this sequence): `L + L > |r − c(b)|` with r the
+///   reflection of the centre of `a`.
+/// - The types 5 and 6: `true`. Each other type: `false`.
+#[must_use]
+pub fn geometries_centre_symmetric(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    linear: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    match a.kind.0 {
+        0 | 2 | 12 => {
+            let p = axis.line_base_point(view);
+            let u = axis.line_direction(view, true, true);
+            let first = (a.value(view) - p).cross(u);
+            let second = (b.value(view) - p).cross(u);
+            linear + linear > (second + first).abs()
+        }
+        1 => geometries_centre_symmetric_lines(a, b, axis, linear, view),
+        3 => {
+            let cb = b.ellipse_centre(view, true);
+            let reflected = gm_reflect(a.ellipse_centre(view, true), axis, view);
+            linear + linear > (reflected - cb).length().abs()
+        }
+        5 | 6 => true,
+        _ => false,
+    }
+}
+
+/// `DCM2_geometries_angle_symmetric(a, b, axis, A)` (0x5c17a0), with the bit of the type of `a` (an unsigned compare
+/// with 12). The direction u of the axis (slot 172 with `(1, 1)`) is the first read. `accuracy` is the linear accuracy
+/// of the g2 globals (+88). O(1).
+///
+/// - A point, a circle, or a fixed radius circle (the mask 0x1005): with the positions of `b` and `a` (slot 169, in
+///   this sequence) and v = a − b: `true` if the accuracy is more than |v| (`comisd` with `ja`). Else `A > |(v / |v|)
+///   % u|` (the scalar product, a division of each component).
+/// - The types 5 and 6 (the mask 0x60): `true`.
+/// - A line or an ellipse (the mask 0xA): [`geometries_angle_symmetric_lines`].
+/// - Each other type: `false`.
+#[must_use]
+pub fn geometries_angle_symmetric(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    angular: f64,
+    accuracy: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    match u32::try_from(a.kind.0).unwrap_or(u32::MAX) {
+        0 | 2 | 12 => {
+            let u = axis.direction(view);
+            let vb = b.value(view);
+            let v = a.value(view) - vb;
+            let length = v.length();
+            if accuracy > length {
+                return true;
+            }
+            let unit = d3u::geom::Vec2::new(v.x / length, v.y / length);
+            angular > unit.dot(u).abs()
+        }
+        5 | 6 => true,
+        1 | 3 => geometries_angle_symmetric_lines(a, b, axis, angular, view),
+        _ => false,
+    }
+}
+
 /// `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0) for a line `a` (the type 1). O(1).
 ///
 /// With v the direction of `b` (slot 172 with `(1, 1)`), q the base point of `b` (slot 51), and p the base point of

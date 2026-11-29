@@ -764,7 +764,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// At `DCM2_g_node::distanced_from` of two lines.
-    fn g_node_util_distanced(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+    pub(super) fn g_node_util_distanced(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
         let kind = |g: Id<GNode>| self.geometry(g).kind;
         if kind(a1) != GeometryKind::POINT && kind(a2) != GeometryKind::POINT {
             return false;

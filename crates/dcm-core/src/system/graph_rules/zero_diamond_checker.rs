@@ -51,6 +51,8 @@ enum Filter {
     DistanceNoEqual,
     /// `DCM2_pp_dimension_type<40>`: a SYMMETRY
     Symmetry,
+    /// `DCM2_pp_dimension_type<47>`: a `MIDSTAR_END`
+    MidstarEnd,
 }
 
 /// The state of one `DCM2_pp_distanced_checker` (constructor 0x3748b0).
@@ -68,6 +70,8 @@ pub(super) struct Checker {
     /// The results of `effectively_distanced_via_coi_lines` with no stack (the hash table +1080), by the smaller and
     /// the larger concentric class (+152) of the two ends
     coi_lines: HashMap<(i32, i32), i32>,
+    /// The `MIDSTAR_END` stacks (+1144) of the identity classes, from the top
+    midpoint_stacks: HashMap<i32, Vec<Id<Bond>>>,
 }
 
 impl<F: Application> System<F> {
@@ -96,6 +100,7 @@ impl<F: Application> System<F> {
             symmetry_stacks: HashMap::new(),
             fixed_sets: HashMap::new(),
             coi_lines: HashMap::new(),
+            midpoint_stacks: HashMap::new(),
         }
     }
 
@@ -174,12 +179,12 @@ impl<F: Application> System<F> {
     /// `zero_diamond_misc_case_11(a1, a2)` (the result 1), `effectively_distanced_via_coi_lines(a1, a2)`,
     /// `fixed_path_implies_pp_distance(a2, a1, a3, a4)`, `radius_implies_pp_distance(a2, a1)`, then
     /// [`Self::symmetry_implies_pp_distance`] with the SYMMETRIC count of the global data (+52),
-    /// `midpoint_implies_pp_distance` of (`a1`, `a2`) and of (`a2`, `a1`) with the count of the midpoint stars (+92),
-    /// and last `pattern_implies_pp_distance(a1, a2)`.
+    /// [`Self::midpoint_implies_pp_distance`] of `a1` and then of `a2` (each with `a1` and `a2`) with the count of the
+    /// midpoint stars (+92), and last `pattern_implies_pp_distance(a1, a2)`.
     ///
     /// # Panics
     ///
-    /// At `midpoint_implies_pp_distance`, and for the panics of the tests.
+    /// For the panics of the tests.
     fn implied_pp_distance_flagged(
         &self,
         c: &mut Checker,
@@ -198,13 +203,50 @@ impl<F: Application> System<F> {
                 return r;
             }
         }
-        if c.midstar_centres {
-            not_ported(
-                "DCM2_pp_distanced_checker::midpoint_implies_pp_distance in implied_pp_distance",
-                0x37_17e0,
-            );
+        if c.midstar_centres
+            && (self.midpoint_implies_pp_distance(c, a1, [a1, a2])
+                || self.midpoint_implies_pp_distance(c, a2, [a1, a2]))
+        {
+            return 1;
         }
         i32::from(self.pattern_implies_pp_distance(a1, a2))
+    }
+
+    /// `DCM2_pp_distanced_checker::midpoint_implies_pp_distance(g, a1, a2)` (0x3711a0, the part of 0x3717e0 after the
+    /// test of the count of the midpoint stars): `true` if a midpoint star of `g` has its centre in the identity class
+    /// of `a1` or of `a2`, and two of its three points are distanced. O(m·b²) for m midpoint stars of `g`.
+    ///
+    /// 1. The `MIDSTAR_END` stack of `g` (`store_all_active<DCM2_pp_dimension_type<47>>`, the cache +1144 by
+    ///    identity class), read from the top. Slot 28 of `g` at the entry has no effect.
+    /// 2. For each bond, the star S (slot 297 of its d node) and its centre M (the end of the third star d node, +544):
+    ///    if M has an identity class more than 0 that is the class of `a1` or of `a2`, the result is `true` if
+    ///    `DCM2_g_node_util::distanced` gives `true` for (gact, goth), (M, goth), or (gact, M), in this sequence.
+    /// 3. Else the result is `false`.
+    fn midpoint_implies_pp_distance(&self, c: &mut Checker, g: Id<GNode>, [a1, a2]: [Id<GNode>; 2]) -> bool {
+        let class = self.g_nodes[g].identity_class;
+        let stack = if class <= 0 {
+            self.checker_stack(g, Filter::MidstarEnd)
+        } else {
+            c.midpoint_stacks
+                .entry(class)
+                .or_insert_with(|| self.checker_stack(g, Filter::MidstarEnd))
+                .clone()
+        };
+        let class_of = |n: Id<GNode>| self.g_nodes[n].identity_class;
+        stack.into_iter().any(|h| {
+            let star = self
+                .star_of_d(self.bonds[h].d_node)
+                .expect("a MIDSTAR_END d node has its star (slot 297)");
+            let m = self.star_third_node(star);
+            let k = class_of(m);
+            if k <= 0 || (k != class_of(a1) && k != class_of(a2)) {
+                return false;
+            }
+            let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+            self.g_node_util_distanced(gact, goth)
+                || self.g_node_util_distanced(m, goth)
+                || self.g_node_util_distanced(gact, m)
+        })
     }
 
     /// `DCM2_pp_distanced_checker::symmetry_implies_pp_distance(a1, a2, a3, a4, nodes, flag, stack)` (0x376a40, the
@@ -373,6 +415,7 @@ impl<F: Application> System<F> {
                 Filter::Distance => distance,
                 Filter::DistanceNoEqual => distance && !self.an_internal_equal_dimension(d),
                 Filter::Symmetry => kind == ConstraintKind::SYMMETRY,
+                Filter::MidstarEnd => kind == ConstraintKind::MIDSTAR_END,
             };
             if taken && (class <= 0 || class != self.g_nodes[other].identity_class) {
                 stack.push(h);
