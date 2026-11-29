@@ -10,11 +10,19 @@
 use d3u::geom::Vec2;
 
 use crate::branch::jbe;
+use crate::construct::bond::BondGlobals;
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances, gm_near_point};
+use crate::measure::dimension_points::{
+    HelpVector, get_dimension_points_with_tolerances, gm_near_point, help_point_available,
+};
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::system::dynamic_root::dimension_root_changed;
+
+/// The bit 0x2000 of the flag word +120 of the dimension data (the byte +121, bit 0x20): `DCM2_dm_residual_distance`
+/// (0x395e70) keeps the root of the distance.
+const DATA_NO_ROOT_CHANGE: u32 = 0x2000;
 
 /// The type bits of the geometries with a radius: the circle (2) and the fixed-radius circle (12).
 const RADIUS_TYPE_BITS: u32 = 0x404;
@@ -362,9 +370,168 @@ pub fn dm_distance(
     view: &ViewContext,
     tol: PointTolerances,
 ) -> (bool, f64) {
+    let (ok, m, _) = dm_distance_with_side(g1, g2, data, root, correct, target, view, tol, None);
+    (ok, m)
+}
+
+/// [`dm_distance`] with the last two arguments of the original: `DCM2_dm_distance(&m, g1, g2, data, root, correct,
+/// target, null, null, &side, localising)` (0x395570). `localising` is `None` for a null `side` and the argument
+/// `false`. The result is the flag, m, and `side`. O(1).
+///
+/// `side` starts as `true`. The result 2 of the dimension points and the result 1 (LABEL_37) make it `false`. For the
+/// result 1 with `localising`, m is −|w2 − w1| for each type, and the near side of a COINCIDENT does not apply.
+///
+/// # Panics
+///
+/// For an ellipse with `localising` (the port of the ellipse path does not give `side`), and for the panics of
+/// [`dm_distance`].
+#[allow(clippy::too_many_arguments)]
+pub fn dm_distance_with_side(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    view: &ViewContext,
+    tol: PointTolerances,
+    localising: Option<bool>,
+) -> (bool, f64, bool) {
     if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
-        return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, view, tol.linear);
+        assert!(
+            localising.is_none(),
+            "the side flag of DCM2_dm_distance (0x395570) for an ellipse comes with task B.3"
+        );
+        let (ok, m) =
+            crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, view, tol.linear);
+        return (ok, m, true);
     }
+    dm_distance_points(
+        g1,
+        g2,
+        data,
+        root,
+        correct,
+        target,
+        view,
+        tol,
+        localising.unwrap_or(false),
+    )
+}
+
+/// The help-point distance of a residual: `DCM2_dm_residual_distance(&m, g1, g2, data, root, &side, localising)`
+/// (0x395e70). The result is the flag, m, and `side`. O(1).
+///
+/// 1. The test of the sides: g1 has a radius (the type bits 0x404) and g2 has two sides ([`gm_has_two_sides`]), or
+///    g2 has a radius and g1 has two sides. Else the result is `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0,
+///    null, null, &side, localising)` ([`dm_distance_with_side`]).
+/// 2. Else each end with a radius must have a help point in the data (`help_point_available`). If an end has none,
+///    the result is the same `DCM2_dm_distance`.
+/// 3. Else, if `DCM2_gm_is_outside_circle(g1, g2, h1, h2)` ([`gm_is_outside_circle`]) is false, the result is the
+///    same `DCM2_dm_distance`. The bit 0x2000 of the flag word +120 of the data, or a root that did not change
+///    (`DCM2_dimension_root_changed(g1, g2, data, 1)`), also gives that result.
+/// 4. Else the signs of the root (`DCM2_dm_circle_signs`) change: s1 for an end g1 with a radius, s2 for an end g2
+///    with a radius. `DCM2_dm_build_circle_root(!min, s1, s2, s3)` gives the root ρ′, with `min` the result of
+///    `DCM2_dm_is_min_dist_root(root)`. Then `DCM2_dm_distance` with ρ′. `side` becomes `false`, and a result `true`
+///    negates m.
+///
+/// The help objects of the original (the help parameter of an ellipse end, and the help points of the data for the
+/// ends with a radius) go only to `DCM2_gm_is_outside_circle`.
+///
+/// # Panics
+///
+/// For the panics of [`gm_is_outside_circle`], `dimension_root_changed`, and [`dm_distance_with_side`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_residual_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    globals: BondGlobals,
+    tol: PointTolerances,
+    localising: bool,
+) -> (bool, f64, bool) {
+    let view = &globals.view;
+    let plain = || dm_distance_with_side(g1, g2, data, root, false, 0.0, view, tol, Some(localising));
+    let sides = (has_radius(g1) && gm_has_two_sides(g2.kind)) || (has_radius(g2) && gm_has_two_sides(g1.kind));
+    let available = |g: &BondGeometry| !has_radius(g) || help_point_available(data, g.kind);
+    let outside = sides && available(g1) && available(g2) && gm_is_outside_circle(g1, g2, view, tol.linear);
+    if !outside {
+        return plain();
+    }
+    if data.flags & DATA_NO_ROOT_CHANGE != 0 || !dimension_root_changed(g1, g2, data, 1, globals) {
+        return plain();
+    }
+    let [mut s1, mut s2, s3] = CircleRoot(root).signs();
+    if has_radius(g1) {
+        s1 = -s1;
+    }
+    if has_radius(g2) {
+        s2 = -s2;
+    }
+    let changed = CircleRoot::build(!CircleRoot(root).is_minimum_distance(), s1, s2, s3);
+    let (ok, m, _) = dm_distance_with_side(g1, g2, data, changed.0, false, 0.0, view, tol, Some(localising));
+    (ok, if ok { -m } else { m }, false)
+}
+
+/// `DCM2_gm_is_outside_circle(g1, g2, h1, h2)` (0x5cf6b0): `true` if the other geometry is farther than r − L from
+/// the centre of the circle. The circle is g1 if g1 has a radius (the type bits 0x404), else g2. O(1).
+///
+/// With c the centre (slot 53) and r the radius (slot 54) of the circle, and L the linear resolution (+88 of the
+/// globals of g1):
+///
+/// - An other geometry with the alias 1 (a line): |p − c| > r − L, with p the projection of c onto the line
+///   (`DCM2_ln_projected_point`).
+/// - No geometry with a radius: `false`.
+/// - An other geometry with no radius and no alias 1 or 3: `false`.
+///
+/// # Panics
+///
+/// For an other geometry with the alias 3 (`DCM2_parametric_projected_point` from the help parameter, task B.3), and
+/// for an other geometry with a radius (`circle_turning_point` of the help points, task N.3).
+#[must_use]
+pub fn gm_is_outside_circle(g1: &BondGeometry, g2: &BondGeometry, view: &ViewContext, linear: f64) -> bool {
+    let (circle, other) = if has_radius(g1) {
+        (g1, g2)
+    } else if has_radius(g2) {
+        (g2, g1)
+    } else {
+        return false;
+    };
+    match other.kind.class_alias() {
+        GeometryKind::LINE => {
+            let r = circle.radius(view);
+            let c = circle.value(view);
+            let p = crate::system::compute::ln_projected_point(c, other, view);
+            (p - c).length() > r - linear
+        }
+        GeometryKind::ELLIPSE => {
+            panic!("DCM2_parametric_projected_point of DCM2_gm_is_outside_circle (0x5cf6b0) comes with task B.3")
+        }
+        _ => {
+            assert!(
+                !has_radius(other),
+                "circle_turning_point of DCM2_gm_is_outside_circle (0x5cf6b0) comes with task N.3"
+            );
+            false
+        }
+    }
+}
+
+/// The path of [`dm_distance_with_side`] for the geometries that are not an ellipse. O(1).
+#[allow(clippy::too_many_arguments)]
+fn dm_distance_points(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    view: &ViewContext,
+    tol: PointTolerances,
+    localising: bool,
+) -> (bool, f64, bool) {
     let lines = g1.kind == GeometryKind::LINE && g2.kind == GeometryKind::LINE;
     let no_help_points = !data.help_points[0] && !data.help_points[1];
     assert!(
@@ -372,11 +539,12 @@ pub fn dm_distance(
         "DCM2_m_1d of DCM2_dm_distance (0x395570) for the root 0 or two lines comes with task N.3"
     );
     if data.flags & DATA_HELP_POINTS != 0 {
-        return dm_distance_readout(g1, g2, data, root, view, tol);
+        let (ok, m) = dm_distance_readout(g1, g2, data, root, view, tol);
+        return (ok, m, true);
     }
     let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
     if correct && correct_dimension_points(g1, g2, data, root, target, &mut w1, &mut w2, view, tol) != 0 {
-        return (true, target);
+        return (true, target, true);
     }
     let plain = matches!(data.kind, ConstraintKind::COINCIDENT | ConstraintKind::TANGENT);
     let points = if plain {
@@ -386,16 +554,17 @@ pub fn dm_distance(
     };
     let (v1, v2) = (w1.vector(view.state, true), w2.vector(view.state, true));
     match points {
-        2 => (true, -(v2 - v1).length()),
-        3 => (true, (v2 - v1).length()),
+        2 => (true, -(v2 - v1).length(), false),
+        3 => (true, (v2 - v1).length(), true),
+        1 if localising => (true, -(v2 - v1).length(), false),
         1 => {
             assert!(
                 data.kind != ConstraintKind::COINCIDENT,
                 "the near side of a COINCIDENT in DCM2_dm_distance (0x395570) comes with task S.3"
             );
-            (true, -(v1 - v2).length())
+            (true, -(v1 - v2).length(), false)
         }
-        _ => (false, 0.0),
+        _ => (false, 0.0, true),
     }
 }
 
