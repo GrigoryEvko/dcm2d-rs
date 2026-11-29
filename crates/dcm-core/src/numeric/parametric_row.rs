@@ -276,8 +276,8 @@ impl<F: Application> System<F> {
     /// `DCM2_parametric_row::DCM2_parametric_row(first, d, list)` (0x6e02d0) without the row numbers: the fields of the
     /// row. O(1).
     ///
-    /// 1. The base `DCM2_dimension_row` calls `regenerate_if_necessary` (0x6df180) for the two ends. It acts only for a
-    ///    regenerated parametric (the types 4 to 6) with active dependees, which the port does not have.
+    /// 1. The base `DCM2_dimension_row` calls `regenerate_if_necessary` (0x6df180) for the two ends. `make_rows`
+    ///    calls it before this function (refer to [`Self::regenerate_if_necessary`]).
     /// 2. +96 and +97 become 0, +64 becomes 1, and +98 gets `zero_curvature_line_tangent` (0xac5db0).
     /// 3. `make_subdiagram_parameters` (0x6dac50): a help parameter for the first bond (+120) and one for its pair
     ///    ([`Self::make_subdiagram_parameter`]), each with the other as its partner (+16). Without +98, +64 gets one

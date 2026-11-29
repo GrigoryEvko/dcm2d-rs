@@ -1219,14 +1219,22 @@ impl<F: Application> System<F> {
     /// A distance that [`Self::pp_on_l_candidate`] accepts goes to [`Self::pp_on_l_row`], which can make the row a
     /// `DCM2_pp_on_l_row` and write the root of the d node.
     ///
+    /// Each row with a `DCM2_dimension_row` part (a dimension row, a minimum row, a parametric row, and a dependence
+    /// row) regenerates the ends of its d node first ([`Self::regenerate_if_necessary`]). The sentinel of
+    /// `process_for_resolve` (0xac7e40) and `process_for_compute` (0xac8e20) keeps the regenerated nodes of the call.
+    /// The pattern rows are not in the slice of the regenerate: their ends are not regenerated parametrics.
+    ///
     /// # Panics
     ///
-    /// For a scale factor row, and for the panics of the row tests.
+    /// For a scale factor row, and for the panics of the row tests and of the regenerate.
     fn make_rows(&mut self, s: &mut Subdiagram, compute: bool) {
         self.delete_rows(s);
         // Only the head of the list +336 (`min_row`, 0x6f2ef0) has a reader, thus the rows of an earlier pass go.
         s.min_rows.clear();
         let mut state = SingularRowState::default();
+        // The stack of the `DCM2_dimension_row_parametric_sentinel` of the process call (refer to
+        // `regenerate_row_ends`).
+        let mut regenerated = Vec::new();
         // The e records of a local subdiagram are in the v array with the d and r records.
         let mut next_equation = 0;
         for j in 0..s.v.len() {
@@ -1264,16 +1272,20 @@ impl<F: Application> System<F> {
             }
             if let Some(row) = state.dependence.take() {
                 // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
-                // into the list +344, not into +304. Thus m does not change.
+                // into the list +344, not into +304. Thus m does not change. The fields of the row do not read the
+                // geometries, thus the regenerate of its `DCM2_dimension_row` part can come after them.
                 s.v[j].set_nrows(1);
+                self.regenerate_row_ends(s, row.d, &mut regenerated);
                 s.dependence_rows.push(row);
                 continue;
             }
-            if let Some(parametric) = state.parametric.take() {
+            if let Some(d) = state.parametric.take() {
                 assert!(
                     !minimum,
                     "the parametric row of a minimum d node (d_node_row, 0xab1720) is not in the slice"
                 );
+                self.regenerate_row_ends(s, d, &mut regenerated);
+                let parametric = self.make_parametric_row(s, d);
                 // `DCM2_subdiagram::verify_row_numbers` (0xaad650) after the rows: refer to
                 // `parametric_verify_row_numbers`. The rows of the port are in the order of their first numbers.
                 let mut row = Self::parametric_matrix_row(s, j, parametric, s.m);
@@ -1291,6 +1303,9 @@ impl<F: Application> System<F> {
                     compute,
                     "the minimum row of process_for_resolve (0xac7e40) is not in the slice"
                 );
+                if let VNode::D(d) = s.v[j].node {
+                    self.regenerate_row_ends(s, d, &mut regenerated);
+                }
                 s.v[j].set_nrows(k);
                 let row = MatrixRow::of_record(j, &s.v[j], s.m);
                 s.min_rows.push(row);
@@ -1301,6 +1316,10 @@ impl<F: Application> System<F> {
                 VNode::D(d) if self.pp_on_l_candidate(d) => self.pp_on_l_row(s, j),
                 _ => None,
             };
+            // A `DCM2_pp_on_l_row` and a `DCM2_radius_row` have no `DCM2_dimension_row` part.
+            if let (VNode::D(d), None) = (s.v[j].node, &pp_on_l) {
+                self.regenerate_row_ends(s, d, &mut regenerated);
+            }
             s.v[j].set_nrows(k);
             let mut row = MatrixRow::of_record(j, &s.v[j], s.m);
             row.pp_on_l = pp_on_l;
@@ -1824,21 +1843,61 @@ impl<F: Application> System<F> {
     }
 
     /// LABEL_18 of `d_node_overdef_row` (0xac5090) for a d node with an alias parametric end: the row of
-    /// [`Self::special_parametric_row`], else a new `DCM2_parametric_row` ([`Self::make_parametric_row`]) in
-    /// `state`. The result is the number of rows (+64). O(1).
+    /// [`Self::special_parametric_row`], else a new `DCM2_parametric_row` of `d`, which `state` keeps for
+    /// `make_rows`. The count of the rows (+64) comes from the constructor ([`Self::make_parametric_row`]), thus the
+    /// result is 0 and `make_rows` reads the count of the row. O(1).
     ///
     /// # Panics
     ///
-    /// For the panics of the two functions.
+    /// For the panics of [`Self::special_parametric_row`].
     fn parametric_or_special_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> usize {
         assert!(
             !self.special_parametric_row(s, d),
             "the rows of special_parametric_row (0x458080) come with task N.3"
         );
-        let row = self.make_parametric_row(s, d);
-        let count = row.count;
-        state.parametric = Some(row);
-        count
+        state.parametric = Some(d);
+        0
+    }
+
+    /// The two calls of `DCM2_dimension_row::regenerate_if_necessary` (0x6df180) in the constructor of a
+    /// `DCM2_dimension_row` (0x6df420) of `d` and of each row class with that base: the g node of the first bond
+    /// (+120), then the g node of its pair. `regenerated` is the stack of the
+    /// `DCM2_dimension_row_parametric_sentinel` (0x6dc3e0) of `process_for_resolve` and `process_for_compute`, which
+    /// the global data (+304) holds during the call. O(1), plus the regenerations.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::regenerate_if_necessary`].
+    fn regenerate_row_ends(&mut self, s: &Subdiagram, d: Id<DNode>, regenerated: &mut Vec<Id<GNode>>) {
+        for g in self.d_ends(d) {
+            self.regenerate_if_necessary(s, g, regenerated);
+        }
+    }
+
+    /// `DCM2_dimension_row::regenerate_if_necessary(g)` (0x6df180). O(n) in the regenerated nodes, plus the
+    /// regenerations.
+    ///
+    /// The function acts only for a member (`contains(g, false, true)`) that is a regenerated parametric
+    /// (`a_regenerated_parametric(g, false)`) with active dependees, and that is not on the stack `regenerated`.
+    /// Then `safe_regenerate(g, true, flag, stack)` ([`Self::safe_regenerate`]) with a new `DCM2_auto_reset_flag` and
+    /// a local stack. `safe_regenerate` pushes each node that gets the flag, thus the local stack holds the flagged
+    /// nodes. Each of them, from the top of the local stack, goes onto the stack of its global data, which is
+    /// `regenerated` in the port.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::safe_regenerate`].
+    pub fn regenerate_if_necessary(&mut self, s: &Subdiagram, g: Id<GNode>, regenerated: &mut Vec<Id<GNode>>) {
+        if !super::node::contains_member(s, g)
+            || !self.a_regenerated_parametric(g, false)
+            || !self.active_dependees(g)
+            || regenerated.contains(&g)
+        {
+            return;
+        }
+        let mut flagged = Vec::new();
+        let _ = self.safe_regenerate(s, g, true, &mut flagged);
+        regenerated.extend(flagged.into_iter().rev());
     }
 
     /// `DCM2_d_node::system(false)` (slot 129, 0x3fe2b0): `true` if the list of the d node (+8) is not the dimension
