@@ -19,10 +19,10 @@
 //! | `DCM2_prune_equal_distance_case_1` (0x8728f0) | each line with two COINCIDENT bonds or more | 1332 prunes (108 `comsol`), 1667 prunes and 28 reads (73 `cad`) | [`System::ed_case_1`] |
 //! | `DCM2_prune_equal_distance_case_29` (0x88f4f0) | each circle | 213 reads (27 `cad`) | [`System::ed_case_29`] |
 //! | `DCM2_prune_equal_distance_case_p87` (0x8b2cd0) | each point of the last walk | 865 reads (89 `cad`) | [`System::ed_case_p87`] |
-//! | `DCM2_prune_equal_distance_case_13` (0x8772e0) | each internal distance of `system_dimension_list` | 110 reads (5 `cad`: 8486, 17003, 18224, 18654, 19122) | none |
-//! | `DCM2_prune_equal_distance_case_14` (0x881a50) | the same | 92 reads in `trace_poly` (8 `cad`) | none |
-//! | `DCM2_prune_equal_distance_case_p96` (0x8b2e90) | each point | 20 reads (3 `cad`) | none |
-//! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | none |
+//! | `DCM2_prune_equal_distance_case_13` (0x8772e0) | each internal distance of `system_dimension_list` | 110 reads (5 `cad`: 8486, 17003, 18224, 18654, 19122) | [`System::ed_case_13`] |
+//! | `DCM2_prune_equal_distance_case_14` (0x881a50) | the same | 92 reads in `trace_poly` (8 `cad`) | [`System::ed_case_14`], a stop at `trace_poly` |
+//! | `DCM2_prune_equal_distance_case_p96` (0x8b2e90) | each point | 20 reads (3 `cad`) | [`System::ed_case_p96`] |
+//! | `DCM2_prune_equal_distances_between_parallel_lines` (0x87eae0) | each equal size | 2 prunes (`cad` 11569) | [`System::ed_between_parallel_lines`], a stop after the collection |
 //!
 //! The rules that no measured model reaches with a change or a read, in the sequence of the function (the ported
 //! rules and the rules of the table are in the list also):
@@ -122,7 +122,9 @@ impl<F: Application> System<F> {
                 continue;
             }
             let kind = self.geometry(g).kind;
-            if kind == GeometryKind::LINE {
+            if kind == GeometryKind::POINT {
+                sum += self.ed_case_p96(g);
+            } else if kind == GeometryKind::LINE {
                 let stack = self.active_stack(g, ConstraintKind::COINCIDENT);
                 if stack.len() > 1 {
                     sum += self.ed_case_1(g, &stack);
@@ -139,6 +141,17 @@ impl<F: Application> System<F> {
                 self.flag_active_identicals(g, &mut flagged);
             }
         }
+        let system = self.partitions[p].system_dimensions;
+        let mut d_flagged = HashSet::new();
+        for d in nodes_of(&self.d_nodes, &self.d_lists, system) {
+            if !self.an_internal_equal_distance(d) || self.bonds[self.d_nodes[d].bonds[0]].passive {
+                continue;
+            }
+            sum += self.ed_case_13(d);
+            if !d_flagged.contains(&d) {
+                sum += self.ed_case_14(d, &mut d_flagged);
+            }
+        }
         let mut flagged = HashSet::new();
         for &g in &unknown {
             if self.geometry(g).kind != GeometryKind::POINT || flagged.contains(&g) {
@@ -146,6 +159,16 @@ impl<F: Application> System<F> {
             }
             self.flag_active_identicals(g, &mut flagged);
             sum += self.ed_case_p87(g);
+        }
+        let mut flagged = HashSet::new();
+        for &g in &unknown {
+            if flagged.contains(&g) {
+                continue;
+            }
+            self.flag_active_identicals(g, &mut flagged);
+            if self.g_nodes[g].equal_size.is_some() {
+                sum += self.ed_between_parallel_lines(g);
+            }
         }
         sum > 0
     }
@@ -224,7 +247,7 @@ impl<F: Application> System<F> {
     /// `DCM2_geometry::parallel(b)` (0x5c16c0) of the geometries of the g nodes `a` and `b`: the direction of `b`
     /// (slot 172) and then of `a`, and `true` if the angular resolution is more than the absolute value of their cross
     /// product (`comisd` with `seta`, thus `false` for a NaN). O(1), plus the reads of a part child.
-    fn geometry_parallel(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+    pub(super) fn geometry_parallel(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
         let view = self.bond_globals().view;
         let v = self.bond_geometry(b).direction(&view);
         let u = self.bond_geometry(a).direction(&view);
