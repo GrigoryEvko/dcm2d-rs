@@ -740,21 +740,28 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0) for a node with no split child: the status 5. Then the r node
-    /// of `drag_radius(drag_radius_type(type))`: with no r node, or with an r node whose radius bond is on the node
-    /// itself, the function stops. O(b), as [`Self::drag_radius`].
+    /// `DCM2_g_node::reset_drag_status(type)` (0x4314c0). O(n·b) in the nodes of the walk, as [`Self::drag_radius`].
     ///
-    /// # Panics
-    ///
-    /// For an r node whose radius bond is on a different node: the loop of the original on that node comes with task
-    /// K.5. Also where [`Self::drag_radius`] panics.
+    /// The node gets the status 5, and each split child (`DCM2_g_node::child(i)`, from the index 0 until the null
+    /// child) gets `reset_drag_status(type)`. Then the r node of `drag_radius(drag_radius_type(type))`: with no r node,
+    /// or with an r node whose radius bond is on the node itself, the function stops. Else the owner of the radius bond
+    /// becomes the node, and the loop starts again.
     pub fn reset_drag_status(&mut self, g: Id<GNode>, kind: i32) {
-        self.set_drag_status(g, DRAG_RESET);
-        if let Some(r) = self.drag_radius(g, drag_radius_type(kind)) {
-            assert!(
-                self.radius_bonds[self.r_nodes[r].bond].g_node == g,
-                "the loop of reset_drag_status (0x4314c0) on a different node comes with task K.5"
-            );
+        let mut this = g;
+        loop {
+            self.set_drag_status(this, DRAG_RESET);
+            let children = self.split_nodes.children.get(&this).cloned().unwrap_or_default();
+            for child in children {
+                self.reset_drag_status(child, kind);
+            }
+            let Some(r) = self.drag_radius(this, drag_radius_type(kind)) else {
+                return;
+            };
+            let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
+            if owner == this {
+                return;
+            }
+            this = owner;
         }
     }
 }

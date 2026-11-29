@@ -21,7 +21,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `star` is not a star g node.
-    fn star_data_of(&self, star: Id<GNode>) -> &super::StarData {
+    pub(crate) fn star_data_of(&self, star: Id<GNode>) -> &super::StarData {
         self.g_nodes[star]
             .star
             .as_deref()
@@ -30,7 +30,7 @@ impl<F: Application> System<F> {
 
     /// The g node of the first bond of the star d node `i` of a star (+528, +536, or +544, then +120, +8, and
     /// +24). O(1).
-    fn star_end(&self, star: Id<GNode>, i: usize) -> Id<GNode> {
+    pub(crate) fn star_end(&self, star: Id<GNode>, i: usize) -> Id<GNode> {
         let d = self.star_data_of(star).d_nodes[i].expect("a star g node has three star d nodes");
         self.bonds[self.d_nodes[d].bonds[0]].g_node
     }

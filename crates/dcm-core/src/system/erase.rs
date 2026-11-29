@@ -417,8 +417,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. `DCM2_g_node::on_radius_erase(g, r)` (0x5e54e0) for the g node of the constraint (+240): it removes the node
     ///    from the list of application v nodes.
-    /// 2. Slot 21 of the radius bond (+120): `DCM2_ap_node::erase` (0x61e1e0). A radius bond of the port is always
-    ///    active, thus the two counts (+16 and +20) of its list decrease. Then the bond leaves its list.
+    /// 2. Slot 21 of the radius bond (+120): `DCM2_ap_node::erase` (0x61e1e0). The active count (+16) of its list
+    ///    decreases for an active bond (+52 is 0), and the count +20 always. Then the bond leaves its list.
     /// 3. `DCM2_high_frustum_wrapper::erased_node` (0x61d940) sends `erased_node(2, r, ar)` if the node is in the radius
     ///    list of its partition (+160 or +168) and the bit 0x2 of the byte +233 is 0.
     /// 4. `DCM2_v_node::erase` (0xb865d0) and `DCM2_node::erase`: the node leaves its list.
@@ -429,8 +429,11 @@ impl<F: Application> System<F> {
         remove_first(&mut self.g_nodes[g].app_r_nodes, &r);
         // The radius bond can be on a position child (`split_position`): the counts are the counts of its list.
         let owner = self.radius_bonds[h].g_node;
+        let passive = self.radius_bonds[h].passive;
         let counts = &mut self.g_nodes[owner].radius_bond_counts.0;
-        counts[0] -= 1;
+        if !passive {
+            counts[0] -= 1;
+        }
         counts[1] -= 1;
         move_to_list(&mut self.radius_bonds, &mut self.radius_bond_lists, h, None, None);
         self.radius_bonds.remove(h).expect("a live radius bond");
