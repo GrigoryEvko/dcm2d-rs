@@ -536,14 +536,16 @@ pub fn row_residual(measure: f64, target: RowTarget, angle_scale: f64) -> f64 {
 
 /// Return the measure of an r node for a circle: `DCM2_dm_measured_radius(T, double *m, g)` (0x38a9a0).
 ///
-/// RADIUS (3) gives the radius of a circle. The other types of the original (10, 11, 27, 35, and the scale
-/// factor) need an ellipse, a pattern, or a conic. This function gives `None` for them and for a point or a line.
+/// RADIUS (3) gives the radius of a circle (slot 54). MAJOR_RADIUS (10) and MINOR_RADIUS (11) give the radii of an
+/// ellipse (the slots 57 and 58 with `true`, the radii in the present view). The other types of the original (27, 35,
+/// and the scale factor) need a pattern or a conic. This function gives `None` for them and for a point or a line.
 #[must_use]
 pub fn measured_radius(kind: ConstraintKind, g: &GeometryValue) -> Option<f64> {
-    if kind == ConstraintKind::RADIUS {
-        radius(g)
-    } else {
-        None
+    match (kind, g) {
+        (ConstraintKind::RADIUS, _) => radius(g),
+        (ConstraintKind::MAJOR_RADIUS, GeometryValue::Ellipse { major_radius, .. }) => Some(*major_radius),
+        (ConstraintKind::MINOR_RADIUS, GeometryValue::Ellipse { minor_radius, .. }) => Some(*minor_radius),
+        _ => None,
     }
 }
 
@@ -903,6 +905,15 @@ mod tests {
         let c = circle(0.0, 0.0, 2.5);
         assert_eq!(measured_radius(C::RADIUS, &c), Some(2.5));
         assert_eq!(measured_radius(C::RADIUS, &point(0.0, 0.0)), None);
+        let e = GeometryValue::Ellipse {
+            centre: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 1.5,
+            minor_radius: 1.0,
+        };
+        assert_eq!(measured_radius(C::MAJOR_RADIUS, &e), Some(1.5));
+        assert_eq!(measured_radius(C::MINOR_RADIUS, &e), Some(1.0));
+        assert_eq!(measured_radius(C::MAJOR_RADIUS, &c), None);
         assert_eq!(r_node_residual(C::RADIUS, Some(2.5), 2.0, false, 9.0), 0.5);
         assert_eq!(r_node_residual(C::RADIUS, None, 2.0, false, 9.0), 0.0);
         // A type with no measure keeps the start value.

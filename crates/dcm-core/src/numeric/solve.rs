@@ -842,7 +842,7 @@ impl<F: Application> System<F> {
                 // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step.
                 if step < 0.0 {
                     if let Some((value, minimum)) = self.variable_has_minimum(r.node, c) {
-                        let restriction = self.variable_restriction(value, step, minimum, flag);
+                        let restriction = self.variable_restriction(value, step, minimum, r.node, flag);
                         scale = minsd(restriction, scale);
                     }
                 }
@@ -871,29 +871,30 @@ impl<F: Application> System<F> {
     /// (the flag of `variable_has_minimum`, which a circle radius sets). The result is the largest factor of a
     /// negative step δ. O(1).
     ///
-    /// With `flag`, `v = value + δ`. If `(L + L) · 1.01 ≤ v`, the result is 1.0. Else, if `1.01 · 10L ≤ value`,
-    /// the result is `((10L − value) · 0.8) / δ`. Else it is `(L + L − value) / δ`. The `minimum` goes only into the
-    /// path without `flag`.
-    ///
-    /// # Panics
-    ///
-    /// Without `flag`: the path of a circle that can have a zero radius (slot 472, `allow_zero_radius`) is not in
-    /// the slice.
+    /// `v = value + δ`. Without `flag`, a circle (the types 2 and 12) that can have a zero radius (slot 472,
+    /// [`Self::allow_zero_radius`], asked only in this case) with the linear accuracy a (g2 globals +88) more than
+    /// `|v|` (`comisd` with `ja` at 0x75dd78, thus a NaN goes on) gives `(a − value) / δ` (LABEL_8). Else the
+    /// result is 1.0 unless `(L + L) · 1.01 > v` (`ja` at 0x75dca6, thus a NaN gives 1.0). Then, if `1.01 · 10L ≤
+    /// value` (`jbe` at 0x75dd98, also for a NaN), the result is `((10L − value) · 0.8) / δ`. Else it is `(L + L −
+    /// value) / δ`. The `minimum` goes only into the path without `bounded`, which a circle and an ellipse do not
+    /// take.
     #[must_use]
-    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, flag: bool) -> f64 {
+    pub fn variable_restriction(&self, value: f64, delta: f64, minimum: f64, g: Id<GNode>, flag: bool) -> f64 {
         let _ = minimum;
-        assert!(
-            flag,
-            "variable_restriction (0x75dc60) without the flag (allow_zero_radius) is not in the slice"
-        );
         let l = self.globals.resolutions.linear;
         let twice = l + l;
         let v = value + delta;
-        if twice * 1.01 <= v {
+        if !flag && matches!(self.geometry(g).kind.0, 2 | 12) && self.allow_zero_radius(g) {
+            let accuracy = self.globals.linear_accuracy;
+            if accuracy > v.abs() {
+                return (accuracy - value) / delta;
+            }
+        }
+        if branch::jbe(twice * 1.01, v) {
             return 1.0;
         }
         let ten = l * 10.0;
-        if 1.01 * ten <= value {
+        if branch::jbe(1.01 * ten, value) {
             (ten - value) * 0.8 / delta
         } else {
             (twice - value) / delta

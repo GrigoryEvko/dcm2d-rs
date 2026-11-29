@@ -350,7 +350,8 @@ impl<F: Application> System<F> {
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
     /// 7. `update_number_size` (0xabd160) acts only for the last commands 4 and 7. The angle scale of each member with
-    ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272 gives 0 unknowns.
+    ///    an angle unknown comes from the angle array. Slot 432 of each row gives 1, and slot 272
+    ///    ([`Self::allocate_row_variables`]) gives the unknowns of the help parameters of a parametric row.
     /// 8. The scale row is not necessary if the scaling freedom is fixed, if m ≥ n, or if
     ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
     ///    `initialise_variables` (0x75ee70) calls the vtable offset 2072 of each member, which is empty: 0x5e8270 for
@@ -454,6 +455,10 @@ impl<F: Application> System<F> {
                 r.angle_scale = angle_scales[column];
             }
         }
+        // Decompiled lines 736 thru 780: slot 432 of each row gives 1, and slot 272 (`allocate_variables`) of each row
+        // gives the help parameters of a parametric row their unknowns after the unknowns of the members. The list
+        // +320 is empty.
+        Self::allocate_row_variables(s);
         if !scaling_fixed && s.m < s.n && self.scale_row_allowed(s) {
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
         }
@@ -1219,7 +1224,10 @@ impl<F: Application> System<F> {
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
             // LABEL_4 then goes to `d_node_row`, which is not in the slice for the type 4.
-            4 | 5 => self.make_angle_constraint_row(s, d).then(|| self.d_node_row(d)),
+            4 | 5 => self
+                .make_angle_constraint_row(s, d)
+                .then(|| self.d_node_row(s, d))
+                .flatten(),
             6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(
@@ -1236,7 +1244,7 @@ impl<F: Application> System<F> {
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
                 );
-                Some(self.d_node_row(d))
+                self.d_node_row(s, d)
             }
             12 if circle(g1) && circle(g2) => None,
             44 | 45 => None,
@@ -1271,7 +1279,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::d_node_row(d, first, flag, flag)` (0xab1720) for the slice: the number of rows of a
-    /// `DCM2_dimension_row`, that is `n_constraints` (+248). O(1).
+    /// `DCM2_dimension_row`, that is `n_constraints` (+248), or `None` for no row. O(1).
     ///
     /// If slot 976 (`is_a_minimum`) gives `true` and the d node has a row list, the row is a `DCM2_dimension_row`
     /// with `n_constraints` rows (decompiled lines 110 to 128), thus the count is the same. Else the bit 4 of +296 is
@@ -1282,77 +1290,301 @@ impl<F: Application> System<F> {
     /// `angular_tangent_required` and the default case (the angle, the concentric, the parallel, the perpendicular)
     /// make a dimension row.
     ///
+    /// An equal radius (case 12) without "use best code" (manager globals +19) goes to LABEL_15, a dimension row. With
+    /// the byte, two circle records whose radius components (2) have the two fixed types give no row, and the other
+    /// records give a dimension row. The types 30, 60, 64, 66, and 81 give no row. The types that the switch does not
+    /// name (the default case, LABEL_15) make a dimension row.
+    ///
     /// # Panics
     ///
-    /// For a type other than a distance, an angle, a concentric, a parallel, a perpendicular, a coincident, and a
-    /// tangent.
-    fn d_node_row(&self, d: Id<DNode>) -> usize {
+    /// For the types of the switch with a row of a different class: the dependence (15), the curve length (25), the
+    /// symmetries (40 and 41), the pattern (42), the parameter rows (46 to 59), the ERT (65), the t value (71), the
+    /// equal t (72), and the ted rows (73 to 77, 80).
+    fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let node = &self.d_nodes[d];
-        assert!(
-            matches!(node.kind.0, 0 | 1 | 2 | 4 | 5 | 6 | 7),
-            "d_node_row (0xab1720) of the type {} is not in the slice",
-            node.kind.0
-        );
-        usize::try_from(node.rows).unwrap_or(0)
+        let rows = usize::try_from(node.rows).unwrap_or(0);
+        if self.is_a_minimum(d) {
+            return Some(rows);
+        }
+        match node.kind.0 {
+            30 | 60 | 64 | 66 | 81 => None,
+            12 if self.globals.use_best_code => {
+                let [g1, g2] = self.d_ends(d);
+                let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
+                let circle = |r: &NumericG| matches!(self.geometry(r.node).kind.0, 2 | 12);
+                let fixed = |r: &NumericG| super::scaling::fixed_type(r, 2) != 0;
+                (!(circle(r1) && circle(r2) && fixed(r1) && fixed(r2))).then_some(rows)
+            }
+            15 | 25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
+                panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
+            }
+            _ => Some(rows),
+        }
     }
 
     /// `DCM2_subdiagram::allocate_equivalence_bond(d, first)` (0xab0950) for the slice. O(1).
     ///
-    /// A set end makes a dimension row with `n_constraints` rows. The offset data (slot 96) and `equal_size` (slot
-    /// 2128) of a plain g node give false (the two slots are `xor eax, eax`). If the component 0 of the two records has the same column, the
-    /// concentric needs no row, unless the two ends are circles: then the coincident bit and the radii decide.
+    /// 1. A set end (the type bits 0x4000380) makes a dimension row with `n_constraints` rows. The offset data (slot
+    ///    96 of +120) of a plain g node gives false (the slot is `xor eax, eax`).
+    /// 2. Two equal size nodes (slot 2128) whose components 0 have different columns make a
+    ///    `DCM2_equal_size_identity_row` (vtable 0xdf65e0) with one row.
+    /// 3. A record with no components gives no row.
+    /// 4. If the components 0 of the two records have the same column, only two circles (the types 2 and 12, one of
+    ///    them of the type 2) with the bit 1 of +296 can get a row: a `DCM2_equal_radius_row` (decompiled LABEL_45),
+    ///    if a radius component (2) is free. Two records of 3 components with one radius column give no row.
+    /// 5. Else the row is a dimension row with k rows: k is the first component c below `n_constraints` that the two
+    ///    records have with the same column, or `n_constraints` (decompiled lines 162 to 182).
     ///
     /// # Panics
     ///
-    /// For two circles with one column, and for two different columns (decompiled lines 119 to 182).
+    /// For the `DCM2_equal_size_identity_row` and the `DCM2_equal_radius_row`.
     fn allocate_equivalence_bond(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
         let [g1, g2] = self.d_ends(d);
         let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
+        let n = usize::try_from(self.d_nodes[d].rows).unwrap_or(0);
         if (self.geometry(r1.node).type_bit | self.geometry(r2.node).type_bit) & SET_TYPE_BITS != 0 {
-            return Some(self.d_node_row(d));
+            return Some(n);
         }
         assert!(
-            r1.columns[0] == r2.columns[0],
-            "allocate_equivalence_bond (0xab0950) of two different columns is not in the slice"
+            !(self.g_nodes[r1.node].equal_size.is_some()
+                && self.g_nodes[r2.node].equal_size.is_some()
+                && r1.columns.first() != r2.columns.first()),
+            "the DCM2_equal_size_identity_row of allocate_equivalence_bond (0xab0950) is not in the slice"
         );
-        let circle = |r: &NumericG| matches!(self.geometry(r.node).kind.0, 2 | 12);
+        let (Some(&c1), Some(&c2)) = (r1.columns.first(), r2.columns.first()) else {
+            return None;
+        };
+        if c1 != c2 {
+            let k = (0..n)
+                .find(|&c| c < r1.columns.len() && c < r2.columns.len() && r1.columns[c] == r2.columns[c])
+                .unwrap_or(n);
+            return Some(k);
+        }
+        let (t1, t2) = (self.geometry(r1.node).kind.0, self.geometry(r2.node).kind.0);
+        if !matches!(t1, 2 | 12) || !matches!(t2, 2 | 12) {
+            return None;
+        }
+        if self.d_nodes[d].flags & 1 == 0 || (t1 != 2 && t2 != 2) {
+            return None;
+        }
+        let fixed = |r: &NumericG| super::scaling::fixed_type(r, 2) != 0;
+        let three = |r: &NumericG| r.columns.len() == 3;
+        let equal_radius_row = if three(r1) && three(r2) {
+            r1.columns[2] != r2.columns[2] && (!fixed(r1) || !fixed(r2))
+        } else {
+            (three(r1) && !fixed(r1)) || (three(r2) && !fixed(r2))
+        };
         assert!(
-            !(circle(r1) && circle(r2)),
-            "the equal radius row of allocate_equivalence_bond (0xab0950) is not in the slice"
+            !equal_radius_row,
+            "the DCM2_equal_radius_row of allocate_equivalence_bond (0xab0950) is not in the slice"
         );
         None
     }
 
-    /// The tests of `DCM2_subdiagram::d_node_compute_row(d, first, flag, flag)` (0xac5630) before `d_node_row`, for
-    /// the slice. O(1).
+    /// `DCM2_subdiagram::d_node_compute_row(d, first, flag, flag)` (0xac5630): the number of rows of the row of `d`,
+    /// or `None` for no row. O(b²) in the bonds of the ends (the singular tangent test).
     ///
-    /// For the three types of the slice, the tests are those of [`Self::d_node_overdef_row`]. A distance (case 0)
-    /// with the bit 4 of +296 makes an offset row, else it goes to `check_zero_pp_dist_row`. A coincident (case 6)
-    /// with the bit 1 or 4 of +296 makes an equivalence bond, else it goes to `check_singular_tangent_row`. An angle
-    /// (the default case) goes to the test of the alias parametrics, then to `d_node_row`. A PARALLEL or a
-    /// PERPENDICULAR (the cases 4 and 5) gets a row only if [`Self::compute_angle_constraint_row`] gives `true`.
+    /// The switch on the type (+236) of the d node:
+    ///
+    /// - 0, a distance: the bit 4 of +296 makes a `DCM2_offset_row`. Else [`Self::check_zero_pp_dist_row`], then
+    ///   LABEL_10.
+    /// - 2, a concentric: [`Self::allocate_equivalence_bond`], unless an end is a conic (`confocal_not_concentric`,
+    ///   0x408500). Then LABEL_10.
+    /// - 4 and 5, a PARALLEL and a PERPENDICULAR: a row only if [`Self::compute_angle_constraint_row`] gives `true`.
+    ///   Then `d_node_row` (LABEL_28).
+    /// - 6, a coincident: the bit values 1 and 4 of +296 make an equivalence bond. Else a point end goes to
+    ///   `check_singular_tangent_row` with the bond of the point. Then LABEL_10.
+    /// - 7, a tangent: two set records with two alias parametric ends make a set tangent row. Else
+    ///   `angular_tangent_required` (0xaaad80) makes a `DCM2_angular_tangent_row`. Else
+    ///   `check_singular_tangent_row` and `check_scalable_set_tangent_row` (0x97b860) with the first bond (+120). Then
+    ///   LABEL_10.
+    /// - 12, an equal radius: two circle records whose `offset_1_component` (0xab44d0) is the same component c give no
+    ///   row if the two components c are fixed, or if they have the same column. Then LABEL_10.
+    /// - 40, 41, and 71 go to `d_node_row`. 44 and 45 (the equal major and minor radii) of two ellipse records give no
+    ///   row. 60 and 81 give no row. The other types go to LABEL_10.
+    ///
+    /// LABEL_10: a d node with the effective type DISTANCE (slot 155 is 0), without the bit 4 of +296, and with an
+    /// alias parametric end gets `special_parametric_row` (0x458080) or a `DCM2_parametric_row`. Else `d_node_row`.
+    ///
+    /// LABEL_13 moves a row with `occ_row` (slot 59) to the occurrence rows (+312). `DCM2_dimension_row::occ_row`
+    /// (0x6d2ed0) is true only if the largest status of the v record is 0, and the base slot (0x6cf240) gives false.
+    /// `make_rows` makes rows only for `required` records (the largest status is 2 or 3), thus no row moves.
     ///
     /// # Panics
     ///
-    /// For a circle end (the compute rows of a circle are not in the slice), and for the panics of
-    /// [`Self::d_node_overdef_row`].
+    /// For the rows of other classes: the offset row of a distance, the set tangent row, the angular tangent row, the
+    /// scalable set tangent row, the normal row (18), the rows of the types 49 to 59 and 73 to 80 with their tests,
+    /// and for the panics of the steps.
     fn d_node_compute_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
-        // The cases 4 and 5 (decompiled line 92): `make_angle_constraint_row(d, false)`, then LABEL_28 (`d_node_row`).
-        // They come before the circle test, because the PARALLEL of a pattern and a line has an end of the type 16.
-        if matches!(self.d_nodes[d].kind.0, 4 | 5) {
-            return self.compute_angle_constraint_row(s, d).then(|| self.d_node_row(d));
+        let node = &self.d_nodes[d];
+        let [g1, g2] = self.d_ends(d);
+        let [r1, r2] = [g1, g2].map(|g| s.record(self.use_numericg(s, g)));
+        let (t1, t2) = (self.geometry(r1.node).kind.0, self.geometry(r2.node).kind.0);
+        match node.kind.0 {
+            0 => {
+                assert!(
+                    node.flags & 4 == 0,
+                    "the DCM2_offset_row of a DISTANCE with the bit value 4 of +296 (d_node_compute_row, 0xac5630) is \
+                     not in the slice"
+                );
+                if let Some(k) = self.check_zero_pp_dist_row(s, d) {
+                    return Some(k);
+                }
+            }
+            2 => {
+                let conic = |g: Id<GNode>| self.geometry(g).kind.0 == 6;
+                if !(conic(g1) || conic(g2)) {
+                    return self.allocate_equivalence_bond(s, d);
+                }
+            }
+            4 | 5 => {
+                return if self.compute_angle_constraint_row(s, d) {
+                    self.d_node_row(s, d)
+                } else {
+                    None
+                };
+            }
+            6 => {
+                if node.flags & 5 != 0 {
+                    return self.allocate_equivalence_bond(s, d);
+                }
+                let first = node.bonds[0];
+                let h = if self.geometry(g1).kind == GeometryKind::POINT {
+                    Some(first)
+                } else if self.geometry(g2).kind == GeometryKind::POINT {
+                    self.bonds[first].pair
+                } else {
+                    None
+                };
+                if let Some(h) = h
+                    && self.singular_tangent_check(s, h, state)
+                {
+                    return Some(1);
+                }
+            }
+            7 => {
+                let set = |r: &NumericG| self.geometry(r.node).type_bit & SET_TYPE_BITS != 0;
+                assert!(
+                    !(set(r1) && set(r2) && self.an_alias_parametric(g1) && self.an_alias_parametric(g2)),
+                    "the DCM2_set_tangent_row of d_node_compute_row (0xac5630) is not in the slice"
+                );
+                assert!(
+                    !self.angular_tangent_required(d),
+                    "the DCM2_angular_tangent_row of d_node_compute_row (0xac5630) is not in the slice"
+                );
+                if self.check_singular_tangent_row(s, d, state) {
+                    return Some(1);
+                }
+                self.check_scalable_set_tangent_row(s, self.d_nodes[d].bonds[0]);
+            }
+            12 => {
+                let circle = |t: i32| matches!(t, 2 | 12);
+                if circle(t1) && circle(t2) {
+                    let c = self.subdiagram_offset_1_component(r1.node);
+                    if let Ok(k) = usize::try_from(c)
+                        && c == self.subdiagram_offset_1_component(r2.node)
+                    {
+                        let fixed = |r: &NumericG| super::scaling::fixed_type(r, k) != 0;
+                        if (fixed(r1) && fixed(r2)) || r1.columns.get(k) == r2.columns.get(k) {
+                            return None;
+                        }
+                    }
+                }
+            }
+            18 => panic!("the DCM2_normal_row of d_node_compute_row (0xac5630) is not in the slice"),
+            40 | 41 | 71 => return self.d_node_row(s, d),
+            44 | 45 if t1 == 3 && t2 == 3 => return None,
+            49..=54 | 56..=59 => panic!(
+                "the test of the set parametric (slot 416) of the type {} in d_node_compute_row (0xac5630) is not in \
+                 the slice",
+                node.kind.0
+            ),
+            60 | 81 => return None,
+            73..=77 | 80 => panic!(
+                "the ted star test of the type {} in d_node_compute_row (0xac5630) is not in the slice",
+                node.kind.0
+            ),
+            _ => {}
+        }
+        // LABEL_10.
+        let parametric = effective_type(node.kind) == ConstraintKind::DISTANCE
+            && node.flags & 4 == 0
+            && (self.an_alias_parametric(g1) || self.an_alias_parametric(g2));
+        if parametric {
+            return Some(self.parametric_or_special_row(s, d, state));
+        }
+        self.d_node_row(s, d)
+    }
+
+    /// `DCM2_subdiagram::angular_tangent_required(d)` (0xaaad80): `true` if the two ends of the tangent are
+    /// regenerated parametrics (`a_regenerated_parametric(false)`) whose coincident points at a parameter have one
+    /// identity class (+144, more than 0). O(b) in the bonds of the ends.
+    ///
+    /// # Panics
+    ///
+    /// For two regenerated parametric ends: `coincident_point_at_parameter` is not in the slice.
+    fn angular_tangent_required(&self, d: Id<DNode>) -> bool {
+        let [g1, g2] = self.d_ends(d);
+        let regenerated = self.a_regenerated_parametric(g1, false) && self.a_regenerated_parametric(g2, false);
+        assert!(
+            !regenerated,
+            "coincident_point_at_parameter (angular_tangent_required, 0xaaad80) is not in the slice"
+        );
+        false
+    }
+
+    /// The tests of `DCM2_subdiagram::check_scalable_set_tangent_row(h, first)` (0x97b860) before the row: with
+    /// "use best code" (manager globals +19) no row. The g node of `h` (or of its pair, if the g node of `h` is not a
+    /// circle) must be a circle whose solve g node (`solve_gnode`) is a scalable set (the type 7), and the other end
+    /// must be a line. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the tests pass: the walk of the coincident points and the `DCM2_scalable_set_tangent_row` are not in the
+    /// slice.
+    fn check_scalable_set_tangent_row(&self, s: &Subdiagram, h: Id<crate::system::nodes::Bond>) {
+        if self.globals.use_best_code {
+            return;
+        }
+        let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
+        let pair = |h: Id<crate::system::nodes::Bond>| self.bonds[h].pair.expect("a bond of a d node has a pair");
+        let h = if circle(self.bonds[h].g_node) { h } else { pair(h) };
+        let g = self.bonds[h].g_node;
+        if !circle(g) {
+            return;
+        }
+        // `solve_gnode` (0xab05b0) gives the record of the set of `g` (`my_set`) if the field +64 of the record of `g`
+        // is 0. The port tests the two records.
+        let scalable = |x: Id<GNode>| self.geometry(x).kind.0 == 7;
+        if !scalable(s.record(self.use_numericg(s, g)).node) && !self.my_set(g).is_some_and(scalable) {
+            return;
         }
         assert!(
-            self.d_ends(d).iter().all(|&g| self.geometry(g).kind.0 <= 1),
-            "d_node_compute_row (0xac5630) of a circle comes with task N.3"
+            self.geometry(self.bonds[pair(h)].g_node).kind != GeometryKind::LINE,
+            "check_scalable_set_tangent_row (0x97b860) of a scalable set and a line is not in the slice"
         );
-        let node = &self.d_nodes[d];
-        // Case 6 (decompiled lines 93 thru 96): the bit values 1 and 4 of +296 make an equivalence bond, which differs
-        // from `d_node_overdef_row` (0xac5090).
-        if node.kind == ConstraintKind::COINCIDENT && node.flags & 5 != 0 {
-            return self.allocate_equivalence_bond(s, d);
+    }
+
+    /// `DCM2_subdiagram::offset_1_component(g)` (0xab44d0): 2 for the types 2 and 17, 3 for the types 3 and 7 to 9, 0
+    /// for the type 16, 5 for the type 19, and −1 for the other types. The type 12 gives 2 only with "use best code"
+    /// (manager globals +19). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 18, 20, and 21, which ask the offset base of the node and `g_has_active_dependees`.
+    fn subdiagram_offset_1_component(&self, g: Id<GNode>) -> i32 {
+        match self.geometry(g).kind.0 {
+            2 | 17 => 2,
+            3 | 7..=9 => 3,
+            12 if self.globals.use_best_code => 2,
+            16 => 0,
+            19 => 5,
+            18 | 20 | 21 => panic!(
+                "offset_1_component (0xab44d0) of the type {} (the offset base) is not in the slice",
+                self.geometry(g).kind.0
+            ),
+            _ => -1,
         }
-        self.d_node_overdef_row(s, d, state)
     }
 
     /// `DCM2_subdiagram::make_angle_constraint_row(d, false)` (0xab38b0) for two points or lines: `true` if the d node
@@ -1382,7 +1614,8 @@ impl<F: Application> System<F> {
     ///
     /// A distance without the bit 4 of +296 goes to [`Self::check_zero_pp_dist_row`], then to `d_node_row` (the
     /// diagonal row of `d_node_diag_row`, 0xac4b50, has the same steps for a distance). So do an angle, a concentric,
-    /// a parallel, and a perpendicular (LABEL_17). A coincident with a point end goes to
+    /// a parallel, a perpendicular, and the other types (LABEL_17), except the types 40, 41, and 71, which go directly to
+    /// `d_node_row`. A coincident with a point end goes to
     /// [`Self::singular_tangent_check`] with the bond of the point (the first bond if the first end is a point).
     /// `d_node_diag_row` (0xac4b50, decompiled lines 63 to 98) has the same steps. A tangent with no set end goes to
     /// LABEL_28: [`Self::tangent_row_tests`], then
@@ -1390,8 +1623,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the other types, for the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`], and for
-    /// a d node with one record at its two ends.
+    /// For the bits 1 and 4 of +296, for the panics of [`Self::check_zero_pp_dist_row`] and `d_node_row`, and for a
+    /// d node with one record at its two ends.
     fn d_node_overdef_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let [g1, g2] = self.d_ends(d);
@@ -1411,13 +1644,13 @@ impl<F: Application> System<F> {
             if parametric {
                 return Some(self.parametric_or_special_row(s, d, state));
             }
-            return Some(self.d_node_row(d));
+            return self.d_node_row(s, d);
         }
-        assert!(
-            matches!(kind.0, 0 | 1 | 2 | 4 | 5 | 6),
-            "d_node_overdef_row (0xac5090) of the type {} is not in the slice",
-            kind.0
-        );
+        // The types 40, 41, and 71 go to `d_node_row` with no test (decompiled lines 54 thru 64). The other types go
+        // to LABEL_17.
+        if matches!(kind.0, 40 | 41 | 71) {
+            return self.d_node_row(s, d);
+        }
         // The bit value 4 of +296 makes a `DCM2_offset_row` for a DISTANCE. For a COINCIDENT, the bit values 1 (an
         // identity) and 4 go to `d_node_row` with no singular tangent test (decompiled lines 154 thru 181), except
         // two ends with slot 266 (two equal sizes) whose components 0 have different columns: they make a
@@ -1464,7 +1697,7 @@ impl<F: Application> System<F> {
         if parametric {
             return Some(self.parametric_or_special_row(s, d, state));
         }
-        Some(self.d_node_row(d))
+        self.d_node_row(s, d)
     }
 
     /// LABEL_18 of `d_node_overdef_row` (0xac5090) for a d node with an alias parametric end: the row of
