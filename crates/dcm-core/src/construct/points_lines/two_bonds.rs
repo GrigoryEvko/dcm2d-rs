@@ -861,10 +861,14 @@ pub fn t_pp_pl_translate(p: &BondData, l: &BondData, root: i32, t: &mut Transfor
     }
     let q = p.gm_value_f();
     let d = l.gm_direction_f();
+    // The original reads the point of the line first for the identical geometries of the best code, and then again
+    // for the sum. A line with no cache gives two reads.
+    let _ = l.gm_value_f();
     if g.best_code {
         best_code_not_ported("t_pp_pl_translate (0xb1dac0)");
     }
-    let s = (l.gm_value_f() + p.gm_value()) - l.gm_value();
+    let (lg, pg) = (l.gm_value(), p.gm_value());
+    let s = (l.gm_value_f() + pg) - lg;
     let c = v - (q - s).cross(d);
     let e = r.abs() - c.abs();
     if -g.linear > e {

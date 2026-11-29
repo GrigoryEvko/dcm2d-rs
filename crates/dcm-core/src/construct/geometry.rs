@@ -64,6 +64,31 @@ pub fn take_frustum_reads() -> Vec<FrustumRead> {
     FRUSTUM_READS.with(|log| std::mem::take(&mut *log.borrow_mut()))
 }
 
+/// The number of reads in the read log of this thread. O(1).
+#[must_use]
+pub fn frustum_read_count() -> usize {
+    FRUSTUM_READS.with(|log| log.borrow().len())
+}
+
+/// Remove the reads `range` from the read log of this thread, and return them in their order. O(r) in the reads.
+///
+/// # Panics
+///
+/// If the range is not in the log.
+pub fn remove_frustum_reads(range: std::ops::Range<usize>) -> Vec<FrustumRead> {
+    FRUSTUM_READS.with(|log| log.borrow_mut().drain(range).collect())
+}
+
+/// A copy of the reads `range` of the read log of this thread, in their order. O(r) in the reads.
+///
+/// # Panics
+///
+/// If the range is not in the log.
+#[must_use]
+pub fn frustum_reads_of(range: std::ops::Range<usize>) -> Vec<FrustumRead> {
+    FRUSTUM_READS.with(|log| log.borrow()[range].to_vec())
+}
+
 /// One geometry of a bond: the type, the cached value, and the five transform slots.
 ///
 /// The original keeps the cached value of a point at +392, of a line at +424 (the base point) and +440 (the

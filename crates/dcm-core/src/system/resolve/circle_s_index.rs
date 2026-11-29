@@ -6,7 +6,9 @@ use dcm_frustum::app::Application;
 
 use super::{is_circle, not_in_slice};
 use crate::construct::bond::BondData;
-use crate::construct::dispatch::{GeometrySolver, SolverGeometry, ZeroRadius};
+#[cfg(doc)]
+use crate::construct::dispatch::ZeroRadius;
+use crate::construct::dispatch::{GeometrySolver, SolverGeometry};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::resolve::s_index::{SIndex, SIndexCase};
@@ -172,15 +174,7 @@ impl<F: Application> System<F> {
         solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
         // The root of the s index asks the frustum (`allow_zero_radius` of the circle) only in one path of
         // `DCM2_r_cp_pp_l`: a first run on a copy tells if it needs the answer (refer to `ZeroRadius`).
-        let mut first = solver.clone();
-        first.zero_radius = ZeroRadius::Ask;
-        let mut s = first.s_index(true);
-        if let ZeroRadius::Asked(i) = first.zero_radius {
-            solver.zero_radius = ZeroRadius::Answer(self.allow_zero_radius(self.bonds[h[i]].g_node));
-            s = solver.s_index(true);
-        } else {
-            solver = first;
-        }
+        let s = self.run_asking_zero_radius(&mut solver, |i| self.bonds[h[i]].g_node, |x| x.s_index(true));
         // The bonds hold the dimension data of the d nodes: the root that `DCM2_r_cp_pp_l` writes goes back.
         let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
         for (x, d) in h.into_iter().zip(data) {

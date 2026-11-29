@@ -36,6 +36,28 @@ fn found(nodes: &mut Arena<GNode>, g: Id<GNode>, stack: &mut Vec<Id<GNode>>) {
     }
 }
 
+/// A node on the v stack of the walk (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node or an e node. The r nodes
+/// also go on the v stack in the original, but the walk of an r node adds only its g node, which the walk has.
+#[derive(Clone, Copy, Debug)]
+enum PendingV {
+    /// A d node: `DCM2_d_node::associated` (0x6a9210)
+    D(Id<DNode>),
+    /// An e node: `DCM2_e_node::associated` (0x6a94f0)
+    E(Id<ENode>),
+}
+
+/// The three stacks of the nodes that the walk found and did not take yet (`DCM2_all_associated`): the g nodes (+1056),
+/// the v nodes (+2112), and the p nodes (+4224). The port has no t nodes (+3168). Each stack is last in, first out.
+#[derive(Debug, Default)]
+pub(super) struct Walk {
+    /// The g nodes
+    g: Vec<Id<GNode>>,
+    /// The d nodes and the e nodes
+    v: Vec<PendingV>,
+    /// The p nodes
+    p: Vec<Id<crate::system::p_node::PNode>>,
+}
+
 /// One group of `partition()`: the g nodes and the v nodes of one flood fill (the stacks of `DCM2_all_associated`).
 #[derive(Debug, Default)]
 struct Group {
@@ -403,17 +425,22 @@ impl<F: Application> System<F> {
     ///   stays in `system_dimension_list` of main.
     ///
     /// With `split`, a split node other than the seed adds nothing (`DCM2_part_associated::hit`). Without it,
-    /// `DCM2_all_associated::hit` is always true. The order of the fill has no effect: only the members and their
-    /// count do.
+    /// `DCM2_all_associated::hit` is always true.
     ///
     /// A public variable (`DCM2_variable_g_node::associated`, 0x6a95c0) adds the d node of its cf node (+528) and
     /// the e node of each cf node of its cf list (+344). A d node with a variable adds the variable (d +128, the last
     /// step of 0x6a9210). An e node (`DCM2_e_node::associated`, 0x6a94f0) adds the g node of each term.
+    ///
+    /// The order of the walk is that of the original, because the split loop of `partition_nodes` uses it
+    /// ([`Self::fill_stack`]).
     fn fill(&mut self, seed: Id<GNode>, split: bool) -> Group {
         let mut group = Group::default();
         self.g_nodes[seed].walk = true;
-        let mut stack = vec![seed];
-        self.fill_stack(&mut group, &mut stack, Some(seed), split);
+        let mut walk = Walk {
+            g: vec![seed],
+            ..Walk::default()
+        };
+        self.fill_stack(&mut group, &mut walk, Some(seed), split);
         group
     }
 
@@ -421,96 +448,145 @@ impl<F: Application> System<F> {
     /// without `split`. O(nodes + bonds) of the group.
     fn fill_from_equation(&mut self, e: Id<ENode>) -> Group {
         let mut group = Group::default();
-        let mut stack = Vec::new();
-        self.fill_equation(e, &mut group, &mut stack);
-        self.fill_stack(&mut group, &mut stack, None, false);
+        let mut walk = Walk::default();
+        self.fill_equation(e, &mut group, &mut walk);
+        self.fill_stack(&mut group, &mut walk, None, false);
         group
     }
 
-    /// The stack loop of [`Self::fill`]: pop each g node and add its neighbours, until the stack is empty.
-    fn fill_stack(&mut self, group: &mut Group, stack: &mut Vec<Id<GNode>>, seed: Option<Id<GNode>>, split: bool) {
-        while let Some(x) = stack.pop() {
-            group.g.push(x);
-            if split && Some(x) != seed && self.is_split_node(x) {
-                continue;
-            }
-            for i in 0..self.g_nodes[x].app_d_nodes.len() {
-                let d = self.g_nodes[x].app_d_nodes[i];
-                self.fill_d_node(d, group, stack);
-            }
-            if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
-                let dimension = variable.dimension;
-                let equations = variable.equations.clone();
-                if let Some(VNode::D(d)) = dimension {
-                    self.fill_d_node(d, group, stack);
+    /// The stack loop of [`Self::fill`] (`fill_stacks`, 0x6a7780, and its inline copy in the seed loop of
+    /// `partition()`, decompiled lines 890 thru 1225). O(nodes + bonds) of the group.
+    ///
+    /// Each round takes the g stack from the top until it is empty, then the v stack, then the p stack. A node that a
+    /// round takes can add nodes to each stack. The rounds stop when the three stacks are empty. The walk of a g node
+    /// puts its d nodes and its e nodes on the v stack, its p nodes on the p stack, and its neighbours on the g stack.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 18394 (size 30), the first `partition()`: the fill from the
+    /// point 32 takes the nodes 23, 25, 3, 22, 4, 7, 18, 17, 5, 1, and 2 in this order
+    /// (`possible_partition_split_node`, 0x603a50).
+    fn fill_stack(&mut self, group: &mut Group, walk: &mut Walk, seed: Option<Id<GNode>>, split: bool) {
+        while !(walk.g.is_empty() && walk.v.is_empty() && walk.p.is_empty()) {
+            while let Some(x) = walk.g.pop() {
+                group.g.push(x);
+                if split && Some(x) != seed && self.is_split_node(x) {
+                    continue;
                 }
-                assert!(
-                    !matches!(dimension, Some(VNode::R(_))),
-                    "the variable of an r node in partition() comes with task B.2 (DCM_add_vr)"
-                );
-                for e in equations {
-                    self.fill_equation(e, group, stack);
-                }
-            } else if let Some(e) = self.geometry_term_equation(x) {
-                // The cf list (+344) of a geometry holds its g node terms.
-                self.fill_equation(e, group, stack);
+                self.g_associated(x, group, walk);
             }
-            self.fill_p_nodes_of_g(x, group, stack);
-            for i in 0..self.g_nodes[x].app_r_nodes.len() {
-                let r = self.g_nodes[x].app_r_nodes[i];
-                if !self.r_nodes[r].walk {
-                    self.r_nodes[r].walk = true;
-                    group.r.push(r);
+            while let Some(v) = walk.v.pop() {
+                match v {
+                    PendingV::D(d) => self.d_associated(d, walk),
+                    PendingV::E(e) => self.e_associated(e, walk),
                 }
             }
-            for g in self.pattern_associated(x) {
-                found(&mut self.g_nodes, g, stack);
-            }
-            for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
-                if let Some(pair) = self.bonds[bond].pair {
-                    found(&mut self.g_nodes, self.bonds[pair].g_node, stack);
-                }
+            while let Some(p) = walk.p.pop() {
+                self.p_associated(p, group, walk);
             }
         }
     }
 
-    /// The add of a d node to the v stack (`DCM2_all_associated`, slot 32) and `DCM2_d_node::associated` (0x6a9210):
-    /// the two ends, the third and the fourth geometry ([`DNode::extra`]), and the variable of the d node. O(1).
-    fn fill_d_node(&mut self, d: Id<DNode>, group: &mut Group, stack: &mut Vec<Id<GNode>>) {
+    /// Slot 163 of the g node `x`: `DCM2_g_node_data::associated` (0x6a8cc0), `DCM2_variable_g_node::associated`
+    /// (0x6a95c0), or the pattern forms (refer to [`Self::pattern_associated`]). O(b) in the bonds and the v nodes of
+    /// `x`.
+    ///
+    /// The g stack gets the pattern nodes of the origins, the g node at the other end of each bond, and last the
+    /// references of a pattern node (`DCM2_pattern_node::associated`, 0x6a9120, runs the function of the node data
+    /// first). The v stack gets the d nodes of the origins and the e nodes of the cf lists, and the p stack the p
+    /// nodes of the list +184.
+    fn g_associated(&mut self, x: Id<GNode>, group: &mut Group, walk: &mut Walk) {
+        for i in 0..self.g_nodes[x].app_d_nodes.len() {
+            let d = self.g_nodes[x].app_d_nodes[i];
+            self.fill_d_node(d, group, walk);
+        }
+        if let Some(variable) = self.g_nodes[x].public_variable.as_deref() {
+            let dimension = variable.dimension;
+            let equations = variable.equations.clone();
+            if let Some(VNode::D(d)) = dimension {
+                self.fill_d_node(d, group, walk);
+            }
+            assert!(
+                !matches!(dimension, Some(VNode::R(_))),
+                "the variable of an r node in partition() comes with task B.2 (DCM_add_vr)"
+            );
+            for e in equations {
+                self.fill_equation(e, group, walk);
+            }
+        } else if let Some(e) = self.geometry_term_equation(x) {
+            // The cf list (+344) of a geometry holds its g node terms.
+            self.fill_equation(e, group, walk);
+        }
+        self.fill_p_nodes_of_g(x, walk);
+        for i in 0..self.g_nodes[x].app_r_nodes.len() {
+            let r = self.g_nodes[x].app_r_nodes[i];
+            if !self.r_nodes[r].walk {
+                self.r_nodes[r].walk = true;
+                group.r.push(r);
+            }
+        }
+        for i in 0..self.g_nodes[x].app_g_nodes.len() {
+            let g = self.g_nodes[x].app_g_nodes[i];
+            found(&mut self.g_nodes, g, &mut walk.g);
+        }
+        for bond in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[x].bonds) {
+            if let Some(pair) = self.bonds[bond].pair {
+                found(&mut self.g_nodes, self.bonds[pair].g_node, &mut walk.g);
+            }
+        }
+        let references = self.pattern_associated(x);
+        let origins = self.g_nodes[x].app_g_nodes.len();
+        for &g in &references[origins..] {
+            found(&mut self.g_nodes, g, &mut walk.g);
+        }
+    }
+
+    /// The add of a d node to the v stack (`DCM2_all_associated::add(v)`, 0x6a3a70): a d node with no walk flag gets
+    /// it. O(1).
+    fn fill_d_node(&mut self, d: Id<DNode>, group: &mut Group, walk: &mut Walk) {
         if self.d_nodes[d].walk {
             return;
         }
         self.d_nodes[d].walk = true;
         group.d.push(d);
+        walk.v.push(PendingV::D(d));
+    }
+
+    /// `DCM2_d_node::associated` (0x6a9210) of a d node of the v stack: the two ends, the third and the fourth
+    /// geometry ([`DNode::extra`]), and the variable of the d node go on the g stack. O(1).
+    fn d_associated(&mut self, d: Id<DNode>, walk: &mut Walk) {
         for h in self.d_nodes[d].bonds {
-            found(&mut self.g_nodes, self.bonds[h].g_node, stack);
+            found(&mut self.g_nodes, self.bonds[h].g_node, &mut walk.g);
         }
         for g in self.d_nodes[d].extra.into_iter().flatten() {
-            found(&mut self.g_nodes, g, stack);
+            found(&mut self.g_nodes, g, &mut walk.g);
         }
         if let Some(&v) = self.dimension_variables.get(&d) {
-            found(&mut self.g_nodes, v, stack);
+            found(&mut self.g_nodes, v, &mut walk.g);
         }
         // Slot 118 of an EQUAL_PARAMETER d node (0x6a9310) also adds the two geometries +312 and +320.
         if let Some(equal) = self.p_nodes.equal_parameters.get(&d).copied() {
             for g in equal.geometries {
-                found(&mut self.g_nodes, g, stack);
+                found(&mut self.g_nodes, g, &mut walk.g);
             }
         }
     }
 
-    /// The add of an e node to the v stack and `DCM2_e_node::associated` (0x6a94f0): the g node of each term, the
-    /// newest term first, then the p node of each p node term (the stack +248, module `p_nodes`). O(t) in the terms.
-    fn fill_equation(&mut self, e: Id<ENode>, group: &mut Group, stack: &mut Vec<Id<GNode>>) {
+    /// The add of an e node to the v stack: an e node with no walk flag gets it. O(1).
+    fn fill_equation(&mut self, e: Id<ENode>, group: &mut Group, walk: &mut Walk) {
         if self.e_nodes[e].walk {
             return;
         }
         self.e_nodes[e].walk = true;
         group.e.push(e);
+        walk.v.push(PendingV::E(e));
+    }
+
+    /// `DCM2_e_node::associated` (0x6a94f0) of an e node of the v stack: the g node of each term, the newest term
+    /// first, then the p node of each p node term (the stack +248, module `p_nodes`). O(t) in the terms.
+    fn e_associated(&mut self, e: Id<ENode>, walk: &mut Walk) {
         for i in 0..self.e_nodes[e].terms.len() {
-            found(&mut self.g_nodes, self.e_nodes[e].terms[i].variable, stack);
+            found(&mut self.g_nodes, self.e_nodes[e].terms[i].variable, &mut walk.g);
         }
-        self.fill_p_terms_of_e(e, group, stack);
+        self.fill_p_terms_of_e(e, walk);
     }
 
     /// `DCM2_g_node_util::possible_partition_split_node` (0x603a50): a fixed line in no set, with no part parent,
@@ -525,11 +601,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::partition_nodes(group, k, split)` (0x6ab700): each node of the group gets the number
-    /// `k` (+48). With `split`, the g output stack goes from the top (the last found node first), and each split node
-    /// with a relation to a node of a different number gets a part child (module `part_child`). O(group).
+    /// `k` (+48). With `split`, each split node of the g stack, in the order of the walk of the fill (the first node
+    /// that the fill took from its stack first), with a relation to a node of a different number gets a part child
+    /// (module `part_child`). O(group).
     ///
     /// The scenario `k3b_shared_fixed_line` measures the result: the refresh of `re_evaluate` reads the line, the point
     /// 3, and dv(11) in P1, then only the point 2 and dv(10) in P2.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 89 (size 30), the second `partition()`: the fill of the first
+    /// group tests the fixed nodes 1, 3, and 2 in this order (`possible_partition_split_node`, 0x603a50), and the
+    /// split loop tests them in the same order. The between-fixed bonds join the lines 2 and 3, thus the order
+    /// matters: the line 3 keeps its number because the line 2 still has the number of the group, and then only the
+    /// line 2 gets a part child.
     fn partition_nodes(&mut self, group: &Group, k: i32, split: bool) {
         for &g in &group.g {
             self.g_nodes[g].number = k;
@@ -546,7 +629,7 @@ impl<F: Application> System<F> {
         if !split {
             return;
         }
-        for &g in group.g.iter().rev() {
+        for &g in &group.g {
             if self.is_split_node(g) {
                 self.split_shared_node(g, k);
             }
