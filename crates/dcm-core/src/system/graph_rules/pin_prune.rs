@@ -75,9 +75,6 @@ const D_FIXED_PARAMETER: u32 = 0x20;
 const D_SKIP_PRUNE: u32 = 2;
 /// The bit 0x40000 of +296 that `prune_pinned_bonds` writes into a pruned repeat (0x84e23b)
 const D_PIN_PRUNED: u32 = 0x4_0000;
-/// `false` while the generated models of the prune of a symmetric repeat (0x8e6c5c) diverge after it: the prune
-/// stops by name.
-const SYMMETRIC_REPEAT_PRUNE_AGREES: bool = false;
 /// The key that the flag of a self-patterned end adds in the heap of 0x7e9c80
 const SELF_PATTERNED_KEY: i32 = 10;
 /// The key that an alias parametric end tangent to the line takes from a point-line COINCIDENT (0x7ea04b)
@@ -833,6 +830,12 @@ impl<F: Application> System<F> {
     /// COINCIDENT d nodes with the help point class 0 and the flag word +296 0, `symmetric_help_points` gives 1,
     /// `equal_distance_could_imply_tangent` 0, `prune_symmetric_parameters` 1, and each repeat gets the prune.
     ///
+    /// Measured with `gdb` in the CAD seed 18310: the original prunes the COINCIDENT d nodes of the application 53 and
+    /// 52, from the ladders of the application 8 and 6. The heap of [`Self::pin_prune_simple_constraints`] gives these
+    /// ladders first, because the line 50 is self patterned (the key 2 for the two repeats). The line 50 gets the
+    /// parallel class of the pattern from the PARALLEL of `DCM2_imply_symmetry_identicals` (the module
+    /// `symmetry_identicals`).
+    ///
     /// # Panics
     ///
     /// For the paths of the three tests with t nodes, with the help point class 3, with two different help point
@@ -860,14 +863,6 @@ impl<F: Application> System<F> {
             self.d_nodes[repeat].equal.is_none(),
             "DCM2_d_node::prune (0x4145f0) of a symmetric repeat with a helper object (+288) comes with task B.4"
         );
-        // The generated CAD models of this prune (the seeds 3214, 5899, 16277, 18310, and 19213) give differences
-        // and no agreement after it. The stop stays until the cause is found.
-        if !SYMMETRIC_REPEAT_PRUNE_AGREES {
-            panic!(
-                "the prune of a symmetric repeat (prune_with_t_nodes after DCM2_ladder_base::symmetric_help_points, \
-                 0x8e6c5c) of DCM2_repeating_constraint::prune_symmetric comes with task B.4"
-            );
-        }
         self.prune_with_t_nodes(repeat, NodeStatus::Pruned);
         if self.collect_constraint_loops(rc.p, 0) {
             self.partitions[rc.p]

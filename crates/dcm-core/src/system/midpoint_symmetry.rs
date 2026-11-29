@@ -521,7 +521,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a d node with a helper (+288): task B.4.
-    fn unprune_d_node(&mut self, d: Id<DNode>) {
+    pub(crate) fn unprune_d_node(&mut self, d: Id<DNode>) {
         assert!(
             self.d_nodes[d].equal.is_none(),
             "DCM2_d_node::unprune (0x413ab0) of a d node with a helper (+288) in get_midpt_axis (0x6e615a) comes \

@@ -34,6 +34,8 @@
 //!   (0x37d230, decompiled lines 1142 and 1189), with its abort tests and the measured path of its rules.
 //! - `zero_diamond_analysis`: the diamonds of `impose_coincidents_from_stacks` (0x37bbf0) with a start that is not a
 //!   circle: `find_directly_constrained_line` (0x366f90), `analyse_diamond` (0x378ce0), and the new IDENTICAL.
+//! - `symmetry_identicals`: the rules of a symmetry star d node in `strip_zero_triangles` (0xa288e0),
+//!   `DCM2_imply_symmetry_identicals` (0xa63980) and the guard of `DCM2_symmetry_triangle` (0xa63fd0).
 //! - `pseudo_fixed_lines`: `DCM2_imply_constraints_to_pseudo_fixed_lines` (0x9e3900, decompiled line 918) with
 //!   `pseudo_fixed_lines_case_1` (0x9dcdc0).
 
@@ -54,6 +56,7 @@ mod prune_identical;
 mod pseudo_fixed_lines;
 mod spline_controls;
 mod symmetry_diamonds;
+mod symmetry_identicals;
 mod symmetry_ladder;
 mod symmetry_prune;
 mod symmetry_prune_rules;
