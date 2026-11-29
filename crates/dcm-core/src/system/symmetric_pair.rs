@@ -1065,8 +1065,11 @@ impl<F: Application> System<F> {
     /// 6. With `keep` false (a root construction of the solver wrote it): slot 114 (`set_undo_for_dynamic(false)`) of
     ///    the d node of each support, from the index 0, then slot 75 with (false, false, true) of gact and of goth.
     /// 7. For each support: slot 29 `set_status(11, 0)` of its d node, the bond at the other end becomes passive, and
-    ///    slot 61 (`free_subgraph`). Then for each support: slot 63 (`move_dependent`) of its d node, and slot 177 of
-    ///    the other node if it is not `RESOLVED`.
+    ///    slot 61 (`free_subgraph`, [`Self::d_free_subgraph`]). Then for each support: slot 63 (`move_dependent`,
+    ///    [`Self::d_move_dependent`]) of its d node, and slot 177 of the other node if it is not `RESOLVED`. The two
+    ///    slots are virtual (+488 and +504): a support with a public variable makes the cf node of the variable
+    ///    passive and moves the variable to U. Measured with `gdb` in `cad_1266_30`: the DISTANCE support of a
+    ///    dimension variable gets the two slots, and the variable resolves next with one active cf node.
     /// 8. Slot 177 of the axis (the node of the first bond of the third star d node) if it is not `RESOLVED`.
     /// 9. With +561, the first support and its other bond become passive.
     /// 10. `move_radial_supports` of an end with radius bonds (+176), then slot 29 `set_status(11, 0)` of the pair.
@@ -1106,15 +1109,11 @@ impl<F: Application> System<F> {
             self.set_d_status(d, RESOLVED);
             let other = self.bonds[h].pair.expect("a support has a pair bond");
             self.passify_bond(other);
-            if let Some(star) = self.star_of_d(d) {
-                self.star_free_subgraph(star);
-            }
+            self.d_free_subgraph(d);
         }
         for &h in &data.supports {
             let d = self.bonds[h].d_node;
-            if let Some(star) = self.star_of_d(d) {
-                self.star_move_dependent(p, star, unknown);
-            }
+            self.d_move_dependent(p, d, unknown);
             let other = self.other_node(h);
             if self.g_status(other) != RESOLVED {
                 self.move_now_resolvable_to_unknown_list(p, other, unknown);
