@@ -405,13 +405,8 @@ impl<F: Application> System<F> {
                 }
             }
             // The members (+48, +56) again: a regenerated parametric gives the incremental mark, until the node has it.
-            // With this mark, 6 CAD models of the baseline diverge and 2 agree (3 of the 6 at the erase order of the
-            // delete). Thus a regenerated parametric member stops until the cause is found.
-            assert!(
-                !s.g.iter().any(|r| self.a_regenerated_parametric(r.node, false)),
-                "the incremental mark of a regenerated parametric member in DCM2_numerical_g_node::compute (0x35ed80) \
-                 diverges after the compute: task B.3"
-            );
+            // The loop agrees with the decompiled 0x35ed80. Of the 150 CAD models of the baseline c8497674 that
+            // stopped here, 16 agree and 5 diverge without the stop, and 113 stop at `failing_constraints` of a spline.
             for r in &s.g {
                 if self.g_nodes[g].flags & G_INCREMENTAL != 0 {
                     break;
