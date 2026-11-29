@@ -26,6 +26,8 @@ use crate::model::view::ApplyState;
 
 /// The status that slot 89 writes into the EQUAL_DISTANCE d node (`set_status(15, 0)`).
 const PASSIVE_STATUS: i32 = 15;
+/// The node status `NOT_RESOLVABLE` (2) of `DCM2_equal_size::mark_unresolvable`
+const NOT_RESOLVABLE: i32 = 2;
 /// The bits that `DCM2_dimension_data::make_internal` (0x3846e0) clears in the flag word +120 for the types 0, 3, 8,
 /// and 9.
 const MAKE_INTERNAL_CLEAR: u32 = 0xDFFF_FFFD;
@@ -633,15 +635,17 @@ impl<F: Application> System<F> {
     ///    distance and that is new in the flagged nodes puts the d node onto the parallel stack.
     ///
     /// Then slot 149 (`external_equal_dist`, 0x277400) of the equal size is null. If the third stack is not empty or
-    /// the two other stacks have more than 1 d node in total, each d node of the hes list and its two g nodes get
-    /// slot 29 (`set_status(2, 0)`).
+    /// the two other stacks have more than 1 d node in total, the d node of each of the first (active count) hes nodes
+    /// of the list, from the head, and then its two g nodes get slot 29 (`set_status(2, 0)`, `NOT_RESOLVABLE`). The
+    /// status 2 of a d node calls slot 42 (`evaluation_exit_opportunity`) of the manager, which is the base function
+    /// (no change) for the managers of the port.
     ///
     /// The port has no offset tree, thus the offset bases are the same (null).
     ///
     /// # Panics
     ///
-    /// For the third stack and for the marks of the status 2 (task B.4), and for an end that is not free with a
-    /// solvability state that the port does not compute (`effective_fixed_state` of the graph 2, task L.3).
+    /// For the third stack (task B.4), and for an end that is not free with a solvability state that the port does not
+    /// compute (`effective_fixed_state` of the graph 2, task L.3).
     pub fn mark_unresolvable_equal_size(&mut self, g: Id<GNode>) {
         let linear = self.globals.resolutions.linear;
         let (mut values, mut parallel) = (Vec::new(), Vec::new());
@@ -680,11 +684,18 @@ impl<F: Application> System<F> {
                 parallel.push(d);
             }
         }
-        assert!(
-            values.len() + parallel.len() <= 1,
-            "the status 2 of the d nodes of an unresolvable equal size (DCM2_equal_size::mark_unresolvable, \
-             0x486c40) comes with task B.4"
-        );
+        if values.len() + parallel.len() <= 1 {
+            return;
+        }
+        // Decompiled lines 461 thru 478: the first (active count, +16) hes nodes from the head.
+        let es = self.equal_size(g);
+        let active: Vec<Id<DNode>> = es.hes.iter().take(es.active).copied().collect();
+        for d in active {
+            self.set_d_status(d, NOT_RESOLVABLE);
+            for end in self.equal_ends(d) {
+                self.set_node_status(end, NOT_RESOLVABLE);
+            }
+        }
     }
 
     /// `DCM2_d_node::constraint_solvability_state(1, 2, 0)` (slot 276, 0x3ffe90) of an internal distance. O(1).

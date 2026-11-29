@@ -2027,8 +2027,9 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), for the code 1 of a line or a type 4
-    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7 to 9, 12 to 15, 24,
-    /// 25, 30, and 31, task B.4). The codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The
+    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7, 12 to 15, 24, 25,
+    /// 30, and 31, task B.4). The codes 8 and 9 use [`Self::calculate_symmetric_pair_s_index`] and its panics. The
+    /// codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The
     /// code 1 of each other type (for example a circle of `split_position`) has the plain path. The code 27 uses
     /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
     /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
@@ -2082,7 +2083,12 @@ impl<F: Application> System<F> {
                     return index;
                 }
             }
-            5 | 7..=9 | 12..=15 | 24 | 25 | 30 | 31 => {
+            8 | 9 => {
+                let mut index = SIndex::new(SIndexCase::LARGE);
+                index.define_from_single_double(self.calculate_symmetric_pair_s_index(g));
+                return index;
+            }
+            5 | 7 | 12..=15 | 24 | 25 | 30 | 31 => {
                 not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
             }
             _ => {}

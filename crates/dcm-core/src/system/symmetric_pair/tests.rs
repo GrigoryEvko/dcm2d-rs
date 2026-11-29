@@ -277,7 +277,7 @@ fn two_supports_stop_at_the_root_of_two_supports() {
     let p = s.partition_of_d(symmetric);
     let star = s.d_nodes[symmetric].star.expect("the star");
     let pair = s.make_symmetric_pair(p, &[bond_on(&s, to_axis, g[1]), bond_on(&s, distance, g[1])], star);
-    let _ = s.pair_calculate_roots(pair);
+    let _ = s.pair_calculate_roots(pair, &mut true);
 }
 
 #[test]
