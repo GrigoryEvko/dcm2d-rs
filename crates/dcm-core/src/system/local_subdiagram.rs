@@ -478,7 +478,7 @@ impl<F: Application> System<F> {
         );
         let mut s = new_local_subdiagram(g);
         self.collect_local_members(&mut s);
-        let _ = self.process_members(&s);
+        let _ = self.process_members(&mut s);
         let node = self.new_numerical_g_node(p, s);
         let counter = self.partitions[p].plan_counter;
         let resolved = self.partitions[p].resolved;

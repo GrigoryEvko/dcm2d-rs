@@ -104,20 +104,6 @@ pub const KNOWN_DIFFERENCES: &[(&str, usize, &str)] = &[
          (0xa26080) before the port of DCM2_effectively_fixed. gdb measured the same four fixed infos (only +17) in \
          zero_triangle (0xa261c0) of the original. The cause is not known",
     ),
-    (
-        "g1_zero_triangle_class_test",
-        511,
-        "N.3: the jiggle of jiggle_and_restart (0x761b90) on the circle 2 before the help-point residual of \
-         write_residual (0x719da0). gdb measured the point 1 at the same bits, but the circle centre and radius of the \
-         port take the jiggle values of the column before. Thus the solve needs fewer abort_dcm polls",
-    ),
-    (
-        "g1_zero_triangle_class_test_with_queries",
-        511,
-        "N.3: the jiggle of jiggle_and_restart (0x761b90) on the circle 2 before the help-point residual of \
-         write_residual (0x719da0). gdb measured the point 1 at the same bits, but the circle centre and radius of the \
-         port take the jiggle values of the column before. Thus the solve needs fewer abort_dcm polls",
-    ),
 ];
 
 /// The known differences of the journals that `tests/journal.rs` compares: the scenario variant, the index of the

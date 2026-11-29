@@ -109,7 +109,8 @@ impl<F: Application> System<F> {
     /// becomes identical to the record `a`. O(k + b) in the components and the bonds of `a`.
     ///
     /// 1. An angular member gets `make_geometries_parallel(member, a)`.
-    /// 2. `update_coincident_points(member, a)`, then `DCM2_gm_make_identical` of the two geometries.
+    /// 2. `update_coincident_points(member, a)`, then `DCM2_gm_make_identical` of the two geometries
+    ///    ([`Self::equivalence_geometry`]).
     /// 3. +178 becomes 1. Each component `c` below the smaller of the two counts (+48) gets the owner of the component
     ///    `c` of `a`. For a line, the component 1 moves only if `equivalence_path_between(a, member, 3)` gives
     ///    `true`.
@@ -120,7 +121,11 @@ impl<F: Application> System<F> {
             self.make_geometries_parallel(s, member, a_node);
         }
         self.update_coincident_points(member, a_node);
-        self.gm_make_identical(member, a_node);
+        let (to, moved) = (
+            self.equivalence_geometry(s, a),
+            self.equivalence_geometry(s, Record::Member(i)),
+        );
+        self.gm_make_identical(moved, to);
         s.modified = true;
         let n = s.g[i].owned.len().min(s.record(a).owned.len());
         for c in 0..n {
