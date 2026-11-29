@@ -5,19 +5,57 @@
 //! DCM_DIMENSION_NON_RIGID)` and calls `DCM2_idim_sys_manager::check(null, g1, g2, g3, g4, dimension)` (0x690530).
 //!
 //! The port has the steps before the test of the dimension: the deletes of the two checkers, the part replacement, the
-//! two fast answers, and the refresh of each partition. The test stops by name: `check_r` (0x2dd6c0) for one
-//! geometry, the paths of three and four geometries, and `DCM2_idim_sys_manager::pre_check_d_node` (0x68acf0) for two
-//! geometries. That last path continues with a temporary d node and `DCM2_idimension_system::check_d_node` (0x2db8a0).
+//! two fast answers, and the refresh of each partition. For two geometries, the port has
+//! `DCM2_idim_sys_manager::pre_check_d_node` (0x68acf0), `DCM2_dm_allowed`, the computed test, and the jiggle of a
+//! stale partition. The test stops by name: `check_r` (0x2dd6c0) for one geometry, the paths of three and four
+//! geometries, and the temporary d node of two geometries (`DCM2_idimension_system::check`, 0x2dcf90).
+//!
+//! The results of the check are the integer values of `DCM_check_result`: 0 `DCM_CHECK_POSSIBLE`, 1
+//! `DCM_CHECK_UNKNOWN`, 2 `DCM_CHECK_NOT_POSSIBLE`, and 3 `DCM_CHECK_NOT_EVALUATED`.
 
 use dcm_frustum::app::Application;
 use dcm_types::enums::CheckResult;
 
-use super::nodes::GNode;
+use super::nodes::{FixedState, GNode};
 use super::{Partition, System};
+use crate::measure::allowed::allowed_two;
 use crate::model::arena::Id;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::view::ApplyState;
 
 /// The dimension type that the check refuses at once: the result is `DCM_CHECK_RESULT_UNKNOWN`.
 const REFUSED_TYPE: i32 = 25;
+/// The type bits of `pre_check_d_node` (the mask −262274 = 0xFFFFFFFFFFFBFF7E): a bit is clear only for the types
+/// 0, 7, and 18 (DISTANCE, TANGENT, and NORMAL). These three types refuse an ellipse and a circle.
+const NOT_DISTANCE_LIKE: u64 = 0xFFFF_FFFF_FFFB_FF7E;
+/// The internal status 12 of a g node: `pre_check_d_node` counts it as fixed.
+const STATUS_12: i32 = 12;
+/// The geometry type that the slots 24 of `pre_check_d_node` give for a missing third or fourth geometry.
+const NO_GEOMETRY: i32 = 23;
+
+/// The result 0 of the check: `DCM_CHECK_POSSIBLE`.
+pub(crate) const POSSIBLE: i32 = 0;
+/// The result 1 of the check: `DCM_CHECK_UNKNOWN`.
+pub(crate) const UNKNOWN: i32 = 1;
+/// The result 2 of the check: `DCM_CHECK_NOT_POSSIBLE`.
+pub(crate) const NOT_POSSIBLE: i32 = 2;
+/// The result 3 of the check: `DCM_CHECK_NOT_EVALUATED`.
+pub(crate) const NOT_EVALUATED: i32 = 3;
+
+/// Return the `DCM_check_result` of an integer result of the check.
+///
+/// # Panics
+///
+/// For a value that is not 0 thru 3.
+fn check_result(value: i32) -> CheckResult {
+    match value {
+        POSSIBLE => CheckResult::Possible,
+        UNKNOWN => CheckResult::Unknown,
+        NOT_POSSIBLE => CheckResult::NotPossible,
+        NOT_EVALUATED => CheckResult::NotEvaluated,
+        other => panic!("the check result {other} is not a DCM_check_result"),
+    }
+}
 
 impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::check(type, g1, g2, g3, g4)` (0x691b50): the check of the dimension type `kind` on the
@@ -44,11 +82,12 @@ impl<F: Application> System<F> {
     ///    refresh.
     /// 3. The partition of each g node that is not null, in the sequence g1 thru g4, gets the refresh
     ///    `update_cache(true, 1, 0, 15, null)` (0x63acd0) if its cache status is not 1.
-    /// 4. The test of the dimension: refer to the module documentation.
+    /// 4. The test of the dimension: [`Self::check_two`] for two geometries.
     ///
     /// # Panics
     ///
-    /// At step 4 (task T.4), and for the panics of the refresh.
+    /// For one geometry (`check_r`, 0x2dd6c0) and for three or four geometries (task T.4), and for the panics of the
+    /// refresh and of [`Self::check_two`].
     fn check_dimension(&mut self, kind: i32, g: [Option<Id<GNode>>; 4]) -> CheckResult {
         self.re_evaluate_checker = None;
         self.dynamic_checker = None;
@@ -71,13 +110,437 @@ impl<F: Application> System<F> {
             [_, _, Some(_), _] => {
                 panic!("the check of three or four geometries (0x690530) of DCM_check_type comes with task T.4")
             }
-            _ => panic!(
-                "DCM2_idim_sys_manager::pre_check_d_node (0x68acf0) of DCM_check_type of the type {kind} on two \
-                 geometries comes with task T.4"
-            ),
+            [Some(g1), Some(g2), None, _] => check_result(self.check_two(ConstraintKind(kind), g1, g2)),
+            [None, ..] => unreachable!("DCM2_part_replacement (0x797290) gives a first g node that is not null"),
         }
     }
 
+    /// The tail of `DCM2_idim_sys_manager::check` (0x690530, the decompiled lines 604 thru 717) for the two g nodes
+    /// `g1` and `g2` and the dimension type `kind`. The result is a `DCM_check_result` value. O(n) plus the jiggles.
+    ///
+    /// 1. [`Self::pre_check_d_node`] with the flag of a changed type: a result that is not 0 is the result.
+    /// 2. `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the type after step 1: `false` gives 1.
+    /// 3. If `DCM2_g_node_util::computed` ([`Self::util_computed`]) is `false` for g1 or g2, the result is 3.
+    /// 4. The partition of g1, then of g2, with the stale byte +2805: [`Self::jiggle_stale_for_check`] with the start
+    ///    1 for g1 and 2 for g2.
+    /// 5. The temporary d node: `DCM2_node_mover` and `DCM2_idimension_system::check` (0x2dcf90).
+    ///
+    /// # Panics
+    ///
+    /// At step 5 (task CC.2), and for the panics of the steps 1 thru 4.
+    fn check_two(&mut self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> i32 {
+        let mut kind = kind;
+        let mut changed = false;
+        let result = self.pre_check_d_node(&mut kind, false, [g1, g2], [None, None], Some(&mut changed));
+        if result != POSSIBLE {
+            return result;
+        }
+        if !self.allowed_pair(kind, g1, g2) {
+            return UNKNOWN;
+        }
+        if !self.util_computed(g1) || !self.util_computed(g2) {
+            return NOT_EVALUATED;
+        }
+        self.jiggle_stale_for_check(g1, 1);
+        self.jiggle_stale_for_check(g2, 2);
+        panic!(
+            "DCM2_idimension_system::check (0x2dcf90) with the temporary d node of DCM_check_type of the type {} on \
+             two geometries comes with task CC.2",
+            kind.0
+        )
+    }
+
+    /// `DCM2_dm_allowed(type, G1, G2)` (0x38b500) of the geometries of two g nodes. O(1).
+    fn allowed_pair(&self, kind: ConstraintKind, g1: Id<GNode>, g2: Id<GNode>) -> bool {
+        use super::dimension_edit::Facts;
+        let facts = |g: Id<GNode>| Facts {
+            geometry: self.geometry(g),
+            node: g,
+        };
+        allowed_two(kind, &facts(g1), &facts(g2))
+    }
+
+    /// The jiggle of a stale partition in `DCM2_idim_sys_manager::check` (0x690530, for example 0x691336 thru
+    /// 0x691392): if the byte +2805 of the partition of `g` is set, it becomes 0. Then `set_apply_transforms(6)`, the
+    /// member jiggler gets `reset(start)` (0x665b60), `jiggle_and_recompute(true, false, false, false)`, the jiggler
+    /// gets `reset(1)`, and `set_apply_transforms(0)`. O(n) plus the compute.
+    pub(crate) fn jiggle_stale_for_check(&mut self, g: Id<GNode>, start: i32) {
+        let p = self.partition_of(g);
+        if !self.partitions[p].stale {
+            return;
+        }
+        self.partitions[p].stale = false;
+        self.set_apply_transforms(p, ApplyState(6));
+        self.partitions[p].jiggler.reset_to(start);
+        self.jiggle_and_recompute(p, true, false, false, false);
+        self.partitions[p].jiggler.reset_to(1);
+        self.set_apply_transforms(p, ApplyState(0));
+    }
+
+    /// `DCM2_idimension_system::set_apply_transforms(state)` (0x63a1d0 calls `DCM2_g2_globals::set_apply_transforms`):
+    /// the apply state of the g2 globals of `p`. The port makes `p` the owner of the g2 globals first. O(1).
+    pub(crate) fn set_apply_transforms(&mut self, p: Id<Partition>, state: ApplyState) {
+        self.use_g2(p);
+        self.globals.apply_state = state;
+    }
+
+    /// `DCM2_g_node_util::computed(g)` (0x604440): `true` for a fixed node (+140 is 0). Else the internal status s
+    /// (`DCM2_s_node::status`) gives `s != 0` for s up to 3, and `s − 11 <= 2` (an unsigned compare) for the other
+    /// values. O(1).
+    pub(crate) fn util_computed(&self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].fixed == FixedState::FIXED {
+            return true;
+        }
+        // The two compares are unsigned (`ja` at 0x60445c and `setbe` at 0x604476).
+        let s = u32::from_ne_bytes(self.own_s_status(g).to_ne_bytes());
+        if s <= 3 { s != 0 } else { s.wrapping_sub(11) <= 2 }
+    }
+
+    /// `DCM2_s_node::status` (0x9d6f90) of `g` in the apply state of the g2 globals of its own partition. The port
+    /// keeps the g2 globals of a partition that is not active in the partition. O(1).
+    pub(crate) fn own_s_status(&self, g: Id<GNode>) -> i32 {
+        let p = self.partition_of(g);
+        let state = if p == self.g2_owner {
+            self.globals.apply_state
+        } else {
+            self.partitions[p].g2.map_or(ApplyState(1), |values| values.apply_state)
+        };
+        self.g_nodes[g].s_status[super::edit::status_slot(state.0)]
+    }
+
+    /// `DCM2_idim_sys_manager::pre_check_d_node(&type, dimension, a3, g1, g2, g3, g4, &changed)` (0x68acf0): the
+    /// fast answers of a check. The result is a `DCM_check_result` value, or 0 for the full test. O(b) in the bonds of
+    /// the coincident tests.
+    ///
+    /// The steps, in sequence:
+    ///
+    /// 1. `changed` becomes `false`. A g node in a partition with an `e_status` (+2788) that is not 1 and a last
+    ///    command (+2800) that is not 9 gives 3. A g node that is not `computed` ([`Self::util_computed`]) gives 3.
+    /// 2. The type `EQUAL_CONSTRAINT` (38) gives 1.
+    /// 3. If each g node has the status 12 or is fixed (+140 is 0), the result is 2.
+    /// 4. The dimension of `DCM2_idim_sys_manager::check` (0x691b50) is a `DCM2_dimension`, whose slot 19 (0x37f5c0)
+    ///    gives 0. Thus `a3` selects the path. Refer to the comments of the code for the two paths.
+    ///
+    /// The g nodes `g` are g1 and g2, and `more` are g3 and g4. A COINCIDENT of two parallel lines in one partition
+    /// becomes a DISTANCE with `changed` set.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::perp_or_par_dir_dist_on_cois`].
+    pub(crate) fn pre_check_d_node(
+        &self,
+        kind: &mut ConstraintKind,
+        a3: bool,
+        g: [Id<GNode>; 2],
+        more: [Option<Id<GNode>>; 2],
+        changed: Option<&mut bool>,
+    ) -> i32 {
+        let [a4, a5] = g;
+        let [a6, a7] = more;
+        let mut changed = changed;
+        if let Some(c) = changed.as_deref_mut() {
+            *c = false;
+        }
+        let evaluated = |node: Id<GNode>| {
+            let p = &self.partitions[self.partition_of(node)];
+            p.e_status == 1 || p.last_command == 9
+        };
+        if !evaluated(a4) || !evaluated(a5) || a6.is_some_and(|x| !evaluated(x)) || a7.is_some_and(|x| !evaluated(x)) {
+            return NOT_EVALUATED;
+        }
+        let type_of = |node: Option<Id<GNode>>| node.map_or(NO_GEOMETRY, |x| self.geometry(x).kind.0);
+        let (v36, v38, v39, v37) = (type_of(Some(a4)), type_of(Some(a5)), type_of(a6), type_of(a7));
+        if !self.util_computed(a4)
+            || !self.util_computed(a5)
+            || a6.is_some_and(|x| !self.util_computed(x))
+            || a7.is_some_and(|x| !self.util_computed(x))
+        {
+            return NOT_EVALUATED;
+        }
+        if *kind == ConstraintKind::EQUAL {
+            return UNKNOWN;
+        }
+        let fixed =
+            |node: Id<GNode>| self.own_s_status(node) == STATUS_12 || self.g_nodes[node].fixed == FixedState::FIXED;
+        if fixed(a4) && fixed(a5) && a6.is_none_or(fixed) && a7.is_none_or(fixed) {
+            return NOT_POSSIBLE;
+        }
+        // Slot 3 of the geometry (the alias): an ellipse alias with another type is an offset or a copy of an ellipse.
+        let alias = |node: Id<GNode>| self.geometry(node).kind.class_alias() == GeometryKind::ELLIPSE;
+        let (v42, v43) = (alias(a4), alias(a5));
+        let v44 = v42 && v36 != GeometryKind::ELLIPSE.0;
+        let v41 = v43 && v38 != GeometryKind::ELLIPSE.0;
+        let same = |x: Id<GNode>, y: Id<GNode>| self.partition_of(x) == self.partition_of(y);
+        let t = kind.0;
+        // The path of `a3` goes to the labels 107, 100, and 43. The other path tests the types first.
+        if !a3 {
+            if (t as u32) > 18 {
+                return self.pre_check_tail(*kind, [a4, a5], [a6, a7], [v36, v38, v39, v37], Label::L68);
+            }
+            if NOT_DISTANCE_LIKE & (1 << t) == 0 && (v42 || v43 || v36 == 2 || v38 == 2) {
+                return UNKNOWN;
+            }
+            if t == 6 && (v44 || v41) {
+                return UNKNOWN;
+            }
+        }
+        match t {
+            // LABEL_107: CONCENTRIC.
+            2 => {
+                if !same(a4, a5) {
+                    return UNKNOWN;
+                }
+                i32::from(self.concentric(a4, a5)) + 1
+            }
+            // LABEL_100: COINCIDENT.
+            6 => {
+                if v36 != v38 && (!v42 || !v43) {
+                    return POSSIBLE;
+                }
+                if v36 == 1 && same(a4, a5) && self.g_parallel(a4, a5) {
+                    *kind = ConstraintKind::DISTANCE;
+                    if let Some(c) = changed {
+                        *c = true;
+                    }
+                    if v38 != 1 {
+                        return POSSIBLE;
+                    }
+                    return self.pre_check_tail(*kind, [a4, a5], [a6, a7], [v36, v38, v39, v37], Label::L46);
+                }
+                // LABEL_104.
+                if same(a4, a5) {
+                    let class = self.g_nodes[a4].identity_class;
+                    if class > 0 && class == self.g_nodes[a5].identity_class {
+                        return NOT_POSSIBLE;
+                    }
+                }
+                i32::from((v36 as u32) > 1)
+            }
+            // LABEL_43: DISTANCE.
+            0 => {
+                if v36 != v38 || v36 != 1 {
+                    return POSSIBLE;
+                }
+                self.pre_check_tail(*kind, [a4, a5], [a6, a7], [v36, v38, v39, v37], Label::L46)
+            }
+            _ => self.pre_check_tail(*kind, [a4, a5], [a6, a7], [v36, v38, v39, v37], Label::L68),
+        }
+    }
+
+    /// The labels 46, 68, 70, 73, and 81 of `pre_check_d_node` (0x68acf0). `types` are the geometry types of g1, g2,
+    /// g3, and g4 (23 for a missing node). O(b) in the bonds of the coincident tests.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::perp_or_par_dir_dist_on_cois`].
+    fn pre_check_tail(
+        &self,
+        kind: ConstraintKind,
+        g: [Id<GNode>; 2],
+        more: [Option<Id<GNode>>; 2],
+        types: [i32; 4],
+        start: Label,
+    ) -> i32 {
+        let [a4, a5] = g;
+        let [v36, v38, v39, v37] = types;
+        let t = kind.0;
+        let same = |x: Id<GNode>, y: Id<GNode>| self.partition_of(x) == self.partition_of(y);
+        let parallel = |x: Id<GNode>, y: Id<GNode>| same(x, y) && self.g_parallel(x, y);
+        let perpendicular = |x: Id<GNode>, y: Id<GNode>| same(x, y) && self.perpendicular(x, y);
+        let mut label = start;
+        loop {
+            label = match label {
+                Label::L46 => {
+                    if !parallel(a4, a5) {
+                        if perpendicular(a4, a5) {
+                            return NOT_POSSIBLE;
+                        }
+                        if self.angle_component_fixed(a4) {
+                            return i32::from(self.angle_component_fixed(a5)) + 1;
+                        }
+                        return UNKNOWN;
+                    }
+                    if t == 9 { Label::L70 } else { Label::L73 }
+                }
+                Label::L68 => {
+                    if t != 9 {
+                        Label::L73
+                    } else if v36 != 1 {
+                        return UNKNOWN;
+                    } else {
+                        Label::L70
+                    }
+                }
+                Label::L70 => {
+                    if !parallel(a4, a5) {
+                        return UNKNOWN;
+                    }
+                    Label::L73
+                }
+                Label::L73 => {
+                    if t != 13 {
+                        Label::L81
+                    } else {
+                        let (a6, a7) = (
+                            more[0].expect("an EQUAL_DISTANCE of pre_check_d_node has a third g node"),
+                            more[1].expect("an EQUAL_DISTANCE of pre_check_d_node has a fourth g node"),
+                        );
+                        if v36 == v38 && v36 == 1 {
+                            if !parallel(a4, a5) {
+                                return UNKNOWN;
+                            }
+                            if v37 != v39 || v39 != 1 || parallel(a6, a7) {
+                                Label::L81
+                            } else {
+                                return UNKNOWN;
+                            }
+                        } else if v37 != v39 || v39 != 1 {
+                            return POSSIBLE;
+                        } else if parallel(a6, a7) {
+                            Label::L81
+                        } else {
+                            return UNKNOWN;
+                        }
+                    }
+                }
+                Label::L81 => {
+                    return match t {
+                        4 => {
+                            if self.perp_or_par_dir_dist_on_cois(a4, a5, true)
+                                || self.perp_or_par_dir_dist_on_cois(a5, a4, true)
+                                || parallel(a4, a5)
+                            {
+                                NOT_POSSIBLE
+                            } else {
+                                POSSIBLE
+                            }
+                        }
+                        5 => {
+                            if self.perp_or_par_dir_dist_on_cois(a4, a5, false)
+                                || self.perp_or_par_dir_dist_on_cois(a5, a4, false)
+                                || perpendicular(a4, a5)
+                            {
+                                NOT_POSSIBLE
+                            } else {
+                                POSSIBLE
+                            }
+                        }
+                        12 if same(a4, a5) => 2 * i32::from(self.equal_radius_classes(a4, a5)),
+                        _ => POSSIBLE,
+                    };
+                }
+            };
+        }
+    }
+
+    /// `angle_component_fixed(g)` (0x6883d0): `true` for a node that is fixed or frozen (+140 is 1 or less, an
+    /// unsigned compare). Else `true` if an active ANGLE bond of the node (`store_all_active(ANGLE)`) goes to a node
+    /// that is fixed or frozen. O(b).
+    pub(crate) fn angle_component_fixed(&self, g: Id<GNode>) -> bool {
+        if (self.g_nodes[g].fixed.0 as u32) <= 1 {
+            return true;
+        }
+        let mut bonds = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::ANGLE, None, &mut bonds);
+        bonds
+            .into_iter()
+            .any(|h| (self.g_nodes[self.partner(h)].fixed.0 as u32) <= 1)
+    }
+
+    /// `perp_or_par_dir_dist_on_cois(a1, a2, par)` (0x689e40): `true` if a line L, coincident to a point that is
+    /// coincident to the line `a1`, is parallel (`par`) or perpendicular to the line `a2`, and a distance joins L to a
+    /// third line of the points. O(b²) in the coincident bonds of the points.
+    ///
+    /// 1. `a1` and `a2` must be lines. S1 is `store_all_active(a1, COINCIDENT)`. An empty S1 gives `false`.
+    /// 2. For each bond of S1 to a point P: `coincident_to(a1, P, &d)` writes the d node of a bond of `a1` to the
+    ///    identity class of P into d, then `store_all_active(P, COINCIDENT, S2, d)` pushes the coincident bonds of P,
+    ///    without the bonds of d. If `coincident_to` gives `false`, d does not change: the original reads its
+    ///    uninitialised d for the first point, and the port gives no d.
+    /// 3. For each bond of S2 to a line L that is not in the identity class of `a1` (the class of L is 0 or less, or
+    ///    not the class of `a1`): with `par`, L and `a2` must be in one partition and parallel, or
+    ///    `par_or_perp_by_fixed(L, a2, true)`. Without `par`, perpendicular, or `par_or_perp_by_fixed(L, a2, false)`.
+    /// 4. Then each bond of S2 to a line M not in the identity classes of L and `a1` with `distanced_from(M, L)` gives
+    ///    `true`.
+    ///
+    /// # Panics
+    ///
+    /// At `par_or_perp_by_fixed` (0x6886f0) and at `DCM2_g_node::distanced_from` (0x5f2a60): task CC.1.
+    pub(crate) fn perp_or_par_dir_dist_on_cois(&self, a1: Id<GNode>, a2: Id<GNode>, par: bool) -> bool {
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(a1) || !line(a2) {
+            return false;
+        }
+        let mut s1 = Vec::new();
+        self.store_active_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut s1);
+        if s1.is_empty() {
+            return false;
+        }
+        let mut s2 = Vec::new();
+        let mut excluded = None;
+        for &h in &s1 {
+            let point = self.partner(h);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            if let Some(d) = self.coincident_d_node(a1, point) {
+                excluded = Some(d);
+            }
+            self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, excluded, &mut s2);
+        }
+        let class_a1 = self.g_nodes[a1].identity_class;
+        let same = |x: Id<GNode>, y: Id<GNode>| self.partition_of(x) == self.partition_of(y);
+        for &h in &s2 {
+            let l = self.partner(h);
+            if !line(l) {
+                continue;
+            }
+            let class_l = self.g_nodes[l].identity_class;
+            if class_l > 0 && class_l == class_a1 {
+                continue;
+            }
+            let hit = if par {
+                same(l, a2) && self.g_parallel(l, a2)
+            } else {
+                same(l, a2) && self.perpendicular(l, a2)
+            };
+            assert!(
+                hit,
+                "par_or_perp_by_fixed (0x6886f0) of perp_or_par_dir_dist_on_cois (0x689e40) comes with task CC.1"
+            );
+            for &k in &s2 {
+                let m = self.partner(k);
+                if !line(m) {
+                    continue;
+                }
+                let class_m = self.g_nodes[m].identity_class;
+                if class_m <= 0 || (class_m != class_l && class_m != class_a1) {
+                    panic!(
+                        "DCM2_g_node::distanced_from (0x5f2a60) of perp_or_par_dir_dist_on_cois (0x689e40) comes \
+                         with task CC.1"
+                    );
+                }
+            }
+        }
+        false
+    }
+}
+
+/// The labels of the second half of `pre_check_d_node` (0x68acf0).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Label {
+    /// LABEL_46: the two lines of a DISTANCE (or of a COINCIDENT that became a DISTANCE)
+    L46,
+    /// LABEL_68: the SYMMETRIC test
+    L68,
+    /// LABEL_70: the parallel test of a SYMMETRIC
+    L70,
+    /// LABEL_73: the EQUAL_DISTANCE test
+    L73,
+    /// LABEL_81: the switch of the PARALLEL, PERPENDICULAR, and EQUAL_RADIUS types
+    L81,
+}
+
+impl<F: Application> System<F> {
     /// `DCM2_part_replacement(g1, g2, g3, g4)` (0x797290) and `replacement` (0x797400): the replacement of each g node
     /// in one partition. O(c·n) in the part children.
     ///
@@ -140,5 +603,101 @@ impl<F: Application> System<F> {
                 .and_then(|i| out[i])
                 .expect("DCM2_part_replacement (0x797290) gives a replacement for each g node that is not null")
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+
+    /// A system with the geometries `shapes` in the main partition, which has the `e_status` 1.
+    fn system(shapes: &[(usize, Shape)]) -> (System<TestApp>, Vec<Id<GNode>>) {
+        let mut app = TestApp::default();
+        app.shapes.extend(shapes.iter().copied());
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let ids = shapes
+            .iter()
+            .map(|&(a, _)| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let main = s.main;
+        s.partitions[main].e_status = 1;
+        s.app.take_log();
+        (s, ids)
+    }
+
+    #[test]
+    fn util_computed_reads_the_fixed_state_and_the_status() {
+        let (mut s, g) = system(&[(1, Shape::Point([0.0, 0.0]))]);
+        let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+        for (status, computed) in [
+            (0, false),
+            (1, true),
+            (3, true),
+            (4, false),
+            (10, false),
+            (11, true),
+            (13, true),
+        ] {
+            s.g_nodes[g[0]].s_status[slot] = status;
+            assert_eq!(s.util_computed(g[0]), computed, "the status {status}");
+        }
+        s.g_nodes[g[0]].s_status[slot] = 0;
+        s.g_nodes[g[0]].fixed = FixedState::FIXED;
+        assert!(s.util_computed(g[0]));
+    }
+
+    #[test]
+    fn pre_check_gives_its_fast_answers() {
+        let (mut s, g) = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Line([0.0, 0.0], [1.0, 0.0]))]);
+        let slot = super::super::edit::status_slot(s.globals.apply_state.0);
+        for &x in &g {
+            s.g_nodes[x].s_status[slot] = 11;
+        }
+        let mut kind = ConstraintKind::DISTANCE;
+        assert_eq!(
+            s.pre_check_d_node(&mut kind, false, [g[0], g[1]], [None, None], None),
+            POSSIBLE
+        );
+        // A DISTANCE refuses a circle.
+        let (mut c, h) = system(&[(1, Shape::Point([0.0, 0.0])), (2, Shape::Circle([0.0, 0.0], 1.0))]);
+        for &x in &h {
+            c.g_nodes[x].s_status[slot] = 11;
+        }
+        assert_eq!(
+            c.pre_check_d_node(&mut kind, false, [h[0], h[1]], [None, None], None),
+            UNKNOWN
+        );
+        // The type EQUAL_CONSTRAINT gives 1, and two fixed nodes give 2.
+        let mut equal = ConstraintKind::EQUAL;
+        assert_eq!(
+            s.pre_check_d_node(&mut equal, false, [g[0], g[1]], [None, None], None),
+            UNKNOWN
+        );
+        for &x in &g {
+            s.g_nodes[x].fixed = FixedState::FIXED;
+        }
+        assert_eq!(
+            s.pre_check_d_node(&mut kind, false, [g[0], g[1]], [None, None], None),
+            NOT_POSSIBLE
+        );
+        // A partition with no evaluation gives 3.
+        let main = s.main;
+        s.partitions[main].e_status = 0;
+        let mut changed = true;
+        assert_eq!(
+            s.pre_check_d_node(&mut kind, false, [g[0], g[1]], [None, None], Some(&mut changed)),
+            NOT_EVALUATED
+        );
+        assert!(!changed);
+    }
+
+    #[test]
+    fn angle_component_fixed_reads_the_fixed_state() {
+        let (mut s, g) = system(&[(1, Shape::Line([0.0, 0.0], [1.0, 0.0]))]);
+        assert!(!s.angle_component_fixed(g[0]));
+        s.g_nodes[g[0]].fixed = FixedState::FROZEN;
+        assert!(s.angle_component_fixed(g[0]));
     }
 }
