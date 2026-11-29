@@ -385,6 +385,10 @@ pub struct Partition {
     /// its destructor writes 0 into the bytes +2753 and +2754. The reader `try_homotopy_solving` (0x75cc10) is not
     /// ported.
     pub compute_in_steps: bool,
+    /// The transform substitutions (+2408), the newest first: `add_transform_substitution` (0x63be40) pushes a split
+    /// child, and `clear_transform_substitutions` (0x63c030) deletes the stack. The constructor writes null, and an
+    /// empty vector is the null stack. `regenerate_during_compute` (0x8fd980) of a spline adds and clears them.
+    pub transform_substitutions: Vec<Id<GNode>>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -456,6 +460,7 @@ impl Partition {
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
             compute_in_steps: false,
+            transform_substitutions: Vec::new(),
         }
     }
 }

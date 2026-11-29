@@ -97,8 +97,10 @@ impl<F: Application> System<F> {
     ///    matrix, the values, and the bits of [`Transform2d::output_values`] with the relative tolerance and the
     ///    linear accuracy. Then the inversion bits, and for the type 10 the two scale values 1.0 with no scale bits.
     ///
-    /// The steps that do nothing in the port: the g2 byte +139 (0), the list +301 of the partition and the node bit
-    /// +490 (the PGM path), the manager globals byte +33 (the positions cache of the PGM path), the dependee solver
+    /// With a transform substitution of `g` (the stack +2408 of the partition and the bit 2 of +490), the node of the
+    /// steps 2 and 3 is the split child of [`Self::find_substitute`].
+    ///
+    /// The steps that do nothing in the port: the g2 byte +139 (0), the manager globals byte +33 (the positions cache of the PGM path), the dependee solver
     /// (+2864, only with dependence constraints, which stop in `prepare`), and the transform of the `DCM2_ds_data`
     /// object (+3256, null after the constructor 0x63ed40).
     ///
@@ -113,6 +115,8 @@ impl<F: Application> System<F> {
             self.globals.apply_state = self.globals.last_apply_state;
         }
         let state = self.globals.apply_state;
+        // The decompiled lines 64 thru 80: a split child on the substitution stack gives its transform.
+        let g = self.find_substitute(p, g);
         let result = if let Some(variable) = self.g_nodes[g].public_variable.as_ref() {
             self.variable_enquiry(variable.transform_in(state))
         } else {
@@ -145,7 +149,8 @@ impl<F: Application> System<F> {
     /// If `e_status` of the partition is 0 or 2 (no solve, or an undo to the initial state), the transform is the
     /// identity. Else, in the state 0 the state is the last state (g2 +4) during the call, and the transform is
     /// `DCM2_geometry::transform_from_start` (0x5b4a80): the slot of the state, with no composition. The bits and the
-    /// values are as in [`Self::enquire_transform`], with no step for the type 10.
+    /// values are as in [`Self::enquire_transform`], with no step for the type 10. After a solve, the node is the
+    /// split child of [`Self::find_substitute`] if `g` has a transform substitution.
     ///
     /// # Panics
     ///
@@ -154,13 +159,15 @@ impl<F: Application> System<F> {
     pub fn enquire_transform_from_initial(&mut self, g: Id<GNode>, asked: [bool; 4]) -> TransformEnquiry {
         let p = self.partition_of(g);
         self.use_g2(p);
-        let geometry = self.geometry(g);
         assert!(
-            geometry.kind != TYPE_26,
+            self.geometry(g).kind != TYPE_26,
             "the relative transform of the type 26 in DCM2_idimension_system::transform_from_initial (0x631de0) comes \
              with task T.4"
         );
         let solved = self.partitions[p].e_status & !2 != 0;
+        // The decompiled lines 90 thru 108: after a solve, a split child on the substitution stack gives its transform.
+        let g = if solved { self.find_substitute(p, g) } else { g };
+        let geometry = self.geometry(g);
         let t = if solved {
             assert!(
                 self.g_nodes[g].public_variable.is_none(),
