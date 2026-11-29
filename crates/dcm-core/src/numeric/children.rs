@@ -28,8 +28,10 @@ use dcm_frustum::app::Application;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::list::nodes_of;
 use crate::system::System;
-use crate::system::nodes::{FixedState, GNode, VNode};
+use crate::system::failure::rig::{geometries_parallel, geometries_perpendicular};
+use crate::system::nodes::{DNode, FixedState, GNode, VNode};
 
 /// The type bits that are not a geometry (0xA703800): `remove_children` does not collapse such a member.
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -176,37 +178,141 @@ impl<F: Application> System<F> {
         );
     }
 
-    /// `DCM2_subdiagram::find_overdefined_angle_loops()` (0xac7170) for the slice. O(n + m) in the records.
+    /// `DCM2_subdiagram::find_overdefined_angle_loops()` (0xac7170). O(f · (n + b + m²)) in the fixed neighbours, the
+    /// records, the bonds, and the v records.
     ///
-    /// For each fixed neighbour that is a line and is not frozen (+140 is not 1), `path_to_fixed` (0xaa5540) walks the
-    /// PARALLEL and PERPENDICULAR d nodes (the types 4 and 5) of the v records. If the path has two nodes or more,
-    /// the first later d node on the path with the type of an earlier d node on the path becomes its duplicate. The
-    /// flags of the walk go at the end, thus a path with no two d nodes of one type changes nothing.
+    /// The flag of the v records (the first `DCM2_auto_reset_flag`) goes on the node of each v record. Then, for each
+    /// fixed neighbour that is a line (type 1) and is not frozen (+140 is not 1), `path_to_fixed` (0xaa5540) walks with a
+    /// new visit flag and an empty stack. If the walk gives `true` and the stack has two d nodes or more, the d nodes of
+    /// the stack get a third flag. Then the first v record `a` (in the sequence of +72) with a d node (slot 520) on the
+    /// stack, and no duplicate mark (+48), finds the first later v record `b` that has the same conditions and the type
+    /// (+236) of `a`. The original calls `DCM2_numeric_v::set_duplicate(b, true, a)` (0x74e490) and walks again from the
+    /// same fixed neighbour. If no such pair occurs, the loop goes to the next fixed neighbour.
+    ///
+    /// No step of the port writes a duplicate mark (+48), thus each test of the mark gives `false`.
     ///
     /// # Panics
     ///
-    /// For a fixed neighbour line that is not frozen, with two v records of the type 4 or two of the type 5:
-    /// `path_to_fixed` (0xaa5540) is not in the port.
+    /// Where the original calls `set_duplicate(true, a)`: the duplicate v records (+48 and +52) and their readers in
+    /// the rows, the prune, and the status steps are not in the port. Also where `path_to_fixed` panics.
     pub fn find_overdefined_angle_loops(&self, s: &Subdiagram) {
-        let fixed_line = s.fixed.iter().any(|r| {
-            self.geometry(r.node).kind == GeometryKind::LINE && self.g_nodes[r.node].fixed != FixedState::FROZEN
-        });
-        if !fixed_line {
-            return;
-        }
-        for kind in [ConstraintKind::PARALLEL, ConstraintKind::PERPENDICULAR] {
-            let count =
-                s.v.iter()
-                    .filter(|r| matches!(r.node, VNode::D(d) if self.d_nodes[d].kind == kind))
-                    .count();
-            assert!(
-                count < 2,
-                "path_to_fixed (0xaa5540) of find_overdefined_angle_loops (0xac7170) with two d nodes of the type {} \
-                 is not in the slice",
-                kind.0
-            );
+        for fixed in &s.fixed {
+            let line = fixed.node;
+            if self.geometry(line).kind != GeometryKind::LINE || self.g_nodes[line].fixed == FixedState::FROZEN {
+                continue;
+            }
+            let mut walk = AngleWalk::default();
+            if !self.path_to_fixed(s, line, &mut walk) || walk.stack.len() < 2 {
+                continue;
+            }
+            let on_stack = |v: &super::subdiagram::NumericV| match v.node {
+                VNode::D(d) => walk.stack.contains(&d).then_some(d),
+                VNode::R(_) => None,
+            };
+            for (a, first) in s.v.iter().enumerate() {
+                let Some(da) = on_stack(first) else { continue };
+                let pair = s.v[a + 1..]
+                    .iter()
+                    .filter_map(on_stack)
+                    .any(|db| self.d_nodes[db].kind == self.d_nodes[da].kind);
+                assert!(
+                    !pair,
+                    "set_duplicate (0x74e490) of an overdefined angle loop of find_overdefined_angle_loops \
+                     (0xac7170): the duplicate v records (+48) are not in the slice"
+                );
+            }
         }
     }
+
+    /// `DCM2_subdiagram::path_to_fixed(g, stack, visit, v_flag)` (the part 0xaa5540): `true` if a walk along the
+    /// PARALLEL and PERPENDICULAR d nodes of the v records goes from `g` to a node with the visit flag. The d nodes of
+    /// the path go onto the stack, the last d node of the walk first. O(n + b) in the nodes and the bonds of the walk,
+    /// because each node gets the visit flag one time.
+    ///
+    /// `g` gets the visit flag. Each bond of its list (+168), in the sequence of the list, is a candidate:
+    ///
+    /// 1. A bond with a passive pair (+52 is 1 for the two bonds) does not count.
+    /// 2. The d node (+56) must have the type 4 or 5 (`type − 4` compared unsigned with 1), the flag of the v records,
+    ///    and no visit flag. Then it gets the visit flag.
+    /// 3. `DCM2_geometries_parallel` (0x5c00e0) for the type 4, or `DCM2_geometries_perpendicular` (0x5c0160) for the
+    ///    type 5, of the g nodes of the first bond (+120) and of its pair, with the resolutions of the system (+88 and
+    ///    +96). A `false` result does not count.
+    /// 4. The v record of the d node (slot 824) must be present and not a duplicate (+48).
+    /// 5. If the node at the other end has the visit flag, the d node goes onto the stack, and the result is `true`.
+    ///    Else, if that node is a line that is not frozen, the walk continues from it. A `true` result puts the d
+    ///    node onto the stack and gives `true`.
+    ///
+    /// After the bonds (LABEL_17): with no record (+296), the result is `false`. A record with a parent (+60) continues
+    /// the walk from the parent, and a record with an index (+64) walks the members whose +60 is that index. No record
+    /// of the port has a parent, thus the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a record with a parent (+60): the child records come with task N.6 (part b).
+    fn path_to_fixed(&self, s: &Subdiagram, g: Id<GNode>, walk: &mut AngleWalk) -> bool {
+        walk.g.push(g);
+        let r = self.globals.resolutions;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+            if self.bonds[h].passive && self.bonds[pair].passive {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let kind = self.d_nodes[d].kind;
+            if !matches!(kind.0, 4 | 5) {
+                continue;
+            }
+            if !s.v.iter().any(|v| v.node == VNode::D(d)) || walk.d.contains(&d) {
+                continue;
+            }
+            walk.d.push(d);
+            let [g1, g2] = self.d_ends(d);
+            let view = self.bond_globals().view;
+            let (b1, b2) = (self.bond_geometry(g1), self.bond_geometry(g2));
+            let numeric = if kind == ConstraintKind::PARALLEL {
+                geometries_parallel(&b1, &b2, r.angular, &view)
+            } else {
+                geometries_perpendicular(&b1, &b2, r.angular, &view)
+            };
+            // Slot 824 gives the v record of the d node, which has the flag of the v records, and no record is a
+            // duplicate (+48).
+            if !numeric {
+                continue;
+            }
+            let other = self.bonds[pair].g_node;
+            if walk.g.contains(&other) {
+                walk.stack.push(d);
+                return true;
+            }
+            if self.geometry(other).kind != GeometryKind::LINE || self.g_nodes[other].fixed == FixedState::FROZEN {
+                continue;
+            }
+            if self.path_to_fixed(s, other, walk) {
+                walk.stack.push(d);
+                return true;
+            }
+        }
+        if let Some(record) = s.record_of(g) {
+            assert!(
+                s.record(record).children == 0,
+                "the walk of the parent (+60) in path_to_fixed (0xaa5540) comes with task N.6 (part b)"
+            );
+        }
+        false
+    }
+}
+
+/// The state of a walk of [`System::path_to_fixed`]: the nodes with the visit flag (a `DCM2_auto_reset_flag` of
+/// `find_overdefined_angle_loops`, 0xac7170), and the stack of the d nodes of the path (`d3_stl::stack<DCM2_d_node*,
+/// 128>`). The stack has the last d node of the walk first.
+#[derive(Default)]
+struct AngleWalk {
+    /// The g nodes with the visit flag
+    g: Vec<Id<GNode>>,
+    /// The d nodes with the visit flag
+    d: Vec<Id<DNode>>,
+    /// The d nodes of the path, in the sequence of the pushes
+    stack: Vec<Id<DNode>>,
 }
 
 #[cfg(test)]
@@ -214,8 +320,9 @@ mod tests {
     use super::*;
     use crate::model::kinds::ConstraintKind;
     use crate::numeric::subdiagram::tests::free_angle_lines;
-    use crate::system::nodes::DNode;
-    use crate::system::test_app::TestApp;
+    use crate::system::test_app::{Shape, TestApp};
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
 
     /// The system, the subdiagram, the four geometry nodes, and the d nodes of a test.
     type Model = (System<TestApp>, Subdiagram, [Id<GNode>; 4], Vec<Id<DNode>>);
@@ -277,23 +384,66 @@ mod tests {
         s.find_overdefined_angle_loops(&sub);
     }
 
-    #[test]
-    #[should_panic(expected = "0xaa5540")]
-    fn two_parallel_records_with_a_fixed_line_stop() {
-        let (mut s, sub, _, d) = subdiagram();
-        for &x in &d[..2] {
-            s.d_nodes[x].kind = ConstraintKind::PARALLEL;
+    /// The fixed line 1 on the x axis, the line 2 at y = 1, and the line 3 through (0, 2) with the unit direction
+    /// `direction`, with one PARALLEL for each pair of `pairs`. The result is the system, the subdiagram of the line 2,
+    /// and the fixed line 1.
+    fn three_lines(pairs: &[(usize, usize)], direction: [f64; 2]) -> (System<TestApp>, Subdiagram, Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Line([0.0, 1.0], [1.0, 0.0])),
+            (3, Shape::Line([0.0, 2.0], direction)),
+        ]);
+        let addresses: Vec<usize> = (10..10 + pairs.len()).collect();
+        app.dimensions
+            .extend(addresses.iter().map(|&a| (a, (DType::Parallel, 0.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"))
+            .collect();
+        for (&address, &(a, b)) in addresses.iter().zip(pairs) {
+            s.add_d(AppPtr::from_addr(address), g[a - 1], g[b - 1])
+                .expect("a PARALLEL");
         }
+        s.fix(g[0]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        let mut sub = Subdiagram::new(g[1], false);
+        s.collect_members(&mut sub);
+        (s, sub, g[0])
+    }
+
+    #[test]
+    fn two_parallels_from_one_fixed_line_give_no_loop() {
+        let (s, sub, line) = three_lines(&[(1, 2), (1, 3)], [1.0, 0.0]);
+        let mut walk = AngleWalk::default();
+        assert!(!s.path_to_fixed(&sub, line, &mut walk));
+        assert!(walk.stack.is_empty());
+        s.find_overdefined_angle_loops(&sub);
+    }
+
+    #[test]
+    #[should_panic(expected = "set_duplicate (0x74e490) of an overdefined angle loop")]
+    fn a_loop_of_three_parallels_stops_at_the_duplicate() {
+        let (s, sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
+        let mut walk = AngleWalk::default();
+        assert!(s.path_to_fixed(&sub, line, &mut walk));
+        assert_eq!(walk.stack.len(), 3);
+        s.find_overdefined_angle_loops(&sub);
+    }
+
+    /// The line 3 is not parallel to the lines 1 and 2, thus the two PARALLELs of the line 3 do not count, and the walk
+    /// finds no loop.
+    #[test]
+    fn a_loop_that_is_not_numerically_parallel_is_not_a_loop() {
+        let (s, sub, _) = three_lines(&[(1, 2), (2, 3), (1, 3)], [0.6, 0.8]);
         s.find_overdefined_angle_loops(&sub);
     }
 
     #[test]
     fn a_frozen_fixed_line_gives_no_walk() {
-        let (mut s, sub, [l1, ..], d) = subdiagram();
-        for &x in &d[..2] {
-            s.d_nodes[x].kind = ConstraintKind::PARALLEL;
-        }
-        s.g_nodes[l1].fixed = FixedState::FROZEN;
+        let (mut s, sub, line) = three_lines(&[(1, 2), (2, 3), (1, 3)], [1.0, 0.0]);
+        s.g_nodes[line].fixed = FixedState::FROZEN;
         s.find_overdefined_angle_loops(&sub);
     }
 }
