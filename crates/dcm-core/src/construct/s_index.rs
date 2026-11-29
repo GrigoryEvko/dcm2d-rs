@@ -336,7 +336,9 @@ fn line_index(a1: &BondData, a2: &BondData) -> SIndex {
 /// 4. Else the result is the case of `|w · d|`.
 fn line_to_two_points(a1: &BondData, a2: &BondData) -> SIndex {
     let linear = a1.globals.linear;
-    // The original reads `gm_value(a1)` first and does not use it.
+    // The original reads `gm_value(a1)` first and does not use it. A part child with no cache sends the read of the
+    // base point (measured with `gdb` in `cad_11625_30`: `DCM2_bond_data::gm_value`, then `gm_direction`).
+    let _ = a1.gm_value();
     let d = a1.gm_direction();
     let w = a1.gm_value_f() - a2.gm_value_f();
     let length = w.length();
@@ -604,12 +606,16 @@ impl<'a> GeometrySolver<'a> {
         if c0 == 12 || c1 == 12 {
             not_ported("DCM2_geometry_solver::s_index_from_one", 0x58_aab0, "L.6");
         }
-        if b0.third.is_some() || b1.third.is_some() {
-            not_ported(
-                "one_star_bond_plus_s_index and s_index_from_one_star_bond_plus_one",
-                0x58_b1e0,
-                "B.4",
-            );
+        // Option 17501 (`FV75_SYMMETRY_DISTANCE_SOLVING`, 1 by default) selects `s_index_from_one_star_bond_plus_one`
+        // for one star bond. The caller stops for the option 0 (`one_star_bond_plus_s_index`, 0x58b1e0). Two star
+        // bonds keep the start value, the case 2 with 0.0.
+        match (b0.third.is_some(), b1.third.is_some()) {
+            (true, true) => return self.s_index_row(c0, c1, index(0.0, 2)),
+            (false, false) => {}
+            _ => {
+                let v = s_index_from_one_star_bond_plus_one(b0, b1);
+                return self.s_index_row(c0, c1, v);
+            }
         }
         let point = b0.moving_kind == GeometryKind::POINT;
         if self.same_identity_class
@@ -694,6 +700,219 @@ impl<'a> GeometrySolver<'a> {
             _ => v,
         }
     }
+}
+
+/// The star part of one bond for `s_index_from_one_star_bond_plus_one` (0x58aea0, decompiled lines 37 thru 80 for
+/// b0, and 86 thru 143 for b1): (v5, v6, v7, v8) of b0. `None` is the case 4 (`LABEL_3`). O(1).
+fn star_bond_parts(b: &BondData) -> Option<(i32, i32, bool, i32)> {
+    if b.angle() && b.moving_alias.0 != 0 {
+        return Some((1, 0, true, 0));
+    }
+    let constraints = b.n_constraints;
+    if b.third.is_none() {
+        return Some((1, 0, false, constraints));
+    }
+    // The alias (+144) is compared as an unsigned value.
+    match u32::try_from(b.moving_alias.0) {
+        Ok(16) if b.distance_part => Some((2, 1, false, 0)),
+        Ok(1 | 17) => Some((1, 0, b.angle_part, i32::from(b.distance_part))),
+        Ok(0) => Some((1, 0, false, constraints)),
+        _ => None,
+    }
+}
+
+/// `DCM2_geometry_solver::s_index_from_one_star_bond_plus_one()` (0x58aea0) of the bonds b0 and b1, one of them
+/// with a third end (+48). O(1).
+///
+/// The types 15 and 46 give the case 4. For each bond with a third end, its alias (+144) gives its parts: 0 or no
+/// third end gives the count of constraints (+124), 1 and 17 give the distance part (+121) and the angle part
+/// (+122), and 16 needs the distance part. An angle bond with an alias that is not 0 counts as an angle. Then the
+/// sum of the distance counts must be 2: the result is `|u * w|` (the cross product, 0xb5f1a0) of the directions u
+/// and w of the two bonds (`define_from_single_double`). The direction of a star bond is [`direction_of_star_bond`],
+/// and of a plain bond [`singular_vector`]. Each other combination gives the case 0 (`LABEL_51`), the value 2.0
+/// (`LABEL_46`), or the case 4.
+///
+/// # Panics
+///
+/// As [`direction_of_star_bond`] and [`singular_vector`].
+#[must_use]
+pub fn s_index_from_one_star_bond_plus_one(b0: &BondData, b1: &BondData) -> SIndex {
+    let excluded = |b: &BondData| matches!(b.kind.0, 15 | 46);
+    if excluded(b0) {
+        return LARGE;
+    }
+    let Some((v5, mut v6, v7, v8)) = star_bond_parts(b0) else {
+        return LARGE;
+    };
+    if excluded(b1) {
+        return LARGE;
+    }
+    let v11;
+    if b1.angle() && b1.moving_alias.0 != 0 {
+        if v8 == 1 {
+            return LARGE;
+        }
+        // `LABEL_14` with v10 = 1 and v11 = 0.
+        if v5 != 2 {
+            return if v7 {
+                NOT_RESOLVABLE
+            } else {
+                star_cross_index(b0, b1, v8)
+            };
+        }
+        return two_point_zero();
+    }
+    let alias = u32::try_from(b1.moving_alias.0);
+    let v10;
+    if b1.third.is_none() || alias == Ok(0) {
+        v11 = b1.n_constraints;
+        v10 = false;
+    } else if alias == Ok(16) {
+        if !b1.distance_part {
+            return LARGE;
+        }
+        if v6 == 1 {
+            return NOT_RESOLVABLE;
+        }
+        if v7 {
+            return two_point_zero();
+        }
+        return star_cross_index(b0, b1, v8);
+    } else if matches!(alias, Ok(1 | 17)) {
+        v11 = i32::from(b1.distance_part);
+        if b1.angle_part {
+            if v8 == 1 {
+                return LARGE;
+            }
+            v6 = v5;
+            v10 = true;
+        } else {
+            v10 = false;
+        }
+    } else {
+        return LARGE;
+    }
+    // `LABEL_36`, then `LABEL_14`.
+    if v11 == 1 && v7 {
+        return LARGE;
+    }
+    if v6 == 2 {
+        return two_point_zero();
+    }
+    if v7 && v10 {
+        return NOT_RESOLVABLE;
+    }
+    star_cross_index(b0, b1, v8 + v11)
+}
+
+/// `LABEL_46` of `s_index_from_one_star_bond_plus_one` (0x58aea0): `define_from_single_double(2.0)`. O(1).
+fn two_point_zero() -> SIndex {
+    let mut s = SIndex::new(SIndexCase::NOT_RESOLVABLE);
+    s.define_from_single_double(2.0);
+    s
+}
+
+/// `LABEL_16` of `s_index_from_one_star_bond_plus_one` (0x58aea0) with the distance count `count` (v8 + v11): the
+/// case 4 unless the count is 2. Then `|u * w|` of the two directions. O(1).
+fn star_cross_index(b0: &BondData, b1: &BondData, count: i32) -> SIndex {
+    if count != 2 {
+        return LARGE;
+    }
+    let direction = |b: &BondData| {
+        if b.third.is_none() {
+            Some(singular_vector(b))
+        } else {
+            direction_of_star_bond(b)
+        }
+    };
+    let (Some(u), Some(w)) = (direction(b0), direction(b1)) else {
+        return LARGE;
+    };
+    let mut s = SIndex::new(SIndexCase::NOT_RESOLVABLE);
+    s.define_from_single_double(u.cross(w).abs());
+    s
+}
+
+/// `direction_of_star_bond(b, &d)` (0x58a320): the direction of a star bond, or `None` for the result `false`. O(1).
+///
+/// - A moving pattern (the type 17): `DCM2_pattern_constraint_bisector` (task B.4).
+/// - The type 41 (AXIS_SYMMETRY): the vector (y, −x) of [`symmetry_bisecting_direction`].
+/// - A moving type 16 or 26: `None`.
+/// - The type 40 (SYMMETRY) with a moving point, or a moving geometry with a type bit of 0x404: the direction of
+///   the third end (slot 172, `direction(true, true)`).
+/// - Else `None`.
+///
+/// # Panics
+///
+/// For a moving pattern (task B.4), and as [`symmetry_bisecting_direction`].
+#[must_use]
+pub fn direction_of_star_bond(b: &BondData) -> Option<Vec2> {
+    match b.moving_kind.0 {
+        17 => not_ported(
+            "DCM2_pattern_constraint_bisector of direction_of_star_bond",
+            0x58_a320,
+            "B.4",
+        ),
+        _ if b.kind == ConstraintKind::AXIS_SYMMETRY => {
+            let v = symmetry_bisecting_direction(b);
+            Some(Vec2::new(v.y, -v.x))
+        }
+        16 | 26 => None,
+        kind => {
+            let bits = b.moving.as_ref().map_or(0, BondGeometry::type_bit);
+            if (kind == 0 || bits & 0x404 != 0) && b.kind == ConstraintKind::SYMMETRY {
+                let third = b
+                    .third
+                    .as_ref()
+                    .expect("direction_of_star_bond reads the third end of a star bond");
+                Some(third.direction(b.view()))
+            } else {
+                None
+            }
+        }
+    }
+}
+
+/// `DCM2_symmetry_bisecting_direction(b)` (0xada9e0): the bisecting direction of an AXIS_SYMMETRY bond. O(1).
+///
+/// With the partner type t (`gm_type_f`):
+///
+/// - t of the mask 0x7A (a line or a directed type): y = `gm_direction`, z = slot 172 of the third end. With the
+///   order byte (+40) clear, the two change places. With a = atan2(y) and b = atan2(y * z, y % z) (plus 2π if it is
+///   negative), the result is (cos, sin) of `b·0.5 + a` (`sincos`). The root 2 (root 1 of the dimension data, or the
+///   local root) gives the vector (y, −x) of it.
+/// - t of the mask 0x1005 (a point or a circle): (y, −x) of `normalised(gm_value − slot 169 of the third end)`.
+/// - Else (0, 0).
+#[must_use]
+pub fn symmetry_bisecting_direction(b: &BondData) -> Vec2 {
+    let t = u32::try_from(b.gm_type_f().0).unwrap_or(u32::MAX);
+    if t > 12 {
+        return Vec2::ZERO;
+    }
+    let bit = 1_u32 << t;
+    let third = b
+        .third
+        .as_ref()
+        .expect("DCM2_symmetry_bisecting_direction reads the third end of a star bond");
+    if bit & 0x7A != 0 {
+        let (mut y, mut z) = (b.gm_direction(), third.direction(b.view()));
+        if !b.order {
+            (y, z) = (z, y);
+        }
+        let a = d3u::maths::atan2(y.y, y.x);
+        let mut angle = d3u::maths::atan2(y.cross(z), y.dot(z));
+        if angle < 0.0 {
+            angle += std::f64::consts::TAU;
+        }
+        let (sin, cos) = d3u::maths::sincos(angle * 0.5 + a);
+        let v = Vec2::new(cos, sin);
+        return if b.kept_root() == 2 { Vec2::new(v.y, -v.x) } else { v };
+    }
+    if bit & 0x1005 == 0 {
+        return Vec2::ZERO;
+    }
+    let u = (b.gm_value() - third.value(b.view())).normalised();
+    Vec2::new(u.y, -u.x)
 }
 
 #[cfg(test)]

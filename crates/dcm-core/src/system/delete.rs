@@ -11,6 +11,12 @@
 //! unresolved nodes into the unknown list (`clean_up_nodes`), each node to the head. Thus the g nodes go in the
 //! reverse order of the resolved list.
 //!
+//! The order of the g node callbacks is not always the order of the unknown list. The erase of a g node first erases
+//! each pattern node of which it is the reference, and each spline of which it is a control point or a condition
+//! point (the origins step of `DCM2_g_node::erase`, 0x5fb5b0). `gdb` measured this in the CAD seed 233: the unknown
+//! list at the entry of `erase_all` is [1, 2, 6, 12, 9, 3] by creation number (after the erase of the variable 5),
+//! and the callbacks give 1, 6 (the pattern node of the line 2), 2, 12, 9, 3.
+//!
 //! The evidence: a read of the lists of the original before the delete (the hook of the C runner) gives the
 //! resolved list [1, 2] in the partition of `r5b_line_angle` and of `two_points`. The records of the two scenarios
 //! give the d node, then the g node 2, then the g node 1. Each record of the oracle gives the d nodes, then the r
@@ -178,29 +184,84 @@ impl<F: Application> System<F> {
         self.erase_equations(main);
         let unknown = self.partitions[main].unknown;
         while let Some(g) = self.g_lists[unknown].head() {
-            // The origins step of `DCM2_g_node::erase` (0x5fb6e8 thru 0x5fb718): slot 44 (`on_erase`) of a spline that
-            // links the node, or of a pattern node of a reference, erases that node before the node (measured with
-            // `gdb` in the CAD models of the seeds 16303 and 3014). A spline or a pattern node that went before gave
-            // its links up, thus only a live one counts. The erase of a spline removes its own links first.
-            let origins = self.geometry(g).spline.is_none()
-                && self.g_nodes[g].app_g_nodes.iter().any(|&a| {
-                    self.g_nodes.contains(a) && (self.geometry(a).spline.is_some() || self.g_nodes[a].pattern.is_some())
-                });
-            assert!(
-                !origins,
-                "DCM2_spline_g_node_data::on_erase (0x98cd00) or DCM2_pattern_node::on_erase (0x79f630) of a linked node \
-                 in erase_all (0x630fb0) comes with task B.3"
-            );
-            move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
-            let node = self.g_nodes.remove(g).expect("a g node of the unknown list");
-            // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an
-            // application node with its own geometry.
-            let geometry = self.geometries.remove(node.geometry).expect("the geometry of a g node");
-            if node.public_variable.is_some() {
-                // Slot 43 of a variable (`DCM2_variable_g_node::erased_node`) sends the node type 4.
-                self.app.erased_node(NodeType::VNode, v_handle(g), geometry.app);
-            } else if !geometry.internal {
-                self.app.erased_node(NodeType::GNode, g_handle(g), geometry.app);
+            self.erase_all_g_node(g);
+        }
+    }
+
+    /// Slot 21 of a g node of the unknown list in `erase_all`: `DCM2_g_node::erase` (0x5fb5b0), with the overrides
+    /// of a pattern node (0x79db80) and of a 2D pattern node (0x7a60a0). O(k) in the application g lists, plus the
+    /// erases that the origins step causes.
+    ///
+    /// 1. A pattern node leaves the application g list of its reference, and a 2D pattern node leaves the lists of
+    ///    its four g nodes. Slot 67 of the node data of a spline (`on_erase_g_node`) removes the links of the spline
+    ///    to its control points and condition points.
+    /// 2. The origins step: while the application g list (origins +40) is not empty, its first node `i` leaves the
+    ///    list (slot 155), and then `i` gets slot 44 (`on_erase`) with the node ([`Self::on_erase_g`]). Slot 44 of a
+    ///    pattern node of the node erases the pattern node. Thus the `erased_node` of the pattern node comes before
+    ///    the `erased_node` of its reference, although the reference can be first in the unknown list.
+    /// 3. The d nodes and the r nodes of the node went before (the dimension list and the radius list are first in
+    ///    `erase_all`). Slot 43 sends `erased_node(4, v, av)` for a variable, or `erased_node(0, g, ag)` for a node
+    ///    that is not internal. Then the geometry (+208) goes, and the node leaves its list (`DCM2_node::erase`).
+    fn erase_all_g_node(&mut self, g: Id<GNode>) {
+        if let Some(reference) = self.g_nodes[g].pattern.as_ref().map(|data| data.reference) {
+            super::erase::remove_first(&mut self.g_nodes[reference].app_g_nodes, &g);
+        }
+        self.erase_pattern_2d_links(g);
+        self.spline_on_erase_g_node(g);
+        while let Some(&i) = self.g_nodes[g].app_g_nodes.first() {
+            self.g_nodes[g].app_g_nodes.remove(0);
+            self.on_erase_g(i, g);
+        }
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
+        let node = self.g_nodes.remove(g).expect("a g node of the unknown list");
+        // `DCM2_g_node::erase` deletes the geometry at +208 (0x5fb9bc thru 0x5fb9fb). Each node here is an
+        // application node with its own geometry.
+        let geometry = self.geometries.remove(node.geometry).expect("the geometry of a g node");
+        if node.public_variable.is_some() {
+            // Slot 43 of a variable (`DCM2_variable_g_node::erased_node`) sends the node type 4.
+            self.app.erased_node(NodeType::VNode, v_handle(g), geometry.app);
+        } else if !geometry.internal {
+            self.app.erased_node(NodeType::GNode, g_handle(g), geometry.app);
+        }
+    }
+
+    /// Slot 44 of the g node `i` (`on_erase(g)`) in the origins step of the erase of `g` in `erase_all`. O(k) in the
+    /// application g list of `i`, plus the erase of `i`.
+    ///
+    /// Each class first calls slot 42 of its node data (`DCM2_g_node_data::on_erase`, 0x5de450): `i` loses `g` from
+    /// its application g list (slot 155). Then:
+    ///
+    /// - `DCM2_pattern_node::on_erase` (0x79f630): if `g` is the reference (+528), the reference becomes null and
+    ///   slot 21 erases `i`. The null reference keeps the erase of `i` from the list of `g`.
+    /// - `DCM2_patt2d_g_node::on_erase` (0x7a6720): each of the fields +528 thru +552 that is `g` becomes null. If a
+    ///   reference (+528 or +536) is null, slot 21 erases `i`.
+    /// - `DCM2_spline_g_node_data::on_erase` (0x98cd00): if `g` is a control point or the g node of a condition of
+    ///   the spline `i`, `clear_arrays(g)` and then slot 21 erase `i`.
+    /// - The base function (0x277140) of each other node does nothing more.
+    fn on_erase_g(&mut self, i: Id<GNode>, g: Id<GNode>) {
+        super::erase::remove_first(&mut self.g_nodes[i].app_g_nodes, &g);
+        if self.g_nodes[i].pattern.as_ref().is_some_and(|data| data.reference == g) {
+            self.erase_all_g_node(i);
+            return;
+        }
+        if let Some(data) = self.g_nodes[i].pattern_2d.as_deref_mut() {
+            for field in &mut data.intermediates {
+                if *field == Some(g) {
+                    *field = None;
+                }
+            }
+            if data.references.contains(&g) {
+                self.erase_all_g_node(i);
+            }
+            return;
+        }
+        if self.geometry(i).spline.is_some() {
+            let n = self.spline(i).control_nodes.len();
+            let control = (0..n).any(|k| self.control_point(i, k) == Some(g));
+            let condition = self.spline(i).conditions.iter().any(|c| c.g_node == Some(g));
+            if control || condition {
+                self.clear_spline_arrays(i, Some(g));
+                self.erase_all_g_node(i);
             }
         }
     }
@@ -303,6 +364,24 @@ mod tests {
         assert_eq!(g_handle(head), AnyNode::G(handles::GNode::new(3).expect("index 3")));
         let d = s.d_lists[s.partitions[s.main].dimensions].head().expect("a d node");
         assert_eq!(d_handle(d), AnyNode::D(handles::DNode::new(1).expect("index 1")));
+    }
+
+    #[test]
+    fn the_erase_of_a_reference_erases_its_pattern_node_first() {
+        let mut app = TestApp::default();
+        app.shapes.insert(1, Shape::Line([0.0, 0.0], [0.6, 0.8]));
+        app.shapes.insert(2, Shape::Point([1.0, 2.0]));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let line = s.add_g(AppPtr::from_addr(1)).expect("the line");
+        let pattern = s.add_pattern(AppPtr::from_addr(10), line).expect("a linear pattern");
+        s.add_g(AppPtr::from_addr(2)).expect("the point");
+        // The unknown list becomes [point, line, pattern]: the reference comes before its pattern node.
+        crate::model::list::move_to_tail(&mut s.g_nodes, &mut s.g_lists, pattern);
+        s.app.take_log();
+        assert_eq!(
+            s.delete().take_log(),
+            ["erased_node(0, 2)", "erased_node(0, 10)", "erased_node(0, 1)"]
+        );
     }
 
     #[test]

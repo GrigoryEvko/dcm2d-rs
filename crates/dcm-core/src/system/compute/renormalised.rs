@@ -213,9 +213,10 @@ impl<F: Application> System<F> {
         let kind = effective_type(self.d_nodes[d].data.kind);
         let [h1, h2] = self.d_nodes[measured].bonds;
         let (e1, e2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        // The reads of a part child are the reads of `DCM2_dm_measured_value`: the values give no more reads.
         self.measured_value_reads(kind, e1, e2);
-        let g1 = self.view_value(e1);
-        let g2 = self.view_value(e2);
+        let g1 = self.quiet_view_value(e1);
+        let g2 = self.quiet_view_value(e2);
         // A failed measure writes 0.0 (the two lines of a type that is not ANGLE).
         let m = dm_measured_value(kind, &g1, &g2, self.globals.resolutions.angular);
         Some(EffectiveValue {

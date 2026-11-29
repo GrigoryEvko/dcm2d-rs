@@ -20,7 +20,7 @@
 //! | 68 | `set_output_status` (0x35d7d0) | [`System::angular_set_output_status`] |
 //! | 104 | `check_solved_status` (0xb4f120) | [`System::check_solved_status`] |
 //! | 113 | `angle_only` (0x35c7c0): 1 | [`System::angular_update_internal_geometry`] |
-//! | 203 | `process_unresolved` (0x35ce40) | [`System::stop_at_angular_unresolved`] |
+//! | 203 | `process_unresolved` (0x35ce40) | [`System::process_unresolved_angular_children`] |
 //! | 357, 358, 361, 362, 363 | the export functions (0x592fb0, 0x593070, 0x592250, 0x5975a0, 0x3610d0) | no export of the internal nodes in the port |
 //!
 //! The function 0x35c7c0 gives 1. The linker uses it for slot 57 and slot 113.
@@ -530,7 +530,12 @@ impl<F: Application> System<F> {
     /// - A PARALLEL or a PERPENDICULAR: with bit 13 of the under-defined bits of E (+508), bits 15 or 18, or no bit
     ///   of 0x230000, give 0. Without bit 13, bit 3 gives 0. Then E with the status 11, 12, or 13 gives the rows.
     /// - The type 12: bit 0 of +508 of E gives 0. Then as for a PARALLEL.
-    /// - The star types 40, 41, 47, 48, and the type 46: a stop.
+    /// - The star types (decompiled lines 178 thru 214 and 269 thru 295), with A, O, and Z the slots 282
+    ///   (`star_orig_gact`), 283 (`star_orig_goth`), and 281 (`star_third_node`, also slot 287 `symmetry_axis`) of the
+    ///   star d node: the rows if the two nodes of the type have the status 12, else 0. The type 40 reads O (or A if O
+    ///   has the identity class of `g`) and Z, the type 47 reads A (or O if A has the class of `g`) and Z, and the
+    ///   types 41 and 48 read A and O.
+    /// - The type 46 (the p nodes): a stop.
     /// - The other types: the types 15 and 24 are a stop (`dependee`). E with the status 12 gives the rows. Else a
     ///   type that is not CONCENTRIC gives 0. A CONCENTRIC of a circle `g` and a point E: the COINCIDENT bonds of E to
     ///   lines (from the top), and a line with the status 12 needs `c_l_topology_ok` (0xb48de0), a stop.
@@ -578,9 +583,28 @@ impl<F: Application> System<F> {
                     solved(rows)
                 }
             }
-            40 | 41 | 46 | 47 | 48 => panic!(
-                "the star or p node d node of the type {kind} in DCM2_ud_wd::freedoms_removed (0xb49020) comes with \
-                 task G.7"
+            40 | 41 | 47 | 48 => {
+                let star = self
+                    .star_of_d(d)
+                    .expect("a d node of a star type has its star (slot 279)");
+                let (gact, goth, third) = (self.gact_node(star), self.goth_node(star), self.star_third_node(star));
+                let same = |x: Id<GNode>| {
+                    let c = self.g_nodes[x].identity_class;
+                    c > 0 && c == class
+                };
+                let (a, b) = match kind {
+                    40 => (if same(goth) { gact } else { goth }, third),
+                    47 => (if same(gact) { goth } else { gact }, third),
+                    _ => (gact, goth),
+                };
+                if self.s_status(a) == 12 && self.s_status(b) == 12 {
+                    rows
+                } else {
+                    0
+                }
+            }
+            46 => panic!(
+                "the p node d node of the type 46 in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task G.7"
             ),
             15 | 24 => panic!(
                 "DCM2_d_node::dependee of the type {kind} in DCM2_ud_wd::freedoms_removed (0xb49020) comes with task \
@@ -613,7 +637,7 @@ impl<F: Application> System<F> {
     /// `process_unresolved(status(g))` (slot 203) of each angular child g of `unresolved_list`, from the head
     /// (`reset_for_compute`, 0x638420). The base slot (0x5e7040) of the other nodes writes the status again with
     /// slot 29, with no change. O(n·b) in the nodes of the list and their bonds.
-    pub fn stop_at_angular_unresolved(&mut self, list: Id<NodeList<GNode>>) {
+    pub fn process_unresolved_angular_children(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if self.g_nodes[g].angular.is_some() {
                 let status = self.s_status(g);
@@ -975,7 +999,7 @@ mod tests {
         let before = d_statuses(&s);
         let status = s.s_status(child);
         assert_ne!(s.g_nodes[line].s_status[k], status);
-        s.stop_at_angular_unresolved(s.partitions[s.main].unknown);
+        s.process_unresolved_angular_children(s.partitions[s.main].unknown);
         assert_eq!(s.g_nodes[line].s_status[k], status, "slot 203 of the parent");
         assert_eq!(
             d_statuses(&s),

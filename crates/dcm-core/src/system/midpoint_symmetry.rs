@@ -20,7 +20,7 @@
 //!   `coincident_to(centre, line_through_points(gact, goth))` is `false`. Thus the result is `false`, and
 //!   `replace_star` runs.
 //!
-//! # The path of `replace_star` (measured, no port)
+//! # The path of `replace_star`
 //!
 //! `get_midpt_axis` (0x6e5c30) makes a new line g node through the centre (the identity class from system +2508 and
 //! the parallel class from +2512), a COINCIDENT of the new line and the centre, and a PERPENDICULAR of the line
@@ -33,20 +33,34 @@
 //! `class_now_defined` and `solve_from_fully_defining` run. Then the midpoint star and its three star d nodes go
 //! (slot 21), and the MIDSTAR_CEN count (global data +92) decreases by 1. The MIDPOINT keeps the SYMMETRIC at +328 and
 //! the COINCIDENT at +336, and the SYMMETRIC keeps the MIDPOINT at +344. After the start again, `split_angular` of the
-//! new line makes the SYMMETRIC again. The port has none of these steps, thus `replace_star` stops by name.
+//! new line makes the SYMMETRIC again.
+//!
+//! Measured with `gdb` in the CAD seeds 6954, 10764, 11838, and 981 (1, 6, 2, and 3 calls of `replace_star`): each
+//! call makes a new line (the flag of `get_midpt_axis` is 1) and the PERPENDICULAR, and no call reaches
+//! `class_now_defined` (0x4a3910).
 
+use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
+use dcm_types::AppPtr;
 
-use super::nodes::{DNode, GNode};
+use super::nodes::{DNode, GNode, Geometry};
+use super::type_classes::{FcState, GComp};
 use super::{Partition, System};
+use crate::branch::{jb, jbe};
+use crate::measure::dimension_points::gm_near_point;
 use crate::model::arena::Id;
+use crate::model::geometry::GeometryValue;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
-use crate::model::list::nodes_of;
+use crate::model::list::{NodeList, move_to_list, nodes_of};
+use crate::model::status::NodeStatus;
 
 /// The constraint type 42: the bond of a pattern star (`store_all_active(42)` of `circular_closed_patterned`).
 const PATTERN_STAR_BOND: i32 = 42;
 /// The type bits of a set geometry (+28 of the geometry) that `leave_as_midpoint` tests at 0x6ef07d.
 const SET_TYPE_BITS: u32 = 0x0400_0380;
+/// The double at 0xba0cd8 (0x3fe6a09e667f3bcc) of `get_midpt_axis`: one bit less than the nearest double to the
+/// square root of 0.5.
+const AXIS_COSINE: f64 = f64::from_bits(0x3fe6_a09e_667f_3bcc);
 
 impl<F: Application> System<F> {
     /// `DCM2_replace_midpoints_with_symmetry(dimension_list, system_dimension_list)` (0x6ef160) on the partition `p`.
@@ -109,7 +123,8 @@ impl<F: Application> System<F> {
     ///    gives no result.
     /// 3. `false` if `circular_closed_patterned(O, A, null, null)` ([`Self::circular_closed_patterned`]).
     /// 4. If C, or `graph_node` of C, or a member of a set graph node (the type bits 0x4000380) is
-    ///    `being_dragged_directly(false)`: `false` if `find_common_circle(null)` (0x6e5a70).
+    ///    `being_dragged_directly(false)`: `false` if `find_common_circle(null)` (0x6e5a70,
+    ///    [`Self::find_common_circle`]).
     /// 5. With R the set of C, or C: if slot 165 (`resolvable(null, stack, true, null)`) of R is not 0, the result is
     ///    the bias test (`LABEL_61`, [`Self::midpoint_bias_test`]).
     /// 6. Else `false` unless C, A, and O are points, `line_through_points(A, O, null, null, true)` gives a line L,
@@ -124,7 +139,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a drag of C (`find_common_circle`), a set graph node, and the path of `mstar_check_resolvable` (task
+    /// For a set graph node and the path of `mstar_check_resolvable` (task
     /// B.4). As [`Self::circular_closed_patterned`] and slot 165.
     fn leave_as_midpoint(&mut self, star: Id<GNode>) -> bool {
         let data = self.g_nodes[star].star.as_ref().expect("a star g node has its data");
@@ -145,10 +160,8 @@ impl<F: Application> System<F> {
             dragged || self.geometry(graph).type_bit & SET_TYPE_BITS == 0,
             "the members of a set graph node in DCM2_midpt_star::leave_as_midpoint (0x6ef07d) come with task B.4"
         );
-        if dragged {
-            panic!(
-                "DCM2_midpt_star::find_common_circle (0x6e5a70) of leave_as_midpoint (0x6eeb9f) comes with task B.4"
-            );
+        if dragged && self.find_common_circle(star) {
+            return false;
         }
         let resolved = self.my_set(centre).unwrap_or(centre);
         if self.resolvable(resolved, true, true).0 != 0 {
@@ -165,6 +178,28 @@ impl<F: Application> System<F> {
             return false;
         }
         panic!("mstar_check_resolvable (0x6e50e0) of DCM2_midpt_star::leave_as_midpoint (0x6eee49) comes with task B.4")
+    }
+
+    /// `DCM2_midpt_star::find_common_circle(null)` (0x6e5a70) of the midpoint star `star`: `true` if a circle is
+    /// coincident to the centre and to the two ends. O(b·k) in the COINCIDENT bonds of the centre and of the ends.
+    ///
+    /// The result is `false` unless `gact_node` A is a point (type 0). Then each bond of
+    /// `store_all_active(COINCIDENT)` (0x5ea880) of the centre (the g node of the first bond of the third star d
+    /// node), from the top of the stack: the other node K, if it is a circle (the types 2 and 12), gives `true` if
+    /// `coincident_to(A, K)` and `coincident_to(O, K)` (0x5ef070, [`Self::coincident_to`]), with O the `goth_node`.
+    fn find_common_circle(&self, star: Id<GNode>) -> bool {
+        let a = self.gact_node(star);
+        if self.geometry(a).kind != GeometryKind::POINT {
+            return false;
+        }
+        let o = self.goth_node(star);
+        let centre = self.star_third_node(star);
+        self.active_stack(centre, ConstraintKind::COINCIDENT)
+            .into_iter()
+            .any(|h| {
+                let k = self.other_node(h);
+                matches!(self.geometry(k).kind.0, 2 | 12) && self.coincident_to(a, k) && self.coincident_to(o, k)
+            })
     }
 
     /// The bias test of `leave_as_midpoint` (`LABEL_61`, 0x6ef00d thru 0x6ef12d) for the node `r` and the ends `gact`
@@ -250,26 +285,403 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_midpoint_d_node::replace_star()` (0x6e6610) of the MIDPOINT d node `d`: the change of its star into a
-    /// SYMMETRIC d node about a new axis line. Refer to the module doc for the measured steps.
+    /// SYMMETRIC d node about an axis line. O(b) in the bonds of the centre, plus the new star.
+    ///
+    /// 1. A d node with no star (+312) returns.
+    /// 2. The axis: [`Self::midpoint_axis`] (`get_midpt_axis`, 0x6e5c30). Its COINCIDENT goes to +336.
+    /// 3. `make_constraint(g1, g2, SYMMETRIC, D, axis, true, null, true, NOT_SPECIFIED, 3, false)` (0x5f0ff0,
+    ///    [`Self::make_symmetric_constraint`]) with the g nodes of the two bonds and the system dimension list D. The
+    ///    SYMMETRIC goes to +328, and +344 of the SYMMETRIC gets `d`. Slot 210 of the star d nodes of its initialise
+    ///    makes the rigid star items of the type classes ([`Self::update_type_classes_of_d`]).
+    /// 4. With a new axis line: `process_new_star(symmetry_star)` (0x4afde0, [`Self::process_new_star`]).
+    /// 5. If bit 7 of the flag word +228 of `d` is clear, the bit 7 of the SYMMETRIC and of the three star d nodes of
+    ///    its star becomes clear. No state in the port: only the constraint loops read that bit.
+    /// 6. The MIDSTAR_CEN count of the global data of the star (+92) decreases by 1. Slot 21 (`erase`) of the three
+    ///    star d nodes (+528, +536, +544), from the first. Then +312 of the MIDPOINT becomes null, and slot 21 of
+    ///    the star g node.
+    /// 7. `collect_constraint_loops(1)` (0x316130). If it is true, the original makes the constraint loop
+    ///    "midpoint_d_node::replace_star".
     ///
     /// # Panics
     ///
-    /// Always: the function comes with task B.4.
+    /// As [`Self::midpoint_axis`] and [`Self::process_new_star`], and if `collect_constraint_loops(1)` is true (the
+    /// constraint loop, task B.4).
     fn replace_star(&mut self, d: Id<DNode>) {
+        let Some(star) = self.d_nodes[d].star else {
+            return;
+        };
+        let p = self.partition_of_d(d);
+        let list = self.partitions[p].system_dimensions;
+        let axis = self.midpoint_axis(d);
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let symmetric = self.make_symmetric_constraint(g1, g2, axis.line, list);
+        if let Some(new_star) = self.d_nodes[symmetric].star {
+            for x in self.star_d_nodes(new_star) {
+                self.update_type_classes_of_d(p, x);
+            }
+        }
+        self.midpoint_symmetries.insert(
+            d,
+            MidpointSymmetry {
+                symmetric,
+                coincident: axis.coincident,
+            },
+        );
+        self.symmetric_midpoints.insert(symmetric, d);
+        if axis.made {
+            let new_star = self.d_nodes[symmetric]
+                .star
+                .expect("the activate of a SYMMETRIC d node makes its star");
+            self.process_new_star(p, new_star);
+        }
+        self.erase_midpoint_star(p, d, star);
+        assert!(
+            !self.collect_constraint_loops(p, 1),
+            "the constraint loop midpoint_d_node::replace_star (0x6e67d4) comes with task B.4"
+        );
+    }
+
+    /// Step 6 of [`Self::replace_star`] (0x6e66f0 thru 0x6e67c0): the erase of the midpoint star `star` of `d`. O(b)
+    /// in the bond items of the classes.
+    ///
+    /// The base erase of a star d node (slot 21, 0x414e70) is the erase of a node of the system dimension list
+    /// ([`Self::erase_between_fixed`]). The erase of each bond deletes its type class data first: the star items of
+    /// the first star d node go ([`Self::erase_bond_items`]). The erase of the star g node deletes its type nodes
+    /// (`delete_type_nodes`), then [`Self::erase_star_g_node`].
+    fn erase_midpoint_star(&mut self, p: Id<Partition>, d: Id<DNode>, star: Id<GNode>) {
+        self.partitions[p].global_data.midstar_centres -= 1;
+        for x in self.star_d_nodes(star) {
+            let [first, second] = self.d_nodes[x].bonds;
+            self.erase_bond_items(second);
+            self.erase_bond_items(first);
+            self.erase_between_fixed(x);
+        }
+        self.d_nodes[d].star = None;
+        let classes = &mut self.type_classes;
+        classes.type_nodes.retain(|&(node, _, _), &mut class| {
+            if node == star
+                && let Some(c) = classes.classes.get_mut(class)
+            {
+                c.members.retain(|&m| m != star);
+            }
+            node != star
+        });
+        self.erase_star_g_node(star);
+    }
+
+    /// `DCM2_midpoint_d_node::get_midpt_axis(&coincident, &line, &made)` (0x6e5c30) of the MIDPOINT d node `d`. O(b)
+    /// in the bonds of the centre and of the two ends.
+    ///
+    /// With A and O the g nodes of the two bonds of `d`, C the centre (+320), and D the system dimension list:
+    ///
+    /// 1. L = `line_through_points(A, O, null, null, true)` ([`Self::line_through_points`]).
+    /// 2. With L: the search of an axis in the bonds of C ([`Self::existing_midpoint_axis`]). A found axis is the
+    ///    result, with its COINCIDENT, and no new line.
+    /// 3. Else the new line ([`Self::new_midpoint_axis_line`]), `made` = true, and
+    ///    `make_constraint(line, COINCIDENT, C, D, null, null, NOT_SPECIFIED, false, true)` (0x5f12d0).
+    /// 4. With L: if A, O, or L is not fixed (+140 is not 0), or if `|direction of the new line % slot 52 of L|` is
+    ///    not more than the angular resolution (`jbe`): `make_constraint(L, PERPENDICULAR, line, D, null, null,
+    ///    NOT_SPECIFIED, false, true)` (0x5f12d0). Its class update is `update_parallel_class(line, −class of L)`.
+    ///
+    /// Each `make_constraint` of 0x5f12d0 is 0x5f0ff0 with a5 set ([`Self::make_constraint`]): the initialise
+    /// writes the alignment (slot 258) and the bond items of the type classes (slot 210).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::existing_midpoint_axis`] and [`Self::new_midpoint_axis_line`].
+    fn midpoint_axis(&mut self, d: Id<DNode>) -> MidpointAxis {
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let (a, o) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let centre = self.d_nodes[d].extra[0].expect("a MIDPOINT d node has its third point at +320");
+        let p = self.partition_of_d(d);
+        let list = self.partitions[p].system_dimensions;
+        let l = self.line_through_points(a, o);
+        if let Some(l) = l
+            && let Some(found) = self.existing_midpoint_axis(centre, a, o, l)
+        {
+            return found;
+        }
+        let (line, direction) = self.new_midpoint_axis_line(p, centre, a, o);
+        let coincident = self.make_constraint(line, centre, ConstraintKind::COINCIDENT, list);
+        self.set_alignment(coincident);
+        self.update_type_classes_of_new_d(p, coincident);
+        if let Some(l) = l {
+            let free = |s: &Self, g: Id<GNode>| s.g_nodes[g].fixed.0 != 0;
+            let near_normal = || {
+                let view = self.bond_globals().view;
+                let dl = self.bond_geometry(l).line_direction(&view, true, true);
+                jbe(direction.dot(dl).abs(), self.globals.resolutions.angular)
+            };
+            if free(self, a) || free(self, o) || free(self, l) || near_normal() {
+                let perpendicular = self.make_constraint(l, line, ConstraintKind::PERPENDICULAR, list);
+                self.set_alignment(perpendicular);
+                self.update_type_classes_of_new_d(p, perpendicular);
+                let class = self.g_nodes[l].classes[0];
+                self.update_parallel_class(p, line, class.wrapping_neg());
+            }
+        }
+        MidpointAxis {
+            line,
+            coincident: Some(coincident),
+            made: true,
+        }
+    }
+
+    /// The search of `get_midpt_axis` (0x6e5c30, decompiled lines 76 thru 194) for an axis line of the centre `c`:
+    /// each bond of `c` from the head, with the line L through the ends `a` and `o`. O(b) in the bonds of `c`.
+    ///
+    /// A bond of a COINCIDENT d node whose other node M is a line with `perpendicular(M, L)` (0x48d0d0) is a
+    /// candidate. M is the axis if `a` or `o` is not a point. Else, with B and U the base point (slot 51) and the
+    /// direction (slot 52) of M, and P and Q the positions (slot 50) of `a` and `o`, and the linear resolution r:
+    ///
+    /// 1. M is not the axis if `((P − B) * U)·((Q − B) * U)` is more than `−r·r` (the two points are on one side).
+    /// 2. With a fixed set (`fixed_set`, 0x5e6aa0) of M, `a`, and `o`: B, U, P, and Q come again from the geometries
+    ///    of the fixed sets, and v = (P − B) * U. M is not the axis if `|(Q − B) * U + v|` is more than 2r. Else, if
+    ///    `|P − Q|` is more than r, M is the axis if `|!normalise(P − Q) * U|` is not more than the angular
+    ///    resolution. Else M is the axis if `|v|` is not more than r.
+    /// 3. Else, with the positions of the step 1: M is the axis if `|P − Q|` is not more than r, or if
+    ///    `angular + 0.7071067811865475` is not more than `|!normalise(P − Q) % U|`.
+    ///
+    /// Each compare is `jbe` or `ja` in the disassembly: a NaN goes to the axis. A passive bond of the axis gets slot
+    /// 203 of its d node (`DCM2_d_node::unprune`, 0x413ab0). Here `*` is the cross product (0xb5f1a0), `%` the dot
+    /// product (0xb5f160), and `!` gives (y, −x) (0xb5f1e0).
+    ///
+    /// # Panics
+    ///
+    /// For the unprune of a d node with a helper (+288): task B.4.
+    fn existing_midpoint_axis(
+        &mut self,
+        c: Id<GNode>,
+        a: Id<GNode>,
+        o: Id<GNode>,
+        l: Id<GNode>,
+    ) -> Option<MidpointAxis> {
+        let view = self.bond_globals().view;
+        let (r, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let list = self.g_nodes[c].bonds;
+        let found = nodes_of(&self.bonds, &self.bond_lists, list).into_iter().find(|&h| {
+            let d = self.bonds[h].d_node;
+            if self.d_nodes[d].kind != ConstraintKind::COINCIDENT {
+                return false;
+            }
+            let m = self.other_node(h);
+            if self.geometry(m).kind != GeometryKind::LINE || !self.perpendicular(m, l) {
+                return false;
+            }
+            let point = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::POINT;
+            if !point(a) || !point(o) {
+                return true;
+            }
+            let values = |line: Id<GNode>, x: Id<GNode>, y: Id<GNode>| {
+                let gm = self.bond_geometry(line);
+                (
+                    gm.line_base_point(&view),
+                    gm.line_direction(&view, true, true),
+                    self.bond_geometry(x).value(&view),
+                    self.bond_geometry(y).value(&view),
+                )
+            };
+            let (b, u, pa, po) = values(m, a, o);
+            let side = (pa - b).cross(u);
+            if !jbe(side * (po - b).cross(u), -r * r) {
+                return false;
+            }
+            let fixed = [m, a, o].map(|g| self.fixed_set_node(g, None));
+            if let [Some(fm), Some(fa), Some(fo)] = fixed {
+                let (b, u, pa, po) = values(fm, fa, fo);
+                let v = (pa - b).cross(u);
+                if !jbe(((po - b).cross(u) + v).abs(), r + r) {
+                    return false;
+                }
+                let w = pa - po;
+                if w.length() > r {
+                    return jbe(perp(w.normalised()).cross(u).abs(), angular);
+                }
+                return jbe(v.abs(), r);
+            }
+            let w = pa - po;
+            jbe(w.length(), r) || jbe(angular + AXIS_COSINE, perp(w.normalised()).dot(u).abs())
+        })?;
+        let d = self.bonds[found].d_node;
+        if self.bonds[found].passive {
+            self.unprune_d_node(d);
+        }
+        Some(MidpointAxis {
+            line: self.other_node(found),
+            coincident: Some(d),
+            made: false,
+        })
+    }
+
+    /// `DCM2_d_node::unprune()` (slot 203, 0x413ab0) of `d` with no helper (+288): `make_active` activates the first
+    /// bond (+120) and its pair (+64), and slot 29 writes the status 1 (`UNRESOLVED`). The test of the pre-resolved
+    /// ends does not occur in `prune_overconstrained`, because no node is pre-resolved there. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a helper (+288): task B.4.
+    fn unprune_d_node(&mut self, d: Id<DNode>) {
+        assert!(
+            self.d_nodes[d].equal.is_none(),
+            "DCM2_d_node::unprune (0x413ab0) of a d node with a helper (+288) in get_midpt_axis (0x6e615a) comes \
+             with task B.4"
+        );
+        let [h1, h2] = self.d_nodes[d].bonds;
+        self.activate_bond(h1);
+        self.activate_bond(h2);
+        self.set_d_status(d, NodeStatus::Unresolved as i32);
+    }
+
+    /// The new axis line of `get_midpt_axis` (0x6e5c30, decompiled lines 196 thru 244) through the centre `c` of a
+    /// MIDPOINT d node, with the ends `a` and `o`. The result is the line and its direction. O(1) plus the type classes.
+    ///
+    /// 1. With r the linear resolution: P = `DCM2_gm_near_point(&q, C, A, null)` and Q = `DCM2_gm_near_point(&q, C,
+    ///    O, null)` (0x5ccef0, [`gm_near_point`]), the near points on `a` and `o`. X = slot 169 of C (`value(true)`).
+    /// 2. The direction is `!normalise(P − Q)` if `r > |P − Q|` is false (`ja` not taken, thus `jbe`), or if
+    ///    `|X − P| < r` (`jb`). Else it is
+    ///    `normalise(X − P)`.
+    /// 3. `DCM2_line(X, direction)` (0x5c9c10), and the g node constructor (0x5e4ee0) with the type 1 at the head of
+    ///    the unknown list (+56): the geometry is internal and takes the next creation number.
+    /// 4. Slot 194 (`DCM2_g_node::initialise`, 0x5fa9b0, [`Self::initialise_g_node`]). With
+    ///    `modify_type_classes`, its `create_new_type_classes` (0xb39630) makes the classes of the tt 0 and 1
+    ///    ([`Self::create_new_type_classes_of_node`]).
+    /// 5. The identity class (+144) is +2508 + 1, and the parallel class (+148) is +2512 + 1. `store_in_cache` has no
+    ///    state in the port.
+    fn new_midpoint_axis_line(
+        &mut self,
+        p: Id<Partition>,
+        c: Id<GNode>,
+        a: Id<GNode>,
+        o: Id<GNode>,
+    ) -> (Id<GNode>, Vec2) {
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions.linear;
+        let gc = self.bond_geometry(c);
+        let (pa, _, _) = gm_near_point(&gc, &self.bond_geometry(a), &view, r);
+        let (po, _, _) = gm_near_point(&gc, &self.bond_geometry(o), &view, r);
+        let x = gc.value(&view);
+        let direction = if jbe(r, (pa - po).length()) || jb((x - pa).length(), r) {
+            perp((pa - po).normalised())
+        } else {
+            (x - pa).normalised()
+        };
+        let mut geometry = Geometry::new(GeometryKind::LINE, AppPtr::NULL, true);
+        geometry.internal = true;
+        geometry.cached = Some(GeometryValue::Line { point: x, direction });
+        let bonds = self.bond_lists.insert(NodeList::new());
+        let line = self.insert_g_node(geometry, bonds);
+        let unknown = self.partitions[p].unknown;
+        move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
+        self.set_creation_number(line);
+        self.initialise_g_node(p, line);
+        if self.modify_type_classes(p) {
+            self.create_new_type_classes_of_node(p, line, 0);
+            self.create_new_type_classes_of_node(p, line, 1);
+        }
+        let plan = &mut self.partitions[p].plan;
+        plan.identity_count += 1;
+        plan.class_counts.0 += 1;
+        let (identity, parallel) = (plan.identity_count, plan.class_counts.0);
+        self.g_nodes[line].identity_class = identity;
+        self.g_nodes[line].classes[0] = parallel;
+        (line, direction)
+    }
+
+    /// `DCM2_idimension_system::process_new_star(star)` (0x4afde0) for the new symmetry star `star` of `p`. O(1).
+    ///
+    /// With the manager globals byte +16, option 1038100, or option 10510 above 0 ([`Self::type_class_gate`]):
+    /// `DCM2_constrained_to_excited::process_new_star` (0x4afc50). Its classes are `DCM2_g_node::type_class()`
+    /// (0xb39120, the class of `g_comp` in the active tt) of the third node of the star (Z), of `gact_node` (A), and
+    /// of `goth_node` (O). The function returns if the state of Z is 2, 3, or 4, or if the state of A is not 2 or 3,
+    /// or if the state of O is 4. (The original tests the state of A two times, where O is the second one.) Else
+    /// `class_now_defined` (0x4a3910) of A and of O, then `solve_from_fully_defining` (0x4af340) of the type class
+    /// item of the first bond of the first star d node (+528), with the class of Z.
+    ///
+    /// The constructor (0x49aed0) and the destructor (0x49b3f0) of the analysis object change no state of the
+    /// system that the port keeps: the ints of the v node lists are scratch values of the analysis.
+    ///
+    /// # Panics
+    ///
+    /// For the solve functions of `solve_from_fully_defining` (two points with the class of O in the state 2 or 3,
+    /// or other geometries: task B.4), and for the reads of the classes
+    /// ([`super::type_classes::TypeClasses::type_class`]).
+    fn process_new_star(&self, p: Id<Partition>, star: Id<GNode>) {
+        if !self.type_class_gate() {
+            return;
+        }
+        let tt = self.active_tt(p);
+        let state = |g: Id<GNode>| {
+            let comp = GComp::of_kind(self.geometry(g).kind);
+            let class = self
+                .type_classes
+                .type_class(g, comp, tt)
+                .expect("DCM2_type_class::fc_state (0xb327a0) reads the class of a node of a new star");
+            self.type_classes.classes[class].state
+        };
+        let defined = |s: FcState| matches!(s, FcState::Defined | FcState::Fixed | FcState::Frozen);
+        if defined(state(self.star_third_node(star))) {
+            return;
+        }
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let a = state(gact);
+        let o = state(goth);
+        if !matches!(a, FcState::Defined | FcState::Fixed) || o == FcState::Frozen {
+            return;
+        }
+        // `class_now_defined` (0x4a3910) only pushes a class of the state 2 or 3 onto the stacks and the flagged
+        // nodes (+1104, +2200) of the analysis object. `solve_from_fully_defining` (0x4af340) of the item of a point
+        // `gact` (the component 512) takes the case 40 of its switch: the axis class is not flagged (its state is not
+        // 2 or 3), thus the result is 0 if the class of `goth` is not flagged. Measured with `gdb` in the CAD seeds
+        // 13128 and 6297 (8 and 7 calls): the component is 512, `equivalence_constraining` gives 0,
+        // `star_has_component` gives 0x201, and no solve function of the analysis runs.
+        let point = self.geometry(gact).kind == GeometryKind::POINT && self.geometry(goth).kind == GeometryKind::POINT;
+        if point && !matches!(o, FcState::Defined | FcState::Fixed) {
+            return;
+        }
         panic!(
-            "DCM2_midpoint_d_node::replace_star (0x6e6610) of the MIDPOINT d node cn {} in \
-             DCM2_replace_midpoints_with_symmetry (0x6ef160) comes with task B.4",
-            self.d_nodes[d].creation_number
+            "solve_from_fully_defining (0x4af340) of DCM2_constrained_to_excited::process_new_star (0x4afc50) with \
+             the classes in the states {a:?} and {o:?} comes with task B.4"
         );
     }
 }
 
+/// The objects of a MIDPOINT d node after `replace_star` (0x6e6610).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct MidpointSymmetry {
+    /// The SYMMETRIC d node of the two ends about the axis (+328)
+    pub symmetric: Id<DNode>,
+    /// The COINCIDENT d node of the axis and the centre (+336) of `get_midpt_axis`
+    pub coincident: Option<Id<DNode>>,
+}
+
+/// The result of `get_midpt_axis` (0x6e5c30).
+#[derive(Clone, Copy, Debug)]
+struct MidpointAxis {
+    /// The axis line (the result of the function)
+    line: Id<GNode>,
+    /// The COINCIDENT of the axis and the centre (the first output). The second output (the line through the two
+    /// ends with the new PERPENDICULAR) is only for the constraint loop of `replace_star`.
+    coincident: Option<Id<DNode>>,
+    /// `true` for a new axis line (the third output)
+    made: bool,
+}
+
+/// `D3U_vec2::operator!` (0xb5f1e0): the vector (y, −x).
+fn perp(v: Vec2) -> Vec2 {
+    Vec2::new(v.y, -v.x)
+}
+
 #[cfg(test)]
 mod tests {
+    use d3u::geom::Vec2;
     use dcm_types::AppPtr;
     use dcm_types::enums::DType;
 
+    use super::perp;
     use crate::model::arena::Id;
+    use crate::model::geometry::GeometryValue;
+    use crate::model::kinds::ConstraintKind;
     use crate::system::System;
     use crate::system::nodes::{DNode, GNode};
     use crate::system::test_app::{Shape, TestApp};
@@ -348,14 +760,45 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_midpt_star::find_common_circle (0x6e5a70)")]
-    fn a_dragged_centre_with_two_active_bonds_stops_at_find_common_circle() {
+    fn replace_star_makes_a_symmetric_about_a_new_axis_through_the_centre() {
+        let (mut s, g, d) = midpoint_with_star();
+        let p = s.partition_of_d(d);
+        let star = s.d_nodes[d].star.expect("the midpoint star");
+        let count = s.partitions[p].global_data.midstar_centres;
+        let (a1, a2) = (s.temporary_d_list(p), s.temporary_d_list(p));
+        s.update_type_classes_from_constraints(p, a1, a2);
+        s.replace_star(d);
+        assert_eq!(s.d_nodes[d].star, None, "the MIDPOINT loses its star");
+        assert!(!s.g_nodes.contains(star), "the midpoint star goes");
+        assert_eq!(s.partitions[p].global_data.midstar_centres, count - 1);
+        let m = s.midpoint_symmetries[&d];
+        assert_eq!(s.symmetric_midpoints[&m.symmetric], d);
+        let symmetric = &s.d_nodes[m.symmetric];
+        assert_eq!(symmetric.kind, ConstraintKind::SYMMETRIC);
+        let axis = symmetric.extra[0].expect("the axis of the SYMMETRIC");
+        assert!(symmetric.star.is_some(), "the activate makes the symmetry star");
+        let coincident = m.coincident.expect("the COINCIDENT of the axis and the centre");
+        let ends = s.d_nodes[coincident].bonds.map(|h| s.bonds[h].g_node);
+        assert_eq!(ends, [axis, g[2]]);
+        // The ends (0, 0) and (4, 1) give the direction !normalise((0, 0) − (4, 1)) through the centre (2, 0.5).
+        let Some(GeometryValue::Line { point, direction }) = s.geometry(axis).cached else {
+            panic!("the axis is a line");
+        };
+        assert_eq!(point, Vec2::new(2.0, 0.5));
+        assert_eq!(direction, perp(Vec2::new(-4.0, -1.0).normalised()));
+        assert_eq!(s.g_nodes[axis].identity_class, s.partitions[p].plan.identity_count);
+    }
+
+    #[test]
+    fn a_dragged_centre_with_no_common_circle_goes_to_the_resolvable_test() {
         let (mut s, g, d) = midpoint_with_star();
         let p = s.partition_of_d(d);
         let distance = s.add_d(AppPtr::from_addr(11), g[2], g[3]).expect("a distance");
         s.activate(distance);
         s.init_drag(g[2], 0);
         s.set_drag_status(g[2], 1);
-        let _ = s.replace_midpoints_with_symmetry(p);
+        let star = s.d_nodes[d].star.expect("the midpoint star");
+        assert!(!s.find_common_circle(star), "no circle is coincident to the centre");
+        assert!(!s.replace_midpoints_with_symmetry(p), "the bias test keeps the star");
     }
 }

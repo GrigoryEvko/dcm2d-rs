@@ -374,7 +374,7 @@ impl<F: Application> System<F> {
         let no_centre = |x: Option<Id<DNode>>| star_d(x).is_some_and(|x| !self.star_active_centre(x));
         let act = !hits.contains(&d)
             && self.d_nodes[d].flags & D_FLAG_2 == 0
-            && self.symmetric_help_points(a3, h)
+            && self.symmetric_help_points(ladder.p, a3, h)
             && !(self.d_nodes[d].kind == ConstraintKind::COINCIDENT && (no_centre(rung.d1) || no_centre(rung.d2)))
             && self.prune_symmetric_parameters(ladder.p, h);
         if act {
@@ -403,28 +403,6 @@ impl<F: Application> System<F> {
             hits.insert(d);
             *result = true;
         }
-    }
-
-    /// `DCM2_ladder_base::symmetric_help_points(a3, h, axis)` (0xa9df20) for the ladder bond `a3` and the rung bond
-    /// `h`. O(1).
-    ///
-    /// The measured path: the help point classes (+280) of the two d nodes are the same, and 1 or less. The result
-    /// is 1.
-    ///
-    /// # Panics
-    ///
-    /// For two different classes (`same_symmetric_hp` with a help point combination), and for the classes 2 and more
-    /// (the result 0, or the t nodes of the class 3): task B.4.
-    fn symmetric_help_points(&self, a3: Id<Bond>, h: Id<Bond>) -> bool {
-        let (c1, c2) = (
-            self.d_nodes[self.bonds[a3].d_node].help_point_class,
-            self.d_nodes[self.bonds[h].d_node].help_point_class,
-        );
-        assert!(
-            c1 == c2 && c1 <= 1,
-            "symmetric_help_points (0xa9df20) with the help point classes {c1} and {c2} comes with task B.4"
-        );
-        true
     }
 
     /// `DCM2_ladder_base::prune_symmetric_parameters(a3, h, s1, s2)` (0xa98690) for the rung bond `h`: with no t

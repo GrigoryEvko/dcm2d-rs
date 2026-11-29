@@ -17,12 +17,13 @@ use super::jiggled_collection::JiggledCollection;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
 use crate::branch;
+use crate::construct::ellipse::dm_get_parameter;
 use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
-    EffectiveValue, RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
-    equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle, r_node_residual,
-    row_residual,
+    CurvePoint, EffectiveValue, RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved,
+    dm_residual_with_curve, equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle,
+    r_node_residual, row_residual,
 };
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -845,7 +846,11 @@ impl<F: Application> System<F> {
                 continue;
             };
             let k = i32::try_from(k).unwrap_or(i32::MAX);
-            let measure = dm_residual(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative);
+            if matches!(v1, GeometryValue::Ellipse { .. }) || matches!(v2, GeometryValue::Ellipse { .. }) {
+                self.assert_no_part_child_reads(s);
+            }
+            let curve = |first| self.curve_end_point(d_id, [g1, g2], first);
+            let measure = dm_residual_with_curve(&v1, &v2, d.data.kind, d.data.roots[1], k, res.relative, curve);
             let (measure, target) = if internal {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else {
@@ -856,6 +861,51 @@ impl<F: Application> System<F> {
                 (measure, RowTarget::Effective(self.row_effective_value(d_id, &v1, &v2)))
             };
             r[number] = row_residual(measure, target, s.scales.scales[0]);
+        }
+    }
+
+    /// The guard of the reads of a part child with no cache in the numeric solve of `s`, for a row with an ellipse end.
+    /// O(n) in the records.
+    ///
+    /// A part child (the copy constructor 0x5b4110) has no cache, thus the original calls the application at each read
+    /// of slots 51 and 52. `dm_residual` (0x3d3320) and `dm_derivatives` (0x3f48e0) read the part child in each Newton
+    /// iteration. The numeric geometries of the port record no reads. Measured with `gdb` in the CAD model of the seed
+    /// 10880 (size 30, step 580): 324 reads of the base point and 324 reads of the direction in `dm_residual`, and 72
+    /// reads in `dm_derivatives`. Without the guard, the port sends the reads of `process_for_compute` in the place
+    /// of these reads.
+    ///
+    /// # Panics
+    ///
+    /// If a record of `s` is a geometry with no cache (task K.3).
+    fn assert_no_part_child_reads(&self, s: &Subdiagram) {
+        let part_child = s.g.iter().chain(&s.fixed).any(|r| self.geometry(r.node).frustum_reads);
+        assert!(
+            !part_child,
+            "the reads of a part child with no cache (0x5b4110) in the numeric solve of a subdiagram with an ellipse \
+             (dm_residual, 0x3d3320) are not ported: task K.3"
+        );
+    }
+
+    /// The point P(t) and P′(t) of the curve end of the d node `d` at its help parameter t, for `dm_residual` (0x3d3320)
+    /// and `dm_derivatives` (0x3f48e0). `ends` gives the g nodes of the two ends, and `first` selects g1 (the dim end
+    /// +32 of the data) as the curve. The other end is the other geometry. O(k) in the iterations of the projection.
+    ///
+    /// The original calls `DCM2_dim_end::dm_get_parameter(end, &t, curve, other, nr_info)` (0x392ea0, refer to
+    /// [`dm_get_parameter`]) and ignores its result. Then slot 61 of the curve gives P and P′ at t in the present view.
+    ///
+    /// # Panics
+    ///
+    /// For a curve that is not an ellipse (the evaluator of slot 61), and for the panics of [`dm_get_parameter`].
+    pub(super) fn curve_end_point(&self, d: Id<DNode>, ends: [Id<GNode>; 2], first: bool) -> CurvePoint {
+        let (curve, other) = if first { (ends[0], ends[1]) } else { (ends[1], ends[0]) };
+        let (curve, other) = (self.bond_geometry(curve), self.bond_geometry(other));
+        let globals = self.bond_globals();
+        let (_, t) = dm_get_parameter(&self.d_nodes[d].data, first, &curve, &other, &globals);
+        let at = curve.ellipse_evaluator(&globals.view, t, true);
+        CurvePoint {
+            point: at.point,
+            first: at.first,
+            parameter: t,
         }
     }
 
@@ -1490,6 +1540,7 @@ impl<F: Application> System<F> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::measure::residual::dm_residual;
     use crate::numeric::subdiagram::tests::free_angle_lines;
 
     /// The subdiagram of the line 2 after `process_for_resolve`.

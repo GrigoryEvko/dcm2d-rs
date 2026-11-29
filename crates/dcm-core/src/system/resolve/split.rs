@@ -164,7 +164,7 @@ impl<F: Application> System<F> {
     ///
     /// For a renormalised d node on a child of `make_split_child`: its constructor (0x40e380) gets the child (task
     /// B.5).
-    fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(crate) fn initial_g_node(&self, h: Id<Bond>) -> Id<GNode> {
         let g = self.bonds[h].g_node;
         // The PARALLEL of `split_angular` (+544) has its bond on the angular child from its construction.
         let d = self.bonds[h].d_node;
@@ -230,6 +230,11 @@ impl<F: Application> System<F> {
         if matches!(self.d_nodes[d].kind.0, 9 | 14 | 16) {
             self.d_nodes[d].star = None;
             self.symmetric_equal_radii.remove(&d);
+            // The MIDPOINT writes null into its SYMMETRIC (+328) and its COINCIDENT (+336). The SYMMETRIC keeps +344,
+            // and the clean up of the nodes erases it from the system dimension list.
+            if let Some(m) = self.midpoint_symmetries.remove(&d) {
+                self.symmetric_midpoints.remove(&m.symmetric);
+            }
         } else if self.d_nodes[d].kind == crate::model::kinds::ConstraintKind::EQUAL_DISTANCE {
             // `DCM2_equal_dimension_d_node::clean_up` (0x465510): null into +336, +344, and +352.
             self.d_nodes[d].equal = None;

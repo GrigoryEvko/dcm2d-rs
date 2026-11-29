@@ -15,9 +15,11 @@ use super::subdiagram::{NumericG, Subdiagram};
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::PointTolerances;
 use crate::measure::derivative::{
-    DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives, zero_derivatives,
+    CurveEnd, DerivativeContext, DerivativeRow, GeometryDerivatives, NumericGeometry, dm_derivatives_with_curve,
+    zero_derivatives,
 };
 use crate::measure::dimension_points::{HelpVector, get_dimension_points_with_tolerances};
+use crate::measure::parametric::radii_derivatives;
 use crate::measure::residual::effective_type;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -502,7 +504,8 @@ impl<F: Application> System<F> {
             let [mut d1, mut d2] = if special {
                 self.dm_derivatives_special([r1, r2], [&ng1, &ng2], &d.data, d.circle_roots[1])
             } else {
-                dm_derivatives(&ng1, &ng2, &derivative_row, &ctx, None)
+                let curve = |first| self.curve_end(d_id, [r1, r2], first);
+                dm_derivatives_with_curve(&ng1, &ng2, &derivative_row, &ctx, None, curve)
             };
             for (end, ng, centre) in [(&mut d1, &ng1, to_centre[0]), (&mut d2, &ng2, to_centre[1])] {
                 if CIRCLE_TYPES.contains(&ng.kind()) && centre {
@@ -513,6 +516,30 @@ impl<F: Application> System<F> {
             self.write_derivative_terms(s, r2, number, &d2, j, limits);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
             self.write_equal_dist_and_angle_derivative(s, d_id, number, j);
+        }
+    }
+
+    /// The help-parameter data of the ellipse end of the d node `d` for `dm_derivatives` (0x3f48e0). `r` gives the
+    /// records of the two ends, and `first` selects g1 as the curve. O(k) in the iterations of the projection.
+    ///
+    /// P and P′ come from [`System::curve_end_point`]. Then `DCM2_numeric_geometry::radii_derivatives(t, …)` (0x74efc0)
+    /// of the curve gives the radii components.
+    ///
+    /// # Panics
+    ///
+    /// For an offset geometry: `DCM2_numeric_geometry::offset_derivatives` (0x74efd0) gives a component of the offset
+    /// (task N.3). Also for the panics of [`System::curve_end_point`] and of `radii_derivatives`.
+    fn curve_end(&self, d: Id<DNode>, r: [&NumericG; 2], first: bool) -> CurveEnd {
+        let ends = r.map(|x| x.node);
+        let at = self.curve_end_point(d, ends, first);
+        let end = self.parametric_end(if first { r[0] } else { r[1] });
+        assert!(
+            !end.offset,
+            "offset_derivatives (0x74efd0) of an offset geometry in dm_derivatives (0x3f48e0) comes with task N.3"
+        );
+        CurveEnd {
+            at,
+            radii: radii_derivatives(&end, at.parameter),
         }
     }
 

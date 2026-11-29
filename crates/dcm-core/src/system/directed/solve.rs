@@ -259,7 +259,7 @@ impl<F: Application> System<F> {
     /// with 11: `set_list_output_statuses` (0x648030) of the dimension list, this slot 43 in the walk of the system
     /// dimension list, `set_list_output_statuses` of the dimension list again, and
     /// `DCM2_d_node::correct_pruned_output_status` (0x4154f0, return address 0x41554d) at the end of
-    /// `process_statuses`, because its two bonds are passive (`System::correct_pruned_output_status`).
+    /// `process_statuses`, because its two bonds are passive (`system/midpoint.rs`).
     pub fn directed_set_output_status(&mut self, d: Id<DNode>) {
         let (original, supports) = self.directed_parts(d);
         let k = super::super::edit::status_slot(self.globals.apply_state.0);

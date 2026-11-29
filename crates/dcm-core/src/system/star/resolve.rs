@@ -56,13 +56,13 @@ impl<F: Application> System<F> {
 
     /// `DCM2_star_node::partner(g)` (0x9ccee0): the other end of the two ends of the star. O(1).
     ///
-    /// `g` = gact gives goth, and `g` = goth gives gact. Else the original compares `g` with
-    /// `DCM2_h_node::original_geometry_node` of the two end bonds. For a node that is not a split child, that node is
-    /// the g node of the bond, thus the result is `None`.
+    /// `g` = gact gives goth, and `g` = goth gives gact. Else, with O1 and O2 `DCM2_h_node::original_geometry_node`
+    /// (0x61dd30) of the first bonds of the two end d nodes (the reference +256 or +264 of the d node, which the port
+    /// gets from the initial g node of the bond): `g` = O1 gives O2, and `g` = O2 gives O1. Else `None`.
     ///
     /// # Panics
     ///
-    /// In the last test, if an end is a split child (`original_geometry_node`, task B.4).
+    /// For a renormalised d node on a split child (the initial g node, task B.5).
     #[must_use]
     pub fn star_partner_of(&self, star: Id<GNode>, g: Id<GNode>) -> Option<Id<GNode>> {
         let (gact, goth) = (self.gact_node(star), self.goth_node(star));
@@ -72,11 +72,19 @@ impl<F: Application> System<F> {
         if g == goth {
             return Some(gact);
         }
-        assert!(
-            self.g_nodes[gact].original.is_none() && self.g_nodes[goth].original.is_none(),
-            "original_geometry_node of a split end in DCM2_star_node::partner (0x9ccee0) comes with task B.4"
-        );
-        None
+        let [d1, d2, _] = self.g_nodes[star]
+            .star
+            .as_ref()
+            .expect("a star g node has its data")
+            .d_nodes
+            .map(|x| x.expect("a star g node has its star d nodes"));
+        let (h1, h2) = (self.d_nodes[d1].bonds[0], self.d_nodes[d2].bonds[0]);
+        let o1 = self.initial_g_node(h1);
+        if g == o1 {
+            return Some(self.initial_g_node(h2));
+        }
+        let o2 = self.initial_g_node(h2);
+        (g == o2).then_some(o1)
     }
 
     /// `DCM2_star_node::resolvable(alt, stack, want, stack2)` (slot 165, 0x9ccd10). O(1).

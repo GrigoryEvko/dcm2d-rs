@@ -695,8 +695,27 @@ impl<F: Application> System<F> {
                 self.initialise_lock_r_node(r);
             } else {
                 self.initialise_r_node(r);
+                self.activate_r_node(r);
             }
         }
+    }
+
+    /// `DCM2_r_node::activate(true)` (slot 52, 0x943b30), which `DCM2_r_node::initialise` (0x943780) calls after the
+    /// status steps. O(1).
+    ///
+    /// 1. `DCM2_v_node::activate(true)` (0xb85610): the bit 0x40 of +228 and the variable (+128, null) have no state
+    ///    in the port.
+    /// 2. `DCM2_ap_node::activate` (0x61dab0) of the radius bond (+120): [`Self::activate_radius_bond`]. Thus a radius
+    ///    bond that `passify_unusable_radii` made passive in the last evaluation is active again. Measured with `gdb`
+    ///    in the CAD seed 1223: the second `DCM_evaluate` gives the r node of a fixed circle the status 4 again
+    ///    (`set_unusable_status` in `passify_unusable_radii`).
+    /// 3. `count_dimension` (0x5a62e0) of the type on the global data of the partition (+56).
+    fn activate_r_node(&mut self, r: Id<RNode>) {
+        let bond = self.r_nodes[r].bond;
+        self.activate_radius_bond(bond);
+        let p = self.partition_of_r(r);
+        let kind = self.r_nodes[r].kind.0;
+        self.partitions[p].global_data.count_dimension(kind);
     }
 
     /// The status steps of `DCM2_v_node::initialise` (0xb85c00) for one r node: the stored statuses get the status of
@@ -1898,5 +1917,26 @@ mod tests {
             assert!(s.process_chirality_changes(s.main));
             assert_eq!(s.d_nodes[d].data.flags, base | after, "{before:#x}");
         }
+    }
+
+    /// `DCM2_r_node::initialise` (0x943780) activates the radius bond again (slot 52, 0x943b30): the bond that
+    /// `passify_unusable_radii` made passive is active again for the next evaluation, and the r node has the status 1.
+    #[test]
+    fn the_initialise_of_an_r_node_activates_its_radius_bond() {
+        let mut app = TestApp::default();
+        app.shapes.insert(2, Shape::Circle([0.0, 0.0], 1.0));
+        app.dimensions.insert(10, (dcm_types::enums::DType::Radius, 1.5));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let c = s.add_g(AppPtr::from_addr(2)).expect("a circle");
+        let r = s.add_r(AppPtr::from_addr(10), c).expect("a radius");
+        let h = s.r_nodes[r].bond;
+        s.passify_radius_bond(h);
+        assert_eq!(s.g_nodes[c].radius_bond_counts.0, [0, 1]);
+        let p = s.partition_of(c);
+        s.initialise_r_nodes(p);
+        assert!(!s.radius_bonds[h].passive);
+        assert_eq!(s.g_nodes[c].radius_bond_counts.0, [1, 1]);
+        let k = super::super::edit::status_slot(s.globals.apply_state.0);
+        assert_eq!(s.r_nodes[r].s_status[k], UNRESOLVED);
     }
 }

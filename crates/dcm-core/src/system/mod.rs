@@ -639,6 +639,13 @@ pub struct System<F> {
     /// The outcome argument of `post_solve_satisfied(outcome)` (0x63b640) during the `tidy_up` of a move, or `None`
     /// for the null argument of the other callers. Refer to [`System::tidy_up_with_outcome`].
     pub post_solve_outcome: Option<dcm_types::enums::MAndEOutcome>,
+    /// The SYMMETRIC (+328) and the COINCIDENT (+336) of each MIDPOINT (14) d node after
+    /// `DCM2_midpoint_d_node::replace_star` (0x6e6610). Slot 37 (`clean_up`, 0x6e3640) writes null into them. Refer
+    /// to [`midpoint_symmetry`].
+    pub midpoint_symmetries: std::collections::HashMap<Id<DNode>, midpoint_symmetry::MidpointSymmetry>,
+    /// The MIDPOINT d node (+344) of each SYMMETRIC d node of `replace_star` (0x6e6610). The erase of the MIDPOINT
+    /// (0x6e48c0) writes null into it. Refer to [`midpoint_symmetry`].
+    pub symmetric_midpoints: std::collections::HashMap<Id<DNode>, Id<DNode>>,
     /// The manager byte +1120: the starts of the second jigglers are set. The check of two geometries
     /// (`DCM2_idim_sys_manager::check`, 0x690530) sets the starts and writes 1. `evaluate`, `re_evaluate_compute`,
     /// `undo`, and `undo_to_last_step` write 0. The constructor (0x6a01c0) writes 0.
@@ -715,6 +722,8 @@ impl<F: Application> System<F> {
             dos_status: enquiries::DOS_UNKNOWN,
             symmetric_equal_radii: std::collections::HashMap::new(),
             post_solve_outcome: None,
+            midpoint_symmetries: std::collections::HashMap::new(),
+            symmetric_midpoints: std::collections::HashMap::new(),
             second_jiggle_starts_set: false,
             part_od_nodes: 0,
         }

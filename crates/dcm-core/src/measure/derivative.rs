@@ -21,7 +21,8 @@ use core::f64::consts::{FRAC_PI_8, TAU};
 use d3u::geom::Vec2;
 
 use crate::branch;
-use crate::measure::residual::{centre, position};
+use crate::measure::parametric::RadiiDerivatives;
+use crate::measure::residual::{CurvePoint, centre, position};
 use crate::measure::roots::CircleRoot;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::ConstraintKind;
@@ -48,7 +49,8 @@ pub struct NumericGeometry {
 }
 
 impl NumericGeometry {
-    /// Return the geometry type: 0 for a point, 1 for a line, 2 for a circle, and 12 for a fixed-radius circle.
+    /// Return the geometry type: 0 for a point, 1 for a line, 2 for a circle, 3 for an ellipse, and 12 for a
+    /// fixed-radius circle.
     #[must_use]
     pub const fn kind(&self) -> i32 {
         match self.value {
@@ -61,10 +63,10 @@ impl NumericGeometry {
                     2
                 }
             }
+            GeometryValue::Ellipse { .. } => 3,
             GeometryValue::Pattern { .. } | GeometryValue::Pattern2d { .. } => {
                 panic!("a numeric pattern geometry comes with task B.4")
             }
-            GeometryValue::Ellipse { .. } => panic!("a numeric ellipse geometry comes with task B.3"),
             GeometryValue::Spline => panic!("a numeric spline geometry comes with task B.3"),
             GeometryValue::RelativeTransform { .. } => {
                 panic!("a numeric relative transform geometry (0x3fcbb0) comes with task B.4")
@@ -84,15 +86,18 @@ pub struct GeometryDerivatives {
 
 /// Clear the derivatives of a geometry: `DCM2_numeric_geometry::zero_derivatives(L, A)` (0x74f260).
 ///
-/// Each derivative becomes 0.0 and each step limit `L / A`. For a line, the step limit of the rotation becomes
-/// `π/8 · L_g`, with the angle scale `L_g` of the geometry. `linear` and `angular` are L (+88) and A (+96) of
-/// the manager globals of g1. The other fields that the original writes (+24, +32, +121) are not derivatives.
+/// Each derivative becomes 0.0 and each step limit `L / A`. The step limit of the rotation becomes `π/8 · L_g`,
+/// with the angle scale `L_g` of the geometry: the component 1 of a line, and the component 2 of an ellipse.
+/// `linear` and `angular` are L (+88) and A (+96) of the manager globals of g1. The other fields that the original
+/// writes (+24, +32, +121) are not derivatives.
 #[must_use]
 pub fn zero_derivatives(g: &NumericGeometry, linear: f64, angular: f64) -> GeometryDerivatives {
     let limit = linear / angular;
     let mut step_limits = [limit; COMPONENTS];
-    if g.kind() == 1 {
-        step_limits[1] = FRAC_PI_8 * g.angle_scale;
+    match g.kind() {
+        1 => step_limits[1] = FRAC_PI_8 * g.angle_scale,
+        3 => step_limits[2] = FRAC_PI_8 * g.angle_scale,
+        _ => {}
     }
     GeometryDerivatives {
         values: [0.0; COMPONENTS],
@@ -181,6 +186,9 @@ const fn line_of(g: &NumericGeometry) -> Option<(Vec2, Vec2)> {
 ///   the code.
 ///
 /// A reversed geometry ([`NumericGeometry::reversed`]) changes the sign of its line offset derivative.
+///
+/// A pair with an ellipse goes to [`dm_derivatives_with_curve`]. This function gives that function no help parameter,
+/// thus an ellipse case that reads a help parameter stops.
 #[must_use]
 pub fn dm_derivatives(
     g1: &NumericGeometry,
@@ -189,6 +197,41 @@ pub fn dm_derivatives(
     ctx: &DerivativeContext,
     help_points: Option<(Vec2, Vec2)>,
 ) -> [GeometryDerivatives; 2] {
+    dm_derivatives_with_curve(g1, g2, row, ctx, help_points, |first| {
+        panic!(
+            "the help parameter of the ellipse end {} of dm_derivatives (0x3f48e0) needs the bond of the end",
+            if first { 0 } else { 1 }
+        )
+    })
+}
+
+/// The help-parameter data of the ellipse end of `dm_derivatives` (0x3f48e0).
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct CurveEnd {
+    /// P(t) and P′(t) at the help parameter t of the end (slot 61 with `true` and the side 2)
+    pub at: CurvePoint,
+    /// `DCM2_numeric_geometry::radii_derivatives(t, …)` (0x74efc0) of the end: `None` if the function gives `false`
+    pub radii: Option<RadiiDerivatives>,
+}
+
+/// Return the derivatives of one row component: `DCM2_derivatives::dm_derivatives` (0x3f48e0), with the help
+/// parameter of an ellipse end.
+///
+/// The pairs with no ellipse give the derivatives of [`dm_derivatives`]. `curve(first)` gives the data of the ellipse
+/// end at its help parameter: `first` is `true` for g1 (the dim end +32 of the data) and `false` for g2 (+40). Refer to
+/// `ellipse_derivatives` for the cases.
+#[must_use]
+pub fn dm_derivatives_with_curve(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    row: &DerivativeRow,
+    ctx: &DerivativeContext,
+    help_points: Option<(Vec2, Vec2)>,
+    curve: impl FnOnce(bool) -> CurveEnd,
+) -> [GeometryDerivatives; 2] {
+    if g1.kind() == 3 || g2.kind() == 3 {
+        return ellipse_derivatives(g1, g2, row, ctx, curve);
+    }
     let mut d1 = zero_derivatives(g1, ctx.linear, ctx.angular);
     let mut d2 = zero_derivatives(g2, ctx.linear, ctx.angular);
     let signs = row.circle_root.signs();
@@ -208,6 +251,110 @@ pub fn dm_derivatives(
         (None, None) => centre_centre(g1, g2, row, ctx, help_points, [&mut d1, &mut d2]),
     }
     [d1, d2]
+}
+
+/// The derivatives of `dm_derivatives` (0x3f48e0) for a pair with an ellipse end (the type 3). O(1) plus `curve`.
+///
+/// The two ends get `zero_derivatives(L, A)` first. With σ = +1, or −1 for the data root 2, k the component, and L_g
+/// the angle scale (+40) of the ellipse:
+///
+/// - **A centre and an ellipse, CONCENTRIC (2) or the type 78** (the decompiled lines 1011 to 1093): the centre gets
+///   (k = 0, k = 1) as 1.0 or 0.0 for its components 0 and 1, and the ellipse gets the negative values.
+/// - **An ellipse and a centre, CONCENTRIC or the type 78** (`LABEL_324`): the same, with the ellipse as g1.
+/// - **A centre c and an ellipse, other types** (the lines 783 to 1010): with P and P′ at the help parameter, T =
+///   P′/|P′| if |P′| > 10ε, n = (T.y, −T.x), and w = c − P, the centre gets σ·n. The ellipse gets −σ·n, the rotation
+///   ((−σ)·(c − ref)) · T with its reference point ref (+8), and the radii components 3 and 4
+///   σ·(w · (dT.y, −dT.x) − dP · n) of `radii_derivatives`.
+/// - **An ellipse and a centre c, other types** (the lines 2815 to 3080): the same, with the ellipse as g1 and the
+///   help parameter of the dim end +32.
+///
+/// Then the rotation component 2 of the ellipse is divided by L_g (`LABEL_280` and `LABEL_28`), and a circle end (the
+/// type 2) gets its dr term (`LABEL_38` and `LABEL_17`, [`radius_terms`]). An ellipse has no discontinuity, thus the
+/// `DCM2_nr_info::discontinuity` path does not apply.
+///
+/// # Panics
+///
+/// For an offset geometry (`offset_derivatives`, which the caller tests), for the pairs that this port does not have
+/// (a line or a second ellipse with an ellipse), and for the panics of `curve`.
+fn ellipse_derivatives(
+    g1: &NumericGeometry,
+    g2: &NumericGeometry,
+    row: &DerivativeRow,
+    ctx: &DerivativeContext,
+    curve: impl FnOnce(bool) -> CurveEnd,
+) -> [GeometryDerivatives; 2] {
+    let mut d1 = zero_derivatives(g1, ctx.linear, ctx.angular);
+    let mut d2 = zero_derivatives(g2, ctx.linear, ctx.angular);
+    let signs = row.circle_root.signs();
+    let minimum = row.circle_root.is_minimum_distance();
+    let concentric = row.kind.0 == 2 || row.kind.0 == 78;
+    let sigma = if row.data_root == 2 { -1.0 } else { 1.0 };
+    let (k1, k2) = (g1.kind(), g2.kind());
+    match (k1, k2) {
+        (0 | 2 | 12, 3) => {
+            if concentric {
+                unit_derivatives(row.component, [&mut d1, &mut d2]);
+            } else {
+                let c = centre(&g1.value).unwrap_or_default();
+                centre_curve(c, g2, &curve(false), sigma, ctx.zero, [&mut d1, &mut d2]);
+            }
+            d2.values[2] /= g2.angle_scale;
+        }
+        (3, 0 | 2 | 12) => {
+            if concentric {
+                unit_derivatives(row.component, [&mut d1, &mut d2]);
+            } else {
+                let c = centre(&g2.value).unwrap_or_default();
+                centre_curve(c, g1, &curve(true), sigma, ctx.zero, [&mut d2, &mut d1]);
+            }
+            d1.values[2] /= g1.angle_scale;
+        }
+        _ => panic!(
+            "dm_derivatives (0x3f48e0) of the types {k1} and {k2} with the dimension type {} comes with task B.3",
+            row.kind.0
+        ),
+    }
+    radius_terms(g1, g2, minimum, signs, [&mut d1, &mut d2]);
+    [d1, d2]
+}
+
+/// The components 0 and 1 of a CONCENTRIC with an ellipse:`e_k` for g1 and `−e_k` for g2, for the component k.
+fn unit_derivatives(k: i32, [d1, d2]: [&mut GeometryDerivatives; 2]) {
+    d1.values[0] = if k == 0 { 1.0 } else { 0.0 };
+    d1.values[1] = if k == 1 { 1.0 } else { 0.0 };
+    d2.values[0] = -d1.values[0];
+    d2.values[1] = -d1.values[1];
+}
+
+/// The derivatives of a centre `c` and the point of an ellipse end at its help parameter: `dc` for the centre and
+/// `de` for the ellipse `e`. Refer to `ellipse_derivatives`.
+fn centre_curve(
+    c: Vec2,
+    e: &NumericGeometry,
+    end: &CurveEnd,
+    sigma: f64,
+    zero: f64,
+    [dc, de]: [&mut GeometryDerivatives; 2],
+) {
+    let first = end.at.first;
+    let length = first.length();
+    let tangent = if length > zero {
+        Vec2::new(first.x / length, first.y / length)
+    } else {
+        first
+    };
+    let n = Vec2::new(tangent.y, -tangent.x);
+    let w = c - end.at.point;
+    dc.values[0] = n.x * sigma;
+    dc.values[1] = sigma * n.y;
+    de.values[0] = n.x * -sigma;
+    de.values[1] = n.y * -sigma;
+    de.values[2] = ((c - e.reference) * -sigma).dot(tangent);
+    if let Some(r) = end.radii {
+        let normal_of = |v: Vec2| Vec2::new(v.y, -v.x);
+        de.values[3] = sigma * (w.dot(normal_of(r.tangent_major)) - r.point_major.dot(n));
+        de.values[4] = (w.dot(normal_of(r.tangent_minor)) - r.point_minor.dot(n)) * sigma;
+    }
 }
 
 /// The dr terms of the tail of `dm_derivatives` (`LABEL_38` and `LABEL_17`): only for the type 2.
@@ -772,6 +919,113 @@ mod tests {
         assert_eq!(ds[1].values[2], -1.0);
         clear_centre_radius(&mut ds, ConstraintKind::DISTANCE, [&p1, &c2], [false, true]);
         assert_eq!(ds[1].values[2], 0.0);
+    }
+
+    fn ellipse() -> NumericGeometry {
+        ng(GeometryValue::Ellipse {
+            centre: Vec2::new(0.0, 0.0),
+            direction: Vec2::new(1.0, 0.0),
+            major_radius: 2.0,
+            minor_radius: 1.0,
+        })
+    }
+
+    fn no_curve(first: bool) -> CurveEnd {
+        panic!("no help parameter for the end {first}")
+    }
+
+    #[test]
+    fn a_concentric_with_an_ellipse_gives_unit_components() {
+        let (p, e) = (point(1.0, 2.0), ellipse());
+        let mut r = row(ConstraintKind::CONCENTRIC, 0);
+        let [d1, d2] = dm_derivatives(&p, &e, &r, &ctx(), None);
+        assert_eq!(d1.values, [1.0, 0.0, 0.0, 0.0, 0.0, 0.0]);
+        assert_eq!(d2.values[..2], [-1.0, -0.0]);
+        assert_eq!(
+            d2.values[1].to_bits(),
+            0x8000_0000_0000_0000,
+            "the original negates the sign bit"
+        );
+        assert_eq!(
+            d2.step_limits[2],
+            FRAC_PI_8 * scale(),
+            "the rotation of an ellipse is the component 2"
+        );
+        assert_eq!(d2.step_limits[1], L / A);
+        r.component = 1;
+        let [d1, d2] = dm_derivatives(&e, &p, &r, &ctx(), None);
+        assert_eq!(d1.values[..3], [0.0, 1.0, 0.0]);
+        assert_eq!(d2.values[..2], [-0.0, -1.0]);
+        // A circle with an ellipse also gets its dr term: s3·s1 for g1 with a minimum-distance root, else s1.
+        let c = circle(1.0, 2.0, 0.5);
+        let [d1, _] = dm_derivatives(&c, &e, &row(ConstraintKind::CONCENTRIC, 1), &ctx(), None);
+        let [s1, _, s3] = CircleRoot(1).signs();
+        let dr = if CircleRoot(1).is_minimum_distance() {
+            s3 * s1
+        } else {
+            s1
+        };
+        assert_eq!(d1.values[2], f64::from(dr));
+    }
+
+    #[test]
+    fn a_distance_with_an_ellipse_reads_the_help_parameter() {
+        let (p, e) = (point(1.0, 3.0), ellipse());
+        // P = (0, 1), P′ = (−2, 0): T = (−1, 0) and n = (0, 1). σ = 1 for the root 1.
+        let end = CurveEnd {
+            at: CurvePoint {
+                point: Vec2::new(0.0, 1.0),
+                first: Vec2::new(-2.0, 0.0),
+                parameter: core::f64::consts::FRAC_PI_2,
+            },
+            radii: Some(RadiiDerivatives {
+                point_major: Vec2::new(0.5, 0.25),
+                tangent_major: Vec2::new(1.0, 2.0),
+                point_minor: Vec2::new(0.0, 1.0),
+                tangent_minor: Vec2::new(-1.0, 0.5),
+            }),
+        };
+        let second = |first: bool| {
+            assert!(!first, "the curve is g2");
+            end
+        };
+        let r = row(ConstraintKind::DISTANCE, 1);
+        let [d1, d2] = dm_derivatives_with_curve(&p, &e, &r, &ctx(), None, second);
+        assert_eq!(d1.values[..2], [0.0, 1.0]);
+        assert_eq!(d2.values[..2], [-0.0, -1.0]);
+        // ((c − ref)·(−σ))·T = (−0.75, −3.5)·(−1, 0) = 0.75, then the division by L_g.
+        assert_eq!(d2.values[2], 0.75 / scale());
+        // w = (1, 2): σ·(w·(2, −1) − dPa·n) = 0 − 0.25, and (w·(0.5, 1) − dPb·n)·σ = 2.5 − 1.
+        assert_eq!(d2.values[3..5], [-0.25, 1.5]);
+        let first = |first: bool| {
+            assert!(first, "the curve is g1");
+            end
+        };
+        let [d1, d2] = dm_derivatives_with_curve(&e, &p, &row(ConstraintKind::TANGENT, 2), &ctx(), None, first);
+        // The root 2 gives σ = −1.
+        assert_eq!(d2.values[..2], [-0.0, -1.0]);
+        assert_eq!(d1.values[..2], [0.0, 1.0]);
+        assert_eq!(d1.values[2], -0.75 / scale());
+        assert_eq!(d1.values[3..5], [0.25, -1.5]);
+    }
+
+    #[test]
+    #[should_panic(expected = "dm_derivatives (0x3f48e0) of the types 1 and 3 with the dimension type 0")]
+    fn a_line_with_an_ellipse_stops() {
+        let r = row(ConstraintKind::DISTANCE, 1);
+        let _ = dm_derivatives_with_curve(&line(0.0, 0.0, 0.0), &ellipse(), &r, &ctx(), None, no_curve);
+    }
+
+    #[test]
+    #[should_panic(expected = "the help parameter of the ellipse end 1 of dm_derivatives (0x3f48e0)")]
+    fn a_distance_with_an_ellipse_needs_the_help_parameter() {
+        let _ = dm_derivatives(
+            &point(0.0, 0.0),
+            &ellipse(),
+            &row(ConstraintKind::DISTANCE, 1),
+            &ctx(),
+            None,
+        );
     }
 
     #[test]

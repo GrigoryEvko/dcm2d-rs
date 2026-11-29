@@ -51,6 +51,7 @@ use super::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
 use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::branch::jbe;
+use crate::construct::geometry::BondGeometry;
 use crate::measure::residual::r_node_an_angle;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -1027,8 +1028,26 @@ impl<F: Application> System<F> {
     ///
     /// For a geometry that is not a point, a line, or a circle (task N.3).
     pub(crate) fn view_value(&self, g: Id<GNode>) -> GeometryValue {
+        self.bond_value_in_view(&self.bond_geometry(g))
+    }
+
+    /// [`Self::view_value`] with no read log: a part child with no cache records no read. The caller records the reads
+    /// in the sequence of the original. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::view_value`].
+    pub(crate) fn quiet_view_value(&self, g: Id<GNode>) -> GeometryValue {
+        let geometry = BondGeometry {
+            frustum: None,
+            ..self.bond_geometry(g)
+        };
+        self.bond_value_in_view(&geometry)
+    }
+
+    /// The value of `geometry` in the present view, as [`Self::view_value`]. O(1).
+    fn bond_value_in_view(&self, geometry: &BondGeometry<'_>) -> GeometryValue {
         let view = self.bond_globals().view;
-        let geometry = self.bond_geometry(g);
         match geometry.kind {
             GeometryKind::POINT => GeometryValue::Point {
                 position: geometry.value(&view),
