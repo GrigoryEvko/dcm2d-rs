@@ -141,9 +141,12 @@ impl<F: Application> System<F> {
     ///
     /// For an internal equal dimension (task B.4), for a singular tangent row, and for a pattern row (0x6d1f50, task
     /// B.4, part u).
-    pub fn row_set_overdefined(&mut self, row: &MatrixRow) {
+    pub fn row_set_overdefined(&mut self, s: &Subdiagram, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
-            self.pp_on_l_set_overdefined(pp);
+            let VNode::D(d) = row.d else {
+                panic!("a DCM2_pp_on_l_row has a d node")
+            };
+            self.pp_on_l_set_overdefined(s, d, pp);
             return;
         }
         assert!(
@@ -158,11 +161,34 @@ impl<F: Application> System<F> {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;
         };
+        self.dimension_row_set_overdefined(d);
+    }
+
+    /// Slot 232 with the status 3 (over-defined) for the d node of the bond `h`, then for the g node of `h`, then for
+    /// the g node of its pair (+64), as `DCM2_pp_on_l_row::set_overdefined` (0x6d3ea0) marks a COINCIDENT. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a bond with no pair.
+    pub(super) fn bond_set_overdefined(&mut self, h: Id<Bond>) {
+        let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+        self.set_v_node_status(VNode::D(self.bonds[h].d_node), OVER_DEFINED);
+        self.set_node_status(self.bonds[h].g_node, OVER_DEFINED);
+        self.set_node_status(self.bonds[pair].g_node, OVER_DEFINED);
+    }
+
+    /// `DCM2_dimension_row::set_overdefined` (0x6d60f0) of the d node `d`: refer to [`Self::row_set_overdefined`].
+    /// O(1).
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal dimension (task B.4).
+    pub(super) fn dimension_row_set_overdefined(&mut self, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         self.set_node_status(g1, OVER_DEFINED);
         self.set_node_status(g2, OVER_DEFINED);
-        self.set_v_node_status(row.d, OVER_DEFINED);
+        self.set_v_node_status(VNode::D(d), OVER_DEFINED);
         assert!(
             !matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. })),
             "DCM2_dimension_row::set_overdefined (0x6d60f0) of an internal equal dimension comes with task B.4"
@@ -372,7 +398,7 @@ impl<F: Application> System<F> {
                 .filter_map(|&k| usize::try_from(k).ok())
                 .any(|k| !s.dependence.independent(k) || !local.base_independent(k));
             if dependent {
-                self.row_set_overdefined(row);
+                self.row_set_overdefined(s, row);
             }
         }
         self.propagate_overdef(s, CONCENTRIC_BONDS);

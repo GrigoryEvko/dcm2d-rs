@@ -379,18 +379,22 @@ impl<F: Application> System<F> {
         self.g_nodes[original].identity_class
     }
 
-    /// `DCM2_g_node::creation_number()` (slot 176, 0x5e5290): the creation number (+36) of the geometry. O(1).
+    /// `DCM2_g_node::creation_number()` (slot 176, 0x5e5290): the creation number (+36) of the geometry of slot 160 of
+    /// the geometry. O(1).
     ///
-    /// # Panics
-    ///
-    /// For a node with a bit of 0xA703800 (slot 2480) and for a copy geometry (slot 160).
+    /// Slot 160 of a geometry is `DCM2_geometry_freedom::geometry_freedom` (0x2741a0), which gives the geometry
+    /// itself: `gdb` measured it for a copy geometry in the generated COMSOL model 14380. Thus a copy gives its own
+    /// creation number. A node with a bit of 0xA703800 asks slot 310 (`variable_g`, slot 2480): a variable g node
+    /// gives the creation number, and each other node gives 0, as `ctf_creation_number` of the constrained-to-fixed
+    /// walk.
     fn g_creation_number(&self, g: Id<GNode>) -> i32 {
         let geometry = self.geometry(g);
-        assert!(
-            geometry.type_bit & NOT_GEOMETRY_BITS == 0 && geometry.original.is_none(),
-            "DCM2_g_node::creation_number (0x5e5290) of a node that is not a plain geometry is not in the slice"
-        );
-        geometry.creation_number
+        let node = &self.g_nodes[g];
+        if geometry.type_bit & NOT_GEOMETRY_BITS == 0 || node.public_variable.is_some() || node.variable.is_some() {
+            geometry.creation_number
+        } else {
+            0
+        }
     }
 
     /// The other end of the bond `h`: the g node of the other bond (+64). O(1).
@@ -480,15 +484,36 @@ impl<F: Application> System<F> {
         self.write_equal_dist_and_angle_derivative(s, d);
     }
 
-    /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0).
+    /// `DCM2_pp_on_l_row::set_overdefined()` (slot 51, 0x6d3ea0) of the row of the d node `d`. O(b) in the
+    /// COINCIDENT bonds of the concentric records.
+    ///
+    /// 1. The status 3 for the two ends and the d node, as `DCM2_dimension_row::set_overdefined` (0x6d60f0).
+    /// 2. The COINCIDENT bonds onto the first point (+72, [`Self::collect_coincidents_onto`], from the top): the first
+    ///    bond whose other node has the identity class (+144, more than 0) of the line (+88) gets the status 3 for
+    ///    its d node and its two nodes.
+    /// 3. The same for the second point (+80), but the classes are those of `original` (slot 496) of the other node
+    ///    and of the line.
     ///
     /// # Panics
     ///
-    /// Always: the function also marks the coincidents of the two points with the line (`collect_coincidents_onto`),
-    /// and no scenario of the oracle reaches it.
-    pub fn pp_on_l_set_overdefined(&mut self, pp: &PpOnL) {
-        let _ = pp;
-        panic!("DCM2_pp_on_l_row::set_overdefined (0x6d3ea0) is not in the slice: task N.3")
+    /// For the panics of `dimension_row_set_overdefined` and of `original_class`.
+    pub fn pp_on_l_set_overdefined(&mut self, s: &Subdiagram, d: Id<DNode>, pp: &PpOnL) {
+        self.dimension_row_set_overdefined(d);
+        let line = self.g_nodes[pp.line].identity_class;
+        let first = self.collect_coincidents_onto(s, pp.p1).into_iter().rev().find(|&h| {
+            let c = self.g_nodes[self.bond_far_end(h)].identity_class;
+            c > 0 && c == line
+        });
+        if let Some(h) = first {
+            self.bond_set_overdefined(h);
+        }
+        let second = self.collect_coincidents_onto(s, pp.p2).into_iter().rev().find(|&h| {
+            let c = self.original_class(self.bond_far_end(h));
+            c > 0 && c == self.original_class(pp.line)
+        });
+        if let Some(h) = second {
+            self.bond_set_overdefined(h);
+        }
     }
 }
 
@@ -755,11 +780,12 @@ mod tests {
         );
     }
 
-    /// `set_overdefined` of the row is not in the slice.
+    /// `set_overdefined` of the row of the distance 14 (the points 4 and 3 on the line 2): the distance gets the
+    /// status 3. The COINCIDENT 11 onto the second point (3) goes to the class of the line, thus it also gets the
+    /// status 3. Without the identity class of the line, the COINCIDENT keeps its status.
     #[test]
-    #[should_panic(expected = "DCM2_pp_on_l_row::set_overdefined (0x6d3ea0)")]
-    fn set_overdefined_of_the_row_panics() {
-        let (mut s, _, [_, l2, p3, p4], _) = model();
+    fn set_overdefined_of_the_row_marks_the_coincident_onto_the_line() {
+        let (mut s, sub, [_, l2, p3, p4], d) = model();
         let pp = PpOnL {
             p1: p4,
             p2: p3,
@@ -767,6 +793,15 @@ mod tests {
             last_chance: false,
             root: -1,
         };
-        s.pp_on_l_set_overdefined(&pp);
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let before = s.d_nodes[d[1]].s_status[k];
+        assert_ne!(before, 3);
+        s.pp_on_l_set_overdefined(&sub, d[3], &pp);
+        assert_eq!((s.d_nodes[d[3]].s_status[k], s.d_nodes[d[1]].s_status[k]), (3, before));
+        // The concentric class makes the point 3 its own concentric record for `collect_coincidents_onto`.
+        s.g_nodes[p3].classes[1] = 9;
+        s.g_nodes[l2].identity_class = 7;
+        s.pp_on_l_set_overdefined(&sub, d[3], &pp);
+        assert_eq!(s.d_nodes[d[1]].s_status[k], 3);
     }
 }
