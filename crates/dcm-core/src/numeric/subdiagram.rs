@@ -374,6 +374,8 @@ pub struct Subdiagram {
     /// The byte +362: `remove_children` (0xac7520) sets it when it makes a child record, and no step clears it.
     /// `equivalence_path_between` (0xab2bc0) walks the parents and the children of the records only with it.
     pub children_collapsed: bool,
+    /// The dependence rows of the list +344 (`make_dependence_row`, 0xaaab70), in the order of their construction
+    pub dependence_rows: Vec<super::dependence_row::DependenceRow>,
 }
 
 impl Subdiagram {
@@ -447,6 +449,7 @@ impl Subdiagram {
             last_chance_cost: 0,
             flag_378: std::cell::Cell::new(false),
             children_collapsed: false,
+            dependence_rows: Vec::new(),
         }
     }
 

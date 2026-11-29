@@ -86,6 +86,8 @@ pub struct SingularRowState {
     pub made: Option<SingularTangentRow>,
     /// The row of the last d node, if `d_node_overdef_row` (0xac5090) made a `DCM2_parametric_row`
     pub parametric: Option<super::parametric_row::ParametricRow>,
+    /// The row of the last d node, if `d_node_row` (0xab1720) made a `DCM2_dependence_row`
+    pub dependence: Option<super::dependence_row::DependenceRow>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
