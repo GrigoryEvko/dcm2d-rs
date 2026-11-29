@@ -283,6 +283,7 @@ impl<F: Application> System<F> {
             singular: Some(row),
             pattern: None,
             parametric: None,
+            occ: false,
         }
     }
 

@@ -22,7 +22,7 @@ use crate::model::dimension::{DimensionData, flags};
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{Links, NodeList, move_to_list, nodes_of};
 use crate::model::scalar_freedom;
-use crate::model::view::ApplyState;
+use crate::model::view::{ApplyState, ViewModelMode, view_state};
 
 /// The status that slot 89 writes into the EQUAL_DISTANCE d node (`set_status(15, 0)`).
 const PASSIVE_STATUS: i32 = 15;
@@ -482,12 +482,86 @@ impl<F: Application> System<F> {
     /// [`Self::initialise_equal_dist_value`] and [`Self::equal_dist_sensible_value_with`]. O(h·b) in the hes nodes
     /// and the bonds of their ends.
     pub fn initialise_equal_dist_value_with(&mut self, g: Id<GNode>, type_classes: bool) {
-        let v = self.equal_dist_sensible_value_with(g, type_classes);
+        // `sensible_value` makes a `DCM2_temp_view_model_mode(0, true)` (0xb848b0): the measures read the state 11,
+        // and the destructor (0xb849a0) puts the old state back before `set_start_size`.
         let state = self.globals.apply_state;
+        self.globals.apply_state = view_state(ViewModelMode(0), state, false, 0);
+        let v = self.equal_dist_sensible_value_with(g, type_classes);
+        self.globals.apply_state = state;
         let size = self.equal_size_mut(g);
         size.start_value = v;
         size.set_value_in(state, v);
         size.size = v;
+    }
+
+    /// `DCM2_equal_dist::initialise_variable()` (slot 259, 0x483d90), which `solve_constraints` (0x765850) calls for
+    /// each member. `free` is the test of the numeric record of the node (+296): no record, or the component 0 with
+    /// the fixed type 0. A free equal size gets the value v = [`Self::equal_dist_average_in_subdiagram`]: the scalar
+    /// freedom gets `set_value(v, 0)` in the present state, and +552 gets v. O(h) in the hes nodes.
+    ///
+    /// Measured with `gdb` in the generated CAD model 860: in a drag, the first `solve_constraints` of the
+    /// subdiagram with the equal size writes the transform 0x3f65b7e611ba2200 (+64) of the scalar freedom through
+    /// this slot, after the jiggle of `resolvable` wrote 0x3f706c5f03a68800.
+    ///
+    /// # Panics
+    ///
+    /// For the stops of [`Self::equal_dist_average_in_subdiagram`].
+    pub fn equal_dist_initialise_variable(
+        &mut self,
+        g: Id<GNode>,
+        free: bool,
+        in_subdiagram: &dyn Fn(Id<DNode>) -> bool,
+    ) {
+        if !free {
+            return;
+        }
+        let v = self.equal_dist_average_in_subdiagram(g, in_subdiagram);
+        let state = self.globals.apply_state;
+        let size = self.equal_size_mut(g);
+        size.set_value_in(state, v);
+        size.size = v;
+    }
+
+    /// `DCM2_equal_dist::average_in_subdiagram()` (0x483c80). O(h) in the hes nodes.
+    ///
+    /// With no hes node, the result is slot 377 (`size`): the scalar freedom with +560, else +552. Else the walk of
+    /// the hes list from the head takes each d node with a v record in the subdiagram (slot 103, `numeric_v`,
+    /// `in_subdiagram`) for which slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`) succeeds. The sum of the m
+    /// values (`addsd` from 0.0, in the sequence of the walk) is the result for one value or none. For more than one
+    /// value, the result is the sum divided by the count (`cvtsi2sd` and `divsd`).
+    ///
+    /// # Panics
+    ///
+    /// For a d node that is not a DISTANCE with no help point (task B.4), as [`Self::equal_dist_sensible_value`].
+    #[must_use]
+    pub fn equal_dist_average_in_subdiagram(&self, g: Id<GNode>, in_subdiagram: &dyn Fn(Id<DNode>) -> bool) -> f64 {
+        let es = self.equal_size(g);
+        if es.hes.is_empty() {
+            return if es.scalar_size {
+                es.value_in(self.globals.apply_state)
+            } else {
+                es.size
+            };
+        }
+        let (mut sum, mut count) = (0.0_f64, 0_i32);
+        for &d in &es.hes {
+            if !in_subdiagram(d) {
+                continue;
+            }
+            let node = &self.d_nodes[d];
+            assert!(
+                node.kind == ConstraintKind::DISTANCE && !node.data.help_points.contains(&true),
+                "measure_dimension (0x415ac0) of a d node of the type {} in DCM2_equal_dist::average_in_subdiagram \
+                 (0x483c80) comes with task B.4",
+                node.kind.0
+            );
+            let ends = self.equal_ends(d).map(|x| self.view_value(x));
+            if let Some(m) = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular) {
+                count += 1;
+                sum += m;
+            }
+        }
+        if count > 1 { sum / f64::from(count) } else { sum }
     }
 
     /// `DCM2_equal_dist::sensible_value()` (0x483de0): the start value of the equal size. O(h²) in the hes nodes.
@@ -508,7 +582,11 @@ impl<F: Application> System<F> {
     /// a group got a vote, the result is the value of the first group with the most votes (more than 1). Else it is
     /// the mean of the |m|.
     ///
-    /// The port measures m with [`dm_measured_value`] of the two ends in the present view. The original measures
+    /// The port measures m with [`dm_measured_value`] of the two ends in the present view. The original measures in
+    /// the state of `DCM2_temp_view_model_mode(0, true)` (the state 11), and [`Self::initialise_equal_dist_value`]
+    /// sets that state for the call. Measured with `gdb` in the generated CAD model 860: in a drag, the two calls of
+    /// `prune_overconstrained` give `set_start_size(1.4)` (0x3ff6666666666667), the distances of the state 11. The
+    /// distances of the dragged state give 0x3ff66666801f621e. The original measures
     /// through `measure_undirected_distance` (0x40a310) and `DCM2_dm_distance` (0x395570), whose last bits the port
     /// does not have (`DCM2_m_1d`).
     ///

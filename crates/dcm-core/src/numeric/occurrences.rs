@@ -17,7 +17,11 @@ use std::collections::VecDeque;
 
 use dcm_frustum::app::Application;
 
+use dcm_matrix::matrix_rank_with_shifted_dependence;
+
+use super::RowDependence;
 use super::process::MatrixRow;
+use super::rank::zero_matrix_values;
 use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
@@ -122,17 +126,25 @@ impl<F: Application> System<F> {
     /// `true`. The test of the level is the opposite of [`Self::add_yet`], because slot 592 is the base function.
     fn pp_on_l_omit_from_solve_constraints(&self, row: &MatrixRow, level: i32) -> bool {
         let d = row.d_node("DCM2_pp_on_l_row::omit_from_solve_constraints (0x6d7810)");
+        !self.pp_on_l_solve_constraints_row(row) || !self.add_yet(d, level)
+    }
+
+    /// The steps of `DCM2_pp_on_l_row::solve_constraints_row` (slot 632) that 0x6d7810 and 0x6d8770 copy, without
+    /// `numerical_occ_rigid_renormalised_angle`: `true` for a d node that is not a dimension, a d node whose variable
+    /// is a rigid equation variable, an internal equal dimension, [`Self::numerical_occ_rigid_renormalised_distance`],
+    /// or the rigid bit (+232 bit 0). O(1).
+    fn pp_on_l_solve_constraints_row(&self, row: &MatrixRow) -> bool {
+        let d = row.d_node("DCM2_pp_on_l_row::solve_constraints_row (0x6d7810)");
         let node = &self.d_nodes[d];
         let variable_rigid = || {
             self.v_variable_g(VNode::D(d))
                 .is_some_and(|v| self.rigid_equation_variable(v))
         };
-        let tested = !super::cache::a_dimension(node.kind)
+        !super::cache::a_dimension(node.kind)
             || variable_rigid()
             || self.an_internal_equal_dimension(d)
             || self.numerical_occ_rigid_renormalised_distance(d)
-            || node.rigid;
-        !tested || !self.add_yet(d, level)
+            || node.rigid
     }
 
     /// The pass of the level `level` of `solve_constraints(1, check_occs)` (0x765850, the decompiled lines 322 to
@@ -196,19 +208,40 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::remove_overconstraining_equation(J, mode, shift, &row, &k)` (0x765490) of a subdiagram with
-    /// the Jacobian `j` and `shift` false: the result is the number of the rows of J that are more than its rank.
-    /// O(s³) for the rank.
+    /// the square Jacobian `j` (s × s): the result is the number e of the rows of J that are more than its rank. A
+    /// row that the function removes gets the number `~mode` (slot 616, `DCM2_matrix_row::remove_row`, 0x6d55b0).
+    /// O(s³) for the rank, and O(m²) for the walk.
     ///
-    /// A single subdiagram (+176) and a subdiagram with no row give 0. Then `DCM2_matrix_rank(globals, g2, J,
-    /// dependence, null, &c, false, shift, 0, null, null)` (0x6812f0) gives the rank r, and the result is m − r. A
-    /// result that is not more than 0 gives 0, with no change.
+    /// 1. A single subdiagram (+176) and a subdiagram with no row give 0.
+    /// 2. `DCM2_matrix_rank(globals, g2, J, dependence, null, &c, false, shift, 0, null, null)` (0x6812f0,
+    ///    [`matrix_rank_with_shifted_dependence`]) gives the rank r, the count c, and the values of a
+    ///    `DCM2_row_dependence` (a failure gives the values of `zero_matrix`). e = m − r, and with `shift` e − c. An
+    ///    e of 0 or less gives 0 with no change.
+    /// 3. With "use best code" (manager globals +19), with a row that has the byte +69, or with t nodes (+376), the
+    ///    dependence gets [`RowDependence::eliminate_weak_dependences`].
+    /// 4. The walk of the row numbers i from m − 1 down to 0, for each dependent i (`A > d_i` is false). For each row
+    ///    from the head of the list +304 without the byte +69: a row with a count not more than e, the first number
+    ///    i, slot 584 (`possible_occ_row(false)`, [`Self::possible_occ_row`]), and only dependent numbers is the
+    ///    row: all its numbers go. Else the first row with a count that is not 1 and slot 584 with `true` keeps the
+    ///    component k of the number i, if it has one, as the second choice.
+    /// 5. After the walk, the second choice gives the row and its component k, and the byte +145 becomes 1. With no
+    ///    row, the result is 0.
+    /// 6. The mode 3 calls slot 600 (`mark_occ_row(k, true, 0)`). Each other mode calls slot 616
+    ///    (`remove_row(k, ~mode)`): the component k, or each component for k = −1, gets the number `~mode`. Then m
+    ///    becomes 0, and each number of each row that is not negative, in the order of the construction, gets the
+    ///    next number (`set_row_number`).
     ///
     /// # Panics
     ///
-    /// With linear inequalities (+372: slot 416 of the first inequality row), with `shift` (the count c of the
-    /// rank), and for a result that is more than 0: the walk of the row dependence and the removal of a row (task
-    /// N.4).
-    pub fn remove_overconstraining_equation(&mut self, s: &Subdiagram, j: &dcm_matrix::Matrix, shift: bool) -> i32 {
+    /// With linear inequalities (+372: slot 416 of the first inequality row), with equation rows, for slot 584 of a
+    /// pattern row (the d node +544 of its star), and for slot 600 of the mode 3 (task N.4).
+    pub fn remove_overconstraining_equation(
+        &mut self,
+        s: &mut Subdiagram,
+        j: &dcm_matrix::Matrix,
+        mode: i32,
+        shift: bool,
+    ) -> i32 {
         if s.single || (s.rows.is_empty() && s.equations.is_empty()) {
             return 0;
         }
@@ -217,20 +250,127 @@ impl<F: Application> System<F> {
             "slot 416 of the first inequality row in remove_overconstraining_equation (0x765490) is not in the slice"
         );
         assert!(
-            !shift,
-            "the count of DCM2_matrix_rank with the shift flag in remove_overconstraining_equation (0x765490) comes \
-             with task N.4"
+            s.equations.is_empty(),
+            "the equation rows of remove_overconstraining_equation (0x765490) come with task N.4"
         );
         self.maths_frustum_svd_line(j);
         let res = &self.globals.resolutions;
-        let rank = dcm_matrix::matrix_rank(j, false, 0, res.angular, res.relative, None, None).rank;
-        let excess = s.m - rank;
+        let (rank, values) =
+            matrix_rank_with_shifted_dependence(j, false, shift, 0, res.angular, res.relative, None, None);
+        let side = j.rows();
+        let mut dependence =
+            RowDependence::of_values(res.angular, values.unwrap_or_else(|| zero_matrix_values(side, side)));
+        let mut excess = s.m - rank.rank;
+        if shift {
+            excess -= rank.count;
+        }
+        if excess <= 0 {
+            return 0;
+        }
+        let occ_rows = s.rows.iter().any(|row| row.occ);
+        if self.globals.use_best_code || occ_rows {
+            dependence.eliminate_weak_dependences();
+        }
+        let independent = |i: i32| usize::try_from(i).is_ok_and(|i| dependence.base_independent(i));
+        let mut second: Option<(usize, i32)> = None;
+        let mut chosen = None;
+        'numbers: for number in (0..s.m).rev() {
+            if independent(number) {
+                continue;
+            }
+            for index in (0..s.rows.len()).rev() {
+                let row = &s.rows[index];
+                if row.occ {
+                    continue;
+                }
+                let count = i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+                let whole = excess >= count
+                    && row.numbers.first() == Some(&number)
+                    && self.possible_occ_row(row, false)
+                    && row.numbers.iter().all(|&x| x < 0 || !independent(x));
+                if whole {
+                    chosen = Some((index, -1));
+                    break 'numbers;
+                }
+                if second.is_none() && count != 1 && self.possible_occ_row(row, true) {
+                    if let Some(k) = row.numbers.iter().position(|&x| x == number) {
+                        second = Some((index, i32::try_from(k).unwrap_or(i32::MAX)));
+                    }
+                }
+            }
+        }
+        let (index, k) = match chosen {
+            Some(c) => c,
+            None => {
+                let Some(c) = second else {
+                    return 0;
+                };
+                s.removed_occ_component = true;
+                c
+            }
+        };
         assert!(
-            excess <= 0,
-            "the removal of a row of remove_overconstraining_equation (0x765490) with {excess} rows more than the \
-             rank comes with task N.4"
+            mode != 3,
+            "slot 600 (mark_occ_row) of remove_overconstraining_equation (0x765490) with the mode 3 comes with task N.4"
         );
-        0
+        let row = &mut s.rows[index];
+        match usize::try_from(k) {
+            Ok(k) => row.numbers[k] = !mode,
+            Err(_) => row.omit_row(!mode),
+        }
+        let mut m = 0;
+        for row in &mut s.rows {
+            for number in &mut row.numbers {
+                if *number >= 0 {
+                    *number = m;
+                    m += 1;
+                }
+            }
+        }
+        s.m = m;
+        excess
+    }
+
+    /// Slot 584 (`possible_occ_row(a1)`) of a row of the list +304: `true` if the row can go out of the solve.
+    /// O(1).
+    ///
+    /// - A dimension row (0x6d46e0): `false` with `a1` and the bit 0 of +296 or the type 2 (CONCENTRIC), and
+    ///   `false` if one end (the g node of the first bond, or of its pair) has the global fixed state 1. Else slot
+    ///   632 ([`Self::solve_constraints_row`]).
+    /// - A radius row and an equation row (the base 0x6cfcb0): slot 632.
+    /// - A pp on l row (0x6d8770): `false` if one of its two points (+72 and +80) has the global fixed state 1. Else
+    ///   the tests of its own slot 632, as [`Self::omit_from_solve_constraints`] without the level.
+    /// - A parametric row (0x6cfe50) and a singular tangent row (0x6cfcc0): "use best code" (manager globals +19).
+    ///   The parametric row reads the t nodes (+376) first, which the port does not have.
+    ///
+    /// # Panics
+    ///
+    /// For a pattern row (`DCM2_star_row`, 0x6d2960: the d node +544 of its star).
+    #[must_use]
+    pub fn possible_occ_row(&self, row: &MatrixRow, a1: bool) -> bool {
+        if row.parametric.is_some() || row.singular.is_some() {
+            return self.globals.use_best_code;
+        }
+        assert!(
+            row.pattern.is_none(),
+            "slot 584 (possible_occ_row, 0x6d2960) of a pattern row comes with task N.4"
+        );
+        let VNode::D(d) = row.d else {
+            return self.solve_constraints_row(row);
+        };
+        let fixed = |h| self.global_fixed_state(self.bonds[h].g_node) == 1;
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if let Some(pp) = &row.pp_on_l {
+            if [pp.p1, pp.p2].iter().any(|&g| self.global_fixed_state(g) == 1) {
+                return false;
+            }
+            return self.pp_on_l_solve_constraints_row(row);
+        }
+        let node = &self.d_nodes[d];
+        if a1 && (node.flags & 1 != 0 || node.kind.0 == 2) || fixed(h1) || fixed(h2) {
+            return false;
+        }
+        self.solve_constraints_row(row)
     }
 }
 

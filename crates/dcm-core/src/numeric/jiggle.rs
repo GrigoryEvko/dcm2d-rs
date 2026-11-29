@@ -101,16 +101,20 @@ impl<F: Application> System<F> {
     /// The case 3 (an ellipse): the major radius (the component 3, slot 57 with `true`) and the minor radius (the
     /// component 4, slot 58 with `true`) have the minimum L. The other components have no minimum.
     ///
+    /// The cases 11 and 13 call slot 287 (`t_value_g_node`) of the g node. Only `DCM2_t_value_g_node` (0xb30110)
+    /// overrides the base 0x270bf0, which gives null. The port has no t node, thus a variable g node, a
+    /// `DCM2_equal_dist`, and each other node of these types have no minimum. Each type that has no case (the default
+    /// of the switch) has no minimum. Each result of the slice has the flag (the sixth argument) set.
+    ///
     /// # Panics
     ///
-    /// For the types other than 0 to 3, 15, and 16, which can have their own cases.
+    /// For the scalable sets (the types 7, 8, and 9: `scale_transform1`, `scale_transform2`, and `min_scaling`) and
+    /// for a t node (the type 27, slot 279 `t_node`).
     #[must_use]
     pub fn variable_has_minimum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
         match self.geometry(g).kind.0 {
-            // The default of the switch: a point, a line, a spline (5), a pattern star, and a linear pattern.
-            0 | 1 | 5 | 15 | 16 => None,
-            // A variable g node: slot 287 (`t_value_g_node`, 0x270bf0) gives null, thus the case 13 returns 0.
-            13 => None,
+            // Slot 287 (`t_value_g_node`, 0x270bf0) gives null, thus the cases 11 and 13 return 0.
+            11 | 13 => None,
             2 if c == 2 => {
                 let value = self.circle_radius(g, true);
                 let _ = self.allow_zero_radius(g);
@@ -128,8 +132,31 @@ impl<F: Application> System<F> {
                 Some((value, self.globals.resolutions.linear))
             }
             3 => None,
-            other => panic!("variable_has_minimum (0x75cf20) of the type {other} is not in the slice"),
+            kind @ (7 | 8 | 9 | 27) => {
+                panic!("variable_has_minimum (0x75cf20) of the type {kind} is not in the slice")
+            }
+            _ => None,
         }
+    }
+
+    /// `DCM2_subdiagram::variable_has_maximum(g, c, &value, &maximum)` (0x75d750). The result is the present value
+    /// and the maximum of the component `c`, or `None` without a maximum. O(1).
+    ///
+    /// Only the types 11, 13, and 27 have a case. The types 11 and 13 call slot 287 (`t_value_g_node`), which gives
+    /// null for each g node of the port (refer to [`Self::variable_has_minimum`]). Thus the result is `None`.
+    ///
+    /// # Panics
+    ///
+    /// For a t node (the type 27: slot 279 `t_node`, then slot 377 of the t node and slot 66 of its geometry).
+    #[must_use]
+    pub fn variable_has_maximum(&self, g: Id<GNode>, c: usize) -> Option<(f64, f64)> {
+        let _ = c;
+        let kind = self.geometry(g).kind.0;
+        assert!(
+            kind != 27,
+            "variable_has_maximum (0x75d750) of a t node (the type 27) is not in the slice"
+        );
+        None
     }
 
     /// `DCM2_geometry::allow_zero_radius()` (slot 472, 0x5b16d0): `true` if the circle can have the radius zero.
