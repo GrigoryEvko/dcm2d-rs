@@ -538,12 +538,8 @@ impl<F: Application> System<F> {
     ///
     /// Two passive bonds (+52 of `h` and of its pair) give `false`. A set bond of the kind of the data
     /// (`resolvable_set_bond(kind, false)`) gives `true`. Else the result is `true` only if slot 59
-    /// (`position_only_partner`) of the partner is the node of `h`. That slot reads the split child data (+112), which
-    /// a node that is not a split child does not have. Thus the result is `false`.
-    ///
-    /// # Panics
-    ///
-    /// For a partner that is a split child (task B.5).
+    /// (`position_only_partner`, [`Self::position_only_partner`]) of the partner is the node of `h`: the partner is an
+    /// angular or a position child of that node.
     fn set_data_d_hit(&self, walk: &SetDataWalk, h: Id<Bond>) -> bool {
         let pair = self.bonds[h].pair.expect("a bond of a d node has a pair (+64)");
         if self.bonds[h].passive && self.bonds[pair].passive {
@@ -552,14 +548,7 @@ impl<F: Application> System<F> {
         if self.resolvable_set_bond(self.bonds[h].d_node, walk.kind, false) {
             return true;
         }
-        if self.g_nodes[self.bonds[pair].g_node].original.is_some() {
-            not_in_slice(
-                "position_only_partner of a split child in the walk of a set",
-                0x26_b980,
-                "B.5",
-            );
-        }
-        false
+        self.position_only_partner(self.bonds[pair].g_node) == Some(self.bonds[h].g_node)
     }
 
     /// `DCM2_resolved_set::mark_internal_incremental()` (0x913140). O(n b) in the supports and the bonds of their

@@ -815,10 +815,17 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::original()` (slot 62): the original of the parent of a split child
     /// (`DCM2_split_child_data::original`, 0x9aee10), else the node. Slot 62 of an angular child
-    /// (`DCM2_angular_g_node::original`, 0x35c7d0) is slot 62 of its parent. O(d) in the depth of the children.
+    /// (`DCM2_angular_g_node::original`, 0x35c7d0) and of a position child (`DCM2_position_g_node::original`,
+    /// 0x35c820) is slot 62 of its parent. O(d) in the depth of the children.
+    ///
+    /// TODO(task G.7): slot 62 of a radius child (`DCM2_radius_g_node::original`, 0x35c8a0) is also slot 62 of its
+    /// parent, but the port gives the radius child itself.
     #[must_use]
     pub fn split_original(&self, g: Id<GNode>) -> Id<GNode> {
-        if let (Some(parent), Some(_)) = (self.g_nodes[g].original, &self.g_nodes[g].angular) {
+        let node = &self.g_nodes[g];
+        if let Some(parent) = node.original
+            && (node.angular.is_some() || node.position.is_some())
+        {
             return self.split_original(parent);
         }
         self.split_nodes

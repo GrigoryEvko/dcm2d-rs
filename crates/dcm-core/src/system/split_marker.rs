@@ -316,8 +316,10 @@ impl<F: Application> System<F> {
     /// The base function (0x5f59d0) gives 0 if g +112 is null. Else it asks the split child data of +112, and
     /// `DCM2_split_child_data::angle_only` (0x9aeed0) gives slot 59 (`position_only_partner`, +472) of the parent, not
     /// null. [`Self::position_only_partner`] of a split child is that of its parent, thus one call gives the two cases.
+    /// A position child has the base slot 113 and no split child data, thus it gives `false`, although its slot 59 is
+    /// its parent.
     pub(crate) fn angle_only(&self, g: Id<GNode>) -> bool {
-        self.position_only_partner(g).is_some()
+        self.g_nodes[g].position.is_none() && self.position_only_partner(g).is_some()
     }
 
     /// `DCM2_gm_align(T, a, pa, b, pb, rotate)` (0x5c7260) from the identity: the transform T that moves `a` onto

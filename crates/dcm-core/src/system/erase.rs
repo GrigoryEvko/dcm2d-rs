@@ -427,7 +427,9 @@ impl<F: Application> System<F> {
     pub(super) fn erase_r_node(&mut self, r: Id<RNode>) {
         let (g, h) = (self.r_nodes[r].g_node, self.r_nodes[r].bond);
         remove_first(&mut self.g_nodes[g].app_r_nodes, &r);
-        let counts = &mut self.g_nodes[g].radius_bond_counts.0;
+        // The radius bond can be on a position child (`split_position`): the counts are the counts of its list.
+        let owner = self.radius_bonds[h].g_node;
+        let counts = &mut self.g_nodes[owner].radius_bond_counts.0;
         counts[0] -= 1;
         counts[1] -= 1;
         move_to_list(&mut self.radius_bonds, &mut self.radius_bond_lists, h, None, None);

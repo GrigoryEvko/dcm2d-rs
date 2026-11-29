@@ -33,6 +33,7 @@ mod equal_level_tests;
 mod point_three;
 mod split;
 pub mod split_angular;
+pub mod split_position;
 #[cfg(test)]
 mod tests;
 mod unresolvable_circle;
@@ -376,11 +377,12 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::a_variable_circle()` (0x5e67d0, notes section 115.3): a circle with 3 freedoms, no radius
     /// constraint, and no `EQUAL_RADIUS` (12) or type 75 bond. Slot 115 is false for an application node, and true
-    /// for a split child (0x35c7c0 gives 1), which thus is not a variable circle. O(n).
+    /// for a radius child (0x35c7c0 gives 1), which thus is not a variable circle. A position child has the base slot
+    /// 115 (`false`), and its `EQUAL_RADIUS` to the parent makes it not a variable circle. O(n).
     #[must_use]
     pub fn a_variable_circle(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
-        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 || node.original.is_some() {
+        if !is_circle(self.geometries[node.geometry].kind) || node.freedoms != 3 || node.radius_child() {
             return false;
         }
         let mut c = self.n_internal_constraints(g);
@@ -1600,10 +1602,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the codes of the special resolves that the slice does not reach: the split of a circle centre
-    /// (`split_position`, task G.7), the split of an ellipse (task B.3), and the rearrangements (task B.4). The code 1
-    /// calls [`Self::split_angular`] for a line and the types 4 to 6, and the code 2 calls [`Self::split_radius`], with
-    /// the system dimension list (+144) of `p` as D. Then the plain path follows.
+    /// For the codes of the special resolves that the slice does not reach: the split of an ellipse (task B.3) and the
+    /// rearrangements (task B.4). The code 1 calls [`Self::split_angular`] for a line and the types 4 to 6 and
+    /// [`Self::split_position`] (with `make`) for a circle (the types 2 and 12), and the code 2 calls
+    /// [`Self::split_radius`], with the system dimension list (+144) of `p` as D. Then the plain path follows.
     pub fn resolve_node(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
         if self.g_nodes[g].chain.is_some() {
             return self.chain_resolve(p, g, unknown);
@@ -1652,7 +1654,10 @@ impl<F: Application> System<F> {
                 1 | 4..=6 => {
                     self.split_angular(p, g, unknown);
                 }
-                2 | 12 => not_in_slice("DCM2_g_node::split_position", 0x90_29b0, "G.7"),
+                2 | 12 => {
+                    let list = self.partitions[p].system_dimensions;
+                    self.split_position(p, g, unknown, list, true);
+                }
                 _ => {}
             },
             2 => {
@@ -1773,12 +1778,26 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::move_supports(U)` (slot 6 of the node data, 0x90e690, notes section 115.8). O(n) in the
     /// bonds, with a `resolvable` call for each.
     ///
-    /// Part A: `DCM2_r_node::move_dependent` of each radius node does nothing without a variable (r +128). For each
-    /// active bond of the node (the count is read again after each bond): a bond with the bit 2 at d +296 counts but
-    /// does nothing. `move_dependent` (slot 63) does nothing without a variable, and for a star d node it is
-    /// [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
+    /// Part A: if the list of the radius bonds (+176) has an active bond, slot 63 (`move_dependent`,
+    /// [`Self::r_move_dependent`]) of the r node of each of the first n radius bonds from the head, with n the active
+    /// count at the start (0x90eb30 thru 0x90eb5a). The list is the list of the g node of the node data (its +8),
+    /// which is the node itself. For each active bond of the node (the count is read again after each bond): a bond
+    /// with the bit 2 at d +296 counts but does nothing. `move_dependent` (slot 63) does nothing without a variable,
+    /// and for a star d node it is [`Self::star_move_dependent`] (0x9cada0). Then the partner moves to U if it is
     /// resolvable now, and a concentric point of a circle partner can follow it (`move_concentric_point`).
     pub(crate) fn move_supports(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) {
+        if let Some(radius_list) = self.g_nodes[g].radius_bonds
+            && self.g_nodes[g].radius_bond_counts.0[0] > 0
+        {
+            let n = self.g_nodes[g].radius_bond_counts.0[0];
+            let mut next = self.radius_bond_lists[radius_list].head();
+            for _ in 0..n {
+                let Some(h) = next else { break };
+                next = self.radius_bonds[h].links.next();
+                let r = self.radius_bonds[h].r_node;
+                self.r_move_dependent(p, r, unknown);
+            }
+        }
         let list = self.g_nodes[g].bonds;
         let mut h = self.bond_lists[list].head();
         let mut i = 0;
@@ -2004,7 +2023,8 @@ impl<F: Application> System<F> {
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), for the code 1 of a line or a type 4
     /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7 to 9, 12 to 15, 24,
-    /// 25, 30, and 31, task B.4). The codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The code 27 uses
+    /// 25, 30, and 31, task B.4). The codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The
+    /// code 1 of each other type (for example a circle of `split_position`) has the plain path. The code 27 uses
     /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
     /// the rank test of the local subdiagram of the case 1). For two bonds: a star d node that is not of a midpoint
     /// (task B.4), the correct s indices (task K.5), and the panics of [`GeometrySolver::s_index`], for example a
