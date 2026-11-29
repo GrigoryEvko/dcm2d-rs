@@ -643,16 +643,24 @@ impl<F: Application> System<F> {
     ///
     /// The offset data (slot 96) of each node of the slice is the base, which gives `false`.
     ///
+    /// A fixed neighbour `j` that is not a geometry goes to `remove_fixed_no_geometry_equivalence_with` (0xabf240).
+    ///
     /// # Panics
     ///
-    /// For a set or a geometry that is not a geometry at `j`, an angular parametric `b` (`a_regenerated_parametric`),
-    /// and the walk of step 6 (the port keeps no member list of a set).
+    /// For a set at `j` (`remove_fixed_set_equivalence_with`, 0xab6d20), an angular parametric `b`
+    /// (`a_regenerated_parametric`), the walk of step 6 (the port keeps no member list of a set), and an equal size of
+    /// one identity class or a node that is not a variable at `j` (`equal_equal_scalar` and the t node, slot 279).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
+        if bits & NOT_GEOMETRY_BITS != 0 {
+            self.remove_fixed_no_geometry_equivalence_with(s, j, start);
+            return;
+        }
         assert!(
-            bits & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
-            "remove_fixed_equivalence_with (0xabf460) of a set or a geometry that is not a geometry is not in the slice"
+            bits & SET_TYPE_BITS == 0,
+            "remove_fixed_set_equivalence_with (0xab6d20) of remove_fixed_equivalence_with (0xabf460) needs the member \
+             list (slot 26) of a set"
         );
         let a_angle = self.subdiagram_angle_component(s, a);
         for k in start..s.fixed.len() {
@@ -730,6 +738,64 @@ impl<F: Application> System<F> {
                     !comp_owned(&s.fixed[k], c),
                     "the member list (slot 26) of a set in remove_fixed_equivalence_with (0xabf460) is not in the port"
                 );
+            }
+        }
+    }
+
+    /// `DCM2_subdiagram::remove_fixed_no_geometry_equivalence_with(record, start)` (0xabf240) of the fixed neighbour
+    /// `j`. O(n) in the records.
+    ///
+    /// 1. A node with an equal scalar (slot 269, an equal size) goes to
+    ///    [`Self::remove_fixed_equal_scalar_equivalence_with`].
+    /// 2. Else slot 279 (`t_node`) gives the t node. With a t node that is not frozen (+140 ≠ 1), the fixed
+    ///    neighbours from `start` and then the members with a number class of the t node get the owner of the
+    ///    component 0 of `j`, and a member gets the value of the t node.
+    ///
+    /// The `gdb` census of the CAD models of the seeds 501, 507, 571, 1128, 1788, 2443, 3055, and 3429 (in each call
+    /// of the function): the node is a `DCM2_variable_g_node` (the vtable 0xde12c8, the type 13, the type bits 0x800).
+    /// Its slot 269 is `DCM2_g_node::equal_scalar` (0x277520) and its slot 279 is `DCM2_g_node::t_node` (0x2775c0):
+    /// the two base functions give null. Thus nothing changes.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not an equal size and not a variable g node: its t node (slot 279) is not in the port.
+    fn remove_fixed_no_geometry_equivalence_with(&self, s: &Subdiagram, j: usize, start: usize) {
+        let a = s.fixed[j].node;
+        if self.g_nodes[a].equal_size.is_some() {
+            self.remove_fixed_equal_scalar_equivalence_with(s, j, start);
+            return;
+        }
+        assert!(
+            self.is_variable_g(a),
+            "the t node (slot 279) of remove_fixed_no_geometry_equivalence_with (0xabf240) is not in the port"
+        );
+    }
+
+    /// `DCM2_subdiagram::remove_fixed_equal_scalar_equivalence_with(record, start)` (0xabf000) of the equal size of
+    /// the fixed neighbour `j`. O(n) in the records.
+    ///
+    /// With the component 0 of `j` owned: each fixed neighbour from `start` with an equal scalar (slot 268), then
+    /// each member with an equal scalar and the component 0 owned, goes to `equal_equal_scalar` with `j`. Only a
+    /// `true` changes the record: a fixed neighbour with |size(j) − sign · size| not more than the tolerance (slot
+    /// 378) of `j`, and each member, get the owner of `j` for the component 0, the record +80, and the byte +120. A
+    /// member also gets the size `sign · size(j)`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::equal_equal_scalar`] panics: it gives `true` only after its named stop.
+    fn remove_fixed_equal_scalar_equivalence_with(&self, s: &Subdiagram, j: usize, start: usize) {
+        let ra = &s.fixed[j];
+        if !comp_owned(ra, 0) {
+            return;
+        }
+        for k in start..s.fixed.len() {
+            if self.g_nodes[s.fixed[k].node].equal_size.is_some() {
+                self.equal_equal_scalar(ra.node, s.fixed[k].node);
+            }
+        }
+        for r in &s.g {
+            if self.g_nodes[r.node].equal_size.is_some() && comp_owned(r, 0) {
+                self.equal_equal_scalar(ra.node, r.node);
             }
         }
     }
