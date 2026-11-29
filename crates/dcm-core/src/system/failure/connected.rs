@@ -762,6 +762,7 @@ impl<F: Application> System<F> {
                 next.push((WalkNode::G(x), None));
             }
         }
+        self.walk_renormalised_radii(g, walk, next);
         // The cf list (+344) from the head: slot 8 (`v_hit`) of the data with the cf node, then `next(v_node)` of the
         // owner (+56) of the cf node, with no caller node.
         for (owner, passive) in self.cf_list(g) {
@@ -1168,6 +1169,37 @@ impl<F: Application> System<F> {
             walk.hits,
             Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..)
         )
+    }
+
+    /// The renormalised radii of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0, after the renormalised bonds):
+    /// for each of the first n radius bonds from the head (n the active count +16, read again after each bond), slot
+    /// 159 of the r node (`renormalise_r_node`, 0x944710, else null) and slot 15 (`renormalised_radius_hit`) of the
+    /// data. With `true`, [`Self::renormalised_radius_next`] goes into `next` with no caller node. O(r·h) in the radius
+    /// bonds and the hren nodes.
+    ///
+    /// Slot 15 of `DCM2_not_changed_data` and `DCM2_reset_transforms_data` is 0x269b60: `true` if the r node is not
+    /// `defining` (slot 160, [`Self::r_defining`]). The other data classes of the walk have 0x269b00, which gives
+    /// `false` (measured with `gdb` in the vtables of the eight data classes).
+    fn walk_renormalised_radii(&self, g: Id<GNode>, walk: &Walk<'_>, next: &mut NextNodes) {
+        if !matches!(walk.hits, Hits::NotChanged { .. } | Hits::ResetTransforms(_)) {
+            return;
+        }
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let mut h = self.radius_bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].radius_bond_counts.0[0] {
+            let Some(cur) = h else { break };
+            h = self.radius_bonds[cur].links.next();
+            let r = self.radius_bonds[cur].r_node;
+            if let Some(x) = self.renormalised_radius_next(r)
+                && !self.r_defining(r)
+            {
+                next.push((WalkNode::G(x), None));
+            }
+            i += 1;
+        }
     }
 
     /// Slot 12 (`renormalised_bond_hit(h)`) of the data, for a bond `h` whose d node is a renormalised d node. The

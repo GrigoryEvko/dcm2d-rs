@@ -15,6 +15,17 @@
 //! The radius freedom goes to the unresolved list with the other nodes of `g_new` (`end_split_object`). Its slots
 //! `resolve` (174), `mark_resolved` (178), `compute` (185), and `restore_graph` (186) select one renormalise r node
 //! (`defining`) whose circle holds the radius of the two circles.
+//!
+//! # The resolve path (measured with `gdb` in the CAD model 1567)
+//!
+//! 1. `seek_numerical` makes a subdiagram with the child circle and its renormalise r node. `DCM2_subdiagram::resolve`
+//!    calls slot 99 of that r node ([`System::renormalise_numerical_resolve`]): the parent is not a member, thus the
+//!    hren node of the child becomes passive. Slot 101 ([`System::r_move_dependent`]) finds one active hren node and
+//!    moves the parent circle to the unknown list.
+//! 2. The resolve of the parent (`resolve_internal`, slot 157 of its r node) passifies the last hren node. Its slot 63
+//!    finds no active hren node and moves the radius freedom to the unknown list.
+//! 3. `mark_resolved` gives 6, `resolve` gives the status 11, and `compute` gives the status 13. Thus the tail of the
+//!    hren list is the defining r node in the solves that follow.
 
 use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
@@ -109,6 +120,25 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn radius_bond_owner(&self, r: Id<RNode>) -> Id<GNode> {
         self.radius_bonds[self.r_nodes[r].bond].g_node
+    }
+
+    /// The next node of the renormalised radius step of `DCM2_g_node_data::all_connected` (0x5df9b0) for the r node
+    /// `r`: for a renormalise r node (slot 159, `renormalise_r_node`, 0x944710), the owner of the radius bond of the r
+    /// node of the next hren node (+16 of the hren node +256, in the ring of the hren list). `None` for a plain r node
+    /// (0x287ae0 gives null). O(h) in the hren list.
+    ///
+    /// # Panics
+    ///
+    /// If the hren list of the radius freedom does not hold `r`.
+    #[must_use]
+    pub fn renormalised_radius_next(&self, r: Id<RNode>) -> Option<Id<GNode>> {
+        let freedom = self.r_radius_freedom(r)?;
+        let hren = &self.radius_freedom_data(freedom).hren;
+        let k = hren
+            .iter()
+            .position(|x| x.r == r)
+            .expect("a renormalise r node has its hren node (+256)");
+        Some(self.radius_bond_owner(hren[(k + 1) % hren.len()].r))
     }
 
     /// Slot 163 of an r node (`radius_freedom`): the radius freedom of a renormalise r node (0x93e5c0), else `None`
@@ -323,6 +353,68 @@ impl<F: Application> System<F> {
             hren.passive = true;
             data.hren.push(hren);
         }
+    }
+
+    /// `DCM2_radius_freedom::radius_resolved(r, subdiagram)` (0x941600) of the radius freedom `g` and its renormalise r
+    /// node `r`. O(r·n) in the hren list and the members.
+    ///
+    /// With no subdiagram, `DCM2_ap_node::passify` of the hren node of `r`. With a subdiagram and no byte +549, the
+    /// walk reads the first n hren nodes from the head (n the counter +16 at each read). Without the manager globals
+    /// byte +19, each r node must have the owner of its radius bond (`*(*(r +120) +8) +24`) as a member
+    /// (`DCM2_subdiagram::contains(g, false, true)`). With the byte, each r node must be a v record
+    /// (`contains(v)`). The first r node that fails gives the passify of the hren node of `r`. If all pass, the byte
+    /// +549 becomes 1. With the byte +549 set, nothing changes.
+    ///
+    /// Measured with `gdb` in the CAD model 1567: `seek_numerical` makes a subdiagram with the child circle and its
+    /// renormalise r node, but not the parent circle. Thus the hren node of the child becomes passive.
+    pub fn radius_freedom_radius_resolved(
+        &mut self,
+        g: Id<GNode>,
+        r: Id<RNode>,
+        s: Option<&crate::numeric::subdiagram::Subdiagram>,
+    ) {
+        let Some(s) = s else {
+            self.passify_hren(r);
+            return;
+        };
+        if self.radius_freedom_data(g).byte_549 {
+            return;
+        }
+        let mut i = 0;
+        while i < self.radius_freedom_data(g).active_count() {
+            let x = self.radius_freedom_data(g).hren[usize::try_from(i).unwrap_or(0)].r;
+            let contained = if self.globals.use_best_code {
+                s.v.iter().any(|v| v.node == super::nodes::VNode::R(x))
+            } else {
+                let owner = self.radius_bond_owner(x);
+                s.g.iter().any(|m| m.node == owner)
+            };
+            if !contained {
+                self.passify_hren(r);
+                return;
+            }
+            i += 1;
+        }
+        if let Some(data) = self.g_nodes[g].radius_freedom.as_deref_mut() {
+            data.byte_549 = true;
+        }
+    }
+
+    /// Slot 99 of a renormalise r node (`numerical_resolve(status, subdiagram)`, 0x942fb0):
+    /// [`Self::radius_freedom_radius_resolved`] of its radius freedom, then slot 29 (`set_status(status, false)`, the
+    /// status in the slot of the state). O(r·n).
+    pub fn renormalise_numerical_resolve(
+        &mut self,
+        r: Id<RNode>,
+        status: i32,
+        s: &crate::numeric::subdiagram::Subdiagram,
+    ) {
+        let freedom = self
+            .r_radius_freedom(r)
+            .expect("a renormalise r node has its radius freedom (slot 163)");
+        self.radius_freedom_radius_resolved(freedom, r, Some(s));
+        let k = super::edit::status_slot(self.globals.apply_state.0);
+        self.r_nodes[r].s_status[k] = status;
     }
 
     /// Slot 157 of a renormalise r node (`resolve`, 0x943460): `DCM2_ap_node::passify` of the hren node (+256), then
@@ -892,6 +984,39 @@ mod tests {
         // The compute takes the t status of the circle of the defining r node, and slot 186 writes the status 13.
         assert!(s.radius_freedom_compute(freedom));
         assert_eq!(s.s_status(freedom), UNDER_DEF);
+    }
+
+    #[test]
+    fn the_numerical_resolve_of_a_subdiagram_without_the_parent_passifies_the_hren_node() {
+        use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+        let (mut s, [c, _], g_new) = two_circles();
+        let main = s.main;
+        let child = s.split_all_equivalent(main, c, g_new, &mut SplitFlags::default());
+        let freedom = nodes_of(&s.g_nodes, &s.g_lists, g_new)[0];
+        let [head, tail] = {
+            let data = s.radius_freedom_data(freedom);
+            [data.hren[0].r, data.hren[1].r]
+        };
+        // A subdiagram with the child only, as in seek_numerical of the CAD model 1567: the hren node of the child
+        // goes to the tail, and the r node gets the status 11.
+        let mut sub = Subdiagram::new(child, false);
+        sub.g.push(NumericG::new(child));
+        sub.v.push(NumericV::new(crate::system::nodes::VNode::R(head)));
+        s.renormalise_numerical_resolve(head, super::super::resolve::RESOLVED, &sub);
+        let data = s.radius_freedom_data(freedom).clone();
+        assert_eq!(
+            (data.hren[0].r, data.hren[1].r, data.hren[1].passive, data.byte_549),
+            (tail, head, true, false)
+        );
+        assert_eq!(s.r_nodes[head].s_status[0], super::super::resolve::RESOLVED);
+        // A subdiagram with the two circles sets the byte +549, and the passive node stays passive.
+        sub.g.push(NumericG::new(c));
+        s.radius_freedom_radius_resolved(freedom, tail, Some(&sub));
+        let data = s.radius_freedom_data(freedom).clone();
+        assert!(data.byte_549 && data.hren[1].passive && !data.hren[0].passive);
+        // No subdiagram: the passify of the hren node of the r node.
+        s.radius_freedom_radius_resolved(freedom, tail, None);
+        assert_eq!(s.radius_freedom_data(freedom).active_count(), 0);
     }
 
     #[test]
