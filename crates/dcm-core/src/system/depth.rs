@@ -290,21 +290,145 @@ impl<F: Application> System<F> {
         }
         if let Some(list) = self.g_nodes[g].radius_bonds {
             for hr in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list) {
-                let circle = self.r_nodes[self.radius_bonds[hr].r_node].g_node;
-                self.set_depth(circle, d + 1, Some(origin), rc, level + 1);
+                // The decompiled line 203: the owner of the radius bond (+120) of the r node, that is the list +24 of
+                // the bond, not the g node +240 of the r node. The owner is this node, thus the call gives `false`.
+                let r = self.radius_bonds[hr].r_node;
+                let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
+                self.set_depth(owner, d + 1, Some(origin), rc, level + 1);
             }
         }
         if let Some(set) = self.my_set(g) {
             self.set_depth(set, d, Some(origin), rc, level + 1);
         }
         if self.drag_status(g) != NOT_DRAGGED {
-            let p = self.partition_of(g);
-            assert!(
-                !self.partition_has_equal_distance(p),
-                "set_profile_depths (0x42e870) with an EQUAL_DISTANCE comes with task K.5"
-            );
+            self.set_profile_depths(g, level);
         }
         true
+    }
+
+    /// `set_profile_depths(g)` (0x42e870), from [`Self::g_set_depth`] of a dragged node. O(b·h) in the bonds and the
+    /// hes nodes of the walk, plus the calls of `set_depth`.
+    ///
+    /// The function acts only if the global data has an EQUAL_DISTANCE (+60, [`Self::partition_has_equal_distance`]).
+    /// A dragged line gets [`Self::set_profile_depths_from_line`] with the depth 1. A dragged point reads the stack of
+    /// its active COINCIDENT bonds (`store_all_active(6)`) from index 0 (the last push), and each line at the other end
+    /// gets `set_profile_depths_from_line` with the depth 2. The other geometry types do nothing.
+    ///
+    /// Measured with `gdb` (11 seeds of the CAD profile, for example `cad_2546_30`): always a point.
+    fn set_profile_depths(&mut self, g: Id<GNode>, level: u32) {
+        if !self.partition_has_equal_distance(self.partition_of(g)) {
+            return;
+        }
+        match self.geometry(g).kind {
+            GeometryKind::LINE => self.set_profile_depths_from_line(g, 1, level),
+            GeometryKind::POINT => {
+                for h in self.active_coincident_bonds(g) {
+                    let other = self.partner(h);
+                    if self.geometry(other).kind == GeometryKind::LINE {
+                        self.set_profile_depths_from_line(other, 2, level);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `set_profile_depths_from_line(line, d)` (0x42e330). O(b·h) in the internal equal distances of the line and
+    /// the hes nodes of their equal sizes, plus the calls of `set_depth`.
+    ///
+    /// The stack of `store_all_active_equal_dist` of the line is read from index 0 (the last push). For each bond h
+    /// whose other end is a line L with a fixed set (`fixed_set`, [`Self::fixed_set_node`]):
+    ///
+    /// 1. A new flag (`DCM2_flag` of the controller at manager globals +140) and the equal size E of the d node of h
+    ///    (slot 77, [`Self::equal_size_of_d`]).
+    /// 2. For each of the first n hes nodes of E (n is the active count +16 of the hes list +528), with A the end of
+    ///    the first bond (+120) of its d node and B the end of the pair: an A with no flag gets the flag on its
+    ///    identicals (`set_flag_on_identicals`, 0x5efc50) and `set_depth(d, null, null)` (slot 109). Then a B with no
+    ///    flag gets the same.
+    /// 3. For each of the same n hes nodes: [`Self::set_point_depths`] of A, then of B, with the flag.
+    /// 4. The flags go (`reset_flag_on_identicals` of each node of the stack of flagged nodes).
+    ///
+    /// Measured with `gdb` (7 seeds of the CAD profile): `fixed_set` gave null for each bond, thus the steps 1 thru 4
+    /// did not run.
+    ///
+    /// # Panics
+    ///
+    /// For an internal equal distance with no equal size (slot 77 gives null, and the original reads +528 of null).
+    fn set_profile_depths_from_line(&mut self, line: Id<GNode>, d: i32, level: u32) {
+        let mut stack = Vec::new();
+        self.store_all_active_equal_dist(line, None, &mut stack);
+        stack.reverse();
+        for h in stack {
+            let dn = self.bonds[h].d_node;
+            let other = self.partner(h);
+            if self.geometry(other).kind != GeometryKind::LINE || self.fixed_set_node(other, None).is_none() {
+                continue;
+            }
+            let size = self
+                .equal_size_of_d(dn)
+                .expect("an internal equal distance has its equal size (slot 77)");
+            let es = self.equal_size(size);
+            let hes: Vec<Id<DNode>> = es.hes.iter().take(es.active).copied().collect();
+            let mut flagged = HashSet::new();
+            let ends = |s: &Self, x: Id<DNode>| {
+                let h1 = s.d_nodes[x].bonds[0];
+                let h2 = s.bonds[h1].pair.expect("a bond of a d node has a pair");
+                (s.bonds[h1].g_node, s.bonds[h2].g_node)
+            };
+            for &x in &hes {
+                let (a, b) = ends(self, x);
+                for end in [a, b] {
+                    if !flagged.contains(&end) {
+                        self.flag_identical_lines(end, &mut flagged);
+                        self.set_depth(end, d, None, None, level + 1);
+                    }
+                }
+            }
+            for &x in &hes {
+                let (a, b) = ends(self, x);
+                self.set_point_depths(a, &flagged, level);
+                self.set_point_depths(b, &flagged, level);
+            }
+        }
+    }
+
+    /// `set_point_depths(g, flag)` (0x42dea0). O(b²) in the COINCIDENT bonds of `g` and of its points, plus the calls
+    /// of `set_depth`.
+    ///
+    /// Only for a line `g` with the flag. For each bond of the stack of its active COINCIDENT bonds
+    /// (`store_all_active(6)`, from index 0) to a point P: the first bond of the stack of the active COINCIDENT bonds
+    /// of P (from index 0) to a line M with the flag, with an identity class (+144) of `g` that is 0 or less or not
+    /// the class of M, and with the depths (+272) of `g` and M not both negative. Then m is the depth of M if it is
+    /// less than the depth of `g` or the depth of `g` is negative, else the depth of `g`. If m − 1 is 0 or more and
+    /// less than the depth of P, P gets `set_depth(m − 1, null, null)` (slot 109). The compares are signed.
+    fn set_point_depths(&mut self, g: Id<GNode>, flagged: &HashSet<Id<GNode>>, level: u32) {
+        if !flagged.contains(&g) || self.geometry(g).kind != GeometryKind::LINE {
+            return;
+        }
+        for h in self.active_coincident_bonds(g) {
+            let point = self.partner(h);
+            if self.geometry(point).kind != GeometryKind::POINT {
+                continue;
+            }
+            let class = self.g_nodes[g].identity_class;
+            let found = self.active_coincident_bonds(point).into_iter().find_map(|k| {
+                let m = self.partner(k);
+                let (own, other) = (self.g_nodes[g].depth, self.g_nodes[m].depth);
+                let candidate = self.geometry(m).kind == GeometryKind::LINE
+                    && flagged.contains(&m)
+                    && (class <= 0 || class != self.g_nodes[m].identity_class)
+                    && (own & other) >= 0;
+                candidate.then_some((own, other))
+            });
+            let Some((own, other)) = found else {
+                continue;
+            };
+            let m = if other < own || own < 0 { other } else { own };
+            let next = m.wrapping_sub(1);
+            if next < self.g_nodes[point].depth && next >= 0 {
+                self.set_depth(point, next, None, None, level + 1);
+            }
+        }
     }
 
     /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
@@ -523,13 +647,14 @@ impl<F: Application> System<F> {
         stack
     }
 
-    /// `DCM2_g_node::set_flag_on_identicals` (0x5efc50) for the flags of a rigid collection: flag the line, and
-    /// through each identity d node (bit 0 of +296) of its bonds, the node at the other end in the same way. O(n + b).
+    /// `DCM2_g_node::set_flag_on_identicals(flag, null, h, false)` (0x5efc50): flag the node, and through each identity
+    /// d node (bit 0 of +296) of its active bonds (the first n of the list +168, with n the active count +16), the node
+    /// at the other end with no flag in the same way. O(n + b).
     fn flag_identical_lines(&self, g: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) {
         if !flagged.insert(g) {
             return;
         }
-        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+        for h in self.active_bonds(g) {
             if self.d_nodes[self.bonds[h].d_node].flags & 1 != 0 {
                 self.flag_identical_lines(self.partner(h), flagged);
             }
@@ -577,23 +702,133 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::set_depth_numbers_from_driving()` (0x639300): the seeds of the constraints that the
-    /// solve must change (notes section 119.4). O(1) for a partition with no constraint.
+    /// solve must change (notes section 119.4). O(n·b) in the constraints and the bonds of their ends, plus the calls
+    /// of `set_depth` and `satisfied`.
     ///
-    /// The function reads the dimension list (+104), the radius list (+160), and the e node list (+184). A partition
-    /// with none of them (for example the empty main partition) gets no seed.
+    /// Each seed gets `set_depth(1, itself, null)` (slot 109). The steps:
+    ///
+    /// 1. A new flag (`DCM2_flag` of the controller at manager globals +140). Each f node of the list +208 gets the
+    ///    flag on its object +56. The port has no f node, thus no d node has the flag.
+    /// 2. Each d node of the dimension list (+104) from the head: a d node with no flag that slot 107 gives
+    ///    satisfied (`satisfied(1, 0, false)`, [`Self::d_node_satisfied_option`]) goes to the next one. Else
+    ///    `driving_d_node_seeds`: the ends of the d node, and for a dimension the far ends of the other dimensions of
+    ///    one end.
+    /// 3. The f nodes lose the flag.
+    /// 4. Each r node of the radius list (+160) from the head with no variable (+128): if it is not satisfied (slot
+    ///    107 with the option 1, [`Self::r_node_satisfied`]), the owner of its radius bond (+120) is a seed. The loop
+    ///    reads the head of the list again after each node.
+    /// 5. Each e node of the equation list (+184) from the head: if it is not satisfied ([`Self::e_node_satisfied`]),
+    ///    the variable of each term of its stack (+240, from index 0) is a seed.
+    ///
+    /// Measured with `gdb` (`cad_16866_30`, `cad_6236_30`, `cad_15026_30`): each d node (DISTANCE, CONCENTRIC) was
+    /// satisfied.
     ///
     /// # Panics
     ///
-    /// For a partition with a d node, an r node, or an e node (slot 107 `satisfied`, task K.5).
+    /// For the panics of slot 107 and of `set_depth`.
     pub fn set_depth_numbers_from_driving(&mut self, p: Id<Partition>) {
-        let q = &self.partitions[p];
-        let empty = self.d_lists[q.dimensions].is_empty()
-            && q.radii.is_none_or(|l| self.r_lists[l].is_empty())
-            && q.equations.is_none_or(|l| self.e_lists[l].is_empty());
-        assert!(
-            empty,
-            "set_depth_numbers_from_driving (0x639300) of a partition with constraints comes with task K.5"
-        );
+        let list = self.partitions[p].dimensions;
+        let mut next = self.d_lists[list].head();
+        while let Some(d) = next {
+            if !self.d_node_satisfied_option(d, 1) {
+                self.driving_d_node_seeds(p, d);
+            }
+            next = self.d_nodes[d]
+                .links
+                .next()
+                .filter(|&x| Some(x) != self.d_lists[list].head());
+        }
+        if let Some(list) = self.partitions[p].radii {
+            let mut next = self.r_lists[list].head();
+            while let Some(r) = next {
+                let variable = self.v_variable_g(super::nodes::VNode::R(r)).is_some();
+                if !variable && !self.r_node_satisfied(r) {
+                    let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
+                    self.set_depth(owner, 1, Some(owner), None, 0);
+                }
+                next = self.r_nodes[r]
+                    .links
+                    .next()
+                    .filter(|&x| Some(x) != self.r_lists[list].head());
+            }
+        }
+        if let Some(list) = self.partitions[p].equations {
+            for e in nodes_of(&self.e_nodes, &self.e_lists, list) {
+                if self.e_node_satisfied(e) {
+                    continue;
+                }
+                for index in 0..self.e_nodes[e].terms.len() {
+                    let v = self.e_nodes[e].terms[index].variable;
+                    self.set_depth(v, 1, Some(v), None, 0);
+                }
+            }
+        }
+    }
+
+    /// The seeds of a d node that is not satisfied in [`Self::set_depth_numbers_from_driving`] (0x639300, LABEL_40).
+    /// O(b) in the bonds of one end.
+    ///
+    /// A star d node (slot 324, [`Self::star_of_d`]) acts only if it is the third star d node (+544) of its star. With
+    /// the counts n1, n2, and n3 of the active bonds (+16 of the list +168, 0 for a fixed node) of gact, goth, and the
+    /// end of the third star d node: gact is a seed if max(n2, n3) ≤ n1, goth if max(n1, n3) ≤ n2, and the third end if
+    /// max(n1, n2) ≤ n3. A node that cannot move (slot 94, [`Self::unmovable`]) is not a seed.
+    ///
+    /// Each other d node with the ends A (the first bond +120) and B (the pair): A is a seed if B cannot move or A has
+    /// no more active bonds than B, and A can move. Then B in the same way.
+    ///
+    /// Then a dimension (`a_dimension`, 0xb86360): E is B, or A for a fixed B (+140 is 0). Each bond of E from the
+    /// head (also the passive bonds) with a dimension d node other than `d` in the dimension list (+104) gives a seed:
+    /// the node at the other end of the bond.
+    fn driving_d_node_seeds(&mut self, p: Id<Partition>, d: Id<DNode>) {
+        let active = |s: &Self, g: Id<GNode>| -> i32 {
+            if s.g_nodes[g].fixed == FixedState::FIXED {
+                0
+            } else {
+                s.g_nodes[g].bond_counts.0[0]
+            }
+        };
+        if let Some(star) = self.star_of_d(d) {
+            if self.star_data_of(star).d_nodes[2] == Some(d) {
+                let ends = [self.gact_node(star), self.goth_node(star), self.star_end(star, 2)];
+                let [n1, n2, n3] = ends.map(|g| active(self, g));
+                let seeds = [n2.max(n3) <= n1, n1.max(n3) <= n2, n1.max(n2) <= n3];
+                for (g, seed) in ends.into_iter().zip(seeds) {
+                    if seed && !self.unmovable(g) {
+                        self.set_depth(g, 1, Some(g), None, 0);
+                    }
+                }
+            }
+        } else {
+            let [h1, h2] = self.d_nodes[d].bonds;
+            let (a, b) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+            let raw = |s: &Self, g: Id<GNode>| s.g_nodes[g].bond_counts.0[0];
+            if (self.unmovable(b) || raw(self, a) <= raw(self, b)) && !self.unmovable(a) {
+                self.set_depth(a, 1, Some(a), None, 0);
+            }
+            if (self.unmovable(a) || raw(self, b) <= raw(self, a)) && !self.unmovable(b) {
+                self.set_depth(b, 1, Some(b), None, 0);
+            }
+        }
+        if !crate::numeric::cache::a_dimension(self.d_nodes[d].kind) {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let mut end = self.bonds[h2].g_node;
+        if self.g_nodes[end].fixed == FixedState::FIXED {
+            end = self.bonds[h1].g_node;
+        }
+        let list = self.partitions[p].dimensions;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[end].bonds) {
+            let other_d = self.bonds[h].d_node;
+            if other_d == d
+                || !crate::numeric::cache::a_dimension(self.d_nodes[other_d].kind)
+                || self.d_nodes[other_d].links.list_field() != Some(list)
+            {
+                continue;
+            }
+            let far = self.partner(h);
+            self.set_depth(far, 1, Some(far), None, 0);
+        }
     }
 }
 
@@ -740,11 +975,34 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "set_depth_numbers_from_driving (0x639300) of a partition with constraints")]
-    fn set_depth_numbers_from_driving_stops_for_a_partition_with_constraints() {
+    fn set_depth_numbers_from_driving_gives_no_seed_if_each_constraint_is_satisfied() {
         let (mut s, g) = point_line_distance();
         let p = s.partition_of(g[1]);
         s.set_depth_numbers_from_driving(p);
+        assert!(g.iter().all(|&x| s.g_nodes[x].depth == -1));
+    }
+
+    #[test]
+    fn an_unsatisfied_distance_seeds_the_end_with_fewer_active_bonds() {
+        let shapes = [
+            Shape::Point([0.0, 0.0]),
+            Shape::Point([4.0, 0.0]),
+            Shape::Line([0.0, 0.0], [1.0, 0.0]),
+            Shape::Point([2.0, 2.0]),
+        ];
+        let dims = [
+            (10, DType::Coincident, 0.0, 0, 2),
+            (11, DType::Coincident, 0.0, 1, 2),
+            (12, DType::Distance, 4.0, 0, 1),
+            (13, DType::Distance, 3.0, 3, 2),
+        ];
+        let (mut s, g) = model(&shapes, &dims, &[0]);
+        let p = s.partition_of(g[1]);
+        s.set_depth_numbers_from_driving(p);
+        // The point 3 has one active bond and the line three: the point is the seed, and the walk of `set_depth`
+        // from it gives the other depths. The line has no other dimension, thus no far end is a seed.
+        let depths: Vec<i32> = g.iter().map(|&x| s.g_nodes[x].depth).collect();
+        assert_eq!(depths, [-1, 3, 2, 1]);
     }
 
     /// The circle 1 at (2, 3) with the radius 1 is tangent to the line 0 through (0, 0) with the direction (1, 0).
@@ -765,5 +1023,34 @@ mod tests {
         assert_eq!(s.best_depth_index(&rc, g[1], 5.0), 3.0);
         assert_eq!(s.best_depth_index(&rc, g[1], 2.0), 2.0);
         assert_eq!(s.depth_distance(g[1], g[0]), 3.0);
+    }
+
+    /// The point 1 is on the line 0 and on the line 2. `set_point_depths` of a flagged line gives the point the
+    /// smaller depth of the two lines minus 1, if that is less than the depth of the point.
+    #[test]
+    fn set_point_depths_gives_a_point_on_flagged_lines_a_smaller_depth() {
+        let (mut s, g) = model(
+            &[
+                Shape::Line([0.0, 0.0], [1.0, 0.0]),
+                Shape::Point([2.0, 0.0]),
+                Shape::Line([2.0, 0.0], [0.0, 1.0]),
+            ],
+            &[(4, DType::Coincident, 0.0, 1, 0), (5, DType::Coincident, 0.0, 1, 2)],
+            &[],
+        );
+        for (x, depth) in [(0, 3), (1, 5), (2, 4)] {
+            s.g_nodes[g[x]].depth = depth;
+        }
+        // A line with no flag does nothing.
+        s.set_point_depths(g[0], &HashSet::new(), 0);
+        assert_eq!(s.g_nodes[g[1]].depth, 5);
+        // The first COINCIDENT of the point in the read order (the last push) goes to the line 2 (depth 4). The depth
+        // of the line 0 (3) is less, thus m = 3 and the point gets 2.
+        let flagged: HashSet<_> = [g[0], g[2]].into_iter().collect();
+        s.set_point_depths(g[0], &flagged, 0);
+        assert_eq!(s.g_nodes[g[1]].depth, 2);
+        // A depth that is not less does not change.
+        s.set_point_depths(g[2], &flagged, 0);
+        assert_eq!(s.g_nodes[g[1]].depth, 2);
     }
 }

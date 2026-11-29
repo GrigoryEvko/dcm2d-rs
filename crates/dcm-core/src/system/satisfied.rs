@@ -147,6 +147,24 @@ impl<F: Application> System<F> {
     /// and [`Self::distance_satisfied`] (task S.3).
     #[must_use]
     pub fn d_node_satisfied(&self, d: Id<DNode>) -> bool {
+        self.d_node_satisfied_option(d, 0)
+    }
+
+    /// `satisfied(option, 0, false)` (slot 107) of a d node, as [`Self::d_node_satisfied`] for the option 0.
+    /// O(1).
+    ///
+    /// The option goes only into slot 93 (`measure_dimension`, 0x415ac0) as its argument a2 = `option != 1`
+    /// (decompiled lines 410 and 560 of 0x40f150). A DISTANCE (`measure_undirected_distance`, 0x40a310), a COINCIDENT
+    /// with no bit 0 of +296, and a TANGENT give a2 to `DCM2_dm_distance` (0x395570) as `correct`: with the option 1,
+    /// the dimension points get no correction for the target. `set_depth_numbers_from_driving` (0x639300) uses the
+    /// option 1.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::d_node_satisfied`]. Also for the option 1 with a directed distance (a2 goes into slot 167 of the
+    /// directed object, +272) or with a spline end (the spline correction of `DCM2_dm_distance`): task S.3.
+    #[must_use]
+    pub fn d_node_satisfied_option(&self, d: Id<DNode>, option: i32) -> bool {
         let node = &self.d_nodes[d];
         match node.kind.0 {
             9 | 13 | 46 => {
@@ -238,7 +256,7 @@ impl<F: Application> System<F> {
                 self.pp_alignment_satisfied(d)
             }
             12 => linear > (g1.radius(&view) - g2.radius(&view)).abs(),
-            _ => self.distance_satisfied(d, t),
+            _ => self.distance_satisfied_correct(d, t, option != 1),
         }
     }
 
@@ -410,8 +428,22 @@ impl<F: Application> System<F> {
     /// - For the panics of [`dm_distance`], for example a circle with the root 0 (task N.3).
     #[must_use]
     pub fn distance_satisfied(&self, d: Id<DNode>, t: f64) -> bool {
+        self.distance_satisfied_correct(d, t, true)
+    }
+
+    /// [`Self::distance_satisfied`] with the argument a2 of slot 93: `correct` is `option != 1` of slot 107, the
+    /// argument `correct` of [`dm_distance`]. O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::distance_satisfied`]. Also for a directed distance and a spline end with no `correct` (task S.3).
+    fn distance_satisfied_correct(&self, d: Id<DNode>, t: f64, correct: bool) -> bool {
         let node = &self.d_nodes[d];
         if node.flags & 4 == 0 && node.data.flags & DATA_HELP_POINTS == 0 && self.d_directed_distance(d).0 != 0 {
+            assert!(
+                correct,
+                "measure_directed_distance (0x4157f0) with the satisfied option 1 comes with task S.3"
+            );
             self.assert_no_satisfied_reads(d);
             return self.directed_distance_satisfied(d, t);
         }
@@ -426,6 +458,10 @@ impl<F: Application> System<F> {
         let ends = self.satisfied_ends(d);
         let kinds = ends.map(|g| self.geometry(g).kind);
         if kinds.contains(&GeometryKind::SPLINE) {
+            assert!(
+                correct,
+                "satisfied (0x40f150) of a spline end with the satisfied option 1 (no correction) comes with task S.3"
+            );
             self.assert_no_satisfied_reads(d);
             return self.spline_coincident_satisfied(d, t);
         }
@@ -456,7 +492,7 @@ impl<F: Application> System<F> {
                 circle_help_points: globals.circle_help_points,
             };
             let target = if distance { t } else { 0.0 };
-            let (measured, m) = dm_distance(&g1, &g2, &node.data, root, true, target, &view, tol);
+            let (measured, m) = dm_distance(&g1, &g2, &node.data, root, correct, target, &view, tol);
             if !measured {
                 return false;
             }
@@ -624,8 +660,9 @@ impl<F: Application> System<F> {
     /// `DCM2_r_node::satisfied(0, 0, false)` (slot 107, 0x93fc50) of an r node. O(1).
     ///
     /// Slot 82 (0x93dd40) and slot 170 (0x287b50) of the base class give 0. A drag construction (+248 bit 1, slot 88)
-    /// gives `true` at once only with a passive radius bond. The port keeps no passive state of a radius bond (task
-    /// L.3), thus the original also measures each r node of the port. For RADIUS, t is the value of
+    /// gives `true` at once for the type 61, and for the types 3, 10, and 11 with a passive radius bond. The option
+    /// of slot 107 goes only into slot 82 and slot 170, thus the port has no option argument. For RADIUS, t is the
+    /// value of
     /// the dimension data (slot 95), m is the radius of the circle (slot 92, `measured_value`), and the result is
     /// L > |t − m| (`comisd` with `seta`). For MAJOR_RADIUS (10) and MINOR_RADIUS (11), slot 92 calls
     /// `DCM2_dm_measured_radius` (0x38a9a0): m is slot 57 or slot 58 of the ellipse with `true`. For the types 28 and
@@ -647,6 +684,14 @@ impl<F: Application> System<F> {
         }
         // A `DCM2_directed_r_node` has its own slot 170 (`from_directed`).
         self.stop_at_directed_r_override(r, 170);
+        // LABEL_6 (0x93fc50): a drag construction (+248 bit 1, slot 88) of the type 61, or of the type 3, 10, or 11
+        // with a passive radius bond (+52 is 1, `unfix_radius_freedom`), gives `true` with no measure.
+        let node = &self.r_nodes[r];
+        if node.drag_construction
+            && (node.kind.0 == 61 || (matches!(node.kind.0, 3 | 10 | 11) && self.radius_bonds[node.bond].passive))
+        {
+            return true;
+        }
         if self.r_satisfied_measure(r) == SatisfiedMeasure::NotMeasured {
             return true;
         }
