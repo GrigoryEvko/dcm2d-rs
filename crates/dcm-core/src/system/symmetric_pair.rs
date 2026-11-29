@@ -1017,7 +1017,8 @@ impl<F: Application> System<F> {
     ///    of each active bond of the star.
     /// 5. Slot 213 ([`Self::pair_passify_transient_bonds`]), then gact and goth get the pair as their computing
     ///    object (+304).
-    /// 6. `keep` stays `true`, thus the reset of the supports does not run.
+    /// 6. With `keep` false (a root construction of the solver wrote it): slot 114 (`set_undo_for_dynamic(false)`) of
+    ///    the d node of each support, from the index 0, then slot 75 with (false, false, true) of gact and of goth.
     /// 7. For each support: slot 29 `set_status(11, 0)` of its d node, the bond at the other end becomes passive, and
     ///    slot 61 (`free_subgraph`). Then for each support: slot 63 (`move_dependent`) of its d node, and slot 177 of
     ///    the other node if it is not `RESOLVED`.
@@ -1029,7 +1030,8 @@ impl<F: Application> System<F> {
     ///
     /// For an `EQUAL_RADIUS` d node (step 2) and the radius bonds of step 10: task B.4.
     pub fn resolve_pair(&mut self, p: Id<Partition>, pair: Id<GNode>, unknown: Id<NodeList<GNode>>) -> bool {
-        if !self.pair_calculate_roots(pair) {
+        let mut keep = true;
+        if !self.pair_calculate_roots(pair, &mut keep) {
             return false;
         }
         let data = self.pair_data(pair).clone();
@@ -1047,6 +1049,13 @@ impl<F: Application> System<F> {
         self.pair_passify_transient_bonds(pair);
         self.g_nodes[gact].computing_object = Some(pair);
         self.g_nodes[goth].computing_object = Some(pair);
+        if !keep {
+            for &h in &data.supports {
+                self.set_v_undo_for_dynamic(super::nodes::VNode::D(self.bonds[h].d_node), false);
+            }
+            self.set_g_undo_for_dynamic(gact, false);
+            self.set_g_undo_for_dynamic(goth, false);
+        }
         for &h in &data.supports {
             let d = self.bonds[h].d_node;
             self.set_d_status(d, RESOLVED);
@@ -1107,15 +1116,18 @@ impl<F: Application> System<F> {
     /// with the slots 38 and 39 of the pair, in the apply-transforms state 0. A negative root gives `false`, and the
     /// pair keeps its root. Else the root goes to the pair. O(n) in the supports.
     ///
-    /// `keep` stays `true`, thus the port gives no flag. Slot 39 (0xae2970) gives `keep` only to the functions of
-    /// `DCM2_star_set_base`, which stop (task B.4). `sym_pair_g_root` and `sym_pair_g_g_root` take no flag.
-    /// `DCM2_roots::calculate` writes `false` only in the path of the combinations of inequalities, which the port does
-    /// not have.
-    pub fn pair_calculate_roots(&mut self, pair: Id<GNode>) -> bool {
+    /// Slot 39 (0xae2970) gives `keep` only to the functions of `DCM2_star_set_base`
+    /// ([`Self::pair_star_set_root`]). `sym_pair_g_root` and `sym_pair_g_g_root` take no flag. `DCM2_roots::calculate`
+    /// writes `false` in the path of the combinations of inequalities also, which the port does not have.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::pair_find_root_number`].
+    pub fn pair_calculate_roots(&mut self, pair: Id<GNode>, keep: &mut bool) -> bool {
         let saved = self.globals.apply_state;
         self.globals.apply_state = ApplyState(0);
         let supports = self.pair_support_h_nodes(pair);
-        let root = self.pair_find_root_number(pair, &supports, ViewModelMode(0));
+        let root = self.pair_find_root_number(pair, &supports, Some(keep), ViewModelMode(0));
         self.globals.apply_state = saved;
         if root < 0 {
             return false;
@@ -1137,20 +1149,27 @@ impl<F: Application> System<F> {
     /// - Then n = 1 gives [`Self::sym_pair_g_root`] of the support 0, n = 2 gives `sym_pair_g_g_root`, and each other
     ///   n gives −1.
     ///
-    /// Without +560 the root comes from the functions of `DCM2_star_set_base` with the node gact.
+    /// Without +560 the root comes from the functions of `DCM2_star_set_base` with the node gact
+    /// ([`Self::pair_star_set_root`]). Only these functions give the flag `keep` to their solver.
     ///
     /// # Panics
     ///
-    /// For `sym_pair_g_g_root` (0xae27d0) and for the functions of `DCM2_star_set_base`: task B.4.
-    pub fn pair_find_root_number(&mut self, pair: Id<GNode>, supports: &[Id<Bond>], mode: ViewModelMode) -> i32 {
+    /// For `sym_pair_g_g_root` (0xae27d0, task B.4), and as [`Self::pair_star_set_root`].
+    pub fn pair_find_root_number(
+        &mut self,
+        pair: Id<GNode>,
+        supports: &[Id<Bond>],
+        keep: Option<&mut bool>,
+        mode: ViewModelMode,
+    ) -> i32 {
         let data = self.pair_data(pair).clone();
         let saved = self.globals.apply_state;
         self.globals.apply_state = view_state(mode, saved, false, 0);
-        assert!(
-            data.between,
-            "DCM2_star_set_base_g_root and its two-support and three-support forms in find_root_number (0xae2970) come \
-             with task B.4"
-        );
+        if !data.between {
+            let root = self.pair_star_set_root(pair, supports, keep);
+            self.globals.apply_state = saved;
+            return root;
+        }
         let kind = |i: usize| self.d_nodes[self.bonds[supports[i]].d_node].kind.0;
         let mut n = supports.len();
         let mut extra = data.line_three;
@@ -1283,13 +1302,15 @@ impl<F: Application> System<F> {
     ///    supports (the identity, because the constructions of step 3 apply their transforms themselves) to gact
     ///    (`DCM2_gm_transform`), and goth becomes the reflection of gact (`gm_make_symmetric(goth, gact, A, r)`).
     ///
+    /// Without +560, step 2 is [`Self::pair_star_set_compute`] with T from the identity, and step 4 applies T.
+    ///
     /// The original does not read `prop` and does not write T.
     ///
     /// # Panics
     ///
-    /// For a pair without +560 (`DCM2_star_set_base_g_compute` and its two-support and three-support forms), for two
-    /// circles (`DCM2_gm_make_radii_equal`), for the type 12 supports, +561, two supports (`DCM2_c_sym_pp_d`,
-    /// `DCM2_c_sym_lla_d`, `DCM2_c_sym_lld_a`), and a line with an angle (`DCM2_c_sym_lla`): task B.4.
+    /// For two circles (`DCM2_gm_make_radii_equal`), and with +560 for the type 12 supports, +561, two supports
+    /// (`DCM2_c_sym_pp_d`, `DCM2_c_sym_lla_d`, `DCM2_c_sym_lld_a`), and a line with an angle (`DCM2_c_sym_lla`): task
+    /// B.4. Without +560, as [`Self::pair_star_set_compute`].
     pub fn pair_compute_root(&mut self, pair: Id<GNode>, supports: &[Id<Bond>]) -> TStatus {
         let data = self.pair_data(pair).clone();
         let (gact, goth, axis) = (
@@ -1318,10 +1339,16 @@ impl<F: Application> System<F> {
             !matches!(self.geometry(gact).kind.0, 2 | 12),
             "DCM2_gm_make_radii_equal of two circles in compute_root (0xae34b0) comes with task B.4"
         );
-        assert!(
-            data.between,
-            "DCM2_star_set_base_g_compute in compute_root (0xae34b0) comes with task B.4"
-        );
+        if !data.between {
+            let mut t = Transform2d::IDENTITY;
+            let result = self.pair_star_set_compute(pair, supports, &mut t);
+            if result != TStatus::Failed {
+                self.gm_transform(gact, &t);
+                let root = self.d_nodes[origin].data.root(1);
+                self.gm_make_symmetric(goth, gact, axis, root);
+            }
+            return result;
+        }
         assert!(
             supports.len() == 1 && !data.line_three,
             "compute_root (0xae34b0) with {} supports or with +561 comes with task B.4",
@@ -1538,6 +1565,7 @@ impl<F: Application> System<F> {
     }
 }
 
+mod roots;
 mod s_index;
 
 #[cfg(test)]
