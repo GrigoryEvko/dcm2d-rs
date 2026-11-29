@@ -430,12 +430,20 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::t_make_identical_to`].
+    /// For a spline member with the detail 0 (task B.3), and for the panics of [`Self::t_make_identical_to`].
     fn restore_copies(&mut self, copies: &[(Id<GNode>, TransformSlots)], detail: i32) {
         let state = self.globals.apply_state;
         let r = self.globals.resolutions;
         for (g, slots) in copies {
             let pattern = matches!(self.geometry(*g).kind.0, 16 | 17);
+            // The port of the restore of a spline gives the same transforms as the original (measured with `gdb` in
+            // `cad_16110_30`), but 18 of the 204 CAD models of the baseline with this restore then diverge, and none
+            // agrees. The cause is not known. Thus the restore stops until it is found.
+            assert!(
+                detail != RESTORE_DETAIL_0 || self.geometry(*g).kind != crate::model::kinds::GeometryKind::SPLINE,
+                "the restore of a spline member (restore_geometry, 0xaa0e60) with the detail 0 diverges after the \
+                 restore: task B.3"
+            );
             if detail == RESTORE_DETAIL_0 && !pattern {
                 let t = {
                     let copy = BondGeometry {
