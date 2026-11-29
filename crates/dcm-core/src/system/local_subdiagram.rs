@@ -298,6 +298,22 @@ impl<F: Application> System<F> {
     /// 0, and a4 is 1, else 0. Else, with v = a3, or `a3 | (a1 + a2 + a3)` if a2 < 0, the code is 23 if v is not
     /// negative, else 0.
     pub fn local_subdiagram_resolvable(&self, g: Id<GNode>) -> i32 {
+        self.local_subdiagram_resolvable_with(g, false)
+    }
+
+    /// [`Self::local_subdiagram_resolvable`] of a local subdiagram with the byte +3677 `sing_tan`. With the byte, the
+    /// collect is [`Self::collect_ellipse_singular_tangent`], which gives no member. Thus `locate_subdiagram` gives
+    /// 0, and the code is 0. O(e·t), or O(b) in the bonds of `g` with the byte.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `locate_subdiagram`.
+    fn local_subdiagram_resolvable_with(&self, g: Id<GNode>, sing_tan: bool) -> i32 {
+        if sing_tan {
+            let collected = self.collect_ellipse_singular_tangent(g);
+            debug_assert!(!collected, "the singular tangent collect of the port gives no member");
+            return 0;
+        }
         let mut s = new_local_subdiagram(g);
         let Some(c) = self.locate_subdiagram(&mut s) else {
             return 0;
@@ -322,6 +338,9 @@ impl<F: Application> System<F> {
     /// - V = 0: the types 0, 1, 2, 7 to 21, and 23 to 26 give 0 (0x9091a0). An ellipse (3) gives the code of
     ///   [`Self::local_subdiagram_resolvable`], with the byte +3677 = `n_constraints(true) > 5`. Measured with `gdb` in
     ///   the generated CAD model of seed 12854: the ellipse with a CONCENTRIC, a COINCIDENT, and a MAJOR_RADIUS gives 23.
+    ///   With the byte +3677 the code is 0 (the CAD seeds 13115 and 2382). A spline (5) with the solving mode 0 gives
+    ///   the code of [`Self::local_subdiagram_resolvable`] (the CAD seeds 2932 and 13271: 0). The other parametrics
+    ///   are [`Self::parametric_numerical_resolvable`].
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130): the circle 12 (V = 1) gives 0, because its walk fails at
     /// its fourth bond, and the point 9 (V = 1) gives 23. In `x2_comsol_fillet` (step 1135) each call gives 0: the
@@ -329,9 +348,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For V = 0 and the other types: the parametrics (4 to 6), and the types 22 and more than 26 (task N.3). For an
-    /// ellipse with more than five constraints (the byte +3677, task N.3). Also for the panics of
-    /// [`Self::local_subdiagram_resolvable`].
+    /// For V = 0 and the types 22 and more than 26 (task N.3). Also for the panics of
+    /// [`Self::local_subdiagram_resolvable`] and [`Self::parametric_numerical_resolvable`].
     #[must_use]
     pub fn locally_numerical_resolvable(&self, g: Id<GNode>, v: i32) -> i32 {
         if v != 0 {
@@ -339,17 +357,38 @@ impl<F: Application> System<F> {
         }
         match self.geometry(g).kind.0 {
             0..=2 | 7..=21 | 23..=26 => 0,
-            // The byte +3677 is `n_constraints(true) > 5` (slot 199), and +3675 and +3676 are clear. The walk and the
-            // records read +3677, thus only the clear byte has the port.
-            3 => {
-                assert!(
-                    self.n_constraints(g, true) <= 5,
-                    "the byte +3677 of locally_numerical_resolvable (0x909090) of an ellipse with more than five \
-                     constraints comes with task N.3"
-                );
-                self.local_subdiagram_resolvable(g)
-            }
+            // The byte +3677 is `n_constraints(true) > 5` (slot 199), and +3675 and +3676 are clear.
+            3 => self.local_subdiagram_resolvable_with(g, self.n_constraints(g, true) > 5),
+            5 if self.spline(g).solving_mode == 0 => self.local_subdiagram_resolvable(g),
+            4..=6 => self.parametric_numerical_resolvable(g),
             t => panic!("locally_numerical_resolvable (0x909090) of the type {t} with V = 0 comes with task N.3"),
+        }
+    }
+
+    /// The cases 4 and 6 of `locally_numerical_resolvable(0)` (0x909090, the decompiled label 7), and the case 5 of a
+    /// spline with the solving mode (slot 59 of the node data, +44) not 0. O(b) in the bonds, and the cost of the
+    /// walk.
+    ///
+    /// With n the constraints (`n_constraints(true)`, slot 199) and f the freedoms (+136): the code of
+    /// [`Self::local_subdiagram_resolvable`] if f is not less than n, else 0. The bytes +3675 thru +3677 are clear.
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes`: `currently_regenerating`, `all_fixed_shapes_resolved`, and `n_unique_dependees` (they can
+    /// decrease n, and they set +3676) come with task N.3. Also for the panics of the walk.
+    #[must_use]
+    pub fn parametric_numerical_resolvable(&self, g: Id<GNode>) -> i32 {
+        let rows = self.n_constraints(g, true);
+        let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+        assert!(
+            !self.use_t_nodes(self.partition_of(g)),
+            "the t node path of locally_numerical_resolvable (0x909090) of the type {} comes with task N.3",
+            self.geometry(g).kind.0
+        );
+        if freedoms >= rows {
+            self.local_subdiagram_resolvable(g)
+        } else {
+            0
         }
     }
 

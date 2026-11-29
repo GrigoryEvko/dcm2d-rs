@@ -123,18 +123,18 @@ impl<F: Application> System<F> {
     ///
     /// An alias parametric seed (`an_alias_parametric`, 0x591380) gets a freedom counter at 0 (the argument a7 of the
     /// walk, 0x6864e8 of `collect_members`). Then the limit of each node of the walk is the sum of the freedoms of
-    /// the members up to that node (step 3 of the walk, `collect_local_subdiagram`). Only the ellipse seed is
-    /// measured (the generated CAD model of seed 12854).
+    /// the members up to that node (step 3 of the walk, `collect_local_subdiagram`). The ellipse seed is measured (the
+    /// generated CAD model of seed 12854), and the spline seed (the CAD seeds 2932 and 13271, the code 0).
     ///
     /// # Panics
     ///
-    /// For an alias parametric seed that is not an ellipse (the types 4 to 6 and 18 to 21, task N.3), and as
+    /// For an alias parametric seed that is not an ellipse or a spline (the types 4, 6, and 18 to 21, task N.3), and as
     /// [`Self::collect_local_data`].
     #[must_use]
     pub fn collect_local_data_of_kind(&self, seed: Id<GNode>, kind: i32) -> Option<LocalData> {
         let alias_parametric = self.an_alias_parametric(seed);
         assert!(
-            !alias_parametric || self.geometry(seed).kind.0 == 3,
+            !alias_parametric || matches!(self.geometry(seed).kind.0, 3 | 5),
             "DCM2_g_node::collect_local_subdiagram (0x684c40) of an alias parametric seed of the type {} comes with \
              task N.3",
             self.geometry(seed).kind.0
@@ -143,6 +143,31 @@ impl<F: Application> System<F> {
         let mut counter = alias_parametric.then_some(0);
         self.local_walk(seed, seed, &mut data, kind, 0, None, &mut counter)
             .then_some(data)
+    }
+
+    /// `DCM2_collect_ellipse_sing_tan_subdiagram::collect()` (0x2f8460) of the ellipse `seed`: the collect of
+    /// `collect_members` (0x686440) for a local subdiagram with the byte +3677 (an ellipse with more than five
+    /// constraints). The result is `false`, thus `init_members` does not run and the subdiagram gets no member.
+    /// O(b) in the bonds of the seed.
+    ///
+    /// 1. `count_g` of the seed, then its freedoms (+136) add to the count of the collector (+24). These counts are
+    ///    not read for the result `false`.
+    /// 2. `n_offsets` not 0 gives `false`. The port has no offset curve (the type 19 stops in the prepare).
+    /// 3. `collect_singular_tangent` (0x2f8070) walks the bond list (g +168) from its head. A passive bond (h +52) gives
+    ///    `false`. A bond with no t node (h +80) goes to the next bond, and the end of the list gives `false`. The
+    ///    port has no t node (task B.2), thus each bond goes to the next bond.
+    ///
+    /// Measured with `gdb` in the generated CAD models of the seeds 13115 and 2382: the result is `false`, and
+    /// `init_members` is not called.
+    pub(crate) fn collect_ellipse_singular_tangent(&self, seed: Id<GNode>) -> bool {
+        let list = self.g_nodes[seed].bonds;
+        for h in nodes_of(&self.bonds, &self.bond_lists, list) {
+            if self.bonds[h].passive {
+                return false;
+            }
+            // h +80 is null: the type class test of the t node (0x2f80d4) and the t star bonds are not reached.
+        }
+        false
     }
 
     /// `DCM2_g_node::collect_local_subdiagram(data, kind, false, false, null, a6, a7, from)` (0x684c40) of the

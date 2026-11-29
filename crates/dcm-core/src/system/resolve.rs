@@ -138,6 +138,11 @@ pub struct ResolvingUtil {
     /// `resolvable` writes the node itself, and `resolvable_within_set` (0x9014c0) writes the head of the set for the
     /// code 6.
     pub alt: Option<Id<GNode>>,
+    /// c66, the bonds of the type 66 (+1124)
+    pub c66: i32,
+    /// The geometry type of the partner of a `PARAMETER_VALUE` or of the parametric of a t star (+1156). `None` is
+    /// the start value 23 (the constructor writes the qword 0x1700000000 at +1152).
+    pub pv_partner_type: Option<i32>,
 }
 
 /// One end of a bond for the level rules of section 114: the bond, its d node, and the partner node.
@@ -775,7 +780,7 @@ impl<F: Application> System<F> {
     /// If `min_dist_ineq_resolvable` gives 31 (`min_dist_ineq_resolvable_s_index` and
     /// `min_dist_ineq_resolvable_resolve` are not in the slice), and for the panics of
     /// `locally_numerical_resolvable`.
-    fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+    pub(super) fn locally_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
         let code = self.locally_numerical_resolvable(g, u.v);
         if code != 0 {
             return code;
