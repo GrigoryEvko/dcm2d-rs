@@ -59,11 +59,29 @@ impl<F: Application> System<F> {
             .is_some_and(|&parent| self.centre_only(parent))
     }
 
-    /// `variable_g` (slot 310) of a g node: `true` for the variable node of a dimension (the v node +128). A plain g
-    /// node gives null (0x60e5f0). O(v) in the variables.
+    /// `variable_g` (slot 310) of a g node: `true` for a `DCM2_variable_g_node` (0x287ba0), a public variable or the
+    /// variable of a chain. A plain g node and an equal size give null (0x60e5f0). O(1).
     #[must_use]
     pub fn a_variable_g_node(&self, g: Id<GNode>) -> bool {
-        self.dimension_variables.values().any(|&x| x == g)
+        self.is_variable_g(g)
+    }
+
+    /// The test of the decompiled lines 222 to 224 of `old_fix_scaling_freedom` (0xaaea60) for a variable member `g`:
+    /// `true` if the variable has the cf node of a d node (+528) and slot 105 (`an_angle`) of that d node
+    /// (`variable_v`) gives `true`. A free variable gives `false`. O(1) for a public variable, O(n) in the g nodes for
+    /// the variable of a chain.
+    #[must_use]
+    pub fn variable_of_an_angle(&self, g: Id<GNode>) -> bool {
+        let node = &self.g_nodes[g];
+        let d = match (&node.public_variable, &node.variable) {
+            (Some(public), _) => match public.dimension {
+                Some(crate::system::nodes::VNode::D(d)) => Some(d),
+                _ => None,
+            },
+            (None, Some(chain)) => Some(chain.d_node),
+            (None, None) => None,
+        };
+        d.is_some_and(|d| self.d_an_angle(d))
     }
 
     /// The member loop of `old_fix_scaling_freedom` (0xaaea60, decompiled lines 186 to 313). The v records gave
@@ -73,16 +91,16 @@ impl<F: Application> System<F> {
     ///    `valid_scalable_subdiagram`), else the result is `true`. A circle that is not centre only (slot 115) with a
     ///    fixed radius (`fixed_type(2)`) gives `false`. Such a circle, the types 16 and 17, and an equal size (slot
     ///    267) set v55. A member that is not a variable (slot 310) and has a type above 1 that is not 15 counts in v58.
+    ///    A variable counts in v58 unless it is the variable of an angle ([`Self::variable_of_an_angle`]).
     /// 2. With v58 > 0, the result is [`Self::scaling_fixed_circles`] (LABEL_73).
     /// 3. Else (LABEL_65) the loop finds the next member that is not a variable and not a point. Two points with
     ///    different identity classes (+144, or a class of 0 or less) go to LABEL_73. If that member is parallel
-    ///    (`DCM2_g_node::parallel`) to a fixed neighbour or to a member after it, the result is LABEL_73. Else the
-    ///    loop continues after it. At the end of the members, the result is `true`.
+    ///    (`DCM2_g_node::parallel`) to a fixed neighbour or to a member after it that is not a variable, the result is
+    ///    LABEL_73. Else the loop continues after it. At the end of the members, the result is `true`.
     ///
     /// # Panics
     ///
-    /// For a member that is a variable node (slot 310, `variable_v`), and for the panics of
-    /// [`Self::scaling_fixed_circles`].
+    /// For the panics of [`Self::scaling_fixed_circles`].
     #[must_use]
     pub fn old_fix_scaling_members(&self, s: &Subdiagram) -> bool {
         let mut v55 = false;
@@ -101,14 +119,13 @@ impl<F: Application> System<F> {
             } else if (16..=17).contains(&kind) || self.g_nodes[g].equal_size.is_some() {
                 v55 = true;
             }
-            if self.a_variable_g_node(g) {
-                not_ported(
-                    "the variable node of a member in old_fix_scaling_freedom",
-                    0xaa_ecb8,
-                    "N.3 (part o)",
-                );
-            }
-            if kind > 1 && kind != 15 {
+            if self.is_variable_g(g) {
+                // Decompiled lines 220 to 227: a variable counts unless it is the variable of an angle d node (the
+                // cf node +528 and slot 105 of `variable_v`).
+                if !self.variable_of_an_angle(g) {
+                    v58 += 1;
+                }
+            } else if kind > 1 && kind != 15 {
                 v58 += 1;
             }
         }
@@ -120,9 +137,16 @@ impl<F: Application> System<F> {
         let mut point: Option<Id<GNode>> = None;
         loop {
             let mut index = start;
-            // The first loop stops for a variable member, thus the skips of LABEL_67 and LABEL_100 do not occur.
+            // A variable member (slot 310) goes to LABEL_67 here, and the loop of LABEL_100 skips it.
             let line = loop {
                 let g = s.g[index].node;
+                if self.is_variable_g(g) {
+                    if index + 1 >= n {
+                        return true;
+                    }
+                    index += 1;
+                    continue;
+                }
                 if self.geometry(g).kind.0 != 0 {
                     break g;
                 }
@@ -141,7 +165,9 @@ impl<F: Application> System<F> {
             };
             let next = index + 1;
             let parallel = s.fixed.iter().any(|f| self.g_parallel(line, f.node))
-                || s.g[next..].iter().any(|r| self.g_parallel(line, r.node));
+                || s.g[next..]
+                    .iter()
+                    .any(|r| !self.is_variable_g(r.node) && self.g_parallel(line, r.node));
             if parallel {
                 return self.scaling_fixed_circles(s, v55);
             }

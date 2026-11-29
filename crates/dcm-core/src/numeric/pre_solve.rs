@@ -395,14 +395,19 @@ impl<F: Application> System<F> {
     /// (`variable_g`, 0x60e5f0) of each member and ignores the result. The last loop changes the variable of each
     /// member with a variable g node (slot 2480). Slot 2480 of a plain g node gives null.
     ///
+    /// The last loop: the counter continues, and the `DCM2_variable` (+208 of the variable g node, slot 309) gets
+    /// `DCM2_scalar_freedom::set_value(f · J + value(true), is_rigid())` (0x59a410). The flag `is_rigid` (slot 12,
+    /// 0xb7bb50) changes the write only in the apply state 4.
+    ///
     /// # Panics
     ///
-    /// For a member that is a variable g node: the last loop comes with task N.3.
+    /// For a member that is the variable of a chain, and for a variable member in the apply state 4
+    /// (`set_value(x, true)`): task N.3.
     pub fn jiggle_dimension_values(&mut self, s: &Subdiagram) {
         assert!(
             s.g.iter()
-                .all(|r| !self.is_public_variable(r.node) && self.g_nodes[r.node].variable.is_none()),
-            "the variable loop of jiggle_dimension_values (0x86dc80) comes with task N.3"
+                .all(|r| self.is_public_variable(r.node) || self.g_nodes[r.node].variable.is_none()),
+            "the variable loop of jiggle_dimension_values (0x86dc80) for the variable of a chain comes with task N.3"
         );
         let size = s.size.expect("estimate_size runs before jiggle_dimension_values").size;
         let r = self.globals.resolutions;
@@ -439,6 +444,22 @@ impl<F: Application> System<F> {
                     jiggled
                 }
             };
+        }
+        let state = self.globals.apply_state;
+        for r in &s.g {
+            if !self.is_public_variable(r.node) {
+                continue;
+            }
+            assert!(
+                state.0 != 4,
+                "DCM2_scalar_freedom::set_value(x, is_rigid) of jiggle_dimension_values (0x86dc80) in the apply \
+                 state 4 comes with task N.3"
+            );
+            counter = counter % 250 + 1;
+            let factor = f64::from(counter) / 249.0 + 1.0;
+            let data = self.public_variable_mut(r.node);
+            let value = factor * jiggle + data.value_in(state);
+            data.set_value_in(state, value);
         }
     }
 

@@ -17,9 +17,13 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::list::{NodeList, move_to_list, nodes_of};
 use crate::system::System;
+use crate::system::e_node::ENode;
+use crate::system::edit::status_slot;
+use crate::system::local_subdiagram::LocalV;
 use crate::system::nodes::{Bond, DNode, FixedState, GNode, VNode};
 use crate::system::partition::measures::lines_intersect;
 use crate::system::prepare::Box2;
+use crate::system::variable_solve::Cf;
 
 /// The type bits that `estimate_size` (0xac2a30) tests: a member or a fixed neighbour with none of them sets +192.
 const BOX_TYPE_BITS: u32 = 0x0A70_3800;
@@ -50,6 +54,12 @@ const STATUS_11: i32 = 11;
 
 /// The bit 2 of the flag word (+296) of a d node: `d_hit` (0x26c900) skips the d node.
 const D_FLAG_NO_SUBDIAGRAM: u32 = 2;
+
+/// The constraint type 25, a curve length: `v_hit` (0x26f0e0) has its own test.
+const CURVE_LENGTH: i32 = 25;
+
+/// The constraint type 46: `v_hit` (0x26f0e0) does not push such a d node.
+const TYPE_46: i32 = 46;
 
 /// `DCM2_numeric_g` (144 bytes): a g record of a subdiagram. The arrays at +56 (the members) and at +88 (the fixed
 /// neighbours) hold these records.
@@ -493,10 +503,12 @@ struct MemberWalk {
     visited: HashSet<Id<GNode>>,
     /// The members (the stack at +40 of the visitor)
     members: Vec<Id<GNode>>,
-    /// The v nodes (the flagged nodes at +1096)
-    v: Vec<VNode>,
+    /// The v nodes and the e nodes (the flagged nodes at +1096)
+    v: Vec<LocalV>,
     /// The flag of the flagged nodes at +1096
-    v_flagged: HashSet<VNode>,
+    v_flagged: HashSet<LocalV>,
+    /// The e nodes with the flag of the walk (`DCM2_e_node::all_connected`, 0x458b10)
+    e_visited: HashSet<Id<ENode>>,
     /// The unmovable neighbours (the stack at +2192)
     fixed: Vec<Id<GNode>>,
     /// The flag +176 of the subdiagram: the byte +32 of the data is its opposite, and `child_hit` (0x26b600) gives
@@ -511,10 +523,17 @@ struct MemberWalk {
 impl MemberWalk {
     /// `DCM2_flagged_nodes_base::push(node)` (0x500660) on the flagged nodes at +1096: push the node only if it has
     /// no flag, then set the flag. O(1).
-    fn push_v(&mut self, v: VNode) {
-        if self.v_flagged.insert(v) {
+    fn push_v(&mut self, v: VNode) -> bool {
+        self.push_flagged(LocalV::V(v))
+    }
+
+    /// `DCM2_flagged_nodes_base::push(node)` (0x500660) of a d, r, or e node: `true` if the node had no flag. O(1).
+    fn push_flagged(&mut self, v: LocalV) -> bool {
+        let new = self.v_flagged.insert(v);
+        if new {
             self.v.push(v);
         }
+        new
     }
 }
 
@@ -527,6 +546,13 @@ impl<F: Application> System<F> {
     /// `large_all_connected` (0x60cde0), which starts when the stack budget at +2672 of the system becomes negative.
     /// The slice has graphs that are too small for that.
     ///
+    /// The variables of the d nodes, the e nodes of their cf lists, and the equal sizes of the internal equal
+    /// distances are a part of the walk. An e node goes into the v array (`Subdiagram::equations`). Measured with `gdb`
+    /// in the generated CAD model of seed 3118 (step 284): the first walk with a variable gives 15 members of the types
+    /// (13, 0, 13, 13, 13, 0, 0, 0, 1, 1, 0, 0, 1, 1, 1), the variable of the PATTERN_VALUE, the equal size of the
+    /// EQUAL_DISTANCE, and two dimension variables among them, 22 v records, and no fixed neighbour. The port gives
+    /// the same sequence of types and counts.
+    ///
     /// # Panics
     ///
     /// At a node or a bond that is not in the slice: a lock r node, or a bond of a node to itself.
@@ -537,7 +563,16 @@ impl<F: Application> System<F> {
         };
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG::new(node)).collect();
-        s.v = walk.v.iter().rev().map(|&node| NumericV::new(node)).collect();
+        (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
+        for v in walk.v.iter().rev() {
+            match *v {
+                LocalV::V(node) => s.v.push(NumericV::new(node)),
+                LocalV::E(e) => {
+                    s.equations.push(e);
+                    s.equation_slots.push(s.v.len());
+                }
+            }
+        }
         s.fixed = walk.fixed.iter().rev().map(|&node| NumericG::new(node)).collect();
         s.renormalised = walk.renormalised.iter().rev().copied().collect();
     }
@@ -577,6 +612,95 @@ impl<F: Application> System<F> {
             }
         }
         self.member_radius_bonds(g);
+        if self.is_variable_g(g) {
+            self.member_cf_list(walk, g);
+        }
+    }
+
+    /// The cf list (+344) of the variable `g` in `DCM2_g_node_data::all_connected` (0x5df9b0): for each cf node from
+    /// the head, `DCM2_subdiagram_data::v_hit` (slot 8, 0x26f0e0), then `next(v_node)` (0x26d8b0) of the owner of the
+    /// cf node (+56). O(t) in the cf nodes, plus the walk below each owner.
+    ///
+    /// `v_hit` gives 0 for a passive cf node (+52 = 1): the active cf nodes ([`Self::active_cfs`]) are the cf nodes
+    /// before the passive ones. An e node goes to [`Self::member_e_node`]. A d node (`DCM2_d_node::all_connected`,
+    /// 0x3fe1c0) gives `next` of the g node of its first bond (+120) and of its pair. Before that, if the status of
+    /// `g` is not 11, `v_hit` pushes the d node onto the flagged nodes at +1096 if it has no flag there, its bonds are
+    /// active, and the d node is internal to a set (slot 262) or its two ends are unmovable (slot 94), and its type is
+    /// not 46. A new d node then gets `push_parameter_bonds` (0x26f050).
+    ///
+    /// The cf list of a public variable holds the terms (the newest first) and then the cf node of its d node. The
+    /// variable of a chain has the cf node of its d node.
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the type 25 (the curve length, task B.3), and for `push_parameter_bonds` of a d node with a
+    /// p node on a bond (task N.3).
+    fn member_cf_list(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        let cfs = match self.g_nodes[g].variable.as_ref() {
+            Some(chain) if !self.is_public_variable(g) => vec![Cf::Dimension(chain.d_node)],
+            _ => self.active_cfs(g),
+        };
+        for cf in cfs {
+            match cf {
+                Cf::Equation(e) => self.member_e_node(walk, e),
+                Cf::Dimension(d) => {
+                    if self.s_status(g) != STATUS_11 {
+                        self.member_cf_d_hit(walk, d);
+                    }
+                    for h in self.d_nodes[d].bonds {
+                        self.member_next(walk, self.bonds[h].g_node, None);
+                    }
+                }
+            }
+        }
+    }
+
+    /// The d node branch of `DCM2_subdiagram_data::v_hit` (0x26f0e0) for the cf node of the d node `d`: refer to
+    /// [`Self::member_cf_list`]. The result of `v_hit` is `true` in each case of the port, thus the walk goes to the
+    /// two ends of `d`. O(1).
+    fn member_cf_d_hit(&self, walk: &mut MemberWalk, d: Id<DNode>) {
+        if walk.v_flagged.contains(&LocalV::V(VNode::D(d))) {
+            return;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        if self.bonds[h1].passive || self.bonds[h2].passive {
+            return;
+        }
+        let kind = self.d_nodes[d].kind.0;
+        assert!(
+            kind != CURVE_LENGTH,
+            "the curve length of DCM2_subdiagram_data::v_hit (0x26f0e0) comes with task B.3"
+        );
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let push = self.internal_to_set(d) || (self.unmovable(g1) && self.unmovable(g2));
+        if push && kind != TYPE_46 && walk.push_v(VNode::D(d)) {
+            assert!(
+                !self.p_nodes.by_bond.contains_key(&h1) && !self.p_nodes.by_bond.contains_key(&h2),
+                "push_parameter_bonds (0x26f050) of a d node with a p node comes with task N.3"
+            );
+        }
+    }
+
+    /// `DCM2_e_node::all_connected(search, null)` (0x458b10) with `DCM2_subdiagram_data`. O(t) in the terms of `e`,
+    /// plus the walk below each term.
+    ///
+    /// An e node with the flag of the walk gives nothing. Else it gets the flag, and `e_hit` (0x26ac60) decides: the
+    /// internal status 11 or 0 gives `false`, and else the e node goes onto the flagged nodes at +1096 (the e records),
+    /// and the result is `true` if it had no flag there. With `true`, the g node of each term of the stack (+240),
+    /// from the top, gets `next` with no caller bond: slot 309 (`variable_g`) of a variable gives the variable, and a
+    /// geometry term gives its geometry.
+    fn member_e_node(&self, walk: &mut MemberWalk, e: Id<ENode>) {
+        if !walk.e_visited.insert(e) {
+            return;
+        }
+        let status = self.e_nodes[e].s_status[status_slot(self.globals.apply_state.0)];
+        if status == STATUS_11 || status == STATUS_NONE || !walk.push_flagged(LocalV::E(e)) {
+            return;
+        }
+        let terms: Vec<Id<GNode>> = self.e_nodes[e].terms.iter().map(|t| t.variable).collect();
+        for g in terms {
+            self.member_next(walk, g, None);
+        }
     }
 
     /// `DCM2_subdiagram_data::g_hit(g)` (0x26dd50). The result is `true` if the walk continues through the bonds of
@@ -591,9 +715,9 @@ impl<F: Application> System<F> {
     ///   active radius bond (the active count +16 of the list +176), from the head, onto the flagged nodes at +1096.
     ///   The result is `true`.
     ///
-    /// # Panics
-    ///
-    /// For a variable g node that is not fixed: the walk of a variable (its cf nodes) comes with task N.3.
+    /// A variable g node (slot 310) of a d node (`variable_v`, slot 3) whose slot 78 (`var_para_d_node`) gives `true`
+    /// would go onto the stack of the fixed neighbours. The port has no `DCM2_var_para_d_node`, thus slot 78 is the base
+    /// function, and a variable that is not unmovable is a member.
     fn member_g_hit(&self, walk: &mut MemberWalk, g: Id<GNode>) -> bool {
         let status = self.s_status(g);
         if status == STATUS_11 || status == STATUS_NONE {
@@ -603,10 +727,6 @@ impl<F: Application> System<F> {
             walk.fixed.push(g);
             return self.globals.all_numerical;
         }
-        assert!(
-            !self.is_public_variable(g) && self.g_nodes[g].variable.is_none(),
-            "the member walk of a variable g node (DCM2_subdiagram_data, 0x26c900) comes with task N.3"
-        );
         walk.members.push(g);
         let node = &self.g_nodes[g];
         if let Some(list) = node.radius_bonds {
@@ -655,18 +775,15 @@ impl<F: Application> System<F> {
     /// The slice skips these tests: the node is not in a scalable set, the d node is not an internal equal dimension,
     /// and its slot 262 (+2096) is false.
     ///
-    /// # Panics
-    ///
-    /// For a d node with a variable (the v node +128 is not null): its walk comes with task N.3.
+    /// After the visit of the other node, a d node with a variable (the cf node +128) asks `variable_v_hit` (slot 7,
+    /// 0x269c90): the passive dword (+52) of the cf node is 0. Then the variable g node (slot 309 of the g node of the
+    /// cf node) gets `next` with no caller bond.
     fn member_bonds(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == arriving || !self.member_d_hit(walk, h) {
                 continue;
             }
-            assert!(
-                self.v_variable_g(VNode::D(self.bonds[h].d_node)).is_none(),
-                "all_con_hn (0x5df770) of a d node with a variable comes with task N.3"
-            );
+            let d = self.bonds[h].d_node;
             let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
             let other = self.bonds[pair].g_node;
             assert!(
@@ -674,7 +791,51 @@ impl<F: Application> System<F> {
                 "a bond of a node to itself (all_con_hn, 0x5df770) is not in the slice"
             );
             self.member_next(walk, other, Some(pair));
+            if let Some(v) = self.v_variable_g(VNode::D(d)) {
+                if !self.dimension_cf_passive(v) {
+                    self.member_next(walk, v, None);
+                }
+            } else if self.an_internal_equal_dimension(d) {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal distance of an EQUAL_DISTANCE has its equal size (slot 77)");
+                self.member_equal_size(walk, size);
+            }
         }
+    }
+
+    /// `DCM2_equal_size::all_connected(search, hes)` (0x269950) with `DCM2_subdiagram_data`, from an internal equal
+    /// dimension (LABEL_19 of `all_con_hn`: slot 77 gives the equal size, slot 76 the hes node as the caller). O(h +
+    /// b + r) in the hes nodes, the bonds, and the radius bonds of the equal size, plus the walk below them.
+    ///
+    /// 1. `second_visit` (0x269860): an equal size with the flag of the walk stops (slot 22, `flag_equal_size`, is
+    ///    the base function). Else it gets the flag. The hes caller goes to `hes_hit` (0x26a080), which calls `g_hit`
+    ///    of the g node of the hes node, the equal size. With `false`, the equal size gives nothing.
+    /// 2. For each hes node of the list (+528) from the head, slot 17 (0x269ae0) gives `true`, also for a passive
+    ///    hes node. The g nodes of the two bonds of its d node get `next` with no caller bond.
+    /// 3. `all_con_hn` and `all_con_hr` of the node data of the equal size.
+    fn member_equal_size(&self, walk: &mut MemberWalk, size: Id<GNode>) {
+        if !walk.visited.insert(size) || !self.member_g_hit(walk, size) {
+            return;
+        }
+        let hes = self.equal_size(size).hes.clone();
+        for d in hes {
+            for h in self.d_nodes[d].bonds {
+                self.member_next(walk, self.bonds[h].g_node, None);
+            }
+        }
+        self.member_bonds(walk, size, None);
+        self.member_radius_bonds(size);
+    }
+
+    /// The passive dword (+52) of the cf node of the d node of the variable `v` (the cf node +128 of the d node). The
+    /// port keeps the dword for a public variable ([`crate::system::variables::PublicVariable::dimension_passive`]).
+    /// The cf node of the variable of a chain has the dword 0. O(1).
+    fn dimension_cf_passive(&self, v: Id<GNode>) -> bool {
+        self.g_nodes[v]
+            .public_variable
+            .as_ref()
+            .is_some_and(|p| p.dimension_passive)
     }
 
     /// `DCM2_subdiagram_data::d_hit(h)` (0x26c900). The result is `true` if the walk continues to the other node of
@@ -1146,6 +1307,23 @@ pub(crate) mod tests {
         // The seed is the first visit, thus it is the last member.
         assert_eq!(g[1], l2);
         assert!(sub.renormalised.is_empty());
+    }
+
+    /// The variable of the distance 12 (from the point 3 to the fixed line 1) is a member after the point 3, and its
+    /// cf list gives the distance again, which has its flag.
+    #[test]
+    fn the_variable_of_a_distance_is_a_member() {
+        let (mut s, [l1, l2, p3, p4], d) = free_angle_lines();
+        let v = s.add_dimension_variable(AppPtr::from_addr(20), d[2]);
+        s.g_nodes[v].s_status = s.g_nodes[p3].s_status;
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        let g: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
+        assert_eq!(g, vec![v, p3, l2], "the pushes are l2, p3, and the variable");
+        let fixed: Vec<Id<GNode>> = sub.fixed.iter().map(|r| r.node).collect();
+        assert!(fixed.contains(&l1) && fixed.contains(&p4));
+        assert_eq!(sub.v.len(), 4);
+        assert!(sub.equations.is_empty());
     }
 
     /// The points 3 (1, 1) and 4 (0, 0) give the box. The lines add nothing.

@@ -1002,8 +1002,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an internal equal distance whose equal size is a member (task N.3, part o), and for the panics of
-    /// [`Self::old_fix_scaling_members`].
+    /// For the panics of [`Self::old_fix_scaling_members`]. An internal equal distance whose equal size is a member
+    /// goes on to the angle test (the `break` of the decompiled line 160).
     fn old_fix_scaling_freedom(&self, s: &Subdiagram) -> bool {
         match s.fixed.len() {
             0 => {}
@@ -1070,10 +1070,6 @@ impl<F: Application> System<F> {
                 if !s.g.iter().any(|r| r.node == size || Some(r.node) == set) {
                     return true;
                 }
-                panic!(
-                    "the internal equal distance of a v record whose equal size is a member in \
-                     old_fix_scaling_freedom (0xaaea60) comes with task N.3 (part o)"
-                );
             }
             if all_angles {
                 all_angles = self.d_an_angle(d);

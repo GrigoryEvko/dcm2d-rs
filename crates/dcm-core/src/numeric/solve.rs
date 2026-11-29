@@ -881,7 +881,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
+    /// For a member of a type other than a point, a line, a circle, an ellipse, a variable, a pattern star, or a
+    /// linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
         let mut scale = 2.0;
         for r in &s.g {
@@ -889,9 +890,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line. The radii of
-            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse.
+            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse. A variable
+            // (13) has no bound: slot 287 (`t_value_g_node`, 0x270bf0) gives null in the two functions.
             assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=3 | 15 | 16),
+                matches!(self.geometry(r.node).kind.0, 0..=3 | 13 | 15 | 16),
                 "the variable bounds of check_step (0x75deb0) are not in the slice"
             );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
