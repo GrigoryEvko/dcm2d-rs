@@ -40,15 +40,18 @@ fn an_angle_far_from_its_value_needs_the_angle_steps_only_with_a_help_object() {
     let (mut s, d) = model(x, Shape::Line([0.0, 0.0], [0.0, 1.0]), DType::Angle, 0.0);
     s.globals.apply_state = ApplyState(0);
     let p = s.partition_of_d(d);
-    assert!(!s.angle_steps_needed(p), "no help object");
+    assert!(s.angle_step_handler(p).is_none(), "no help object");
     s.d_nodes[d].data.vectors[0] = crate::model::help_vector::VectorEnd::new(crate::model::kinds::GeometryKind::LINE);
     assert!(s.d_nodes[d].data.vectors[0].is_some());
-    assert!(s.angle_steps_needed(p), "π/2 from the value 0");
+    let handler = s.angle_step_handler(p).expect("π/2 from the value 0");
+    // ceil((π/2) / (π/4)) = 2 steps.
+    assert_eq!(handler.n_steps, 2);
+    assert_eq!(handler.steppers.len(), 1);
     let (mut s, d) = model(x, Shape::Line([0.0, 0.0], [1.0, 0.3]), DType::Angle, 0.0);
     s.globals.apply_state = ApplyState(0);
     s.d_nodes[d].data.vectors[0] = crate::model::help_vector::VectorEnd::new(crate::model::kinds::GeometryKind::LINE);
     let p = s.partition_of_d(d);
-    assert!(!s.angle_steps_needed(p), "0.29 from the value 0");
+    assert!(s.angle_step_handler(p).is_none(), "0.29 from the value 0");
 }
 
 #[test]

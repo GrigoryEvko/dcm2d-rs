@@ -178,7 +178,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If no member of the two has the byte +320 (0x403c08: the result 0 and no value), and for an end that is not a
-    /// point or a line (`view_value`, task N.3).
+    /// point, a line, or a circle (`view_value`, task N.3).
     #[must_use]
     pub fn renormalised_effective_value(&self, d: Id<DNode>) -> (bool, f64) {
         let ring = &self.split_nodes.renormalised;

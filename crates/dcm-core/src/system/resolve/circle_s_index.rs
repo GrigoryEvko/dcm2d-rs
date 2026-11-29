@@ -27,13 +27,20 @@ impl<F: Application> System<F> {
     /// node of the port:
     ///
     /// - The pointer +288 is null.
-    /// - Slot 82 (`prune_angle_component`, 0x3fe240) gives `false`.
+    /// - Slot 82 (`prune_angle_component`, 0x3fe240) gives `false`. Slot 82 of a `DCM2_renormalise_d_node`
+    ///   (`renormalised`, 0x3fe3a0) gives `true`: the value is then the value of slot 156 (`effective_value`,
+    ///   [`Self::renormalised_effective_value`]). Measured with `gdb` in the CAD model of the seed 675: two
+    ///   renormalised ANGLEs of the system dimension list give their measure 1.5848799026177567 in `find_angles`.
     /// - The variable g node (+128) is null.
     /// - Slot 254 (`an_interp_d_node`, 0x2878c0) gives `false`.
     ///
     /// Thus the value is `DCM2_dimension_data::value` of the dimension data (slot 40): 0.0 for a constraint with no
     /// value. With the bit 4 of +296, the value changes its sign (`xorpd` with the mask at 0xb872a0) if the root of
     /// chirality 1 of the dimension data (`DCM2_dimension_data::root(1)`) is not 1.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::renormalised_effective_value`].
     #[must_use]
     pub fn solved_value(&self, d: Id<DNode>) -> f64 {
         // An internal distance has its handler at +288: slot 2 of the handler (0x46ed70) gives the size.
@@ -41,7 +48,11 @@ impl<F: Application> System<F> {
             return self.equal_distance_handler_size(d);
         }
         let node = &self.d_nodes[d];
-        let value = node.data.value();
+        let value = if self.split_nodes.renormalised.contains_key(&d) {
+            self.renormalised_effective_value(d).1
+        } else {
+            node.data.value()
+        };
         if node.flags & ROOT_SIGN == 0 || node.data.root(1) == 1 {
             value
         } else {

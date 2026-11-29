@@ -100,6 +100,32 @@ pub fn reset_for_compute(transforms: &mut [f64; 5], state: ApplyState, undo_for_
     }
 }
 
+/// `DCM2_scalar_freedom::reset_transform(a1)` (slot 27, 0x599a60) in the apply state `state`, with the byte +128
+/// `undo_for_dynamic`, the g2 globals byte +136 `undone`, and the tolerance `epsilon` (manager globals +104). O(1).
+///
+/// In the states 4, 5, 8, and 13 (the bit set 0x2130) with `undone` clear, and with `a1` or the byte +128 clear: if
+/// |t + u| > ε (`comisd` with `ja`: a NaN gives no change), with t the transform of the slot of the state and u the
+/// transform of slot 1, the slot of the state becomes −u. Else it keeps t. Each other case writes 0 into the slot of
+/// the state.
+pub fn reset_transform(
+    transforms: &mut [f64; 5],
+    state: ApplyState,
+    a1: bool,
+    undo_for_dynamic: bool,
+    undone: bool,
+    epsilon: f64,
+) {
+    let k = state.slot();
+    if !state.composes_with_slot_1() || undone || (!a1 && undo_for_dynamic) {
+        transforms[k] = 0.0;
+        return;
+    }
+    let u = transforms[1];
+    if (transforms[k] + u).abs() > epsilon {
+        transforms[k] = -u;
+    }
+}
+
 /// `DCM2_scalar_freedom::invert_transform()` (slot 22, 0x5998d0) in the apply state `state`: the transform of the
 /// slot of the state changes its sign. The states 4, 5, 8, and 13 (the bit set 0x2130, `bt` at the label of the
 /// slots 0, 2, and 3) change nothing. O(1).

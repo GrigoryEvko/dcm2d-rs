@@ -315,10 +315,9 @@ pub struct Partition {
     pub second_jiggler_active: bool,
     /// The byte +2813: "compute complete". `compute_resolved` writes it, and `check_constraints_satisfied` reads it.
     pub compute_complete: bool,
-    /// The angle step handler (+2768) is needed: `initialise_step_handlers(true)` (0x635df0) made a
-    /// `DCM2_angle_step_handler` with a stepper (refer to `System::angle_steps_needed`). The port has no step
-    /// handler, thus `compute_resolved` stops at this flag.
-    pub angle_steps: bool,
+    /// The angle step handler (+2768): `initialise_step_handlers(true)` (0x635df0) makes it (refer to
+    /// `System::angle_step_handler`). `None` for a handler with no stepper, which has no effect.
+    pub angle_handler: Option<compute::steps::AngleStepHandler>,
     /// The byte +2785: `set_solved_statuses` (0xb4ca80) writes 1 at its end
     pub solved_statuses_set: bool,
     /// The byte +2805: the statuses are stale. The check functions then run `jiggle_and_recompute` first. `evaluate`
@@ -380,6 +379,10 @@ pub struct Partition {
     /// prune. The constructor (0x63ed40) writes null. Each call of `process` in one prune (also after a start again
     /// of the rules) uses the same object, thus its fixed infos stay from one call to the next.
     pub effectively_fixed: Option<effectively_fixed::EffectivelyFixed>,
+    /// The byte +2753: `DCM2_set_compute_in_steps_tidy_up` (0x9d5430) writes 1 during `compute_in_steps_inner`, and
+    /// its destructor writes 0 into the bytes +2753 and +2754. The reader `try_homotopy_solving` (0x75cc10) is not
+    /// ported.
+    pub compute_in_steps: bool,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -428,7 +431,7 @@ impl Partition {
             second_jiggler: None,
             second_jiggler_active: false,
             compute_complete: false,
-            angle_steps: false,
+            angle_handler: None,
             solved_statuses_set: false,
             stale: false,
             evaluated: false,
@@ -450,6 +453,7 @@ impl Partition {
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
+            compute_in_steps: false,
         }
     }
 }
