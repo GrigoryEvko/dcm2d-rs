@@ -242,11 +242,14 @@ impl<F: Application> System<F> {
     /// - `DCM2_dimension_row` (0x6d5400), also for a parametric row: `original(g)` (slot 62) is the root curve
     ///   (slot 127, `DCM2_g_node_data::root_curve`, 0x5df4d0: the fixed point of `original`) of one of the two ends of
     ///   the d node.
+    /// - `DCM2_pattern_row` (0x6d2010): `original(g)` is `original` of the `offset_and_copy_base` (slot 308, 0x5e3f10)
+    ///   of `gact_node` or `goth_node` of the star (+72). The port has no offset node and no copy, thus the base is
+    ///   the node itself.
     /// - `DCM2_radius_row` and `DCM2_pp_on_l_row`: the slot is the base function 0x6cf2c0, which gives `false`.
     ///
     /// # Panics
     ///
-    /// For a singular tangent row (0x6cfeb0) and a pattern row (0x6d2010).
+    /// For a singular tangent row (0x6cfeb0).
     #[must_use]
     pub fn affected_by_regeneration(&self, s: &Subdiagram, row: ChildRow, g: Id<GNode>) -> bool {
         let row = Self::child_row(s, row);
@@ -254,10 +257,12 @@ impl<F: Application> System<F> {
             row.singular.is_none(),
             "DCM2_singular_tangent_row::affected_by_regeneration (0x6cfeb0) comes with task N.3 (dependence row)"
         );
-        assert!(
-            row.pattern.is_none(),
-            "DCM2_pattern_row::affected_by_regeneration (0x6d2010) comes with task N.3 (dependence row)"
-        );
+        if let Some(star) = row.pattern {
+            let original = self.split_original(g);
+            return [self.gact_node(star), self.goth_node(star)]
+                .into_iter()
+                .any(|e| self.split_original(e) == original);
+        }
         let VNode::D(d) = row.d else {
             return false;
         };
