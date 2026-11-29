@@ -593,7 +593,8 @@ impl<F: Application> System<F> {
             let q = self.bond_geometry(a).value(&view) + u * (f64::from(m) * v);
             return l > super::star::gm_distance_to_point(q, &self.bond_geometry(b), &view);
         }
-        let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
+        let pb = self.bond_geometry(b).value(&view);
+        let pa = self.bond_geometry(a).value(&view);
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
             let v = self.pattern_value(p, true);
             let u = pattern.pattern_direction(&view, true, true);
@@ -616,6 +617,20 @@ impl<F: Application> System<F> {
     /// - A circular pattern (0x5be9a0 and `positions_angle_patterned`, 0x5be620): refer to
     ///   [`circular_positions_angle_patterned`].
     pub(crate) fn angle_patterned(&self, a: Id<GNode>, b: Id<GNode>, p: Id<GNode>, m: i32, flag: bool) -> bool {
+        self.angle_patterned_flag(a, b, p, m, flag).0
+    }
+
+    /// [`Self::angle_patterned`] with the flag of the caller: the result and the flag. The flag is 1 (`true`), except
+    /// for two lines of a linear pattern with `flag`, where it is `normalised(d(a)) % d(b) > A`. The values of two
+    /// points are read for `b` and then `a`, as the original does. O(1).
+    pub(crate) fn angle_patterned_flag(
+        &self,
+        a: Id<GNode>,
+        b: Id<GNode>,
+        p: Id<GNode>,
+        m: i32,
+        flag: bool,
+    ) -> (bool, bool) {
         let view = self.bond_globals().view;
         let r = self.globals.resolutions;
         let pattern = self.bond_geometry(p);
@@ -624,17 +639,19 @@ impl<F: Application> System<F> {
             let db = gb.direction(&view);
             let da = ga.direction(&view);
             let result = r.angular > da.cross(db).abs();
-            // The reads of the flag: the caller does not use it on the ported path.
-            if flag {
-                let _ = (ga.direction(&view), gb.direction(&view));
+            if !flag {
+                return (result, true);
             }
-            return result;
+            let da = ga.direction(&view);
+            let db = gb.direction(&view);
+            return (result, da.normalised().dot(db) > r.angular);
         }
-        let (pa, pb) = (self.bond_geometry(a).value(&view), self.bond_geometry(b).value(&view));
+        let pb = self.bond_geometry(b).value(&view);
+        let pa = self.bond_geometry(a).value(&view);
         if pattern.kind == GeometryKind::LINEAR_PATTERN {
             let u = pattern.pattern_direction(&view, true, true);
             let n = d3u::geom::Vec2::new(u.y, -u.x);
-            return r.linear > (pa - pb).dot(n).abs();
+            return (r.linear > (pa - pb).dot(n).abs(), true);
         }
         let sense = self.geometry(p).pattern.map_or(1, |data| data.int_424);
         let circle = CircularPattern {
@@ -642,7 +659,8 @@ impl<F: Application> System<F> {
             value: self.pattern_value(p, true),
             sense,
         };
-        circular_positions_angle_patterned(&circle, pa, pb, m, r.linear, r.angular, r.relative)
+        let result = circular_positions_angle_patterned(&circle, pa, pb, m, r.linear, r.angular, r.relative);
+        (result, true)
     }
 
     /// `DCM2_circular_pattern::pattern_centre(true)` (slot 95, 0x5b77e0): the centre (+408) with the transform of the
