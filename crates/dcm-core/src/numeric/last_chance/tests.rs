@@ -46,7 +46,7 @@ fn fix(s: &mut System<TestApp>, g: Id<GNode>) {
 
 /// The first collect of `lc` in the main partition, with the argument byte +25 (`build`) of the first `execute`.
 fn collect(s: &System<TestApp>, lc: &mut LastChance) -> bool {
-    s.lc_collect(s.main, lc, true, &mut LcReturn::default())
+    s.lc_collect(s.main, lc, true, false, &mut LcReturn::default())
 }
 
 /// The model of `o4_not_consistent` with its nodes a, b, c and its d nodes a–c, b–c.
@@ -815,11 +815,22 @@ fn activate_passive_and_passify_active_change_the_same_bonds() {
 /// subdiagram has one member, thus the limited-dof pass applies. `limit_dofs` of a member that is not an alias
 /// parametric gives `false`, thus the pass solves with the configuration of the pass 4. The step of that solve does
 /// not improve the residual: the undo, `change_conditions_and_try_again_if_possible`, and the strict test give the
-/// status 0. The later passes fail, the last chance gets no homotopy, and the result 0 of `compute` stops in the
-/// compute of the last chance.
+/// status 0. The later passes fail, the last chance gets no homotopy, and the result 0 of `compute` gives 1, because
+/// the solving mode 1 is not a localised mode. In the mode 4, the loop of the removed components stops by name.
 #[test]
-#[should_panic(expected = "after the result 0 in the compute of the last chance (0x678c80)")]
 fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
+    for mode in [1, 4] {
+        let result = std::panic::catch_unwind(|| compute_o4_in_the_mode(mode));
+        match mode {
+            1 => assert_eq!(result.ok(), Some(1)),
+            _ => assert!(result.is_err(), "the mode 4 stops by name"),
+        }
+    }
+}
+
+/// The compute of the last chance of `o4_not_consistent` in the solving mode `mode`. The result is the result of
+/// `compute` (0x678490).
+fn compute_o4_in_the_mode(mode: i32) -> i32 {
     let (mut s, [a, b, c], [d1, d2]) = o4();
     let mut lc = LastChance::new(c);
     assert!(lc.sub.last_chance && !lc.sub.single);
@@ -833,7 +844,41 @@ fn the_compute_of_a_last_chance_subdiagram_runs_slot_6() {
     );
     s.estimate_size(&mut lc.sub);
     let p = s.main;
-    s.lc_compute(p, &mut lc, true, false, false);
+    s.partitions[p].mode = mode;
+    s.lc_compute(p, &mut lc, true, false, false)
+}
+
+/// `apply_move_transforms` (0x701400) does nothing with a last command other than 4 and 7.
+#[test]
+fn apply_move_transforms_acts_only_in_a_move_and_evaluate() {
+    let (mut s, [.., c], _) = o4();
+    let p = s.main;
+    s.partitions[p].last_command = 1;
+    assert!(!s.lc_apply_move_transforms(p, &[c]));
+    s.partitions[p].last_command = 4;
+    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.lc_apply_move_transforms(p, &[c])));
+    assert!(stop.is_err(), "the last command 4 stops by name");
+}
+
+/// A numeric node accepts the last chance (0x3611d0), and its slot 221 enters the nodes of its g records.
+#[test]
+fn a_numeric_node_enters_the_nodes_of_its_records() {
+    let (mut s, [a, _, c], _) = o4();
+    let mut sub = crate::numeric::subdiagram::Subdiagram::new(c, false);
+    sub.g = vec![crate::numeric::subdiagram::NumericG::new(c)];
+    s.g_nodes[a].subdiagram = Some(Box::new(sub));
+    assert!(s.lc_ok(a));
+    let mut lc = LastChance::new(a);
+    assert!(s.enter_lc_subdiag(a, &mut lc, true));
+    assert_eq!((lc.members.clone(), lc.sub.seed), (vec![c], c));
+}
+
+/// `make_under_defined` (0x60b8a0) gives the status 13 and the bits to the node.
+#[test]
+fn make_under_defined_writes_the_status_and_the_bits() {
+    let (mut s, [.., c], _) = o4();
+    s.make_under_defined(c, 16);
+    assert_eq!((s.s_status(c), s.g_nodes[c].underdefined), (13, 16));
 }
 
 /// Write the partner (slot 162) and the byte +320 of the renormalised d node of `stacks`.

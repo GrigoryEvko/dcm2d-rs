@@ -145,7 +145,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the last command 4 or 7: the move transforms of a move and evaluate come with task K.5.
-    fn lc_apply_move_transforms(&mut self, p: Id<crate::system::Partition>, moved: &[Id<GNode>]) -> bool {
+    pub(super) fn lc_apply_move_transforms(&mut self, p: Id<crate::system::Partition>, moved: &[Id<GNode>]) -> bool {
         let _ = moved;
         if !matches!(self.partitions[p].last_command, 4 | 7) {
             return false;

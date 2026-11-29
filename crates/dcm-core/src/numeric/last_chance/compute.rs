@@ -16,6 +16,7 @@ use dcm_frustum::app::Application;
 
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
+use crate::model::status::TStatus;
 use crate::system::nodes::{DNode, GNode, VNode};
 use crate::system::{Partition, System};
 
@@ -23,6 +24,8 @@ use crate::system::{Partition, System};
 const TYPE_7: i32 = 7;
 /// The constraint type 6 of a d node (+236): `compute` reads a passive bond of this type from a circle to a point
 const TYPE_6: i32 = 6;
+/// The internal status `UNDER_DEF` (13)
+const UNDER_DEF: i32 = 13;
 
 /// The activation codes of `activate_passive` (0x66f030), the arrays +26032 and +26040: for each item of the stack
 /// of the v nodes from the top, 0 (no change), 1 (the two bonds), 2 (the second bond), or 3 (the first bond).
@@ -51,13 +54,17 @@ impl<F: Application> System<F> {
     ///    makes no `DCM2_equal_para` node, thus the unlocker has no p node.
     /// 5. With `lc_not_resolvable`, `passify_active` and the result 1. Else the object `DCM2_removed_components`
     ///    (0x840 bytes, empty stacks) and `DCM2_subdiagram::compute(normal, prop, true, true)`. The increment of the
-    ///    counter +2400 of the manager has no reader in the port.
+    ///    counter +2400 of the manager has no reader in the port. After the result 0, the loop of the removed
+    ///    components occurs only if `a_localised_solving_mode` (0x635b20) of the system of the seed gives `true`: the
+    ///    solving mode (+2432) is 4 or 5.
+    /// 6. `passify_active`. The result 0 or 1 of the compute gives 1, and the results 2 and 3 go to
+    ///    [`Self::lc_solved`].
     ///
     /// # Panics
     ///
     /// For a member with a cf list, for the circle root of step 3, for an active dependee of
-    /// `lc_not_resolvable`, for the result 0 of the compute (the loop of the removed components), and at the slot 107
-    /// (`satisfied`) of the v records after a solve: task N.6, part b. Also where the compute panics.
+    /// `lc_not_resolvable`, and for the result 0 of the compute in a localised solving mode (the loop of the removed
+    /// components): task N.6, part b. Also where the compute and [`Self::lc_solved`] panic.
     pub(crate) fn lc_compute(
         &mut self,
         p: Id<Partition>,
@@ -125,10 +132,11 @@ impl<F: Application> System<F> {
         lc.sub.last_chance_cost = lc.cost;
         let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
         lc.cost = lc.sub.last_chance_cost;
-        if result == 0 {
+        let seed = self.partition_of(lc.sub.seed);
+        if result == 0 && matches!(self.partitions[seed].mode, 4 | 5) {
             not_ported(
-                "a_localised_solving_mode and the loop of the removed components after the result 0 in the compute of \
-                 the last chance",
+                "the loop of the removed components after the result 0 in the compute of the last chance in a \
+                 localised solving mode",
                 0x67_8c80,
                 "N.6 (part b)",
             );
@@ -137,11 +145,53 @@ impl<F: Application> System<F> {
         if result <= 1 {
             return 1;
         }
-        not_ported(
-            "slot 107 (satisfied) of the v records after the solve of the last chance",
-            0x67_8cf2,
-            "N.6 (part b)",
-        )
+        self.lc_solved(lc, result, incremental)
+    }
+
+    /// The end of `compute` (0x678490, decompiled lines 455 thru 494) after a solve with the result 2 or 3. The result
+    /// is 0, or 2 if a v record is not satisfied. O(n + m), and the walks of `set_increm`.
+    ///
+    /// 1. Slot 107 (`satisfied(0, 1, false)`) of the node of each item of the stack +23888, from the top. The first
+    ///    item that is not satisfied gives 2. The second argument 1 only stops the warning of an r node.
+    /// 2. With `main_compute` (0x634bc0: the state is 1 or 4), the original writes the counts of the g and v records
+    ///    into the solve statuses (`set_used_last_chance_solving`, 0x981f70). The port does not keep the solve
+    ///    statuses.
+    /// 3. The t status t: with the result 3, 1 if a fixed record has the t status 1, else 2. With the result 2, 1.
+    ///    Each member of the stack +24944 and the root get t (`DCM2_g_node::set_t_status`, 0x5f54f0).
+    /// 4. `set_increm` ([`Self::lc_set_increm`]), slot 29 of the root with the status 13 (`UNDER_DEF`), and
+    ///    `DCM2_subdiagram::set_status(UNDER_DEF, null)` ([`Self::subdiagram_set_status`]).
+    ///
+    /// # Panics
+    ///
+    /// Where slot 107 and `set_increm` panic.
+    fn lc_solved(&mut self, lc: &mut LastChance, result: i32, incremental: bool) -> i32 {
+        for &v in lc.v_stack.iter().rev() {
+            let satisfied = match v {
+                VNode::D(d) => self.d_node_satisfied(d),
+                VNode::R(r) => self.r_node_satisfied(r),
+            };
+            if !satisfied {
+                return 2;
+            }
+        }
+        let resolution = lc
+            .sub
+            .fixed
+            .iter()
+            .any(|r| self.t_status(r.node) == TStatus::Resolution);
+        let t = if result != 3 || resolution {
+            TStatus::Resolution
+        } else {
+            TStatus::Exact
+        };
+        let k = self.globals.apply_state.slot();
+        for &g in lc.member_stack.iter().rev().chain(std::iter::once(&lc.root)) {
+            self.g_nodes[g].t_status[k] = t;
+        }
+        self.lc_set_increm(lc, incremental);
+        self.set_node_status(lc.root, UNDER_DEF);
+        self.subdiagram_set_status(&lc.sub, UNDER_DEF);
+        0
     }
 
     /// The circle root test of `compute` (0x678490, decompiled lines 274 thru 283) for the d node `d`: `true` if
