@@ -380,7 +380,7 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_nr::pre_step()` (0xad21e0): the byte +47 of the state becomes 0. `pre_iteration_check`
     /// (0x75a310) calls slot 320 of each row, which gives 0 (`new_parameter_equation`, 0x6cf240). Then
     /// `derivatives` (0xabd360) writes J and the step limits ([`Self::subdiagram_derivatives`]). O(m·k).
-    pub fn pre_step(&self, s: &Subdiagram, nr: &mut NewtonLoop) {
+    pub fn pre_step(&mut self, s: &Subdiagram, nr: &mut NewtonLoop) {
         assert!(
             s.rows.iter().all(|row| row.singular.is_none()),
             "pre_iteration_check (0x75a310) of a singular tangent row comes with task N.3 (part s)"

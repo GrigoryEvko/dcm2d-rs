@@ -73,6 +73,7 @@ pub mod cache;
 pub mod children;
 pub mod components;
 pub mod compute;
+mod dependence_derivative;
 pub mod dependence_row;
 pub mod equivalence;
 mod freedoms;

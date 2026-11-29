@@ -1175,7 +1175,7 @@ unsafe fn original_jacobian(locator: &Locator, s: *mut u8) -> Jacobian {
 }
 
 /// Call [`System::subdiagram_derivatives`] on the port, as [`original_jacobian`] does on the original.
-fn port_jacobian(system: &System<PortApp>, s: &Subdiagram) -> Jacobian {
+fn port_jacobian(system: &mut System<PortApp>, s: &Subdiagram) -> Jacobian {
     let side = usize::try_from(s.side).expect("the side");
     let mut j = dcm_matrix::Matrix::zeros(side, side);
     let mut limits = vec![0.0; usize::try_from(s.n).expect("n")];

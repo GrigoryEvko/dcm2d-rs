@@ -195,7 +195,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For linear inequalities, and for the panics of the steps.
-    pub fn subdiagram_derivatives(&self, s: &Subdiagram, j: &mut Matrix, limits: &mut [f64]) {
+    pub fn subdiagram_derivatives(&mut self, s: &Subdiagram, j: &mut Matrix, limits: &mut [f64]) {
         j.as_column_major_mut().fill(0.0);
         let limit = self.derivative_step_limit(s);
         self.update_limits(s, limits, limit);
@@ -231,10 +231,9 @@ impl<F: Application> System<F> {
         for row in s.dependence_rows.iter().rev() {
             self.zero_derivatives_in_parallel_with_dependence(row);
         }
-        assert!(
-            s.dependence_rows.is_empty(),
-            "DCM2_dependence_row::write_derivative (0x718cb0) comes with task N.3 (dependence row)"
-        );
+        for k in (0..s.dependence_rows.len()).rev() {
+            self.dependence_write_derivative(s, k, j, limits);
+        }
     }
 
     /// `DCM2_radius_row::write_derivative(J, limits)` (slot 280 of the vtable 0xde9250, 0x70a290). O(1).
@@ -645,7 +644,7 @@ impl<F: Application> System<F> {
     /// With linear inequalities (+372), which call slot 416 of the first inequality row, and for the panics of the
     /// derivatives.
     #[must_use]
-    pub fn subdiagram_matrix_rank(&self, s: &Subdiagram, singular: bool, strategy: i32) -> MatrixRank {
+    pub fn subdiagram_matrix_rank(&mut self, s: &Subdiagram, singular: bool, strategy: i32) -> MatrixRank {
         assert!(
             !s.linear_inequalities,
             "the linear inequalities of matrix_rank (0x765090) are not in the slice"
@@ -685,7 +684,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
-    pub fn subdiagram_n_independent(&self, s: &mut Subdiagram) -> i32 {
+    pub fn subdiagram_n_independent(&mut self, s: &mut Subdiagram) -> i32 {
         let values = self.subdiagram_row_dependence(s);
         s.dependence = RowDependence::of_values(self.globals.resolutions.angular, values);
         s.dependence.n_independent()
@@ -699,7 +698,7 @@ impl<F: Application> System<F> {
     ///
     /// If `DCM2_matrix_rank` fails: `zero_matrix` (0x948ab0) of the dependence is not in the slice.
     #[must_use]
-    pub fn subdiagram_row_dependence(&self, s: &Subdiagram) -> Vec<f64> {
+    pub fn subdiagram_row_dependence(&mut self, s: &Subdiagram) -> Vec<f64> {
         assert!(
             !s.linear_inequalities,
             "the linear inequalities of matrix_rank (0x765090) are not in the slice"
@@ -848,7 +847,7 @@ mod tests {
     /// distance between the two points has only the two point columns.
     #[test]
     fn the_jacobian_of_the_free_angle_lines() {
-        let (s, sub) = jiggled();
+        let (mut s, sub) = jiggled();
         let mut j = Matrix::zeros(4, 4);
         let mut limits = vec![0.0; 4];
         s.subdiagram_derivatives(&sub, &mut j, &mut limits);

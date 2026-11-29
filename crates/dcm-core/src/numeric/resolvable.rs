@@ -376,7 +376,7 @@ impl<F: Application> System<F> {
     ///    the records only in the subdiagram.
     /// 4. `clear_transform_substitutions` (0xab97e0): `store_transform_substitutions` stored none.
     /// 5. Each frozen fixed neighbour (+140 = 1) gets slot 1968, `unjiggle_for_subdiagram` (0x5919b0), which is empty.
-    /// 6. Each member with active dependees gets `safe_regenerate`. The slice has no dependee.
+    /// 6. Each member with active dependees gets `safe_regenerate(g, true)` ([`Self::safe_regenerate`]).
     /// 7. In the states 1 and 3, each v record with the representative status 0 (the largest row status) gets bit 1
     ///    of +228 ([`DNode::no_status`]). The other records call `partially_occ`, which changes nothing.
     /// 8. `regenerate_required_parametrics` in the state 0 of `DCM2_apply_transforms`, and +177 becomes 0.
@@ -384,7 +384,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a member that reads the byte +372 in `reset_transform(false)` (a state of the bit set 0x2130 with the
-    /// g2 byte +136 clear), and for a member with active dependees.
+    /// g2 byte +136 clear), and for the panics of [`Self::safe_regenerate`].
     pub fn resolvable_end(&mut self, s: &mut Subdiagram) -> i32 {
         let state = self.globals.apply_state;
         assert!(
@@ -402,10 +402,17 @@ impl<F: Application> System<F> {
                 self.d_dynamic_root_update(d);
             }
         }
-        assert!(
-            s.g.iter().all(|r| !(4..=6).contains(&self.geometry(r.node).kind.0)),
-            "safe_regenerate (resolvable, 0xaca400) is not in the slice"
-        );
+        // A new `DCM2_auto_reset_flag` (the decompiled lines 189 to 232), and `safe_regenerate(g, true, flag, null)`
+        // of each member with active dependees, in the order of the records.
+        let members: Vec<_> =
+            s.g.iter()
+                .map(|r| r.node)
+                .filter(|&g| self.active_dependees(g))
+                .collect();
+        let mut flagged = Vec::new();
+        for g in members {
+            let _ = self.safe_regenerate(s, g, true, &mut flagged);
+        }
         if s.state & !2 == 1 {
             for v in &s.v {
                 if v.statuses.iter().copied().max().unwrap_or(0) == 0 {
