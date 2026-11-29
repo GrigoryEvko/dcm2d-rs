@@ -863,6 +863,136 @@ pub fn dm_relax_parameter_in_mode(
     (true, he_out.parameter(state, true))
 }
 
+/// The four help points of `relaxed_hps` (0x6fbcb0) with a spline at one end: the help parameter and the help vector
+/// of the ends, the help parameter and the help vector of the turning point, and the result of the turning point.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct SplineRelaxedHps {
+    /// The help parameter of the end of the spline (h1 or h2)
+    pub spline: HelpParameter,
+    /// The help vector of the other end (h2 or h1)
+    pub other: HelpVector,
+    /// The help parameter of the turning point on the spline (h3 or h4)
+    pub spline_out: HelpParameter,
+    /// The help vector of the turning point on the other geometry (h4 or h3)
+    pub other_out: HelpVector,
+    /// The result of `DCM2_parametric_turning_point` (0x781de0)
+    pub ok: bool,
+}
+
+/// `relaxed_hps(data, g1, g2, h1, h2, h3, h4)` (0x6fbcb0) of `DCM2_d_node::model_satisfied` with a spline at the end
+/// `spline_first` (end 0 if `true`) and a point, a line, or a circle at the other end. O(k) in the iterations of the
+/// projection.
+///
+/// 1. `DCM2_dim_end::dm_help_point` (0x38c340) of end 0, then of end 1. The end of the spline gets `new_parameter` of
+///    the parameter of its help object, and the result 1. The other end gets its help vector, or `value(true)` with
+///    the result 0.
+/// 2. An other end with the result 0 gets `DCM2_gm_projected_point` of `vector(true)` of the help parameter.
+/// 3. `DCM2_gm_turning_point` goes to `DCM2_parametric_turning_point(spline, hs, other, ho, hs′, ho′, null)` (0x781de0)
+///    with the spline first (`point_turning_point`, the case 1 of a line, and `circle_turning_point` call it again in
+///    this order), with a new `nr_info` of the mode 0:
+///    - A point: ho′ gets the point (slot 50 with `true`), and [`parametric_projected_point`] of `vector(true)` of ho′
+///      from `parameter(true)` of hs gives t. hs′ gets `new_parameter(t)`, also for a failed projection.
+///    - A line: [`parametric_line_turning_point`]. A failure writes no help point.
+///    - A circle with the centre c and the radius r (slots 53 and 54): [`parametric_projected_point`] of c gives P and
+///      t, and hs′ gets `new_parameter(t)`. With v = c − P, if L > |v|, v becomes (P′.y, −P′.x) with P′ the first
+///      derivative at t (slot 61 with `true` and the side 2). With u = `D3U_normalise(v)`, q1 = c + r·u and q2 =
+///      2·c − q1. ho′ gets q2 if |q1 − w| > |q2 − w|, else q1, with w = `vector(true)` of ho. A failure writes no help
+///      point.
+///
+/// # Panics
+///
+/// For an end of the spline with no help parameter (`DCM2_help_parameter::new_vector`, task B.3), for a NORMAL
+/// (`DCM2_parametric_normal_tp`, 0x783620), for an other end that is not a point, a line, or a circle (task B.3), and
+/// for the panics of the help points and of the solves.
+#[must_use]
+pub fn spline_relaxed_hps(
+    data: &DimensionData,
+    spline_first: bool,
+    spline: &BondGeometry,
+    other: &BondGeometry,
+    globals: &BondGlobals,
+) -> SplineRelaxedHps {
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let limits = spline.spline_limits();
+    let (is, io) = if spline_first { (0, 1) } else { (1, 0) };
+    assert!(
+        data.parameters[is].is_some(),
+        "DCM2_help_parameter::new_vector in relaxed_hps (0x6fbcb0) of a spline end comes with task B.3"
+    );
+    assert!(
+        data.kind != crate::model::kinds::ConstraintKind::NORMAL,
+        "DCM2_parametric_normal_tp (0x783620) of relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    assert!(
+        matches!(other.kind.0, 0 | 1 | 2 | 12),
+        "DCM2_parametric_turning_point (0x781de0) of relaxed_hps (0x6fbcb0) with the geometry type {} comes with task \
+         B.3",
+        other.kind.0
+    );
+    // `DCM2_help_point(g, false)` (0x61c740): the new help points of `model_satisfied` are not unmapped.
+    let mut hs = HelpParameter::new(false);
+    let mut ho = HelpVector::default();
+    for i in 0..2 {
+        if i == is {
+            let _ = spline_end_help_point(data, spline_first, &mut hs, limits, globals);
+        } else {
+            ho = crate::construct::ellipse::dim_end_help_point(data, !spline_first, other, globals);
+        }
+    }
+    if data.vectors[io].is_none() {
+        let p = help_parameter_point(spline, &hs, ctx);
+        ho.new_vector(crate::measure::dimension_points::gm_projected_point(p, other, ctx).0);
+    }
+    let mut hs_out = HelpParameter::new(false);
+    let mut ho_out = HelpVector::default();
+    let t0 = hs.parameter(state, true);
+    let ok = match other.kind {
+        GeometryKind::POINT => {
+            ho_out.new_vector(other.value(ctx));
+            let p = ho_out.vector(state, true);
+            let (ok, _, t) = parametric_projected_point(p, t0, spline, globals);
+            hs_out.new_parameter(t, limits, globals.epsilon);
+            ok
+        }
+        GeometryKind::LINE => match parametric_line_turning_point(spline, &hs, other, globals, 0) {
+            Some((s, o)) => {
+                hs_out = HelpParameter { unmapped: false, ..s };
+                ho_out = o;
+                true
+            }
+            None => false,
+        },
+        _ => {
+            let c = other.value(ctx);
+            let (ok, p, t) = parametric_projected_point(c, t0, spline, globals);
+            if ok {
+                hs_out.new_parameter(t, limits, globals.epsilon);
+                let mut v = c - p;
+                if globals.linear > v.length() {
+                    let d = spline.spline_evaluator(ctx, t, true, PN_DEFAULT).first;
+                    v = Vec2::new(d.y, -d.x);
+                }
+                let u = v.normalised();
+                let r = other.radius(ctx);
+                let q1 = c + u * r;
+                let q2 = c * 2.0 - q1;
+                let w = ho.vector(state, true);
+                let near = (q2 - w).length();
+                ho_out.new_vector(if (q1 - w).length() > near { q2 } else { q1 });
+            }
+            ok
+        }
+    };
+    SplineRelaxedHps {
+        spline: hs,
+        other: ho,
+        spline_out: hs_out,
+        other_out: ho_out,
+        ok,
+    }
+}
+
 /// `DCM2_help_parameter::vector(transformed)` (slot 3, 0x61c2d0) of a help parameter of a spline: P at
 /// `parameter(true)` (slot 61 with `true` and the side 2). O(p²) in the degree.
 ///
