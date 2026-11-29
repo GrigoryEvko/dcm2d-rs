@@ -746,42 +746,13 @@ impl<F: Application> System<F> {
     /// `DCM2_resolving_util::coupled_constraints()` (0x9237e0) of the util stack `bonds` (the top is the last item).
     /// O(b) in the bonds.
     ///
-    /// The walk goes from the top. A bond with an internal equal dimension (d +288,
-    /// [`Self::an_internal_equal_dimension`]) counts its equal size. Else a bond with a variable (d +128) pushes the e
-    /// nodes of the cf list of its variable, and the second such bond tests for a shared e node. At the end, the
-    /// result is `true` only if two or more bonds have an internal equal dimension of one equal size, and their number
-    /// is the number of the hes nodes of `DCM2_equal_size_util`. Thus with less than two bonds of each kind, the
-    /// result is `false`.
+    /// The walk goes from the top: refer to [`Self::coupled_constraints_of`].
     ///
     /// # Panics
     ///
-    /// For two or more bonds with an internal equal dimension (the equal size util), and for two or more bonds with a
-    /// variable (the shared e node, task K.6).
+    /// For the panics of [`Self::coupled_constraints_of`].
     fn util_coupled_constraints(&self, bonds: &[Id<Bond>]) -> bool {
-        let (mut equal, mut variables) = (0, 0);
-        for &h in bonds.iter().rev() {
-            let d = self.bonds[h].d_node;
-            if self.an_internal_equal_dimension(d) {
-                equal += 1;
-            } else if self.dimension_has_variable(d) {
-                variables += 1;
-            }
-        }
-        if equal > 1 {
-            not_ported(
-                "coupled_constraints of two internal equal dimensions in ladder_resolved_set_resolvable",
-                0x92_37e0,
-                "B.4",
-            );
-        }
-        if variables > 1 {
-            not_ported(
-                "coupled_constraints of two variable bonds in ladder_resolved_set_resolvable",
-                0x92_37e0,
-                "K.6",
-            );
-        }
-        false
+        self.coupled_constraints_of(bonds.iter().rev().copied())
     }
 
     /// `DCM2_g_node::equivalent_by_bond_type(other, kind)` (0x48ce60) with a `DCM2_resolvable_set_bond_type`: the two

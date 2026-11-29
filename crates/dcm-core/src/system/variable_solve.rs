@@ -22,6 +22,8 @@ use crate::resolve::s_index::{SIndex, SIndexCase};
 const RESOLVED: i32 = 11;
 /// The internal status 13, which `DCM2_variable_g_node::restore_graph` writes after a compute.
 const UNDER_DEF: i32 = 13;
+/// The internal status 1 (`UNRESOLVED`), which `DCM2_v_node::initialise` (0xb85c00) writes.
+const UNRESOLVED: i32 = 1;
 /// The internal status 2 of an s node, which `resolvable` refuses.
 const STATUS_2: i32 = 2;
 /// The constraint types of `DCM2_d_node::dependee` (0x7952b0) after 24: the bits of the type − 24.
@@ -299,32 +301,6 @@ impl<F: Application> System<F> {
         true
     }
 
-    /// Stop after the resolve stage if the constructive path did not solve the equations of the partition: a public
-    /// variable that is not `RESOLVED`, or an e node without the status 11. The original then makes the rows of a
-    /// numeric subdiagram for them (`DCM2_subdiagram::process_for_compute`, 0xac8e20, notes section 47.4). O(n + e).
-    ///
-    /// # Panics
-    ///
-    /// If a public variable of the unknown list or an e node of the partition is not resolved.
-    pub(crate) fn stop_at_unresolved_equations(&self, p: Id<Partition>) {
-        let k = super::edit::status_slot(self.globals.apply_state.0);
-        let q = &self.partitions[p];
-        let variable = [q.unknown, q.unresolved]
-            .into_iter()
-            .flat_map(|list| nodes_of(&self.g_nodes, &self.g_lists, list))
-            .any(|g| self.is_public_variable(g) && self.s_status(g) != RESOLVED);
-        let equation = q.equations.is_some_and(|list| {
-            nodes_of(&self.e_nodes, &self.e_lists, list)
-                .iter()
-                .any(|&e| self.e_nodes[e].s_status[k] != RESOLVED)
-        });
-        assert!(
-            !variable && !equation,
-            "the numeric rows of the equations (DCM2_subdiagram::process_for_compute, 0xac8e20) come with task B.2 \
-             (numeric equations)"
-        );
-    }
-
     /// `DCM2_s_node::set_status(status, 0)` (slot 29) of an e node: the internal status in the slot of the present
     /// state. O(1).
     pub fn set_e_status(&mut self, e: Id<ENode>, status: i32) {
@@ -378,7 +354,8 @@ impl<F: Application> System<F> {
     /// 3. The head of the active cf list gives the value through slot 94: `required_value` of an e node, or of a d
     ///    node ([`Self::public_variable_dimension_value`]). A failure with an active cf node gives the t status 0 and
     ///    `false`. An angle variable wraps the value (not ported). A free variable with no active cf node keeps the
-    ///    value of the present state.
+    ///    value of the present state. A dimension variable with no active cf node gets the value of its d node
+    ///    through the passive cf node +128, and keeps its value after a failure.
     /// 4. An incremental compute marks the node if |new − old| is more than the angular resolution (byte +552 is 0).
     /// 5. `set_value` ([`Self::public_variable_set_value`]), then `restore_graph`: `activate_transient_bonds` (0xb7d5d0,
     ///    [`Self::public_variable_activate_transient_bonds`]) makes the bonds of a d node active if its cf node is the
@@ -386,8 +363,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a dimension variable with no active cf node (the passive cf node of its d node, or `use_t_nodes`), and for
-    /// an angle variable (task K.6c).
+    /// For the variable of an r node with no active cf node (task B.2), and for an angle variable (task K.6c).
     pub fn public_variable_compute(&mut self, v: Id<GNode>, args: &ComputeArgs) -> bool {
         if self.s_status(v) != RESOLVED || self.g_nodes[v].root_number == -1 {
             return true;
@@ -421,9 +397,13 @@ impl<F: Application> System<F> {
             }
             // No active cf node and no d node: the cf node v4 is null, thus the value stays (v11 = v6, reading only).
             (None, None) => old,
-            (None, Some(_)) => panic!(
-                "the compute of a variable with a passive cf node of its d node (+128, 0xb7d2a0) comes with task K.6c"
-            ),
+            // No active cf node: v4 is the passive cf node of the d node (+128, the decompiled lines 31 to 36), and
+            // slot 94 of the d node gives the value. A failure with no active cf node keeps the value v20 of the
+            // present state (slot 92 fails before slot 94 writes the value) and gives no t status.
+            (None, Some(VNode::D(d))) => self.public_variable_dimension_value(v, d).unwrap_or(old),
+            (None, Some(VNode::R(_))) => {
+                panic!("the compute of the variable of an r node (0xb7d2a0) comes with task B.2")
+            }
         };
         if args.incremental && !crate::branch::jbe((value - old).abs(), self.globals.resolutions.angular) {
             self.mark_incremental(v);
@@ -566,9 +546,15 @@ impl<F: Application> System<F> {
     /// each dimension variable (`DCM2_d_node::activate`). O(e + t).
     ///
     /// `DCM2_e_node::initialise` (0x45bcf0): the dword +272 becomes 0, `DCM2_v_node::activate(1)`, each term becomes
-    /// active, then `DCM2_v_node::initialise`: the two stored statuses get the status of the present state, the three
-    /// statuses become 16 (`UNKNOWN`), and in the first solve iteration the previous public statuses get the status.
-    /// `set_rigid_flag(i_am_rigid())` is false for a linear equation.
+    /// active, then `DCM2_v_node::initialise` (0xb85c00): the two stored statuses get the status of the present
+    /// state, slot 29 (`DCM2_s_node::set_status(1, 0)`, 0x9d6660) writes the status 1 (`UNRESOLVED`) into the slot of
+    /// the state, and slot 33 (`copy_status_to_computing_slots`, 0x9d6590) copies it into the three slots. In the
+    /// first solve iteration the previous public statuses get the status. `set_rigid_flag(i_am_rigid())` is false for
+    /// a linear equation.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 544 (step 40): the two calls write the status 1 into the
+    /// equation 9 and the DISTANCE 7, and no resolve writes 11 after them. Thus the public status of the two is 3
+    /// (`D_OVER_DEFINED`).
     pub fn initialise_equations(&mut self, p: Id<Partition>) {
         let k = super::edit::status_slot(self.globals.apply_state.0);
         let iteration = self.solve_iteration;
@@ -579,7 +565,7 @@ impl<F: Application> System<F> {
                     term.passive = false;
                 }
                 node.stored_status = [node.s_status[k]; 2];
-                node.s_status = [16; 3];
+                node.s_status = [UNRESOLVED; 3];
                 if iteration == 1 {
                     node.previous_status = [node.status; 2];
                 }
@@ -868,10 +854,10 @@ mod tests {
     }
 
     /// A free variable 2 in two linear equations 4 (v − 3 = 0) and 7 (v − 4 = 0): the variable has two active cf
-    /// nodes, thus it does not resolve, and the original makes rows for a numeric solve (0xac8e20).
+    /// nodes, thus it does not resolve. The numeric subdiagram of the variable has n = 1 and m = 2, and its two
+    /// equation rows (0xac8e20) do not agree: the variable and the two equations get the public status 3.
     #[test]
-    #[should_panic(expected = "B.2")]
-    fn a_variable_in_two_equations_stops_with_task_b2() {
+    fn a_variable_in_two_equations_is_over_defined() {
         let mut s = system();
         s.app.equations.insert(4, (0, -3.0));
         s.app.equations.insert(7, (0, -4.0));
@@ -881,6 +867,7 @@ mod tests {
         let e7 = s.add_equation(AppPtr::from_addr(7)).expect("equation 7");
         s.add_term(AppPtr::from_addr(8), e7, v);
         s.re_evaluate(true, SolvingMode::StandardSolve);
+        assert_eq!((s.status_v(v), s.status_e(e4), s.status_e(e7)), (3, 3, 3));
     }
 
     #[test]

@@ -61,7 +61,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the localised modes 4 and 5, and for the drag states 4 and 7 (the seed list +2664, task K.5).
+    /// For the localised modes 4 and 5 (task K.5). The drag states 4 and 7 (a move) take the nodes of the model
+    /// changes (+2664) in place of the listed nodes.
     pub fn set_minimum_move_depths(&mut self, p: Id<Partition>, list: &[Id<GNode>]) -> bool {
         let mode = self.partitions[p].mode;
         assert!(
@@ -69,8 +70,37 @@ impl<F: Application> System<F> {
             "the depths of the localised modes 4 and 5 (set_depths, 0x63a110) come with task K.5"
         );
         let state = self.partitions[p].last_command;
-        let k = list.len();
-        if ((state - 3) & !2) == 0 {
+        let mut k = list.len();
+        if matches!(state, 4 | 7) {
+            // A move (the decompiled lines 97 thru 186): each node of the model changes, after an abort test with no
+            // reset, gets `set_depth(i + 1, node, null)` in the mode 0, and a `DCM2_depth_root_seed` in the list +2640
+            // (not kept). Then in the mode 0, each node gets the depth n + 1, n + 11 (a point or a line), n + 21 (a
+            // circle), or n + 31 (the bit set 0x7BFEFF8 of the types), with n the node count of the unknown list.
+            let nodes = self.partitions[p]
+                .model_changes
+                .as_ref()
+                .map(|c| c.nodes.clone())
+                .unwrap_or_default();
+            k = nodes.len();
+            for (i, &x) in (1..).zip(&nodes) {
+                if self.user_abort(false) {
+                    break;
+                }
+                self.set_depth(x, i, Some(x), None, 0);
+            }
+            let n = i32::try_from(nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown).len())
+                .expect("the node count fits in an int");
+            for &x in &nodes {
+                let kind = self.geometry(x).kind.0;
+                let bit = u32::try_from(kind).ok().filter(|&t| t <= 26).map(|t| 1_u32 << t);
+                self.g_nodes[x].depth = match bit {
+                    Some(b) if b & 0x7BF_EFF8 != 0 => n + 31,
+                    Some(b) if b & 3 != 0 => n + 11,
+                    Some(b) if b & 0x1004 != 0 => n + 21,
+                    _ => n + 1,
+                };
+            }
+        } else if ((state - 3) & !2) == 0 {
             let old = self.globals.apply_state;
             if self.partitions[p].global_data.fixed != 0 || self.globals.use_best_code {
                 self.globals.apply_state = view_state(ViewModelMode(0), old, false, 0);
@@ -84,10 +114,6 @@ impl<F: Application> System<F> {
             }
             self.globals.apply_state = old;
         } else {
-            assert!(
-                state != 4 && state != 7,
-                "the depth seeds of the drag state {state} (the list +2664 of set_depths, 0x63a110) come with task K.5"
-            );
             let n = i32::try_from(k).expect("the count of the listed nodes is an int");
             for (i, &x) in (1..).zip(list) {
                 if self.user_abort(false) {
