@@ -324,7 +324,7 @@ fn new_parameter(help: &mut HelpParameter, t: f64, globals: &BondGlobals) {
 ///
 /// The start parameter is `he.parameter(true)`. The point (slot 50 with `true`) goes into `hp′`, and
 /// [`ellipse_projected_point`] of `hp′.vector(true)` writes `he′` with `new_parameter`. The result is 1.
-fn ellipse_point_turning_point(
+pub(crate) fn ellipse_point_turning_point(
     ellipse: &BondGeometry,
     he: &HelpParameter,
     point: &BondGeometry,
@@ -338,6 +338,62 @@ fn ellipse_point_turning_point(
     let p = hp_out.vector(state, true);
     let (t, _) = ellipse_projected_point(p, t0, ellipse, he.unmapped, globals);
     new_parameter(he_out, t, globals);
+    true
+}
+
+/// `ellipse_tangent(g, t)` (0x43fc90, static) of an ellipse with no extension: (−A)·s + B·c, with (s, c) =
+/// `sincos(t)` and (A, B) of [`BondGeometry::ellipse_vectors`]. O(1).
+fn ellipse_tangent(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
+    let (s, c) = d3u::maths::sincos(t);
+    let (major, minor) = g.ellipse_vectors(ctx);
+    (-major) * s + minor * c
+}
+
+/// The case of a circle (the types 2 and 12) of `DCM2_ellipse_turning_point(e, he, c, hc, he′, hc′, null)` (0x446fb0)
+/// with an ellipse with no extension. The result is 1. O(k) in the iterations of the projection.
+///
+/// 1. [`ellipse_projected_point`] of the centre q of the circle (slot 53 with `true`), from the start parameter
+///    `he.parameter(true)` and with the byte `unmapped` of `he`, writes `he′` with `new_parameter`.
+/// 2. P = `he′.vector(true)` ([`help_parameter_point`]) and n = q − P. If L is more than |n| (the centre is on the
+///    ellipse), n = (T.y, −T.x) with T = [`ellipse_tangent`] at the parameter of P − (centre of the ellipse)
+///    ([`ellipse_parameter`]).
+/// 3. With u = `normalise(n)` and r the radius (slot 54): the near point q + r·u and the far point 2·q − (q + r·u).
+///    `hc′` gets the far point if `normalise(hc.vector(true) − q)·u` ≤ Lg (`comisd` with `jbe`, thus also for a NaN),
+///    else the near point.
+///
+/// # Panics
+///
+/// For the states 6 and 9 of [`help_parameter_point`], and for the panics of the projection.
+pub(crate) fn ellipse_circle_turning_point(
+    ellipse: &BondGeometry,
+    he: &HelpParameter,
+    circle: &BondGeometry,
+    hc: &HelpVector,
+    he_out: &mut HelpParameter,
+    hc_out: &mut HelpVector,
+    globals: &BondGlobals,
+) -> bool {
+    let ctx = &globals.view;
+    let state = ctx.state;
+    let t0 = he.parameter(state, true);
+    let q = circle.value(ctx);
+    let (t, _) = ellipse_projected_point(q, t0, ellipse, he.unmapped, globals);
+    new_parameter(he_out, t, globals);
+    let mut n = q - help_parameter_point(ellipse, he_out, ctx);
+    if globals.linear > n.length() {
+        let v = help_parameter_point(ellipse, he_out, ctx) - ellipse.ellipse_centre(ctx, true);
+        let tangent = ellipse_tangent(ellipse, ellipse_parameter(ellipse, v, globals), ctx);
+        n = Vec2::new(tangent.y, -tangent.x);
+    }
+    let u = n.normalised();
+    let near = q + u * circle.radius(ctx);
+    let far = q * 2.0 - near;
+    let side = (hc.vector(state, true) - q).normalised().dot(u);
+    hc_out.new_vector(if crate::branch::jbe(side, globals.accuracy) {
+        far
+    } else {
+        near
+    });
     true
 }
 

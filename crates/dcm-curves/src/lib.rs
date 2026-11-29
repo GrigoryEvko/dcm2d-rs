@@ -22,3 +22,5 @@
 //! The C interface sends a spline as `DCM_bs_data` and a conic as `DCM_conic_data`. The journal
 //! writers give the byte offsets of their fields, but not the types (`spec/types.json`, status
 //! "partial"). Thus the two structures stay opaque in `dcm_types::ffi`.
+
+pub mod poly_34;

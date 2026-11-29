@@ -225,7 +225,9 @@ pub struct ParametricDerivatives {
 }
 
 /// `DCM2_parametric_derivatives` (0x77c850, and its clone 0x76f260) of the curve data `DCM2_curve_data(g, t, true,
-/// side)` (0x2c0370) of a spline: P, P′, and P″ of [`BondGeometry::spline_evaluator`]. O(p²) in the degree.
+/// side)` (0x2c0370) of a spline or an ellipse: P, P′, and P″ of the evaluator (slot 61 with `true`,
+/// [`BondGeometry::spline_evaluator`] or [`BondGeometry::ellipse_evaluator`], which does not read the side). O(p²) in
+/// the degree.
 ///
 /// w = √(P′·P′) (`sqrtsd`, not `D3U_vec2::length`). If w < ε₁₀ (`cmpltsd` and `blendvpd`, thus a NaN stays), w is 1.0.
 /// Then T = P′/w and T′ = (P″ − (T·P″)·T)/w.
@@ -235,7 +237,16 @@ pub struct ParametricDerivatives {
 /// For the panics of [`BondGeometry::spline_evaluator`].
 #[must_use]
 pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: &BondGlobals) -> ParametricDerivatives {
-    let e = curve.spline_evaluator(&globals.view, t, true, side);
+    let e = if curve.kind == GeometryKind::ELLIPSE {
+        let d = curve.ellipse_evaluator(&globals.view, t, true);
+        CurveDerivatives {
+            point: d.point,
+            first: d.first,
+            second: d.second,
+        }
+    } else {
+        curve.spline_evaluator(&globals.view, t, true, side)
+    };
     let len = d3u::maths::sqrt(e.first.dot(e.first));
     let w = if len < globals.epsilon { 1.0 } else { len };
     let tangent = div(e.first, w);

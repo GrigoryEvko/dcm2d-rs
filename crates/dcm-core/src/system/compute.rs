@@ -797,15 +797,17 @@ impl<F: Application> System<F> {
     /// 4. `a_regenerated_parametric` of the partner gives `false` for a plain node, thus the code continues.
     /// 5. `transform_for_propagation_onto` writes `p`. If `p` is the identity to E and Lg (`am_i_identity`):
     ///    `false`.
-    /// 6. A point with a line partner: the correction of a COINCIDENT bond (`point_on_line_correction`, 0x2f9320 thru
+    /// 6. An ellipse partner with `k` = 2 and radii nearer than L (`comisd` with `ja`): a `p` that is not
+    ///    translation-only to E ([`Transform2d::am_i_translation_only`]) becomes the translation of `p`.
+    /// 7. A point with a line partner: the correction of a COINCIDENT bond (`point_on_line_correction`, 0x2f9320 thru
     ///    0x2f94cb). It moves the point along the line by 10·L when the transform does not move its projection.
-    /// 7. The symmetric axis: [`Self::symmetric_axis_propagation`] keeps only the part of the translation along the
+    /// 8. The symmetric axis: [`Self::symmetric_axis_propagation`] keeps only the part of the translation along the
     ///    axis of a symmetry of the node whose star partner is identical to the partner.
-    /// 8. The two offsets of `p` become 0.0, and the result is `true`.
+    /// 9. The two offsets of `p` become 0.0, and the result is `true`.
     ///
     /// # Panics
     ///
-    /// For a partner that is not a geometry (task B.4) and an ellipse partner with `k` = 2 (task B.3).
+    /// For a partner that is not a geometry (task B.4).
     pub fn support_propagation_transform(&self, h: Id<Bond>, p: &mut Transform2d, k: i32) -> bool {
         let d = &self.d_nodes[self.bonds[h].d_node];
         if matches!(d.kind.0, 1 | 4 | 5 | 63) {
@@ -828,7 +830,15 @@ impl<F: Application> System<F> {
             return false;
         }
         if self.geometry(partner).kind == GeometryKind::ELLIPSE && k == 2 {
-            not_ported("the ellipse case of support_propagation_transform", 0x2f_8f10, "B.3");
+            // 0x2f9284: an ellipse with radii nearer than L keeps only the translation of a transform that is not
+            // translation-only to E (`am_i_translation_only`, 0xb1a420).
+            let major = self.ellipse_major_radius(partner, true);
+            let minor = self.ellipse_minor_radius(partner, true);
+            if self.globals.resolutions.linear > (major - minor).abs()
+                && !p.am_i_translation_only(self.globals.resolutions.relative)
+            {
+                p.set_translation(p.translation());
+            }
         }
         if self.geometry(me).kind == GeometryKind::POINT && self.geometry(partner).kind == GeometryKind::LINE {
             self.point_on_line_correction(h, p);
