@@ -269,21 +269,36 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a d node with three or four geometries (the hx nodes, 0x61f070) that is not an EQUAL_DISTANCE, a PATTERNED,
-    /// or a 2D pattern d node: task B.4. For an EQUAL_DISTANCE, refer to `erase_equal_distance_hx_nodes`.
+    /// For a d node with three or four geometries (the hx nodes, 0x61f070) that is not an EQUAL_DISTANCE, a MIDPOINT,
+    /// a SYMMETRIC, a PATTERNED, or a 2D pattern d node: task B.4. For an EQUAL_DISTANCE, refer to
+    /// `erase_equal_distance_hx_nodes`. A MIDPOINT first leaves g3 (`erase_midpoint_links`), and a SYMMETRIC with its
+    /// star or its equal radii stops (task B.4). Then the hx node +304 takes the d node from its third geometry.
     pub(crate) fn erase_d_node(&mut self, d: Id<DNode>) {
-        let equal_distance = self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE;
+        let kind = self.d_nodes[d].kind;
+        let equal_distance = kind == ConstraintKind::EQUAL_DISTANCE;
+        let third_kind = matches!(kind, ConstraintKind::MIDPOINT | ConstraintKind::SYMMETRIC);
         assert!(
             equal_distance
                 || (self.d_nodes[d].extra[1].is_none()
                     && (self.d_nodes[d].extra[0].is_none()
+                        || third_kind
                         || self.patterned.contains_key(&d)
                         || self.patterned_2d_d(d).is_some())),
             "the erase of a d node with three or four geometries (the hx nodes, 0x61f070) comes with task B.4"
         );
         self.stop_at_equal_parameter_erase(d);
-        if equal_distance {
-            self.erase_equal_distance_hx_nodes(d);
+        match kind {
+            ConstraintKind::EQUAL_DISTANCE => self.erase_equal_distance_hx_nodes(d),
+            // `DCM2_midpoint_d_node::erase` (0x6e48c0) before the base erase.
+            ConstraintKind::MIDPOINT => self.erase_midpoint_links(d),
+            // `DCM2_symmetric_d_node::erase` (0x415110) writes null into +328 of the object at +344 before the base
+            // erase. Only `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +344, and its port stops by name
+            // before it writes.
+            ConstraintKind::SYMMETRIC => assert!(
+                self.d_nodes[d].star.is_none() && !self.symmetric_equal_radii.contains_key(&d),
+                "the erase of a SYMMETRIC d node with its star or its equal radii (0x415110) comes with task B.4"
+            ),
+            _ => {}
         }
         // `DCM2_patt2d_ext_d_node::erase` (slot 21, 0x7a5d00): the 2D pattern node loses the d node first.
         let patterned_2d = self.erase_patterned_2d_d(d);

@@ -341,15 +341,20 @@ impl<F: Application> System<F> {
     /// The COINCIDENT path of `gn_prune_identical` (0xa3f4e0, from 0xa3ffb3) with no t node for the outer bond `h` and
     /// the inner bond `k`: `true` for the prune (`LABEL_117`). O(1).
     ///
-    /// The two switches of the path read the geometry type of the owner of `h` (outer) and of the owner of `k`
-    /// (inner). Only the pair of an outer point (0) and an inner line (1) is measured: the case 0 of the switch goes to
-    /// `LABEL_188` and then to the prune.
+    /// The switch of the path (`LABEL_182`) reads the geometry type of the owner of `h` (outer) and of the owner of
+    /// `k` (inner). Measured: the pair of an outer point (0) and an inner line (1), which goes to `LABEL_188` and then
+    /// to the prune. The cases:
+    ///
+    /// - An outer point: an inner 1, 2, or 12 gives `true` (`LABEL_188`). An inner 3 thru 6 or 18 thru 21 gives
+    ///   `DCM2_st_same_coincident(h, pair of k)`. Each other inner type gives `false` (`LABEL_159`).
+    /// - An outer 1, 2, or 12: `true`.
+    /// - An outer 3 thru 6 or 18 thru 21: `DCM2_st_same_coincident(pair of h, k)` (`LABEL_148`).
+    /// - Each other outer type: `false`.
     ///
     /// # Panics
     ///
     /// For a d node with a fixed parameter (bit 5 of +296) or a parallel dependence (the paths of
-    /// `lock_help_points`, 0x856500), and for each pair of types other than (0, 1): the other cases of the two
-    /// switches and `DCM2_st_same_coincident` (0xa4bb90) are not measured (task B.5).
+    /// `lock_help_points`, 0x856500), and for `DCM2_st_same_coincident` (0xa4bb90): task B.5.
     fn identity_coincident_test(&self, h: Id<Bond>, k: Id<Bond>) -> bool {
         let (d, e) = (self.bonds[h].d_node, self.bonds[k].d_node);
         assert!(
@@ -363,11 +368,23 @@ impl<F: Application> System<F> {
         );
         let outer = self.geometry(self.bonds[h].g_node).kind.0;
         let inner = self.geometry(self.bonds[k].g_node).kind.0;
+        // The switch at LABEL_182 (decompiled lines 606 thru 627) and LABEL_156.
+        let same_coincident = match outer {
+            0 => match inner {
+                1 | 2 | 12 => return true,
+                3..=6 | 18..=21 => true,
+                _ => return false,
+            },
+            1 | 2 | 12 => return true,
+            3..=6 | 18..=21 => true,
+            _ => return false,
+        };
         assert!(
-            (outer, inner) == (0, 1),
-            "the COINCIDENT pair of the types {outer} and {inner} in gn_prune_identical (0xa3f4e0) comes with task B.5"
+            !same_coincident,
+            "DCM2_st_same_coincident (0xa4bb90) of the COINCIDENT pair of the types {outer} and {inner} in \
+             gn_prune_identical (0xa3f4e0) comes with task B.5"
         );
-        true
+        false
     }
 
     /// `DCM2_d_node::in_parallel_with_dependence(false)` (0x408ab0) of `d`: `false` if no end of `d` has the type 4,
@@ -610,11 +627,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the COINCIDENT pair of the types 1 and 0 in gn_prune_identical (0xa3f4e0)")]
-    fn a_line_root_stops_at_its_pair_that_is_not_measured() {
-        let (mut s, g, _) = shape();
+    fn a_line_root_prunes_through_its_line_pair() {
+        let (mut s, g, d) = shape();
         // [L2, L1, B, A] from the head: the root L2 reaches the identical A through the partner B. Its outer bond is
-        // at the line, which no scenario measured.
+        // at the line (the outer type 1), which gives the prune.
         let (unknown, temp) = (s.partitions[s.main].unknown, s.g_lists.insert(NodeList::new()));
         for list in [temp, unknown] {
             for &x in &g {
@@ -622,6 +638,10 @@ mod tests {
             }
         }
         s.prune_identical(s.main, false);
+        // Each line keeps one COINCIDENT to the identicals A and B, and the identity bond stays.
+        let pruned = d[..4].iter().filter(|&&x| passive(&s, x)).count();
+        assert_eq!(pruned, 2);
+        assert!(!passive(&s, d[4]));
     }
 
     #[test]
