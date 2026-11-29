@@ -551,9 +551,13 @@ impl<F: Application> System<F> {
     ///    transform that is not the identity (`DCM2_transform_2d::identity`, 0xb19d10, which is `am_i_identity(A, L)`)
     ///    gives the flags of `g_comp_rigid` without the bit 0.
     ///
+    /// 3. Else (the other modes): a transform that `rigid_transform_is_within_symmetry`
+    ///    ([`Self::rigid_transform_is_within_symmetry`]) accepts gives no flag, and each other transform gives the
+    ///    same flags.
+    ///
     /// # Panics
     ///
-    /// In the other modes: `rigid_transform_is_within_symmetry` (0x592190) comes with task K.5.
+    /// Where [`Self::rigid_transform_is_within_symmetry`] panics.
     pub fn set_g_comp(&mut self, changes: &mut ModelChanges, i: usize) {
         let g = changes.nodes[i];
         let kind = self.geometry(g).kind;
@@ -565,17 +569,51 @@ impl<F: Application> System<F> {
         }
         let p = self.partition_of(g);
         let propagate = (1..=3).contains(&self.partitions[p].mode);
-        if !propagate {
+        let within = if propagate {
+            t.am_i_identity(r.angular, r.linear)
+        } else {
+            self.rigid_transform_is_within_symmetry(g, &t)
+        };
+        if within {
+            return;
+        }
+        changes.flags[i] |= super::type_classes::GComp::of_kind(kind).rigid().0 & !1;
+    }
+
+    /// `DCM2_g_node::rigid_transform_is_within_symmetry(T)` (0x592190): a copy of the geometry (`DCM2_copy_geometry`)
+    /// gets T (`apply_transform(T, false)`) in the state of the g2 globals (the state 1 if it is 0,
+    /// `DCM2_apply_transforms`), and `DCM2_geometry::equivalent(copy, c, geometry, c)` with c = `g_comp_rigid` decides.
+    /// O(1).
+    ///
+    /// For the component 512 (a point or a circle), the result is L > length(p − q) of the two positions (slot 169,
+    /// `value(true)`).
+    ///
+    /// # Panics
+    ///
+    /// For the other components (the ray of a line, an ellipse): `DCM2_geometry::equivalent` (0x5cab40) comes with task
+    /// K.5.
+    pub fn rigid_transform_is_within_symmetry(&self, g: Id<GNode>, t: &Transform2d) -> bool {
+        let comp = super::type_classes::GComp::of_kind(self.geometry(g).kind).rigid();
+        if comp.0 != 512 {
             not_ported(
-                "DCM2_g_node::rigid_transform_is_within_symmetry in set_g_comp",
+                &format!(
+                    "DCM2_geometry::equivalent of the component {} in rigid_transform_is_within_symmetry",
+                    comp.0
+                ),
                 0x59_2190,
                 "K.5",
             );
         }
-        if t.am_i_identity(r.angular, r.linear) {
-            return;
+        let mut view = self.bond_globals().view;
+        if view.state.0 == 0 {
+            view.state = ApplyState(1);
         }
-        changes.flags[i] |= super::type_classes::GComp::of_kind(kind).rigid().0 & !1;
+        let geometry = self.bond_geometry(g);
+        let mut copy = geometry;
+        copy.copy = true;
+        copy.apply_transform(t, &view);
+        let (p, q) = (copy.value(&view), geometry.value(&view));
+        self.globals.resolutions.linear > (p - q).length()
     }
 
     /// `true` if `DCM2_temp_move_transforms::apply_to(g)` (0x6ff650) of a type class with the byte +2537 clear changes
@@ -853,6 +891,29 @@ mod tests {
         // The free group has no unmovable node: its soft reference has the moved point as its constraint.
         assert!(s.partitions[p].soft_references.iter().all(|sr| sr.node == g1));
         assert_eq!(s.last_result, dcm_types::enums::EvaluationType::FullEval);
+    }
+
+    #[test]
+    fn a_rotation_about_the_centre_of_a_circle_is_within_its_symmetry() {
+        let (mut s, [g1, _, c]) = system();
+        s.globals.apply_state = ApplyState(1);
+        let mut rotation = Transform2d::IDENTITY;
+        rotation.set_rotation_about(d3u::geom::Vec2::new(5.0, 0.0), 1.0, 0.0, 1.0e-12);
+        assert!(s.rigid_transform_is_within_symmetry(c, &rotation));
+        let mut t = Transform2d::IDENTITY;
+        t.tx = 0.25;
+        assert!(!s.rigid_transform_is_within_symmetry(g1, &t));
+        // In the mode 0 a rotation of the circle gives no flag, and a translation of the point gives 512.
+        let main = s.main;
+        s.set_solving_mode(main, 0);
+        let mut changes = ModelChanges {
+            nodes: vec![c, g1],
+            transforms: vec![rotation, t],
+            flags: vec![0, 0],
+        };
+        s.set_g_comp(&mut changes, 0);
+        s.set_g_comp(&mut changes, 1);
+        assert_eq!(changes.flags, vec![0, 512]);
     }
 
     #[test]
