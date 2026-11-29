@@ -22,14 +22,16 @@ impl<F: Application> System<F> {
     /// 1. The type of `p1` (+208 → +24) is not 12 or 2 (a circle): `None` (0x9467e2).
     /// 2. The type of `p2` is not 12 or 2: `None` (0x94680a).
     /// 3. The type of `g1` is not 0 (a point): `None` (0x946826).
+    /// 4. The identity class (+144) of `g2` is 0 or less, or the identity class of `g1` is a different class: `None`
+    ///    (decompiled lines 92 thru 96).
     ///
     /// Measured with `gdb` in `x2_comsol_circles`: the six calls with two circle partners (two from the root, four
     /// from the compute) have `g1 == g2`, a line, thus the result is null at step 3.
     ///
     /// # Panics
     ///
-    /// For a point with two circle partners (0x94682b): the tests of the identity classes (+144), `can_be_inverted`,
-    /// options 1038100 and 10510, and the paths of `point_class` and `concentric_point` (task G.7).
+    /// For a point with two circle partners in one identity class: `can_be_inverted` (0x5bbb40, which can call the
+    /// application), options 1038100 and 10510, and the paths of `point_class` and `concentric_point` (task G.7).
     pub(in crate::system) fn common_line_for_pp_pp_translate(
         &self,
         g1: Id<GNode>,
@@ -44,7 +46,10 @@ impl<F: Application> System<F> {
         if !circle(p1) || !circle(p2) || self.geometry(g1).kind != GeometryKind::POINT {
             return None;
         }
-        let _ = g2;
+        let class = self.g_nodes[g2].identity_class;
+        if class <= 0 || self.g_nodes[g1].identity_class != class {
+            return None;
+        }
         not_ported(
             "the common line of a point with two circle partners in common_line_for_pp_pp_translate (0x94682b)",
             0x94_6750,
@@ -95,13 +100,29 @@ mod tests {
     }
 
     #[test]
+    fn two_points_of_different_identity_classes_have_no_common_line() {
+        let (mut s, g) = nodes(&[
+            Shape::Point([0.0, 1.0]),
+            Shape::Circle([0.0, 0.0], 1.0),
+            Shape::Circle([3.0, 0.0], 1.0),
+            Shape::Point([0.0, 2.0]),
+        ]);
+        // The class 0 of the second point gives null, and so does a different class of the first point.
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]), None);
+        s.g_nodes[g[3]].identity_class = 2;
+        s.g_nodes[g[0]].identity_class = 1;
+        assert_eq!(s.common_line_for_pp_pp_translate(g[0], g[3], g[1], g[2]), None);
+    }
+
+    #[test]
     #[should_panic(expected = "common_line_for_pp_pp_translate (0x94682b) (0x946750) comes with task G.7")]
-    fn a_point_with_two_circle_partners_stops() {
-        let (s, g) = nodes(&[
+    fn a_point_with_two_circle_partners_in_one_identity_class_stops() {
+        let (mut s, g) = nodes(&[
             Shape::Point([0.0, 1.0]),
             Shape::Circle([0.0, 0.0], 1.0),
             Shape::Circle([3.0, 0.0], 1.0),
         ]);
+        s.g_nodes[g[0]].identity_class = 1;
         let _ = s.common_line_for_pp_pp_translate(g[0], g[0], g[1], g[2]);
     }
 }
