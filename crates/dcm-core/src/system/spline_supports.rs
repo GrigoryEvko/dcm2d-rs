@@ -321,19 +321,25 @@ impl<F: Application> System<F> {
     ///
     /// A consistent T (0xb63f90) that is the identity (`am_i_identity(a, d)`) gives 0. Else the rotation of T
     /// (`DCM2_transform_2d::rotation(a)`, 0xb1a6d0: `atan2(s, c)`, or 0.0 if a is more than |s| and |c|) is a rotation
-    /// if a is not more than its absolute value (`comisd` with `jbe`, thus a NaN is a rotation). A rotation with the
-    /// scale kind 0 gives 0x18000 if [`Self::check_if_has_translation`] with `a2` false gives `true`, else 0x8000
-    /// (0x18000 plus the word 0xFFFF0000, `-!v22` with `LOWORD` 0, at the decompiled label 54).
+    /// if a is not more than its absolute value (`comisd` with `jbe`, thus a NaN is a rotation).
+    ///
+    /// - The scale kind 0, or slot 17 of the scale (`is_identity(a)`, 0xb64194) `true`: no rotation gives 0x10000. A
+    ///   rotation gives 0x18000 if [`Self::check_if_has_translation`] with `a2` false gives `true`, else 0x8000
+    ///   (0x18000 plus the word 0xFFFF0000, `-!v22` with `LOWORD` 0, at the decompiled label 54).
+    /// - Else `check_if_has_translation(T, true, rotation)`, then the bits: 0x20000 if |λ1 − 1| is more than a (slot
+    ///   28), 0x200000 for the kind 2 if |λ2 − 1| is more than a (slot 29), 0x40000 for a rotation, and 0x80000 for a
+    ///   translation.
     ///
     /// `gdb` measured the generated CAD model of the seed 11651 (the second `re_evaluate`): four consistent transforms
     /// with the scale kind 0 and the rotations −0.00039468386621347416 and 0.0010615600983615661, with the results
-    /// 0x18000 and 0x8000.
+    /// 0x18000 and 0x8000. The CAD seeds 6504 and 6929 give the result 0x10000 for the kind 0 and a rotation of about
+    /// 3e-16.
     ///
     /// # Panics
     ///
     /// For a geometry that is not a point, for fewer than two points far apart (0xb64140), for a transform from two
-    /// points that fails (0xb64109), and for a consistent transform with no rotation or with a scale kind that is not
-    /// 0 (the scale tests of 0xb63fd1 and 0xb64188): task B.3.
+    /// points that fails (0xb64109), and for a scale that is not the identity (the scaled path of
+    /// `check_if_has_translation`): task B.3.
     pub fn calculate_regenerated(&mut self, calc: &RegeneratedCalc) -> i32 {
         for &g in &calc.dependees {
             assert!(
@@ -358,20 +364,46 @@ impl<F: Application> System<F> {
         } else {
             d3u::maths::atan2(t.s, t.c)
         };
-        assert!(
-            crate::branch::jbe(calc.a, rotation.abs()),
-            "calculate_regenerated (0xb63fd1) of a consistent transform with no rotation comes with task B.3"
-        );
-        assert!(
-            t.scale.kind() == 0,
-            "calculate_regenerated (0xb64188) of a consistent transform with the scale kind {} comes with task B.3",
+        // `comisd a, |rotation|` with `jbe` (0xb63fcb): a NaN rotation is a rotation.
+        let rotated = crate::branch::jbe(calc.a, rotation.abs());
+        // Slot 17 (+136) of the scale with a: the identity scale (kind 0) does not call it.
+        if t.scale.kind() == 0 || t.scale.is_identity(calc.a) {
+            if !rotated {
+                return 0x1_0000;
+            }
+            return if self.check_if_has_translation(&t, calc) {
+                0x1_8000
+            } else {
+                0x8000
+            };
+        }
+        let has_translation = self.check_if_has_scaled_translation(&t, calc, rotated);
+        let mut bits = i32::from((t.scale.lambda1() - 1.0).abs() > calc.a) << 17;
+        if t.scale.kind() == 2 && (t.scale.lambda2() - 1.0).abs() > calc.a {
+            bits |= 0x20_0000;
+        }
+        if rotated {
+            bits |= 0x4_0000;
+        }
+        if has_translation {
+            bits |= 0x8_0000;
+        }
+        bits
+    }
+
+    /// `DCM2_underdef_g_status_calc::check_if_has_translation(T, true, rotated)` (0xb635d0) of a transform with a
+    /// scale that is not the identity.
+    ///
+    /// # Panics
+    ///
+    /// Always: the path with `a2` true (the centre of a scaled rotation, 0xb63615 thru 0xb6380d) comes with task B.3.
+    fn check_if_has_scaled_translation(&self, t: &Transform2d, calc: &RegeneratedCalc, rotated: bool) -> bool {
+        let _ = (self, calc);
+        panic!(
+            "check_if_has_translation (0xb635d0) of a transform with the scale kind {} (a2 true, a3 {rotated}) comes \
+             with task B.3",
             t.scale.kind()
         );
-        if self.check_if_has_translation(&t, calc) {
-            0x1_8000
-        } else {
-            0x8000
-        }
     }
 
     /// `DCM2_underdef_g_status_calc::check_if_has_translation(T, false, true)` (0xb635d0) of a geometry vector of
