@@ -806,69 +806,21 @@ impl<F: Application> System<F> {
         t
     }
 
-    /// `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0), the switch on the type of `a` (an unsigned
-    /// compare with 12). O(1).
-    ///
-    /// - A point, a circle, or a fixed radius circle: with p the base point of the axis (slot 51), u its direction
-    ///   (slot 52 with `(true, true)`), and the positions of `a` and `b` (slot 169, in this sequence): `L + L > |(b −
-    ///   p) * u + (a − p) * u|` (the cross products, `comisd` with `seta`).
-    /// - A line: [`crate::system::rigid_star::geometries_centre_symmetric_lines`].
-    /// - An ellipse: with the centres of `b` and `a` (slot 55, in this sequence): `L + L > |r − c(b)|` with r the
-    ///   reflection of the centre of `a`.
-    /// - The types 5 and 6: `true`. Each other type: `false`.
+    /// `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0) of the geometries of three nodes:
+    /// [`crate::system::rigid_star::geometries_centre_symmetric`]. O(1).
     fn ctf_geometries_centre_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
         let view = self.bond_globals().view;
-        let linear = self.globals.resolutions.linear;
         let (ga, gb, gx) = (self.bond_geometry(a), self.bond_geometry(b), self.bond_geometry(axis));
-        match self.geometry(a).kind.0 {
-            0 | 2 | 12 => {
-                let p = gx.line_base_point(&view);
-                let u = gx.line_direction(&view, true, true);
-                let first = (ga.value(&view) - p).cross(u);
-                let second = (gb.value(&view) - p).cross(u);
-                linear + linear > (second + first).abs()
-            }
-            1 => crate::system::rigid_star::geometries_centre_symmetric_lines(&ga, &gb, &gx, linear, &view),
-            3 => {
-                let cb = ellipse_centre(&gb, &view);
-                let reflected = gm_reflect(ellipse_centre(&ga, &view), &gx, &view);
-                linear + linear > (reflected - cb).length().abs()
-            }
-            5 | 6 => true,
-            _ => false,
-        }
+        crate::system::rigid_star::geometries_centre_symmetric(&ga, &gb, &gx, self.globals.resolutions.linear, &view)
     }
 
-    /// `DCM2_geometries_angle_symmetric(a, b, axis, A)` (0x5c17a0), with the bit of the type of `a` (an unsigned
-    /// compare with 12). The direction u of the axis (slot 172 with `(1, 1)`) is the first read. O(1).
-    ///
-    /// - A point, a circle, or a fixed radius circle (the mask 0x1005): with the positions of `b` and `a` (slot 169, in
-    ///   this sequence) and v = a − b: `true` if the accuracy (g2 globals +88) is more than |v| (`comisd` with `ja`).
-    ///   Else `A > |(v / |v|) % u|` (the scalar product, a division of each component).
-    /// - The types 5 and 6 (the mask 0x60): `true`.
-    /// - A line or an ellipse (the mask 0xA): [`crate::system::rigid_star::geometries_angle_symmetric_lines`].
-    /// - Each other type: `false`.
+    /// `DCM2_geometries_angle_symmetric(a, b, axis, A)` (0x5c17a0) of the geometries of three nodes:
+    /// [`crate::system::rigid_star::geometries_angle_symmetric`]. O(1).
     fn ctf_geometries_angle_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
         let globals = self.bond_globals();
-        let view = globals.view;
-        let angular = self.globals.resolutions.angular;
         let (ga, gb, gx) = (self.bond_geometry(a), self.bond_geometry(b), self.bond_geometry(axis));
-        match u32::try_from(self.geometry(a).kind.0).unwrap_or(u32::MAX) {
-            0 | 2 | 12 => {
-                let u = gx.direction(&view);
-                let vb = gb.value(&view);
-                let v = ga.value(&view) - vb;
-                let length = v.length();
-                if globals.accuracy > length {
-                    return true;
-                }
-                let unit = Vec2::new(v.x / length, v.y / length);
-                angular > unit.dot(u).abs()
-            }
-            5 | 6 => true,
-            1 | 3 => crate::system::rigid_star::geometries_angle_symmetric_lines(&ga, &gb, &gx, angular, &view),
-            _ => false,
-        }
+        let angular = self.globals.resolutions.angular;
+        crate::system::rigid_star::geometries_angle_symmetric(&ga, &gb, &gx, angular, globals.accuracy, &globals.view)
     }
 
     /// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0) of two ellipses, which `analyse_axis_symmetry` calls
@@ -928,11 +880,6 @@ impl<F: Application> System<F> {
         }
         t
     }
-}
-
-/// The centre of an ellipse in the present view: geometry slot 55 (`ellipse_centre(true)`). O(1).
-fn ellipse_centre(g: &BondGeometry, view: &ViewContext) -> Vec2 {
-    g.ellipse_centre(view, true)
 }
 
 /// `t_make_axis_angle_sym_ll(axis, a, b, root, 0, T)` (0xadb1a0): T turns the axis onto the bisector of the lines `a`

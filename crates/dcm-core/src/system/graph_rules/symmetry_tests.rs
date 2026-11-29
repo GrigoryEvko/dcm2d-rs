@@ -13,7 +13,8 @@
 //! Measured with `gdb` in `x2_comsol_mirror` (step 735, the abort 2846, the two pairs of `DCM2_symmetry_diamonds`):
 //! `symmetric` of two points with different identity classes walks the SYMMETRY bonds of the first point and finds
 //! none. `is_centre_on_line` runs one time for each point (no walk through a CONCENTRIC property), and
-//! `symmetry_bond` runs one time (no walk through an identity). Each result is 0. A probe of each branch in the port
+//! `symmetry_bond` runs one time (no walk through an identity). Each result is 0. `symmetry_bond` has a full port. A
+//! probe of each branch in the port
 //! (all scenarios of `tests/port.rs`) sees only these branches and the handler branch of `class_number` (two times in
 //! `b4_comsol` and in `j1_b4_journal`, from reading, with the agreement of each callback).
 //!
@@ -194,31 +195,60 @@ impl<F: Application> System<F> {
         })
     }
 
-    /// `DCM2_g_node::symmetric_with(b, axis)` (0xade860) of `g`: `symmetry_bond(b, axis, null)` (0xade560) is not
-    /// null. O(b) in the active bonds of `g`.
+    /// `DCM2_g_node::symmetric_with(b, axis)` (0xade860) of `g`: `symmetry_bond(b, axis, null)` (0xade560,
+    /// [`Self::symmetry_bond`]) is not null. O(n + b) in the identicals of `g`.
     ///
-    /// The measured path: the identity class (+144) of `g` is not the class of `b` or of `axis`, and the first
-    /// (active count) bonds of `g` have no SYMMETRY d node and no identity (bit 0 of d +296). The result is 0.
-    ///
-    /// # Panics
-    ///
-    /// For the other branches (task B.4): the class of `g` (more than 0) in the class of `b` or of `axis`, a SYMMETRY
-    /// bond (its star partner and its axis decide), and an identity bond (a recursive call on the other node).
+    /// The measured path (`x2_comsol_mirror`): the identity class (+144) of `g` is not the class of `b` or of `axis`,
+    /// and the first (active count) bonds of `g` have no SYMMETRY d node and no identity (bit 0 of d +296). The result
+    /// is 0.
     pub(crate) fn symmetric_with(&self, g: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
+        self.symmetry_bond(g, b, axis, None).is_some()
+    }
+
+    /// `DCM2_g_node::symmetry_bond(b, axis, from)` (0xade560) of `g`: the SYMMETRY d node that makes `g` symmetric to
+    /// `b` about `axis`, or `None`. O(n + b) in the identicals of `g`.
+    ///
+    /// 1. If the identity class (+144) of `g` is more than 0 and is the class of `b` or of `axis`, the result is null.
+    /// 2. Each of the first (active count, +16) bonds of the list +168 of `g`, from the head: a SYMMETRY (the type 40)
+    ///    whose star partner has the class of `b` and whose axis (slot 287) has the class of `axis` (each more than
+    ///    0) is the result. Else a bond whose d node is not `from` and is an identity (bit 0 of +296) goes onto a
+    ///    stack.
+    /// 3. Each bond of the stack, the last push first: the function on the other node of the bond, with its d node as
+    ///    `from`. The first result that is not null is the result.
+    ///
+    /// The walk has no flag: only `from` stops a walk back through the same identity.
+    pub(crate) fn symmetry_bond(
+        &self,
+        g: Id<GNode>,
+        b: Id<GNode>,
+        axis: Id<GNode>,
+        from: Option<Id<DNode>>,
+    ) -> Option<Id<DNode>> {
         let class = |n: Id<GNode>| self.g_nodes[n].identity_class;
-        assert!(
-            class(g) <= 0 || (class(b) != class(g) && class(axis) != class(g)),
-            "symmetry_bond (0xade560) of a node in the identity class of its partner or of the axis comes with task B.4"
-        );
-        let walked = self.active_bonds(g).into_iter().any(|h| {
+        let c = class(g);
+        if c > 0 && (class(b) == c || class(axis) == c) {
+            return None;
+        }
+        let mut stack = Vec::new();
+        for h in self.active_bonds(g) {
             let d = self.bonds[h].d_node;
-            self.d_nodes[d].kind == ConstraintKind::SYMMETRY || self.d_nodes[d].flags & D_IDENTITY != 0
-        });
-        assert!(
-            !walked,
-            "the SYMMETRY and identity bonds of symmetry_bond (0xade560) come with task B.4"
-        );
-        false
+            if self.d_nodes[d].kind == ConstraintKind::SYMMETRY {
+                let partner = class(self.star_partner(h));
+                if partner > 0 && partner == class(b) {
+                    let d_axis = self.symmetry_axis(d).expect("a SYMMETRY d node has an axis (slot 287)");
+                    if class(d_axis) > 0 && class(d_axis) == class(axis) {
+                        return Some(d);
+                    }
+                }
+            }
+            if Some(d) != from && self.d_nodes[d].flags & D_IDENTITY != 0 {
+                stack.push(h);
+            }
+        }
+        stack
+            .iter()
+            .rev()
+            .find_map(|&h| self.symmetry_bond(self.other_node(h), b, axis, Some(self.bonds[h].d_node)))
     }
 
     /// `DCM2_d_node::class_number()` (0x40b820): the class (+544) of the equal size of the helper object (+288), or 0
@@ -296,10 +326,39 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the SYMMETRY and identity bonds of symmetry_bond (0xade560)")]
-    fn the_symmetry_bond_of_a_point_stops_symmetric_with() {
-        let (s, g, ..) = symmetric_points();
-        s.symmetric_with(g[0], g[1], g[2]);
+    fn the_symmetry_bond_of_a_point_makes_it_symmetric_with_its_partner() {
+        let (mut s, g, ..) = symmetric_points();
+        assert!(s.symmetric_with(g[0], g[1], g[2]));
+        assert!(!s.symmetric_with(g[0], g[3], g[2]), "a node that is not the partner");
+        assert!(!s.symmetric_with(g[0], g[1], g[3]), "an axis of another class");
+        // A node in the class of the axis is never symmetric.
+        s.g_nodes[g[2]].identity_class = s.g_nodes[g[0]].identity_class;
+        assert!(!s.symmetric_with(g[0], g[1], g[2]));
+    }
+
+    /// The point 5 has a COINCIDENT to the point 1, which has the SYMMETRY bond. The walk goes through the identity.
+    #[test]
+    fn symmetry_bond_walks_through_an_identity() {
+        let (mut s, g, ..) = symmetric_points();
+        s.app.shapes.insert(5, Shape::Point([0.5, 1.0]));
+        s.app.dimensions.insert(12, (DType::Coincident, 0.0));
+        let p5 = s.add_g(AppPtr::from_addr(5)).unwrap();
+        let c = s.add_d(AppPtr::from_addr(12), p5, g[0]).expect("a COINCIDENT");
+        s.activate(c);
+        s.g_nodes[p5].identity_class = 5;
+        s.d_nodes[c].flags |= super::D_IDENTITY;
+        assert!(s.symmetric_with(p5, g[1], g[2]));
+        s.d_nodes[c].flags &= !super::D_IDENTITY;
+        assert!(
+            !s.symmetric_with(p5, g[1], g[2]),
+            "a COINCIDENT that is not an identity"
+        );
+        s.d_nodes[c].flags |= super::D_IDENTITY;
+        assert_eq!(
+            s.symmetry_bond(p5, g[1], g[2], Some(c)),
+            None,
+            "the walk does not go back through `from`"
+        );
     }
 
     #[test]
