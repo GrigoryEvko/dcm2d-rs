@@ -715,7 +715,9 @@ impl<F: Application> System<F> {
     }
 
     /// The common part of `equivalent_supports` (0x924960, decompiled lines 65 to 150) for a util with two bonds: the
-    /// partners of the two bonds are equivalent. O(1).
+    /// partners of the two bonds are equivalent. O(1). Two MIDSTAR_CEN bonds go to `DCM2_midpt_star::equivalent`
+    /// ([`Self::midpoint_stars_equivalent`]), and a DISTANCE with a MIDSTAR_CEN to
+    /// [`Self::line_equivalent_to_midpoint_star`]. The other pairs with an effective type that is not 0 give `false`.
     pub(super) fn equivalent_support_pair(&self, u: &ResolvingUtil) -> bool {
         let [.., h1, h0] = u.bonds[..] else {
             return false;
@@ -726,10 +728,12 @@ impl<F: Application> System<F> {
             self.d_effective_type(self.bonds[h1].d_node).0,
         );
         if e0 | e1 != 0 {
-            if e0 == 48 || e1 == 48 {
-                not_in_slice("equivalent_supports of a midpoint star", 0x92_4960, "B.4");
-            }
-            return false;
+            return match (e0, e1) {
+                (48, 48) => self.midpoint_stars_equivalent(s0, s1),
+                (0, 48) => self.line_equivalent_to_midpoint_star(s0, s1),
+                (48, 0) => self.line_equivalent_to_midpoint_star(s1, s0),
+                _ => false,
+            };
         }
         // Slot 325 gives no node for the slice. `shares_offset_tree` gives false with no offset tree.
         self.equivalent(s0, s1)
@@ -1553,15 +1557,29 @@ impl<F: Application> System<F> {
     /// unmovable supports that it is constrained to must be more than 1. If it is not, the result is 2. If each
     /// count is more than 1, the result is 1.
     ///
-    /// # Panics
-    ///
-    /// If a support is not unmovable: `DCM2_g_node::constrained_to` (0x5f3fd0) is not ported for this path (task
-    /// B.4).
+    /// The count of a support a reads each other support b (not null, not a, and unmovable) in the sequence s1, s2, t1,
+    /// t2, and adds 1 if `constrained_to(a, b, false)` (0x5e7860, [`Self::constrained_to_one_way`]) gives a d node
+    /// (`cmp rax, 1` with `sbb` at 0x917174). O(s·(n + b) log n) in the four supports and their resolvable sets.
     pub(super) fn level_type_48(&self, supports: [Option<Id<GNode>>; 4]) -> i32 {
+        let fixed = supports.map(|n| n.is_some_and(|n| self.unmovable(n)));
         if supports.iter().flatten().all(|&n| self.unmovable(n)) {
             return 1;
         }
-        not_in_slice("constrained_to in the type-48 test of resolve_level", 0x91_64ab, "B.4")
+        for (i, a) in supports.iter().enumerate() {
+            let Some(a) = *a else { continue };
+            if fixed[i] {
+                continue;
+            }
+            let count = supports
+                .iter()
+                .zip(fixed)
+                .filter(|&(b, f)| f && b.is_some_and(|b| b != a && self.constrained_to_one_way(a, b).is_some()))
+                .count();
+            if count <= 1 {
+                return 2;
+            }
+        }
+        1
     }
 
     /// L443 of `resolve_level` (0x91671b, notes section 114.3).

@@ -212,6 +212,43 @@ impl<F: Application> System<F> {
         false
     }
 
+    /// `DCM2_midpt_star::equivalent(b)` (0x6e5730) of the midpoint star `a`: the ends of the two stars are equivalent
+    /// (`DCM2_g_node::equivalent`), in the same sequence or crossed. O(1).
+    ///
+    /// With A1 and O1 the ends of `a` (`gact_node` and `goth_node`), and A2 and O2 the ends of `b`: `false` unless A1
+    /// is a line. Then `true` if E(A1, A2) and E(O1, O2), or E(A1, O2) and E(O1, A2).
+    pub(crate) fn midpoint_stars_equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        let (a1, a2) = (self.gact_node(a), self.gact_node(b));
+        if self.geometry(a1).kind != GeometryKind::LINE {
+            return false;
+        }
+        let (o1, o2) = (self.goth_node(a), self.goth_node(b));
+        (self.equivalent(a1, a2) && self.equivalent(o1, o2)) || (self.equivalent(a1, o2) && self.equivalent(o1, a2))
+    }
+
+    /// The support pair of `equivalent_supports` (0x924960, decompiled lines 86 thru 135) with a DISTANCE (the
+    /// effective type 0) to `line` and a MIDSTAR_CEN (48) to the midpoint star `star`. O(b) in the COINCIDENT bonds
+    /// of the ends of the star.
+    ///
+    /// 1. `false` unless `line` is a line.
+    /// 2. If the first end A of the star is a line: `parallel(A, line)` and `parallel(O, line)` (0x48d0b0,
+    ///    [`Self::g_parallel`]), with O the second end.
+    /// 3. Else `false` unless A is a point. Then `true` if `line_through_points(A, O, null, null, true)` gives a line
+    ///    L and `perpendicular(L, line)` (0x48d0d0) is `true`.
+    pub(crate) fn line_equivalent_to_midpoint_star(&self, line: Id<GNode>, star: Id<GNode>) -> bool {
+        if self.geometry(line).kind != GeometryKind::LINE {
+            return false;
+        }
+        let (a, o) = (self.gact_node(star), self.goth_node(star));
+        match self.geometry(a).kind {
+            GeometryKind::LINE => self.g_parallel(a, line) && self.g_parallel(o, line),
+            GeometryKind::POINT => self
+                .line_through_points(a, o)
+                .is_some_and(|l| self.perpendicular(l, line)),
+            _ => false,
+        }
+    }
+
     /// `DCM2_midpoint_d_node::replace_star()` (0x6e6610) of the MIDPOINT d node `d`: the change of its star into a
     /// SYMMETRIC d node about a new axis line. Refer to the module doc for the measured steps.
     ///
@@ -280,13 +317,34 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "equivalent_supports of a midpoint star (0x924960)")]
-    fn a_centre_with_two_active_bonds_asks_slot_165_of_the_centre() {
+    fn a_centre_with_two_active_bonds_and_a_resolvable_code_keeps_the_star() {
         let (mut s, g, d) = midpoint_with_star();
         let p = s.partition_of_d(d);
         let distance = s.add_d(AppPtr::from_addr(11), g[2], g[3]).expect("a distance");
         s.activate(distance);
-        let _ = s.replace_midpoints_with_symmetry(p);
+        let star = s.d_nodes[d].star;
+        assert_ne!(s.resolvable(g[2], true, true).0, 0, "slot 165 of the centre");
+        assert!(!s.replace_midpoints_with_symmetry(p), "the bias test keeps the star");
+        assert_eq!(s.d_nodes[d].star, star);
+    }
+
+    #[test]
+    fn two_midpoint_stars_of_equivalent_lines_are_equivalent_in_each_sequence() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, Shape::Line([0.0, 1.0], [1.0, 0.0]));
+        s.app.shapes.insert(2, Shape::Line([0.0, 3.0], [1.0, 0.0]));
+        s.app.shapes.insert(3, Shape::Point([0.0, 2.0]));
+        s.app.dimensions.insert(10, (DType::Midpoint, 0.0));
+        s.app.dimensions.insert(11, (DType::Midpoint, 0.0));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d1 = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a midpoint");
+        let d2 = s.add_d3(AppPtr::from_addr(11), g[1], g[0], g[2]).expect("a midpoint");
+        s.prepare_midpoint_for_resolve(d1, true);
+        s.prepare_midpoint_for_resolve(d2, true);
+        let (a, b) = (s.d_nodes[d1].star.unwrap(), s.d_nodes[d2].star.unwrap());
+        assert!(s.midpoint_stars_equivalent(a, a));
+        assert!(s.midpoint_stars_equivalent(a, b), "the crossed sequence");
+        assert!(!s.line_equivalent_to_midpoint_star(a, a), "a star is not a line");
     }
 
     #[test]
