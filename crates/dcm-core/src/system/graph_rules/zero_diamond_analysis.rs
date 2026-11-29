@@ -999,8 +999,8 @@ impl<F: Application> System<F> {
     ///    the result is `false`, and the type is `(inserted != 1) + 1`.
     /// 6. Without `v19`: `v203` rejects the diamond. Else the type is `(inserted != 1) + 1` for an `inserted` that is
     ///    not 0, and `(type != 2) + 1` for a type that is not 0.
-    /// 7. `inconsistent_effectively_fixed` of the four nodes gives `false` in the port (refer to
-    ///    `zero_triangle_fixed_infos`), thus the result is `true`.
+    /// 7. The result is `true` if `inconsistent_effectively_fixed` (0x5e59d0) of `a5`, `a6`, `a7`, and `a8` is `false`
+    ///    (decompiled lines 1746 thru 1752).
     ///
     /// # Panics
     ///
@@ -1073,7 +1073,9 @@ impl<F: Application> System<F> {
             }
         }
         analysis.kind = st.v48;
-        analysis.result = true;
+        analysis.result = ![a5, a6, a7, a8]
+            .into_iter()
+            .any(|g| self.inconsistent_effectively_fixed(g));
     }
 
     /// The value reads of step 2 of [`Self::analyse_diamond_tail`] (decompiled lines 1635 thru 1670) for the fixed

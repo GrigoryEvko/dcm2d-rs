@@ -36,6 +36,7 @@ pub mod drag_trans_only;
 pub mod dynamic_root;
 pub mod e_node;
 pub mod edit;
+pub mod effectively_fixed;
 pub mod ellipse;
 pub mod enquiries;
 pub mod equal_distance;
@@ -369,6 +370,9 @@ pub struct Partition {
     /// `pre_res_sys_dim_list` (+128): `DCM2_do_pre_resolve(d)` moves a d node of the system dimension list (+144)
     /// here. `prepare_for_resolve` and `clean_up_nodes` move each node back to +144.
     pub pre_res_system_dimensions: Id<NodeList<DNode>>,
+    /// The `DCM2_effectively_fixed` object (+2680) of the last `prune_overconstrained`, or `None` before the first
+    /// prune. The constructor (0x63ed40) writes null.
+    pub effectively_fixed: Option<effectively_fixed::EffectivelyFixed>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -438,6 +442,7 @@ impl Partition {
             system_radii: None,
             pre_res_dimensions: d_lists.insert(NodeList::new()),
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
+            effectively_fixed: None,
         }
     }
 }

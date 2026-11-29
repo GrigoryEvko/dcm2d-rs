@@ -144,7 +144,8 @@ impl<F: Application> System<F> {
     ///    temporary d node lists "d_fixed_eq" and "d_fixed_ne" (decompiled lines 393 and 394), and a
     ///    `DCM2_between_fixed` object of the partition with the byte +32 equal to 0 (line 423).
     /// 2. `initialise_type_classes(0, d_fixed_eq, d_fixed_ne)` (line 415, [`Self::initialise_type_classes`]) with the
-    ///    reads of the part children, then `add_identicals(d_fixed_eq)` (line 424).
+    ///    reads of the part children, then `add_identicals(d_fixed_eq)` (line 424). Then a new
+    ///    `DCM2_effectively_fixed` object (lines 434 thru 444, [`Self::new_effectively_fixed`]).
     /// 3. The rules of `prune_rules`, with the abort tests between them (decompiled lines 493 to 2271).
     /// 4. The end (`LABEL_299`, lines 2409 to 2421): the destructors of "d_fixed_ne" and then "d_fixed_eq" erase the
     ///    d nodes that stay in the lists (slot 21, `DCM2_temp_d_node_list` 0x724d60). The lists stay full only after
@@ -181,6 +182,8 @@ impl<F: Application> System<F> {
         };
         self.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         self.add_identicals(fixed_eq);
+        // Decompiled lines 434 thru 444: the new `DCM2_effectively_fixed` object of the partition (+2680).
+        self.new_effectively_fixed(p);
         self.imply_constraints_from_fixed_rt_nodes(p);
         let done = self.prune_rules(p, fixed_eq, fixed_ne);
         self.erase_d_list(fixed_ne.list);
@@ -205,8 +208,8 @@ impl<F: Application> System<F> {
     ///    `prune_equivalent(unknown_list, &c1, &c2, a1)` (line 648). The partition +2512 gets the class count plus c1,
     ///    and +2516 gets c2 (lines 665 and 1581).
     /// 3. 18 tests (lines 679 to 939), [`Self::strip_zero_triangles`] (line 969), and 15 tests (lines 976 to 1106).
-    ///    The reads of the part children in `DCM2_effectively_fixed::process` (line 787,
-    ///    [`Self::effectively_fixed_reads`]) come after the third test, and the reads of
+    ///    `DCM2_effectively_fixed::process` (line 787, [`Self::effectively_fixed_process`]) with the reads of the
+    ///    part children comes after the third test, and the reads of
     ///    `DCM2_imply_constraints_to_pseudo_fixed_lines` (line 918, the module `graph_rules::pseudo_fixed_lines`) after
     ///    the 17th.
     ///    The tests of [`Self::self_symmetry_triangles`] with `a3` true (line 1026) come after the fifth of the 15
@@ -453,7 +456,8 @@ impl<F: Application> System<F> {
             again(self.implied_parallels_of_the_prune(p))?;
             self.aborts(1)?;
         }
-        self.effectively_fixed_reads(p, !flags.fixed_infos);
+        // `DCM2_effectively_fixed::process(unknown_list)` (line 787): the caller ignores the result.
+        let _ = self.effectively_fixed_process(p, !flags.fixed_infos);
         flags.fixed_infos = true;
         // `DCM2_identities_implied_by_equal_distances` (line 789) writes its result `false` into r14.
         flags.last_result = false;
@@ -1499,6 +1503,7 @@ mod tests {
         };
         s.initialise_type_classes(p, 0, fixed_eq.list, fixed_ne.list);
         s.add_identicals(fixed_eq);
+        s.new_effectively_fixed(p);
         s.globals.options.set_key(crate::options::keys::CALL_ABORT, 1, || false);
         s.app.take_log();
         (s, p, fixed_eq, fixed_ne)

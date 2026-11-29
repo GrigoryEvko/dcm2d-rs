@@ -293,7 +293,8 @@ impl<F: Application> System<F> {
             if self.perpendicular_with_no_variable(other, line) {
                 continue;
             }
-            if !self.zero_triangle_fixed_infos(line, other) || !self.zero_triangle_distances(point, line, other) {
+            let node = self.bonds[bond].g_node;
+            if !self.zero_triangle_fixed_infos(node, line, other) || !self.zero_triangle_distances(point, line, other) {
                 continue;
             }
             if complete && self.causes_identical_contradiction(line, other, tt) {
@@ -376,44 +377,51 @@ impl<F: Application> System<F> {
     }
 
     /// The step 4 of [`Self::zero_triangle`]: the fixed infos of the two lines (decompiled lines 130 to 153 of
-    /// 0xa261c0). The result is `false` if the step skips the bond. O(b) for b bonds of the two lines.
+    /// 0xa261c0). `node` is the node of the bond of the stack (the point or one of its identicals). The result is
+    /// `false` if the step skips the bond. O(b) for b bonds of the two lines.
     ///
-    /// With the two infos (`DCM2_idimension_system::fixed_info`, 0x63ca60), the step skips the bond if a fixed info
-    /// (`DCM2_fixed_info::fixed`, 0x4ca3c0) of one line and `distance_to_fixed` of the other line are `true`. Then it
-    /// writes slot 29 (`set_status(2)`) of the two lines and of the node of the bond. It also skips the bond if
-    /// `inconsistent_effectively_fixed` (0x5e59d0) of a line is `true`. Each other case continues at `LABEL_33`.
-    ///
-    /// The port has no `DCM2_effectively_fixed::process` (0x4cbb00), thus no fixed info. [`Self::distance_to_fixed`]
-    /// gives `false` with no fixed info. Interpretation: `inconsistent_effectively_fixed` gives the byte +18 of a fixed
-    /// info, and only `DCM2_fixed_info::update_freedom` (0x4ca4a0, `LABEL_9`) writes 1 there, for a geometry that does
-    /// not agree with its fixed position or angle. The models of the port are consistent, thus the result is `false`.
-    /// Measured in `x2_comsol_model2`: the two infos exist and are fixed, and the four calls give `false`.
-    fn zero_triangle_fixed_infos(&self, line: Id<GNode>, other: Id<GNode>) -> bool {
-        !self.distance_to_fixed(other) && !self.distance_to_fixed(line)
+    /// With no info of one of the two lines (`DCM2_idimension_system::fixed_info`, 0x63ca60), the step continues at
+    /// `LABEL_33`. Else the step skips the bond if the info of one line is fixed (`DCM2_fixed_info::fixed`,
+    /// 0x4ca3c0) and `distance_to_fixed` of the other line is `true` (`line` first). Then it writes slot 29
+    /// (`DCM2_g_node::set_status(2)`) of `line`, of `other`, and of `node`, in this sequence. It also skips the bond
+    /// if `inconsistent_effectively_fixed` (0x5e59d0) of `line` or of `other` is `true`. Measured in
+    /// `x2_comsol_model2`: the two infos exist and are fixed, and the four calls give `false`.
+    fn zero_triangle_fixed_infos(&mut self, node: Id<GNode>, line: Id<GNode>, other: Id<GNode>) -> bool {
+        let (Some(first), Some(second)) = (self.fixed_info(line), self.fixed_info(other)) else {
+            return true;
+        };
+        let skip = (self.fixed_info_fixed(&first) && self.distance_to_fixed(other))
+            || (self.fixed_info_fixed(&second) && self.distance_to_fixed(line));
+        if skip {
+            self.set_g_status(line, 2);
+            self.set_g_status(other, 2);
+            self.set_g_status(node, 2);
+            return false;
+        }
+        !self.inconsistent_effectively_fixed(line) && !self.inconsistent_effectively_fixed(other)
     }
 
-    /// `distance_to_fixed(g)` (0xa26080, static) for the slice: `false` if `g` has no active DISTANCE bond
-    /// (`store_all_active(0)`) to a line. O(b) for b bonds of `g`.
-    ///
-    /// For each DISTANCE with no variable, which is not an internal equal distance, not slot 82, and not rigid (v
-    /// node +232 bit 0), to a line with a fixed info that is fixed, the function gives `true`.
-    ///
-    /// # Panics
-    ///
-    /// For an active DISTANCE to a line: the fixed info of `DCM2_effectively_fixed::process` (0x4cbb00) comes with
-    /// task B.5.
+    /// `distance_to_fixed(g)` (0xa26080, static): `true` if a bond of `store_all_active(DISTANCE)` of `g` goes to a
+    /// line with a fixed info that is fixed ([`Self::fixed_info_fixed`]). The d node of the bond must have no
+    /// variable (+128), must not be an internal equal distance, must not be renormalised (slot 82), and must not be
+    /// rigid (v node +232 bit 0). The walk starts at the top of the stack and stops at the first such bond, and it has
+    /// no other effect. O(b) for b bonds of `g`.
     fn distance_to_fixed(&self, g: Id<GNode>) -> bool {
         let mut stack = Vec::new();
         self.store_active_bonds_of_kind(g, ConstraintKind::DISTANCE, None, &mut stack);
-        let to_line = stack
-            .into_iter()
-            .any(|h| self.geometry(self.other_node(h)).kind == GeometryKind::LINE);
-        assert!(
-            !to_line,
-            "distance_to_fixed (0xa26080) of a DISTANCE to a line needs the fixed info of \
-             DCM2_effectively_fixed::process (0x4cbb00): task B.5"
-        );
-        false
+        stack.into_iter().rev().any(|h| {
+            let d = self.bonds[h].d_node;
+            if self.dimension_has_variable(d)
+                || self.an_internal_equal_distance(d)
+                || self.d_directed(d)
+                || self.d_nodes[d].rigid
+            {
+                return false;
+            }
+            let line = self.other_node(h);
+            self.geometry(line).kind == GeometryKind::LINE
+                && self.fixed_info(line).is_some_and(|info| self.fixed_info_fixed(&info))
+        })
     }
 
     /// The step 5 of [`Self::zero_triangle`] (`LABEL_33` and `LABEL_35`, decompiled lines 155 to 219 of 0xa261c0). The
