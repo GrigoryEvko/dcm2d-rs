@@ -183,6 +183,13 @@ pub struct NumericV {
     /// The `DCM2_singular_tangent_iq` (+64): the d nodes of the two COINCIDENTs and of the TANGENT of a singular
     /// tangent row, which `store_iq` (0x977510) writes in the diagnostic mode
     pub singular_iq: Option<[Id<DNode>; 3]>,
+    /// The duplicate mark (the byte +48): `remove_children` (0xac7520), `find_overdefined_angle_loops` (0xac7170),
+    /// and `prune_equivalences` (0xab2720) set it. A duplicate record gets no matrix row in `process_for_resolve`
+    /// (0xac7e40) and `process_for_compute` (0xac8e20). `init_numerics` (0xacc330) clears it.
+    pub duplicate: bool,
+    /// The index (the dword +52) of the record that this record is a duplicate of, or −1. The constructor (0x74de20)
+    /// writes −1. No reader of the dword is measured (`gdb` read watchpoints in the generated models 3388 and 12048).
+    pub duplicate_of: i32,
 }
 
 impl NumericV {
@@ -199,7 +206,16 @@ impl NumericV {
             constraint_correction: 0,
             common_line: None,
             singular_iq: None,
+            duplicate: false,
+            duplicate_of: -1,
         }
+    }
+
+    /// `DCM2_numeric_v::set_duplicate(mark, of)` (0x74e490): the byte +48 gets `mark`, and the dword +52 gets `of`, or
+    /// −1 if `mark` is `false`. O(1).
+    pub const fn set_duplicate(&mut self, mark: bool, of: i32) {
+        self.duplicate = mark;
+        self.duplicate_of = if mark { of } else { -1 };
     }
 
     /// The d node of the record. O(1).
