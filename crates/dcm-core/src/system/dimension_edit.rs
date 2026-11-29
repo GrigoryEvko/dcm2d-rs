@@ -613,8 +613,12 @@ impl<F: Application> System<F> {
                 f & flags::READ_ED_ALIGNMENT == 0,
                 "the equal derivative alignment comes with task B.3"
             );
-            if f & flags::READ_TAN_ALIGNMENT != 0 {
+            if f & flags::READ_TAN_ALIGNMENT != 0 && !ad.is_null() {
                 self.data_mut(v).alignments[2] = self.app.tangent_alignment(ad).0;
+            } else if f & flags::READ_TAN_ALIGNMENT != 0 && self.data(v).internal_source.is_some() {
+                // No application pointer: slot 25 of the internal dimension (+136), the base `tan_alignment`
+                // (0x388dd0), gives 3. With no internal dimension, the alignment does not change.
+                self.data_mut(v).alignments[2] = 3;
             }
             // The original reads the rigidity only with an application pointer (0x385740, decompiled line 98).
             if f & flags::READ_RIGIDITY != 0 && !ad.is_null() {
@@ -635,7 +639,16 @@ impl<F: Application> System<F> {
     }
 
     /// `update_cached_dir_dist_data` (0x385520) and `update_cached_dd_alignment` (0x3856b0).
+    ///
+    /// With no application pointer, the record goes: slot 9 of an internal dimension (`directed_distance`, 0x37f5a0)
+    /// gives 0, and with no internal dimension the original deletes the record at once. Thus the dd alignment is 0.
     fn read_directed_distance(&mut self, v: VNode, ad: AppPtr) {
+        if ad.is_null() {
+            let data = self.data_mut(v);
+            data.directed = None;
+            data.dd_alignment_state = 0;
+            return;
+        }
         if self.data(v).flags & flags::CURVE_DISTANCE == 0 {
             self.data_mut(v).directed = None;
         } else {
@@ -691,7 +704,8 @@ impl<F: Application> System<F> {
     pub(super) fn read_half_spaces(&mut self, d: Id<DNode>, ad: AppPtr) {
         self.d_nodes[d].data.half_spaces = [0, 0];
         let t = self.d_nodes[d].kind.0;
-        if !matches!(t, 0 | 13 | 38 | 43) {
+        // With no application pointer, `DCM2_frustum_wrapper::dimension_half_space` (0x560f50) asks nothing.
+        if !matches!(t, 0 | 13 | 38 | 43) || ad.is_null() {
             return;
         }
         let [h1, h2] = self.d_nodes[d].bonds;
