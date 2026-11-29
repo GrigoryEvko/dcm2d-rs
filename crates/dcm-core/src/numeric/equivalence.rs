@@ -629,13 +629,17 @@ impl<F: Application> System<F> {
     ///    `between_fixed_path_ok(b, a, 1)`: the components 0 and 1 of `b` get the owners of `a`.
     /// 4. The radius: two circles (type 2) with one equal radius class, the component 2 owned, and
     ///    `between_fixed_path_ok(b, a, 4)`: the component 2 of `b` gets the owner of `a`.
+    /// 5. Two ellipses: `equal_major_radius(a, b)` with the component 3 owned and `between_fixed_path_ok(b, a, 5)`,
+    ///    then `equal_minor_radius(a, b)` with the component 4 and the bond type 6. Each gives the component the owner
+    ///    of `a`.
+    /// 6. A set `b` with an angular `a` and the angle component of `b` owned walks the member list of the set.
     ///
     /// The offset data (slot 96) of each node of the slice is the base, which gives `false`.
     ///
     /// # Panics
     ///
     /// For a set or a geometry that is not a geometry at `j`, an angular parametric `b` (`a_regenerated_parametric`),
-    /// an ellipse, and a set `b`.
+    /// and the walk of step 6 (the port keeps no member list of a set).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -698,10 +702,28 @@ impl<F: Application> System<F> {
                 let owner = s.fixed[j].owners[2];
                 s.set_owner(Record::Fixed(k), 2, owner);
             }
-            assert!(
-                ta != 3 && self.geometry(b).type_bit & SET_TYPE_BITS == 0,
-                "remove_fixed_equivalence_with (0xabf460) of an ellipse or a set is not in the slice"
-            );
+            // The decompiled lines 183 to 213: two ellipses with an equal major (minor) radius class.
+            if ta == 3 && tb == 3 {
+                for (c, bond_type, minor) in [(3, MAJOR_RADIUS_BOND, false), (4, MINOR_RADIUS_BOND, true)] {
+                    let equal = if minor {
+                        self.equal_minor_radius(a, b)
+                    } else {
+                        self.equal_major_radius(a, b)
+                    };
+                    if equal && comp_owned(&s.fixed[k], c) && self.between_fixed_path_ok(s, b, a, bond_type) {
+                        let owner = comp_owner(&s.fixed[j], c);
+                        set_comp_owner(s, Record::Fixed(k), c, owner);
+                    }
+                }
+            }
+            // LABEL_24: a set `b` walks its member list (slot 26).
+            if self.geometry(b).type_bit & SET_TYPE_BITS != 0 && self.an_angular_geometry(a) {
+                let c = usize::try_from(self.subdiagram_angle_component(s, b)).unwrap_or(usize::MAX);
+                assert!(
+                    !comp_owned(&s.fixed[k], c),
+                    "the member list (slot 26) of a set in remove_fixed_equivalence_with (0xabf460) is not in the port"
+                );
+            }
         }
     }
 
@@ -731,8 +753,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
-    /// `remove_set_equivalence_with`, the paths of the equal ellipse radii, the member list of a set member, and "use
-    /// best code".
+    /// `remove_set_equivalence_with`, the member list of a set member, and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
@@ -889,7 +910,8 @@ impl<F: Application> System<F> {
     ///    component 2 the owner of `a`, and writes `a` into the record +112.
     /// 2. An ellipse `a` (type 3): `equal_major_radius` (0x48d2a0, [`Self::equal_major_radius`]) with the component
     ///    3 owned, then `equal_minor_radius` (0x48d2d0, [`Self::equal_minor_radius`]) with the component 4 owned.
-    ///    Each asks `equivalence_path_between` with the bond type 5 or 6.
+    ///    Each asks `equivalence_path_between` with the bond type 5 or 6, and a path makes the radius of the member
+    ///    the radius of `a` (`equivalence_ellipse_radii`).
     /// 3. LABEL_77: a member that is a set (the type bits 0x4000380), with an angular `a` and the angle component of
     ///    the member owned, walks the member list of the set (slot 26).
     ///
@@ -899,9 +921,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a path of step 2 (`DCM2_gm_make_major_radii_equal`, 0x5c6f00, and `DCM2_gm_make_minor_radii_equal`,
-    /// 0x5c6ff0, task K.3), for the walk of step 3 (the port keeps no member list of a set), and for the panics of
-    /// [`Self::equivalence_path_between`] and [`Self::make_radii_equal`].
+    /// For the walk of step 3 (the port keeps no member list of a set), and for the panics of
+    /// [`Self::equivalence_path_between`], [`Self::make_radii_equal`], and the ellipse radii (a scale of a kind other
+    /// than 0).
     fn equal_radius_step(&mut self, s: &mut Subdiagram, a: Record, i: usize) {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
         let (ta, tm) = (self.geometry(a_node).kind.0, self.geometry(member).kind.0);
@@ -927,17 +949,13 @@ impl<F: Application> System<F> {
                 && comp_owned(&s.g[i], 3)
                 && self.equivalence_path_between(s, a_node, member, MAJOR_RADIUS_BOND)
             {
-                panic!(
-                    "DCM2_gm_make_major_radii_equal (0x5c6f00) of remove_equivalence_with (0xac0da0) comes with task K.3"
-                );
+                self.equivalence_ellipse_radii(s, a, i, false);
             }
             if self.equal_minor_radius(a_node, member)
                 && comp_owned(&s.g[i], 4)
                 && self.equivalence_path_between(s, a_node, member, MINOR_RADIUS_BOND)
             {
-                panic!(
-                    "DCM2_gm_make_minor_radii_equal (0x5c6ff0) of remove_equivalence_with (0xac0da0) comes with task K.3"
-                );
+                self.equivalence_ellipse_radii(s, a, i, true);
             }
         }
         if self.geometry(member).type_bit & SET_TYPE_BITS == 0 || !self.an_angular_geometry(a_node) {
@@ -948,6 +966,50 @@ impl<F: Application> System<F> {
             !comp_owned(&s.g[i], angle),
             "the member list (slot 26) of a set in remove_equivalence_with (0xac0da0) is not in the port"
         );
+    }
+
+    /// The path step of an equal major radius (`minor` false, decompiled lines 451 to 458) or of an equal minor radius
+    /// (`minor` true, lines 490 to 497) of `remove_equivalence_with`: the radius of the member `i` becomes the radius
+    /// of the record `a`, +178 is set, the component 3 (or 4) gets the owner of `a`, and the record +112 (or +120)
+    /// gets `a`. O(1).
+    ///
+    /// `DCM2_gm_make_major_radii_equal(g, to)` (0x5c6f50) with `DCM2_t_make_major_radii_equal` (0xb1f290): the identity
+    /// transform gets the offset 1 `a(to) − a(g)` (slot 57 with `true`, in this sequence), and slot 38 applies it.
+    /// `DCM2_gm_make_minor_radii_equal` (0x5c7050, 0xb1f300) gives the offset 2 `b(to) − b(g)` with slot 58
+    /// (`then_offset_2` of the identity adds the value). The geometries are those of [`Self::equivalence_geometry`].
+    fn equivalence_ellipse_radii(&mut self, s: &mut Subdiagram, a: Record, i: usize, minor: bool) {
+        let (to, moved) = (
+            self.equivalence_geometry(s, a),
+            self.equivalence_geometry(s, Record::Member(i)),
+        );
+        let view = self.bond_globals().view;
+        let radius = |g: Id<GNode>| {
+            let geometry = self.bond_geometry(g);
+            if minor {
+                geometry.ellipse_minor_radius(&view, true)
+            } else {
+                geometry.ellipse_major_radius(&view, true)
+            }
+        };
+        let r2 = radius(to);
+        let r1 = radius(moved);
+        let mut t = Transform2d::IDENTITY;
+        if minor {
+            t.offset_2 += r2 - r1;
+        } else {
+            t.offset_1 += r2 - r1;
+        }
+        self.gm_transform(moved, &t);
+        s.modified = true;
+        let c = if minor { 4 } else { 3 };
+        let owner = comp_owner(s.record(a), c);
+        set_comp_owner(s, Record::Member(i), c, owner);
+        let index = s.record(a).index;
+        if minor {
+            s.g[i].minor_radius_to = index;
+        } else {
+            s.g[i].radius_to = index;
+        }
     }
 
     /// The angle component of a member in `remove_equivalence_with` (0xac0da0, decompiled lines 264 to 279): 2 for
