@@ -61,6 +61,20 @@ pub enum ParallelMode {
     Root(i32),
 }
 
+/// `DCM2_transform_2d::then_offset_2(&delta, &E)` (0xb18b70): with a scale of kind 0, offset 2 becomes
+/// `o2 + delta`. O(1).
+///
+/// # Panics
+///
+/// For a scale of another kind (the division by the scale, task B.5).
+pub(crate) fn then_offset_2(t: &mut Transform2d, delta: f64) {
+    assert!(
+        t.scale.kind() == 0,
+        "then_offset_2 of a scaled transform (0xb18b70) comes with task B.5"
+    );
+    t.offset_2 += delta;
+}
+
 impl<F: Application> System<F> {
     /// `DCM2_subdiagram::can_make_identical(a, b)` (0xaadd20) without "use best code": `false` only for a circle and
     /// a fixed-radius circle (the types 2 and 12). O(1).
@@ -338,34 +352,62 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the other types.
+    /// For the panics of [`Self::t_make_identical_to`].
     pub fn gm_make_identical(&mut self, a: Id<GNode>, b: Id<GNode>) {
+        let t = {
+            let gb = self.bond_geometry(b);
+            self.t_make_identical_to(a, &gb)
+        };
+        self.gm_transform(a, &t);
+    }
+
+    /// `DCM2_t_make_identical(a, b, T, false)` (0xb20bb0) from the identity with the geometry `gb` of `b`: T moves `a`
+    /// onto `gb`, refer to [`Self::gm_make_identical`]. `gb` can be a `DCM2_copy_geometry` that no g node has, for
+    /// example a copy of a state cache. O(1).
+    ///
+    /// An ellipse (the case 3): `DCM2_t_make_parallel(a, b, T)` (0xb1ead0), the translation `c(b) − c(a)` (slot 169),
+    /// then `then_offset_1(a(b) − a(a))` and `then_offset_2(b(b) − b(a))` with the major radii (slot 57) and the minor
+    /// radii (slot 58) with `true`, `b` first each time.
+    ///
+    /// # Panics
+    ///
+    /// For the types other than a point, a line, a circle, and an ellipse (the types 0, 1, 2, 3, and 12), and for a
+    /// scaled transform (`then_offset_1` and `then_offset_2`).
+    #[must_use]
+    pub fn t_make_identical_to(&self, a: Id<GNode>, gb: &BondGeometry<'_>) -> Transform2d {
         let view = self.bond_globals().view;
         let mut t = Transform2d::IDENTITY;
+        let ga = self.bond_geometry(a);
         match self.geometry(a).kind.0 {
             0 | 12 => {
-                let p = self.bond_geometry(a).value(&view);
-                let q = self.bond_geometry(b).value(&view);
-                t.then_translate(q - p);
+                let p = ga.value(&view);
+                t.then_translate(gb.value(&view) - p);
             }
             1 => {
-                self.t_make_parallel(a, b, ParallelMode::Nearest, &mut t);
-                let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
+                self.t_make_parallel_to(a, gb, ParallelMode::Nearest, &mut t);
                 let p = ga.line_base_point(&view);
                 let base = ga.line_base_point(&view);
-                let q = ln_projected_point(base, &gb, &view);
+                let q = ln_projected_point(base, gb, &view);
                 t.then_translate(q - p);
             }
             2 => {
-                let (ga, gb) = (self.bond_geometry(a), self.bond_geometry(b));
                 let p = ga.value(&view);
                 t.then_translate(gb.value(&view) - p);
                 let rb = gb.radius(&view);
                 then_offset_1(&mut t, rb - ga.radius(&view));
             }
+            3 => {
+                self.t_make_parallel_to(a, gb, ParallelMode::Nearest, &mut t);
+                let p = ga.value(&view);
+                t.then_translate(gb.value(&view) - p);
+                let major = gb.ellipse_major_radius(&view, true);
+                then_offset_1(&mut t, major - ga.ellipse_major_radius(&view, true));
+                let minor = gb.ellipse_minor_radius(&view, true);
+                then_offset_2(&mut t, minor - ga.ellipse_minor_radius(&view, true));
+            }
             kind => panic!("DCM2_t_make_identical (0xb20bb0) of the type {kind} is not in the slice"),
         }
-        self.gm_transform(a, &t);
+        t
     }
 
     /// `DCM2_subdiagram::make_angle_constraint_row(d, true)` (0xab38b0) for two points or lines: `true` if the d node

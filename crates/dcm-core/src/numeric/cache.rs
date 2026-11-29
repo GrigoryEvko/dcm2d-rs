@@ -8,10 +8,12 @@
 use dcm_frustum::app::Application;
 
 use super::subdiagram::Subdiagram;
+use crate::construct::geometry::BondGeometry;
 use crate::measure::dimension_points::HelpVector;
 use crate::model::arena::Id;
 use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::ConstraintKind;
+use crate::model::transform::Transform2d;
 use crate::model::view::{ApplyState, TransformSlots};
 use crate::system::System;
 use crate::system::nodes::{DNode, GNode, VNode};
@@ -22,8 +24,20 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 /// The type bits of a set (0x4000380): `save_geometries` saves the children of such a member.
 const SET_TYPE_BITS: u32 = 0x0400_0380;
 
+/// The restoration detail 0 (`DCM2_subdiagram_state_cache::restoration_detail`): the restores of `compute`
+/// (0x762f50). `restore_geometry` moves each member onto its copy (`DCM2_gm_make_identical`).
+pub const RESTORE_DETAIL_0: i32 = 0;
+
 /// The restoration detail 1 (`DCM2_subdiagram_state_cache::restoration_detail`): the restore of the pre-solve.
 pub const RESTORE_DETAIL_1: i32 = 1;
+
+/// The stop of a help point that the cache cannot copy (`save_help_points`, 0xaa05a0).
+const HELP_POINT_STOP: &str =
+    "save_help_points (0xaa05a0) of a help point that is not a help parameter or a help vector comes with task N.3";
+
+/// The stop of the variable g node of a chain (`save_variable_values`, 0xaa08b0).
+const VARIABLE_CHAIN_STOP: &str =
+    "save_variable_values (0xaa08b0) of the variable g node of a chain comes with task N.3";
 
 /// `DCM2_v_node::a_dimension()` (0xb86360): the constraint types 0, 1, 3, 8, 10, and 11, and the types 25 thru 81
 /// of the mask 0x100000FBF04445D. O(1).
@@ -87,6 +101,10 @@ pub struct StateCache {
     /// list +304 and each numeric parameter i of the row (slots 27 and 28), the index of the row in
     /// [`Subdiagram::rows`], i, and the value (`save_parameters`, 0xaa0690)
     pub parameters: Vec<(usize, usize, f64)>,
+    /// The copies of the supports (+92 is the count, +96 the array of `DCM2_copy_geometry`): with the byte +88, the
+    /// fixed neighbours and their five transform slots in the reverse order of the records (`save_supports`,
+    /// 0xaa0a10)
+    pub support_geometries: Vec<(Id<GNode>, TransformSlots)>,
 }
 
 impl<F: Application> System<F> {
@@ -108,24 +126,32 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member that is a set, and for `supports`. These are not in the slice. Also for the panics of
+    /// For a member or a support (with `supports`) that is a set: this is not in the slice. Also for the panics of
     /// [`Self::save_help_point_copies`] and [`Self::save_variable_values`].
     #[must_use]
     pub fn state_cache(&self, s: &Subdiagram, supports: bool) -> StateCache {
-        assert!(!supports, "save_supports (0xaa0a10) is not in the slice");
-        let mut stack = Vec::new();
-        for r in &s.g {
-            let type_bit = self.geometry(r.node).type_bit;
-            if type_bit & NOT_GEOMETRY_BITS != 0 {
-                continue;
-            }
-            stack.push(r.node);
-            assert!(
-                type_bit & SET_TYPE_BITS == 0,
-                "the children of a set in save_geometries (0xa9fc60) are not in the slice"
-            );
+        self.try_state_cache(s, supports)
+            .unwrap_or_else(|stop| panic!("{stop}"))
+    }
+
+    /// [`Self::state_cache`] with the named stop of a save that the port does not have as the error, and not as a
+    /// panic. O(n + m).
+    ///
+    /// `compute` (0x762f50) makes two caches at its start, and restores one only after a failed pass. Thus a compute
+    /// that does not fail must not stop at a save that it never uses: the restore gives the stop.
+    ///
+    /// # Errors
+    ///
+    /// The text of the stop for a member or a support that is a set, for a help point that is not a help parameter or
+    /// a help vector, and for the variable g node of a chain.
+    pub fn try_state_cache(&self, s: &Subdiagram, supports: bool) -> Result<StateCache, String> {
+        let geometries = self.save_copies(&s.g, "save_geometries (0xa9fc60)")?;
+        if let Some(stop) = self.help_point_copy_stop(s) {
+            return Err(stop.into());
         }
-        let geometries = stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect();
+        if s.g.iter().any(|r| self.g_nodes[r.node].variable.is_some()) {
+            return Err(VARIABLE_CHAIN_STOP.into());
+        }
         let help_points = self.save_help_point_copies(s);
         let dimension_values = self.save_dimension_values(s);
         let variable_values = self.save_variable_values(s);
@@ -137,14 +163,60 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        StateCache {
+        let support_geometries = if supports {
+            self.save_copies(&s.fixed, "save_supports (0xaa0a10)")?
+        } else {
+            Vec::new()
+        };
+        Ok(StateCache {
             geometries,
             dimension_values,
             supports,
             help_points,
             variable_values,
             parameters,
+            support_geometries,
+        })
+    }
+
+    /// The copies of `save_geometries` (0xa9fc60) for the members, or of `save_supports` (0xaa0a10) for the fixed
+    /// neighbours: each record with none of the type bits 0xA703800 goes onto a stack, and the pops give the copies.
+    /// Thus the order is the reverse of the record order. O(n) in the records.
+    ///
+    /// # Errors
+    ///
+    /// The stop for a record that is a set (the type bits 0x4000380): the children of the set also go onto the stack.
+    fn save_copies(
+        &self,
+        records: &[super::subdiagram::NumericG],
+        function: &str,
+    ) -> Result<Vec<(Id<GNode>, TransformSlots)>, String> {
+        let mut stack = Vec::new();
+        for r in records {
+            let type_bit = self.geometry(r.node).type_bit;
+            if type_bit & NOT_GEOMETRY_BITS != 0 {
+                continue;
+            }
+            stack.push(r.node);
+            if type_bit & SET_TYPE_BITS != 0 {
+                return Err(format!("the children of a set in {function} are not in the slice"));
+            }
         }
+        Ok(stack.into_iter().rev().map(|g| (g, self.geometry(g).slots)).collect())
+    }
+
+    /// The stop of [`Self::save_help_point_copies`] for `s`, or `None` if each help point of a d node record is a
+    /// help parameter or a help vector. O(m) in the v records.
+    fn help_point_copy_stop(&self, s: &Subdiagram) -> Option<&'static str> {
+        s.v.iter()
+            .filter_map(|r| match r.node {
+                VNode::D(d) => Some(&self.d_nodes[d].data),
+                VNode::R(_) => None,
+            })
+            .any(|data| {
+                (0..2).any(|end| data.help_points[end] && data.parameters[end].is_none() && data.vectors[end].is_none())
+            })
+            .then_some(HELP_POINT_STOP)
     }
 
     /// The old form of [`Self::save_help_point_copies`], for the callers that do not use the copies. O(m) in the v
@@ -187,10 +259,7 @@ impl<F: Application> System<F> {
                 let copy = match (&data.parameters[end], &data.vectors[end]) {
                     (Some(p), _) => HelpPointCopy::Parameter(p.help),
                     (None, Some(v)) => HelpPointCopy::Vector(v.help),
-                    (None, None) => panic!(
-                        "save_help_points (0xaa05a0) of a help point that is not a help parameter or a help vector \
-                         comes with task N.3"
-                    ),
+                    (None, None) => panic!("{HELP_POINT_STOP}"),
                 };
                 entries.push(HelpPointEntry { d, end, copy });
             }
@@ -218,10 +287,7 @@ impl<F: Application> System<F> {
         let state = self.globals.apply_state;
         s.g.iter()
             .filter_map(|r| {
-                assert!(
-                    self.g_nodes[r.node].variable.is_none(),
-                    "save_variable_values (0xaa08b0) of the variable g node of a chain comes with task N.3"
-                );
+                assert!(self.g_nodes[r.node].variable.is_none(), "{VARIABLE_CHAIN_STOP}");
                 self.g_nodes[r.node]
                     .public_variable
                     .as_deref()
@@ -250,12 +316,14 @@ impl<F: Application> System<F> {
             .collect()
     }
 
-    /// `DCM2_subdiagram_state_cache::restore_state_from_cache(subdiagram, g2, detail)` (0xaa15c0) with the detail 1.
-    /// O(n + m).
+    /// `DCM2_subdiagram_state_cache::restore_state_from_cache(subdiagram, g2, detail)` (0xaa15c0) with the detail 0
+    /// or 1. O(n + m).
     ///
-    /// 1. `restore_geometry` (0xaa0e60) of each copy: the transform of the copy in the present state goes into the
-    ///    slot of the present state (`DCM2_geometry::set_transform(T, false)`, 0x5b5ce0, which copies T into that
-    ///    slot outside the states 4 and 5).
+    /// 1. `restore_geometry` (0xaa0e60) of each copy. With the detail 1, and for a pattern (the types 16 and 17), the
+    ///    transform of the copy in the present state goes into the slot of the present state
+    ///    (`DCM2_geometry::set_transform(T, false)`, 0x5b5ce0, which copies T into that slot outside the states 4 and
+    ///    5). With the detail 0, `DCM2_gm_make_identical(original, copy)` (0x5c6c10) moves the original onto the copy:
+    ///    refer to [`Self::t_make_identical_to`]. The copy reads the values of the node with the saved transforms.
     /// 2. `DCM2_hp_cache::restore` (0x61cf40): refer to [`Self::restore_help_points`].
     /// 3. `regenerate_during_compute` of each member with `active_dependees` (only the types 4 to 6) and the
     ///    regeneration caches change nothing in the slice. Then `restore_parameters` (0xaa1170): for each row from the
@@ -271,27 +339,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a detail other than 1, for the apply states 4 and 5, for a member of the types 4 to 6, for the supports,
+    /// For a detail other than 0 and 1, for the panics of [`Self::t_make_identical_to`], for the apply states 4 and 5, for a member of the types 4 to 6, for the supports,
     /// and for a locked numeric parameter (`reset_locked_dcon`, task N.3).
     pub fn restore_state_from_cache(&mut self, cache: &StateCache, s: &mut Subdiagram, detail: i32) {
-        assert_eq!(
-            detail, RESTORE_DETAIL_1,
+        assert!(
+            matches!(detail, RESTORE_DETAIL_0 | RESTORE_DETAIL_1),
             "restore_state_from_cache (0xaa15c0) with the detail {detail} is not in the slice"
         );
         let state = self.globals.apply_state;
-        assert!(
-            !matches!(state.0, 4 | 5),
-            "set_transform (0x5b5ce0) in the state {} is not in the slice",
-            state.0
-        );
-        let r = self.globals.resolutions;
-        // A pattern (the types 16 and 17) reads no transform of the original before `set_transform`, and the other
-        // types read it two times with no effect: the two paths of `restore_geometry` (0xaa0e60) give the same slot.
-        for (g, slots) in &cache.geometries {
-            let t = slots.read(state, r.angular, r.relative);
-            let k = ApplyState::slot(state);
-            self.geometry_mut(*g).slots.slots[k].copy_from(&t);
-        }
+        self.restore_copies(&cache.geometries, detail);
         self.restore_help_points(&cache.help_points);
         assert!(
             s.g.iter().all(|m| !(4..=6).contains(&self.geometry(m.node).kind.0)),
@@ -314,10 +370,71 @@ impl<F: Application> System<F> {
             self.data_mut(v).value = value;
         }
         for &(v, value) in &cache.variable_values {
+            assert!(
+                state.0 != 4,
+                "DCM2_scalar_freedom::set_value (0x59a410) with is_rigid in the state 4 is not in the slice"
+            );
             self.public_variable_mut(v).set_value_in(state, value);
         }
-        assert!(!cache.supports, "restore_support (0xaa15c0) is not in the slice");
-        self.initialise_rigid_centres(s);
+        // `restore_support` (0xaa1360) of each support copy: the same steps as `restore_geometry`.
+        self.restore_copies(&cache.support_geometries, detail);
+        if detail == RESTORE_DETAIL_1 {
+            self.initialise_rigid_centres(s);
+        }
+    }
+
+    /// `restore_geometry` (0xaa0e60) or `restore_support` (0xaa1360) of each copy, in the order of the cache. O(k)
+    /// in the copies.
+    ///
+    /// A pattern (the types 16 and 17) reads no transform of the original before `set_transform`, and the other
+    /// types read it two times with no effect: with the detail 1 the two paths give the same slot. With the detail 0
+    /// a geometry that is not a pattern moves onto its copy.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::t_make_identical_to`].
+    fn restore_copies(&mut self, copies: &[(Id<GNode>, TransformSlots)], detail: i32) {
+        let state = self.globals.apply_state;
+        let r = self.globals.resolutions;
+        for (g, slots) in copies {
+            let pattern = matches!(self.geometry(*g).kind.0, 16 | 17);
+            if detail == RESTORE_DETAIL_0 && !pattern {
+                let t = {
+                    let copy = BondGeometry {
+                        slots: *slots,
+                        copy: true,
+                        ..self.bond_geometry(*g)
+                    };
+                    self.t_make_identical_to(*g, &copy)
+                };
+                self.gm_transform(*g, &t);
+                continue;
+            }
+            let t = slots.read(state, r.angular, r.relative);
+            self.geometry_set_transform(*g, &t);
+        }
+    }
+
+    /// `DCM2_geometry::set_transform(T, false)` (0x5b5ce0) in the present apply state. O(1).
+    ///
+    /// In the state 4 (5), slot 0 (slot 2) becomes `T ∘ inverse(slot 1)` (`inverse` with 10ε, then
+    /// `T.apply(inverse, A, 10ε, false)`), thus the read of the state gives T. In each other state, T goes into the
+    /// slot of the state (`operator=`).
+    pub fn geometry_set_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
+        let state = self.globals.apply_state;
+        let r = self.globals.resolutions;
+        let slots = &mut self.geometry_mut(g).slots.slots;
+        let k = match state.0 {
+            4 => 0,
+            5 => 2,
+            _ => {
+                slots[ApplyState::slot(state)].copy_from(t);
+                return;
+            }
+        };
+        let mut v = slots[1].inverse(r.relative);
+        t.compose_onto(&mut v, r.angular, r.relative, false);
+        slots[k].copy_from(&v);
     }
 
     /// `DCM2_hp_cache::restore()` (0x61cf40): for each copy in the order of the cache, slot 34 of the copy
@@ -399,6 +516,45 @@ mod tests {
         for &(d, value) in cache.dimension_values.iter().flatten() {
             assert_eq!(s.data(d).value.to_bits(), value.to_bits());
         }
+    }
+
+    /// The restore with the detail 0 moves the circle member onto its copy (`DCM2_gm_make_identical`): the moved
+    /// centre and radius come back, and the slot keeps the composed transform.
+    #[test]
+    fn the_restore_with_the_detail_0_moves_the_member_onto_its_copy() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let c2 = sub.g[0].node;
+        let view = s.bond_globals().view;
+        let (centre, radius) = {
+            let g = s.bond_geometry(c2);
+            (g.value(&view), g.radius(&view))
+        };
+        let cache = s.state_cache(&sub, false);
+        let mut moved = Transform2d::IDENTITY;
+        moved.tx = 0.5;
+        moved.offset_1 = 0.25;
+        s.gm_transform(c2, &moved);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_0);
+        let g = s.bond_geometry(c2);
+        assert!((g.value(&view) - centre).length() < 1.0e-12);
+        assert!((g.radius(&view) - radius).abs() < 1.0e-12);
+    }
+
+    /// `set_transform` in the state 4 writes `T ∘ inverse(slot 1)` into slot 0, thus the read of the state gives T.
+    #[test]
+    fn set_transform_in_the_state_4_composes_with_slot_1() {
+        let (mut s, sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let c2 = sub.g[0].node;
+        s.geometry_mut(c2).slots.slots[1].tx = 0.125;
+        s.globals.apply_state = ApplyState(4);
+        let mut t = Transform2d::IDENTITY;
+        t.tx = 0.5;
+        t.ty = -0.25;
+        s.geometry_set_transform(c2, &t);
+        let r = s.globals.resolutions;
+        let read = s.geometry(c2).slots.read(ApplyState(4), r.angular, r.relative);
+        assert_eq!((read.tx, read.ty), (0.5, -0.25));
+        assert_eq!(s.geometry(c2).slots.slots[0].tx, 0.375);
     }
 
     /// The help point pass skips the r node record 11, and the value pass keeps it: the type 3 is a dimension. The

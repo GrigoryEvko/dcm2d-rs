@@ -77,6 +77,7 @@ mod dependence_derivative;
 pub mod dependence_row;
 pub mod equivalence;
 mod freedoms;
+pub mod homotopy;
 pub mod identity;
 pub mod jiggle;
 pub mod jiggled_collection;

@@ -123,7 +123,7 @@ impl<F: Application> System<F> {
         }
         let modify = super::modify::LcModify::of(lc);
         lc.sub.last_chance_cost = lc.cost;
-        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, Some(&modify));
+        let result = self.subdiagram_compute(p, &mut lc.sub, normal, propagate, true, true, Some(&modify));
         lc.cost = lc.sub.last_chance_cost;
         if result == 0 {
             not_ported(
