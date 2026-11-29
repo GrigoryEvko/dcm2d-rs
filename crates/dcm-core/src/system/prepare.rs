@@ -987,8 +987,8 @@ impl<F: Application> System<F> {
     ///
     /// 1. With `a1` and the manager globals byte +370 = 0, the nodes of the list at +208 are erased. The slice has
     ///    no node in that list.
-    /// 2. If `e_status` is not 0 or `a2` is set: `clean_up_nodes`, `e_status` 0, and the byte +2428 = 0. The twelve
-    ///    `DCM2_dof_cache` objects have no state in the port.
+    /// 2. If `e_status` is not 0 or `a2` is set: `clean_up_nodes`, `e_status` 0, the byte +2428 = 0, and twelve new
+    ///    `DCM2_dof_cache` objects.
     /// 3. The tail `reset_tail` with `a3` and `a4`.
     pub fn reset_with(&mut self, p: Id<Partition>, a1: bool, a2: bool, a3: bool, a4: bool) {
         let _ = a1;
@@ -1000,6 +1000,7 @@ impl<F: Application> System<F> {
             let partition = &mut self.partitions[p];
             partition.e_status = 0;
             partition.balance_valid = false;
+            partition.dof_caches = Default::default();
         }
         self.reset_tail(p, a3, a4);
     }

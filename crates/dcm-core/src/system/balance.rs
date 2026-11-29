@@ -301,8 +301,8 @@ impl<F: Application> System<F> {
     /// 6. `pre_process_constraints`, `pre_resolve`, `replace_2d_patterns`, `prune_overconstrained(false)`, and the
     ///    moves of the pre-resolve lists (+120, +128) back to the dimension lists (0x64d8f4 and 0x64d907).
     /// 7. The abort test without a reset. An abort gives `clean_up_abort` and the result `false`.
-    /// 8. `count_constraints`, `clean_up_nodes`, `e_status` 0, the twelve `DCM2_dof_cache` objects (no state in the
-    ///    port), the byte +2428 = 1, and the apply-transforms state 0.
+    /// 8. `count_constraints`, `clean_up_nodes`, `e_status` 0, twelve new `DCM2_dof_cache` objects, the byte +2428 =
+    ///    1, and the apply-transforms state 0.
     ///
     /// # Panics
     ///
@@ -375,6 +375,7 @@ impl<F: Application> System<F> {
         self.clean_up_nodes(p);
         let partition = &mut self.partitions[p];
         partition.e_status = 0;
+        partition.dof_caches = Default::default();
         partition.balance_valid = true;
         self.globals.apply_state = ApplyState(0);
         true
