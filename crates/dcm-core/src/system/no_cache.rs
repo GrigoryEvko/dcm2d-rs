@@ -89,7 +89,7 @@ impl<F: Application> System<F> {
     }
 
     /// The part children with no cache in the unknown list of `p`, from the head. O(n).
-    fn no_cache_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
+    pub(super) fn no_cache_nodes(&self, p: Id<Partition>) -> Vec<Id<GNode>> {
         nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown)
             .into_iter()
             .filter(|&g| self.geometry(g).frustum_reads)
@@ -115,58 +115,6 @@ impl<F: Application> System<F> {
         for g in self.no_cache_nodes(p) {
             self.fixed_excitation_reads(g, GComp::DIRECTION);
             self.fixed_excitation_reads(g, GComp::LINE);
-        }
-    }
-
-    /// The reads of `DCM2_effectively_fixed::process(unknown_list)` (0x4cbb00, decompiled line 787 of
-    /// `prune_overconstrained`) for the part children of `p`. O(n).
-    ///
-    /// `process` calls `process_identities` (0x4cb400) again while one of its three steps gives an update. Each fixed
-    /// point or line of the list stacks its identicals, and `DCM2_fixed_info::update_freedom` (0x4ca4a0) acts on each.
-    /// For a part child with no identity d node, the stack is the child only:
-    ///
-    /// 1. The first round makes the `DCM2_line` of the fixed info from the child (`line_base_point`, then
-    ///    `line_direction`, 0x4ca565 and 0x4ca58f). Then `DCM2_gm_make_identical` (0x4ca620) reads the direction
-    ///    (`DCM2_t_make_parallel`), then the base point and the direction (`DCM2_ln_projected_point`). The result is an
-    ///    update, thus a second round occurs.
-    /// 2. The second round: `DCM2_geometry::identical` (0x4ca69c) reads the direction (`DCM2_geometries_parallel`),
-    ///    then the direction and the base point (`DCM2_gm_distance_to_point`). Then
-    ///    `inconsistent_geometric_angle_with` (0x4ca5e9) reads the direction. The result is no update.
-    ///
-    /// The probe measures these 9 reads. The rounds of the nodes with a cache send no callback. The port does not
-    /// read the other two steps (`process_angles` and `process_line_positions`): they read no part child in the
-    /// measured scenarios.
-    ///
-    /// With `first` false (a pass of the rules after a start again in one `prune_overconstrained`), the fixed info of
-    /// the child exists, thus only the second round occurs: 4 reads. Measured with `gdb` in the generated model of the
-    /// seed 15920 (the profile `cad`): four prunes have a second call of `process`, and each second call reads only
-    /// the second round (0x4ca69c and 0x4ca5e9). The first call of each prune reads the two rounds. One of the second
-    /// calls comes after the start again of the symmetry ladder.
-    ///
-    /// # Panics
-    ///
-    /// For a part child that is not a fixed line, or that has an identity d node (task K.3).
-    pub fn effectively_fixed_reads(&self, p: Id<Partition>, first: bool) {
-        let children = self.no_cache_nodes(p);
-        for &g in &children {
-            self.assert_fixed_line(g, "DCM2_effectively_fixed::process_identities (0x4cb400)");
-            let identity = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
-                .into_iter()
-                .any(|h| self.d_nodes[self.bonds[h].d_node].flags & 1 != 0);
-            assert!(
-                !identity,
-                "the identicals of a part child in process_identities (0x4cb400) are not ported: task K.3"
-            );
-        }
-        if first {
-            for &g in &children {
-                self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
-                self.record_line_reads(g, &[LineRead::Direction, LineRead::Point, LineRead::Direction]);
-            }
-        }
-        for &g in &children {
-            self.record_line_reads(g, &[LineRead::Direction, LineRead::Direction, LineRead::Point]);
-            self.record_line_reads(g, &[LineRead::Direction]);
         }
     }
 
@@ -317,7 +265,7 @@ impl<F: Application> System<F> {
     }
 
     /// Make sure that a part child is a fixed line: the shape that the probe measures.
-    fn assert_fixed_line(&self, g: Id<GNode>, function: &str) {
+    pub(super) fn assert_fixed_line(&self, g: Id<GNode>, function: &str) {
         assert!(
             self.geometry(g).kind == GeometryKind::LINE && self.g_nodes[g].fixed == FixedState::FIXED,
             "the reads of {function} for a part child that is not a fixed line: task K.3"
@@ -490,10 +438,44 @@ mod tests {
     #[test]
     fn a_pass_after_a_start_again_reads_only_the_second_round() {
         let (mut s, p1, _, _) = shared_line();
+        s.effectively_fixed_reads(p1, true);
+        s.send_frustum_reads();
+        s.app.take_log();
+        // The fixed infos of the first call stay in the partition.
         s.effectively_fixed_reads(p1, false);
         s.send_frustum_reads();
         let (p, d) = ("line_point(1)", "line_direction(1)");
         assert_eq!(s.app.take_log(), [d, d, p, d]);
+    }
+
+    /// A part child P with an identical X (an identity COINCIDENT of two lines) that is not fixed, at the head of the
+    /// list. The first round skips X, which has no info. Then the fixed part child stacks X last, thus X gets its info
+    /// and the reads of `DCM2_gm_make_identical` before P. In the second round X has its info, thus X stacks the two
+    /// nodes with the copy of its info as G, which has a cache: no read.
+    #[test]
+    fn a_part_child_with_an_identical_reads_the_updates_of_the_two() {
+        let (mut s, p1, _, _) = shared_line();
+        s.app.shapes.insert(4, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        let x = s.add_g(AppPtr::from_addr(4)).expect("a line");
+        let child = s.no_cache_nodes(p1)[0];
+        let unknown = s.partitions[p1].unknown;
+        crate::model::list::move_to_list(&mut s.g_nodes, &mut s.g_lists, x, Some(unknown), None);
+        let list = s.partitions[p1].system_dimensions;
+        let d = s.make_unpruned_constraint(child, x, ConstraintKind::COINCIDENT, list);
+        assert_eq!(s.d_nodes[d].flags & 1, 1, "an identity d node");
+        assert_eq!(s.identical_stack(child), [child, x]);
+        s.send_frustum_reads();
+        s.app.take_log();
+        s.effectively_fixed_reads(p1, true);
+        s.send_frustum_reads();
+        let (p, d) = ("line_point(1)", "line_direction(1)");
+        assert_eq!(
+            s.app.take_log(),
+            [
+                d, p, d, // the make of X with G = P
+                p, d, d, p, d, // the info of P, then its make
+            ]
+        );
     }
 
     #[test]
