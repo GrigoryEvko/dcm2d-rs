@@ -373,7 +373,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the offset, scale, and other drag types, a set, and a point with a radius drag (task K.5). Also where
-    /// [`Self::set_forward_transform`] and [`Self::set_drag_radius_value`] panic.
+    /// [`Self::set_drag_radius_value`] panics.
     pub fn set_drag_transform(&mut self, g: Id<GNode>, kind: i32, t: &Transform2d, value: Option<f64>, a4: bool) {
         if self.split_parent(g).is_some() && self.s_status(g) == 1 {
             return;
@@ -462,29 +462,17 @@ impl<F: Application> System<F> {
     /// or 2, the slot of the present state becomes T (`DCM2_geometry::set_transform_for_drag`, 0x5b66c0, with the
     /// manager globals byte +33 clear). O(1).
     ///
-    /// `computing_object_type` is 0 for a plain node (no computing object at +304).
-    ///
-    /// # Panics
-    ///
-    /// For a node that a chain (the type 10, task K.6c), a symmetric pair (6, task B.4), or a ladder resolved set (7,
-    /// task B.4) computes.
+    /// `computing_object_type` is 0 for a plain node (no computing object at +304), else slot 58 of the computing
+    /// object (`lc_computing_object_type`). The classes of the port give 3 thru 7 and 10, thus the slot of each node
+    /// changes. `sub eax, 1` and `cmp eax, 1` with `jbe` (0x430644) give an unsigned test. `gdb` measured the
+    /// CAD models of the seeds 6338, 3612, and 3100: a point that a ladder resolved set computes gives the type 7, and
+    /// the write (0x43064c) occurs. The classes with the types 1 and 2 are not made in the port.
     pub fn set_forward_transform(&mut self, x: Id<GNode>, t: &Transform2d) {
-        let computing = self.g_nodes[x].computing_object;
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].chain.is_none()),
-            "set_forward_transform (0x430630) of a node that a chain computes (computing_object_type 10) comes with \
-             task K.6c"
-        );
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].symmetric_pair.is_none()),
-            "set_forward_transform (0x430630) of a node that a symmetric pair computes (computing_object_type 6) comes \
-             with task B.4"
-        );
-        assert!(
-            computing.is_none_or(|c| self.g_nodes[c].ladder_set.is_none()),
-            "set_forward_transform (0x430630) of a node that a ladder resolved set computes (computing_object_type 7) \
-             comes with task B.4"
-        );
+        let kind = self.lc_computing_object_type(x);
+        // The unsigned test of `kind - 1 <= 1` gives the types 1 and 2.
+        if matches!(kind, 1 | 2) {
+            return;
+        }
         let k = self.globals.apply_state.slot();
         self.geometry_mut(x).slots.slots[k] = *t;
     }
@@ -497,10 +485,6 @@ impl<F: Application> System<F> {
     /// with n the active count +16, [`Self::active_bonds`]) with a CONCENTRIC d node (the type 2) to a pattern node
     /// (the types 16 and 17) with the drag status 0 gives the pattern node [`Self::set_forward_transform`] and
     /// `mark_incremental`. The CONCENTRIC is the internal constraint of a circular pattern node and its reference.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`Self::set_forward_transform`].
     fn drag_concentric_patterns(&mut self, g: Id<GNode>, t: &Transform2d) {
         let kind = self.geometry(g).kind.0;
         let concentric = u32::try_from(kind).is_ok_and(|k| k <= 17 && (0x2100D >> k) & 1 != 0);
