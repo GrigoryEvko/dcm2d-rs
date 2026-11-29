@@ -21,9 +21,6 @@ pub const DOS_SUCCEEDED: i32 = 0;
 /// 400000000h` into the qword +2504 at 0x6a0321).
 pub const DOS_UNKNOWN: i32 = 4;
 
-/// The task of the singular bit of the v nodes (+228 bit 0x10), which `DCM2_subdiagram::set_singular_vs` writes.
-const SINGULAR_BIT: &str = "B.6 (the singular bit of set_singular_vs and autodim_evaluate)";
-
 /// The status 16 that slot 29 of a g node writes when the freeze releases the node (`mov esi, 10h` at 0x5e637b of
 /// `DCM2_g_node::freeze`, 0x5e6240).
 const UNKNOWN_STATUS: i32 = 16;
@@ -55,14 +52,11 @@ impl<F: Application> System<F> {
     /// of the manager (+2508) is [`DOS_SUCCEEDED`], each partition adds its singular nodes. `function` is the name of
     /// the C function, and `address` the address of the list of the partition. O(1).
     ///
-    /// # Panics
-    ///
-    /// If the status is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes. Only a degree of
-    /// singularity of a satisfied model writes this status, and it stops first.
+    /// A singular node has the bit 0x10 of +228. Only `DCM2_subdiagram::set_singular_vs` (0x97cfb0) sets it, for the
+    /// singular list of a subdiagram, and only `start_point_singularity_analysis` (0x97ec20) fills that list. The port
+    /// stops there (`numeric/resolvable.rs`), thus no node has the bit, and each list is empty.
     fn singular_list(&self, function: &str, address: u32) -> SingularList {
-        if self.dos_status == DOS_SUCCEEDED {
-            not_ported(function, address, SINGULAR_BIT);
-        }
+        let _ = (function, address);
         SingularList {
             status: self.dos_status,
             walk: Walk::default(),
@@ -72,11 +66,7 @@ impl<F: Application> System<F> {
     /// `DCM2_idim_sys_manager::list_singular_d_nodes(counts, n, ...)` (0x6973d0): the status of the manager (+2508),
     /// and the d nodes of the dimension list (+104) of each partition with the singular bit (+228 bit 0x10) and with
     /// bit 0x20 of the dimension data flags (+120) clear (`DCM2_idimension_system::list_singular_d_nodes`, 0x97c460).
-    /// O(1) for each status that the port can have.
-    ///
-    /// # Panics
-    ///
-    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    /// O(1), because no node of the port has the singular bit (`singular_list`).
     #[must_use]
     pub fn list_singular_d_nodes(&self, n: i32) -> SingularList {
         let _ = n;
@@ -84,12 +74,7 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::list_singular_r_nodes(counts, n, ...)` (0x697460): as
-    /// [`Self::list_singular_d_nodes`], for the radius list (+160) of each partition (0x97c650). O(1) for each status
-    /// that the port can have.
-    ///
-    /// # Panics
-    ///
-    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    /// [`Self::list_singular_d_nodes`], for the radius list (+160) of each partition (0x97c650). O(1).
     #[must_use]
     pub fn list_singular_r_nodes(&self, n: i32) -> SingularList {
         let _ = n;
@@ -98,11 +83,7 @@ impl<F: Application> System<F> {
 
     /// `DCM2_idim_sys_manager::list_singular_e_nodes(counts, n, ...)` (0x6974f0): as
     /// [`Self::list_singular_d_nodes`], for the e node list (+184) of each partition with the singular bit
-    /// (0x97c840). O(1) for each status that the port can have.
-    ///
-    /// # Panics
-    ///
-    /// If the status of the manager is [`DOS_SUCCEEDED`]: the port does not keep the singular bit of the v nodes.
+    /// (0x97c840). O(1).
     #[must_use]
     pub fn list_singular_e_nodes(&self, n: i32) -> SingularList {
         let _ = n;
@@ -322,12 +303,15 @@ impl<F: Application> System<F> {
     /// `DCM2_temp_block_frustum_output` (mode 2) blocks the frustum output during the check. Each partition gets
     /// [`Self::check_model`] with `all` true.
     ///
+    /// If the check gives 3, each partition of the manager list gets `set_solving_mode(1)` and
+    /// [`Self::degree_of_singularity_after_evaluate`], and the degree is the sum of their results. The status is then
+    /// 0 ([`DOS_SUCCEEDED`]).
+    ///
     /// # Panics
     ///
-    /// If the model check gives 3: `degree_of_singularity_after_evaluate` (0x97c3a0, which calls
-    /// `DCM2_idimension_system::autodim_evaluate`, 0x2a5d00) of a satisfied model comes with task B.6. If the check
-    /// gives a failure: the output of its statuses through the blocker of the mode 2 (`DCM2_block_op_calls_base::build`,
-    /// 0x55bff0) is not measured (task S.3).
+    /// If the check gives a failure: the output of its statuses through the blocker of the mode 2
+    /// (`DCM2_block_op_calls_base::build`, 0x55bff0) is not measured (task S.3). Also where
+    /// [`Self::degree_of_singularity_after_evaluate`] panics.
     pub fn degree_of_singularity(&mut self) -> (i32, i32) {
         use super::model_satisfied::ModelSatisfiedData;
         for p in self.partition_list.clone() {
@@ -352,11 +336,15 @@ impl<F: Application> System<F> {
                     SATISFIED,
                 );
             }
-            not_ported(
-                "degree_of_singularity_after_evaluate of a satisfied model",
-                0x97_c3a0,
-                "B.6",
-            );
+            let mut degree = 0;
+            for p in self.partition_list.clone() {
+                self.use_g2(p);
+                self.set_solving_mode(p, 1);
+                degree = i32::wrapping_add(degree, self.degree_of_singularity_after_evaluate(p));
+            }
+            self.send_frustum_reads();
+            self.dos_status = DOS_SUCCEEDED;
+            return (self.dos_status, degree);
         }
         self.dos_status = 1;
         (self.dos_status, 0)
@@ -477,11 +465,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "list_singular_r_nodes (0x97c650) comes with task B.6")]
-    fn a_singular_list_after_a_degree_of_singularity_stops() {
+    fn a_singular_list_after_a_degree_of_singularity_gives_no_node() {
         let (mut s, _, _) = system();
-        s.dos_status = DOS_SUCCEEDED;
-        let _ = s.list_singular_r_nodes(8);
+        assert_eq!(s.degree_of_singularity(), (DOS_SUCCEEDED, 0));
+        let list = s.list_singular_r_nodes(8);
+        assert_eq!((list.status, list.walk), (DOS_SUCCEEDED, Walk::default()));
     }
 
     #[test]
@@ -561,12 +549,10 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(
-        expected = "degree_of_singularity_after_evaluate of a satisfied model (0x97c3a0) comes with task B.6"
-    )]
-    fn a_degree_of_singularity_stops_at_the_check_of_the_model() {
+    fn a_degree_of_singularity_of_a_satisfied_model_succeeds() {
         let (mut s, _, _) = system();
-        let _ = s.degree_of_singularity();
+        assert_eq!(s.degree_of_singularity(), (DOS_SUCCEEDED, 0));
+        assert_eq!(s.dos_status, DOS_SUCCEEDED);
     }
 
     #[test]

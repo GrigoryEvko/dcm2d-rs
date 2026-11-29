@@ -937,12 +937,25 @@ impl<F: Application> System<F> {
     /// For the path with the loops of the three kinds (option 1038700, the decompiled lines 281 thru 362) and for a
     /// pruned or redundant d node (`equivalence_chain`): task K.2.
     pub fn process_statuses(&mut self, p: Id<Partition>, a1: i32) -> bool {
+        self.process_statuses_with(p, a1, a1 == 0, true, true)
+    }
+
+    /// `DCM2_idimension_system::process_statuses(a1, a2, a3, a4)` (0x6480f0) with the four arguments. Refer to
+    /// [`Self::process_statuses`] for the steps. `a2` permits the angle loops of step 3, and only for a1 = 0. `a3`
+    /// adds [`Self::set_ic_node_statuses`] after [`Self::process_g_node_statuses`]. Without `a4`, the r lists of step
+    /// 4 get their output statuses before [`Self::process_g_node_statuses`] (the decompiled lines 154 thru 180), else
+    /// after the angle loops. `autodim_evaluate` (0x2a5d00) gives (0, false, true, false). O(n).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::process_statuses`].
+    pub fn process_statuses_with(&mut self, p: Id<Partition>, a1: i32, a2: bool, a3: bool, a4: bool) -> bool {
         let dimensions = self.partitions[p].dimensions;
         let mut angle_loops = false;
         if a1 == 0 {
             let mut loops = false;
             if self.any_overdefined(p) {
-                angle_loops = true;
+                angle_loops = a2;
                 let kinds = [0, 1, 2]
                     .map(|kind| self.use_constraint_loops_for_od_statuses() && self.collect_constraint_loops(p, kind));
                 assert!(
@@ -963,14 +976,21 @@ impl<F: Application> System<F> {
             self.set_list_output_statuses_d(list);
         }
         self.set_e_output_statuses(p);
+        if !a4 {
+            self.set_list_output_statuses_r(p);
+        }
         self.process_g_node_statuses(p);
-        let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
-        self.set_ic_node_statuses(p, unresolved);
-        self.set_ic_node_statuses(p, resolved);
+        if a3 {
+            let (resolved, unresolved) = (self.partitions[p].resolved, self.partitions[p].unresolved);
+            self.set_ic_node_statuses(p, unresolved);
+            self.set_ic_node_statuses(p, resolved);
+        }
         if angle_loops && (self.any_overdefined_d(dimensions) || self.any_overdefined_d(system_dimensions)) {
             self.process_overdefined_angle_loops(p);
         }
-        self.set_list_output_statuses_r(p);
+        if a4 {
+            self.set_list_output_statuses_r(p);
+        }
         self.process_lock_statuses(p);
         false
     }
@@ -1254,6 +1274,17 @@ impl<F: Application> System<F> {
             && bonds.len() == 1
     }
 
+    /// `DCM2_idimension_system::mark_angle_underdefined()` (0x635280): each line of the resolved list for which
+    /// `angle_underconstrained_line` is true gets the bit 0x10000 at +488. `tidy_up` inlines the same loop. O(n·b).
+    pub fn mark_angle_underdefined(&mut self, p: Id<Partition>) {
+        let resolved = self.partitions[p].resolved;
+        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if self.geometry(g).kind.0 == 1 && self.angle_underconstrained_line(g) {
+                self.g_nodes[g].flags |= 0x1_0000;
+            }
+        }
+    }
+
     /// `DCM2_idimension_system::tidy_up(null, last, null)` (0x6486b0) (notes sections 26.3 and 118). The result is
     /// `true`. O(n).
     ///
@@ -1321,12 +1352,7 @@ impl<F: Application> System<F> {
             self.process_statuses(p, 3);
         }
         self.update_help_points(p);
-        let resolved = self.partitions[p].resolved;
-        for g in nodes_of(&self.g_nodes, &self.g_lists, resolved) {
-            if self.geometry(g).kind.0 == 1 && self.angle_underconstrained_line(g) {
-                self.g_nodes[g].flags |= 0x1_0000;
-            }
-        }
+        self.mark_angle_underdefined(p);
         let partition = &mut self.partitions[p];
         partition.last_e_status = partition.e_status;
         partition.e_status = 1;

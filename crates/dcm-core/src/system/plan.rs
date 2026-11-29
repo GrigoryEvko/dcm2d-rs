@@ -117,6 +117,10 @@ pub struct PlanState {
     /// puts into the loop list of the partition (+256): the calls on each loop. `clean_up_nodes` (0x640850) empties
     /// the loop list.
     pub pseudo_fixed_line_loops: Vec<super::graph_rules::PseudoFixedLineLoop>,
+    /// The nodes with the bit of the `DCM2_auto_reset_flag` of `resolve_more` (0x64a0a0, the decompiled line 212):
+    /// `resolve_level` (0x637bb0) marks a node with a low s index in the singular mode, and `DCM2_scalable` reads the
+    /// flag. The destructor at the end of `resolve_more` clears the bit of each node.
+    pub resolve_flag: std::collections::BTreeSet<Id<GNode>>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.
@@ -292,10 +296,9 @@ impl<F: Application> System<F> {
     ///   option 10290 at 1 ([`Self::fix_p_nodes`]). `gdb` measured a call for each partition.
     /// - `unfix_and_resolve` (0xb42550): no fixed spline freedom. With a fix of `do_fix`, it calls
     ///   `DCM2_artificially_fixed::unfix_and_resolve(n == 0)` ([`Self::unfix_artificially_fixed`]) first.
-    /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
-    ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
-    ///   thus +3088 stays 0, which the port does not keep. Slot 81 (`update_solve_sigs`) of each resolved node gives
-    ///   no callback.
+    /// - After `end_of_resolve`, [`Self::update_degree_of_singularity`] (0x97d050) writes +3088 = 0 and adds the
+    ///   singular counts of the numerical nodes (slot 124) of `resolved_list`. Slot 81 (`update_solve_sigs`) of each
+    ///   resolved node gives no callback.
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -378,6 +381,7 @@ impl<F: Application> System<F> {
         }
         self.stop_at_unresolved_equations(p);
         self.end_of_resolve(p);
+        self.update_degree_of_singularity(p);
         true
     }
 
@@ -577,6 +581,7 @@ impl<F: Application> System<F> {
         for l in [lists.immediate, lists.level_0, lists.pending, lists.undesirable] {
             self.owner.insert(l, p);
         }
+        self.partitions[p].plan.resolve_flag.clear();
         // The manager globals byte +237 (`DCM2_set_all_numerical`): no construction (task N.3).
         let result = if self.globals.all_numerical {
             self.resolve_all_numerically(p, global)
@@ -591,6 +596,7 @@ impl<F: Application> System<F> {
             self.owner.remove(&l);
             self.g_lists.remove(l);
         }
+        self.partitions[p].plan.resolve_flag.clear();
         result
     }
 

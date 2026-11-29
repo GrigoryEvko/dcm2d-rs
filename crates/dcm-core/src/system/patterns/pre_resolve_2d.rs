@@ -855,8 +855,9 @@ impl<F: Application> System<F> {
                 continue;
             };
             assert!(
-                !matches!(self.partitions[p].mode, 4 | 5),
-                "resolve_singular_subsystems (0x637b50) in a localised mode comes with task B.4"
+                self.resolve_singular_subsystems(p),
+                "the path of DCM2_pre_resolve_2d_patterns without resolve_singular_subsystems (0x637b50) comes with \
+                 task B.4"
             );
             if stars.len() > 1 {
                 continue;

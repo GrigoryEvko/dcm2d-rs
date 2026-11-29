@@ -995,9 +995,19 @@ impl<F: Application> System<F> {
     /// and for an alt that is not the node in a case of `determine_resolve_level` other than the default case: no
     /// scenario measured them (task B.5).
     pub fn mark_resolved_with_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> i32 {
+        self.mark_resolved_alt(p, g, want, prune).0
+    }
+
+    /// [`Self::mark_resolved_with_alt`] with the alt that slot 165 writes: the level and the alt node. A node with
+    /// no alt of slot 165 (a radius freedom, the status 2, or the code 0) gives itself. O(n).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::mark_resolved_with_alt`].
+    pub fn mark_resolved_alt(&mut self, p: Id<Partition>, g: Id<GNode>, want: bool, prune: bool) -> (i32, Id<GNode>) {
         let _ = prune;
         if self.is_radius_freedom(g) {
-            return self.radius_freedom_mark_resolved(g);
+            return (self.radius_freedom_mark_resolved(g), g);
         }
         let node = &self.g_nodes[g];
         assert!(
@@ -1011,21 +1021,21 @@ impl<F: Application> System<F> {
         );
         self.g_nodes[g].flags &= !S_INDEX_SET;
         if self.g_status(g) == STATUS_2 {
-            return 0;
+            return (0, g);
         }
         let (code, mut stack, alt) = self.resolvable_with(g, want, true, true);
         self.g_nodes[g].flags &= !PRUNED;
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
-            return 0;
+            return (0, alt);
         }
         if alt == g {
-            return self.determine_resolve_level(p, g, &mut stack, want);
+            return (self.determine_resolve_level(p, g, &mut stack, want), g);
         }
         // The rearrangement cases of `determine_resolve_level` do not read the alt: they compute the level of the node
         // itself (decompiled lines 82 to 129 of 0x908a00).
         if (7..=14).contains(&code) {
-            return self.determine_resolve_level(p, g, &mut stack, want);
+            return (self.determine_resolve_level(p, g, &mut stack, want), alt);
         }
         let kind = self.geometry(g).kind.0;
         let own_case =
@@ -1036,7 +1046,7 @@ impl<F: Application> System<F> {
         );
         self.process_active_bond_stack(&mut stack);
         self.g_nodes[alt].resolvable_type = code;
-        self.node_resolve_level(p, alt, &stack, want)
+        (self.node_resolve_level(p, alt, &stack, want), alt)
     }
 
     /// `DCM2_g_node::determine_resolve_level(alt, stack, want, prune)` (0x908a00, notes section 104.1). O(n).
@@ -1623,10 +1633,6 @@ impl<F: Application> System<F> {
             class > 0 && class == self.g_nodes[g].identity_class
         };
         let (c1, c2) = (variable(g1), variable(g2));
-        assert!(
-            !self.globals.correct_s_indices_required,
-            "find_bonds_between_rigid_supports with correct s indices comes with task K.5"
-        );
         let mut any1 = false;
         let mut b = Vec::new();
         for &n in s1.iter().rev() {
@@ -1636,7 +1642,15 @@ impl<F: Application> System<F> {
             if self.g_nodes[n].fixed == FixedState::FIXED {
                 any1 = true;
             }
-            for h in self.active_bonds(n) {
+            // 0x923fa0 thru 0x923fb8: with `correct_s_indices_required` the count is `node_count` of the bond list,
+            // thus the walk includes the passive bonds.
+            let p = self.partition_of(n);
+            let bonds = if self.correct_s_indices(p) {
+                nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[n].bonds)
+            } else {
+                self.active_bonds(n)
+            };
+            for h in bonds {
                 let d = self.bonds[h].d_node;
                 let m = self.other_node(h);
                 if !self.d_angle(d) && !self.non_rigid_bond(d) && (!c2 || in_class(m, g2)) && f2.contains(&m) {
@@ -1649,21 +1663,61 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::resolve_level(n, flag)` (0x637bb0, notes section 32): `mark_resolved(null, true,
-    /// true)` and the corrections. In the modes 1, 2, and 3, with globals byte 251 clear, no x2d behaviour, and no
-    /// first-order analysis, no correction applies. O(n).
+    /// true)` and the corrections. In the modes 1, 2, and 3, with no x2d behaviour and no first-order analysis, only
+    /// the corrections of the singular mode (manager globals byte +251) apply. O(n).
+    ///
+    /// In the singular mode, a level that is not 0 gets `ensure_s_index_set` ([`Self::set_s_index`] if the bit
+    /// 0x20000000 of +488 is clear). Then a low s index ([`SIndex::low`]) marks the node with the flag of
+    /// `resolve_more` and gives 0, and a singular s index (with the angular resolution) or the case 0 gives 0.
     ///
     /// # Panics
     ///
     /// In the modes 4 and 5 (task K.5).
     pub fn partition_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
         let level = self.mark_resolved(p, g, true, true);
+        // Slot 19 (`reset_flag`) of the node: the bit of the flag of `resolve_more` goes.
+        self.partitions[p].plan.resolve_flag.remove(&g);
         if level == 0 {
             return 0;
+        }
+        let singular = self.globals.singular_mode;
+        if singular {
+            self.ensure_s_index_set(g);
+            if self.node_s_index(g).low() {
+                // Slot 18 (`set_flag`): the bit, and slot 2 of the flag adds the node to its list.
+                self.partitions[p].plan.resolve_flag.insert(g);
+                return 0;
+            }
         }
         if matches!(self.partitions[p].mode, 4 | 5) {
             not_in_slice("the localised corrections of the resolve level", 0x63_7bb0, "K.5");
         }
+        if singular {
+            let s = self.node_s_index(g);
+            if s.singular(self.globals.resolutions.angular, false) || s.case == SIndexCase::NOT_RESOLVABLE {
+                return 0;
+            }
+        }
         level
+    }
+
+    /// `DCM2_g_node::ensure_s_index_set()` (0x904bb0): [`Self::set_s_index`] if the bit 0x20000000 of +488 is clear.
+    /// The result is `true`. O(1), plus the s index.
+    pub fn ensure_s_index_set(&mut self, g: Id<GNode>) -> bool {
+        if self.g_nodes[g].flags & S_INDEX_SET == 0 {
+            self.set_s_index(g);
+        }
+        true
+    }
+
+    /// The s index data of a node (+256). O(1).
+    #[must_use]
+    pub fn node_s_index(&self, g: Id<GNode>) -> SIndex {
+        let node = &self.g_nodes[g];
+        SIndex {
+            value: node.s_index,
+            case: node.s_index_case,
+        }
     }
 }
 
@@ -2094,8 +2148,9 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), for the code 1 of a line or a type 4
-    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7, 12 to 15, 24, 25,
-    /// 30, and 31, task B.4). The codes 8 and 9 use [`Self::calculate_symmetric_pair_s_index`] and its panics. The
+    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7, 12 to 14, 30, and 31,
+    /// task B.4). The code 15 gives the case 4, the code 24 the case 4 with the g2 globals byte +8, and the codes 24
+    /// and 25 take the default path. The codes 8 and 9 use [`Self::calculate_symmetric_pair_s_index`] and its panics. The
     /// codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The
     /// code 1 of each other type (for example a circle of `split_position`) has the plain path. The code 27 uses
     /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
@@ -2155,8 +2210,16 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.calculate_symmetric_pair_s_index(g));
                 return index;
             }
-            5 | 7 | 12..=15 | 24 | 25 | 30 | 31 => {
-                not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
+            // The decompiled lines 219 and 220, and 227 to 230: the code 15, and the code 24 with the g2 globals byte +8,
+            // give the case 4 (`LABEL_23`). The code 24 without the byte takes the default path.
+            15 => return SIndex::new(SIndexCase::LARGE),
+            24 if self.globals.correct_s_indices_required => return SIndex::new(SIndexCase::LARGE),
+            5 | 7 | 12..=14 | 30 | 31 => {
+                not_in_slice(
+                    &format!("the s index of the special resolve {}", node.resolvable_type),
+                    0x90_fa80,
+                    "B.4",
+                );
             }
             _ => {}
         }
@@ -2290,8 +2353,8 @@ impl<F: Application> System<F> {
         let writes = [h1, h2].map(|h| self.load_into_bond_writes(h, true));
         let node = &self.g_nodes[g];
         if self.globals.correct_s_indices_required {
-            // `DCM2_idimension_system::correct_s_indices_required` (0x635ab0) is also true for the manager globals
-            // byte +251, a partition +3280, the modes 4 and 5, and `solving_for_foa`. The slice has none of them.
+            // The g2 globals byte +8 (read directly at 0x9101c6 and 0x9101e3): `map_set_resolve_bond` for the code 6
+            // and `add_support_relationships`.
             not_in_slice(
                 "map_set_resolve_bond, add_support_relationships, and the correct s indices of calculate_s_index",
                 0x90_4cf0,
@@ -2322,7 +2385,13 @@ impl<F: Application> System<F> {
         let code = node.resolvable_type;
         let mut solver = GeometrySolver::from_two(b1, b2);
         solver.translate_only = code == 1;
-        if self.point_on_line_through_centre(h1, h2) {
+        // 0x910303 (decompiled line 490): `correct_s_indices_required` selects the test of the case 4.
+        let case_4 = if self.correct_s_indices(self.partition_of(g)) {
+            self.correct_two_bond_case_4(h1, h2)
+        } else {
+            self.point_on_line_through_centre(h1, h2)
+        };
+        if case_4 {
             return SIndex::new(SIndexCase::LARGE);
         }
         // 0x9103e1 thru 0x910403 (decompiled lines 612 to 616): the classes of the g nodes of the two bonds. For the
@@ -2379,5 +2448,112 @@ impl<F: Application> System<F> {
         };
         self.concentric_point(circle, false)
             .is_some_and(|point| self.all_coincident_to(line, point))
+    }
+
+    /// The test of `calculate_s_index` with `correct_s_indices_required` (0x910303 thru 0x9109d4, decompiled lines
+    /// 492 to 584) for the two bonds h1 and h2 of one node. The result is `true` for the case 4 (`LABEL_134`). O(b) in
+    /// the bonds that the tests read.
+    ///
+    /// The g nodes of h1 and h2 must have one identity class (+144, more than 0), and the two d nodes the type
+    /// COINCIDENT or TANGENT. With a and b the other nodes of h1 and h2, the type of the g node of h1 selects the test:
+    ///
+    /// - A line: `any_coincident_to(a, b)`, or `any_tangent_to(a, b)` with two circles (the types 2 and 12).
+    /// - A circle: `any_coincident_to(a, b)`. The original also calls `any_tangent_to(a, b)` and ignores its result.
+    /// - A point: `any_tangent_to(a, b)` with a and b in different identity classes and geometries that are not
+    ///   equivalent. Else a circle a and a line b with `any_coincident_to(b, concentric_point(a))`, or a line a and a
+    ///   circle b with `any_coincident_to(a, concentric_point(b))`.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::full_components_equivalent`] panics.
+    fn correct_two_bond_case_4(&self, h1: Id<Bond>, h2: Id<Bond>) -> bool {
+        let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
+        let class = self.g_nodes[g1].identity_class;
+        let near = |h: Id<Bond>| {
+            matches!(
+                self.d_nodes[self.bonds[h].d_node].kind,
+                ConstraintKind::COINCIDENT | ConstraintKind::TANGENT
+            )
+        };
+        if class <= 0 || class != self.g_nodes[g2].identity_class || !near(h1) || !near(h2) {
+            return false;
+        }
+        let (a, b) = (self.other_node(h1), self.other_node(h2));
+        let circle = |n: Id<GNode>| is_circle(self.geometry(n).kind);
+        let line = |n: Id<GNode>| self.geometry(n).kind == GeometryKind::LINE;
+        match self.geometry(g1).kind.0 {
+            1 => self.any_coincident_to(a, b) || (self.any_tangent_to(a, b) && circle(a) && circle(b)),
+            2 => self.any_coincident_to(a, b),
+            0 => {
+                if self.any_tangent_to(a, b) {
+                    let ca = self.g_nodes[a].identity_class;
+                    if (ca <= 0 || ca != self.g_nodes[b].identity_class) && !self.full_components_equivalent(a, b) {
+                        return true;
+                    }
+                }
+                let through = |c: Id<GNode>, l: Id<GNode>| {
+                    self.concentric_point(c, false)
+                        .is_some_and(|point| self.any_coincident_to(l, point))
+                };
+                (circle(a) && line(b) && through(a, b)) || (circle(b) && line(a) && through(b, a))
+            }
+            _ => false,
+        }
+    }
+
+    /// `DCM2_g_node::any_coincident_to(other)` (0x5f2f30): `true` if a COINCIDENT bond of `g` (`store_all_bonds`) has
+    /// an other node in the identity class (+144, more than 0) of `other`. O(b).
+    fn any_coincident_to(&self, g: Id<GNode>, other: Id<GNode>) -> bool {
+        self.any_bond_to_class(g, ConstraintKind::COINCIDENT, other)
+    }
+
+    /// `DCM2_g_node::any_tangent_to(other)` (0x5f2e40): as [`Self::any_coincident_to`] for the TANGENT bonds. O(b).
+    fn any_tangent_to(&self, g: Id<GNode>, other: Id<GNode>) -> bool {
+        self.any_bond_to_class(g, ConstraintKind::TANGENT, other)
+    }
+
+    /// The walk of `any_coincident_to` and `any_tangent_to`: the bonds of `kind` of `g` and the identity class of the
+    /// other node of each bond. O(b).
+    fn any_bond_to_class(&self, g: Id<GNode>, kind: ConstraintKind, other: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_kind(g, kind, None, &mut stack);
+        let class = self.g_nodes[other].identity_class;
+        stack.iter().rev().any(|&h| {
+            let c = self.g_nodes[self.other_node(h)].identity_class;
+            c > 0 && c == class
+        })
+    }
+
+    /// `DCM2_geometry::equivalent(geometry(a), g_comp(a), geometry(b), g_comp(b))` (0x5cab40) with the full components
+    /// of the two types. A component that is not 1, 512, or 1024 is the full component of its type, thus the result is
+    /// `DCM2_geometry::identical(a, b, L, A, false)` ([`crate::construct::identical::identical`]). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a point (the component 512) and for a geometry with no cache (the reads of a part child): task B.6.
+    fn full_components_equivalent(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        use super::type_classes::equivalent::full_component;
+        let (ca, cb) = (
+            full_component(self.geometry(a).kind).0,
+            full_component(self.geometry(b).kind).0,
+        );
+        if matches!(ca, 1 | 512 | 1024) || matches!(cb, 1 | 512 | 1024) {
+            not_in_slice(
+                "DCM2_geometry::equivalent of a point in calculate_s_index",
+                0x5c_ab40,
+                "B.6",
+            );
+        }
+        if self.geometry(a).frustum_reads || self.geometry(b).frustum_reads {
+            not_in_slice(
+                "DCM2_geometry::equivalent of a geometry with no cache in calculate_s_index",
+                0x5c_ab40,
+                "B.6",
+            );
+        }
+        let r = &self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let (x, y) = (self.bond_geometry(a), self.bond_geometry(b));
+        crate::construct::identical::identical(&x, &y, r.linear, r.angular, false, &view)
     }
 }

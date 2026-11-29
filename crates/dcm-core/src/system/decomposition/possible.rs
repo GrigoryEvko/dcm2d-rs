@@ -310,16 +310,20 @@ impl<F: Application> System<F> {
     /// The test `resolve_singular_subsystems` (0x637b50) of the system of `g` in `possible`: `out` 0 (`LABEL_31`).
     /// O(1).
     ///
-    /// The function gives 0 with the manager globals byte +251 (0 in the port), and in the modes 4 and 5. Else, with
-    /// no object at +3280 (none in the port), it gives `!solving_for_foa` (true in the port).
+    /// The function gives 0 in the singular mode (the manager globals byte +251) and in the modes 4 and 5. Else, with
+    /// no object at +3280 (none in the port), it gives `!solving_for_foa` (true in the port). Refer to
+    /// [`Self::resolve_singular_subsystems`].
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5: the geometry test of the cases 0, 1, 4, and 16 (task K.5).
+    /// If the function gives 0: the geometry test of the cases 0, 1, 4, and 16 (task K.5).
     fn affine_possible_singular(&self, g: Id<GNode>, key: i32) -> Option<i32> {
-        if matches!(self.partitions[self.partition_of(g)].mode, 4 | 5) {
+        if !self.resolve_singular_subsystems(self.partition_of(g)) {
             not_in_slice(
-                &format!("the geometry test of the case {key} of DCM2_affine_search::possible in a localised mode"),
+                &format!(
+                    "the geometry test of the case {key} of DCM2_affine_search::possible without \
+                     resolve_singular_subsystems"
+                ),
                 0x95_9530,
                 "K.5",
             );

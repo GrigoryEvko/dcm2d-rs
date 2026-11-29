@@ -964,7 +964,8 @@ impl<F: Application> System<F> {
             return None;
         }
         let all_patterns = ladders.iter().all(|&h| self.d_nodes[self.bonds[h].d_node].kind.0 == 42);
-        if !self.globals.correct_s_indices_required && !all_patterns {
+        // 0x9208a2: `correct_s_indices_required` (0x635ab0), also true in the singular mode.
+        if !self.correct_s_indices(self.partition_of(g)) && !all_patterns {
             return None;
         }
         if self.bonds[y].g_node != g {
