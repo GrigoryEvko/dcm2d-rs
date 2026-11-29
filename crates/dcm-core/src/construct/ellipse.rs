@@ -1057,6 +1057,23 @@ pub fn ellipse_point(g: &BondGeometry, t: f64, ctx: &ViewContext) -> Vec2 {
     (g.ellipse_centre(ctx, true) + major * c) + minor * s
 }
 
+/// `ellipse_parameter_line(base, d, g)` (0x4401b0): the parameter of the point of an ellipse with no extension where
+/// the tangent is parallel to the line with the base point `base` and the direction `d`, on the side nearer to the
+/// line. `DCM2_ellipse_estimate_line` (0x443560) calls it for an ellipse with no extension (slots 108 and 109). O(1).
+///
+/// With (A, B) of [`BondGeometry::ellipse_vectors`], t = `atan2(B × d, A × d)`. The two candidates are t and t + π,
+/// with the distances `(P(t) − base) × d` and `(P(t + π) − base) × d` ([`ellipse_point`]). The result is t if the
+/// first absolute value is less than the second (`cmpltsd` and `blendvpd`), else t + π. Thus a NaN gives t + π.
+#[must_use]
+pub fn ellipse_parameter_line(base: Vec2, d: Vec2, g: &BondGeometry, ctx: &ViewContext) -> f64 {
+    let (major, minor) = g.ellipse_vectors(ctx);
+    let t = d3u::maths::atan2(minor.cross(d), major.cross(d));
+    let opposite = t + core::f64::consts::PI;
+    let near = (ellipse_point(g, t, ctx) - base).cross(d);
+    let far = (ellipse_point(g, opposite, ctx) - base).cross(d);
+    if near.abs() < far.abs() { t } else { opposite }
+}
+
 /// `DCM2_ellipse_projected_point(p, g, &failed)` (0x445500): the point of the ellipse nearest to p, from the start
 /// parameter [`ellipse_parameter`] of p − centre, with [`ellipse_projected_point`] (mapped) and [`ellipse_point`]. The
 /// result is the point and the flag `failed`. `DCM2_gm_projected_point` (0x5c4bb0) calls it for the type 3. O(k) in

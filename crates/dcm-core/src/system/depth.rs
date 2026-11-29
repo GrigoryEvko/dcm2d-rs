@@ -12,11 +12,14 @@ use dcm_frustum::app::Application;
 
 use super::nodes::{Bond, DNode, FixedState, GNode};
 use super::{Partition, System};
+use crate::construct::ellipse::{ellipse_parameter_line, ellipse_projected_point_of, help_parameter_point};
 use crate::measure::allowed::DISTANCE_MASK;
+use crate::measure::dimension_points::HelpVector;
 use crate::measure::residual::dm_measured_value;
 use crate::model::ConstraintKind;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
+use crate::model::help_parameter::{HelpParameter, ParametricLimits};
 use crate::model::kinds::GeometryKind;
 use crate::model::list::nodes_of;
 use crate::model::view::{ViewModelMode, view_state};
@@ -304,17 +307,25 @@ impl<F: Application> System<F> {
 
     /// The key of a node: `DCM2_dm_measured_value(0, &m, origin, node)` (0x38aaa0) in the present view. A false result
     /// (two lines that are not parallel) writes 0.0. A circle measures from its centre (slot 169, `value(true)`), as a
-    /// point does. A spline end uses `System::spline_measured_distance` of the module `spline_measure`. O(1).
+    /// point does. A spline end uses `System::spline_measured_distance` of the module `spline_measure`, and an ellipse
+    /// end [`Self::ellipse_depth_distance`]. O(1), and O(k) for the projection onto an ellipse.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point, a line, a circle, or a spline (task K.5).
+    /// For a geometry that is not a point, a line, a circle, an ellipse, or a spline (task K.5), and for the panics of
+    /// [`Self::ellipse_depth_distance`].
     fn depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
         if [origin, g]
             .iter()
             .any(|&x| self.geometry(x).kind == GeometryKind::SPLINE)
         {
             return self.spline_measured_distance(origin, g);
+        }
+        if [origin, g]
+            .iter()
+            .any(|&x| self.geometry(x).kind == GeometryKind::ELLIPSE)
+        {
+            return self.ellipse_depth_distance(origin, g);
         }
         let value = |g: Id<GNode>| -> GeometryValue {
             let kind = self.geometry(g).kind;
@@ -335,6 +346,59 @@ impl<F: Application> System<F> {
         };
         let angular = self.globals.resolutions.angular;
         dm_measured_value(ConstraintKind::DISTANCE, &value(origin), &value(g), angular).unwrap_or(0.0)
+    }
+
+    /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with an ellipse. O(k) in the iterations of the
+    /// projection.
+    ///
+    /// The alias (slot 3) of an ellipse is 3, and an ellipse has no offset type bit (0xF0000) and is not of the types 4
+    /// to 6. Thus the function calls `DCM2_gm_near_point(&q, g, origin, &failed)` (0x5ccef0). With a point `origin`,
+    /// the case 0 gives p = `value(true)` of the point and q = `DCM2_gm_projected_point(p, g, null)` (0x5c4bb0), that
+    /// is `DCM2_ellipse_projected_point` (0x445500, [`ellipse_projected_point_of`]), with `failed` false. The result is
+    /// m = |q − p| (`D3U_vec2::length`).
+    ///
+    /// With a line `origin`, the case 1 calls `line_near_point` (0x5cdba0), which calls `DCM2_gm_near_point` again with
+    /// the line first. Its case 3 makes the help points of the two geometries (`DCM2_help_point(g, false)`, 0x61c740)
+    /// and calls `DCM2_ellipse_near_point(ellipse, line, …)` (0x446980). Its case 1:
+    ///
+    /// 1. d = `line_direction(true, true)` (slot 52), then b = `line_base_point(true)` (slot 51).
+    /// 2. t = `DCM2_ellipse_estimate_line(ellipse, b, d)` (0x443560), that is [`ellipse_parameter_line`] for an
+    ///    ellipse with no extension.
+    /// 3. The help parameter of the ellipse gets `new_parameter(t)` (slot 8), and the help vector of the line gets
+    ///    `DCM2_gm_projected_point` of P (the vector of the help parameter, slot 3 with `true`) onto the line.
+    ///
+    /// The result is 1, thus m = |q − P| with q the vector of the help vector (slot 3 with `true`).
+    ///
+    /// # Panics
+    ///
+    /// For an `origin` that is not a point or a line (the other cases of `DCM2_ellipse_near_point`), and for a `g`
+    /// that is not an ellipse: task K.5.
+    fn ellipse_depth_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
+        let (origin_kind, kind) = (self.geometry(origin).kind, self.geometry(g).kind);
+        assert!(
+            matches!(origin_kind, GeometryKind::POINT | GeometryKind::LINE) && kind == GeometryKind::ELLIPSE,
+            "the depth key (set_depth, 0x431690) of the origin type {} and the geometry type {} with an ellipse \
+             (DCM2_gm_near_point, 0x5ccef0) comes with task K.5",
+            origin_kind.0,
+            kind.0
+        );
+        let globals = self.bond_globals();
+        let ctx = &globals.view;
+        let (start, ellipse) = (self.bond_geometry(origin), self.bond_geometry(g));
+        if origin_kind == GeometryKind::POINT {
+            let p = start.value(ctx);
+            let (q, _) = ellipse_projected_point_of(p, &ellipse, &globals);
+            return (q - p).length();
+        }
+        let d = start.line_direction(ctx, true, true);
+        let base = start.line_base_point(ctx);
+        let t = ellipse_parameter_line(base, d, &ellipse, ctx);
+        let mut help = HelpParameter::new(false);
+        help.new_parameter(t, ParametricLimits::ELLIPSE, globals.epsilon);
+        let on_ellipse = help_parameter_point(&ellipse, &help, ctx);
+        let mut vector = HelpVector::default();
+        vector.new_vector(super::compute::ln_projected_point(on_ellipse, &start, ctx));
+        (vector.vector(ctx.state, true) - on_ellipse).length()
     }
 
     /// `DCM2_d_node::equivalence()` (0x405fd0). O(1).
