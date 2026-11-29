@@ -675,7 +675,7 @@ impl<F: Application> System<F> {
     ///
     /// Measured by the coordinator in `j7_comsol_variable_journal`: the two calls of `mark_resolved` (0x683c90)
     /// take the line numbers 58 and 59 and write no line.
-    fn maths_frustum_svd_line(&self, j: &Matrix) {
+    pub(super) fn maths_frustum_svd_line(&self, j: &Matrix) {
         if crate::branch::jbe(self.globals.resolutions.relative, j.max_absolute_value()) {
             let _ = self.app.journaller().next_line();
         }

@@ -20,7 +20,7 @@ use crate::branch;
 use crate::measure::correct_points::{PointTolerances, dm_residual_distance};
 use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
-    RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
+    EffectiveValue, RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved, dm_residual,
     equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle, r_node_residual,
     row_residual,
 };
@@ -28,6 +28,7 @@ use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::flags::NEGATE_POINT_DISTANCE;
 use crate::model::geometry::GeometryValue;
+use crate::model::kinds::ConstraintKind;
 use crate::system::System;
 use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
@@ -35,6 +36,10 @@ use crate::system::nodes::{DNode, FixedState, GNode, RNode, VNode};
 /// The type bits of a circle (+28 of the geometry) that `write_residual` (0x719da0) tests for the radii of the target
 /// of an internal equal distance.
 const CIRCLE_TYPE_BITS: u32 = 0x404;
+
+/// The start value of the target v62 of each component in `write_residual` (0x719da0): the qword 0xba0fd0,
+/// −1.2345e66.
+const ROW_TARGET_START: f64 = f64::from_bits(0xcda7_71ce_78db_cd5f);
 
 /// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. `solve_constraints(check, rank,
 /// count)` (0x766e70) has an inline copy. The other value 215 needs option 17803, which `resolvable` stops at.
@@ -192,8 +197,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each other path: a large system, no row after a removal, a second level, `globally_overconstrained`, and
-    /// the numerical occurrences of LABEL_29 (task N.4).
+    /// For each other path: a large system, no row after a removal, a second level, and the panics of the numerical
+    /// occurrences of LABEL_29 (task N.4).
     pub fn solve_constraints_with_rank(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
         assert!(
             s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
@@ -224,17 +229,19 @@ impl<F: Application> System<F> {
         } else {
             if !self.solve_constraints(s, 0, true) {
                 // Decompiled lines 255 to 264: without +233, LABEL_144. Else LABEL_29 with v129 = 0.
-                return self.solve_constraints_occurrences(s, false, None, more);
+                return self.solve_constraints_occurrences(s, false, None, more, (rank, count));
             }
             let after = self.subdiagram_matrix_rank(s, false, 0);
             if after.count != 0 || after.rank != s.m {
                 let first = (removed == 0).then_some(after.rank);
-                return self.solve_constraints_occurrences(s, true, first, more);
+                let args = if removed == 0 {
+                    (after.rank, after.count)
+                } else {
+                    (rank, count)
+                };
+                return self.solve_constraints_occurrences(s, true, first, more, args);
             }
         }
-        // The arguments go only into the second level of a failed solve (v29 of the decompiled line 445), which
-        // `solve_constraints_occurrences` stops.
-        let _ = (rank, count);
         // LABEL_12.
         s.restore_rows();
         self.relax_dimensions(s);
@@ -253,10 +260,9 @@ impl<F: Application> System<F> {
         if s.m != rank || rank > s.n {
             return 0;
         }
-        assert!(
-            !(s.fixed_components == s.non_rigid && s.n <= rank + 2),
-            "globally_overconstrained (solve_constraints, 0x766e70) is not in the slice"
-        );
+        if s.fixed_components == s.non_rigid && s.n <= rank + 2 && self.subdiagram_globally_overconstrained(s) {
+            return 0;
+        }
         2
     }
 
@@ -274,21 +280,25 @@ impl<F: Application> System<F> {
     /// 4. A single subdiagram (+176): the rows get back their numbers. With v129 and a2 = m, the result is 3
     ///    (LABEL_142). A failed solve gives 0. Else the result is 3 if the rank of all the rows is m, else 0.
     /// 5. Else the numerical occurrences: with `more`, the second level of `remove_dimensions`. Then each row of the
-    ///    list +304 gets `omit_row(-1)`, and `solve_constraints(1, true)` solves the occurrence rows.
+    ///    list +304 gets `omit_row(-1)`, m = 0, and s = 0. `solve_constraints(1, true)` solves the occurrence rows
+    ///    level by level. Then `occurrences_solved` or `occurrences_not_solved`. `args` are the rank a2 and the count
+    ///    a3 after the replacement of the decompiled lines 268 to 273.
     ///
     /// Measured with `gdb` in the generated CAD model of seed 6: the two calls of 0x766e70 give 3 with the byte +176
-    /// set, m = 3, and n = 3 after the return. The port gives the same values.
+    /// set, m = 3, and n = 3 after the return. In the generated CAD model of seed 187, the two calls with the
+    /// occurrences (m = 6, n = 5, and m = 9, n = 11) add rows at the levels 1 and 3, `remove_overconstraining_equation`
+    /// gives 0, and the result is 0. The port gives the same values.
     ///
     /// # Panics
     ///
-    /// For the step 5: the second level of `remove_dimensions` and the occurrence solve (the mode 1 of
-    /// `solve_constraints`, task N.4).
+    /// For the second level of `remove_dimensions` (task N.4), and for the panics of the steps.
     fn solve_constraints_occurrences(
         &mut self,
         s: &mut Subdiagram,
         solved: bool,
         first: Option<i32>,
         more: bool,
+        args: (i32, i32),
     ) -> i32 {
         if !self.globals.allow_num_occ {
             s.restore_rows();
@@ -318,10 +328,113 @@ impl<F: Application> System<F> {
             !more,
             "the second level of remove_dimensions of LABEL_29 (solve_constraints, 0x766e70) comes with task N.4"
         );
-        panic!(
-            "solve_constraints (0x765850) with the mode 1 for the numerical occurrences of LABEL_29 \
-             (solve_constraints, 0x766e70) comes with task N.4"
-        )
+        // Decompiled lines 450 to 465: each row from the head gets `omit_row(-1)` and the byte +69 = 0. Then +145 =
+        // 0, m = 0, and s = 0.
+        for row in &mut s.rows {
+            row.omit_row(-1);
+        }
+        for number in &mut s.nl_rows {
+            *number = -1;
+        }
+        (s.m, s.side) = (0, 0);
+        if self.solve_constraints(s, 1, true) {
+            self.occurrences_solved(s)
+        } else {
+            self.occurrences_not_solved(s, args)
+        }
+    }
+
+    /// The path of LABEL_29 of `solve_constraints(check, rank, count)` (0x766e70) after a failed
+    /// `solve_constraints(1, true)` (the decompiled lines 467 to 523). `args` are the rank a2 and the count a3. The
+    /// result is 0 or 1. O(m) and the cost of the ranks.
+    ///
+    /// 1. The rows get back their numbers in the order of the construction, and s = max(m, n).
+    /// 2. m > n gives 0 (LABEL_21).
+    /// 3. With the fixed components (+168) equal to the non-rigid components (+172) and n ≤ m + 2,
+    ///    `globally_overconstrained` (0xab8530).
+    /// 4. If a2 + a3 ≠ m and a2 = m, `omit_rigid_dimensions` (0x75f710) decides about a second solve. Else the
+    ///    result is 1 (LABEL_155).
+    ///
+    /// # Panics
+    ///
+    /// For `globally_overconstrained` and for `omit_rigid_dimensions` (task N.4).
+    fn occurrences_not_solved(&mut self, s: &mut Subdiagram, args: (i32, i32)) -> i32 {
+        s.restore_rows();
+        if s.n < s.m {
+            return 0;
+        }
+        if s.fixed_components == s.non_rigid && s.n <= s.m + 2 && self.subdiagram_globally_overconstrained(s) {
+            return 0;
+        }
+        let (rank, count) = args;
+        assert!(
+            !(rank + count != s.m && rank == s.m),
+            "omit_rigid_dimensions (0x75f710) after a failed occurrence solve (solve_constraints, 0x766e70) comes \
+             with task N.4"
+        );
+        1
+    }
+
+    /// The path of LABEL_29 of `solve_constraints(check, rank, count)` (0x766e70) after a successful
+    /// `solve_constraints(1, true)` (the decompiled lines 525 to 838 and 874 to 900). The result is 0, 1, or 3. O(s³)
+    /// for the ranks.
+    ///
+    /// 1. Without the byte +145 (the Newton loop of the mode 1 removed no row), each row from the head with the first
+    ///    row number −2 gets the next row numbers from m, and the byte +69 = 0. s = max(m, n).
+    /// 2. The Jacobian of s × s (`derivatives`, [`Self::subdiagram_derivatives`]) goes to
+    ///    `remove_overconstraining_equation(J, 3, false, &row, &k)` ([`Self::remove_overconstraining_equation`]). A
+    ///    result of 0 or less stops the loop of the removals.
+    /// 3. Let m₁ = m and r₁ the rank of the rows (`matrix_rank`). Each component of each row, in the order of the
+    ///    construction, whose row number is not −4 gets the next number (`set_row_number`). s = max(m, n). Let r₂
+    ///    be the new rank, and m₂ = m.
+    /// 4. m₂ > n gives 0 after the rows get back their numbers (LABEL_126). With the fixed components (+168) equal to
+    ///    the non-rigid components (+172) and n ≤ m₂ + 2, `globally_overconstrained`.
+    /// 5. If m₂ − m₁ ≠ r₂ − r₁, the result is 1 (LABEL_155). Else 3 (LABEL_142).
+    ///
+    /// # Panics
+    ///
+    /// For the byte +145, for the equation rows, for a removal of a row, and for `globally_overconstrained` (task
+    /// N.4).
+    fn occurrences_solved(&mut self, s: &mut Subdiagram) -> i32 {
+        assert!(
+            s.equations.is_empty(),
+            "the equation rows after the occurrence solve (solve_constraints, 0x766e70) come with task N.4"
+        );
+        for i in (0..s.rows.len()).rev() {
+            if s.rows[i].numbers.first() == Some(&-2) {
+                s.rows[i].set_row_numbers_from(s.m);
+                s.m += i32::try_from(s.rows[i].numbers.len()).unwrap_or(i32::MAX);
+            }
+        }
+        s.side = s.m.max(s.n);
+        let side = usize::try_from(s.side).expect("the side is not negative");
+        let n = usize::try_from(s.n).expect("n is not negative");
+        let mut j = Matrix::zeros(side, side);
+        let mut limits = vec![0.0; n];
+        self.subdiagram_derivatives(s, &mut j, &mut limits);
+        let _ = self.remove_overconstraining_equation(s, &j, false);
+        let (m1, r1) = (s.m, self.subdiagram_matrix_rank(s, false, 0).rank);
+        let mut m = 0;
+        for row in &mut s.rows {
+            for number in &mut row.numbers {
+                if *number != -4 {
+                    *number = m;
+                    m += 1;
+                }
+            }
+        }
+        s.m = m;
+        s.side = s.m.max(s.n);
+        let r2 = self.subdiagram_matrix_rank(s, false, 0).rank;
+        if s.m > s.n {
+            s.restore_rows();
+            return 0;
+        }
+        if s.fixed_components == s.non_rigid && s.n <= s.m + 2 && self.subdiagram_globally_overconstrained(s) {
+            s.restore_rows();
+            return 0;
+        }
+        if s.m - m1 != r2 - r1 { 1 } else { 3 }
     }
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
@@ -398,23 +511,69 @@ impl<F: Application> System<F> {
         (false, removed)
     }
 
-    /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the mode 0. The result is 1 if the
-    /// loop converged with the resolutions. O(iterations · (m·k + n³)).
+    /// `DCM2_subdiagram::solve_constraints(mode, check_occs)` (0x765850) for the modes 0 and 1. The result is 1 if
+    /// the loop converged with the resolutions. O(levels · iterations · (m·k + n³)).
     ///
     /// 1. A subdiagram with no row gives 1. Else [`Self::initialise_accuracies_inline`]. Slot 2072 of each member is
     ///    empty.
-    /// 2. With the mode 0, the loop runs one time. The rows of a mode 1 come with the occurrences of task N.4.
-    /// 3. s = max(m, n). The residuals r of s values, and the sum of squares q ([`Self::residuals`]).
-    /// 4. Each iteration: if the strict test ([`Self::check_convergence`] with the resolutions) passes, and
+    /// 2. With the mode 0, the Newton loop (`solve_constraints_newton`) runs one time. With the mode 1, the
+    ///    levels 0 thru 4 (the decompiled lines 320 to 390 and 1093 to 1096): each level adds its rows
+    ///    ([`Self::occurrence_level_pass`]). A level that adds no row gives 1 with no solve. Else the Newton loop
+    ///    solves the rows that are active, and a failure stops the levels with 0. The count of the small scales
+    ///    (`v155`) continues from one level to the next.
+    /// 3. Last, [`Self::unfix_parameters`].
+    ///
+    /// # Panics
+    ///
+    /// For a mode that is not 0 or 1, for a member of the type 4 (`a_regenerated_parametric`), and for the panics of
+    /// the steps.
+    pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
+        if s.rows.is_empty() {
+            return true;
+        }
+        self.initialise_accuracies_inline(s);
+        assert!(
+            mode == 0 || mode == 1,
+            "solve_constraints (0x765850) with the mode {mode} comes with task N.4"
+        );
+        assert!(
+            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 4),
+            "the regenerated parametrics of solve_constraints (0x765850) are not in the slice"
+        );
+        let mut small_scales = 0;
+        let result = if mode == 0 {
+            self.solve_constraints_newton(s, mode, check_occs, &mut small_scales)
+        } else {
+            let mut result = true;
+            for level in 0..=4 {
+                if self.occurrence_level_pass(s, level)
+                    && !self.solve_constraints_newton(s, mode, check_occs, &mut small_scales)
+                {
+                    result = false;
+                    break;
+                }
+            }
+            result
+        };
+        let _ = self.unfix_parameters(s);
+        result
+    }
+
+    /// The Newton loop of `solve_constraints(mode, check_occs)` (0x765850, the decompiled lines 391 to 1092) for one
+    /// level. `small_scales` is the count `v155`. The result is the result `v69` of the level. O(iterations · (m·k +
+    /// n³)).
+    ///
+    /// 1. s = max(m, n). The residuals r of s values, and the sum of squares q ([`Self::residuals`]).
+    /// 2. Each iteration: if the strict test ([`Self::check_convergence`] with the resolutions) passes, and
     ///    [`Self::numerical_occs_solved`] or the test with (a_lin, a_ang) passes, the loop stops with success.
     ///    Else the Jacobian ([`Self::subdiagram_derivatives`]), the solve of `J_mn δ = −r` through the maths
     ///    adapter, the scale `f = min(1.1, limit_i / |δ_i|)` over each `|δ_i| > limit_i`, and `δ ← f·δ` if
     ///    `f < 1`. Then [`Self::check_step`], and the trial steps ([`Self::trial_steps`]). Then
     ///    [`Self::post_iteration_check`], and q becomes the new sum.
-    /// 5. A failed solve, a failed `check_step`, or 20 rejected trial steps stop the loop, as do 40 iterations. Then
-    ///    the strict test decides.
-    /// 6. On success with `check_occs`, [`Self::numerical_occs_solved`] decides. Last,
-    ///    [`Self::unfix_parameters`].
+    /// 3. A failed solve, a failed `check_step`, or 20 rejected trial steps stop the loop, as do 40 iterations. Then
+    ///    the strict test decides. With a mode that is not 0, the first three first call
+    ///    `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490).
+    /// 4. On success with `check_occs`, [`Self::numerical_occs_solved`] decides.
     ///
     /// A singular tangent row has its own slots 528 (`reset_equations`, 0x6e3270, which clears the byte +70) and 320
     /// (`pre_iteration_check`, 0x6d3570, which can ask for new residuals). The other slots of the rows that the loop
@@ -424,21 +583,24 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the mode 1, for a member of the type 4 (`a_regenerated_parametric`), for the jiggle after a small scale,
+    /// For the jiggle after the first small scale, for `remove_overconstraining_equation` of a mode that is not 0,
     /// and for the panics of the steps.
-    pub fn solve_constraints(&mut self, s: &mut Subdiagram, mode: i32, check_occs: bool) -> bool {
-        if s.rows.is_empty() {
-            return true;
-        }
-        self.initialise_accuracies_inline(s);
-        assert!(
-            mode == 0,
-            "solve_constraints (0x765850) with the mode {mode} comes with task N.4"
-        );
-        assert!(
-            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 4),
-            "the regenerated parametrics of solve_constraints (0x765850) are not in the slice"
-        );
+    fn solve_constraints_newton(
+        &mut self,
+        s: &mut Subdiagram,
+        mode: i32,
+        check_occs: bool,
+        small_scales: &mut i32,
+    ) -> bool {
+        // `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490) after a failed solve or a failed
+        // `check_step` of a mode that is not 0 (the decompiled lines 687 and 791).
+        let no_removal = |mode: i32| {
+            assert!(
+                mode == 0,
+                "remove_overconstraining_equation (0x765490) of the Newton loop of solve_constraints (0x765850) with \
+                 the mode {mode} comes with task N.4"
+            );
+        };
         s.side = s.m.max(s.n);
         let side = usize::try_from(s.side).expect("the side is not negative");
         let (m, n) = (
@@ -456,7 +618,6 @@ impl<F: Application> System<F> {
             }
         }
         let mut sum = self.residuals(s, &mut r);
-        let mut small_scales = 0;
         let mut iterations = 0;
         let converged = loop {
             if self.check_convergence(s, &r, true)
@@ -483,6 +644,7 @@ impl<F: Application> System<F> {
                 }
             }
             if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
+                no_removal(mode);
                 break self.check_convergence(s, &r, true);
             }
             let mut scale = SCALE_START;
@@ -494,9 +656,9 @@ impl<F: Application> System<F> {
                 }
             }
             if !branch::jbe(SCALE_JIGGLE, scale) {
-                small_scales += 1;
+                *small_scales += 1;
                 assert!(
-                    small_scales > 1,
+                    *small_scales > 1,
                     "the jiggle of solve_constraints (0x765850) after a small scale is not in the slice"
                 );
             }
@@ -506,9 +668,12 @@ impl<F: Application> System<F> {
                 }
             }
             if !self.check_step(s, &mut delta, true) {
+                no_removal(mode);
                 break self.check_convergence(s, &r, true);
             }
             let Some(trial) = self.trial_steps(s, &mut delta, &mut r, sum) else {
+                // 20 rejected trial steps go to LABEL_135, as a failed `check_step` does.
+                no_removal(mode);
                 break self.check_convergence(s, &r, true);
             };
             assert!(
@@ -521,9 +686,7 @@ impl<F: Application> System<F> {
                 break self.check_convergence(s, &r, true);
             }
         };
-        let result = converged && (!check_occs || self.numerical_occs_solved(s));
-        let _ = self.unfix_parameters(s);
-        result
+        converged && (!check_occs || self.numerical_occs_solved(s))
     }
 
     /// `DCM2_subdiagram::residuals(r)` (0x75e3e0): write the residual of each row and return the sum of squares.
@@ -620,13 +783,19 @@ impl<F: Application> System<F> {
     /// slot 304 of 0xdea2e0 (0x71aa20, [`Self::write_pattern_residual`]), a parametric row to its slot 304 (0x71b0d0,
     /// [`Self::parametric_write_residual`]), and a radius row to
     /// [`Self::write_radius_residual`]. For each component k with a row number of 0 or more: the target is the effective value of the d node (slot
-    /// 156, with the circle root at +244), because the circle root is a minimum-distance root. The measure is
+    /// 156, with the circle root at +244, `row_effective_value`), because the circle root is a
+    /// minimum-distance root. The measure is
     /// `dm_residual(g1, g2, data, k)`. The residual is `m − t`, and an angle (the effective type 1) wraps into
     /// `[−π, π]` and multiplies by S/(2π) (+400). Refer to [`row_residual`].
     ///
+    /// Measured with `gdb` in the generated CAD model of seed 344 (the stores at 0x719f54): the 12 residuals of the
+    /// renormalised d nodes (vtable 0xdbbea0) have the target 0x3ff90b410d07f01d and the residuals 0x3f80517b658a2480,
+    /// 0, 0xbf804fa881161680, 0x3cb0000000000000, and so on. The port gives the same bits.
+    ///
     /// # Panics
     ///
-    /// For a help-point root, the type 43 (`directed_vector`), and the type 7 with the bit 0x40 (`fa_residual`).
+    /// For the type 43 (`directed_vector`), the type 7 with the bit 0x40 (`fa_residual`), and an internal equal
+    /// angle.
     pub fn write_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
         if row.singular.is_some() {
             self.write_singular_residual(s, row, r);
@@ -681,14 +850,35 @@ impl<F: Application> System<F> {
                 self.internal_equal_distance_residual(d_id, [g1, g2], [&v1, &v2], measure)
             } else {
                 assert!(
-                    !self.loader_writes(d_id),
-                    "slot 156 of a renormalised d node in write_residual (0x719da0) comes with task B.5"
+                    !self.an_internal_equal_dimension(d_id),
+                    "the residual of an internal equal angle in write_residual (0x719da0) comes with task B.5"
                 );
-                let target = d_node_effective_value(&d.data, root, &v1, &v2, res.linear);
-                (measure, RowTarget::Effective(target))
+                (measure, RowTarget::Effective(self.row_effective_value(d_id, &v1, &v2)))
             };
             r[number] = row_residual(measure, target, s.scales.scales[0]);
         }
+    }
+
+    /// The target of one component of the dimension row of `d` in `write_residual` (0x719da0, the decompiled lines
+    /// 203 to 219): the type v58 and the value v62 that slot 156 (`effective_value(&v58, &v62, null, null)`) writes.
+    /// `v1` and `v2` are the values of the two ends. O(log n) in the renormalised d nodes.
+    ///
+    /// Before the call, the original writes v58 = 0 and v62 = −1.2345e66 for each component. A plain d node gives
+    /// `DCM2_d_node::effective_value` (0x403810, [`d_node_effective_value`]). A renormalised d node gives
+    /// [`System::renormalised_effective_written`]: if no member of its ring has the byte +320, the slot writes
+    /// nothing, and the two start values stay. Then the type 1 (ANGLE) gives `angle_in_range(v62)`
+    /// ([`RowTarget::resolve`]).
+    fn row_effective_value(&self, d: Id<DNode>, v1: &GeometryValue, v2: &GeometryValue) -> EffectiveValue {
+        let node = &self.d_nodes[d];
+        if !self.d_renormalised(d) {
+            let root = CircleRoot(node.circle_roots[1]);
+            return d_node_effective_value(&node.data, root, v1, v2, self.globals.resolutions.linear);
+        }
+        self.renormalised_effective_written(d).unwrap_or(EffectiveValue {
+            kind: ConstraintKind(0),
+            value: ROW_TARGET_START,
+            valid: false,
+        })
     }
 
     /// The residual of a dimension row of `d` with a help-point root (bit 6 of `circle_root(1)` set) and the byte +377

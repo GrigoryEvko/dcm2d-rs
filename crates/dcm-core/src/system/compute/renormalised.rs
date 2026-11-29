@@ -38,7 +38,7 @@ use super::super::System;
 use super::super::nodes::{Bond, DNode, GNode};
 use crate::construct::bond::effective_type;
 use crate::construct::geometry::BondGeometry;
-use crate::measure::residual::{d_node_effective_value, dm_measured_value};
+use crate::measure::residual::{EffectiveValue, d_node_effective_value, dm_measured_value};
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
@@ -183,16 +183,32 @@ impl<F: Application> System<F> {
     /// point, a line, or a circle (`view_value`, task N.3).
     #[must_use]
     pub fn renormalised_effective_value(&self, d: Id<DNode>) -> (bool, f64) {
+        let written = self.renormalised_effective_written(d).unwrap_or_else(|| {
+            panic!(
+                "DCM2_renormalise_d_node::effective_value (0x403ae0) of a d node whose ring has no active member \
+                 (0x403c08) comes with task B.4"
+            )
+        });
+        (written.valid, written.value)
+    }
+
+    /// The writes of `DCM2_renormalise_d_node::effective_value(&t, &v, null, null)` (d node slot 156, 0x403ae0) of
+    /// the renormalised d node `d`, as [`Self::renormalised_effective_value`]: the type (the effective type of the
+    /// own data), the value, and the result. `None` if no member of the two has the byte +320: then the original
+    /// writes no type and no value, and the result is 0 (0x403c08). O(log n) in the renormalised d nodes.
+    ///
+    /// # Panics
+    ///
+    /// For an end that is not a point, a line, or a circle (`view_value`, task N.3).
+    #[must_use]
+    pub fn renormalised_effective_written(&self, d: Id<DNode>) -> Option<EffectiveValue> {
         let ring = &self.split_nodes.renormalised;
         let r = ring[&d];
         let partner_active = ring.get(&r.partner).is_some_and(|p| p.active);
         let measured = match (r.active, partner_active) {
             (_, true) => r.partner,
             (true, false) => d,
-            (false, false) => panic!(
-                "DCM2_renormalise_d_node::effective_value (0x403ae0) of a d node whose ring has no active member \
-                 (0x403c08) comes with task B.4"
-            ),
+            (false, false) => return None,
         };
         let kind = effective_type(self.d_nodes[d].data.kind);
         let [h1, h2] = self.d_nodes[measured].bonds;
@@ -200,7 +216,13 @@ impl<F: Application> System<F> {
         self.measured_value_reads(kind, e1, e2);
         let g1 = self.view_value(e1);
         let g2 = self.view_value(e2);
-        dm_measured_value(kind, &g1, &g2, self.globals.resolutions.angular).map_or((false, 0.0), |m| (true, m))
+        // A failed measure writes 0.0 (the two lines of a type that is not ANGLE).
+        let m = dm_measured_value(kind, &g1, &g2, self.globals.resolutions.angular);
+        Some(EffectiveValue {
+            kind,
+            value: m.unwrap_or(0.0),
+            valid: m.is_some(),
+        })
     }
 
     /// Record the reads of a part child (or of a copy of a part child) in `DCM2_dm_measured_value(kind, g1, g2)`
