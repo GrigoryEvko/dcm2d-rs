@@ -292,10 +292,9 @@ impl<F: Application> System<F> {
     ///   option 10290 at 1 ([`Self::fix_p_nodes`]). `gdb` measured a call for each partition.
     /// - `unfix_and_resolve` (0xb42550): no fixed spline freedom. With a fix of `do_fix`, it calls
     ///   `DCM2_artificially_fixed::unfix_and_resolve(n == 0)` ([`Self::unfix_artificially_fixed`]) first.
-    /// - After `end_of_resolve`, `update_degree_of_singularity` (0x97d050) writes +3088 = 0 and adds the singular
-    ///   counts of the numerical nodes (slot 124) of `resolved_list`. The plan of the slice has no numerical node,
-    ///   thus +3088 stays 0, which the port does not keep. Slot 81 (`update_solve_sigs`) of each resolved node gives
-    ///   no callback.
+    /// - After `end_of_resolve`, [`Self::update_degree_of_singularity`] (0x97d050) writes +3088 = 0 and adds the
+    ///   singular counts of the numerical nodes (slot 124) of `resolved_list`. Slot 81 (`update_solve_sigs`) of each
+    ///   resolved node gives no callback.
     ///
     /// O(n²) in the nodes for the slice: each resolve tests the partners again.
     pub fn resolve_geometries(&mut self, p: Id<Partition>) -> bool {
@@ -378,6 +377,7 @@ impl<F: Application> System<F> {
         }
         self.stop_at_unresolved_equations(p);
         self.end_of_resolve(p);
+        self.update_degree_of_singularity(p);
         true
     }
 

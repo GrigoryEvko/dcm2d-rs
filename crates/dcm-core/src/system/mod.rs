@@ -98,6 +98,7 @@ pub mod resolve;
 pub mod rigid_star;
 pub mod satisfied;
 pub mod sets;
+pub mod singular;
 pub mod spline;
 pub mod spline_balance;
 pub mod spline_erase;
@@ -217,6 +218,10 @@ pub struct Globals {
     /// `DCM2_spline_solver::solve` (0x2cf930) writes s / 2π and s² / 100 for the size s of the control points
     /// ([`spline_solver::SolveOutcome::scale`]). The tangent rows of the spline solver read them (0x2cb300).
     pub spline_scale: [f64; 2],
+    /// The byte +251 of the manager globals, the singular mode: `DCM2_temp_set_singular_block` (0x97c1f0) sets it
+    /// during `degree_of_singularity_after_evaluate` (0x97c3a0), and the backdoor `DCM2_prevent_low_s_index_resolves`
+    /// (0x2b1590) writes it. The constructor writes 0. Refer to `system/singular.rs` for its readers.
+    pub singular_mode: bool,
 }
 
 impl Globals {
@@ -252,6 +257,7 @@ impl Globals {
             allow_num_occ: true,
             please_check_constraints: false,
             spline_scale: [1.0, 1.0],
+            singular_mode: false,
         }
     }
 }
@@ -384,6 +390,9 @@ pub struct Partition {
     /// its destructor writes 0 into the bytes +2753 and +2754. The reader `try_homotopy_solving` (0x75cc10) is not
     /// ported.
     pub compute_in_steps: bool,
+    /// The degree of singularity (+3088): `update_degree_of_singularity` (0x97d050) writes the sum of the singular
+    /// counts of the subdiagrams of the plan at the end of each `resolve_geometries`
+    pub singularity_degree: i32,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -455,6 +464,7 @@ impl Partition {
             pre_res_system_dimensions: d_lists.insert(NodeList::new()),
             effectively_fixed: None,
             compute_in_steps: false,
+            singularity_degree: 0,
         }
     }
 }

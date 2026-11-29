@@ -180,12 +180,10 @@ impl Split {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_idimension_system::resolve_singular_subsystems()` (0x637b50) in the slice: the manager globals byte
-    /// +251 is 0 and the partition +3280 is null, thus the result is "not `solving_for_foa`", which is `true` except in
-    /// the modes 4 and 5 (refer to `seek_numerical` in `numeric/seek.rs`). O(1).
+    /// `DCM2_idimension_system::resolve_singular_subsystems()` (0x637b50) of the partition of `g`
+    /// ([`Self::resolve_singular_subsystems`]). O(1).
     fn split_resolve_singular(&self, g: Id<GNode>) -> bool {
-        let p = self.partition_of(g);
-        !matches!(self.partitions[p].mode, 4 | 5)
+        self.resolve_singular_subsystems(self.partition_of(g))
     }
 
     /// `DCM2_g_node::splitting_equivalent(b)` (0x48d310) of `a`. O(1).
@@ -325,9 +323,9 @@ impl<F: Application> System<F> {
 
     /// `DCM2_g_node::splittable_with(b, translation, a3)` (0x9b3420) of `a`. O(n) in the classes of the two nodes.
     ///
-    /// The two nodes are not splittable if they are splitting equivalent or if one of them is never splittable. With
-    /// `resolve_singular_subsystems`, the geometry tests of the decompiled lines 36 to 81 do not occur. Then the types
-    /// decide:
+    /// The two nodes are not splittable if they are splitting equivalent or if one of them is never splittable. Without
+    /// `resolve_singular_subsystems` (the singular mode, the modes 4 and 5), the geometry tests of the decompiled lines
+    /// 36 to 81 follow (`split_geometries_splittable`). Then the types decide:
     ///
     /// - Two lines: with `translation` or two parallel lines (+148), `false`. Two lines with two fixed directions
     ///   ([`Self::g_fixed_direction`]) whose absolute cross product is less than 0.2 give `false` (no scenario measures
@@ -340,15 +338,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the modes 4 and 5 (the geometry tests), and for two lines with fixed directions that are almost parallel
-    /// (task B.5).
+    /// For two lines with fixed directions that are almost parallel (task B.5), and where
+    /// `split_geometries_splittable` panics (a geometry with no cache, task B.6).
     #[must_use]
     pub fn split_splittable_with(&self, a: Id<GNode>, b: Id<GNode>, translation: bool, a3: bool) -> bool {
         if self.split_splitting_equivalent(a, b) || self.split_never_splittable(a) || self.split_never_splittable(b) {
             return false;
         }
-        if !self.split_resolve_singular(a) {
-            not_ported("the geometry tests of splittable_with in the modes 4 and 5", 0x9b_3420);
+        if !self.split_resolve_singular(a) && !self.split_geometries_splittable(a, b) {
+            return false;
         }
         let label_13 = || {
             a3 || (!self.split_equivalent_to_unsplittable(a, true) && !self.split_equivalent_to_unsplittable(b, true))
@@ -376,6 +374,56 @@ impl<F: Application> System<F> {
             1 | 0 | 2 | 12 if other_ok(tb) => label_13(),
             _ => false,
         }
+    }
+
+    /// The geometry tests of `splittable_with` without `resolve_singular_subsystems` (0x9b3420, the decompiled lines 36
+    /// to 81). The result is `false` if `splittable_with` gives `false` at once. O(1).
+    ///
+    /// The tests occur only if no geometry of the two has a type bit of 0xA703800. L and A are the linear and the
+    /// angular resolution (manager globals +88 and +96):
+    ///
+    /// 1. Two geometries of one type that are not in one identity class (+144, more than 0): `false` if they are
+    ///    identical (`DCM2_geometry::identical(a, b, L, A, false)`).
+    /// 2. Two lines that are not in one parallel class (+148): `false` if `DCM2_geometries_parallel(a, b, L, A)`.
+    /// 3. Two geometries with the alias 0 (slot 3: a point or a circle) that are not in one concentric class (+152):
+    ///    `false` if `DCM2_geometries_concentric(a, b, L, A)`.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry with no cache (the reads of a part child are not measured): task B.6.
+    fn split_geometries_splittable(&self, a: Id<GNode>, b: Id<GNode>) -> bool {
+        const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
+        let (ga, gb) = (self.geometry(a), self.geometry(b));
+        if ga.type_bit & NOT_GEOMETRY_BITS != 0 || gb.type_bit & NOT_GEOMETRY_BITS != 0 {
+            return true;
+        }
+        assert!(
+            !ga.frustum_reads && !gb.frustum_reads,
+            "the geometry tests of splittable_with (0x9b3420) of a geometry with no cache come with task B.6"
+        );
+        let r = self.globals.resolutions;
+        let view = self.bond_globals().view;
+        let (x, y) = (self.bond_geometry(a), self.bond_geometry(b));
+        let class = self.g_nodes[a].identity_class;
+        if ga.kind == gb.kind
+            && (class <= 0 || class != self.g_nodes[b].identity_class)
+            && crate::construct::identical::identical(&x, &y, r.linear, r.angular, false, &view)
+        {
+            return false;
+        }
+        let line = GeometryKind::LINE;
+        if ga.kind == line
+            && gb.kind == line
+            && !self.g_parallel(a, b)
+            && super::failure::rig::geometries_parallel(&x, &y, r.angular, &view)
+        {
+            return false;
+        }
+        let point = GeometryKind::POINT;
+        !(ga.kind.class_alias() == point
+            && gb.kind.class_alias() == point
+            && !self.concentric(a, b)
+            && super::failure::rig::geometries_concentric(&x, &y, r.linear, &view))
     }
 
     /// `DCM2_g_node::fixed_direction(&dir)` (0x5ed5a0) of `g`: the direction that an angular chain to a fixed node
@@ -1815,18 +1863,31 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::resolvable_if_split()` (0x903920). O(n) for `mark_resolved`.
     ///
     /// `worth_splitting` (slot 179, 0x8fed00) gives 1. The result is `false` if `mark_resolved(&alt, false, true)`
-    /// (slot 178, with an alt: [`Self::mark_resolved_with_alt`]) gives 0, or if the resolvable type (+288) is 2.
-    /// Then, with `resolve_singular_subsystems` and the manager globals byte +251 at 0, the result is `true`.
+    /// (slot 178, with an alt: [`Self::mark_resolved_alt`]) gives 0, or if the resolvable type (+288) is 2. Then:
+    ///
+    /// 1. Without `resolve_singular_subsystems`: `ensure_s_index_set` of the alt, and `false` for a singular s index
+    ///    of the alt (with the angular resolution).
+    /// 2. In the singular mode (the manager globals byte +251): `ensure_s_index_set` of the alt, and the result is
+    ///    `true` only if the s index of the alt is not low.
+    /// 3. Else the result is `true`.
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5 (the s index test, task B.5), and where [`Self::mark_resolved_with_alt`] panics.
+    /// Where [`Self::mark_resolved_alt`] and the s index of the alt panic.
     fn resolvable_if_split(&mut self, p: Id<Partition>, g: Id<GNode>) -> bool {
-        if self.mark_resolved_with_alt(p, g, false, true) == 0 || self.g_nodes[g].resolvable_type == 2 {
+        let (level, alt) = self.mark_resolved_alt(p, g, false, true);
+        if level == 0 || self.g_nodes[g].resolvable_type == 2 {
             return false;
         }
         if !self.split_resolve_singular(g) {
-            not_ported("the s index test of resolvable_if_split", 0x90_3920);
+            self.ensure_s_index_set(alt);
+            if self.node_s_index(alt).singular(self.globals.resolutions.angular, false) {
+                return false;
+            }
+        }
+        if self.globals.singular_mode {
+            self.ensure_s_index_set(alt);
+            return !self.node_s_index(alt).low();
         }
         true
     }

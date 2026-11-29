@@ -107,9 +107,7 @@ impl<F: Application> System<F> {
         a5: bool,
     ) -> bool {
         let mode = self.partitions[p].mode;
-        // `resolve_singular_subsystems` (0x637b50): the manager globals byte +251 is 0 and +3280 is null. Thus
-        // it is "not `solving_for_foa`" (true) except in the modes 4 and 5.
-        let resolve_singular = !matches!(mode, 4 | 5);
+        let resolve_singular = self.resolve_singular_subsystems(p);
         params.apply_user_options(
             self.globals.options.flag(ANALYSE_UNSOLVED),
             self.globals.options.flag(ANALYSE_OVERDEFINED),
@@ -127,9 +125,9 @@ impl<F: Application> System<F> {
         };
         let temp = self.g_lists.insert(NodeList::new());
         move_list(self, unresolved, temp);
-        // `inserted` of the decompiled text: a numeric solve of a result 3. Byte +251 is 0, +3280 is null, and
+        // `inserted` of the decompiled text (0x6491e5): a numeric solve of a result 3. +3280 is null, and
         // `solving_for_foa` is false.
-        let _solve_singular = a4 || (a3 && !single) || !matches!(mode, 4 | 5);
+        let _solve_singular = a4 || (a3 && !single) || (!self.globals.singular_mode && !matches!(mode, 4 | 5));
         let mut result = false;
         while let Some(seed) = self.g_lists[temp].head() {
             if self.not_a_numeric_seed(seed) {
