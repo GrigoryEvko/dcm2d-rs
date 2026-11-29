@@ -319,8 +319,9 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// If the types tables of the active tt are not complete, and as [`Self::causes_identical_contradiction`].
-    fn causes_circle_identical_contradiction(&self, p: Id<Partition>, v: Id<GNode>, w: Id<GNode>) -> bool {
-        self.causes_identical_contradiction(v, w, self.active_tt(p))
+    fn causes_circle_identical_contradiction(&mut self, p: Id<Partition>, v: Id<GNode>, w: Id<GNode>) -> bool {
+        let tt = self.active_tt(p);
+        self.causes_identical_contradiction(v, w, tt)
     }
 
     /// Path 3 of [`Self::identical_circle_bonds`] (decompiled lines 290 to 391 of 0xa3bd00) for the circle `v`, its
@@ -454,7 +455,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the act (0xa3caaa): task X.4.
-    fn tangent_circles_through_two_points(&self, p: Id<Partition>, v: Id<GNode>) {
+    fn tangent_circles_through_two_points(&mut self, p: Id<Partition>, v: Id<GNode>) {
         let class = self.g_nodes[v].identity_class;
         for c in self.circles_of_kind(v, ConstraintKind::TANGENT) {
             if !circle_kind(self.geometry(c).kind) {
@@ -519,7 +520,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the path search of step 3 (0xa3ce20) and for the act (0xa3d125): task X.4.
-    fn tangent_circles_through_tangent_lines(&self, p: Id<Partition>, v: Id<GNode>) {
+    fn tangent_circles_through_tangent_lines(&mut self, p: Id<Partition>, v: Id<GNode>) {
         let mut tangents = Vec::new();
         self.store_active_bonds_of_kind(v, ConstraintKind::TANGENT, None, &mut tangents);
         if tangents.len() <= 1 {
@@ -550,7 +551,14 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// As [`Self::tangent_circles_through_tangent_lines`].
-    fn tangent_circle_of_line(&self, p: Id<Partition>, v: Id<GNode>, point: Id<GNode>, line: Id<GNode>, c: Id<GNode>) {
+    fn tangent_circle_of_line(
+        &mut self,
+        p: Id<Partition>,
+        v: Id<GNode>,
+        point: Id<GNode>,
+        line: Id<GNode>,
+        c: Id<GNode>,
+    ) {
         if !circle_kind(self.geometry(c).kind) {
             return;
         }
@@ -565,8 +573,8 @@ impl<F: Application> System<F> {
             return;
         };
         let centre_class = self.g_nodes[centre].identity_class;
-        let other_class = |g: Id<GNode>| {
-            let class = self.g_nodes[g].identity_class;
+        let other_class = |s: &Self, g: Id<GNode>| {
+            let class = s.g_nodes[g].identity_class;
             class <= 0 || class != centre_class
         };
         for m in self.circles_of_kind(centre, ConstraintKind::COINCIDENT) {
@@ -580,7 +588,7 @@ impl<F: Application> System<F> {
                  DCM2_prune_implied_identical_circles (0xa3bd00, path 5, 0xa3ce20) come with task X.4"
             );
             for n in self.circles_of_kind(m, ConstraintKind::COINCIDENT) {
-                if self.geometry(n).kind != GeometryKind::POINT || !other_class(n) || !self.coincident_to(n, v) {
+                if self.geometry(n).kind != GeometryKind::POINT || !other_class(self, n) || !self.coincident_to(n, v) {
                     continue;
                 }
                 for e in self.circles_of_kind(n, ConstraintKind::COINCIDENT) {
@@ -590,7 +598,7 @@ impl<F: Application> System<F> {
                     let Some(end) = self.concentric_point(e, false) else {
                         continue;
                     };
-                    if !other_class(end) || !self.coincident_to(end, m) {
+                    if !other_class(self, end) || !self.coincident_to(end, m) {
                         continue;
                     }
                     let act = self.allowed_implication(v, c)

@@ -327,21 +327,15 @@ fn census(file: &str) -> Vec<String> {
 /// the same merge case as `x2_comsol_circles`. The first step with the mark is not measured.
 ///
 /// The compare of two fixed direction classes (`DCM2_geo_2d::identical` of two `DCM2_dir_2d`, task B.5, part u) removed
-/// the mark of `x2_comsol_mirror` and `x2_comsol_points`. `x2_comsol_circles` and `x2_comsol_pattern` also merge two
-/// fixed line classes (a `DCM2_ray_2d`), which keep the mark.
+/// the mark of `x2_comsol_mirror` and `x2_comsol_points`. The compare of two fixed line classes (two `DCM2_ray_2d`,
+/// the same task) removed the mark of `x2_comsol_circles` and `x2_comsol_pattern`.
 const COMSOL_CENSUS: [(&str, &[&str]); 6] = [
     ("x2_comsol_model1", &[]),
     ("x2_comsol_fillet", &[]),
     ("x2_comsol_mirror", &[]),
-    (
-        "x2_comsol_circles",
-        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
-    ),
+    ("x2_comsol_circles", &[]),
     ("x2_comsol_points", &[]),
-    (
-        "x2_comsol_pattern",
-        &["DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)"],
-    ),
+    ("x2_comsol_pattern", &[]),
 ];
 
 #[test]

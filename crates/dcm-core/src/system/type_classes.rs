@@ -23,6 +23,7 @@ use crate::model::kinds::GeometryKind;
 
 pub(crate) mod alignment;
 pub(crate) mod coincident;
+pub(crate) mod equivalent;
 pub(crate) mod internal_freedom;
 pub(crate) mod make;
 pub(crate) mod merge;

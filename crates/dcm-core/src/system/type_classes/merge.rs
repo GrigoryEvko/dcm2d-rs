@@ -9,6 +9,7 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
+use super::equivalent::full_component;
 use super::{ClassFlavour, FcState, GComp, TcItem, TypeClass};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -263,12 +264,13 @@ impl<F: Application> System<F> {
     /// ([`Self::copy_position`]): the result is `L > length(p − q)` for the positions p of `this` and q of `a1`, and L
     /// is the linear resolution (manager globals +88).
     ///
+    /// The other classes (for example the `DCM2_ray_2d` of 1025, the `DCM2_cir_2d` of 514, and the `DCM2_ell_2d` of
+    /// 519) compare the views of [`Self::class_copy`] with [`super::equivalent::GeoView::identical`].
+    ///
     /// # Errors
     ///
-    /// For a class that is not a direction or a position class: the other copies (for example the `DCM2_ray_2d` of
-    /// 1025, the `DCM2_cir_2d` of 514, and the `DCM2_ell_2d` of 519) are not ported ([`IDENTICAL_GEOMETRIES_MARK`]).
-    /// `DCM2_ray_2d::identical` itself is small, but after it the include of two fixed line classes reads
-    /// `DCM2_geometry::identical` (0x5c35e0) in `DCM2_pos_type_class::satisfied`, which the port does not have.
+    /// [`IDENTICAL_GEOMETRIES_MARK`] for a view or a compare that the port does not have (for example the spline of
+    /// 16385, or a part child). The make of the type classes marks the tables for it.
     ///
     /// # Panics
     ///
@@ -291,7 +293,12 @@ impl<F: Application> System<F> {
                 let q = self.copy_position(a1);
                 Ok(r.linear > (p - q).length())
             }
-            _ => Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
+            _ => {
+                let views = self.class_copy(this).and_then(|u| Ok((u, self.class_copy(a1)?)));
+                views
+                    .and_then(|(u, v)| u.identical(&v, r.linear, r.angular))
+                    .map_err(|_| IDENTICAL_GEOMETRIES_MARK.to_owned())
+            }
         }
     }
 
@@ -399,7 +406,7 @@ impl<F: Application> System<F> {
     /// `DCM2_scalar_type_class::can_be_merged` (0xb33100) is not ported. For an ANGLE item of step 5 that is rigid
     /// (slot 145 `false`), that goes to a fixed class (the result `false`), or that has no partner (the original
     /// reads a null pointer): no measured model reaches these paths. For the errors of the steps.
-    pub(crate) fn can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+    pub(crate) fn can_be_merged(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         if this == a1 {
             return Ok(true);
         }
@@ -420,6 +427,7 @@ impl<F: Application> System<F> {
         {
             return Ok(false);
         }
+        let classes = &self.type_classes.classes;
         for (fixed, other) in [(this, a1), (a1, this)] {
             if classes[fixed].state != FcState::Fixed {
                 continue;
@@ -474,7 +482,7 @@ impl<F: Application> System<F> {
     ///
     /// For the errors of the steps, and for a direction class of `this` with no direction class of `a1` (slot 36 of
     /// the direction class with a null argument).
-    pub(crate) fn pos_can_be_merged(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+    pub(crate) fn pos_can_be_merged(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         if this == a1 {
             return Ok(true);
@@ -486,6 +494,7 @@ impl<F: Application> System<F> {
         if !self.freedoms_can_be_merged(this, a1)? || !self.between_fixed_consistent(this, a1)? {
             return Ok(false);
         }
+        let classes = &self.type_classes.classes;
         if classes[this].tt != 2 {
             let direction = |c: Id<TypeClass>| {
                 let class = &classes[c];
@@ -518,20 +527,29 @@ impl<F: Application> System<F> {
     /// `DCM2_type_class::between_fixed_consistent(a1)` (0xb32ac0). O(b) for b items of the class that is not fixed.
     ///
     /// Two fixed classes (the state 3), or two classes that are not fixed, give `true`. Else F is the fixed class and
-    /// C the other class. The original sets the status 1 of the g2 globals for the walk (`DCM2_apply_transforms`), and
-    /// no step of the port reads that status. The walk takes each bond item of C from the head, also the passive
-    /// items:
+    /// C the other class. The original sets the status 1 of the g2 globals for the walk (`DCM2_apply_transforms`): the
+    /// port is in that state already ([`Self::save_transforms`] makes sure of it). The walk takes each bond item of C
+    /// from the head, also the passive items:
     ///
-    /// 1. An item whose other end is in F, or in a class that is not fixed, goes to the next item.
+    /// 1. An item whose other end is in F, or in a class that is not fixed, goes to the next item. Else F2 is the
+    ///    class of the other end.
     /// 2. A d node with a star (slot 279, `star_node`): refer to the errors.
     /// 3. A d node with a variable (`variable_g`, the v node +128) or an equal size (slot 77) goes to the next item.
     /// 4. Slot 144 (`exciting(true)`, [`Self::exciting_for_merge`]) `true` gives `false`.
-    /// 5. `DCM2_save_transforms` (0x5f8a10) of the two g nodes of the item. g1 is the g node of the item. If g1 is
-    ///    directed, the root is `relative_alignment_root(g1, G)` ([`Self::relative_alignment_root`]), with G the g
-    ///    node of the constrained freedom of F (slot 5, then +48). Else the root is 0.
-    /// 6. `transform_to_coincide(g1, geometry of F, kind of F, root)` (0x591c80) gives `false` at once for a kind with
-    ///    the direction bit (1) and the root 0: the item goes to the next item, and the destructor of the save restores
-    ///    the transforms, which did not change.
+    /// 5. `DCM2_save_transforms` (0x5f8a10, [`Self::save_transforms`]) of the g node g1 of the item and the g node g2
+    ///    of its pair.
+    /// 6. g1 moves onto the copy of F and g2 onto the copy of F2, then slot 107 of the d node: refer to
+    ///    [`Self::move_onto_fixed_classes`]. The destructor of the save restores the transforms
+    ///    ([`Self::restore_transforms`]). A d node that is not satisfied gives `false`. Else the item goes to the next
+    ///    item.
+    ///
+    /// In the 498 generated CAD models that stopped at the move (the seeds 0 thru 19999 of the size 30), C is a free
+    /// point class with a COINCIDENT item to a fixed line in a fixed line class F2 (1025), and F is a point class
+    /// (512). The root of the line is 1 in 115 of the first 120 models. Measured with `gdb` at the call of geometry
+    /// slot 38 (0x5c0b63) and at the result of `DCM2_geo_2d::identical` (0x5c0bb5) in the seed 23 (`cad`): the point
+    /// (0x3ff6666666666667, 0x3fa999999999999a) moves by the translation (0xbff6666666666667, 0xbfa999999999999a) onto
+    /// (0, 0), the line onto itself with the root 1 gives the identity (c = 1.0, the other values +0.0), and each compare
+    /// gives 1. The port gives the same bits.
     ///
     /// Measured with `gdb` in `x2_comsol_model2` and `x2_comsol_polygon`: a free line class with a COINCIDENT item to a
     /// fixed point class. The two lines are in different direction alignment classes, thus the root is 0. In two other
@@ -542,10 +560,10 @@ impl<F: Application> System<F> {
     /// # Errors
     ///
     /// For the star path of step 2 (the type class of the third bond, slots 341 and 342 of its g node, and slot 332 of
-    /// the d node), for an item with no partner, for the errors of [`Self::relative_alignment_root`], and for a
-    /// `transform_to_coincide` that does not stop at once
-    /// (`DCM2_geometry::make_equivalent`, the other `transform_to_coincide` calls, and slot 107 of the d node).
-    pub(crate) fn between_fixed_consistent(&self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
+    /// the d node), for an item with no partner, and for the errors of [`Self::save_transforms`] and of
+    /// [`Self::move_onto_fixed_classes`]. These last errors start with [`MAKE_EQUIVALENT_MARK`], thus the make of the
+    /// type classes marks the tables for them.
+    pub(crate) fn between_fixed_consistent(&mut self, this: Id<TypeClass>, a1: Id<TypeClass>) -> Result<bool, String> {
         let classes = &self.type_classes.classes;
         let fixed = |c: Id<TypeClass>| classes[c].state == FcState::Fixed;
         let (free, fixed_class) = match (fixed(this), fixed(a1)) {
@@ -553,17 +571,18 @@ impl<F: Application> System<F> {
             (false, true) => (this, a1),
             _ => return Ok(true),
         };
-        let f = &classes[fixed_class];
-        for &t in &classes[free].items {
+        let items = classes[free].items.clone();
+        for t in items {
             let other = self.other_end_class(t).ok_or_else(|| {
                 "a bond item with no partner in DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
                     .to_owned()
             })?;
+            let classes = &self.type_classes.classes;
             if other == fixed_class || classes[other].state != FcState::Fixed {
                 continue;
             }
-            let item = &self.type_classes.items[t];
-            let d = self.bonds[item.bond].d_node;
+            let bond = self.type_classes.items[t].bond;
+            let d = self.bonds[bond].d_node;
             if self.star_of_d(d).is_some() {
                 return Err(
                     "the star path (slot 279) of DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
@@ -576,27 +595,66 @@ impl<F: Application> System<F> {
             if self.exciting_for_merge(d) {
                 return Ok(false);
             }
-            let g1 = self.bonds[item.bond].g_node;
-            let root = if self.directed(g1) {
-                let geometry = f.constrained_geometry.ok_or_else(|| {
+            let g1 = self.bonds[bond].g_node;
+            let pair = self.bonds[bond].pair.ok_or_else(|| {
+                "a bond with no pair in DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
+                    .to_owned()
+            })?;
+            let g2 = self.bonds[pair].g_node;
+            let mark = |e: String| format!("{MAKE_EQUIVALENT_MARK}: {e}");
+            let saved = self.save_transforms(g1, g2).map_err(mark)?;
+            let moved = self.move_onto_fixed_classes(d, [g1, g2], [fixed_class, other]);
+            self.restore_transforms(&saved);
+            if !moved.map_err(mark)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    /// The steps 6 and 7 of [`Self::between_fixed_consistent`] for the d node `d` of an item, with the g node g1 of
+    /// the item, the g node g2 of its pair, the fixed class F, and the fixed class F2 of g2. O(1) plus the callees.
+    ///
+    /// 1. `transform_to_coincide(g1, copy of F, kind of F, root)` ([`Self::node_transform_to_coincide`]), with the root
+    ///    `relative_alignment_root(g1, G)` ([`Self::relative_alignment_root`]) if g1 is directed, else 0. G is the g
+    ///    node of the constrained freedom of F (slot 5, then +48).
+    /// 2. With the result `true`, the same for g2 and F2.
+    /// 3. With the result `true`, slot 107 of the d node (`satisfied(0, 0, false)`, [`Self::d_node_satisfied`]) in
+    ///    the moved view.
+    ///
+    /// The result is `false` only for a d node that is not satisfied at step 3. The caller restores the transforms.
+    ///
+    /// # Errors
+    ///
+    /// For the errors of the callees.
+    fn move_onto_fixed_classes(
+        &mut self,
+        d: Id<crate::system::nodes::DNode>,
+        nodes: [Id<GNode>; 2],
+        fixed: [Id<TypeClass>; 2],
+    ) -> Result<bool, String> {
+        for (g, class) in nodes.into_iter().zip(fixed) {
+            let c = &self.type_classes.classes[class];
+            let (partition, tt, kind, geometry) = (c.partition, c.tt, c.kind(), c.constrained_geometry);
+            let root = if self.directed(g) {
+                let geometry = geometry.ok_or_else(|| {
                     "a fixed class with no constrained geometry in DCM2_type_class::between_fixed_consistent \
                      (0xb32ac0) (task B.5, part u)"
                         .to_owned()
                 })?;
-                self.relative_alignment_root(f.partition, f.tt, g1, geometry)?
+                self.relative_alignment_root(partition, tt, g, geometry)?
             } else {
                 0
             };
-            if f.kind().0 & GComp::DIRECTION.0 != 0 && root == 0 {
-                continue;
+            if kind.0 & GComp::DIRECTION.0 != 0 && root == 0 {
+                return Ok(true);
             }
-            return Err(
-                "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80) in \
-                 DCM2_type_class::between_fixed_consistent (0xb32ac0) (task B.5, part u)"
-                    .to_owned(),
-            );
+            let copy = self.class_copy(class)?;
+            if !self.node_transform_to_coincide(g, &copy, kind, root)? {
+                return Ok(true);
+            }
         }
-        Ok(true)
+        Ok(self.d_node_satisfied(d))
     }
 
     /// Slot 144 (`exciting(true)`) of a plain d node in [`Self::between_fixed_consistent`]: `DCM2_d_node::exciting`
@@ -792,10 +850,19 @@ impl<F: Application> System<F> {
     /// For the kind 512, slot 1352 (`value(true)`) gives the positions p of `this` and q of `other`, and the result
     /// is `L > length(p − q)` with the linear resolution L (manager globals +88).
     ///
+    /// For a kind that is not 1, 512, or 1024 (`LABEL_5`): if the kind is the full component of the two geometry types
+    /// (`DCM2_g_component(type)`, [`full_component`]), the result is `DCM2_geometry::identical(this, other, L, A,
+    /// false)` ([`crate::construct::identical::identical`]), with A the angular resolution (+96). For example two
+    /// lines of a line class (1025) or two circles of a circle class (514).
+    ///
     /// # Errors
     ///
-    /// For the other kinds (the ray of 1024, and the general path of 0x5cab40), and for a geometry with no cache
-    /// (the reads of a part child are not measured) or with no position.
+    /// For the other kinds (the direction of 1, the ray of 1024, the other paths of `LABEL_5`), and for a geometry
+    /// with no cache (the reads of a part child are not measured) or with no position.
+    ///
+    /// # Panics
+    ///
+    /// As [`crate::construct::identical::identical`].
     fn equivalent_positions(&self, c: GComp, this: Id<GNode>, other: Id<GNode>) -> Result<bool, String> {
         let unported = || {
             format!(
@@ -806,7 +873,19 @@ impl<F: Application> System<F> {
                 self.geometry(other).kind.0
             )
         };
-        if c != GComp::POSITION || self.geometry(this).frustum_reads || self.geometry(other).frustum_reads {
+        if self.geometry(this).frustum_reads || self.geometry(other).frustum_reads {
+            return Err(unported());
+        }
+        let full = |g: Id<GNode>| full_component(self.geometry(g).kind);
+        if c != GComp::POSITION && c != GComp::DIRECTION && c.0 != 1024 && full(this) == c && full(other) == c {
+            let r = &self.globals.resolutions;
+            let view = self.bond_globals().view;
+            let (g1, g2) = (self.bond_geometry(this), self.bond_geometry(other));
+            return Ok(crate::construct::identical::identical(
+                &g1, &g2, r.linear, r.angular, false, &view,
+            ));
+        }
+        if c != GComp::POSITION {
             return Err(unported());
         }
         let position = |g: Id<GNode>| match self.read_value(g) {
@@ -1184,6 +1263,11 @@ impl<F: Application> System<F> {
 pub(crate) const IDENTICAL_GEOMETRIES_MARK: &str =
     "DCM2_geo_2d::identical of DCM2_constrained_geometry::can_be_merged (0x3033e0) (task B.5, part u)";
 
+/// The start of each error of the move of [`System::between_fixed_consistent`] onto the fixed classes
+/// (`DCM2_geometry::make_equivalent` and its views). The make of the type classes marks the tables for it.
+pub(crate) const MAKE_EQUIVALENT_MARK: &str =
+    "DCM2_geometry::make_equivalent of DCM2_g_node::transform_to_coincide (0x591c80)";
+
 /// The stop of [`System::freedoms_can_be_merged`] and [`System::merge_states`] for two classes with the state 2
 const TWO_DEFINED_CLASSES: &str = "DCM2_constrained_geometry::can_be_merged (0x3033e0) and merge (0x303020) of two \
                                    defined classes (the three copies) come with task B.5, part u";
@@ -1450,8 +1534,12 @@ mod tests {
         assert_eq!(s.between_fixed_consistent(a, b), Ok(true));
         assert_eq!(s.between_fixed_consistent(b, a), Ok(true), "the same walk");
         s.type_classes.classes[a].index = 1;
-        let error = s.between_fixed_consistent(a, b).expect_err("the kind 512 of A");
-        assert!(error.contains("make_equivalent"), "{error}");
+        let slots = |s: &System<TestApp>| g.iter().map(|&x| s.geometry(x).slots).collect::<Vec<_>>();
+        let before = slots(&s);
+        // The kind 512 of A moves the point of the item onto the point of A. The kind 1 of C with the root 0 stops the
+        // second move at once. Thus the item goes to the next item, and the save restores the transforms.
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "the kind 512 of A");
+        assert_eq!(slots(&s), before, "the transforms after the walk");
         s.type_classes.classes[a].index = 0;
         s.d_nodes[d].kind = ConstraintKind(0);
         assert_eq!(
@@ -1482,10 +1570,23 @@ mod tests {
         let numbers = [line, g[3]].map(|x| s.alignment_node(main, 0, x).expect("a node").class);
         assert!(s.include_alignment_class(main, 0, numbers[0], numbers[1], 0));
         assert_eq!(s.relative_alignment_root(main, 0, line, g[3]), Ok(1), "ALIGN");
-        assert!(
-            s.between_fixed_consistent(a, b).is_err(),
-            "the root 1 needs make_equivalent"
-        );
+        for (x, direction) in [(line, Vec2::new(1.0, 0.0)), (g[3], Vec2::new(0.0, 1.0))] {
+            let geometry = s.geometry_mut(x);
+            geometry.kind = GeometryKind::LINE;
+            geometry.cached = Some(GeometryValue::Line {
+                point: Vec2::new(0.0, 0.0),
+                direction,
+            });
+        }
+        let before = s.geometry(line).slots;
+        // The root 1 turns the line onto the direction of A (`make_equivalent`). The other end is a point, thus the
+        // kind 1 of C with the root 0 stops the second move at once, and the item goes to the next item.
+        assert_eq!(s.between_fixed_consistent(a, b), Ok(true), "the root 1");
+        assert_eq!(s.geometry(line).slots, before, "the save restores the transforms");
+        let copy = s.class_copy(a).expect("the copy of A");
+        assert_eq!(s.make_equivalent(line, &copy, GComp::DIRECTION, 1), Ok(true));
+        let turned = s.bond_geometry(line).line_direction(&s.bond_globals().view, true, true);
+        assert!(turned.cross(Vec2::new(0.0, 1.0)).abs() < 1.0e-15, "{turned:?}");
     }
 
     #[test]
@@ -1629,14 +1730,26 @@ mod tests {
     }
 
     #[test]
-    fn the_copies_of_two_fixed_line_classes_stay_a_mark() {
+    fn the_copies_of_two_fixed_line_classes_compare_their_rays() {
         let (mut s, g, [a, b, _], _) = with_dir_classes();
         s.globals.apply_state = ApplyState(1);
         fixed_line(&mut s, a, g[0], Vec2::new(1.0, 0.0));
         fixed_line(&mut s, b, g[1], Vec2::new(-2.0, 0.0));
         s.type_classes.classes[a].index = 2;
         s.type_classes.classes[b].index = 2;
-        assert_eq!(s.copies_identical(a, b), Err(IDENTICAL_GEOMETRIES_MARK.to_owned()));
+        assert_eq!(s.type_classes.class(a).kind(), GComp::LINE);
+        assert_eq!(s.copies_identical(a, b), Ok(true), "one line");
+        s.geometry_mut(g[1]).cached = Some(GeometryValue::Line {
+            point: Vec2::new(0.0, 1.0),
+            direction: Vec2::new(-2.0, 0.0),
+        });
+        assert_eq!(s.copies_identical(a, b), Ok(false), "two parallel lines");
+        s.geometry_mut(g[1]).frustum_reads = true;
+        assert_eq!(
+            s.copies_identical(a, b),
+            Err(IDENTICAL_GEOMETRIES_MARK.to_owned()),
+            "a part child"
+        );
     }
 
     #[test]

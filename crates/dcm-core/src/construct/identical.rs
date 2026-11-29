@@ -11,6 +11,7 @@ use d3u::geom::Vec2;
 
 use crate::branch;
 use crate::construct::geometry::{BondGeometry, ViewContext};
+use crate::model::kinds::GeometryKind;
 use crate::system::failure::rig::{geometries_concentric, geometries_parallel};
 
 /// The type bits of the two circle types (0x404): `CIRCLE` and `FIXED_RADIUS_CIRCLE`. Two geometries of different
@@ -28,11 +29,57 @@ pub fn distance_to_line(p: Vec2, line: &BondGeometry, ctx: &ViewContext) -> f64 
     (p - b).cross(d).abs()
 }
 
-/// `DCM2_equal_radii(g1, g2, L)` (0x5c0600) for the two circle types: L > |r1 − r2|, with r the radius of each
-/// geometry in the view (slot 54 with `true`, g1 first). `comisd` with `setnbe`: a NaN gives `false`. O(1).
+/// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0): the distance of the point `p` from the geometry `g` in the view, or
+/// `None` for a type that the port does not have. O(1).
+///
+/// - A point (0): `sqrt(v · v)` with v = q − p and q the value of `g` (slot 50 with `true`).
+/// - A line (1): [`distance_to_line`].
+/// - A circle (2 and 12): |length(p − c) − r|, with the centre c (slot 53 with `true`) and the radius r (slot 54 with
+///   `true`).
+/// - The types 4 thru 18, except 12: 0.
+/// - The ellipse (3, `DCM2_ellipse_distance_to_point`) and the types 19 and more: `None`.
+#[must_use]
+pub fn distance_to_point(p: Vec2, g: &BondGeometry, ctx: &ViewContext) -> Option<f64> {
+    match g.kind.0 {
+        0 => {
+            let v = g.value(ctx) - p;
+            Some(d3u::maths::sqrt(v.dot(v)))
+        }
+        1 => Some(distance_to_line(p, g, ctx)),
+        2 | 12 => {
+            let length = (p - g.value(ctx)).length();
+            Some((length - g.radius(ctx)).abs())
+        }
+        4..=18 => Some(0.0),
+        _ => None,
+    }
+}
+
+/// `DCM2_equal_radii(g1, g2, L)` (0x5c0600). The type of g1 selects the test. O(1).
+///
+/// - The two circle types (2 and 12): L > |r1 − r2|, with r the radius of each geometry in the view (slot 54 with
+///   `true`, g1 first).
+/// - An ellipse (3): L > |a1 − a2| (`jbe` gives `false`), then L > |b1 − b2|, with a the major radius (slot 57 with
+///   `true`) and b the minor radius (slot 58 with `true`), g1 first each time.
+/// - Each other type: `false`.
+///
+/// Each compare is `comisd`: a NaN gives `false`.
 pub(crate) fn equal_radii(g1: &BondGeometry, g2: &BondGeometry, linear: f64, ctx: &ViewContext) -> bool {
-    let (r1, r2) = (g1.radius(ctx), g2.radius(ctx));
-    !branch::jbe(linear, (r1 - r2).abs())
+    match g1.kind {
+        GeometryKind::ELLIPSE => {
+            let (a1, a2) = (g1.ellipse_major_radius(ctx, true), g2.ellipse_major_radius(ctx, true));
+            if branch::jbe(linear, (a1 - a2).abs()) {
+                return false;
+            }
+            let (b1, b2) = (g1.ellipse_minor_radius(ctx, true), g2.ellipse_minor_radius(ctx, true));
+            !branch::jbe(linear, (b1 - b2).abs())
+        }
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            let (r1, r2) = (g1.radius(ctx), g2.radius(ctx));
+            !branch::jbe(linear, (r1 - r2).abs())
+        }
+        _ => false,
+    }
 }
 
 /// Return `true` if the two lines are identical: case 1 of `DCM2_geometry::identical` (0x5c3ee9). O(1).
@@ -74,12 +121,14 @@ fn lines_identical(
 ///      `distance_to_line(b1, g2)`, with b1 the base point of g1. Else, only with `both`: L >
 ///      `distance_to_line(b2, g1)`, with b2 the base point of g2.
 ///    - A circle (2 and 12): L > |c1 − c2|, as for a point. Then `DCM2_equal_radii(g1, g2, L)` (0x5c0600).
+///    - An ellipse (3, 0x5c3f66): L > |c1 − c2| (`jbe` gives `false`), as for a point. Then `DCM2_equal_radii` and
+///      `geometries_parallel(g1, g2, L, A)` (0x5c00e0) of the major directions.
 ///    - The types 11, 13, 14, 24, and 27: `true`.
 ///    - The types 15, 22, 23, and each type that is not in the range 0 thru 27: `false`.
 ///
 /// # Panics
 ///
-/// For the other types: the curves (3, 4, 5, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
+/// For the other types: the curves (4, 5, 6, and 18 thru 21, task B.3), the sets (7 thru 10, task B.5), and the
 /// patterns and the relative transform (16, 17, 25, and 26, task B.4). Also if a value does not agree with its type.
 #[must_use]
 pub fn identical(
@@ -98,8 +147,12 @@ pub fn identical(
         0 => return geometries_concentric(g1, g2, linear, ctx),
         1 => return lines_identical(g1, g2, linear, angular, both, ctx),
         2 | 12 => return geometries_concentric(g1, g2, linear, ctx) && equal_radii(g1, g2, linear, ctx),
+        3 => {
+            return geometries_concentric(g1, g2, linear, ctx)
+                && equal_radii(g1, g2, linear, ctx)
+                && geometries_parallel(g1, g2, angular, ctx);
+        }
         11 | 13 | 14 | 24 | 27 => return true,
-        3 => ("the ellipse (0x5c3f66, DCM2_equal_radii)", "B.3"),
         6 => ("the conic (0x5c39bd, slots 152, 156, 158, and 159)", "B.3"),
         4 => (
             "the parametric case (0x5c3699, DCM2_geometry::parametrics_identical)",
@@ -258,6 +311,44 @@ mod tests {
         for k in [15, 22, 23, 28, -1] {
             assert_eq!(both_ways(&of_kind(k), &of_kind(k)), (false, false), "the type {k}");
         }
+    }
+
+    fn ellipse(c: [f64; 2], d: [f64; 2], major: f64, minor: f64) -> BondGeometry<'static> {
+        BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(c[0], c[1]),
+                direction: Vec2::new(d[0], d[1]),
+                major_radius: major,
+                minor_radius: minor,
+            },
+        )
+    }
+
+    #[test]
+    fn ellipses_compare_the_centre_the_radii_and_the_direction() {
+        let e = ellipse([1.0, 2.0], [1.0, 0.0], 3.0, 2.0);
+        assert_eq!(both_ways(&e, &ellipse([1.0, 2.0], [-1.0, 0.0], 3.0, 2.0)), (true, true));
+        assert_eq!(
+            both_ways(&e, &ellipse([1.0, 2.1], [1.0, 0.0], 3.0, 2.0)),
+            (false, false)
+        );
+        assert_eq!(
+            both_ways(&e, &ellipse([1.0, 2.0], [1.0, 0.0], 3.5, 2.0)),
+            (false, false)
+        );
+        assert_eq!(
+            both_ways(&e, &ellipse([1.0, 2.0], [1.0, 0.0], 3.0, 2.5)),
+            (false, false)
+        );
+        assert_eq!(
+            both_ways(&e, &ellipse([1.0, 2.0], [0.0, 1.0], 3.0, 2.0)),
+            (false, false)
+        );
+        assert!(
+            !equal_radii(&point([1.0, 2.0]), &e, L, &view()),
+            "a point has no radius"
+        );
     }
 
     #[test]
