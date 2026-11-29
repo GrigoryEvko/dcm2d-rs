@@ -145,12 +145,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the last commands 4 and 7 (the move transforms, task K.5), and for the stops of the ported calls.
+    /// For the stops of the ported calls. The last commands 4 and 7 (a move) give the move transforms only to
+    /// `mark_unresolvable_identities`.
     pub fn pre_process_constraints(&mut self, p: Id<Partition>) {
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "the move transforms of the last commands 4 and 7 in pre_process_constraints come with task K.5"
-        );
         self.pre_process_bf_bonds(p);
         self.process_directed_distances(p);
         self.process_equal_distance_constraints(p);
@@ -587,11 +584,31 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a fixed partner: `DCM2_geometry::identical` (0x5c35e0) and the statuses come with task L.3.
-    pub fn mark_unresolvable_identities(&self, p: Id<Partition>) {
+    pub fn mark_unresolvable_identities(&mut self, p: Id<Partition>) {
+        // The last commands 4 and 7: each fixed point or circle of the model changes gets its move transform
+        // (`set_move_transform`) before the walks, and slot 241 (`reset_move_transform`, 0x6ff0c0, with `false`) after
+        // them, from the top of the stack.
+        let mut moved = Vec::new();
+        if matches!(self.partitions[p].last_command, 4 | 7)
+            && let Some(changes) = self.partitions[p].model_changes.clone()
+        {
+            for (i, &g) in changes.nodes.iter().enumerate() {
+                let node = &self.g_nodes[g];
+                if node.fixed == FixedState::FIXED && matches!(self.geometries[node.geometry].kind.0, 0 | 2 | 12) {
+                    self.set_move_transform(g, &changes.transforms[i]);
+                    moved.push(g);
+                }
+            }
+        }
         for g in nodes_of(&self.g_nodes, &self.g_lists, self.partitions[p].unknown) {
             let node = &self.g_nodes[g];
             if node.fixed == FixedState::FIXED && matches!(self.geometries[node.geometry].kind.0, 0 | 2 | 12) {
                 self.walk_identities(g, &mut HashSet::new());
+            }
+        }
+        while let Some(g) = moved.pop() {
+            if !self.geometry(g).is_not_geometry() {
+                self.reset_transform(g, false);
             }
         }
     }
@@ -798,7 +815,7 @@ impl<F: Application> System<F> {
     /// moves "d_fixed_eq" and "d_fixed_ne" into `system_dimension_list`. The result is `true` if a step changed a d
     /// node. O(d).
     ///
-    /// 1. With the last command 4 or 7: `apply_move_transforms(null)` (task K.5).
+    /// 1. With the last command 4 or 7: `apply_move_transforms(null)` ([`Self::apply_move_transforms`]).
     /// 2. For `dimension_list`, then `system_dimension_list`: each d node with an active bond +120 and bit 2 of +296
     ///    becomes passive (`make_passive`, 0x4077b0) if it is a TANGENT, a COINCIDENT with no identity bit, an
     ///    EQUAL_RADIUS, or of the type 46.
@@ -808,12 +825,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the last commands 4 and 7: task K.5.
+    /// Where [`Self::apply_move_transforms`] panics.
     pub fn post_process_bf_bonds(&mut self, p: Id<Partition>) -> bool {
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "the move transforms of post_process_bf_bonds (0x643b50) come with task K.5"
-        );
+        if matches!(self.partitions[p].last_command, 4 | 7) {
+            self.apply_move_transforms(p);
+        }
         let (dimensions, system) = (self.partitions[p].dimensions, self.partitions[p].system_dimensions);
         let mut changed = false;
         for list in [dimensions, system] {
@@ -1173,12 +1189,28 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the last commands 4 and 7")]
-    fn the_last_command_4_stops() {
-        let (mut s, _) = fixed_coincident();
+    fn the_last_command_4_gives_the_move_transform_to_a_fixed_moved_point_only_during_the_identity_walk() {
+        let (mut s, [coincident, _]) = fixed_coincident();
         let main = s.main;
+        // The fixed point 2: the node of the second bond of the COINCIDENT.
+        let point = s.bonds[s.d_nodes[coincident].bonds[1]].g_node;
+        let g = [point];
         s.partitions[main].last_command = 4;
+        let mut t = crate::model::transform::Transform2d::IDENTITY;
+        t.tx = 0.5;
+        s.partitions[main].model_changes = Some(crate::system::move_evaluate::ModelChanges {
+            nodes: vec![g[0]],
+            transforms: vec![t],
+            flags: vec![512],
+        });
+        s.globals.apply_state = crate::model::view::ApplyState(1);
         s.pre_process_constraints(main);
+        // `set_move_transform` sets the bit 26, and slot 241 writes the identity into the slot again.
+        assert!(s.g_nodes[g[0]].flags & crate::system::move_evaluate::G_MOVE_TRANSFORM != 0);
+        assert_eq!(
+            s.geometry(g[0]).slots.slots[0],
+            crate::model::transform::Transform2d::IDENTITY
+        );
     }
 
     #[test]

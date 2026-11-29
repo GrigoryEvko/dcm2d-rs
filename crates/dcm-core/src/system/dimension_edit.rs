@@ -836,8 +836,8 @@ impl<F: Application> System<F> {
     /// lock fixes an end (only with the graph 0), and 1 if no lock fixes an end.
     ///
     /// The d node +288 is null, thus the function makes the computer (0x540420). The computer holds the third node of
-    /// slot 172 (the hx node +304) if the d node has one, then g2 and g1. It adds no variable, no equal size, and no t
-    /// node. The geometries are in no set,
+    /// slot 172 (the hx node +304) if the d node has one, the variable g node of a dimension variable (the cf node
+    /// +128), then g2 and g1. It adds no equal size and no t node. The geometries are in no set,
     /// thus `constraint_solvability_state` (0x540b90) gives `global_state` (0x540a90). That function tests bit 3 of g
     /// node byte +491, which is bit 27 of the flag word +488, on each end first. `global_state(g)` (0x540d00) then
     /// reads `global_fixed_state` (0x5e6490): 2 with bit 3 of +492, else +140. The list of a node of a partition
@@ -868,6 +868,12 @@ impl<F: Application> System<F> {
             );
             if let Some(g3) = third {
                 states.push(self.solvability_global_state(g3, graph));
+            }
+            // A d node with a cf node (+128) gives the computer its variable g node (`DCM2_v_node::variable_g`, the
+            // decompiled lines 159 to 189): a free dimension variable gives the result 4. Measured with `gdb` in the
+            // generated CAD model of seed 544 (step 40): the DISTANCE 7 between two fixed points keeps the status 1.
+            if let Some(&v) = self.dimension_variables.get(&d) {
+                states.push(self.solvability_global_state(v, graph));
             }
         }
         Self::solvability_of_states(&states)

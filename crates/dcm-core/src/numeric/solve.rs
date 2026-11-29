@@ -91,7 +91,36 @@ pub enum RowRef<'a> {
     Equation(usize),
 }
 
+/// The position of a row in the list +304: the index of a row of [`Subdiagram::rows`], or the index of an e record
+/// of [`Subdiagram::equations`] for its equation row.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RowAt {
+    /// A row of [`Subdiagram::rows`]
+    Matrix(usize),
+    /// The equation row of the e record with this index
+    Equation(usize),
+}
+
 impl Subdiagram {
+    /// The rows of the list +304 from its head (the walk with +16): the reverse of the order of the construction.
+    /// The equation row of each e record is at its position ([`Self::equation_row_after`]). O(m).
+    #[must_use]
+    pub fn rows_from_head(&self) -> Vec<RowAt> {
+        let mut order = Vec::with_capacity(self.rows.len() + self.equation_row_after.len());
+        let mut next = 0;
+        for i in 0..=self.rows.len() {
+            while self.equation_row_after.get(next).is_some_and(|&at| at <= i) {
+                order.push(RowAt::Equation(next));
+                next += 1;
+            }
+            if i < self.rows.len() {
+                order.push(RowAt::Matrix(i));
+            }
+        }
+        order.reverse();
+        order
+    }
+
     /// `DCM2_subdiagram::restore_rows()` (0x75f500): m becomes 0, and each row of the list +304, in the order of
     /// the construction (the walk from the tail with +24), gets the next row numbers (`set_row_numbers_from`).
     /// Then m is the sum of the counts, and s (+164) becomes max(m, n). O(m).
@@ -505,7 +534,14 @@ impl<F: Application> System<F> {
     /// the order of the index.
     pub fn residuals(&self, s: &Subdiagram, r: &mut [f64]) -> f64 {
         r.fill(0.0);
-        for row in s.rows.iter().rev() {
+        for at in s.rows_from_head() {
+            let row = match at {
+                RowAt::Matrix(i) => &s.rows[i],
+                RowAt::Equation(index) => {
+                    self.write_equation_residual(s, index, r);
+                    continue;
+                }
+            };
             if row.n_active_rows() == 0 {
                 continue;
             }
@@ -514,7 +550,6 @@ impl<F: Application> System<F> {
                 None => self.write_residual(s, row, r),
             }
         }
-        self.write_equation_residuals(s, r);
         assert!(
             !s.linear_inequalities,
             "the inequality rows of residuals (0x75e3e0) are not in the slice"
@@ -522,41 +557,61 @@ impl<F: Application> System<F> {
         r.iter().fold(0.0, |sum, x| sum + x * x)
     }
 
-    /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of each equation row with an active row number.
-    /// O(t) in the terms.
+    /// `DCM2_equation_row::write_residual(r)` (slot 304, 0x71a6e0) of the equation row of the e record `index`, if
+    /// the row has an active row number. O(t) in the terms.
     ///
-    /// A linear equation that is not an angle equation gets `r[row] = residual · scale`. The residual is
-    /// `DCM2_e_node::residual(subdiagram)` (slot 83, 0x458120), which gives the first value of slot 84
-    /// ([`Self::e_residual`]). The scale is `DCM2_equation_row::residual_scaling` (slot 86, 0x71a790): 1.0 (0xb883e8),
-    /// times the scale +48 of the numeric geometry of the first variable term with a record (1.0 for a variable that
-    /// is not a t node). A linear row needs no callback, thus the order of the rows does not change the result.
+    /// The `DCM2_nl_equation_row` has the same slot. An equation that is not an angle equation gets `r[row] =
+    /// scale · residual`. The residual is `DCM2_e_node::residual(subdiagram)` (slot 83, 0x458120), which gives the
+    /// second value of slot 84 ([`Self::e_residual`]): for a non-linear equation, the callback `equation_residual`,
+    /// and 1.0 after a failure. The scale is [`Self::equation_residual_scaling`].
     ///
     /// # Panics
     ///
-    /// For the row of a non-linear equation (`DCM2_nl_equation_row`, the callback order of the list +304) and for
-    /// an angle equation (`minimum_residual_in_angle_equation` and the angle scale +400): task B.2.
-    fn write_equation_residuals(&self, s: &Subdiagram, r: &mut [f64]) {
-        for (index, &e) in s.equations.iter().enumerate() {
-            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
-                continue;
-            };
-            let node = &self.e_nodes[e];
-            assert!(
-                node.equation.kind == EType::LINEAR,
-                "the residual of DCM2_nl_equation_row in a solve (residuals, 0x75e3e0) comes with task B.2 (the \
-                 numeric solve of the equations)"
-            );
-            assert!(
-                !node
-                    .terms
-                    .iter()
-                    .any(|t| self.is_public_variable(t.variable) && self.public_variable(t.variable).kind == 1),
-                "the angle equation of DCM2_equation_row::write_residual (0x71a6e0) comes with task B.2 (angle \
-                 variables)"
-            );
-            // The scale 1.0 gives the same bits.
-            r[row] = self.e_residual(e).1;
-        }
+    /// For an angle equation (a linear equation with an angle variable: `minimum_residual_in_angle_equation`,
+    /// 0x45ad60, and the angle scale +400): task B.2 (angle variables).
+    fn write_equation_residual(&self, s: &Subdiagram, index: usize, r: &mut [f64]) {
+        let Ok(row) = usize::try_from(s.nl_rows[index]) else {
+            return;
+        };
+        let e = s.equations[index];
+        assert!(
+            !self.angle_equation(e),
+            "the angle equation of DCM2_equation_row::write_residual (0x71a6e0) comes with task B.2 (angle \
+             variables)"
+        );
+        let residual = self.e_residual(e).1;
+        r[row] = self.equation_residual_scaling(s, e) * residual;
+    }
+
+    /// `DCM2_e_node::angle_equation()` (slot 153, 0x458c70): a linear expression (slot 155) with a term of an angle
+    /// freedom (cf slot 41, `angle_freedom`: a public variable of the kind 1). A non-linear equation and an e node
+    /// with no term give `false`. O(t).
+    #[must_use]
+    pub fn angle_equation(&self, e: Id<crate::system::e_node::ENode>) -> bool {
+        let node = &self.e_nodes[e];
+        node.equation.kind != EType::NON_LINEAR
+            && node
+                .terms
+                .iter()
+                .any(|t| self.is_public_variable(t.variable) && self.public_variable(t.variable).kind == 1)
+    }
+
+    /// `DCM2_equation_row::residual_scaling()` (slot 86, 0x71a790) of the row of `e`. O(t·n) in the terms and the
+    /// records.
+    ///
+    /// The start value is 1.0 (0xb883e8), because the equation is not an angle equation (slot 153 would give the
+    /// scale +400) and not a rho equation (`rho_equation`, 0x45a030: no g node of the port is a rho variable, which
+    /// would give +424). Then the first term of the stack (+240) whose g node is a variable (slot 310,
+    /// `variable_g`) with a record (+296) multiplies the value by the scale +48 of its numeric geometry
+    /// ([`super::subdiagram::NumericG::parameter_scale`]), the `mulsd` at 0x71a835.
+    #[must_use]
+    pub fn equation_residual_scaling(&self, s: &Subdiagram, e: Id<crate::system::e_node::ENode>) -> f64 {
+        let first = self.e_nodes[e].terms.iter().find_map(|t| {
+            self.is_variable_g(t.variable)
+                .then(|| s.g.iter().chain(&s.fixed).find(|r| r.node == t.variable))
+                .flatten()
+        });
+        first.map_or(1.0, |r| 1.0 * r.parameter_scale)
     }
 
     /// `DCM2_dimension_row::write_residual(r)` (slot 304, 0x719da0) for the slice. O(k) in the components.
@@ -1046,21 +1101,24 @@ impl<F: Application> System<F> {
     /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
     /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. A circle and an ellipse go
     /// to [`Self::radius_bounds`]. The types 11 and 13 share one case of the two functions (slot 287,
-    /// `t_value_g_node`), which the port does not read. The type 12 has no case, thus no bound. Then, in the two
-    /// modes, slot 328 of each row runs: a singular tangent row gives
+    /// `t_value_g_node`). The slot of a variable g node is the base `DCM2_g_node::t_value_g_node` (0x270bf0), which
+    /// gives null: thus a variable has no bound, and the type is not 7, thus slot 117
+    /// (`any_kind_of_anisotropically_scalable_set`) asks nothing more. The type 12 has no case, thus no bound. Then,
+    /// in the two modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of the types 7, 8, 9, 11, 13, or 27, and for the panics of
-    /// [`Self::radius_bounds`].
+    /// Without `skip`, for a member of the types 7, 8, 9, 11, or 27, or of the type 13 that is not a variable g node,
+    /// and for the panics of [`Self::radius_bounds`].
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         assert!(
-            skip || s
-                .g
-                .iter()
-                .all(|r| !matches!(self.geometry(r.node).kind.0, 7 | 8 | 9 | 11 | 13 | 27)),
+            skip || s.g.iter().all(|r| match self.geometry(r.node).kind.0 {
+                7 | 8 | 9 | 11 | 27 => false,
+                13 => self.is_variable_g(r.node),
+                _ => true,
+            }),
             "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
         );
         if !skip {

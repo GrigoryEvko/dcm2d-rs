@@ -3,6 +3,8 @@
 
 use d3u::geom::Vec2;
 
+use crate::construct::bond::BondGlobals;
+use crate::construct::ellipse;
 use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::model::kinds::GeometryKind;
 
@@ -16,7 +18,7 @@ use crate::model::kinds::GeometryKind;
 ///
 /// # Panics
 ///
-/// For an ellipse (3) and an offset ellipse (19): the distances of the ellipses come with task B.3.
+/// For an ellipse (3) and an offset ellipse (19): [`gm_distance_to_point_in`] gives the distances of the ellipses.
 #[must_use]
 pub fn gm_distance_to_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> f64 {
     match g.kind {
@@ -33,8 +35,38 @@ pub fn gm_distance_to_point(p: Vec2, g: &BondGeometry, view: &ViewContext) -> f6
             let c = g.value(view);
             ((p - c).length() - g.radius(view)).abs()
         }
-        GeometryKind(3 | 19) => panic!("DCM2_gm_distance_to_point (0x5c2ec0) of an ellipse comes with task B.3"),
+        GeometryKind(3 | 19) => panic!(
+            "DCM2_gm_distance_to_point (0x5c2ec0) of an ellipse needs the resolutions: use gm_distance_to_point_in"
+        ),
         _ => 0.0,
+    }
+}
+
+/// `DCM2_gm_distance_to_point(p, g)` (0x5c2ec0) with the resolutions of `globals`: [`gm_distance_to_point`], and
+/// for an ellipse (3) `DCM2_ellipse_distance_to_point(p, g)` (0x445d10). O(k) for an ellipse in the k iterations of
+/// the projection, else O(1).
+///
+/// The ellipse distance is |P − p|, with P the point of the ellipse nearest to p
+/// ([`ellipse::ellipse_projected_point_of`]: slot 55 gives the centre c, `DCM2_ellipse_parameter(g, p − c)`, the
+/// static `ellipse_projected_point(p, t, g, false, &failed)`, and `DCM2_ellipse_point`). The flag `failed` is not
+/// read. `gdb` measured the first call from `re_order_nodes` (0xaa9572) in the CAD seeds 19801, 14418, and 7939: the
+/// bits 0x3ff4a73250106215, 0x3fca5334e5db2106, and 0x3fe4e4ffc5212595, the same as the port.
+///
+/// # Panics
+///
+/// For an offset ellipse (19): `DCM2_offset_ellipse_distance_to_point` (0x5dab00) comes with task B.3. Also for the
+/// panics of [`ellipse::ellipse_projected_point`].
+#[must_use]
+pub fn gm_distance_to_point_in(p: Vec2, g: &BondGeometry, globals: &BondGlobals) -> f64 {
+    match g.kind {
+        GeometryKind::ELLIPSE => {
+            let (q, _) = ellipse::ellipse_projected_point_of(p, g, globals);
+            (q - p).length()
+        }
+        GeometryKind(19) => {
+            panic!("DCM2_offset_ellipse_distance_to_point (0x5dab00) comes with task B.3")
+        }
+        _ => gm_distance_to_point(p, g, &globals.view),
     }
 }
 

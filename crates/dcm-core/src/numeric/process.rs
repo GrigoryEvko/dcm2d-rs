@@ -357,7 +357,9 @@ impl<F: Application> System<F> {
     ///    neighbour), and `find_dof` gives it the column −4 and the fixed type 1 of the line. The offset component 0
     ///    of the pattern gets the unknown 0, and the point 3 gets the unknowns 1 and 2 (measured with `gdb`: n = 3,
     ///    m = 3, in the four calls of the two solves).
-    /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). `recalculate_scales` (slot 680,
+    /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). An e record gets its equation row in the
+    ///    sequence of the v array (the decompiled lines 380 to 419), as in `process_for_resolve`: refer to
+    ///    `make_equation_rows` of `system::local_subdiagram`. `recalculate_scales` (slot 680,
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
@@ -368,13 +370,13 @@ impl<F: Application> System<F> {
     ///    [`Self::scale_row_allowed`] gives `false`. Last, s = max(m, n), and
     ///    `initialise_variables` (0x75ee70) calls the vtable offset 2072 of each member, which is empty: 0x5e8270 for
     ///    the base `DCM2_g_node` and a pattern star, and `DCM2_pattern_node::initialise_variable` (0x79d990, one `ret`) for
-    ///    a linear pattern (measured with `gdb` in the vtables of the loaded library).
+    ///    a linear pattern (measured with `gdb` in the vtables of the loaded library). A variable g node measures its
+    ///    value from its v node (refer to `initialise_variables`).
     ///
     /// # Panics
     ///
     /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
-    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, e records (task B.2), and the panics of the
-    /// steps.
+    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -448,10 +450,6 @@ impl<F: Application> System<F> {
                 s.g[i].columns[c] = column;
             }
         }
-        assert!(
-            s.equations.is_empty(),
-            "the equation rows of process_for_compute (0xac8e20) come with task B.2 (the numeric solve of the equations)"
-        );
         self.make_rows(s, true);
         s.m_156 = s.m;
         s.m_160 = 0;
@@ -469,7 +467,53 @@ impl<F: Application> System<F> {
             self.make_scale_row(s, "process_for_compute", 0xac_9f37);
         }
         s.side = s.m.max(s.n);
+        self.initialise_variables(s);
         (true, limit)
+    }
+
+    /// `DCM2_subdiagram::initialise_variables()` (0x75ee70): the vtable offset 2072 of each member, from the record 0.
+    /// The function is empty for each class except `DCM2_variable_g_node::initialise_variable` (0xb7def0). O(n) in
+    /// the members.
+    ///
+    /// A variable with a v node (+528) gets the value v of its present state (`DCM2_variable::value(true)`), then
+    /// `measure_value_from_vnode(&v, variable_v)` (0xb7d030): if the variable of the v node is the node itself, slot
+    /// 94 of the v node with its cf node (+128) writes the measured value into v ([`Self::d_required_value`]). Slot
+    /// 368 (`preserve_winding`, 0x615c10) gives 0. Then slot 369 (`set_value(v, 0, 0)`). A failed measure keeps the
+    /// value of the present state. A free variable does not change.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 3065 (step 137): the first residual of the equation row
+    /// reads the variable 27 with the measured value 0x3ff114175672ac61 of its DISTANCE 25, not the value
+    /// 0x3ff121fc4bce0c34 of the last solve.
+    ///
+    /// # Panics
+    ///
+    /// For an angle d node (slot 105, `D3U_closest_equivalent_angle` with the tolerance +104), for the variable of an
+    /// r node, and for the variable g node of a chain (task K.6c).
+    fn initialise_variables(&mut self, s: &Subdiagram) {
+        for r in &s.g {
+            let v = r.node;
+            if !self.is_variable_g(v) {
+                continue;
+            }
+            assert!(
+                self.is_public_variable(v),
+                "initialise_variable (0xb7def0) of the variable g node of a chain comes with task K.6c"
+            );
+            let d = match self.public_variable(v).dimension {
+                None => continue,
+                Some(VNode::D(d)) => d,
+                Some(VNode::R(_)) => {
+                    panic!("initialise_variable (0xb7def0) of the variable of an r node comes with task B.2")
+                }
+            };
+            assert!(
+                !self.d_an_angle(d),
+                "the closest equivalent angle of measure_value_from_vnode (0xb7d030) comes with task K.6c"
+            );
+            let old = self.public_variable(v).value_in(self.globals.apply_state);
+            let value = self.d_required_value(d).unwrap_or(old);
+            self.public_variable_set_value(v, value);
+        }
     }
 
     /// The angle scale step of `process_for_resolve` and `process_for_compute`: each member with an angle unknown
@@ -640,20 +684,6 @@ impl<F: Application> System<F> {
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 10),
             "process_fixed_sets (0xacbd60) of a set member is not in the slice"
         );
-        // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function, then
-        // reads slot 124 (`numerical_g_node`) of the computing object (+304) of each member. Only a
-        // `DCM2_numerical_g_node` gives a node (the base 0x2772d0 gives null), and its v records give their statuses
-        // to the v records of the last chance.
-        assert!(
-            !s.last_chance
-                || s.g.iter().all(|r| {
-                    self.g_nodes[r.node]
-                        .computing_object
-                        .is_none_or(|o| self.g_nodes[o].subdiagram.is_none())
-                }),
-            "the statuses of the v records of a numerical g node in DCM2_last_chance_subdiag::init_numerics (0x677a50) \
-             come with task N.6 (part b)"
-        );
         for r in &s.v {
             let ends = match r.node {
                 VNode::D(d) => self.d_ends(d).to_vec(),
@@ -696,6 +726,10 @@ impl<F: Application> System<F> {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
+        }
+        // Slot 0 of a last chance (`DCM2_last_chance_subdiag::init_numerics`, 0x677a50) calls this function first.
+        if s.last_chance {
+            self.lc_numeric_statuses(s);
         }
     }
 

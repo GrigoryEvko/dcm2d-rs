@@ -870,35 +870,43 @@ impl<F: Application> System<F> {
         DraggingResult::Succeeded
     }
 
-    /// `DCM2_g_node::drag_failed(type)` (0x431580) for a node with no parent and no split child. O(b), as
-    /// [`Self::drag_radius`].
+    /// `DCM2_g_node::drag_failed(type)` (0x431580). O(n·b) in the nodes of the walk, as [`Self::drag_radius`].
     ///
-    /// A node with a status of 10 or less (measured in `c8_circle_tangent_lines`) gives `true`. Else the r node of
-    /// `drag_radius(drag_radius_type(type))` (measured in `c8_radius_drag`): with no r node, or with an r node whose
-    /// radius bond is on the node itself, the result is `false`.
-    ///
-    /// # Panics
-    ///
-    /// For an r node whose radius bond is on a different node: the loop of the original on that node comes with task
-    /// K.5. Also where [`Self::drag_radius`] panics.
+    /// 1. A node with a status of 10 or less (signed compare, measured in `c8_circle_tangent_lines`) gives `true`,
+    ///    unless the node has a split parent (slot 48) and the status 1.
+    /// 2. Each split child (`DCM2_g_node::child(i)`, from the index 0 until the null child) whose `drag_failed` is
+    ///    `true` gives `true`.
+    /// 3. The r node of `drag_radius(drag_radius_type(type))` (measured in `c8_radius_drag`): with no r node, or with
+    ///    an r node whose radius bond is on the node itself, the result is `false`. Else the owner of the radius bond
+    ///    becomes the node, and the loop starts again.
     #[must_use]
     pub fn drag_failed(&self, g: Id<GNode>, kind: i32) -> bool {
-        if self.s_status(g) <= 10 {
-            return true;
+        let mut this = g;
+        loop {
+            if self.s_status(this) <= 10 && (self.split_parent(this).is_none() || self.s_status(this) != 1) {
+                return true;
+            }
+            if let Some(children) = self.split_nodes.children.get(&this)
+                && children.iter().any(|&child| self.drag_failed(child, kind))
+            {
+                return true;
+            }
+            let Some(r) = self.drag_radius(this, drag_radius_type(kind)) else {
+                return false;
+            };
+            let owner = self.radius_bonds[self.r_nodes[r].bond].g_node;
+            if owner == this {
+                return false;
+            }
+            this = owner;
         }
-        if let Some(r) = self.drag_radius(g, drag_radius_type(kind)) {
-            assert!(
-                self.radius_bonds[self.r_nodes[r].bond].g_node == g,
-                "the loop of drag_failed (0x431580) on a different node comes with task K.5"
-            );
-        }
-        false
     }
 
     /// `DCM2_idimension_system::reset_drag_and_move_arrays(a1)` (0x437ef0): the drag arrays go, and the count (+2552)
-    /// becomes 0. The list at +2664 is null in the port.
+    /// becomes 0. The model changes of a move (+2664) go too.
     pub fn reset_drag_and_move_arrays(&mut self, p: Id<Partition>) {
         self.partitions[p].drag_arrays = super::drag_plan::DragArrays::default();
+        self.partitions[p].model_changes = None;
     }
 }
 

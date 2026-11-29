@@ -199,7 +199,14 @@ impl<F: Application> System<F> {
         j.as_column_major_mut().fill(0.0);
         let limit = self.derivative_step_limit(s);
         self.update_limits(s, limits, limit);
-        for row in s.rows.iter().rev() {
+        for at in s.rows_from_head() {
+            let row = match at {
+                super::solve::RowAt::Matrix(i) => &s.rows[i],
+                super::solve::RowAt::Equation(index) => {
+                    self.write_equation_derivative(s, index, j);
+                    continue;
+                }
+            };
             if row.n_active_rows() == 0 {
                 continue;
             }
@@ -221,7 +228,6 @@ impl<F: Application> System<F> {
                 (VNode::R(n), _) => self.write_radius_derivative(s, row, n, j),
             }
         }
-        self.write_nl_derivatives(s, j);
         assert!(
             !s.linear_inequalities,
             "the inequality rows of derivatives (0xabd360) are not in the slice"

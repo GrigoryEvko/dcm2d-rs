@@ -25,6 +25,9 @@ pub const DEPENDENT_CURVE: i32 = 24;
 /// The internal status `UNDER_DEF`: `add_dependent_parametrics_to_stack` (0xb47ab0) pushes only a node with it.
 const UNDER_DEF: i32 = 13;
 
+/// The start value of the partner type of a `PARAMETER_VALUE` (+1156) in the constructor 0x9226d0
+const PV_PARTNER_START: i32 = 23;
+
 /// The `DCM_bs_rigidity` value `RIGID`: `DCM2_spline_g_node_data::rigid()` (0x2951c0) tests the node data +36 for 0.
 const RIGID: i32 = 0;
 
@@ -251,19 +254,19 @@ impl<F: Application> System<F> {
     /// 1. A radius list (+176) with an active count of 1 or more gives 0.
     /// 2. With Dep (+1116) of 1 or more: `false` from [`Self::all_fixed_shapes_resolved`] gives 0. Else the result is
     ///    24 if c7x + p2 + p1 + D + Ac is 0, and 0 if not.
+    /// 3. With Dep = 0 ([`Self::parametric_resolvable_free`]): the tests of the position and angle counts.
     ///
     /// # Panics
     ///
-    /// For Dep = 0 (the tests of the position and angle counts, and `locally_resolvable`, task B.3).
+    /// For the panics of [`Self::parametric_resolvable_free`].
     pub fn parametric_resolvable(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
         let node = &self.g_nodes[g];
         if node.radius_bonds.is_some() && node.radius_bond_counts.0[0] > 0 {
             return 0;
         }
-        assert!(
-            u.dep > 0,
-            "parametric_resolvable (0x909f40) of a curve with no dependence bond comes with task B.3"
-        );
+        if u.dep <= 0 {
+            return self.parametric_resolvable_free(g, u);
+        }
         if !self.all_fixed_shapes_resolved(g) {
             return 0;
         }
@@ -271,6 +274,64 @@ impl<F: Application> System<F> {
             return 0;
         }
         DEPENDENT_CURVE
+    }
+
+    /// The part of `parametric_resolvable` (0x909f40) for Dep = 0: a curve with no dependence bond. O(b) in the bonds
+    /// of `g`, and the cost of `locally_resolvable`.
+    ///
+    /// "Local" is `locally_resolvable(alt, V)` (0x9095e0) if V (+1108) is more than 0, else 0 (the
+    /// decompiled label 9). P is `true` if the partner type (+1156) of a `PARAMETER_VALUE` is 1 (a line).
+    ///
+    /// 1. c7x more than 0 gives 0, unless the curve is a regenerated parametric.
+    /// 2. p1 or p2 more than 1 gives 0.
+    /// 3. Ac more than ang: 1 if D is 1 and (p1 is 0 or not P), else "local".
+    /// 4. p1 = p2 = 1: "local" if not (D = 1 and Ac = 0), else 4. The original reads D (+1096) and Ac (+1100) as one
+    ///    qword, and compares it with 1.
+    /// 5. p1 = 1 and D = 1: "local" if Ac is not 0 and (Ac is not 1 or P), else 4.
+    /// 6. D more than 1: `locally_resolvable` (with no test of V), unless D is 3, the active bonds (+16 of the list
+    ///    +168) minus c66 (+1124) are 1, and the curve is not a regenerated parametric. Those give 4.
+    /// 7. Else 4.
+    ///
+    /// `gdb` measured the CAD seeds 2932 and 13271: a spline with c7x = p1 = p2 = Ac = V = 0, ang 1, and D 4 takes
+    /// step 6, and `locally_numerical_resolvable(0)` gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `locally_resolvable` and of [`Self::a_regenerated_parametric`].
+    #[must_use]
+    pub fn parametric_resolvable_free(&self, g: Id<GNode>, u: &ResolvingUtil) -> i32 {
+        if u.c7x > 0 && !self.a_regenerated_parametric(g, false) {
+            return 0;
+        }
+        if u.p1 > 1 || u.p2 > 1 {
+            return 0;
+        }
+        let line_partner = u.pv_partner_type.unwrap_or(PV_PARTNER_START) == 1;
+        let local = || if u.v > 0 { self.locally_resolvable(g, u) } else { 0 };
+        if u.ac > u.ang {
+            return if u.d == 1 && (u.p1 == 0 || !line_partner) {
+                1
+            } else {
+                local()
+            };
+        }
+        if u.p2 == 1 && u.p1 == 1 {
+            return if u.d == 1 && u.ac == 0 { 4 } else { local() };
+        }
+        if u.p1 == 1 && u.d == 1 {
+            return if u.ac != 0 && (u.ac != 1 || line_partner) {
+                local()
+            } else {
+                4
+            };
+        }
+        if u.d > 1 {
+            let active = self.g_nodes[g].bond_counts.0[0];
+            if u.d != 3 || active - u.c66 != 1 || self.a_regenerated_parametric(g, false) {
+                return self.locally_resolvable(g, u);
+            }
+        }
+        4
     }
 }
 
