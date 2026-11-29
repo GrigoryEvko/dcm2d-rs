@@ -300,23 +300,28 @@ impl<F: Application> System<F> {
     /// The root of a node with three support bonds: `DCM2_g_g_g_g_root(h1, h2, h3, ok)` (0x614640), with the flag
     /// `keep` of the caller as `ok`. O(1) plus the root function.
     ///
-    /// The type of the node of `h1` selects the function: an ellipse (3) `DCM2_ellipse_set_g_g_g_root`, a point (0)
-    /// [`Self::two_equal_d_plus_one_root`], a variable circle `DCM2_variable_circle_set_g_g_g_root`, and each other
-    /// node −1.
+    /// The type of the node g of `h1` selects the function: an ellipse (3) `DCM2_ellipse_set_g_g_g_root`, a point (0)
+    /// [`Self::two_equal_d_plus_one_root`], a variable circle (`a_variable_circle`)
+    /// `DCM2_variable_circle_set_g_g_g_root(g, h1, h2, h3, null, true, ok)`
+    /// (`variable_circle_set_g_g_g_root_keep` of `resolve/unresolvable_circle.rs`), and each other node −1.
     ///
     /// # Panics
     ///
-    /// For a node that is not a point (task G.7): no scenario has one.
+    /// For an ellipse (task B.3), and as the root functions.
     pub fn g_g_g_g_root_keep(&mut self, h: [Id<Bond>; 3], keep: Option<&mut bool>) -> i32 {
         let g = self.bonds[h[0]].g_node;
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::POINT,
-            "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type {} (DCM2_ellipse_set_g_g_g_root, \
-             DCM2_variable_circle_set_g_g_g_root, or the root -1) comes with task G.7",
-            kind.0
+            kind != GeometryKind::ELLIPSE,
+            "DCM2_ellipse_set_g_g_g_root of DCM2_g_g_g_g_root (0x614640) comes with task B.3"
         );
-        self.two_equal_d_plus_one_root(h, keep)
+        if kind == GeometryKind::POINT {
+            return self.two_equal_d_plus_one_root(h, keep);
+        }
+        if self.a_variable_circle(g) {
+            return self.variable_circle_set_g_g_g_root_keep(g, h, true, keep);
+        }
+        -1
     }
 
     /// `DCM2_2_equal_d_plus_1_root(h1, h2, h3, ok, g2, mg)` (0x614450): the root of a point with two internal

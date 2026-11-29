@@ -86,6 +86,7 @@ pub mod last_chance;
 pub mod minimise;
 pub mod newton;
 pub mod node;
+mod occurrences;
 mod order;
 pub mod order_angular;
 mod overdefined;

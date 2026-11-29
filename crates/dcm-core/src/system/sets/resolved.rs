@@ -143,14 +143,13 @@ impl<F: Application> System<F> {
     /// 0x5b3850) of the type 23: only the type and the type bit, thus no cache, no frustum, and no creation number. The
     /// port marks it internal, as the geometry of a chain.
     ///
-    /// `construct_set` copies the stack from its top into the supports. The set type is 1, unless the stack has more
-    /// than two bonds (0). With the kind 2, the byte +542 is set.
+    /// `construct_set` copies the stack from its top into the supports. The set type and the variable circle come from
+    /// `construct_set_type`. With the kind 2, the byte +542 is set.
     ///
     /// # Panics
     ///
-    /// For a member of the kind 0 or 1 that is a variable circle with a support that does not go to its centre
-    /// (`variable_radius_set`, task B.5, second part), for the kind 4 (task B.3), and for three supports
-    /// (`two_equal_d_plus_one_set_resolvable`, task B.5, second part).
+    /// As `construct_set_type`: for the kind 4 (task B.3), and for three supports with the set type 1
+    /// (`two_equal_d_plus_one_set_resolvable`, 0x9246e0, task B.5).
     pub fn make_resolved_set(&mut self, p: Id<Partition>, stack: &[Id<Bond>], kind: i32) -> Id<GNode> {
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, false);
         geometry.internal = true;
@@ -171,26 +170,27 @@ impl<F: Application> System<F> {
         set
     }
 
-    /// The set type (+544) and the variable circle (+552) of `DCM2_resolved_set::construct_set` (0x912160). O(n b)
-    /// in the supports and the active bonds of their members.
+    /// The set type (+544) and the variable circle (+552) of `construct_set` (0x912160) for the supports in their
+    /// sequence and the set bond kind. O(s·b) in the supports and the bonds of their variable circles.
     ///
-    /// The type starts at 1 and the variable circle at null. For the kind 0 or 1, each support whose member m is a
-    /// variable circle (`a_variable_circle`) and that does not go to the centre of m (`to_circle_centre`) is a test:
+    /// The type starts at 1. For the kinds 0 and 1, each support h whose g node M is a variable circle
+    /// (`a_variable_circle`) and that does not go to the centre (`to_circle_centre`):
     ///
-    /// 1. The first such m with `variable_radius_set(kind)` ([`Self::variable_radius_set`]) gives the type 2, m as
-    ///    the variable circle, and the identity class v of m (+144). After that (v not 0), an m with a different class
-    ///    gives the type 0 and the end.
-    /// 2. Each active bond of m that is not the support, does not go to the centre, has a d node without the identity
-    ///    bit (bit 0 of d +296), and has a partner `concentric` with m, sets the type to 1 again.
+    /// 1. If a variable circle was found before, an identity class (+144) of M that is not the class c of that
+    ///    circle gives the type 0 and the end.
+    /// 2. Else `variable_radius_set(kind)` of M ([`Self::variable_radius_set`]) gives the type 2, M at +552, and c
+    ///    the class of M.
+    /// 3. An active bond of M that is not h, does not go to the centre, has no identity bit (bit 0 of d +296), and
+    ///    whose partner is `concentric` with M, gives the type 1 again.
     ///
-    /// A type that is not 1 ends here: thus a set of the type 2 keeps more than two supports. With the type 1, the
-    /// kind 4 compares the offset base (task B.3). Then more than two supports give the type 0, and two or less clear
-    /// the variable circle. The test `two_equal_d_plus_one_set_resolvable` of three supports comes first (task B.5).
+    /// The type 2 ends the function. For the type 1, a util of three bonds goes to
+    /// `two_equal_d_plus_one_set_resolvable`. More than two supports then give the type 0, and two supports or less
+    /// clear +552.
     ///
     /// # Panics
     ///
-    /// For the kind 4 (task B.3) and three supports of the type 1 (task B.5), and for the panics of
-    /// [`Self::variable_radius_set`] and [`Self::to_circle_centre`].
+    /// For the kind 4 (task B.3), and for three supports with the type 1 (`two_equal_d_plus_one_set_resolvable`,
+    /// 0x9246e0, task B.5).
     fn construct_set_type(&self, supports: &[Id<Bond>], kind: i32) -> (i32, Option<Id<GNode>>) {
         let mut set_type = 1;
         let mut variable = None;
@@ -206,25 +206,25 @@ impl<F: Application> System<F> {
                         return (0, variable);
                     }
                 } else if self.variable_radius_set(m, kind) {
+                    class = self.g_nodes[m].identity_class;
                     variable = Some(m);
                     set_type = 2;
-                    class = self.g_nodes[m].identity_class;
                 }
-                for other in self.active_bonds(m) {
-                    if other == h || self.to_circle_centre(other) {
-                        continue;
-                    }
-                    let d = self.bonds[other].d_node;
-                    if self.d_nodes[d].flags & super::D_IDENTITY == 0 && self.concentric(self.partner(other), m) {
-                        set_type = 1;
-                    }
+                let concentric = self.active_bonds(m).into_iter().any(|b| {
+                    b != h
+                        && !self.to_circle_centre(b)
+                        && self.d_nodes[self.bonds[b].d_node].flags & 1 == 0
+                        && self.concentric(self.other_node(b), m)
+                });
+                if concentric {
+                    set_type = 1;
                 }
-            }
-            if set_type != 1 {
-                return (set_type, variable);
             }
         } else if kind == 4 {
             not_in_slice("construct_set of the kind 4", 0x91_2160, "B.3");
+        }
+        if set_type != 1 {
+            return (set_type, variable);
         }
         match supports.len() {
             3 => not_in_slice("two_equal_d_plus_one_set_resolvable of construct_set", 0x92_46e0, "B.5"),
@@ -255,13 +255,40 @@ impl<F: Application> System<F> {
 
     /// `DCM2_resolved_set::find_root_number(supports, ok, mode)` (slot 39, 0x911770): no support gives 1 for the set
     /// type 3, else −1. One support gives `DCM2_set_g_root` (0x9448c0): `DCM2_rigid_set_g_root` (0x944840) for the set
-    /// types 1 to 3, else −1. Two supports give [`Self::set_g_g_root`]. More than three supports give −1.
+    /// types 1 to 3, else −1. Two supports give [`Self::set_g_g_root`], and three supports
+    /// [`Self::set_g_g_g_root_keep`]. More than three supports give −1.
     ///
     /// # Panics
     ///
-    /// For three supports (`DCM2_set_g_g_g_root`, 0x947970, task B.5), and the panics of [`Self::set_g_g_root`].
+    /// For the panics of [`Self::set_g_g_root`] and [`Self::set_g_g_g_root_keep`].
     pub fn set_find_root_number(&mut self, set: Id<GNode>, supports: &[Id<Bond>]) -> i32 {
         self.set_find_root_number_keep(set, supports, None)
+    }
+
+    /// `DCM2_set_g_g_g_root(type, h1, h2, h3, V, ok)` (0x947970) of the three supports `h` of the resolved set `set`.
+    /// O(1) plus the root function.
+    ///
+    /// - The set type 2: `DCM2_variable_circle_set_g_g_g_root(V, h1, h2, h3, null, true, ok)`
+    ///   (`variable_circle_set_g_g_g_root_keep` of `resolve/unresolvable_circle.rs`) with the variable circle V of
+    ///   the set (+552).
+    /// - Else −1 unless the node of h1 is a point. A point gives `DCM2_2_equal_d_plus_1_root`
+    ///   ([`Self::two_equal_d_plus_one_root`]).
+    ///
+    /// # Panics
+    ///
+    /// For a set of the type 2 with no variable circle, and as the root functions.
+    pub fn set_g_g_g_root_keep(&mut self, set: Id<GNode>, h: [Id<Bond>; 3], ok: Option<&mut bool>) -> i32 {
+        let data = self.set_data(set);
+        if data.set_type == 2 {
+            let v = data
+                .variable
+                .expect("a resolved set of the type 2 has its variable circle (+552)");
+            return self.variable_circle_set_g_g_g_root_keep(v, h, true, ok);
+        }
+        if self.geometry(self.bonds[h[0]].g_node).kind != GeometryKind::POINT {
+            return -1;
+        }
+        self.two_equal_d_plus_one_root(h, ok)
     }
 
     /// [`Self::set_find_root_number`] with the flag `ok` of the caller: the original gives it to `DCM2_set_g_root`,
@@ -277,31 +304,9 @@ impl<F: Application> System<F> {
             [h] if (1..=3).contains(&set_type) => self.rigid_set_g_root_keep(h, ok),
             [_] => -1,
             [h1, h2] => self.set_g_g_root_keep(set, h1, h2, ok),
-            [h1, h2, h3] => self.set_g_g_g_root(set, [h1, h2, h3], ok),
+            [h1, h2, h3] => self.set_g_g_g_root_keep(set, [h1, h2, h3], ok),
             _ => -1,
         }
-    }
-
-    /// `DCM2_set_g_g_g_root(type, h1, h2, h3, variable, ok)` (0x947970). O(b) in the bonds of the partners, plus the
-    /// root function.
-    ///
-    /// The set type 2 gives `DCM2_variable_circle_set_g_g_g_root(variable, h1, h2, h3, null, true, ok)`
-    /// ([`Self::variable_circle_set_g_g_g_root`]). Else a member of h1 that is not a point (the type +24) gives −1.
-    ///
-    /// # Panics
-    ///
-    /// For a point member of a set that is not of the type 2: `DCM2_2_equal_d_plus_1_root` (task B.5). As the root
-    /// function.
-    fn set_g_g_g_root(&mut self, set: Id<GNode>, h: [Id<Bond>; 3], ok: Option<&mut bool>) -> i32 {
-        let data = self.set_data(set);
-        if data.set_type == 2 {
-            let g = data.variable.expect("a set of the type 2 has a variable circle (+552)");
-            return self.variable_circle_set_g_g_g_root_keep(g, h, true, ok);
-        }
-        if self.geometry(self.bonds[h[0]].g_node).kind != GeometryKind::POINT {
-            return -1;
-        }
-        not_in_slice("DCM2_2_equal_d_plus_1_root of DCM2_set_g_g_g_root", 0x94_7970, "B.5")
     }
 
     /// `DCM2_g_node::calculate_roots(&keep, 0, 0, false)` (0x902f60) of a resolved set: `DCM2_roots::calculate`
@@ -441,13 +446,15 @@ impl<F: Application> System<F> {
     ///
     /// No support gives 2 (`Exact`). One support gives `DCM2_set_g_compute` (0x2facf0): for the set types 1 and 2
     /// (`sub edi, 1` and `cmp edi, 1` with `ja` at 0x2fad00), `DCM2_rigid_set_g_compute(h, root, prop, +542, T, null)`
-    /// ([`Self::rigid_set_g_compute`]). The other set types give 0. Two supports give [`Self::set_g_g_compute`]. More
-    /// than three supports give 0.
+    /// ([`Self::rigid_set_g_compute`]). The other set types give 0. Two supports give [`Self::set_g_g_compute`].
+    /// Three supports give `DCM2_set_g_g_g_compute(type, h1, h2, h3, root, prop, V, T)` (0x2fc6e0): for the set
+    /// type 2 `DCM2_variable_circle_set_g_g_g_compute`, else 0 unless the node of h1 is a point, and a point
+    /// `DCM2_2_equal_d_plus_1_compute` ([`Self::two_equal_d_plus_one_compute`]). More than three supports give 0.
     ///
     /// # Panics
     ///
-    /// For three supports (`DCM2_set_g_g_g_compute`, 0x2fc6e0, task B.5), and the panics of
-    /// [`Self::set_g_g_compute`].
+    /// For three supports of the set type 2 (`DCM2_variable_circle_set_g_g_g_compute`, 0x2fbad0, task G.7), and the
+    /// panics of [`Self::set_g_g_compute`] and of the compute functions.
     pub fn do_resolved_set_compute_root(
         &mut self,
         set: Id<GNode>,
@@ -462,42 +469,19 @@ impl<F: Application> System<F> {
             [] => TStatus::Exact,
             [h] if (1..=2).contains(&set_type) => self.rigid_set_g_compute(h, root, prop, kind_2, t),
             [_] => TStatus::Failed,
-            [h1, h2] => self.set_g_g_compute(set_type, [h1, h2], root, prop, kind_2, variable, t),
-            [h1, h2, h3] => self.set_g_g_g_compute(set_type, [h1, h2, h3], root, prop, variable, t),
+            [h1, h2] => self.set_g_g_compute(set_type, h1, h2, root, prop, kind_2, variable, t),
+            [h1, h2, h3] => {
+                if set_type == 2 {
+                    let g = variable.expect("a set of the type 2 has a variable circle (+552)");
+                    return self.variable_circle_set_g_g_g_compute(g, [h1, h2, h3], root, prop, t);
+                }
+                if self.geometry(self.bonds[h1].g_node).kind != GeometryKind::POINT {
+                    return TStatus::Failed;
+                }
+                self.two_equal_d_plus_one_compute([h1, h2, h3], root, t)
+            }
             _ => TStatus::Failed,
         }
-    }
-
-    /// `DCM2_set_g_g_g_compute(type, h1, h2, h3, root, prop, variable, T)` (0x2fc6e0). O(1) plus the construction.
-    ///
-    /// The set type 2 gives `DCM2_variable_circle_set_g_g_g_compute(variable, h1, h2, h3, root, prop, T, null)`
-    /// ([`Self::variable_circle_set_g_g_g_compute`]). Else a member of h1 that is not a point (the type +24) gives 0.
-    ///
-    /// # Panics
-    ///
-    /// For a point member of a set that is not of the type 2: `DCM2_2_equal_d_plus_1_compute` (task B.5). As the
-    /// construction.
-    fn set_g_g_g_compute(
-        &mut self,
-        set_type: i32,
-        h: [Id<Bond>; 3],
-        root: i32,
-        prop: bool,
-        variable: Option<Id<GNode>>,
-        t: &mut Transform2d,
-    ) -> TStatus {
-        if set_type == 2 {
-            let g = variable.expect("a set of the type 2 has a variable circle (+552)");
-            return self.variable_circle_set_g_g_g_compute(g, h, root, prop, t);
-        }
-        if self.geometry(self.bonds[h[0]].g_node).kind != GeometryKind::POINT {
-            return TStatus::Failed;
-        }
-        not_in_slice(
-            "DCM2_2_equal_d_plus_1_compute of DCM2_set_g_g_g_compute",
-            0x2f_c6e0,
-            "B.5",
-        )
     }
 
     /// `DCM2_set_g_g_compute(type, h1, h2, root, prop, b, variable, T)` (0x2fd1f0), with `b` the byte +542. O(n) in
@@ -506,58 +490,65 @@ impl<F: Application> System<F> {
     /// - The set types 1 and 3 (`type & ~2 == 1`): `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, b, T, null,
     ///   false)` ([`Self::rigid_set_g_g_compute`]).
     /// - The set type 2 with `b`: the same call with `tr` = `true`.
-    /// - The set type 2 without `b`, and a support whose d node has the type 12 (+236, an EQUAL_RADIUS):
-    ///   `DCM2_t_make_radii_equal(member, partner, T)` of that support ([`Self::t_make_radii_equal`]), then
-    ///   `DCM2_rigid_set_g_compute(other, root, prop, false, T, null)` of the other support. h1 comes first.
-    /// - The set type 2 without `b` and with no such support: [`Self::variable_circle_set_g_g_compute`] of the
-    ///   variable circle (+552).
+    /// - The set type 2 without `b`: for a d node of h1 of the type 12 (`EQUAL_RADIUS`),
+    ///   `DCM2_t_make_radii_equal(g1, p1, T)` (0xb1f220, `t_make_radii_equal`) with the node g1 of h1 and its
+    ///   partner p1, then `DCM2_rigid_set_g_compute(h2, root, prop, false, T, null)`
+    ///   ([`Self::rigid_set_g_compute`]). The same for h2 with h1. Else
+    ///   `DCM2_variable_circle_set_g_g_compute(V, h1, h2, root, prop, T, null)`
+    ///   ([`Self::variable_circle_set_g_g_compute`]) with the variable circle V.
     /// - The other set types give 0.
     ///
     /// # Panics
     ///
-    /// For a set of the type 2 without a variable circle, and for the panics of the callees.
+    /// For the set type 2 with no variable circle, and as the compute functions.
     #[allow(clippy::too_many_arguments)]
     pub fn set_g_g_compute(
         &mut self,
         set_type: i32,
-        [h1, h2]: [Id<Bond>; 2],
+        h1: Id<Bond>,
+        h2: Id<Bond>,
         root: i32,
         prop: bool,
         b: bool,
         variable: Option<Id<GNode>>,
         t: &mut Transform2d,
     ) -> TStatus {
+        let equal_radius = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind.0 == 12;
         match set_type {
             1 | 3 => self.rigid_set_g_g_compute(h1, h2, root, prop, b, t),
             2 if b => self.rigid_set_g_g_compute(h1, h2, root, prop, true, t),
+            2 if equal_radius(self, h1) => {
+                self.t_make_radii_equal(h1, t);
+                self.rigid_set_g_compute(h2, root, prop, false, t)
+            }
+            2 if equal_radius(self, h2) => {
+                self.t_make_radii_equal(h2, t);
+                self.rigid_set_g_compute(h1, root, prop, false, t)
+            }
             2 => {
-                let radii = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind.0 == 12;
-                if radii(self, h1) {
-                    self.t_make_radii_equal(h1, t);
-                    self.rigid_set_g_compute(h2, root, prop, false, t)
-                } else if radii(self, h2) {
-                    self.t_make_radii_equal(h2, t);
-                    self.rigid_set_g_compute(h1, root, prop, false, t)
-                } else {
-                    let g = variable.expect("a set of the type 2 has a variable circle (+552)");
-                    self.variable_circle_set_g_g_compute(g, h1, h2, root, prop, t)
-                }
+                let v = variable.expect("a resolved set of the type 2 has its variable circle (+552)");
+                self.variable_circle_set_g_g_compute(v, h1, h2, root, prop, t)
             }
             _ => TStatus::Failed,
         }
     }
 
-    /// `DCM2_t_make_radii_equal(a, b, T)` (0xb1f220) with `a` the geometry of the member of `h` and `b` the geometry
-    /// of its partner: `then_offset_1` of T with `r(b) − r(a)` (slot 54 of each geometry, `b` first). O(1).
+    /// `DCM2_t_make_radii_equal(g, p, T)` (0xb1f220) for the node g of the bond `h` and its partner p:
+    /// `DCM2_transform_2d::then_offset_1(r(p) − r(g))` (0xb18ac0) of T, with r the radius in the view (slot 54 with
+    /// `true`, p first). With no scale of the kind 1 or more, the offset 1 of T increases by the difference. O(1).
     ///
     /// # Panics
     ///
-    /// For a scaled transform (`then_offset_1`, task B.5).
-    pub fn t_make_radii_equal(&self, h: Id<Bond>, t: &mut Transform2d) {
+    /// For a transform with a scale of the kind 1 or more (task B.5).
+    fn t_make_radii_equal(&self, h: Id<Bond>, t: &mut Transform2d) {
+        assert!(
+            t.scale.kind() == 0,
+            "DCM2_transform_2d::then_offset_1 (0xb18ac0) of a scale in DCM2_t_make_radii_equal comes with task B.5"
+        );
         let view = self.bond_globals().view;
-        let rb = self.bond_geometry(self.partner(h)).radius(&view);
-        let delta = rb - self.bond_geometry(self.bonds[h].g_node).radius(&view);
-        crate::construct::circle_centre::then_offset_1(t, delta);
+        let rp = self.bond_geometry(self.other_node(h)).radius(&view);
+        let rg = self.bond_geometry(self.bonds[h].g_node).radius(&view);
+        t.offset_1 += rp - rg;
     }
 
     /// `DCM2_set_g_g_root(type, h1, h2, b, variable, ok)` (0x947390), with `b` the byte +542. O(n) in the bonds of
@@ -565,14 +556,15 @@ impl<F: Application> System<F> {
     ///
     /// - The set types 1 and 3: `DCM2_rigid_set_g_g_root(h1, h2, b, null, ok)` ([`Self::rigid_set_g_g_root`]).
     /// - The set type 2 with `b`: the same call with `tr` = `true`.
-    /// - The set type 2 without `b`: for a support whose d node has the type 12 (+236), `DCM2_rigid_set_g_root(other,
-    ///   0, null, ok)` of the other support ([`Self::rigid_set_g_root_keep`]), with h1 first. Else
-    ///   [`Self::variable_circle_set_g_g_root_keep`] of the variable circle (+552).
+    /// - The set type 2 without `b`: for a d node of h1 of the type 12 (`EQUAL_RADIUS`, d +236),
+    ///   `DCM2_rigid_set_g_root(h2, 0, null, ok)` ([`Self::rigid_set_g_root_keep`]). The same for h2 with h1. Else
+    ///   `DCM2_variable_circle_set_g_g_root(V, h1, h2, null, ok)` ([`Self::variable_circle_set_g_g_root_keep`]) with
+    ///   the variable circle V of the set (+552).
     /// - The other set types give −1.
     ///
     /// # Panics
     ///
-    /// For a set of the type 2 without a variable circle, and for the panics of the callees.
+    /// For a set of the type 2 with no variable circle, and as the root functions.
     pub fn set_g_g_root(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
         self.set_g_g_root_keep(set, h1, h2, None)
     }
@@ -585,15 +577,15 @@ impl<F: Application> System<F> {
     pub fn set_g_g_root_keep(&mut self, set: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>, ok: Option<&mut bool>) -> i32 {
         let data = self.set_data(set);
         let (set_type, b, variable) = (data.set_type, data.kind_2, data.variable);
-        let radii = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind.0 == 12;
+        let equal_radius = |s: &Self, h: Id<Bond>| s.d_nodes[s.bonds[h].d_node].kind.0 == 12;
         match set_type {
             1 | 3 => self.rigid_set_g_g_root_keep(h1, h2, b, ok),
             2 if b => self.rigid_set_g_g_root_keep(h1, h2, true, ok),
-            2 if radii(self, h1) => self.rigid_set_g_root_keep(h2, ok),
-            2 if radii(self, h2) => self.rigid_set_g_root_keep(h1, ok),
+            2 if equal_radius(self, h1) => self.rigid_set_g_root_keep(h2, ok),
+            2 if equal_radius(self, h2) => self.rigid_set_g_root_keep(h1, ok),
             2 => {
-                let g = variable.expect("a set of the type 2 has a variable circle (+552)");
-                self.variable_circle_set_g_g_root_keep(g, h1, h2, ok)
+                let v = variable.expect("a resolved set of the type 2 has its variable circle (+552)");
+                self.variable_circle_set_g_g_root_keep(v, h1, h2, ok)
             }
             _ => -1,
         }

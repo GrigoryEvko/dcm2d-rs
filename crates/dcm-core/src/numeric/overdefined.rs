@@ -135,12 +135,12 @@ impl<F: Application> System<F> {
     /// - `DCM2_dimension_row::set_overdefined` (0x6d60f0): slot 232 with the status 3 for the g node of the first
     ///   bond (+120), for the g node of its pair (+64), and for the d node. An internal equal dimension (+288) also
     ///   writes the status 3 into a node of its equal handler.
+    /// - `DCM2_star_row::set_overdefined` (0x6d1f50) for a pattern row: [`Self::star_row_set_overdefined`].
     /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
     ///
     /// # Panics
     ///
-    /// For an internal equal dimension (task B.4), for a singular tangent row, and for a pattern row (0x6d1f50, task
-    /// B.4, part u).
+    /// For an internal equal dimension (task B.4) and for a singular tangent row.
     pub fn row_set_overdefined(&mut self, s: &Subdiagram, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
             let VNode::D(d) = row.d else {
@@ -153,15 +153,35 @@ impl<F: Application> System<F> {
             row.singular.is_none(),
             "DCM2_singular_tangent_row::set_overdefined (0x6d20a0) comes with task N.3 (part s)"
         );
-        assert!(
-            row.pattern.is_none(),
-            "slot 408 of a pattern row (set_overdefined, 0x6d1f50) comes with task B.4 (part u)"
-        );
+        if let Some(star) = row.pattern {
+            self.star_row_set_overdefined(star);
+            return;
+        }
         let VNode::D(d) = row.d else {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;
         };
         self.dimension_row_set_overdefined(d);
+    }
+
+    /// `DCM2_star_row::set_overdefined` (0x6d1f50) of the star `star` (+72 of the row). O(1).
+    ///
+    /// Slot 232 (`set_status(3, false)`) goes to `gact_node`, `goth_node`, the g node of the first bond (+120) of the
+    /// star d node +544, the star, and then the star d nodes +528, +536, and +544, in that order. Slot 232 of the
+    /// pattern star, of the pattern node, and of the star d nodes is the base `set_status` of the class: `gdb` measured
+    /// 0x930f20 for the four g nodes and 0x4132e0 for the three d nodes in the CAD seed 11493.
+    pub fn star_row_set_overdefined(&mut self, star: Id<GNode>) {
+        for g in [
+            self.gact_node(star),
+            self.goth_node(star),
+            self.star_third_node(star),
+            star,
+        ] {
+            self.set_node_status(g, OVER_DEFINED);
+        }
+        for d in self.star_d_nodes(star) {
+            self.set_v_node_status(VNode::D(d), OVER_DEFINED);
+        }
     }
 
     /// Slot 232 with the status 3 (over-defined) for the d node of the bond `h`, then for the g node of `h`, then for

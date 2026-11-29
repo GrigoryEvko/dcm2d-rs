@@ -20,7 +20,7 @@
 //! | 68 | `set_output_status` (0x35d7d0) | [`System::angular_set_output_status`] |
 //! | 104 | `check_solved_status` (0xb4f120) | [`System::check_solved_status`] |
 //! | 113 | `angle_only` (0x35c7c0): 1 | [`System::angular_update_internal_geometry`] |
-//! | 203 | `process_unresolved` (0x35ce40) | a panic: [`System::stop_at_angular_unresolved`] |
+//! | 203 | `process_unresolved` (0x35ce40) | [`System::stop_at_angular_unresolved`] |
 //! | 357, 358, 361, 362, 363 | the export functions (0x592fb0, 0x593070, 0x592250, 0x5975a0, 0x3610d0) | no export of the internal nodes in the port |
 //!
 //! The function 0x35c7c0 gives 1. The linker uses it for slot 57 and slot 113.
@@ -610,19 +610,77 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The panic of `process_unresolved` (slot 203) of an angular child in `unresolved_list`
-    /// (`DCM2_angular_g_node::process_unresolved`, 0x35ce40). The base slot writes the status again with no change.
-    /// O(n) in the nodes of the list.
+    /// `process_unresolved(status(g))` (slot 203) of each angular child g of `unresolved_list`, from the head
+    /// (`reset_for_compute`, 0x638420). The base slot (0x5e7040) of the other nodes writes the status again with
+    /// slot 29, with no change. O(n·b) in the nodes of the list and their bonds.
+    pub fn stop_at_angular_unresolved(&mut self, list: Id<NodeList<GNode>>) {
+        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
+            if self.g_nodes[g].angular.is_some() {
+                let status = self.s_status(g);
+                self.angular_process_unresolved(g, status);
+            }
+        }
+    }
+
+    /// `DCM2_angular_g_node::process_unresolved(s)` (slot 203, 0x35ce40) of the angular child `g`. O(b) in the bonds of
+    /// `g`.
+    ///
+    /// 1. Nothing occurs without the bond +536 (h), or if the partner L of h (h +64, then +8, then +24) is not a
+    ///    line.
+    /// 2. The walk of the active bonds of `g` from the head looks for a PARALLEL (the type 4) whose partner has the
+    ///    original (slot 62, [`Self::split_original`]) of L. If no bond agrees, nothing occurs unless the status of L
+    ///    is `s`.
+    /// 3. Nothing occurs if the d node of h has a variable (+128), or if `DCM2_geometries_parallel(g, L, L, A)`
+    ///    (0x5c00e0) gives `true`.
+    /// 4. Else slot 203 of the parent (+528) with `s`, slot 30 (`set_worse_status`) of the d node of h with `s`, and
+    ///    slot 30 of the PARALLEL +544 with 10.
+    ///
+    /// Measured with `gdb` in the CAD seed 12513: the walk finds the PARALLEL, and `DCM2_geometries_parallel` gives
+    /// 1. Thus nothing changes.
     ///
     /// # Panics
     ///
-    /// For an angular child in the list (task G.7).
-    pub fn stop_at_angular_unresolved(&self, list: Id<NodeList<GNode>>) {
-        for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
-            if self.g_nodes[g].angular.is_some() {
-                not_in_slice("DCM2_angular_g_node::process_unresolved", 0x35_ce40, "G.7");
-            }
+    /// Without the PARALLEL +544 at the step 4.
+    fn angular_process_unresolved(&mut self, g: Id<GNode>, status: i32) {
+        let Some(h) = self.g_nodes[g].angular.as_ref().and_then(|a| a.bond) else {
+            return;
+        };
+        let line = self.other_node(h);
+        if self.geometry(line).kind != GeometryKind::LINE {
+            return;
         }
+        let original = self.split_original(line);
+        let found = self.active_bonds(g).into_iter().any(|x| {
+            self.split_original(self.other_node(x)) == original
+                && self.d_nodes[self.bonds[x].d_node].kind == ConstraintKind::PARALLEL
+        });
+        if !found && self.s_status(line) != status {
+            return;
+        }
+        let d = self.bonds[h].d_node;
+        if self.v_variable_g(VNode::D(d)).is_some() {
+            return;
+        }
+        let view = self.bond_globals().view;
+        let angular = self.globals.resolutions.angular;
+        if geometries_parallel(&self.bond_geometry(g), &self.bond_geometry(line), angular, &view) {
+            return;
+        }
+        let parent = self.g_nodes[g]
+            .original
+            .expect("an angular child has its parent at +528");
+        if self.g_nodes[parent].angular.is_some() {
+            self.angular_process_unresolved(parent, status);
+        } else {
+            self.set_node_status(parent, status);
+        }
+        self.set_worse_d_status(d, status);
+        let parallel = self.g_nodes[g]
+            .angular
+            .as_ref()
+            .and_then(|a| a.parallel)
+            .expect("an angular child with a bond has the PARALLEL +544");
+        self.set_worse_d_status(parallel, 10);
     }
 
     /// `DCM2_g_node::update_internal_geometry()` (g node slot 204, the base 0x5edfd0) of an angular child, from
@@ -910,10 +968,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_angular_g_node::process_unresolved (0x35ce40) comes with task G.7")]
-    fn an_angular_child_in_a_list_stops_the_unresolved_pass() {
-        let (s, ..) = split();
+    fn the_unresolved_pass_of_a_child_that_is_not_parallel_to_its_partner_writes_the_status_into_the_parent() {
+        let (mut s, line, child) = split();
+        let k = crate::system::edit::status_slot(s.globals.apply_state.0);
+        let d_statuses = |s: &System<TestApp>| s.d_nodes.iter().map(|(_, x)| x.s_status).collect::<Vec<_>>();
+        let before = d_statuses(&s);
+        let status = s.s_status(child);
+        assert_ne!(s.g_nodes[line].s_status[k], status);
         s.stop_at_angular_unresolved(s.partitions[s.main].unknown);
+        assert_eq!(s.g_nodes[line].s_status[k], status, "slot 203 of the parent");
+        assert_eq!(
+            d_statuses(&s),
+            before,
+            "set_worse_status writes only a worse (lower) status"
+        );
     }
 
     #[test]

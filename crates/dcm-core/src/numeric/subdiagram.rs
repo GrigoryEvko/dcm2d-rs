@@ -119,6 +119,12 @@ pub struct NumericG {
     /// The parameter scale of the numeric geometry (+136, its +48): `set_parameter_scale` (0xaad050) writes it for a
     /// parametric record (an ellipse). The constructor of `DCM2_numeric_geometry` (0x74dca0) writes 1.0.
     pub parameter_scale: f64,
+    /// The record +112: the record whose radius (or major radius) this record shares (the radius steps of
+    /// `remove_equivalence_with`, 0xac0da0), as its index (+64). 0 for the null pointer, which `initialise` writes.
+    pub radius_to: i32,
+    /// The record +120: the record whose minor radius this record shares (the minor radius step of
+    /// `remove_equivalence_with`), as its index (+64). 0 for the null pointer, which `initialise` writes.
+    pub minor_radius_to: i32,
 }
 
 impl NumericG {
@@ -144,6 +150,8 @@ impl NumericG {
             parallel_to: 0,
             perpendicular_to: 0,
             parameter_scale: 1.0,
+            radius_to: 0,
+            minor_radius_to: 0,
         }
     }
 }
@@ -376,6 +384,14 @@ pub struct Subdiagram {
     pub children_collapsed: bool,
     /// The dependence rows of the list +344 (`make_dependence_row`, 0xaaab70), in the order of their construction
     pub dependence_rows: Vec<super::dependence_row::DependenceRow>,
+    /// The `DCM2_equivalences_sorter` (+464) of the fixed neighbours: `order_equivalences` (0xac2110) and
+    /// `process_for_resolve` (0xac7e40) fill it, and `remove_equivalences` (0xac21a0) reads it. The constructor
+    /// (0x493e60) gives no array.
+    pub sorter: super::equivalence::EquivalencesSorter,
+    /// The byte +360: the tail of `check_accuracy` (0xaade90) sets it for two fixed geometries that are not
+    /// accurately parallel or perpendicular, if a DISTANCE of the first one has a v record. No function clears it.
+    /// `compute_succeeded` (0x75e170) reads it.
+    pub inaccurate: bool,
 }
 
 impl Subdiagram {
@@ -450,6 +466,8 @@ impl Subdiagram {
             flag_378: std::cell::Cell::new(false),
             children_collapsed: false,
             dependence_rows: Vec::new(),
+            sorter: super::equivalence::EquivalencesSorter::new(),
+            inaccurate: false,
         }
     }
 

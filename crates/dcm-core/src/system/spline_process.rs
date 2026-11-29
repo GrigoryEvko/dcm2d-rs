@@ -1043,11 +1043,11 @@ mod tests {
         s.p_node_list_output_status(g, false);
     }
 
+    /// The box flag scales the tolerance by L / (10 Lg), and the two equal help parameters do not differ.
     #[test]
-    #[should_panic(expected = "the scale L / (10 Lg) of the tolerance of DCM2_p_node::values_differ")]
-    fn the_box_flag_of_values_differ_stops() {
+    fn the_box_flag_of_values_differ_scales_the_tolerance() {
         let (s, _, _, pn) = spline_p_node();
-        let _ = s.p_node_values_differ(pn, true, crate::model::view::ApplyState(5));
+        assert!(!s.p_node_values_differ(pn, true, crate::model::view::ApplyState(5)));
     }
 
     #[test]

@@ -443,8 +443,8 @@ impl<F: Application> System<F> {
         self.variable_circle_set_g_g_g_root_keep(g, h, test, None)
     }
 
-    /// [`Self::variable_circle_set_g_g_g_root`] with the flag `ok` of the caller (the solver +1648, refer to
-    /// [`Self::g_g_root_keep`]).
+    /// [`Self::variable_circle_set_g_g_g_root`] with the flag `ok` of the caller (the last argument): the solver
+    /// starts with the value of the flag (+1648), and the flag gets the value of the solver after the root.
     ///
     /// # Panics
     ///
@@ -470,7 +470,6 @@ impl<F: Application> System<F> {
         let mut solver = GeometrySolver::new(bonds);
         solver.apply = true;
         solver.translate_only = true;
-        solver.flag = ok.as_deref().copied();
         solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
         let alias = [0, 1, 2].map(|i| solver.bonds[i].gm_alias_f().0);
         let plain = !alias.contains(&CURVE) || alias == [CURVE, 0, 0] || alias == [0, CURVE, 0];
@@ -508,6 +507,7 @@ impl<F: Application> System<F> {
         }
         // The root asks the frustum (`allow_zero_radius` of the circle) only in one path: a first run on a copy
         // tells if it needs the answer.
+        solver.flag = ok.as_deref().copied();
         let root = self.run_asking_zero_radius(&mut solver, |i| self.bonds[h[i]].g_node, GeometrySolver::root);
         if let (Some(ok), Some(value)) = (ok, solver.flag) {
             *ok = value;
