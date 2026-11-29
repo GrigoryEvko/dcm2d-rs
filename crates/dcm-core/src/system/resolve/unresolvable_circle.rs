@@ -440,6 +440,22 @@ impl<F: Application> System<F> {
     ///
     /// For the type 46 and for the curves (task B.3), and as the functions of the steps.
     pub(crate) fn variable_circle_set_g_g_g_root(&mut self, g: Id<GNode>, h: [Id<Bond>; 3], test: bool) -> i32 {
+        self.variable_circle_set_g_g_g_root_keep(g, h, test, None)
+    }
+
+    /// [`Self::variable_circle_set_g_g_g_root`] with the flag `ok` of the caller (the last argument): the solver
+    /// starts with the value of the flag (+1648), and the flag gets the value of the solver after the root.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::variable_circle_set_g_g_g_root`].
+    pub(crate) fn variable_circle_set_g_g_g_root_keep(
+        &mut self,
+        g: Id<GNode>,
+        h: [Id<Bond>; 3],
+        test: bool,
+        ok: Option<&mut bool>,
+    ) -> i32 {
         if self.d_nodes[self.bonds[h[2]].d_node].kind.0 == PARAMETER_VALUE {
             not_in_slice(
                 "var_circ_with_param_root of DCM2_variable_circle_set_g_g_g_root",
@@ -491,7 +507,11 @@ impl<F: Application> System<F> {
         }
         // The root asks the frustum (`allow_zero_radius` of the circle) only in one path: a first run on a copy
         // tells if it needs the answer.
+        solver.flag = ok.as_deref().copied();
         let root = self.run_asking_zero_radius(&mut solver, |i| self.bonds[h[i]].g_node, GeometrySolver::root);
+        if let (Some(ok), Some(value)) = (ok, solver.flag) {
+            *ok = value;
+        }
         let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
         for (x, d) in h.into_iter().zip(data) {
             self.store_bond_roots(x, d);

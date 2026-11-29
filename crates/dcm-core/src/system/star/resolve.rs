@@ -246,11 +246,17 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "constrained_to in the type-48 test of resolve_level (0x9164ab) comes with task B.4")]
-    fn the_type_48_test_stops_at_a_movable_support() {
+    fn the_type_48_test_gives_2_for_a_movable_support_with_one_unmovable_partner_or_less() {
         let (mut s, g, d) = midpoint();
         s.prepare_midpoint_for_resolve(d, true);
-        let _ = s.level_type_48([Some(g[0]), Some(g[1]), None, None]);
+        assert!(!s.unmovable(g[0]) && !s.unmovable(g[1]));
+        assert_eq!(s.level_type_48([Some(g[0]), Some(g[1]), None, None]), 2);
+        s.g_nodes[g[1]].fixed = crate::system::nodes::FixedState::FIXED;
+        assert_eq!(
+            s.level_type_48([Some(g[0]), Some(g[1]), None, None]),
+            2,
+            "one unmovable support is not more than 1"
+        );
     }
 
     #[test]

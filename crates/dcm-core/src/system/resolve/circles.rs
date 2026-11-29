@@ -8,7 +8,8 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::{NodeList, nodes_of};
 use crate::system::edit::status_slot;
-use crate::system::nodes::{Bond, GNode};
+use crate::system::failure::FlaggedNodes;
+use crate::system::nodes::{Bond, DNode, GNode};
 use crate::system::{Partition, System};
 
 /// The constraint type `TANGENT` (7) of the first bond of the circle in `move_supports`.
@@ -96,16 +97,12 @@ impl<F: Application> System<F> {
     /// 3. If E(o3, o1) with no w1 and no w3: 0 if `circle_resolvable_to_2_equivalent(h3, h1)` is `false`. Else 0 if
     ///    w1, w2, and w3 are all set.
     /// 4. 0 if `DCM2_unresolvable_circle(g, h1, h2, h3)` (0xb65ac0, [`Self::unresolvable_circle`]) is `true`.
-    /// 5. The TANGENT stack of `g` (`store_all_active(7)`) with more than one bond: the walk of the pairs at
-    ///    0x9160c3. Each pair (i, j) with i < j of bonds to two lines L1 and L2 reads the COINCIDENT bonds of L1. A
-    ///    point partner P of such a bond with more than two COINCIDENT bonds, one into the identity class (+144) of
-    ///    `g` and one into the class of L2, gives the result 5. From reading, a stack with one line or no line gives
-    ///    no pair, thus no act. Measured with `gdb` in `x2_comsol_circles` (abort 4295): the circle has a TANGENT to
-    ///    a circle and a TANGENT to a line.
+    /// 5. 5 if [`Self::tangent_lines_share_a_point`] (the walk of the tangent lines at 0x9160c3). Measured with `gdb`
+    ///    in `x2_comsol_circles` (abort 4295): the circle has a TANGENT to a circle and a TANGENT to a line.
     /// 6. Then [`Self::circle_three_tail`].
     ///
-    /// The original also calls `constrained_to` (0x5f3860) for the pairs (o1, o2), (o2, o3), and (o3, o1). These calls
-    /// have no side effect, and only the paths of the port that panic read their results.
+    /// The original also calls `constrained_to` (0x5e7860) for the pairs (o1, o2), (o2, o3), and (o3, o1) here. These
+    /// calls have no side effect, and only the step 6 reads their results.
     ///
     /// Measured with `gdb` in `x2_comsol_model1` (step 762, the circle of the arc with a COINCIDENT to a line, the
     /// TANGENT to a line, and a COINCIDENT to a point, at the 337th abort test of the solve): w1 = 1 and w3 = 0, the
@@ -114,7 +111,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// As [`Self::unresolvable_circle`], and for the walk of the step 5: task K.5.
+    /// As [`Self::unresolvable_circle`].
     pub(super) fn circle_three_level(&mut self, g: Id<GNode>, e: [super::End; 3], want: bool) -> i32 {
         let h = e.map(|x| self.stack_bond(x));
         let w = h.map(|x| self.would_be_to_circle_centre(x, g));
@@ -139,16 +136,50 @@ impl<F: Application> System<F> {
         if self.unresolvable_circle(g, h) {
             return 0;
         }
-        let tangents = self.active_stack(g, ConstraintKind::TANGENT);
-        let lines = tangents
-            .iter()
-            .filter(|&&t| self.geometry(self.other_node(t)).kind == GeometryKind::LINE)
-            .count();
-        assert!(
-            tangents.len() <= 1 || lines <= 1,
-            "the walk of the tangent lines of resolve_level with k = 3 for a circle (0x9160c3) comes with task K.5"
-        );
+        if self.tangent_lines_share_a_point(g) {
+            return 5;
+        }
         self.circle_three_tail(g, o, want)
+    }
+
+    /// The walk of the tangent lines of `resolve_level` with k = 3 for the circle `g` (0x9160c3, decompiled lines
+    /// 1559 thru 1671). O(t²·c·p) in the TANGENT bonds of `g`, the COINCIDENT bonds of a line, and those of a point.
+    ///
+    /// The TANGENT stack of `g` (`store_all_active(7)`, [`Self::active_stack`]) must have more than one bond. Each
+    /// pair (i, j) with i < j in the read order of the stack, whose partners L1 and L2 are lines, reads the
+    /// COINCIDENT stack of L1. The result is `true` for a point partner P of that stack whose COINCIDENT stack has
+    /// more than two bonds, with a partner in the identity class (+144, more than 0) of `g` and a partner in the
+    /// class of L2. The original looks for the second partner again after each first partner, thus the sequence of
+    /// the two searches does not change the result.
+    fn tangent_lines_share_a_point(&self, g: Id<GNode>) -> bool {
+        let tangents = self.active_stack(g, ConstraintKind::TANGENT);
+        if tangents.len() <= 1 {
+            return false;
+        }
+        let is_line = |x: Id<GNode>| self.geometry(x).kind == GeometryKind::LINE;
+        let partners: Vec<_> = tangents.iter().map(|&t| self.other_node(t)).collect();
+        let in_class = |stack: &[Id<Bond>], class: i32| {
+            class > 0
+                && stack
+                    .iter()
+                    .any(|&h| self.g_nodes[self.other_node(h)].identity_class == class)
+        };
+        let shared = |l1: Id<GNode>, l2: Id<GNode>| {
+            self.active_stack(l1, ConstraintKind::COINCIDENT).into_iter().any(|c| {
+                let p = self.other_node(c);
+                if self.geometry(p).kind != GeometryKind::POINT {
+                    return false;
+                }
+                let points = self.active_stack(p, ConstraintKind::COINCIDENT);
+                points.len() > 2
+                    && in_class(&points, self.g_nodes[g].identity_class)
+                    && in_class(&points, self.g_nodes[l2].identity_class)
+            })
+        };
+        partners
+            .iter()
+            .enumerate()
+            .any(|(i, &l1)| is_line(l1) && partners[i + 1..].iter().any(|&l2| is_line(l2) && shared(l1, l2)))
     }
 
     /// The end of the path k = 3 of `resolve_level` for the circle `g` after the TANGENT stack (0x915524 thru
@@ -158,12 +189,25 @@ impl<F: Application> System<F> {
     ///    DISTANCE to an alias parametric node (`an_alias_parametric`, 0x591380) adds 1 to the count A. Else a
     ///    COINCIDENT or a DISTANCE to a point adds 1 to the count P. The result is 2 if P is 2 and A is 1.
     /// 2. Without `want`: 1.
-    /// 3. 2 if `resolvable(null, null, true, null)` (slot 165, [`Self::resolvable_code`]) of o1, then o2, then o3 is
-    ///    not 0.
+    /// 3. 2 if `resolvable(null, null, true, null)` (slot 165, [`Self::resolvable_code`]) of the graph node of o1,
+    ///    then o2, then o3 is not 0.
+    /// 4. Else (0x9155aa thru 0x9156d1) with u1 to u3 the results of slot 94 (`unmovable(null)`,
+    ///    [`Self::unmovable`]) of o1 to o3, and c12, c23, and c31 the results of `constrained_to(a, b, false)`
+    ///    ([`Self::constrained_to_one_way`]) of the graph nodes of (o1, o2), (o2, o3), and (o3, o1):
+    ///    - 1 if u1, u2, and u3.
+    ///    - 1 if c12, c23, and c31.
+    ///    - 1 if u1, u2, c23, and c31.
+    ///    - 1 if u2, u3, c12, and c31.
+    ///    - 2 − (c12 ∧ c23 ∧ u1) if u3.
+    ///    - Else 2 (`LABEL_116`).
     ///
-    /// # Panics
+    /// Slot 94 reads the g node of the bond (h +64, then +8, then +24). Slot 165 and `constrained_to` read
+    /// `graph_node` of that node (0x5e52e0: the set of its list, [`Self::my_set`], else the node). The original calls
+    /// `constrained_to` at 0x91530c thru 0x915337, before the `equivalent` tests. The calls have no side effect, thus the port
+    /// calls them here.
     ///
-    /// For three partners with the code 0 (0x9155a2): task K.5.
+    /// Measured with `gdb` in the CAD seed 3448 (two calls): slot 165 gives 0 for the three partners, c12 is null,
+    /// c23 and c31 are the same d node, u1 is 0, and the result is 2.
     fn circle_three_tail(&mut self, g: Id<GNode>, o: [Id<GNode>; 3], want: bool) -> i32 {
         let bonds = self.active_bonds(g);
         if bonds.len() == 3 {
@@ -187,10 +231,31 @@ impl<F: Application> System<F> {
         if !want {
             return 1;
         }
-        if o.into_iter().any(|x| self.resolvable_code(x) != 0) {
+        let graph = o.map(|x| self.my_set(x).unwrap_or(x));
+        if graph.into_iter().any(|x| self.resolvable_code(x) != 0) {
             return 2;
         }
-        panic!("resolve_level with k = 3 for a circle with three partners of the code 0 (0x9155a2) comes with task K.5")
+        let [u1, u2, u3] = o.map(|x| self.unmovable(x));
+        let c12 = self.constrained_to_one_way(graph[0], graph[1]).is_some();
+        let c23 = self.constrained_to_one_way(graph[1], graph[2]).is_some();
+        let c31 = self.constrained_to_one_way(graph[2], graph[0]).is_some();
+        let both = c12 && c23;
+        if (u1 && u2 && u3) || (both && c31) || (u1 && u2 && c23 && c31) || (u2 && u3 && c12 && c31) {
+            return 1;
+        }
+        if u3 {
+            return 2 - i32::from(both && u1);
+        }
+        2
+    }
+
+    /// `DCM2_g_node::constrained_to(b, false)` (0x5e7860) of `a`: the d node of the first active bond from the
+    /// resolvable set of `a` (from the top of its stack) to a node of the resolvable set of `b`, or `None`. With the
+    /// argument `false`, the original does not search from the set of `b`. O((n + b) log n) in the two sets.
+    pub(crate) fn constrained_to_one_way(&self, a: Id<GNode>, b: Id<GNode>) -> Option<Id<DNode>> {
+        let set_a = self.resolvable_set(a);
+        let in_b: FlaggedNodes = self.resolvable_set(b).into_iter().collect();
+        self.bond_into(&set_a, &in_b)
     }
 
     /// The identity class test of `resolve_level` for a point or a circle that is not variable (`LABEL_289`, 0x915abb
@@ -267,17 +332,22 @@ impl<F: Application> System<F> {
     /// 3. F1 = `fixed_set(1, false)` ([`Self::fixed_set_along`], 0x5fffe0) of the partner of the first end. The
     ///    result is `false` unless that partner is a line (the type 1). The original reads the type after the walk,
     ///    and the walk has no side effect.
-    /// 4. If F1 exists: slot 340 (`geometrically_equivalent`) of the line with F1.
+    /// 4. If F1 exists: the result is `false` if slot 340 (`geometrically_equivalent`,
+    ///    [`Self::geometrically_equivalent`]) of the line with the component `applies_to` of the other bond (h +64)
+    ///    and F1 gives `false`.
     /// 5. F2 = `fixed_set(1, false)` of the partner of the second end. The result is `false` without F2.
-    /// 6. Else slot 340 of that partner with F2, `transform_to_coincide`, and the geometry solver of the two bonds.
+    /// 6. The result is `false` if slot 340 of that partner with the component of its bond and F2 gives `true`.
+    /// 7. Else `transform_to_coincide` and the geometry solver of the two bonds.
     ///
     /// Measured with `gdb`: in `x2_comsol_model1`, the third of the three calls (step 762) passes the step 2, and
     /// F1 and F2 are null. In `x2_comsol_circles`, the calls 4, 5, and 6 of 14 pass the step 2, and F1 and F2 are
-    /// null. Each call gives 0.
+    /// null. Each call gives 0. In the CAD seed 15507, the one call has a point partner of the CONCENTRIC with a
+    /// fixed point F2. Slot 340 gets the component 512, and the result is 0.
     ///
     /// # Panics
     ///
-    /// For F1 (0x913ea7), and for F2 (0x913efe): slot 340 of the g node and the geometry solver (task G.7).
+    /// For the step 7 (0x913f2f): `transform_to_coincide` (slots 341 and 342) and the geometry solver (task G.7).
+    /// As [`Self::geometrically_equivalent`].
     fn undesirable_circle_resolve(&self, e1: super::End, e2: super::End) -> bool {
         let (mut a, mut b) = (e1, e2);
         if self.d_rows(a.d) == 2 && self.d_rows(b.d) == 1 {
@@ -293,18 +363,28 @@ impl<F: Application> System<F> {
         if self.geometry(a.other).kind != GeometryKind::LINE {
             return false;
         }
-        assert!(
-            fixed_line.is_none(),
-            "geometrically_equivalent (g node slot 340) of the fixed line of undesirable_circle_resolve (0x913ea7) \
-             comes with task G.7"
-        );
-        if self.fixed_set_along(b.other, CONCENTRIC_BONDS).is_none() {
+        if let Some(f1) = fixed_line
+            && !self.geometrically_equivalent(a.other, self.applies_to(self.partner_bond(a)), f1)
+        {
+            return false;
+        }
+        let Some(f2) = self.fixed_set_along(b.other, CONCENTRIC_BONDS) else {
+            return false;
+        };
+        if self.geometrically_equivalent(b.other, self.applies_to(self.partner_bond(b)), f2) {
             return false;
         }
         panic!(
-            "geometrically_equivalent (g node slot 340) and the geometry solver of the fixed concentric partner of \
-             undesirable_circle_resolve (0x913efe) come with task G.7"
+            "transform_to_coincide (slots 341 and 342) and the geometry solver of the fixed concentric partner of \
+             undesirable_circle_resolve (0x913f2f) come with task G.7"
         )
+    }
+
+    /// The other bond (h +64) of the bond of the stack of the end `e`: the bond of the d node on the partner. O(1).
+    fn partner_bond(&self, e: super::End) -> Id<Bond> {
+        self.bonds[self.stack_bond(e)]
+            .pair
+            .expect("a bond of a d node has the other bond of the d node (+64)")
     }
     /// `DCM2_idimension_system::update_ambiguous_roots()` (0x63c930), also inline in path B of
     /// `re_evaluate_compute` (0x64fb4f thru 0x64fb80). O(n) in the nodes of `resolved_list`.
@@ -575,6 +655,7 @@ mod tests {
     use crate::system::System;
     use crate::system::nodes::GNode;
     use crate::system::test_app::{Shape, TestApp};
+    use crate::system::type_classes::GComp;
 
     /// A circle with `n` DISTANCE bonds to `n` points. Each bond is active, and each d node has one row.
     fn circle_with_bonds(n: usize) -> (System<TestApp>, Id<GNode>) {
@@ -678,9 +759,13 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_g_g_g_g_root (0x614640) of a node of the geometry type 2")]
-    fn update_ambiguous_roots_needs_the_root_of_three_bonds() {
+    fn update_ambiguous_roots_takes_the_root_of_three_bonds() {
         let (mut s, c) = circle_with_bonds(3);
+        let bonds = s.active_bonds(c);
+        let h = [bonds[0], bonds[1], bonds[2]];
+        assert!(s.a_variable_circle(c));
+        // The three points are on one line, thus DCM2_variable_circle_set_g_g_g_root finds no root.
+        assert_eq!(s.g_g_g_g_root_keep(h, None), -1);
         s.g_nodes[c].root_number = 0x201;
         s.update_ambiguous_roots(c);
     }
@@ -836,19 +921,37 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the fixed concentric partner of undesirable_circle_resolve (0x913efe)")]
-    fn a_fixed_concentric_partner_needs_the_geometry_solver() {
+    fn a_fixed_concentric_partner_equivalent_to_its_fixed_set_is_not_undesirable() {
         let (mut s, o, _, [e1, e2]) = tangent_and_concentric();
         s.g_nodes[o].fixed = crate::system::nodes::FixedState::FIXED;
-        let _ = s.undesirable_circle_resolve(e1, e2);
+        let fixed = s
+            .fixed_set_along(o, super::CONCENTRIC_BONDS)
+            .expect("the fixed point is its fixed set");
+        assert!(s.geometrically_equivalent(o, GComp::POSITION, fixed));
+        assert!(!s.undesirable_circle_resolve(e1, e2));
     }
 
     #[test]
-    #[should_panic(expected = "the fixed line of undesirable_circle_resolve (0x913ea7)")]
-    fn a_fixed_tangent_line_needs_slot_340() {
+    fn a_fixed_tangent_line_equivalent_to_its_fixed_set_goes_on_to_the_concentric_partner() {
         let (mut s, _, l, [e1, e2]) = tangent_and_concentric();
         s.g_nodes[l].fixed = crate::system::nodes::FixedState::FIXED;
-        let _ = s.undesirable_circle_resolve(e1, e2);
+        assert!(s.fixed_set_along(l, super::CONCENTRIC_BONDS).is_some());
+        assert!(
+            !s.undesirable_circle_resolve(e1, e2),
+            "the concentric partner has no fixed set"
+        );
+    }
+
+    #[test]
+    fn geometrically_equivalent_compares_only_the_listed_components() {
+        let (s, o, l, _) = tangent_and_concentric();
+        // The range 512 thru 520 is a bit test of 0x185: 513 and 515 thru 518 give `false` with no compare.
+        for k in [0, 2, 513, 515, 516, 517, 518, 521, 1026, 0x4002] {
+            assert!(!s.geometrically_equivalent(o, GComp(k), o), "the component {k}");
+        }
+        assert!(s.geometrically_equivalent(o, GComp::POSITION, o));
+        assert!(s.geometrically_equivalent(l, GComp::DIRECTION, l));
+        assert!(s.geometrically_equivalent(l, GComp(1025), l));
     }
 
     #[test]
