@@ -805,12 +805,12 @@ impl<F: Application> System<F> {
     /// tangent (type 7) with an end that is [`Self::circle_radius_pegged`] must also be solved with (a_lin, a_ang).
     ///
     /// A minimum (+356) also selects the resolutions, but only with a row in the list +344 of the dependence rows
-    /// (`make_dependence_row`, the type 15 of `d_node_row`). `d_node_row` of the port stops at the type 15, thus that
-    /// list is empty, and a minimum does not change the tolerances.
+    /// (`make_dependence_row`, the type 15 of `d_node_row`). Slot 384 of a dependence row (0x6cf6e0) gives `true`,
+    /// and its row number is −1, thus the walk does not read it.
     #[must_use]
     pub fn check_convergence(&self, s: &Subdiagram, r: &[f64], strict: bool) -> bool {
         let res = &self.globals.resolutions;
-        let (tol1, tol2) = if strict {
+        let (tol1, tol2) = if strict || (s.minimum && !s.dependence_rows.is_empty()) {
             (res.linear, res.angular * s.scales.scales[0])
         } else {
             (s.a_lin, s.a_ang)

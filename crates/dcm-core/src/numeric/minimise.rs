@@ -27,6 +27,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, maths_frustum_solve_general_linear};
 
+use super::dependence_row::ChildRow;
 use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
@@ -442,12 +443,21 @@ impl<F: Application> System<F> {
     /// 2. g = 0. A 1 × n matrix D gets slot 280 of the minimum row ([`Self::write_minimum_derivative`]) with
     ///    limits of the value L/A, which the function does not keep.
     /// 3. `deactivate_all` (0x6da250) and `activate_all` (0x6da230) of the list +304 write the byte +68 of each row
-    ///    to 0 and then to 1. Only the dependence rows (+344) read the byte between the two calls. The port does not
-    ///    keep the byte, because the list +344 is always empty: only `make_dependence_row` (0xaaab70) of the type 15 of
-    ///    `d_node_row` makes such a row, and the port stops at the type 15.
+    ///    to 0 and then to 1. Only the dependence rows (+344) read the byte between the two calls: a dependence row
+    ///    with the minimum row as a child (`has_ref`, 0x6db730) calls its slot 280 into D. The port stops there.
     /// 4. g_i = D(0, i). Then g_i = g_i − (Jᵀλ)_i, with each `(Jᵀλ)_i = Σ_k Jᵀ(i, k)·λ_k` from 0.0 in the order of k.
     #[must_use]
     pub fn minimum_derivatives(&self, s: &mut Subdiagram, g: &mut [f64], j: &Matrix, lambda: &[f64]) -> f64 {
+        // `DCM2_dependence_row::has_ref(row, null)` (0x6db730): a child of a dependence row is the minimum row. Then
+        // slot 280 of the dependence row writes into D with the byte +68 of the other rows clear.
+        let minimum = ChildRow::Minimum(s.min_rows.len().saturating_sub(1));
+        assert!(
+            !s.dependence_rows
+                .iter()
+                .any(|d| d.children.iter().any(|c| c.row == minimum)),
+            "DCM2_dependence_row::write_derivative (0x718cb0) of minimum_derivatives (0x6f3130) comes with task N.3 \
+             (dependence row)"
+        );
         let row = s
             .min_rows
             .last_mut()

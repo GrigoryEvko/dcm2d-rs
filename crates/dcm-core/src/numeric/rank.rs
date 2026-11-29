@@ -226,6 +226,15 @@ impl<F: Application> System<F> {
             !s.linear_inequalities,
             "the inequality rows of derivatives (0xabd360) are not in the slice"
         );
+        // The dependence rows of the list +344 from its head: first `zero_derivatives_in_parallel_with_dependence`
+        // (0x7142f0) of each row, then slot 280 of each row.
+        for row in s.dependence_rows.iter().rev() {
+            self.zero_derivatives_in_parallel_with_dependence(row);
+        }
+        assert!(
+            s.dependence_rows.is_empty(),
+            "DCM2_dependence_row::write_derivative (0x718cb0) comes with task N.3 (dependence row)"
+        );
     }
 
     /// `DCM2_radius_row::write_derivative(J, limits)` (slot 280 of the vtable 0xde9250, 0x70a290). O(1).

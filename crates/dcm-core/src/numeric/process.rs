@@ -1239,6 +1239,13 @@ impl<F: Application> System<F> {
                 s.rows.push(row);
                 continue;
             }
+            if let Some(row) = state.dependence.take() {
+                // The base constructor (0x6da2b0) gives one row with the number −1 to the v record, and the row goes
+                // into the list +344, not into +304. Thus m does not change.
+                s.v[j].set_nrows(1);
+                s.dependence_rows.push(row);
+                continue;
+            }
             if let Some(parametric) = state.parametric.take() {
                 assert!(
                     !minimum,
@@ -1279,6 +1286,11 @@ impl<F: Application> System<F> {
         }
         let end = s.v.len();
         self.make_equation_rows(s, &mut next_equation, end);
+        // `DCM2_subdiagram::verify_row_numbers` (0xaad650): `initialise_dependencies` of each row of the list +344
+        // from its head, after the numbers of the other rows.
+        for k in (0..s.dependence_rows.len()).rev() {
+            self.initialise_dependencies(s, k);
+        }
     }
 
     /// `DCM2_subdiagram::d_node_diag_row(d, first, flag, flag)` (0xac4b50) for the slice: the number of rows of the
@@ -1305,10 +1317,13 @@ impl<F: Application> System<F> {
         let circle = |g: Id<GNode>| matches!(self.geometry(g).kind.0, 2 | 12);
         match kind {
             // LABEL_4 then goes to `d_node_row`, which is not in the slice for the type 4.
-            4 | 5 => self
-                .make_angle_constraint_row(s, d)
-                .then(|| self.d_node_row(s, d))
-                .flatten(),
+            4 | 5 => {
+                if self.make_angle_constraint_row(s, d) {
+                    self.d_node_row(s, d, state)
+                } else {
+                    None
+                }
+            }
             6 if self.d_nodes[d].flags & 5 != 0 => self.allocate_equivalence_bond(s, d),
             2 => {
                 assert!(
@@ -1325,7 +1340,7 @@ impl<F: Application> System<F> {
                     !circle(g1) || self.geometry(s.record(self.use_numericg(s, g1)).node).kind.0 != 7,
                     "check_scalable_set_tangent_row (0x97b860) of a scalable set is not in the slice"
                 );
-                self.d_node_row(s, d)
+                self.d_node_row(s, d, state)
             }
             12 if circle(g1) && circle(g2) => None,
             44 | 45 => None,
@@ -1378,10 +1393,10 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the types of the switch with a row of a different class: the dependence (15), the curve length (25), the
+    /// For the types of the switch with a row of a different class: the curve length (25), the
     /// symmetries (40 and 41), the pattern (42), the parameter rows (46 to 59), the ERT (65), the t value (71), the
     /// equal t (72), and the ted rows (73 to 77, 80).
-    fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>) -> Option<usize> {
+    fn d_node_row(&self, s: &Subdiagram, d: Id<DNode>, state: &mut SingularRowState) -> Option<usize> {
         let node = &self.d_nodes[d];
         let rows = usize::try_from(node.rows).unwrap_or(0);
         if self.is_a_minimum(d) {
@@ -1396,9 +1411,10 @@ impl<F: Application> System<F> {
                 let fixed = |r: &NumericG| super::scaling::fixed_type(r, 2) != 0;
                 (!(circle(r1) && circle(r2) && fixed(r1) && fixed(r2))).then_some(rows)
             }
-            15 => panic!(
-                "make_dependence_row (0xaaab70) of d_node_row (the DCM2_dependence_row of a spline) comes with task N.3"
-            ),
+            15 => {
+                state.dependence = self.make_dependence_row(s, d);
+                state.dependence.as_ref().map(|_| 1)
+            }
             25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
@@ -1523,7 +1539,7 @@ impl<F: Application> System<F> {
             }
             4 | 5 => {
                 return if self.compute_angle_constraint_row(s, d) {
-                    self.d_node_row(s, d)
+                    self.d_node_row(s, d, state)
                 } else {
                     None
                 };
@@ -1576,7 +1592,7 @@ impl<F: Application> System<F> {
                 }
             }
             18 => panic!("the DCM2_normal_row of d_node_compute_row (0xac5630) is not in the slice"),
-            40 | 41 | 71 => return self.d_node_row(s, d),
+            40 | 41 | 71 => return self.d_node_row(s, d, state),
             44 | 45 if t1 == 3 && t2 == 3 => return None,
             49..=54 | 56..=59 => panic!(
                 "the test of the set parametric (slot 416) of the type {} in d_node_compute_row (0xac5630) is not in \
@@ -1597,7 +1613,7 @@ impl<F: Application> System<F> {
         if parametric {
             return Some(self.parametric_or_special_row(s, d, state));
         }
-        self.d_node_row(s, d)
+        self.d_node_row(s, d, state)
     }
 
     /// `DCM2_subdiagram::angular_tangent_required(d)` (0xaaad80): `true` if the two ends of the tangent are
@@ -1728,12 +1744,12 @@ impl<F: Application> System<F> {
             if parametric {
                 return Some(self.parametric_or_special_row(s, d, state));
             }
-            return self.d_node_row(s, d);
+            return self.d_node_row(s, d, state);
         }
         // The types 40, 41, and 71 go to `d_node_row` with no test (decompiled lines 54 thru 64). The other types go
         // to LABEL_17.
         if matches!(kind.0, 40 | 41 | 71) {
-            return self.d_node_row(s, d);
+            return self.d_node_row(s, d, state);
         }
         // The bit value 4 of +296 makes a `DCM2_offset_row` for a DISTANCE. For a COINCIDENT, the bit values 1 (an
         // identity) and 4 go to `d_node_row` with no singular tangent test (decompiled lines 154 thru 181), except
@@ -1781,7 +1797,7 @@ impl<F: Application> System<F> {
         if parametric {
             return Some(self.parametric_or_special_row(s, d, state));
         }
-        self.d_node_row(s, d)
+        self.d_node_row(s, d, state)
     }
 
     /// LABEL_18 of `d_node_overdef_row` (0xac5090) for a d node with an alias parametric end: the row of
