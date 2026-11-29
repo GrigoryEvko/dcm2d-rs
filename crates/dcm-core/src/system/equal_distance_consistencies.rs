@@ -194,8 +194,7 @@ impl<F: Application> System<F> {
     ///
     /// 1. `DCM2_equal_size::equal_d_resolved(d)` ([`Self::equal_d_resolved`]): the hes node becomes passive and gets
     ///    the plan sequence counter.
-    /// 2. `make_passive` and slot 29 (`set_status(status, 0)`) of `d`. The handler gets its byte +32 (pruned), which
-    ///    the port does not keep: no function of the port reads it.
+    /// 2. `make_passive` and slot 29 (`set_status(status, 0)`) of `d`. The handler gets its byte +32 (pruned).
     /// 3. With a status that is not 11: `prune_fixed_parameter_bonds` and `prune_equal_parameter_bonds`, which act only
     ///    with the bits 0x20 and 0x40 of +296.
     /// 4. `DCM2_equal_size::equal_bond_pruned` ([`Self::equal_bond_pruned`]).
@@ -210,6 +209,9 @@ impl<F: Application> System<F> {
         self.equal_d_resolved(d);
         self.make_passive(d);
         self.set_d_status(d, status as i32);
+        if let Some(EqualLink::Handler { pruned, .. }) = self.d_nodes[d].equal.as_mut() {
+            *pruned = true;
+        }
         if status != NodeStatus::Resolved {
             let flags = self.d_nodes[d].flags;
             if flags & D_FIXED_PARAMETER != 0 {

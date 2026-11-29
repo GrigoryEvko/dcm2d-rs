@@ -116,6 +116,9 @@ pub enum EqualLink {
         size: Id<GNode>,
         /// The EQUAL_DISTANCE d node
         origin: Id<DNode>,
+        /// The byte +32 of the handler: `DCM2_equal_dimension_handler::prune` (0x46e940) writes 1, and only the
+        /// constructor (0x46f000) writes 0. `double_passive_allowed` (0x6752c0) reads it.
+        pruned: bool,
     },
 }
 
@@ -431,7 +434,11 @@ impl<F: Application> System<F> {
             extra: [None, None],
             internal: None,
             star: None,
-            equal: Some(EqualLink::Handler { size, origin }),
+            equal: Some(EqualLink::Handler {
+                size,
+                origin,
+                pruned: false,
+            }),
             directed_class: None,
         });
         debug_assert_eq!(inserted, d, "the arena gave the announced id");
@@ -1278,7 +1285,14 @@ pub(crate) mod tests {
             assert_eq!(node.rows, 1, "slot 51 activates the d node and writes its rows");
             assert_eq!(node.links.list(), Some(system));
             assert_eq!(s.equal_ends(*x), ends);
-            assert_eq!(node.equal, Some(EqualLink::Handler { size, origin: d }));
+            assert_eq!(
+                node.equal,
+                Some(EqualLink::Handler {
+                    size,
+                    origin: d,
+                    pruned: false
+                })
+            );
             assert_eq!(node.data.internal_source, Some(length));
             assert_eq!(node.data.value.to_bits(), length.to_bits());
             assert!(s.an_internal_equal_distance(*x));

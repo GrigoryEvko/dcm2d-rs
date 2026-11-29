@@ -32,7 +32,10 @@ use dcm_frustum::app::Application;
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
+use crate::numeric::subdiagram::VRecord;
 use crate::system::directed::DirectedClass;
+use crate::system::e_node::ENode;
+use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
 use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
@@ -67,8 +70,8 @@ const LC_COMPUTING_OBJECT_TYPES: u64 = 0x6CE1;
 pub struct LcStacks {
     /// The g nodes to solve (`v131`)
     pub g: Vec<Id<GNode>>,
-    /// The v nodes (`v134`): the d nodes that are not renormalised, and the r nodes
-    pub v: Vec<VNode>,
+    /// The v nodes (`v134`): the d nodes that are not renormalised, the r nodes, and the e nodes
+    pub v: Vec<VRecord>,
     /// The renormalised d nodes (`v133`)
     pub d: Vec<Id<DNode>>,
     /// The fixed supports (`v132`)
@@ -100,6 +103,8 @@ pub struct LcFlags {
     pub b_g: BTreeSet<Id<GNode>>,
     /// The r nodes with the flag A: the r nodes of the v stack
     pub a_r: BTreeSet<Id<RNode>>,
+    /// The e nodes with the flag A: the e nodes of the v stack
+    pub a_e: BTreeSet<Id<ENode>>,
 }
 
 impl LcFlags {
@@ -110,8 +115,9 @@ impl LcFlags {
         flags.a_g.extend(stacks.g.iter().chain(&stacks.fixed));
         for &v in &stacks.v {
             match v {
-                VNode::D(d) => flags.a_d.insert(d),
-                VNode::R(r) => flags.a_r.insert(r),
+                VRecord::V(VNode::D(d)) => flags.a_d.insert(d),
+                VRecord::V(VNode::R(r)) => flags.a_r.insert(r),
+                VRecord::E(e) => flags.a_e.insert(e),
             };
         }
         flags.a_d.extend(&stacks.d);
@@ -120,10 +126,11 @@ impl LcFlags {
 
     /// `true` if `v` has the flag A. O(log n).
     #[must_use]
-    pub fn a_v(&self, v: VNode) -> bool {
+    pub fn a_v(&self, v: VRecord) -> bool {
         match v {
-            VNode::D(d) => self.a_d.contains(&d),
-            VNode::R(r) => self.a_r.contains(&r),
+            VRecord::V(VNode::D(d)) => self.a_d.contains(&d),
+            VRecord::V(VNode::R(r)) => self.a_r.contains(&r),
+            VRecord::E(e) => self.a_e.contains(&e),
         }
     }
 }
@@ -138,6 +145,10 @@ pub(super) trait LcVisitor {
     const CALLER: &'static str;
     /// The g nodes with the flag of the walk (+8 of the visitor)
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>>;
+    /// The e nodes with the flag of the walk (+8 of the visitor), which `DCM2_e_node::all_connected` (0x458b10) sets
+    fn walked_e(&mut self) -> &mut BTreeSet<Id<ENode>>;
+    /// Slot 6 (`e_hit`) of the e node `e`: `true` if `DCM2_e_node::all_connected` goes on to the terms of `e`
+    fn e_hit<F: Application>(&mut self, s: &System<F>, e: Id<ENode>) -> bool;
     /// Slot 21 (`abort`): each class walk (`all_connected` of a node, a resolved set, and an equal size) stops at its
     /// start when it gives `true`
     fn abort(&self) -> bool;
@@ -207,6 +218,8 @@ struct LcWalk<'a> {
     dragged: &'a mut Vec<Id<GNode>>,
     /// The partition of the last chance: its state (+2800) gives the drag marks of `g_hit`
     partition: Id<Partition>,
+    /// The e nodes with the flag of the walk (+8)
+    walked_e: BTreeSet<Id<ENode>>,
 }
 
 /// The slots of `DCM2_last_chance_data` (vtable 0xde7130). `abort` is the base (0x269aa0), which gives 0.
@@ -215,6 +228,12 @@ impl LcVisitor for LcWalk<'_> {
     const CALLER: &'static str = "add_dependants";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
+    }
+    fn walked_e(&mut self) -> &mut BTreeSet<Id<ENode>> {
+        &mut self.walked_e
+    }
+    fn e_hit<F: Application>(&mut self, s: &System<F>, e: Id<ENode>) -> bool {
+        s.lc_e_hit(self, e)
     }
     fn abort(&self) -> bool {
         false
@@ -298,6 +317,7 @@ impl<F: Application> System<F> {
                 drag_mode: &mut lc.drag_mode,
                 dragged: &mut lc.dragged,
                 partition: p,
+                walked_e: BTreeSet::new(),
             };
             self.lc_next(&mut walk, g, None);
             if walk.fail {
@@ -429,12 +449,10 @@ impl<F: Application> System<F> {
     /// the passive ones, `v_hit` (slot 8) of the visitor, and with `true` `next(v_node)` (0x26d8b0) of the owner of
     /// the cf node (+56). O(t) in the cf nodes, plus the walk below each owner.
     ///
-    /// `next(v_node)` calls slot 36 of the owner. A d node (`DCM2_d_node::all_connected`, 0x3fe1c0) gives `next` of
-    /// the node of its first bond, and then of the node of its second bond, each with no arriving bond.
-    ///
-    /// # Panics
-    ///
-    /// For an e node of the cf list (`DCM2_e_node::all_connected`, 0x458b10, with `e_hit`): task N.6 (part b).
+    /// `next(v_node)` calls slot 36 of the owner with no arriving cf node. A d node (`DCM2_d_node::all_connected`,
+    /// 0x3fe1c0) gives `next` of the node of its first bond, and then of the node of its second bond, each with no
+    /// arriving bond. An e node gives [`Self::lc_e_walk`]. The push of `next` onto the stack +1048 of the search has
+    /// no reader in the port.
     fn lc_cf_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
         for cf in self.lc_cf_list(g) {
             if !w.v_hit(self, g, cf) {
@@ -446,13 +464,52 @@ impl<F: Application> System<F> {
                     self.lc_next(w, self.bonds[b0].g_node, None);
                     self.lc_next(w, self.bonds[b1].g_node, None);
                 }
-                Cf::Equation(_) => not_ported(
-                    &format!("the e node of a cf list (e_hit) in the walk of {}", V::NAME),
-                    0x45_8b10,
-                    "N.6 (part b)",
-                ),
+                Cf::Equation(e) => self.lc_e_walk(w, e),
             }
         }
+    }
+
+    /// `DCM2_e_node::all_connected(search, null)` (0x458b10) with a visitor of the last chance. O(t) in the terms of
+    /// `e`, plus the walk below each term.
+    ///
+    /// An e node with the flag of the walk gives nothing. Else it gets the flag, and `e_hit` (slot 6) decides. With
+    /// `true`, each term of the stack (+240) from the top gives `next` with no arriving bond: slot 309
+    /// (`variable_g`) of the g node of the term gives the variable itself, and null for a geometry term, which then
+    /// gives the geometry.
+    fn lc_e_walk<V: LcVisitor>(&self, w: &mut V, e: Id<ENode>) {
+        if !w.walked_e().insert(e) || !w.e_hit(self, e) {
+            return;
+        }
+        for t in &self.e_nodes[e].terms {
+            self.lc_next(w, t.variable, None);
+        }
+    }
+
+    /// `DCM2_last_chance_data::e_hit(e)` (0x66e730). O(t) in the terms of `e`.
+    ///
+    /// 1. A passive term (+52 is 1, from the top of the stack +240) whose g node is not under-defined (13), has not
+    ///    the status 12, is not unmovable (slot 94), and is not `lc_fixed` gives `false`.
+    /// 2. An e node with no flag A gets it and goes onto the v stack (+48, [`LcStacks::v`]). The result is `true`.
+    ///
+    /// Slot 18 (`set_flag`) of an e node is the base `DCM2_node::set_flag`, thus the flag A has no notify.
+    ///
+    /// Measured with `gdb` in the CAD session 1357 (three `execute` calls): `e_hit` occurs two times for the e node
+    /// 16 in each collect, and the records of the `compute` (0x678490) entry are the g records 10 6 20 19 7 17 16 8 5,
+    /// the v records d7 r8 d6 e16 d15 d24 d35 d45 d10 d31 d17, and the fixed records 2 3 1. The port gives the same
+    /// records. In the CAD session 13744, the walks of `set_increm` (`DCM2_lc_get_dep_data`) go through e nodes, and
+    /// the records of the two `compute` entries also agree.
+    fn lc_e_hit(&self, w: &mut LcWalk<'_>, e: Id<ENode>) -> bool {
+        let rejects = |g: Id<GNode>| {
+            let status = self.s_status(g);
+            status != UNDER_DEFINED && status != STATUS_12 && !self.unmovable(g) && !self.lc_fixed(g)
+        };
+        if self.e_nodes[e].terms.iter().any(|t| t.passive && rejects(t.variable)) {
+            return false;
+        }
+        if w.flags.a_e.insert(e) {
+            w.stacks.v.push(VRecord::E(e));
+        }
+        true
     }
 
     /// The cf list (+344) of the g node `v`, from the head. O(t) in the terms, and O(e·t) for a geometry.
@@ -621,7 +678,7 @@ impl<F: Application> System<F> {
             return false;
         }
         if w.towards && w.flags.a_r.insert(r) {
-            w.stacks.v.push(VNode::R(r));
+            w.stacks.v.push(VRecord::V(VNode::R(r)));
         }
         true
     }
@@ -846,7 +903,7 @@ impl<F: Application> System<F> {
             if self.d_directed(d) {
                 w.stacks.d.push(d);
             } else {
-                w.stacks.v.push(VNode::D(d));
+                w.stacks.v.push(VRecord::V(VNode::D(d)));
             }
             if self.is_a_minimum(d) && *w.drag_mode == 0 {
                 *w.drag_mode = 1;
@@ -997,8 +1054,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the computing object types 3, 6, and 11, and for a d node that defines its equal size (the byte +32 of the
-    /// equal handler): task N.6, part b.
+    /// For the computing object type 3 on a star, and for the types 6 and 11: task N.6, part b. A d node that defines
+    /// its equal size and is an internal equal dimension gives the inverse of the byte +32 (pruned) of its handler.
     pub(super) fn lc_double_passive_allowed(&self, h: Id<Bond>, strict: bool) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -1032,12 +1089,11 @@ impl<F: Application> System<F> {
                 "N.6 (part b)",
             );
         }
-        if self.lc_defining_equal_size(d) && self.an_internal_equal_dimension(d) {
-            not_ported(
-                "double_passive_allowed of a defining equal dimension (the handler byte +32)",
-                0x67_52c0,
-                "N.6 (part b)",
-            );
+        if self.lc_defining_equal_size(d)
+            && let Some(EqualLink::Handler { pruned, .. }) = self.d_nodes[d].equal
+        {
+            // The byte +32 of the equal handler (+288): `prune` (0x46e940) sets it.
+            return !pruned;
         }
         false
     }

@@ -35,8 +35,10 @@ use dcm_frustum::app::Application;
 use super::dependants::{LcCf, LcStacks, LcVisitor, NO_LC_BOND};
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
+use crate::numeric::subdiagram::VRecord;
 use crate::system::System;
 use crate::system::directed::DirectedClass;
+use crate::system::e_node::ENode;
 use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
 
 /// The type bits that give the flag F in `build` (0x4000380, decompiled line 224)
@@ -57,6 +59,8 @@ struct QueryWalk<'a> {
     flag: &'a BTreeSet<Id<GNode>>,
     /// The byte +80: a hit found a node with the flag F. `abort` (slot 21, 0x67d370) gives it.
     found: bool,
+    /// The e nodes with the flag of the walk (+8)
+    walked_e: BTreeSet<Id<ENode>>,
 }
 
 impl QueryWalk<'_> {
@@ -80,6 +84,14 @@ impl LcVisitor for QueryWalk<'_> {
     const CALLER: &'static str = "DCM2_lc_sub_dependants::build";
     fn walked(&mut self) -> &mut BTreeSet<Id<GNode>> {
         &mut self.walked
+    }
+    fn walked_e(&mut self) -> &mut BTreeSet<Id<ENode>> {
+        &mut self.walked_e
+    }
+    /// `DCM2_lc_dep_data::e_hit` (0x67d300, `mov eax, 1`, slot 6 of the vtable 0xde7390 read from the relocations of
+    /// the file)
+    fn e_hit<F: Application>(&mut self, _s: &System<F>, _e: Id<ENode>) -> bool {
+        true
     }
     fn abort(&self) -> bool {
         self.found
@@ -157,7 +169,10 @@ impl<F: Application> System<F> {
     ///    (slot 77, then slot 149 of the size) goes to the push for each equal size of the port, because slot 149 of
     ///    `DCM2_equal_dist` is the base 0x277400. For an r node, slot 65 gives null and slot 67 (`actual_r_node`,
     ///    0x93de10) gives the node itself (read from the vtables of the file), thus the r node goes onto the new v
-    ///    stack unless the g node of its radius bond (+120) is on the stack of the sub-dependants.
+    ///    stack unless the g node of its radius bond (+120) is on the stack of the sub-dependants. For an e node, the
+    ///    slots 65 and 67 give null and slot 69 (`actual_e_node`) gives the node itself: the e node goes onto the new v
+    ///    stack unless the g node of one of its terms (the stack +240, also the passive terms) is on the stack of the
+    ///    sub-dependants (decompiled lines 715 thru 731).
     /// 4. Each equal size from the top of the local stack goes onto the new g stack, if it has no defining hes node
     ///    (`DCM2_equal_size::defining`, 0x487770), or if an end of the d node of that hes node has the flag F.
     ///
@@ -219,11 +234,15 @@ impl<F: Application> System<F> {
                 .iter()
                 .any(|&h| lc.sub_dependants.contains(&self.bonds[h].g_node))
         };
-        let v_on_sub = |v: VNode| match v {
-            VNode::D(d) => on_sub(d),
-            VNode::R(r) => lc
+        let v_on_sub = |v: VRecord| match v {
+            VRecord::V(VNode::D(d)) => on_sub(d),
+            VRecord::V(VNode::R(r)) => lc
                 .sub_dependants
                 .contains(&self.radius_bonds[self.r_nodes[r].bond].g_node),
+            VRecord::E(e) => self.e_nodes[e]
+                .terms
+                .iter()
+                .any(|t| lc.sub_dependants.contains(&t.variable)),
         };
         out.v.extend(input.v.iter().rev().copied().filter(|&v| !v_on_sub(v)));
         out.d.extend(input.d.iter().rev().copied().filter(|&d| !on_sub(d)));
@@ -250,25 +269,50 @@ impl<F: Application> System<F> {
     /// sub-dependants and goes onto their stack ([`LastChance::sub_dependants`]). O(n) in the stack.
     ///
     /// Then a computing object (+304) of `g` with no flag +1056 for which `DCM2_g_node_util::computed_already`
-    /// (0x603ad0) gives a node also goes onto the stack with the flag.
+    /// (0x603ad0, [`Self::lc_computed_already`]) gives a node also goes onto the stack with the flag. The original
+    /// pushes the object, not the result of `computed_already`.
     ///
     /// # Panics
     ///
-    /// For a node with a computing object: `computed_already` reads the flag +3112 of the partition on the
-    /// identicals of the object, which the port does not have (task N.6, part b).
+    /// For the push of a computing object: the sub-dependant compute after it (task N.6, part b).
     fn lc_push_sub_dependant(&self, lc: &mut LastChance, g: Id<GNode>) {
         if !lc.sub_dependants.contains(&g) {
             lc.sub_dependants.push(g);
         }
         if let Some(object) = self.g_nodes[g].computing_object
             && !lc.sub_dependants.contains(&object)
+            && self.lc_computed_already(lc, object).is_some()
         {
+            // Measured with `gdb` in the CAD sessions 10967 and 11604: `computed_already` gives the object (a split
+            // marker, the type 23) in the original and in the port, and the records of each `compute` agree. But 7 of
+            // the 11 CAD sessions with this push then differ (the first ones: 11604 at the entry 1918, 10967 at 417).
+            // The cause is after the push, possibly in the compute of the marker by `lc_compute_flagged`.
             not_ported(
-                "DCM2_g_node_util::computed_already of the computing object of a sub-dependant in build",
-                0x67_272b,
+                "the sub-dependant compute of a computing object that computed_already gives (0x67272b)",
+                0x67_3760,
                 "N.6 (part b)",
             );
         }
+    }
+
+    /// `DCM2_g_node_util::computed_already(g)` (0x603ad0): `g` if it has the flag of the computed nodes (the flag of
+    /// +3112 of the system of slot 28, [`crate::system::Partition::computed`]). Else the first node of
+    /// `stack_identicals(g, null, 0)` (0x606310) with the flag, or `None`. O(n + b) in the identicals.
+    ///
+    /// # Panics
+    ///
+    /// Out of the two walks that make the flag: the original reads the null flag. Also where `stack_identicals`
+    /// panics (a node with identicals).
+    fn lc_computed_already(&self, lc: &LastChance, g: Id<GNode>) -> Option<Id<GNode>> {
+        let p = lc.sub.partition.expect("the last chance has its partition");
+        let computed = self.partitions[p]
+            .computed
+            .as_ref()
+            .expect("computed_already (0x603ad0) reads the flag +3112, which do_the_compute makes");
+        if computed.contains(&g) {
+            return Some(g);
+        }
+        self.stack_identicals(g).into_iter().find(|n| computed.contains(n))
     }
 
     /// Slot 149 (`external_equal_dist`) of a g node: the base (0x277400) gives null, also for `DCM2_equal_dist`
@@ -288,6 +332,7 @@ impl<F: Application> System<F> {
             walked: BTreeSet::new(),
             flag,
             found: false,
+            walked_e: BTreeSet::new(),
         };
         self.lc_next(&mut w, g, None);
         w.found

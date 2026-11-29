@@ -144,8 +144,7 @@ impl<F: Application> System<F> {
     /// 0x9b1a10), which calls slot 53 (`reset_positioned`) of the split nodes: that slot clears the "positioned" flag
     /// of the split data, which the port does not keep. Slot 101 is the base (0x5edf90) for the classes of the port:
     /// slot 29 with the status 11, then slot 96 (`set_member_statuses`), which has no body. A success gives the node
-    /// the flag +3112 of the system, and a failure clears it. The port does not keep that flag (refer to
-    /// `lc_push_sub_dependant`).
+    /// the flag +3112 of the system ([`crate::system::Partition::computed`]), and a failure clears it.
     ///
     /// # Panics
     ///
@@ -178,7 +177,9 @@ impl<F: Application> System<F> {
                     "N.6 (part b)",
                 );
             }
-            if !self.compute_node(p, g, normal, incremental, status_only) {
+            let computed = self.compute_node(p, g, normal, incremental, status_only);
+            self.mark_computed(p, g, computed);
+            if !computed {
                 ok = false;
                 if !status_only {
                     self.partitions[p].compute_complete = false;

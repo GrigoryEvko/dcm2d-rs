@@ -105,6 +105,14 @@ impl<F: Application> System<F> {
                 self.set_v_node_status(v.node, status.min(LARGEST_V_STATUS));
             }
         }
+        // The e records of the v array get slot 29 (the base `DCM2_s_node::set_status`, 0x9d6660, of the e node vtable
+        // 0xdbea40). The writes have no callback, thus their sequence after the d and r records changes no result.
+        let k = status_slot(self.globals.apply_state.0);
+        for &e in &s.equations {
+            if allowed(self.e_nodes[e].s_status[k]) {
+                self.set_e_status(e, status.min(LARGEST_V_STATUS));
+            }
+        }
     }
 
     /// The status of a v node in the present state (`DCM2_s_node::status`). O(1).
