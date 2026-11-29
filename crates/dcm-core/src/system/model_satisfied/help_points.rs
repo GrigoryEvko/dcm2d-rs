@@ -8,16 +8,20 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::super::System;
-use super::super::nodes::DNode;
+use super::super::nodes::{DNode, GNode};
 use super::{SS_HELP_POINTS_NOT_SATISFIED, SS_NOT_SATISFIED, SS_SATISFIED};
 use crate::construct::bond::BondGlobals;
-use crate::construct::ellipse::dim_end_help_point;
+use crate::construct::ellipse::{
+    dim_end_help_point, ellipse_circle_turning_point, ellipse_point_turning_point, help_parameter_point,
+    help_point_available_at, parameter_end_help_point,
+};
 use crate::construct::geometry::{BondGeometry, ViewContext};
-use crate::measure::dimension_points::{HelpVector, gm_projected_point};
+use crate::measure::dimension_points::{HelpVector, gm_near_point, gm_projected_point};
 use crate::measure::turning_point::{TurningGlobals, TurningPoints, gm_normal_tp, gm_turning_point};
 use crate::model::arena::Id;
 use crate::model::dimension::DimensionData;
 use crate::model::dimension::flags::NOT_NEGATIVE;
+use crate::model::help_parameter::HelpParameter;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 
 /// Option 10270 (`FMS_CHECK_HP`, default 1): a help point that is farther than L from its turning point gives
@@ -102,6 +106,114 @@ fn relaxed_hps(
     }
 }
 
+/// A help point of the path: a help vector, or the help parameter of an ellipse (`DCM2_new_help_point` with the mask
+/// 0x3C0078).
+enum Help {
+    /// A help vector
+    Vector(HelpVector),
+    /// A help parameter of an ellipse
+    Parameter(HelpParameter),
+}
+
+impl Help {
+    /// `vector(true)` (help point slot 3) of the help point on the geometry `g`: the vector of a help vector, or
+    /// [`help_parameter_point`] of a help parameter. O(1).
+    fn point(&self, g: &BondGeometry, view: &ViewContext) -> Vec2 {
+        match self {
+            Self::Vector(h) => h.vector(view.state, true),
+            Self::Parameter(h) => help_parameter_point(g, h, view),
+        }
+    }
+}
+
+/// [`relaxed_hps`] for each pair of ends: the four help points h1 to h4, and the result (`false` for 0). O(1), plus
+/// the projections of an ellipse.
+///
+/// # Panics
+///
+/// For the panics of [`relaxed_hps`] and [`ellipse_relaxed_hps`].
+fn any_relaxed_hps(
+    data: &DimensionData,
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    globals: &BondGlobals,
+    linear: f64,
+) -> ([Help; 4], bool) {
+    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+        return (ellipse_relaxed_hps(data, g1, g2, globals), true);
+    }
+    let (mut h1, mut h2) = (new_help_point(g1), new_help_point(g2));
+    let (mut h3, mut h4) = (new_help_point(g1), new_help_point(g2));
+    let ok = relaxed_hps(data, g1, g2, [&mut h1, &mut h2, &mut h3, &mut h4], globals, linear);
+    ([h1, h2, h3, h4].map(Help::Vector), ok)
+}
+
+/// [`relaxed_hps`] with an ellipse (the type 3) at one end. The help points of the ellipse are help parameters
+/// (`DCM2_help_point(e, false)`, 0x61c610 with the mask 0x3C0078). O(k) in the iterations of the projection.
+///
+/// 1. `DCM2_dim_end::dm_help_point(e, he)` (0x38c340) of the end of the ellipse writes `new_parameter` of the
+///    parameter of its help parameter (`dimension_parameter`), and gives 1. The other end gets
+///    [`dim_end_help_point`].
+/// 2. If the other end has no help object, it gets the projection (`DCM2_gm_projected_point`) of the point of the
+///    help parameter of the ellipse ([`help_parameter_point`]).
+/// 3. `DCM2_gm_turning_point` goes to `DCM2_ellipse_turning_point(e, he, g, hg, he′, hg′, null)` (0x446fb0) with the
+///    ellipse first: `point_turning_point`, the case 1 of a line, and `circle_turning_point` call it again in this
+///    order. A point gives [`ellipse_point_turning_point`] and a circle [`ellipse_circle_turning_point`]. The result
+///    is 1.
+///
+/// # Panics
+///
+/// For two ellipses, for an ellipse end with no help parameter (the help parameter of `DCM2_help_point::new_vector`),
+/// for a NORMAL (`DCM2_ellipse_normal_tp`, 0x4485a0), and for an other end that is not a point or a circle (task
+/// B.3). Also for the panics of the projections.
+fn ellipse_relaxed_hps(data: &DimensionData, g1: &BondGeometry, g2: &BondGeometry, globals: &BondGlobals) -> [Help; 4] {
+    let view = &globals.view;
+    let first = g1.kind == GeometryKind::ELLIPSE;
+    let (e, g) = if first { (g1, g2) } else { (g2, g1) };
+    let (ie, ig) = if first { (0, 1) } else { (1, 0) };
+    assert!(
+        g.kind != GeometryKind::ELLIPSE,
+        "relaxed_hps (0x6fbcb0) of two ellipses comes with task B.3"
+    );
+    assert!(
+        data.parameters[ie].is_some(),
+        "the help parameter of DCM2_help_point::new_vector in relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    assert!(
+        data.kind != ConstraintKind::NORMAL,
+        "DCM2_ellipse_normal_tp (0x4485a0) of relaxed_hps (0x6fbcb0) comes with task B.3"
+    );
+    let mut he = HelpParameter::new(false);
+    parameter_end_help_point(data, ie == 0, &mut he, globals);
+    let mut hg = dim_end_help_point(data, ig == 0, g, globals);
+    if data.vectors[ig].is_none() {
+        hg.new_vector(gm_projected_point(help_parameter_point(e, &he, view), g, view).0);
+    }
+    let mut he_out = HelpParameter::new(false);
+    let mut hg_out = new_help_point(g);
+    match g.kind {
+        GeometryKind::POINT => ellipse_point_turning_point(e, &he, g, &mut he_out, &mut hg_out, globals),
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            ellipse_circle_turning_point(e, &he, g, &hg, &mut he_out, &mut hg_out, globals)
+        }
+        kind => panic!(
+            "DCM2_ellipse_turning_point (0x446fb0) of an ellipse and the geometry type {} comes with task B.3",
+            kind.0
+        ),
+    };
+    let (he, hg, he_out, hg_out) = (
+        Help::Parameter(he),
+        Help::Vector(hg),
+        Help::Parameter(he_out),
+        Help::Vector(hg_out),
+    );
+    if first {
+        [he, hg, he_out, hg_out]
+    } else {
+        [hg, he, hg_out, he_out]
+    }
+}
+
 /// `direction_at_hp(hp, g)` (0x6f6ef0): the direction of the geometry `g` at the help point `hp`. O(1).
 ///
 /// - A circle (the types 2 and 12): `!normalised(c − hp.vector(true))` with c the centre (slot 53), that is (u.y,
@@ -111,10 +223,10 @@ fn relaxed_hps(
 /// # Panics
 ///
 /// For the other types: the derivative of the curve at the parameter of the help point (slot 61), task B.3.
-fn direction_at_hp(hp: &HelpVector, g: &BondGeometry, view: &ViewContext) -> Vec2 {
+fn direction_at_hp(hp: &Help, g: &BondGeometry, view: &ViewContext) -> Vec2 {
     match g.kind {
         GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
-            let u = (g.value(view) - hp.vector(view.state, true)).normalised();
+            let u = (g.value(view) - hp.point(g, view)).normalised();
             Vec2::new(u.y, -u.x)
         }
         GeometryKind::LINE => g.line_direction(view, true, true),
@@ -166,13 +278,12 @@ impl<F: Application> System<F> {
             ..self.bond_geometry(g)
         };
         let (g1, g2) = (quiet(n1), quiet(n2));
-        let (mut h1, mut h2) = (new_help_point(&g1), new_help_point(&g2));
-        let (mut h3, mut h4) = (new_help_point(&g1), new_help_point(&g2));
-        let hp = [&mut h1, &mut h2, &mut h3, &mut h4];
-        if !relaxed_hps(&node.data, &g1, &g2, hp, &globals, linear) {
+        let ([h1, h2, h3, h4], ok) = any_relaxed_hps(&node.data, &g1, &g2, &globals, linear);
+        if !ok {
             return SS_NOT_SATISFIED;
         }
-        let [p1, p2, p3, p4] = [&h1, &h2, &h3, &h4].map(|h| h.vector(view.state, true));
+        let [p1, p3] = [&h1, &h3].map(|h| h.point(&g1, &view));
+        let [p2, p4] = [&h2, &h4].map(|h| h.point(&g2, &view));
         let e1 = (p1 - p3).length();
         let e2 = (p2 - p4).length();
         if self.existing_p_node(n1, d).is_some() && e1 > linear {
@@ -194,7 +305,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        if !self.half_spaces_satisfied(d, &h3, &h4) {
+        if !self.half_spaces_satisfied(d) {
             return SS_NOT_SATISFIED;
         }
         if (e1 <= linear && e2 <= linear) || !self.globals.options.flag(CHECK_HELP_POINTS) {
@@ -204,16 +315,17 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_d_node::half_spaces_satisfied(h1, h2, null, null)` (0x412340) of the base class. O(1).
+    /// `DCM2_d_node::half_spaces_satisfied(h3, h4, null, null)` (0x412340) of the base class. O(1).
     ///
     /// A type that is not DISTANCE gives `true`. A DISTANCE with an equal distance handler (+288) asks slot 4 of the
-    /// handler. Else the result is [`Self::specified_half_spaces_satisfied`].
+    /// handler. Else the result is [`Self::specified_half_spaces_satisfied`]. Only the two stops read the help points
+    /// h3 and h4, thus the port does not give them.
     ///
     /// # Panics
     ///
     /// For a handler (`DCM2_equal_distance_handler::half_spaces_satisfied`, 0x46f230, task S.3), and for the panics of
     /// [`Self::specified_half_spaces_satisfied`].
-    fn half_spaces_satisfied(&self, d: Id<DNode>, h1: &HelpVector, h2: &HelpVector) -> bool {
+    fn half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         if self.d_nodes[d].kind != ConstraintKind::DISTANCE {
             return true;
         }
@@ -223,7 +335,7 @@ impl<F: Application> System<F> {
                 0x46_f230,
             );
         }
-        self.specified_half_spaces_satisfied(d, h1, h2)
+        self.specified_half_spaces_satisfied(d)
     }
 
     /// `DCM2_d_node::specified_half_spaces_satisfied(h1, h2)` (0x40efa0). O(1).
@@ -238,7 +350,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a specified half space: `DCM2_d_node_util::half_space_satisfied` (0x417af0), task S.3.
-    fn specified_half_spaces_satisfied(&self, d: Id<DNode>, _h1: &HelpVector, _h2: &HelpVector) -> bool {
+    fn specified_half_spaces_satisfied(&self, d: Id<DNode>) -> bool {
         let node = &self.d_nodes[d];
         let mut v = self.solved_value(d);
         if node.flags & ROOT_SIGN != 0 && node.data.root(1) != 1 {
@@ -258,5 +370,106 @@ impl<F: Application> System<F> {
             );
         }
         true
+    }
+
+    /// `DCM2_equal_distance_d_node::model_satisfied()` (slot 259, 0x6fc300) of the EQUAL_DISTANCE `d`: a
+    /// `DCM_satisfied_status`. O(1), plus the projections of an ellipse.
+    ///
+    /// 1. [`Self::equal_distance_pair`] of the dimension data (slot 40) and the two ends g1 and g2 gives the distance
+    ///    m1 and the two flags a1 and b1. Then the internal dimension data (+328), g3 (+312), and g4 (+320) give m2,
+    ///    a2, and b2. A failure of a pair gives 2 (`DCM_SS_UNSUPPORTED_TYPE`).
+    /// 2. If |m1 − m2| > L is `false` (`comisd` with `ja` at 0x6fc452: a NaN does not give 1) and
+    ///    `DCM2_equal_distance_d_node::half_spaces_satisfied` (0x4640f0) is `true`: with option 10270, 4 if a1, b1, or
+    ///    a2 is set, else 3 + b2. Without the option, 3.
+    /// 3. Else 1.
+    ///
+    /// # Panics
+    ///
+    /// For a specified half space of the four ends (`DCM2_d_node_util::half_space_satisfied`, 0x417af0, task S.3), for
+    /// a part child at an end (task K.3), and for the panics of [`Self::equal_distance_pair`].
+    pub(super) fn equal_distance_model_satisfied(&self, d: Id<DNode>) -> i32 {
+        let node = &self.d_nodes[d];
+        let [n1, n2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let [n3, n4] = node
+            .extra
+            .map(|g| g.expect("an EQUAL_DISTANCE d node keeps g3 (+312) and g4 (+320)"));
+        let internal = node
+            .internal
+            .as_ref()
+            .expect("an EQUAL_DISTANCE d node keeps its internal dimension data (+328)");
+        assert!(
+            [n1, n2, n3, n4].iter().all(|&g| !self.geometry(g).frustum_reads),
+            "the reads of DCM2_equal_distance_d_node::model_satisfied (0x6fc300) with a part child are not measured: task \
+             K.3"
+        );
+        let Some((m1, a1, b1)) = self.equal_distance_pair(&node.data, n1, n2) else {
+            return super::SS_UNSUPPORTED_TYPE;
+        };
+        let Some((m2, a2, b2)) = self.equal_distance_pair(internal, n3, n4) else {
+            return super::SS_UNSUPPORTED_TYPE;
+        };
+        if (m1 - m2).abs() > self.globals.resolutions.linear {
+            return SS_NOT_SATISFIED;
+        }
+        let specified = node
+            .data
+            .half_spaces
+            .iter()
+            .chain(&internal.half_spaces)
+            .any(|&h| h != 0);
+        if specified {
+            not_ported(
+                "DCM2_d_node_util::half_space_satisfied of DCM2_equal_distance_d_node::half_spaces_satisfied (0x4640f0)",
+                0x41_7af0,
+            );
+        }
+        if !self.globals.options.flag(CHECK_HELP_POINTS) {
+            SS_SATISFIED
+        } else if a1 || b1 || a2 {
+            SS_HELP_POINTS_NOT_SATISFIED
+        } else {
+            SS_SATISFIED + i32::from(b2)
+        }
+    }
+
+    /// `DCM2_equal_distance_d_node::calculate_model_satisfied_data(first, &m, h1, h2, &a, &b)` (0x6fbdf0) for the
+    /// dimension data `data` of the ends `na` and `nb`: m, a, and b, or `None` for the result 0. O(1), plus the
+    /// projections of an ellipse.
+    ///
+    /// - A help point at an end (`DCM2_dimension_data::help_point_available` of the geometry of na, then of nb):
+    ///   [`relaxed_hps`] with two new help points of the ends and the outputs h3 and h4. Its result has no effect. m is
+    ///   |h3 − h4|, a is |h1 − h3| > L, and b is |h2 − h4| > L.
+    /// - Else, two ends with the same original (slot 62 of the node of their node data, `original`, 0x5eef90): the
+    ///   radii of an offset. Else m is |p − q| with the near points of `DCM2_gm_near_point(&q, gb, ga, null)`, and a
+    ///   and b stay `false`. The help points of the near points have no reader in the port.
+    ///
+    /// # Panics
+    ///
+    /// For two ends with the same original (task S.3), and for the panics of [`any_relaxed_hps`] and the near points.
+    fn equal_distance_pair(&self, data: &DimensionData, na: Id<GNode>, nb: Id<GNode>) -> Option<(f64, bool, bool)> {
+        let globals = self.bond_globals();
+        let view = globals.view;
+        let linear = self.globals.resolutions.linear;
+        let quiet = |g| BondGeometry {
+            frustum: None,
+            ..self.bond_geometry(g)
+        };
+        let (ga, gb) = (quiet(na), quiet(nb));
+        if help_point_available_at(data, true, ga.kind) || help_point_available_at(data, false, gb.kind) {
+            let ([h1, h2, h3, h4], _) = any_relaxed_hps(data, &ga, &gb, &globals, linear);
+            let [p1, p3] = [&h1, &h3].map(|h| h.point(&ga, &view));
+            let [p2, p4] = [&h2, &h4].map(|h| h.point(&gb, &view));
+            return Some((
+                (p3 - p4).length(),
+                (p1 - p3).length() > linear,
+                (p2 - p4).length() > linear,
+            ));
+        }
+        assert!(
+            self.split_original(na) != self.split_original(nb),
+            "the offset path of calculate_model_satisfied_data (0x6fbdf0) comes with task S.3"
+        );
+        let (p, q, _) = gm_near_point(&gb, &ga, &view, linear);
+        Some(((p - q).length(), false, false))
     }
 }

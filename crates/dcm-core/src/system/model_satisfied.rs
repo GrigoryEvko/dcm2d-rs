@@ -166,6 +166,9 @@ impl<F: Application> System<F> {
             return self.patterned_application_between_rigid(d, data.pattern);
         }
         let kind = self.d_nodes[d].kind;
+        if kind == ConstraintKind::EQUAL_DISTANCE {
+            return self.equal_distance_application_between_rigid(d);
+        }
         let three = matches!(kind, ConstraintKind::SYMMETRIC | ConstraintKind::MIDPOINT);
         if !three {
             self.stop_at_override(d, 146);
@@ -174,6 +177,24 @@ impl<F: Application> System<F> {
             }
         }
         let nodes = self.rigid_test_nodes(d);
+        if nodes.iter().all(|&g| self.global_fixed_state(g) != GLOBALLY_FREE) {
+            return true;
+        }
+        debug_assert!(nodes.iter().all(|&g| self.my_set(g).is_none()));
+        false
+    }
+
+    /// `DCM2_equal_distance_d_node::application_between_rigid()` (slot 146, 0x6fa240) of the EQUAL_DISTANCE `d`:
+    /// `true` if g1, g2, g3 (+312), and g4 (+320) have no global fixed state 2 (free), in this sequence. Else the
+    /// result is `true` only if the four nodes (or their children) are in one rigid set of the type 10: the port has no
+    /// set, thus `false`. O(1).
+    fn equal_distance_application_between_rigid(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let [g3, g4] = node
+            .extra
+            .map(|g| g.expect("an EQUAL_DISTANCE d node keeps g3 (+312) and g4 (+320)"));
+        let nodes = [g1, g2, g3, g4];
         if nodes.iter().all(|&g| self.global_fixed_state(g) != GLOBALLY_FREE) {
             return true;
         }
@@ -199,20 +220,17 @@ impl<F: Application> System<F> {
     /// `DCM2_r_node::application_between_rigid()` (slot 146, 0x6f9de0). O(1).
     ///
     /// An r node with a variable (+128) gives `false`: the port makes no variable of an r node (`DCM_add_vr`, task
-    /// B.2). A fixed node (+140 is 0) with no lock fixing (`fixing_by_lock(g, true)`) gives `true`. Else the result is
-    /// `true` only if the node or a child is in a rigid set of the type 10: the port has no set, thus `false`.
-    ///
-    /// # Panics
-    ///
-    /// For an r node with a lock: `DCM2_g_node::fixing_by_lock` (0x5e5f50) comes with task S.3.
+    /// B.2). A fixed node (+140 is 0) with no lock fixing ([`Self::fixing_by_lock`], 0x5e5670, which the original
+    /// asks only for a fixed node) gives `true`. Else the result is `true` only if the node or a child is in a rigid
+    /// set of the type 10: the port has no set, thus `false`. The lock r node and the other r node classes use this
+    /// slot of the base class (the vtables 0xe0fa80, 0xe11670, 0xe110f8, and 0xe0fff8).
     #[must_use]
     pub fn r_application_between_rigid(&self, r: Id<RNode>) -> bool {
-        let node = &self.r_nodes[r];
-        assert!(
-            node.lock.is_none(),
-            "DCM2_g_node::fixing_by_lock in DCM2_r_node::application_between_rigid (0x6f9de0) comes with task S.3"
-        );
-        self.g_nodes[node.g_node].fixed == super::nodes::FixedState::FIXED
+        let g = self.r_nodes[r].g_node;
+        let fixed = self.g_nodes[g].fixed == super::nodes::FixedState::FIXED;
+        let set_walk = !fixed || self.fixing_by_lock(g);
+        debug_assert!(!set_walk || self.my_set(g).is_none());
+        !set_walk
     }
 
     /// `DCM2_d_node::model_satisfied()` (slot 259, 0x6fc570) of the base class: a `DCM_satisfied_status`. The caller
@@ -235,10 +253,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths 2 and 3, for an override of slot 259 (EQUAL_DISTANCE, 0x6fc300), and for the panics of the help
-    /// point path and of [`Self::d_node_satisfied`] (task S.3).
+    /// For the paths 2 and 3, and for the panics of the help point path, of the EQUAL_DISTANCE override of slot 259
+    /// (0x6fc300), and of [`Self::d_node_satisfied`] (task S.3).
     #[must_use]
     pub fn d_model_satisfied(&self, d: Id<DNode>) -> i32 {
+        if self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE {
+            return self.equal_distance_model_satisfied(d);
+        }
         self.stop_at_override(d, 259);
         let node = &self.d_nodes[d];
         assert!(

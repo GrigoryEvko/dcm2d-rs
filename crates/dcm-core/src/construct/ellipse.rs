@@ -420,7 +420,12 @@ pub(crate) fn help_point_available_at(data: &DimensionData, first: bool, kind: G
 /// # Panics
 ///
 /// If the end has no help parameter.
-fn parameter_end_help_point(data: &DimensionData, first: bool, hp: &mut HelpParameter, globals: &BondGlobals) -> bool {
+pub(crate) fn parameter_end_help_point(
+    data: &DimensionData,
+    first: bool,
+    hp: &mut HelpParameter,
+    globals: &BondGlobals,
+) -> bool {
     let Some(end) = data.parameters[end_index(first)] else {
         panic!("dm_help_point (0x38c340) of an ellipse end with no help parameter comes with task G.7")
     };
