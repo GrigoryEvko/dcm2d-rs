@@ -44,18 +44,61 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `Cache_updater::set_update_options(call)` (0x63a990): 3 for the calls 0 to 5, 0 for call 6.
-    ///
-    /// # Panics
-    ///
-    /// For call 7 (the output after a drag), which comes with task K.5.
+    /// `Cache_updater::set_update_options(call)` (0x63a990) for the calls that do not read the partition: 3 for the
+    /// calls 0 to 5 (an unsigned compare), 0 for the other calls. Refer to [`Self::update_options_for`] for the call 7.
     #[must_use]
     pub fn update_options(call: ManagerCall) -> u32 {
         match call.0 {
             0..=5 => 3,
-            6 => 0,
-            _ => panic!("the update options of the manager call {} come with task K.5", call.0),
+            _ => 0,
         }
+    }
+
+    /// `Cache_updater::set_update_options(call)` (0x63a990) of the partition `p`. O(n) in the nodes.
+    ///
+    /// The call 7 (`DCM_underdefined_dof`) gives 0 if `any_overdefined(false)` ([`Self::any_overdefined`]) or
+    /// [`Self::any_compute_failures`] is true. Else it gives 1 if each node of the resolved list (+72) has a t status
+    /// in the slot 2 (+224) that is not 0, and 0 if one node has the t status 0. The other calls give
+    /// [`Self::update_options`].
+    #[must_use]
+    pub fn update_options_for(&self, p: Id<Partition>, call: ManagerCall) -> u32 {
+        if call.0 != 7 {
+            return Self::update_options(call);
+        }
+        if self.any_overdefined(p) || self.any_compute_failures(p) {
+            return 0;
+        }
+        let resolved = self.partitions[p].resolved;
+        let failed = nodes_of(&self.g_nodes, &self.g_lists, resolved)
+            .into_iter()
+            .any(|g| self.g_nodes[g].t_status[2] == crate::model::status::TStatus::Failed);
+        u32::from(!failed)
+    }
+
+    /// `DCM2_idimension_system::any_compute_failures()` (0x5358e0): a node with the status 5 (+216) in the dimension
+    /// list (+104), the PGM d list (+2392, empty in the port), the radius list (+160), or the e node list (+184), or a
+    /// g node of the resolved list (+72) with a public status (+496) of 6 thru 9 (an unsigned compare). O(n).
+    #[must_use]
+    pub fn any_compute_failures(&self, p: Id<Partition>) -> bool {
+        const FAILED: i32 = 5;
+        let partition = &self.partitions[p];
+        let d = nodes_of(&self.d_nodes, &self.d_lists, partition.dimensions)
+            .into_iter()
+            .any(|d| self.d_nodes[d].status == FAILED);
+        let r = partition.radii.is_some_and(|l| {
+            nodes_of(&self.r_nodes, &self.r_lists, l)
+                .into_iter()
+                .any(|r| self.r_nodes[r].status == FAILED)
+        });
+        let e = partition.equations.is_some_and(|l| {
+            nodes_of(&self.e_nodes, &self.e_lists, l)
+                .into_iter()
+                .any(|e| self.e_nodes[e].status == FAILED)
+        });
+        let g = nodes_of(&self.g_nodes, &self.g_lists, partition.resolved)
+            .into_iter()
+            .any(|g| (self.g_nodes[g].status.wrapping_sub(6) as u32) <= 3);
+        d || r || e || g
     }
 
     /// Refresh one partition: `Cache_updater::execute` (0x6512d0) with the type 0 and a mask.
@@ -67,7 +110,7 @@ impl<F: Application> System<F> {
     /// O(n) nodes.
     pub fn refresh_partition(&mut self, p: Id<Partition>, call: ManagerCall, mask: u32) {
         let full = self.do_full_update(p, call);
-        let opts = Self::update_options(call);
+        let opts = self.update_options_for(p, call);
         self.refresh_partition_with(p, full, opts, mask);
     }
 
