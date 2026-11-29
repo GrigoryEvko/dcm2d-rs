@@ -7,7 +7,7 @@
 
 use dcm_frustum::app::Application;
 
-use super::{Group, found};
+use super::{Group, Walk, found};
 use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 use crate::system::System;
@@ -18,58 +18,59 @@ impl<F: Application> System<F> {
     /// The p node loop of `DCM2_g_node_data::associated` (0x6a8cc0, decompiled lines 103 to 139) on the g node `g`:
     /// slot 40 of the walk (`DCM2_all_associated::add(p)`, 0x6a36a0) on each p node of the list +184, from the
     /// head. O(n) in the p nodes of `g`, plus the walk of each new p node.
-    pub(super) fn fill_p_nodes_of_g(&mut self, g: Id<GNode>, group: &mut Group, stack: &mut Vec<Id<GNode>>) {
+    pub(super) fn fill_p_nodes_of_g(&mut self, g: Id<GNode>, walk: &mut Walk) {
         let Some(&list) = self.p_nodes.by_g.get(&g) else {
             return;
         };
         for p in nodes_of(&self.p_nodes.nodes, &self.p_nodes.lists, list) {
-            self.fill_p_node(p, group, stack);
+            self.fill_p_node(p, walk);
         }
     }
 
-    /// `DCM2_all_associated::add(p)` (0x6a36a0) and the inline copy of `DCM2_p_node::associated` (0x6a2a50) in the
-    /// stack loop of `partition()` (decompiled lines 969 to 1225) for the p node `p`. A p node with no walk flag gets
-    /// it. Then the walk adds these nodes, in this sequence. O(e + t) in the d nodes of the array +168 and the
-    /// terms.
-    ///
-    /// 1. The g node of slot 62 (`original`, 0x5eef90) of the parametric g node ([`System::split_original`]).
-    /// 2. The d node of the bond (h node +56).
-    /// 3. The EQUAL_PARAMETER d nodes of the array +168, from the start.
-    /// 4. The e node of each term of the list +136 (pncf node +56), from the head.
-    pub(super) fn fill_p_node(&mut self, p: Id<PNode>, group: &mut Group, stack: &mut Vec<Id<GNode>>) {
+    /// `DCM2_all_associated::add(p)` (0x6a36a0) for the p node `p`: a p node with no walk flag gets it and goes on the
+    /// p stack. O(1).
+    pub(super) fn fill_p_node(&mut self, p: Id<PNode>, walk: &mut Walk) {
         let node = &mut self.p_nodes.nodes[p];
         if node.walk {
             return;
         }
         node.walk = true;
+        walk.p.push(p);
+    }
+
+    /// The inline copy of `DCM2_p_node::associated` (0x6a2a50) in the stack loop of `partition()` (decompiled lines
+    /// 969 to 1225) for the p node `p` of the p stack. The walk adds these nodes, in this sequence. O(e + t) in the d
+    /// nodes of the array +168 and the terms.
+    ///
+    /// 1. The g node of slot 62 (`original`, 0x5eef90) of the parametric g node ([`System::split_original`]), on the
+    ///    g stack.
+    /// 2. The d node of the bond (h node +56), on the v stack.
+    /// 3. The EQUAL_PARAMETER d nodes of the array +168, from the start, on the v stack.
+    /// 4. The e node of each term of the list +136 (pncf node +56), from the head, on the v stack.
+    pub(super) fn p_associated(&mut self, p: Id<PNode>, group: &mut Group, walk: &mut Walk) {
         let original = self.split_original(self.parametric(p));
-        found(&mut self.g_nodes, original, stack);
+        found(&mut self.g_nodes, original, &mut walk.g);
         let node = &self.p_nodes.nodes[p];
         let d = self.bonds[node.bond].d_node;
         let equal_parameters = node.equal_parameters.clone();
         let equations: Vec<_> = node.terms.iter().map(|term| term.equation).collect();
-        self.fill_d_node(d, group, stack);
+        self.fill_d_node(d, group, walk);
         for d in equal_parameters {
-            self.fill_d_node(d, group, stack);
+            self.fill_d_node(d, group, walk);
         }
         for e in equations {
-            self.fill_equation(e, group, stack);
+            self.fill_equation(e, group, walk);
         }
     }
 
     /// The p node terms in `DCM2_e_node::associated` (0x6a94f0, decompiled lines 30 to 44): slot 40 of the walk on
     /// each p node of the stack +248 of the e node `e`, the newest first. O(t) in the terms of `e`.
-    pub(super) fn fill_p_terms_of_e(
-        &mut self,
-        e: Id<crate::system::e_node::ENode>,
-        group: &mut Group,
-        stack: &mut Vec<Id<GNode>>,
-    ) {
+    pub(super) fn fill_p_terms_of_e(&mut self, e: Id<crate::system::e_node::ENode>, walk: &mut Walk) {
         let Some(terms) = self.p_nodes.e_terms.get(&e) else {
             return;
         };
         for p in terms.clone() {
-            self.fill_p_node(p, group, stack);
+            self.fill_p_node(p, walk);
         }
     }
 
