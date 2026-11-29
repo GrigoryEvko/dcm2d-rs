@@ -149,7 +149,7 @@ impl<F: Application> System<F> {
         let mut boxed = 0;
         let mut geometry = false;
         for f in &s.fixed {
-            self.box_except_lines(f.node, &mut bbox, &mut boxed);
+            self.box_except_lines(s, f.node, &mut bbox, &mut boxed);
             if self.geometry(f.node).type_bit & 0x0A70_3800 == 0 {
                 geometry = true;
             }

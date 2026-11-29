@@ -706,7 +706,7 @@ impl<F: Application> System<F> {
                 s.flag_192 = true;
             }
             if geometry.kind != LINE {
-                self.box_except_lines(r.node, &mut bbox, &mut boxed);
+                self.box_except_lines(s, r.node, &mut bbox, &mut boxed);
             }
         }
         for r in &s.fixed {
@@ -717,7 +717,7 @@ impl<F: Application> System<F> {
             if s.diagnostic && is_circle_type(geometry.kind) {
                 continue;
             }
-            self.box_except_lines(r.node, &mut bbox, &mut boxed);
+            self.box_except_lines(s, r.node, &mut bbox, &mut boxed);
         }
         self.box_fixed_circles(s, &mut bbox, &mut boxed);
         assert!(
@@ -764,7 +764,7 @@ impl<F: Application> System<F> {
                     normal,
                     "the box of a large fixed circle (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
                 );
-                self.box_except_lines(c, bbox, boxed);
+                self.box_except_lines(s, c, bbox, boxed);
             }
             _ => panic!(
                 "D3U_sort2 of two fixed circles (box_something_to_do_with_circles, 0xac2320) comes with task N.3"
@@ -864,12 +864,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::box_geometry_except_lines(g, flagged, box, count, null)` (0xabcff0): a geometry of the types
-    /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A line adds nothing.
+    /// of [`BOXED_TYPES`] adds `DCM2_gm_box(geometry, box, true)` and increments the count. A parametric geometry
+    /// ([`PARAMETRIC_TYPES`]) goes to [`Self::box_parametric`] and does not change the count: the three callers give
+    /// null for the second count (a5). A line adds nothing.
+    ///
+    /// Slot 304 (`rigid_copy_base`, 0x31d7c0) of a plain `DCM2_g_node` gives null, and the port has no copy node. Thus
+    /// `box_copy_parametric` (0xaa8f00) does not run. The flagged d nodes of the callers are the d nodes of the v
+    /// records (slot 65, `actual_d_node`, of each record with slot 3, `a_d_node`).
     ///
     /// # Panics
     ///
-    /// For a set (the recursion into its members) and for a parametric geometry (`box_parametric`).
-    pub(super) fn box_except_lines(&self, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
+    /// For a set (the recursion into its members) and for the panics of [`Self::box_parametric`].
+    pub(super) fn box_except_lines(&self, s: &Subdiagram, g: Id<GNode>, bbox: &mut Box2, boxed: &mut i32) {
         let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,
@@ -882,13 +888,65 @@ impl<F: Application> System<F> {
             return;
         }
         let bit = 1_u64 << kind;
-        assert!(
-            bit & PARAMETRIC_TYPES == 0,
-            "box_parametric (box_geometry_except_lines, 0xabcff0) comes with task N.3"
-        );
-        if bit & BOXED_TYPES != 0 {
+        if bit & PARAMETRIC_TYPES != 0 {
+            self.box_parametric(s, g, bbox);
+        } else if bit & BOXED_TYPES != 0 {
             *boxed += 1;
             self.box_node(g, bbox);
+        }
+    }
+
+    /// `DCM2_subdiagram::box_parametric(g, flagged, box)` (0xaa9020): the help points of the bonds of a parametric
+    /// geometry go into the box. O(b) in the bonds of `g`.
+    ///
+    /// For each bond h of `g` (the list +168, from the head), the dimension end of h (`DCM2_h_node::dim_end`,
+    /// 0x61dc70: the end 0 if h is the first bond of its d node, else the end 1) must have a help object (+24):
+    ///
+    /// 1. If the d node of h has a v record in the subdiagram (slot 103, `numeric_v`), slot 3 of the help object
+    ///    (`vector(true)`) goes into the box.
+    /// 2. Else, if the d node is flagged and the offset base of `g` (slot 13 of the node data +120, `offset_base`) is
+    ///    not `g`, the point of the offset base at slot 4 of the help object (`parameter(true)`) goes into the box. The
+    ///    flagged d nodes are the d nodes of the v records, thus the step 2 needs a d node that is flagged and has no
+    ///    v record. The port has no offset node: the base `DCM2_g_node_data::offset_base` (0x2813f0) gives `g`. Thus
+    ///    the step 2 adds nothing.
+    ///
+    /// The help parameter of a spline gives `DCM2_help_parameter::vector(true)` (0x61c2d0): the point of the spline
+    /// at `parameter(true)` ([`System::spline_point`]). A help vector gives `DCM2_help_vector::vector(true)`.
+    ///
+    /// # Panics
+    ///
+    /// For a help parameter of a geometry that is not a spline (the evaluators of the types 4, 6, 18, 20, and 21), and
+    /// for a help parameter in the apply states 6 and 9, where `vector` does not subtract the parameter of slot 0
+    /// (task B.3).
+    fn box_parametric(&self, s: &Subdiagram, g: Id<GNode>, bbox: &mut Box2) {
+        let state = self.globals.apply_state;
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            let end = usize::from(node.bonds[0] != h);
+            let (parameter, vector) = (&node.data.parameters[end], &node.data.vectors[end]);
+            if (parameter.is_none() && vector.is_none()) || !s.v.iter().any(|v| v.node == VNode::D(d)) {
+                continue;
+            }
+            let point = if let Some(p) = parameter {
+                assert!(
+                    self.geometry(g).kind == GeometryKind::SPLINE,
+                    "DCM2_help_parameter::vector (0x61c2d0) of the geometry type {} in box_parametric (0xaa9020) comes \
+                     with task B.3",
+                    self.geometry(g).kind.0
+                );
+                assert!(
+                    !matches!(state.0, 6 | 9),
+                    "DCM2_help_parameter::vector (0x61c2d0) in the state {} comes with task B.3",
+                    state.0
+                );
+                self.spline_point(g, p.help.parameter(state, true))
+            } else if let Some(v) = vector {
+                v.vector(state, true)
+            } else {
+                continue;
+            };
+            bbox.add(point);
         }
     }
 }
