@@ -452,15 +452,20 @@ impl<F: Application> System<F> {
         let distance = |h: Id<Bond>| self.d_effective_type(self.bonds[h].d_node) == ConstraintKind::DISTANCE;
         if distance(h1) && distance(h2) {
             let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-            if self
-                .common_line_for_pp_pp_translate(g1, g2, self.partner(h1), self.partner(h2))
-                .is_some()
-            {
-                not_ported(
-                    "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_root with a star set",
-                    0x94_6e30,
-                    "G.7",
-                );
+            let (p1, p2) = (self.partner(h1), self.partner(h2));
+            if self.common_line_entry(g1, g2, p1, p2) {
+                // `can_be_inverted` can write the cache of a geometry while the bonds stay, thus they borrow no spline.
+                let detach = |b: BondData<'_>| b.detached("DCM2_rigid_set_g_g_root", 0x94_6e30, "B.3");
+                let (d1, d2) = (detach(b1), detach(b2));
+                if self.common_line_for_pp_pp_translate(g1, g2, p1, p2).is_some() {
+                    not_ported(
+                        "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_root with a \
+                         star set",
+                        0x94_6e30,
+                        "G.7",
+                    );
+                }
+                (b1, b2) = (d1, d2);
             }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);
@@ -816,16 +821,20 @@ impl<F: Application> System<F> {
         b2.moving = Some(m2);
         if b1.effective_type() == ConstraintKind::DISTANCE && b2.effective_type() == ConstraintKind::DISTANCE {
             let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
-            if self
-                .common_line_for_pp_pp_translate(g1, g2, self.partner(h1), self.partner(h2))
-                .is_some()
-            {
-                not_ported(
-                    "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_compute with a star \
-                     set",
-                    0x2f_ad50,
-                    "G.7",
-                );
+            let (p1, p2) = (self.partner(h1), self.partner(h2));
+            if self.common_line_entry(g1, g2, p1, p2) {
+                // `can_be_inverted` can write the cache of a geometry while the bonds stay, thus they borrow no spline.
+                let detach = |b: BondData<'_>| b.detached("DCM2_rigid_set_g_g_compute", 0x2f_ad50, "B.3");
+                let (d1, d2) = (detach(b1), detach(b2));
+                if self.common_line_for_pp_pp_translate(g1, g2, p1, p2).is_some() {
+                    not_ported(
+                        "the common line at the third end (+48) of the two bonds of DCM2_rigid_set_g_g_compute with \
+                         a star set",
+                        0x2f_ad50,
+                        "G.7",
+                    );
+                }
+                (b1, b2) = (d1, d2);
             }
         }
         let mut solver = GeometrySolver::new(vec![b1, b2]);
