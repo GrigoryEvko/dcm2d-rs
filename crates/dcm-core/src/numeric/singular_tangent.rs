@@ -254,28 +254,11 @@ impl<F: Application> System<F> {
         }
         let (g1, g2) = (self.bonds[h].g_node, self.far_end(h));
         // The image of g2 through a star bond of g1 (the loops 1 and 3).
-        let image_of_g2 = |b: Id<Bond>, star: Id<GNode>, partner: Option<Id<GNode>>| {
-            let third = self.star_third_node(star);
-            if self.star_kind(b) == SYMMETRY_STAR.0 {
-                return self.symmetric_to_by_query(g2, third);
-            }
-            let origin = self
-                .pattern_star_origin(self.bonds[b].d_node)
-                .expect("a star d node of a pattern star has its PATTERNED d node");
-            let partner = partner.expect("a pattern star bond with no partner gives no image");
-            let m = self.signed_pattern_multiplier(origin, self.bonds[b].g_node, partner);
-            self.patterned_to_node(g2, third, m)
-        };
+        let image_of_g2 =
+            |b: Id<Bond>, star: Id<GNode>, partner: Option<Id<GNode>>| self.star_image(b, star, partner, g2);
         // g1 if it is symmetric or patterned to itself through a star bond of g2 (the loops 2 and 4).
-        let g1_to_itself = |b: Id<Bond>, star: Id<GNode>, _: Option<Id<GNode>>| {
-            let third = self.star_third_node(star);
-            let own = if self.star_kind(b) == SYMMETRY_STAR.0 {
-                self.self_symmetric(g1, third)
-            } else {
-                self.self_patterned(g1, third)
-            };
-            own.then_some(g1)
-        };
+        let g1_to_itself =
+            |b: Id<Bond>, star: Id<GNode>, _: Option<Id<GNode>>| self.star_self_image(b, star, g1).then_some(g1);
         for recurse in [false, true] {
             if let Some(data) = self.star_coincidents(s, g1, false, recurse, flagged, visited, image_of_g2) {
                 return Some(data);
@@ -288,8 +271,68 @@ impl<F: Application> System<F> {
     }
 
     /// The type of the d node of the star bond `b`: 40 or 42. O(1).
-    fn star_kind(&self, b: Id<Bond>) -> i32 {
+    pub(super) fn star_kind(&self, b: Id<Bond>) -> i32 {
         self.d_nodes[self.bonds[b].d_node].kind.0
+    }
+
+    /// The star of the star bond `b` (slot 279) and the star partner of its node (`DCM2_h_node::star_partner`,
+    /// 0x61dd70). O(log n).
+    ///
+    /// # Panics
+    ///
+    /// For a star bond with no star.
+    pub(super) fn star_and_partner(&self, b: Id<Bond>) -> (Id<GNode>, Option<Id<GNode>>) {
+        let star = self
+            .star_of_d(self.bonds[b].d_node)
+            .unwrap_or_else(|| panic!("a star bond of the type {} has its star (slot 279)", self.star_kind(b)));
+        (star, self.star_partner_of(star, self.bonds[b].g_node))
+    }
+
+    /// The image of `g` through the star bond `b` of the star `star`, as `singular_tangent_row` (0x979c00) and
+    /// `find_constraint_repeated` (0xaa40d0) read it. O(n + b) in the identicals of `g`.
+    ///
+    /// - A symmetry star (40): `DCM2_g_node::symmetric_to(axis, true, null, false, false)` (0xae0730), with the axis
+    ///   of slot 287 (the third node of the star).
+    /// - A pattern star (42): `DCM2_g_node::patterned_to(pattern, m)` (0x7bf040), with the pattern node of slot 290
+    ///   (the third node of the star) and m the multiplier of slot 293 for (the node of `b`, `partner`).
+    ///
+    /// # Panics
+    ///
+    /// For a pattern star bond with no partner (the callers ignore such a bond first), and for the panics of the
+    /// callees.
+    pub(super) fn star_image(
+        &self,
+        b: Id<Bond>,
+        star: Id<GNode>,
+        partner: Option<Id<GNode>>,
+        g: Id<GNode>,
+    ) -> Option<Id<GNode>> {
+        let third = self.star_third_node(star);
+        if self.star_kind(b) == SYMMETRY_STAR.0 {
+            return self.symmetric_to_by_query(g, third);
+        }
+        let origin = self
+            .pattern_star_origin(self.bonds[b].d_node)
+            .expect("a star d node of a pattern star has its PATTERNED d node");
+        let partner = partner.expect("a pattern star bond with no partner gives no image");
+        let m = self.signed_pattern_multiplier(origin, self.bonds[b].g_node, partner);
+        self.patterned_to_node(g, third, m)
+    }
+
+    /// `true` if `g` is its own image through the star bond `b` of the star `star`: slot 261 (`self_symmetric(axis,
+    /// true, null)`) for a symmetry star (40), and `self_patterned(pattern)` (0x7befe0) for a pattern star (42).
+    /// O(b) in the bonds of `g`.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `self_symmetric`.
+    pub(super) fn star_self_image(&self, b: Id<Bond>, star: Id<GNode>, g: Id<GNode>) -> bool {
+        let third = self.star_third_node(star);
+        if self.star_kind(b) == SYMMETRY_STAR.0 {
+            self.self_symmetric(g, third)
+        } else {
+            self.self_patterned(g, third)
+        }
     }
 
     /// One loop of [`Self::singular_tangent_row_from`] on the star bonds of `g`, from the top. `image` gives the node
@@ -316,12 +359,8 @@ impl<F: Application> System<F> {
         let mut stars = Vec::new();
         self.store_all_bonds_of_kinds(g, &[SYMMETRY_STAR, PATTERN_STAR], None, &mut stars);
         for &b in stars.iter().rev() {
-            let kind = self.star_kind(b);
-            let star = self
-                .star_of_d(self.bonds[b].d_node)
-                .unwrap_or_else(|| panic!("a star bond of the type {kind} has its star (slot 279)"));
-            let partner = self.star_partner_of(star, self.bonds[b].g_node);
-            if kind == PATTERN_STAR.0 && partner.is_none() {
+            let (star, partner) = self.star_and_partner(b);
+            if self.star_kind(b) == PATTERN_STAR.0 && partner.is_none() {
                 continue;
             }
             let Some(target) = image(b, star, partner) else {

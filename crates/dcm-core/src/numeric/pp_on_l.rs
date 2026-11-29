@@ -30,6 +30,8 @@
 //! - 36 and 37 (the second derivatives of `minimise`), 39, 46, 49, 52, 53, 55, 56, 59, 71, 73, and 75: the port has no
 //!   call of these slots.
 
+use std::collections::HashSet;
+
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
@@ -272,53 +274,109 @@ impl<F: Application> System<F> {
     /// class (+144 of `original`) of `a2`, if more than 0. O(b) in the bonds of `a1`.
     ///
     /// The bonds come from `store_all_bonds(COINCIDENT)` ([`Self::store_all_bonds_of_kind`]). A bond whose d node
-    /// `ignore` accepts does not count, nor does a pair of passive bonds (+52) without the bit 1 of +296. The new flag
-    /// of the function stops a second walk of a node, and the second call of the original clears it.
+    /// `ignore` accepts does not count, nor does a pair of passive bonds (+52) without the bit 1 of +296. Then the
+    /// walk goes through the stars ([`Self::constraint_repeated_walk`]). The new flag of the function stops a second
+    /// walk of a node, and the second call of the original only clears it: that call makes no callback and its
+    /// result is not read.
     ///
     /// # Panics
     ///
-    /// If `a1` or `a2` has a symmetry star bond (40) or a pattern star bond (42): the walk through the stars is not in
-    /// the slice.
+    /// For the panics of [`Self::constraint_repeated_walk`].
     #[must_use]
     pub fn find_repeated_coincident(&self, a1: Id<GNode>, a2: Id<GNode>) -> bool {
+        self.constraint_repeated_walk(a1, a2, &mut HashSet::new())
+    }
+
+    /// The first call of `find_constraint_repeated(a1, a2, COINCIDENT, flag, false)` (0xaa40d0). `flagged` holds the
+    /// nodes with the new flag. O(b) in the bonds of the nodes that the walk reaches.
+    ///
+    /// 1. A node `a1` with the flag gives `false`.
+    /// 2. A COINCIDENT bond of `a1` (from the top) that counts, to a node with the identity class (+144 of
+    ///    `original`) of `a2`, if more than 0, gives `true`. Then `a1` gets the flag.
+    /// 3. For each star bond b of `a1` (the types 40 and 42, from the top) with the star partner P: the image I of
+    ///    `a2` through b (`symmetric_to` or `patterned_to`) gives the walk on (P, I). A pattern star with no partner
+    ///    is ignored.
+    /// 4. For each star bond b of `a2` with the star partner P: if `a1` is its own image through b
+    ///    (`self_symmetric` or `self_patterned`), the walk on (`a1`, P).
+    ///
+    /// The first walk that gives `true` gives the result.
+    ///
+    /// # Panics
+    ///
+    /// For a copy geometry with no split parent (`original`, slot 496), for a symmetry star bond with no star
+    /// partner, and for the panics of the image functions.
+    pub fn constraint_repeated_walk(&self, a1: Id<GNode>, a2: Id<GNode>, flagged: &mut HashSet<Id<GNode>>) -> bool {
+        if flagged.contains(&a1) {
+            return false;
+        }
         let mut bonds = Vec::new();
         self.store_all_bonds_of_kind(a1, ConstraintKind::COINCIDENT, None, &mut bonds);
-        let class = self.original_class(a2);
+        // The original reads `original` of the far node, then of `a2`, for each bond that counts.
         let found = bonds.iter().rev().any(|&h| {
             let d = self.bonds[h].d_node;
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             let passive = self.bonds[h].passive && self.bonds[pair].passive && self.d_nodes[d].flags & 2 == 0;
-            let far = self.original_class(self.bonds[pair].g_node);
-            !self.d_ignore(d) && !passive && far > 0 && far == class
+            !self.d_ignore(d) && !passive && {
+                let far = self.original_class(self.bonds[pair].g_node);
+                far > 0 && far == self.original_class(a2)
+            }
         });
         if found {
             return true;
         }
-        for g in [a1, a2] {
-            for kind in STAR_TYPES {
-                let mut stars = Vec::new();
-                self.store_all_bonds_of_kind(g, kind, None, &mut stars);
-                assert!(
-                    stars.is_empty(),
-                    "the star bonds of find_constraint_repeated (0xaa40d0) are not in the slice"
-                );
+        flagged.insert(a1);
+        let stars = |g: Id<GNode>| {
+            let mut stars = Vec::new();
+            self.store_all_bonds_of_kinds(g, &STAR_TYPES, None, &mut stars);
+            stars.reverse();
+            stars
+        };
+        let partner_of = |b: Id<Bond>, partner: Option<Id<GNode>>| {
+            partner.unwrap_or_else(|| {
+                panic!(
+                    "a symmetry star bond {b:?} with no star partner in find_constraint_repeated (0xaa40d0): the \
+                     original reads the bonds of a null node"
+                )
+            })
+        };
+        for b in stars(a1) {
+            let (star, partner) = self.star_and_partner(b);
+            if self.star_kind(b) == STAR_TYPES[1].0 && partner.is_none() {
+                continue;
+            }
+            if let Some(image) = self.star_image(b, star, partner, a2)
+                && self.constraint_repeated_walk(partner_of(b, partner), image, flagged)
+            {
+                return true;
+            }
+        }
+        for b in stars(a2) {
+            let (star, partner) = self.star_and_partner(b);
+            if self.star_kind(b) == STAR_TYPES[1].0 && partner.is_none() {
+                continue;
+            }
+            if self.star_self_image(b, star, a1) && self.constraint_repeated_walk(a1, partner_of(b, partner), flagged) {
+                return true;
             }
         }
         false
     }
 
-    /// The identity class (+144) of `DCM2_g_node::original()` (slot 496): the node itself for a geometry that is not
-    /// a copy. O(1).
+    /// The identity class (+144) of `DCM2_g_node::original()` (slot 496, [`Self::split_original`]): the original of
+    /// a split child, else the node itself. O(d) in the depth of the children.
     ///
     /// # Panics
     ///
-    /// For a copy geometry: `original` of a copy is not in the slice.
+    /// For a copy geometry that `split_original` does not take to a different node: slot 62 of a radius child is not
+    /// in the port (task G.7).
     fn original_class(&self, g: Id<GNode>) -> i32 {
+        let original = self.split_original(g);
         assert!(
-            self.geometry(g).original.is_none(),
-            "DCM2_g_node::original (slot 496) of a copy (find_common_coi_line, 0x85df90) is not in the slice"
+            original != g || self.geometry(g).original.is_none(),
+            "DCM2_g_node::original (slot 496) of a copy (find_common_coi_line, 0x85df90) with no split parent is not \
+             in the slice"
         );
-        self.g_nodes[g].identity_class
+        self.g_nodes[original].identity_class
     }
 
     /// `DCM2_g_node::creation_number()` (slot 176, 0x5e5290): the creation number (+36) of the geometry. O(1).
@@ -436,9 +494,12 @@ impl<F: Application> System<F> {
 
 #[cfg(test)]
 mod tests {
+    use dcm_types::AppPtr;
+    use dcm_types::enums::DType;
+
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
-    use crate::system::test_app::TestApp;
+    use crate::system::test_app::{Shape, TestApp};
 
     /// A vector from the bits of its two values.
     fn bits(x: u64, y: u64) -> Vec2 {
@@ -602,6 +663,38 @@ mod tests {
         s.g_nodes[l2].identity_class = 7;
         assert!(s.find_repeated_coincident(p3, l2));
         assert!(!s.find_repeated_coincident(p4, l2));
+    }
+
+    /// The points 1 and 2 are symmetric about the fixed line 3, and the point 2 is on the line 3. The point 1 has no
+    /// COINCIDENT, but its SYMMETRY star bond takes the walk to (the point 2, the image of the line 3). The line 3 is
+    /// its own image (the identity class of the axis), thus the COINCIDENT of the point 2 gives `true`.
+    #[test]
+    fn the_walk_goes_through_a_symmetry_star() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.extend([
+            (1, Shape::Point([0.5, 1.0])),
+            (2, Shape::Point([0.5, 0.0])),
+            (3, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+        ]);
+        s.app
+            .dimensions
+            .extend([(10, (DType::Coincident, 0.0)), (11, (DType::Symmetric, 0.0))]);
+        let g: Vec<Id<GNode>> = (1..=3)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        s.add_d(AppPtr::from_addr(10), g[1], g[2]).expect("a coincident");
+        let symmetric = s
+            .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+            .expect("two points and an axis");
+        s.fix(g[2]);
+        s.prepare_symmetric_for_resolve(symmetric, true);
+        assert!(
+            !s.find_repeated_coincident(g[0], g[2]),
+            "the line has no identity class"
+        );
+        s.g_nodes[g[2]].identity_class = 3;
+        assert!(s.find_repeated_coincident(g[1], g[2]), "the direct COINCIDENT");
+        assert!(s.find_repeated_coincident(g[0], g[2]), "the walk through the star");
     }
 
     /// The distance 14 of the points 4 and 3 with the line 2 at +80 of its v record, after `process_for_resolve`:
