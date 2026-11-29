@@ -8,7 +8,7 @@ use d3u::geom::Vec2;
 use d3u::maths;
 use dcm_frustum::app::Application;
 
-use super::process::{MatrixRow, angle_component};
+use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::model::arena::Id;
@@ -277,7 +277,7 @@ impl<F: Application> System<F> {
                 increments[0] = -increments[0];
             }
             if r.angle_reversed {
-                let a = usize::try_from(angle_component(self.geometry(r.node).kind))
+                let a = usize::try_from(self.subdiagram_angle_component(s, r.node))
                     .expect("a record with the byte +52 has an angle component");
                 increments[a] = -increments[a];
             }

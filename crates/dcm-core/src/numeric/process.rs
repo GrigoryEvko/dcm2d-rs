@@ -35,6 +35,7 @@ use super::children::{Record, index_record};
 use super::parametric_row::ParametricRow;
 use super::singular_tangent_row::{SingularRowState, SingularTangentRow};
 use super::subdiagram::{NumericG, NumericV, Subdiagram};
+use crate::construct::spline_root::PN_DEFAULT;
 use crate::measure::residual::effective_type;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
@@ -61,6 +62,9 @@ const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
 
 /// The period of an ellipse: `DCM2_ellipse::parametric_period` (0x43c310)
 const ELLIPSE_PERIOD: f64 = std::f64::consts::TAU;
+
+/// The factor of the upper parametric limit in `initialise_rigid_centre` (0xaaf3e0): the double 0.69827 at 0xba80f8.
+const RIGID_CENTRE_FACTOR: u64 = 0x3fe6_583a_53b8_e4b8;
 
 /// The scales of `init_numerics` (0xacc330) that `init_numeric_g` reads.
 #[derive(Clone, Copy, Debug)]
@@ -173,9 +177,12 @@ pub fn required(v: &NumericV) -> bool {
 /// `DCM2_numeric_g::angle_component()` (0x74d520) and `DCM2_subdiagram::angle_component` for a type: 2 for the mask
 /// 0x4080788, 1 for the types 1 and 16, and −1 for the other types. O(1).
 ///
+/// A parametric type (the mask 0x340070) asks the offset base of the node and the members of the subdiagram: use
+/// [`System::subdiagram_angle_component`] for a node.
+///
 /// # Panics
 ///
-/// For a parametric type (the mask 0x340070), which asks the offset base of the node.
+/// For a parametric type.
 #[must_use]
 pub fn angle_component(kind: GeometryKind) -> i32 {
     let Some(bit) = u32::try_from(kind.0).ok().filter(|&k| k <= 26).map(|k| 1_u64 << k) else {
@@ -303,7 +310,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let column = s.n;
-                if angle_component(self.geometry(g).kind) == component {
+                if self.subdiagram_angle_component(s, g) == component {
                     angle_scales[usize::try_from(column).unwrap_or(0)] = s.g[i].angle_scale;
                 }
                 s.n = column + 1;
@@ -311,14 +318,7 @@ impl<F: Application> System<F> {
             }
         }
         self.make_rows(s, false);
-        for r in &mut s.g {
-            let a = angle_component(self.geometry(r.node).kind);
-            if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
-                && let Ok(column) = usize::try_from(r.columns[c])
-            {
-                r.angle_scale = angle_scales[column];
-            }
-        }
+        self.copy_angle_scales(s, &angle_scales);
         // Slot 432 of each row gives 1. Then slot 272 (`allocate_variables`) of each row gives the help parameters
         // their unknowns after the unknowns of the members.
         Self::allocate_row_variables(s);
@@ -441,7 +441,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let column = s.n;
-                if angle_component(self.geometry(g).kind) == component {
+                if self.subdiagram_angle_component(s, g) == component {
                     angle_scales[usize::try_from(column).unwrap_or(0)] = s.g[i].angle_scale;
                 }
                 s.n = column + 1;
@@ -460,14 +460,7 @@ impl<F: Application> System<F> {
             !matches!(self.partitions[p].last_command, 4 | 7),
             "update_number_size (process_for_compute, 0xac8e20) is not in the slice"
         );
-        for r in &mut s.g {
-            let a = angle_component(self.geometry(r.node).kind);
-            if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
-                && let Ok(column) = usize::try_from(r.columns[c])
-            {
-                r.angle_scale = angle_scales[column];
-            }
-        }
+        self.copy_angle_scales(s, &angle_scales);
         // Decompiled lines 736 thru 780: slot 432 of each row gives 1, and slot 272 (`allocate_variables`) of each row
         // gives the help parameters of a parametric row their unknowns after the unknowns of the members. The list
         // +320 is empty.
@@ -477,6 +470,20 @@ impl<F: Application> System<F> {
         }
         s.side = s.m.max(s.n);
         (true, limit)
+    }
+
+    /// The angle scale step of `process_for_resolve` and `process_for_compute`: each member with an angle unknown
+    /// (`DCM2_numeric_g::angle_component`, 0x74d520, and a column of 0 or more) gets the angle scale of that column
+    /// from `angle_scales`. O(n) in the members.
+    fn copy_angle_scales(&self, s: &mut Subdiagram, angle_scales: &[f64]) {
+        let angles: Vec<i32> = s.g.iter().map(|r| self.subdiagram_angle_component(s, r.node)).collect();
+        for (r, a) in s.g.iter_mut().zip(angles) {
+            if let Some(c) = usize::try_from(a).ok().filter(|&c| c < r.columns.len())
+                && let Ok(column) = usize::try_from(r.columns[c])
+            {
+                r.angle_scale = angle_scales[column];
+            }
+        }
     }
 
     /// `DCM2_subdiagram::limit_dofs(g)` (0xab3e10) for the single member g of `s` (`attempt_limited_dof_pass`): fix
@@ -559,7 +566,7 @@ impl<F: Application> System<F> {
             return false;
         }
         let angle_free = count < k && !fixed[2];
-        let angle = angle_component(self.geometry(g).kind);
+        let angle = self.subdiagram_angle_component(s, g);
         let record = &mut s.g[0];
         if angle_free {
             super::freedoms::set_fixed(record, angle, 2);
@@ -884,10 +891,13 @@ impl<F: Application> System<F> {
     /// (1.75, 2.45), the centre of the ellipse, at `dm_parametric_derivatives` (0x3e3cc0). The reference point is the
     /// centre of the turn of the angle component (`modify_geometries`).
     ///
+    /// A spline (the type 5) gets the point of `spline_rigid_centre`: the middle of P(lo) and P(0.69827 × hi), in a
+    /// maximum distance of 5S from the box centre.
+    ///
     /// # Panics
     ///
-    /// For a member of the types 4 to 10, 18 to 21, and 26 (the parametric limits, the average of a set, and the
-    /// relative transform), and for an offset ellipse (type 19).
+    /// For a member of the types 4, 6 to 10, 18 to 21, and 26 (the evaluators of the other parametrics, the average
+    /// of a set, and the relative transform), and for an offset ellipse (type 19).
     pub fn initialise_rigid_centres(&self, s: &mut Subdiagram) {
         assert!(
             s.g.iter()
@@ -896,16 +906,53 @@ impl<F: Application> System<F> {
             "the set records of initialise_rigid_centres (0xab0710) are not in the slice"
         );
         let view = self.bond_globals().view;
+        // Only the parametric case reads the sizes (+240 and +288).
+        let size = s.size.map(|z| (z.size, z.centre));
         for r in &mut s.g {
             let kind = self.geometry(r.node).kind.0;
             assert!(
-                !matches!(kind, 4..=10 | 18..=21 | 26),
+                !matches!(kind, 4 | 6..=10 | 18..=21 | 26),
                 "initialise_rigid_centre (0xaaf3e0) of the type {kind} comes with task N.3"
             );
-            if kind == 3 {
-                r.reference = self.bond_geometry(r.node).ellipse_centre(&view, true);
+            match kind {
+                3 => r.reference = self.bond_geometry(r.node).ellipse_centre(&view, true),
+                5 => {
+                    let (size, centre) = size.expect("estimate_size runs before initialise_rigid_centres");
+                    r.reference = self.spline_rigid_centre(r.node, size, centre);
+                }
+                _ => {}
             }
         }
+    }
+
+    /// The parametric case of `initialise_rigid_centre` (0xaaf3e0, from 0xaaf4a0) for a spline `g` with the size S
+    /// (+240) and the box centre C (+288) of the subdiagram. O(p²) in the degree, for the two evaluations.
+    ///
+    /// 1. Slot 66 (`parametric_limits`) gives hi and lo. Slot 227 (`snapped_parameter`, the identity for a spline)
+    ///    gives t = 0.69827 × hi (the double at 0xba80f8).
+    /// 2. Slot 61 (`parametric_evaluator`, transformed, the side 2) gives P(lo) and P(t). The reference point is
+    ///    0.5 × (P(lo) + P(t)).
+    /// 3. If the distance from C to the point is more than 5S (`comisd` with `jbe`), the point moves to C plus 5S
+    ///    along the normalised direction from C.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 11: S = 0x400d67581a2713ce, C = (0x400568e0b514183f,
+    /// 0xbfaf5bc31a46f270), and the reference point (0x400bc48d448e10cf, 0x3fd0485d12cf89be) of the spline after
+    /// the return of 0xaaf3e0. The port gives the same bits.
+    fn spline_rigid_centre(&self, g: Id<GNode>, size: f64, centre: Vec2) -> Vec2 {
+        let view = self.bond_globals().view;
+        let geometry = self.bond_geometry(g);
+        let limits = geometry.spline_limits();
+        let t = f64::from_bits(RIGID_CENTRE_FACTOR) * limits.hi;
+        let first = geometry.spline_evaluator(&view, limits.lo, true, PN_DEFAULT).point;
+        let second = geometry.spline_evaluator(&view, t, true, PN_DEFAULT).point;
+        let sum = first + second;
+        let mut reference = Vec2::new(0.5 * sum.x, 0.5 * sum.y);
+        let limit = 5.0 * size;
+        if !crate::branch::jbe((reference - centre).length(), limit) {
+            let unit = (reference - centre).normalised();
+            reference = centre + Vec2::new(limit * unit.x, limit * unit.y);
+        }
+        reference
     }
 
     /// `DCM2_subdiagram::fix_scaling_freedom()` (0xab1670). The result is `true` if the scaling freedom is fixed,
@@ -1083,7 +1130,7 @@ impl<F: Application> System<F> {
         s.g.iter().any(|r| {
             let same = (class > 0 && self.g_nodes[r.node].identity_class == class)
                 || self.split_original(g) == self.split_original(r.node);
-            same && (self.record_component_constrained(r.node, c) || self.active_term_component(r.node, c))
+            same && (self.record_component_constrained(s, r.node, c) || self.active_term_component(r.node, c))
         })
     }
 
@@ -1097,13 +1144,13 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the effective types 16 to 39, which have their own tests, and for a set.
-    fn record_component_constrained(&self, g: Id<GNode>, c: i32) -> bool {
+    fn record_component_constrained(&self, s: &Subdiagram, g: Id<GNode>, c: i32) -> bool {
         let geometry = self.geometry(g);
         assert!(
             geometry.type_bit & SET_TYPE_BITS == 0,
             "component_constrained (0xab5fc0) of a set is not in the slice"
         );
-        if c == angle_component(geometry.kind) {
+        if c == self.subdiagram_angle_component(s, g) {
             return true;
         }
         if let Some(constrained) = self.pattern_component_constrained(g, c) {
@@ -1353,7 +1400,10 @@ impl<F: Application> System<F> {
                 let fixed = |r: &NumericG| super::scaling::fixed_type(r, 2) != 0;
                 (!(circle(r1) && circle(r2) && fixed(r1) && fixed(r2))).then_some(rows)
             }
-            15 | 25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
+            15 => panic!(
+                "make_dependence_row (0xaaab70) of d_node_row (the DCM2_dependence_row of a spline) comes with task N.3"
+            ),
+            25 | 40..=42 | 46..=59 | 65 | 71..=77 | 80 => {
                 panic!("d_node_row (0xab1720) of the type {} is not in the slice", node.kind.0)
             }
             _ => Some(rows),
@@ -1638,8 +1688,8 @@ impl<F: Application> System<F> {
             s.record(self.use_numericg(s, second)),
         );
         let (a, b) = (
-            angle_component(self.geometry(x.node).kind),
-            angle_component(self.geometry(y.node).kind),
+            self.subdiagram_angle_component(s, x.node),
+            self.subdiagram_angle_component(s, y.node),
         );
         let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
             return true;

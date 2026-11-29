@@ -593,7 +593,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let column = usize::try_from(r.columns[c]).expect("a free component has a column");
-                let angle = crate::numeric::process::angle_component(self.geometry(r.node).kind);
+                let angle = self.subdiagram_angle_component(s, r.node);
                 assert!(
                     usize::try_from(angle).ok() != Some(c),
                     "the angle component of DCM2_nl_equation_row::write_derivative (0x70a700) comes with task N.3"

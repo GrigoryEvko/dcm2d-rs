@@ -23,7 +23,6 @@ use dcm_frustum::app::Application;
 
 use super::children::{Record, index_record};
 use super::components::owner_component;
-use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::branch;
 use crate::measure::roots::lines_relation;
@@ -344,8 +343,24 @@ impl<F: Application> System<F> {
             return;
         }
         let owner = Record::of_index(r.owners[c]).expect("an owner is a record");
-        let (kind, other) = (self.geometry(r.node).kind, self.geometry(s.record(owner).node).kind);
-        let v = owner_component(kind, other, i32::try_from(c).unwrap_or(i32::MAX));
+        let (node, owner_node) = (r.node, s.record(owner).node);
+        let (kind, other) = (self.geometry(node).kind, self.geometry(owner_node).kind);
+        let angles = (
+            self.subdiagram_angle_component(s, node),
+            self.subdiagram_angle_component(s, owner_node),
+        );
+        let (v, angle_reversed) = owner_component(kind, other, i32::try_from(c).unwrap_or(i32::MAX), angles);
+        if angle_reversed {
+            // The byte +52 of the record and of each record of its list +32 (the records with the record as their
+            // parent, +60: `add_child`, 0x74da50).
+            let index = s.record(record).index;
+            s.record_mut(record).angle_reversed = true;
+            for child in s.g.iter_mut().chain(s.fixed.iter_mut()) {
+                if index != 0 && child.children == index {
+                    child.angle_reversed = true;
+                }
+            }
+        }
         let o = s.record(owner);
         assert!(
             !o.columns.is_empty(),
@@ -443,7 +458,7 @@ impl<F: Application> System<F> {
             bits & (NOT_GEOMETRY_BITS | SET_TYPE_BITS) == 0,
             "remove_fixed_equivalence_with (0xabf460) of a set or a geometry that is not a geometry is not in the slice"
         );
-        let a_angle = angle_component(self.geometry(a).kind);
+        let a_angle = self.subdiagram_angle_component(s, a);
         for k in start..s.fixed.len() {
             let b = s.fixed[k].node;
             if self.geometry(b).type_bit & NOT_GEOMETRY_BITS != 0 || !s.fixed[k].owned.iter().any(|&o| o) {
@@ -463,7 +478,7 @@ impl<F: Application> System<F> {
                 !(4..=6).contains(&tb),
                 "an_angular_geometry(true) of a parametric (remove_fixed_equivalence_with, 0xabf460) is not in the slice"
             );
-            let b_angle = usize::try_from(angle_component(self.geometry(b).kind)).ok();
+            let b_angle = usize::try_from(self.subdiagram_angle_component(s, b)).ok();
             if let Some(c) = b_angle.filter(|&c| c < s.fixed[k].owned.len() && s.fixed[k].owned[c])
                 && self.an_angular_geometry(b)
             {

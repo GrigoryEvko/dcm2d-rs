@@ -164,9 +164,12 @@ impl<F: Application> System<F> {
     /// the node data) is a member (`contains(base, false, true)`, 0xaafea0) with active dependees
     /// ([`Self::g_has_active_dependees`]), else 2 (0xab3be0). O(n).
     ///
+    /// The two functions are the same for a record of `s`: the subdiagram of a `DCM2_numeric_g` (+0) is `s`, and
+    /// `contains(base, false, true)` is the member loop of 0xab3be0.
+    ///
     /// # Panics
     ///
-    /// For the result −1 of a parametric, which the callers do not take (task N.3).
+    /// For an offset curve (the types 18, 20, and 21, which have their own `offset_base`).
     #[must_use]
     pub fn subdiagram_angle_component(&self, s: &Subdiagram, g: Id<GNode>) -> i32 {
         let kind = self.geometry(g).kind;
@@ -177,11 +180,11 @@ impl<F: Application> System<F> {
         let base = self.offset_base(g);
         let set = self.my_set(base);
         let member = s.g.iter().any(|r| r.node == base || Some(r.node) == set);
-        assert!(
-            !(member && self.g_has_active_dependees(s, base)),
-            "the angle component -1 of a parametric in fix_rotational_freedom (0xab6640) comes with task N.3"
-        );
-        2
+        if member && self.g_has_active_dependees(s, base) {
+            -1
+        } else {
+            2
+        }
     }
 
     /// The step of `process_for_resolve` (0xac7e40, decompiled lines 115 to 147): with +374 clear,

@@ -221,7 +221,7 @@ impl<F: Application> System<F> {
             let derivatives = dm_parametric_derivatives(ends.input(0), ends.input(1), root, data_root, &ctx);
             for (r, d) in [r1, r2].into_iter().zip(&derivatives) {
                 self.assert_not_in_numerical_set(r, "DCM2_parametric_row::write_derivative (0x70bfe0)");
-                self.write_derivative_terms(r, number, &d.end, j, limits);
+                self.write_derivative_terms(s, r, number, &d.end, j, limits);
             }
             for (q, d) in p.parameters.iter().zip(&derivatives) {
                 Self::write_parameter_derivative(s, q, d, number, j, limits, false, false);
@@ -287,7 +287,7 @@ impl<F: Application> System<F> {
                     r,
                     "DCM2_parametric_row::write_2nd_parameter_row_derivatives (0x70cab0)",
                 );
-                self.write_derivative_terms(r, number, &d.end, j, limits);
+                self.write_derivative_terms(s, r, number, &d.end, j, limits);
             }
         } else if second.numeric.fixed != PARAMETER_FIXED {
             let column = usize::try_from(second.numeric.column).expect("a help parameter with a row has a column");

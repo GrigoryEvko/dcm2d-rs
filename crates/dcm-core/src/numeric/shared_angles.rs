@@ -7,7 +7,6 @@
 use dcm_frustum::app::Application;
 
 use super::children::Record;
-use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -61,8 +60,8 @@ impl<F: Application> System<F> {
         if !self.d_nodes[d].rigid && !set(r1) && !set(r2) {
             return true;
         }
-        let first = comp(r1, angle_component(self.geometry(g1).kind));
-        comp(r2, angle_component(self.geometry(g2).kind)) == first
+        let first = comp(r1, self.subdiagram_angle_component(s, g1));
+        comp(r2, self.subdiagram_angle_component(s, g2)) == first
     }
 }
 

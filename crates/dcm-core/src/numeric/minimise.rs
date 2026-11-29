@@ -497,8 +497,8 @@ impl<F: Application> System<F> {
                 continue;
             };
             let [d1, d2] = dm_minimum_derivatives(&ng1, &ng2, res.linear, res.angular);
-            self.write_derivative_terms(r1, number, &d1, d, limits);
-            self.write_derivative_terms(r2, number, &d2, d, limits);
+            self.write_derivative_terms(s, r1, number, &d1, d, limits);
+            self.write_derivative_terms(s, r2, number, &d2, d, limits);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, d);
         }
     }
