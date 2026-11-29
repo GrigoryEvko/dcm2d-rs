@@ -896,9 +896,10 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idimension_system::reset_drag_and_move_arrays(a1)` (0x437ef0): the drag arrays go, and the count (+2552)
-    /// becomes 0. The list at +2664 is null in the port.
+    /// becomes 0. The model changes of a move (+2664) go too.
     pub fn reset_drag_and_move_arrays(&mut self, p: Id<Partition>) {
         self.partitions[p].drag_arrays = super::drag_plan::DragArrays::default();
+        self.partitions[p].model_changes = None;
     }
 }
 

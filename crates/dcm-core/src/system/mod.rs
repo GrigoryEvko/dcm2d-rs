@@ -64,6 +64,7 @@ pub mod manager;
 pub mod midpoint;
 pub mod midpoint_symmetry;
 pub mod model_satisfied;
+pub mod move_evaluate;
 pub mod multi_add;
 pub mod newton_1d;
 pub mod nl_equation;
@@ -100,6 +101,7 @@ pub mod rigid_star;
 pub mod satisfied;
 pub mod sets;
 pub mod singular;
+pub mod soft_reference;
 pub mod spline;
 pub mod spline_balance;
 pub mod spline_erase;
@@ -398,6 +400,17 @@ pub struct Partition {
     /// child, and `clear_transform_substitutions` (0x63c030) deletes the stack. The constructor writes null, and an
     /// empty vector is the null stack. `regenerate_during_compute` (0x8fd980) of a spline adds and clears them.
     pub transform_substitutions: Vec<Id<GNode>>,
+    /// The model changes of a move (+2664): the move form of `prepare` (0x6fee30) makes them, and
+    /// `reset_drag_and_move_arrays` (0x437ef0) deletes them
+    pub model_changes: Option<move_evaluate::ModelChanges>,
+    /// The byte +2537: `apply_move_transforms` (0x701400) writes 1. The type class merge (0x6ff650) reads it.
+    pub move_transforms_applied: bool,
+    /// The byte +2538: the move form of `prepare` writes 0, and `solved_exactly` (0x700550) gives `false` with it.
+    /// The writer of 1 is not known.
+    pub move_inexact: bool,
+    /// The soft reference list (+216): `process_soft_references` with listed nodes (0x980600) makes the soft
+    /// references, and `clean_up_nodes` (0x640850) erases them
+    pub soft_references: Vec<soft_reference::SoftReference>,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -471,6 +484,10 @@ impl Partition {
             compute_in_steps: false,
             singularity_degree: 0,
             transform_substitutions: Vec::new(),
+            model_changes: None,
+            move_transforms_applied: false,
+            move_inexact: false,
+            soft_references: Vec::new(),
         }
     }
 }
@@ -608,6 +625,9 @@ pub struct System<F> {
     /// internal equal radius d nodes at the same offsets (slot 89, 0x7bda80, and slot 37, 0x7bd940), thus also here.
     /// Refer to [`pattern_star`].
     pub symmetric_equal_radii: std::collections::HashMap<Id<DNode>, [Option<Id<DNode>>; 2]>,
+    /// The outcome argument of `post_solve_satisfied(outcome)` (0x63b640) during the `tidy_up` of a move, or `None`
+    /// for the null argument of the other callers. Refer to [`System::tidy_up_with_outcome`].
+    pub post_solve_outcome: Option<dcm_types::enums::MAndEOutcome>,
 }
 
 impl<F: Application> System<F> {
@@ -676,6 +696,7 @@ impl<F: Application> System<F> {
             type_classes: type_classes::TypeClasses::default(),
             dos_status: enquiries::DOS_UNKNOWN,
             symmetric_equal_radii: std::collections::HashMap::new(),
+            post_solve_outcome: None,
         }
     }
 }
