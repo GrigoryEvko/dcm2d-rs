@@ -10,6 +10,7 @@
 //! (`DCM2_nl_equation_row::write_derivative`, 0x70a700). The result is 0, thus the level is 0. After the variable
 //! of the equation resolves, its resolve makes the three cf nodes of the circle passive, one at a time.
 
+mod query;
 mod walk;
 
 use d3u::maths;
@@ -24,6 +25,7 @@ use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::numeric::params::SubResolvabilityParameters;
 use crate::numeric::subdiagram::{NumericG, NumericV, Subdiagram};
+pub use query::LocalQuery;
 pub use walk::{LocalData, LocalV};
 
 /// `DCM2_sub_resolvability_parameters::build_for_single_subdiagram()` (0xabbb80): 0x1000100000100, the bytes 1, 4,
@@ -69,6 +71,24 @@ pub fn new_local_subdiagram_of_kind(g: Id<GNode>, kind: i32) -> Subdiagram {
     let mut s = new_local_subdiagram(g);
     s.local_kind = Some(kind);
     s
+}
+
+/// `DCM2_local_subdiagram::init_members(data)` (0x683f10): the arrays of `s` from the tops of the stacks of the local
+/// data. Thus each array is in the reverse order of the pushes. The port keeps the e nodes of the v array in
+/// `Subdiagram::equations`, in the same order. The byte +3673 is clear (`make_position_only` does not occur). O(n).
+fn init_local_members(s: &mut Subdiagram, data: &LocalData) {
+    s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
+    s.fixed = data.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
+    (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
+    for v in data.v.iter().rev() {
+        match *v {
+            LocalV::V(node) => s.v.push(NumericV::new(node)),
+            LocalV::E(e) => {
+                s.equations.push(e);
+                s.equation_slots.push(s.v.len());
+            }
+        }
+    }
 }
 
 impl<F: Application> System<F> {
@@ -140,20 +160,8 @@ impl<F: Application> System<F> {
             Some(kind) => self.collect_local_data_of_kind(s.seed, kind),
             None => self.collect_local_data(s.seed),
         };
-        let Some(data) = data else {
-            return;
-        };
-        s.g = data.members.iter().rev().map(|&g| NumericG::new(g)).collect();
-        s.fixed = data.fixed.iter().rev().map(|&g| NumericG::new(g)).collect();
-        (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
-        for v in data.v.iter().rev() {
-            match *v {
-                LocalV::V(node) => s.v.push(NumericV::new(node)),
-                LocalV::E(e) => {
-                    s.equations.push(e);
-                    s.equation_slots.push(s.v.len());
-                }
-            }
+        if let Some(data) = data {
+            init_local_members(s, &data);
         }
     }
 
@@ -479,7 +487,37 @@ impl<F: Application> System<F> {
             "DCM2_local_subdiagram::make_position_only (0x683d90) of the code 22 comes with task N.3"
         );
         self.collect_local_members(s);
-        // The equal size step of `process_members` (0xaa7a30), as in `locate_subdiagram`.
+        self.local_mark_resolved_collected(s, estimate)
+    }
+
+    /// The local subdiagram of `g` with the query `query` (the constructor 0x683a60), then its
+    /// `mark_resolved(&estimate, false)` (0x683c90). The result is the state of `DCM2_subdiagram::resolvable`
+    /// (0xaca400). O(n²) for the collect, and the cost of the rank test.
+    ///
+    /// The constructor writes the query at +3688, 0 to the bytes +3672 thru +3678, the set bond type 5 to +3680, and
+    /// 0 to +4752. The collect of slot 96 is [`Self::collect_local_query_data`], which does not read the set bond
+    /// type. The steps after the collect are the steps of [`Self::local_mark_resolved`].
+    ///
+    /// Measured with `gdb` in the generated CAD models (step 6 of `calculate_ladder_resolved_set_s_index`, 0x920760,
+    /// with `ladder_bond_centre_defining`): seed 17370 gives 6 members, the result 1, and the estimate
+    /// 0x3fb2da70de70e616. Seed 17122 gives no member and the result 0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the collect and of the rank test.
+    pub fn local_mark_resolved_with_query(&mut self, g: Id<GNode>, query: LocalQuery<F>, estimate: &mut f64) -> i32 {
+        let mut s = new_local_subdiagram(g);
+        if let Some(data) = self.collect_local_query_data(g, query) {
+            init_local_members(&mut s, &data);
+        }
+        self.local_mark_resolved_collected(&mut s, estimate)
+    }
+
+    /// The steps of `mark_resolved` (0x683c90) after the collect of slot 96: the equal size step of
+    /// `process_members` (0xaa7a30), as in `locate_subdiagram`, `process_members`, and
+    /// [`Self::subdiagram_resolvable`] with the parameters of a single subdiagram and `collect` false. O(n²) and the
+    /// cost of the rank test.
+    fn local_mark_resolved_collected(&mut self, s: &mut Subdiagram, estimate: &mut f64) -> i32 {
         let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);

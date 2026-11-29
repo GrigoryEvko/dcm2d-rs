@@ -32,12 +32,15 @@ use crate::model::list::{NodeList, move_to_list};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::model::view::{ApplyState, ViewModelMode, view_state};
-use crate::system::nodes::{Bond, GNode, Geometry};
+use crate::system::local_subdiagram::LocalQuery;
+use crate::system::nodes::{Bond, DNode, GNode, Geometry};
 use crate::system::resolve::RESOLVED;
 use crate::system::{Partition, System};
 
 /// The internal status 13 (`UNDER_DEF`) that `restore_graph` writes.
 const UNDER_DEF: i32 = 13;
+/// The internal status 10 (`NOT_CHANGED`) that `not_changed` writes
+const NOT_CHANGED: i32 = 10;
 /// The bit 0x1000 of the flags of the dimension data (+120): the root changes with an odd count of reflections.
 const FLIP_ALIGNMENT: u32 = 0x1000;
 /// The type bits 0x404 of a geometry that `update_tangent_aligned` (0x2be0b0) compares.
@@ -45,9 +48,7 @@ const TANGENT_ALIGNED_BITS: u32 = 0x404;
 
 /// The slots of `DCM2_ladder_resolved_set` (0xe208b8) that differ from the g node vtable and that the port does not
 /// have: the slot, the name, and the address.
-const LADDER_SET_G_SLOTS: [(u16, &str, u32); 6] = [
-    (72, "DCM2_ladder_resolved_set::not_changed", 0xae_4df0),
-    (74, "DCM2_ladder_resolved_set::not_consistent", 0xae_5c80),
+const LADDER_SET_G_SLOTS: [(u16, &str, u32); 4] = [
     (221, "DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0),
     (318, "DCM2_ladder_resolved_set::generate_foa_data", 0x53_3640),
     (358, "DCM2_ladder_resolved_set::export_class", 0x59_35b0),
@@ -926,33 +927,106 @@ impl<F: Application> System<F> {
     /// 5. B1 = `DCM2_bond_data(g, copy, dim_end(X), circle_root(1) of X, 0.0)` and B2 = the same with the partner of Y
     ///    and Y. The value is the value of `DCM2_singular_index_ud` (0x96dfc0) for a variable circle `g`, else of
     ///    `DCM2_singular_index` (0x96d5d0).
-    /// 6. Else: the local subdiagram of `g` with a ladder query (`ladder_bond_fully_defining`,
-    ///    `ladder_bond_centre_defining`, or `ladder_bond_identity_defining`) and its `mark_resolved(&s, 0)`.
+    /// 6. Else: the local subdiagram of `g` with a ladder query ([`Self::ladder_bond_fully_defining`],
+    ///    [`Self::ladder_bond_centre_defining`], or [`Self::ladder_bond_identity_defining`]: the constructor 0x683a60)
+    ///    and its `mark_resolved(&s, 0)` ([`Self::local_mark_resolved_with_query`]). A result other than 1 gives 0.0,
+    ///    else the value is the estimate.
+    ///
+    /// Measured with `gdb` in the generated CAD models: the point of seed 17370 gives the result 1 and the estimate
+    /// 0x3fb2da70de70e616, and the point of seed 17122 gives the result 0, thus 0.0.
     ///
     /// # Panics
     ///
-    /// For step 6: the local subdiagram with a ladder query (constructor 0x683910 with a query) comes with task B.4.
-    /// Also for the panics of the support objects and of the s index functions.
+    /// For the panics of the support objects, of the s index functions, and of the local subdiagram.
     pub fn calculate_ladder_resolved_set_s_index(&mut self, g: Id<GNode>) -> f64 {
-        let (along, kind, query) = match self.geometry(g).kind.0 {
-            1 => (0, 3, "ladder_bond_fully_defining"),
-            0 | 2 | 12 => (1, 0, "ladder_bond_centre_defining"),
-            _ => (0, 0, "ladder_bond_identity_defining"),
+        let (along, kind, query): (u32, i32, LocalQuery<F>) = match self.geometry(g).kind.0 {
+            1 => (0, 3, Self::ladder_bond_fully_defining),
+            0 | 2 | 12 => (1, 0, Self::ladder_bond_centre_defining),
+            _ => (0, 0, Self::ladder_bond_identity_defining),
         };
-        if query != "ladder_bond_identity_defining" {
-            let saved = self.globals.apply_state;
-            self.globals.apply_state = ApplyState(11);
-            let value = self.ladder_s_index_of_bonds(g, along, kind);
-            self.globals.apply_state = saved;
-            if let Some(value) = value {
-                return value;
-            }
+        if !matches!(self.geometry(g).kind.0, 1 | 0 | 2 | 12) {
+            return self.ladder_local_s_index(g, query);
         }
-        not_ported(
-            &format!("the local subdiagram with the query {query} of calculate_ladder_resolved_set_s_index"),
-            0x92_0760,
-            "B.4",
-        )
+        let saved = self.globals.apply_state;
+        self.globals.apply_state = ApplyState(11);
+        let value = self.ladder_s_index_of_bonds(g, along, kind);
+        self.globals.apply_state = saved;
+        value.unwrap_or_else(|| self.ladder_local_s_index(g, query))
+    }
+
+    /// Step 6 of [`Self::calculate_ladder_resolved_set_s_index`] (0x9208b2 thru 0x9208f3): the estimate of the local
+    /// subdiagram of `g` with the query, or 0.0 if `mark_resolved` does not give 1. O(n²) and the cost of the rank
+    /// test.
+    fn ladder_local_s_index(&mut self, g: Id<GNode>, query: LocalQuery<F>) -> f64 {
+        let mut estimate = 0.0;
+        if self.local_mark_resolved_with_query(g, query, &mut estimate) != 1 {
+            return 0.0;
+        }
+        estimate
+    }
+
+    /// `ladder_bond_fully_defining(d)` (0x918090): [`Self::ladder_defining_bond`] or bit 0 of the property bits
+    /// (+284). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_fully_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || self.d_nodes[d].properties & 1 != 0
+    }
+
+    /// `ladder_bond_centre_defining(d)` (0x9181b0): [`Self::ladder_defining_bond`] or bit 1 of the property bits
+    /// (+284, `sar 1` and `and 1`). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_centre_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || (self.d_nodes[d].properties >> 1) & 1 != 0
+    }
+
+    /// `ladder_bond_identity_defining(d)` (0x918120): [`Self::ladder_defining_bond`] or bit 2 of the property bits
+    /// (+284). O(1).
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::ladder_defining_bond`].
+    #[must_use]
+    pub fn ladder_bond_identity_defining(&self, d: Id<DNode>) -> bool {
+        self.ladder_defining_bond(d) || (self.d_nodes[d].properties >> 2) & 1 != 0
+    }
+
+    /// The type test of the three ladder queries (0x918090, 0x9181b0, 0x918120). The result `false` goes to the test
+    /// of the property bit. O(1).
+    ///
+    /// - The type 42 (a star d node of a pattern star) gives `true` if the g node of its first bond is not a pattern
+    ///   node (`sub 16`, `cmp 1`, and `ja`: the types 16 and 17 fail) and the pattern node of `d` (slot 290) is not a
+    ///   circular pattern (17).
+    /// - The type 64 gives `a_localised_solving_mode` (0x635b20) of the system of `d` (slot 28): the solving mode
+    ///   (+2432) minus 4 is 1 or less, unsigned.
+    /// - The type 40 (`SYMMETRY`) gives `true`. The other types give `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the type 42 without a pattern star (refer to `pattern_of_pattern_d`).
+    #[must_use]
+    pub fn ladder_defining_bond(&self, d: Id<DNode>) -> bool {
+        let node = &self.d_nodes[d];
+        match node.kind.0 {
+            42 => {
+                let first = self.bonds[node.bonds[0]].g_node;
+                !matches!(self.geometry(first).kind.0, 16 | 17)
+                    && self.geometry(self.pattern_of_pattern_d(d)).kind != GeometryKind::CIRCULAR_PATTERN
+            }
+            64 => {
+                let p = self.partition_of(self.bonds[node.bonds[0]].g_node);
+                matches!(self.partitions[p].mode, 4 | 5)
+            }
+            40 => true,
+            _ => false,
+        }
     }
 
     /// The steps 2 thru 5 of [`Self::calculate_ladder_resolved_set_s_index`]. The result is `None` for step 6. O(n ·
@@ -1003,6 +1077,71 @@ impl<F: Application> System<F> {
             0.0,
             self.bond_globals(),
         )
+    }
+
+    /// `DCM2_ladder_resolved_set::not_changed(a1, other, a3, flag)` (slot 72, 0xae4df0). O(l + n) in the support
+    /// objects and the supports, and the cost of the walk of `not_changed`.
+    ///
+    /// 1. The star (slot 279 of the d node of its bond) of each support object, from the index 0, gets slot 30
+    ///    (`set_worse_status`) with 10 (`NOT_CHANGED`).
+    /// 2. The own node of each support, from the index 0, gets slot 69 (`set_not_changed`) with 1 if `flag` is null,
+    ///    else with 0.
+    /// 3. Slot 72 (`DCM2_g_node::not_changed`, 0x931530) of the own node of the support 0 (X) with the same
+    ///    arguments.
+    ///
+    /// # Panics
+    ///
+    /// For a null support object, and for the panics of `not_changed`.
+    pub fn ladder_set_not_changed(
+        &mut self,
+        set: Id<GNode>,
+        a1: bool,
+        other: Option<Id<GNode>>,
+        a3: bool,
+        flag: Option<&mut crate::system::failure::FlaggedNodes>,
+    ) {
+        let data = self.ladder_set_data(set).clone();
+        for &link in &data.links {
+            let star = self.link_star(link);
+            self.set_worse_g_status(star, NOT_CHANGED);
+        }
+        for &h in &data.supports {
+            self.set_not_changed(self.bonds[h].g_node, flag.is_none());
+        }
+        let first = self.bonds[data.supports[0]].g_node;
+        self.not_changed(first, a1, other, a3, flag);
+    }
+
+    /// `DCM2_ladder_resolved_set::not_consistent(s)` (slot 74, 0xae5c80). O(l + n) in the support objects and the
+    /// supports, and the cost of the walks of `not_consistent_propagation`.
+    ///
+    /// 1. The supports (the array +544), from the index 0, go onto a stack.
+    /// 2. For each support object, from the index 0: its star (slot 279 of the d node of its bond) gets slot 29
+    ///    (`set_status(s, 0)`). Then the first bonds (+120) of the three star d nodes of the star (+528, +536, +544) go
+    ///    onto the stack.
+    /// 3. `not_consistent_propagation(stack, s)` (0x5fcce0) of the set. The stack has 5 bonds or more, thus the
+    ///    function does no step of the chain ends, and it walks from the g node of each bond, from the top.
+    /// 4. The own node of each support, from the index 0, gets slot 70 (`set_not_consistent(s)`).
+    ///
+    /// # Panics
+    ///
+    /// For a null support object, for a star with fewer than three star d nodes, and for the panics of the walks.
+    pub fn ladder_set_not_consistent(&mut self, set: Id<GNode>, s: i32) {
+        let data = self.ladder_set_data(set).clone();
+        let mut stack = data.supports.clone();
+        for &link in &data.links {
+            let star = self.link_star(link);
+            self.set_node_status(star, s);
+            for d in self.star_d_nodes(star) {
+                stack.push(self.d_nodes[d].bonds[0]);
+            }
+        }
+        // The stack from the top: the last push first.
+        stack.reverse();
+        self.not_consistent_propagation(&stack, s);
+        for &h in &data.supports {
+            let _ = self.set_not_consistent(self.bonds[h].g_node, s);
+        }
     }
 
     /// The own node of the support 0 (X). `DCM2_ladder_resolved_set::reset_not_changed_transforms` (slot 73,
