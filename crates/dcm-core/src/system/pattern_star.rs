@@ -1102,13 +1102,13 @@ mod tests {
         let system = s.partitions[main].system_dimensions;
         let d = s.d_lists[system].head().expect("the internal PARALLEL");
         assert!(s.d_node_satisfied(d), "the axis is the direction of the line");
-        assert!(!s.failing_pattern_node_constraints(g[3]));
+        assert!(!s.failing_bond_constraints(g[3]));
         if let Some(data) = &mut s.geometry_mut(g[3]).pattern {
             data.axis = d3u::geom::Vec2::new(0.6, 0.8);
         }
         assert!(!s.d_node_satisfied(d), "|u × d| is 0.8");
         assert!(
-            s.failing_pattern_node_constraints(g[3]),
+            s.failing_bond_constraints(g[3]),
             "the internal PARALLEL is an active bond"
         );
         // A node that is not free stops only after a satisfied test.

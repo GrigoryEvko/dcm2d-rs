@@ -39,9 +39,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a child with [`GNode::original`] that is not an angular child (a radius child): `update_transforms` with a
-    /// fixed parent or `angle_only` comes with task K.5. Also where [`Self::update_system_geometry`] and
-    /// [`Self::split_child_update_internal_geometry`] panic. An angular child uses
+    /// Where [`Self::update_system_geometry`] and [`Self::split_child_update_internal_geometry`] panic. An angular child uses
     /// [`Self::angular_update_internal_geometry`], and a split child of `make_split_child` uses
     /// [`Self::split_child_update_internal_geometry`].
     pub(crate) fn update_internal_geometry(&mut self, g: Id<GNode>) {
@@ -66,10 +64,14 @@ impl<F: Application> System<F> {
             self.split_child_update_internal_geometry(g, parent);
             return;
         }
-        assert!(
-            self.g_nodes[g].original.is_none(),
-            "update_internal_geometry (0x5edfd0) of a split child (update_transforms, 0x5bc0b0) comes with task K.5"
-        );
+        // A radius child (`DCM2_radius_g_node`, constructor 0x35f530) calls the g node constructor (0x5e4ee0) with a10
+        // false, thus +112 is a `DCM2_split_parent_data`. Its slot 2 gives no split child data, thus slot 113
+        // (`angle_only`, 0x5f59d0) is false, and slot 48 (`parent`) is null: the base form calls no
+        // `update_transforms`, as for a node with no parent. Its geometry is a `DCM2_copy_geometry` with no frustum
+        // bits, whose slot 42 (vtable 0xdaa5f8, +336) is the base `update_system_geometry` (0x5b0460) with no body.
+        if self.g_nodes[g].radius_child() && self.geometry(g).original.is_some() {
+            return;
+        }
         let geometry = self.geometry(g);
         if geometry.is_not_geometry() || !geometry.internal {
             return;
