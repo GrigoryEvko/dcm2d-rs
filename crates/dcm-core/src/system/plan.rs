@@ -211,7 +211,7 @@ impl RankGeometry for RankFacts<'_> {
     fn position(&self) -> d3u::geom::Vec2 {
         match self.1 {
             Some(GeometryValue::Point { position }) => position,
-            Some(GeometryValue::Circle { centre, .. }) => centre,
+            Some(GeometryValue::Circle { centre, .. } | GeometryValue::Ellipse { centre, .. }) => centre,
             _ => d3u::geom::Vec2::ZERO,
         }
     }
@@ -221,11 +221,19 @@ impl RankGeometry for RankFacts<'_> {
             _ => 0.0,
         }
     }
+    /// Slot 57 of an ellipse: the major radius (+568).
     fn major_radius(&self) -> f64 {
-        0.0
+        match self.1 {
+            Some(GeometryValue::Ellipse { major_radius, .. }) => major_radius,
+            _ => 0.0,
+        }
     }
+    /// Slot 58 of an ellipse: the minor radius (+576).
     fn minor_radius(&self) -> f64 {
-        0.0
+        match self.1 {
+            Some(GeometryValue::Ellipse { minor_radius, .. }) => minor_radius,
+            _ => 0.0,
+        }
     }
     fn direction(&self) -> d3u::geom::Vec2 {
         match self.1 {
@@ -233,6 +241,8 @@ impl RankGeometry for RankFacts<'_> {
                 self.record(|app| FrustumRead::LineDirection(app, direction));
                 direction.normalised()
             }
+            // The major direction (+552) of an ellipse: the cache keeps it normalised.
+            Some(GeometryValue::Ellipse { direction, .. }) => direction,
             _ => d3u::geom::Vec2::ZERO,
         }
     }
@@ -1502,5 +1512,25 @@ mod tests {
         assert_eq!(m.s.best_level_1(main), None);
         assert!(m.s.partitions[main].plan.level_1_table.is_empty());
         assert!(m.s.partitions[main].plan.level_1_heap.is_empty());
+    }
+
+    /// The rank of two ellipses reads their centres, radii, and directions (`DCM2_gm_relative_rank`, 0x5c2250).
+    /// Measured with `gdb` in the CAD seed 2315: `relative_rank` of the ellipse 2 at x = -0.5 with the ellipse 7 at
+    /// x = 0.7 gives -1.
+    #[test]
+    fn the_rank_of_two_ellipses_reads_their_values() {
+        let left = Shape::Ellipse([-0.5, 0.0], [1.0, 0.0], 2.0, 1.0);
+        let right = Shape::Ellipse([0.7, 0.0], [1.0, 0.0], 2.0, 1.0);
+        let m = Model::new(&[(1, left), (2, right)], &[], &[]);
+        assert_eq!(m.s.g_relative_rank(m.ids[&1], m.ids[&2]), -1);
+        assert_eq!(m.s.g_relative_rank(m.ids[&2], m.ids[&1]), 1);
+        // The same centres: the larger major radius ranks first, then the larger minor radius.
+        let major = Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 3.0, 1.0);
+        let minor = Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.5);
+        let m = Model::new(&[(1, minor), (2, major)], &[], &[]);
+        assert_eq!(m.s.g_relative_rank(m.ids[&1], m.ids[&2]), -1);
+        let small = Shape::Ellipse([0.0, 0.0], [1.0, 0.0], 2.0, 1.0);
+        let m = Model::new(&[(1, small), (2, minor)], &[], &[]);
+        assert_eq!(m.s.g_relative_rank(m.ids[&1], m.ids[&2]), -1);
     }
 }
