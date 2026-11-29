@@ -357,7 +357,9 @@ impl<F: Application> System<F> {
     ///    neighbour), and `find_dof` gives it the column −4 and the fixed type 1 of the line. The offset component 0
     ///    of the pattern gets the unknown 0, and the point 3 gets the unknowns 1 and 2 (measured with `gdb`: n = 3,
     ///    m = 3, in the four calls of the two solves).
-    /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). `recalculate_scales` (slot 680,
+    /// 5. Each required v record gets a row (`d_node_compute_row`, 0xac5630). An e record gets its equation row in the
+    ///    sequence of the v array (the decompiled lines 380 to 419), as in `process_for_resolve`: refer to
+    ///    `make_equation_rows` of `system::local_subdiagram`. `recalculate_scales` (slot 680,
     ///    0x456710) of a `DCM2_dimension_row` does nothing. The rows have the numbers 0 to m − 1
     ///    (`verify_row_numbers`). +156 gets m and +160 gets 0. No row has the type 45 (slot 416 gives 0).
     /// 6. +256 gets the largest absolute value of the dimensions ([`Self::largest_dimension_value`]).
@@ -373,8 +375,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For the panics of [`Self::limit_dofs`], `fixed_hp` (`prune_subdiagram_for_fixed_hp_pass`), `translations`, the last
-    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, e records (task B.2), and the panics of the
-    /// steps.
+    /// commands 4 and 7, a dimension with the bit 4 of +296, a scale row, and the panics of the steps.
     pub fn process_for_compute(
         &mut self,
         p: Id<Partition>,
@@ -448,10 +449,6 @@ impl<F: Application> System<F> {
                 s.g[i].columns[c] = column;
             }
         }
-        assert!(
-            s.equations.is_empty(),
-            "the equation rows of process_for_compute (0xac8e20) come with task B.2 (the numeric solve of the equations)"
-        );
         self.make_rows(s, true);
         s.m_156 = s.m;
         s.m_160 = 0;

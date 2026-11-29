@@ -1256,7 +1256,8 @@ pub(crate) mod tests {
     fn the_members_of_a_pattern_have_no_bound() {
         let (mut s, g, _, mut sub) = computed();
         assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, false));
-        s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(2);
+        // A member of the type 7 (a scalable set) has bounds that the port does not have.
+        s.geometry_mut(g[2]).kind = crate::model::kinds::GeometryKind(7);
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             s.post_iteration_check(&mut sub, &[0.0; 3], false, false)
         }));

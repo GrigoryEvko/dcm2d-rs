@@ -593,11 +593,12 @@ impl<F: Application> System<F> {
     /// a line have none of the types 7 to 9, 11, 13, and 27, which have more steps. The types 11 and 13 call slot
     /// 272 (`equal_para`), and with a result `synch_help_points` of the equal parameter. Slot 272 of an equal size
     /// (`DCM2_equal_dist`, vtable 0xdc6670) is the base function (0x277550), thus an equal size goes to the next member
-    /// with no change.
+    /// with no change. Slot 272 of a `DCM2_variable_g_node` is also the base function (`DCM2_g_node::equal_para`, read
+    /// in the vtable of the class), thus a public variable and the variable of a chain also go to the next member.
     ///
     /// # Panics
     ///
-    /// For a member of the types 7 to 9, 11, 13, or 27 that is not an equal size.
+    /// For a member of the types 7 to 9, 11, 13, or 27 that is not an equal size or a variable g node.
     pub fn compute_succeeded(&mut self, s: &Subdiagram, loose: bool) {
         if loose || s.state == 3 {
             for r in &s.g {
@@ -607,7 +608,8 @@ impl<F: Application> System<F> {
         assert!(
             s.g.iter().all(|r| {
                 let kind = self.geometry(r.node).kind.0;
-                !matches!(kind, 7..=9 | 11 | 13 | 27) || (kind == 13 && self.g_nodes[r.node].equal_size.is_some())
+                !matches!(kind, 7..=9 | 11 | 13 | 27)
+                    || (kind == 13 && (self.g_nodes[r.node].equal_size.is_some() || self.is_variable_g(r.node)))
             }),
             "compute_succeeded (0x75e170) of the types 7 to 9, 11, 13, or 27 is not in the slice"
         );

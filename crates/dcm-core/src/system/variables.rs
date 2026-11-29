@@ -12,7 +12,7 @@ use dcm_frustum::app::Application;
 use dcm_types::AppPtr;
 
 use super::System;
-use super::e_node::ENode;
+use super::e_node::{ENode, EType};
 use super::nodes::{DNode, GNode, Geometry, VNode};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
@@ -345,6 +345,54 @@ impl<F: Application> System<F> {
                 .find(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
                 .map(|(id, _)| id)
         })
+    }
+
+    /// The byte +552 of the variable g node `v`: `distance_variable` of a variable with a v node (+528, which
+    /// `DCM2_variable_g_node::initialise`, 0xb7f7f0, writes), else the result of `determine_resolution` (slot 265,
+    /// 0xb7c490) in the prepare of the solve. O(t) in the terms of the equations of `v`.
+    ///
+    /// `determine_resolution` of a free variable: the byte starts at 0. For each of the active cf nodes (the count
+    /// +16 of the cf list +344, from the head), the e node that is not an inequality (slot 160) gives: a linear
+    /// equation (slot 154) walks its terms (+240) from the index 0. A term that is not a variable (slot 309 gives
+    /// null) gives 1 and stops the walk. A variable term with a v node (+528) gives `distance_variable` of `v`, thus 0,
+    /// and stops the walk. A non-linear equation sets a flag that gives 1 after the loop. The prepare
+    /// (`DCM2_e_node::initialise`) makes each term active, thus each cf node of the list counts.
+    #[must_use]
+    pub fn variable_resolution_byte(&self, v: Id<GNode>) -> bool {
+        let Some(public) = self.g_nodes[v].public_variable.as_ref() else {
+            return self.distance_variable(v);
+        };
+        if public.dimension.is_some() {
+            return self.distance_variable(v);
+        }
+        let mut byte = false;
+        let mut non_linear = false;
+        for &e in &public.equations {
+            let kind = self.e_nodes[e].equation.kind;
+            if matches!(kind, EType::INEQUALITY | EType::RIGID_LINEAR_INEQUALITY) {
+                continue;
+            }
+            if !matches!(kind, EType::LINEAR | EType::RIGID_LINEAR) {
+                non_linear = true;
+                continue;
+            }
+            for term in &self.e_nodes[e].terms {
+                if !self.is_variable_g(term.variable) {
+                    byte = true;
+                    break;
+                }
+                // The variable of a chain has the v node of its d node.
+                let has_v = self.g_nodes[term.variable]
+                    .public_variable
+                    .as_ref()
+                    .is_none_or(|p| p.dimension.is_some());
+                if has_v {
+                    byte = false;
+                    break;
+                }
+            }
+        }
+        byte || non_linear
     }
 
     /// `DCM2_variable_g_node::distance_variable()` (0xb7c3e0) of the variable g node `v`. O(1).
