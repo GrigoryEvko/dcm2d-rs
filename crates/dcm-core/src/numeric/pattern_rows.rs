@@ -334,12 +334,11 @@ impl<F: Application> System<F> {
             return None;
         }
         let node = &self.g_nodes[g];
-        let star_or_flag = nodes_of(&self.bonds, &self.bond_lists, node.bonds)
-            .into_iter()
-            .any(|h| {
-                let d = &self.d_nodes[self.bonds[h].d_node];
-                d.kind.0 == PATTERN_STAR_D || d.flags & 1 != 0
-            });
+        // The loop reads only the active bonds (the count +16 of the list +168, decompiled line 247).
+        let star_or_flag = self.active_bonds(g).into_iter().any(|h| {
+            let d = &self.d_nodes[self.bonds[h].d_node];
+            d.kind.0 == PATTERN_STAR_D || d.flags & 1 != 0
+        });
         if star_or_flag {
             return Some(true);
         }

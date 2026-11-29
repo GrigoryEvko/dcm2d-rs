@@ -15,6 +15,7 @@ use crate::construct::geometry::{BondGeometry, ViewContext};
 use crate::measure::dimension_points::{
     HelpVector, get_dimension_points_with_tolerances, gm_near_point, help_point_available,
 };
+use crate::measure::help_root::measured_circle_root_with_help;
 use crate::measure::roots::CircleRoot;
 use crate::model::dimension::DimensionData;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
@@ -640,14 +641,148 @@ fn dm_distance_points(
         2 => (true, -(v2 - v1).length(), false),
         3 => (true, (v2 - v1).length(), true),
         1 if localising => (true, -(v2 - v1).length(), false),
-        1 => {
-            assert!(
-                data.kind != ConstraintKind::COINCIDENT,
-                "the near side of a COINCIDENT in DCM2_dm_distance (0x395570) comes with task S.3"
-            );
-            (true, -(v1 - v2).length(), false)
-        }
+        1 if coincident_near_side(g1, g2, data, root) => (
+            true,
+            coincident_near_side_distance(g1, g2, data, root, view, tol, v1, v2),
+            false,
+        ),
+        1 => (true, -(v1 - v2).length(), false),
         _ => (false, 0.0, true),
+    }
+}
+
+/// The test of LABEL_37 and LABEL_43 of `DCM2_dm_distance` (0x395570) for the result 1 of the dimension points: `true`
+/// if the function measures the root again with `measured_circle_root(data, g1, g2, false)` (0x2b7070). O(1).
+///
+/// With F the flag word of the data (+120): a g1 with a radius (the type bits 0x404) and the bit 0x20000 of F with no
+/// bit 0x80000, or a g1 with no radius and the bit 0x40000 with no bit 0x100000, gives `false`. Else the tests of
+/// LABEL_43: no bit of 0xE000 in F, a radius on one end, a point (type 0) on one end, and a COINCIDENT. Then
+/// `DCM2_dm_point_solves_to_near_side(root, g1 has a radius)` (0x2b6e70) and `DCM2_dm_circle_side(root, g1, g2)`
+/// (0x2b69f0) must give `true` and 2.
+fn coincident_near_side(g1: &BondGeometry, g2: &BondGeometry, data: &DimensionData, root: i32) -> bool {
+    let f = data.flags;
+    let radius1 = g1.type_bit() & RADIUS_TYPE_BITS != 0;
+    let skip = if radius1 {
+        f & 0x2_0000 != 0 && f & 0x8_0000 == 0
+    } else {
+        f & 0x4_0000 != 0 && f & 0x10_0000 == 0
+    };
+    let label_43 = f & 0xE000 == 0
+        && (g1.type_bit() | g2.type_bit()) & RADIUS_TYPE_BITS != 0
+        && (g1.kind == GeometryKind::POINT || g2.kind == GeometryKind::POINT)
+        && data.kind == ConstraintKind::COINCIDENT;
+    !skip && label_43 && point_solves_to_near_side(root, radius1) && dm_circle_side(root, g1.kind, g2.kind) == 2
+}
+
+/// m of the result 1 of `DCM2_dm_distance` (0x395570) for a COINCIDENT on the near side ([`coincident_near_side`]),
+/// with the vectors `v1` and `v2` of the dimension points. O(1).
+///
+/// `measured_circle_root(data, g1, g2, false)` ([`measured_circle_root_with_help`]) gives a root. If
+/// `DCM2_dm_point_solves_to_near_side(root, g1 has a radius)` is `false`, two new help points of g1 and g2 go to
+/// `DCM2_get_improved_dimension_points`, and m = |h1 − h2|, negative unless that result is 3. Else m = −|v1 − v2|.
+/// The globals of the measure are L, Lg, and the option 17401 of `tol`, and A and E of `view`.
+///
+/// Measured with `gdb` in the generated CAD model of the seed 8322: the original calls `measured_circle_root` 105
+/// times, and `DCM2_dm_circle_side` gives 2 in 41 calls (a point and a circle with a help point at the end of the
+/// circle, the root 0x4f).
+///
+/// # Panics
+///
+/// For a geometry with no cache: the order of its reads in `measured_circle_root` is not measured (task S.3).
+#[allow(clippy::too_many_arguments)]
+fn coincident_near_side_distance(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    view: &ViewContext,
+    tol: PointTolerances,
+    v1: Vec2,
+    v2: Vec2,
+) -> f64 {
+    assert!(
+        g1.frustum.is_none() && g2.frustum.is_none(),
+        "measured_circle_root (0x2b7070) of a geometry with no cache on the near side of a COINCIDENT in \
+         DCM2_dm_distance (0x395570) comes with task S.3"
+    );
+    let globals = BondGlobals {
+        linear: tol.linear,
+        angular: view.angular,
+        epsilon: view.epsilon,
+        accuracy: tol.accuracy,
+        best_code: false,
+        root_writes: false,
+        view: *view,
+        correct_s_indices: false,
+        minimize_help_parameter_change: false,
+        circle_help_points: tol.circle_help_points,
+        prepare_undone: tol.prepare_undone,
+    };
+    let measured = measured_circle_root_with_help(g1, g2, data, false, &globals);
+    if point_solves_to_near_side(measured.0, has_radius(g1)) {
+        return -(v1 - v2).length();
+    }
+    let (mut h1, mut h2) = (HelpVector::default(), HelpVector::default());
+    let points = get_improved_dimension_points(g1, g2, data, root, &mut h1, &mut h2, view, tol);
+    let d = (h1.vector(view.state, true) - h2.vector(view.state, true)).length();
+    if points == 3 { d } else { -d }
+}
+
+/// `DCM2_dm_point_solves_to_near_side(root, first)` (0x2b6e70): `true` for a root with no bit 0x40. Else the sign
+/// of the bit 4 must agree with the sign of the bit 0 (for `first`, with the opposite sign) or of the bit 1. O(1).
+fn point_solves_to_near_side(root: i32, first: bool) -> bool {
+    if root & 0x40 == 0 {
+        return true;
+    }
+    let sign = if root & 4 == 0 { -1 } else { 1 };
+    if first {
+        (if root & 1 == 0 { 1 } else { -1 }) == sign
+    } else {
+        (if root & 2 == 0 { -1 } else { 1 }) == sign
+    }
+}
+
+/// `DCM2_dm_circle_side(root, g1, g2)` (0x2b69f0) of the types of the two geometries: 4 for two circles (the types 2
+/// and 12), 0 for no circle. Else with the bit 0x40 of the root, the bits 0, 1, and 2 select 1, 2, or 3. Else the root
+/// selects the side. O(1).
+fn dm_circle_side(root: i32, k1: GeometryKind, k2: GeometryKind) -> i32 {
+    let circle = |k: GeometryKind| k.0 == 2 || k.0 == 12;
+    let (mut c1, c2) = (circle(k1), circle(k2));
+    if c1 && c2 {
+        return 4;
+    }
+    if !c1 && !c2 {
+        return 0;
+    }
+    if root & 0x40 != 0 {
+        if root & 1 == 0 {
+            c1 = false;
+        }
+        if c1 || (c2 && root & 2 == 0) {
+            return 1;
+        }
+        return i32::from(root & 4 == 0) + 2;
+    }
+    match root {
+        2 | 8 => 1,
+        3 => 2 - i32::from(c2),
+        4 => 2 - i32::from(c1),
+        5 => {
+            if c1 {
+                1
+            } else {
+                3
+            }
+        }
+        6 => {
+            if c2 {
+                1
+            } else {
+                3
+            }
+        }
+        7 => 3,
+        _ => 2,
     }
 }
 

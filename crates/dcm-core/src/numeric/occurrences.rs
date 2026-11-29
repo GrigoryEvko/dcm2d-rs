@@ -309,6 +309,11 @@ impl<F: Application> System<F> {
                 c
             }
         };
+        // The mode 3 marks the row (`DCM2_dimension_row::mark_occ_row`, 0x6d62f0: the number −4 and `mark_occ_vn`,
+        // 0x6d29c0). Then the loop of `solve_constraints` (0x766e70, the decompiled lines 617 to 720) calls
+        // `jiggle_and_restart(1.0)` and `solve_constraints(2, true)` again, which `occurrences_solved` does not have.
+        // Measured with a port of the mark only: the generated CAD model 7208 agrees, but 33 CAD models diverge at
+        // `g_status` (the status 3 in place of 10).
         assert!(
             mode != 3,
             "slot 600 (mark_occ_row) of remove_overconstraining_equation (0x765490) with the mode 3 comes with task N.4"
