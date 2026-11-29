@@ -909,7 +909,12 @@ impl<F: Application> System<F> {
     ///   null, thus the result is `false`.
     /// - `DCM2_reset_transforms_data::d_hit` (0x26e310): the same tests without the byte +33, and with no status.
     /// - `DCM2_not_consistent_data::d_hit` (0x26b8c0): for an active `h`, slot 30 (`set_worse_status`) with the
-    ///   status of the data and `true`. For a passive `h`, slot 82 (`prune_angle_component`) gives 0, thus `false`.
+    ///   status of the data and `true`. For a passive `h`, the result is slot 82 and then slot 164 of the d node, with
+    ///   no status. Slot 82 of a plain d node gives 0, thus `false`. A `DCM2_renormalise_d_node` of a split has slot
+    ///   82 `renormalised` (0x3fe3a0, 1) and slot 164 `defining` (0x3fe4e0, the byte +320). Thus the walk goes
+    ///   through the passive renormalised d node of a split child while it is defining (measured with `gdb` in the
+    ///   CAD seed 16063: the walk goes from the split child of a point on an ellipse to the other split child, and a
+    ///   concentric d node of the ellipse gets the status 8).
     fn walk_d_hit(&mut self, h: Id<Bond>, walk: &mut Walk<'_>) -> bool {
         let d = self.bonds[h].d_node;
         let one_active = !self.bonds[h].passive || !self.bonds[self.other_bond(h)].passive;
@@ -956,7 +961,7 @@ impl<F: Application> System<F> {
             Hits::ResetTransforms(_) => self.always_hit(d) || one_active,
             Hits::NotConsistent(s) => {
                 if self.bonds[h].passive {
-                    return false;
+                    return self.split_nodes.renormalised.get(&d).is_some_and(|r| r.active);
                 }
                 self.set_worse_d_status(d, s);
                 true
