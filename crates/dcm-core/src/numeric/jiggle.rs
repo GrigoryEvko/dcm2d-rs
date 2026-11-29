@@ -362,10 +362,9 @@ impl<F: Application> System<F> {
             }
             3 => self.ellipse_canonical_modify(r, increments),
             16 => self.pattern_canonical_modify(r, increments),
-            13 if self.g_nodes[r.node].equal_size.is_some() => panic!(
-                "slot 248 (canonical_modify_ng) of an equal size (DCM2_equal_scalar) in the modify of a record comes \
-                 with task N.6 (part b)"
-            ),
+            13 if self.g_nodes[r.node].equal_size.is_some() => {
+                self.equal_scalar_canonical_modify(r.node, increments[0])
+            }
             13 => self.variable_canonical_modify(r, increments[0]),
             other => panic!("DCM2_gm_canonical_modify (0x5c5d90) of the type {other} is not in the slice"),
         }
@@ -416,6 +415,31 @@ impl<F: Application> System<F> {
         self.then_offset_2(r.node, delta);
         let t = Vec2::new(increments[0], increments[1]);
         self.geometry_mut(r.node).slots.slots[k].then_translate(t);
+    }
+
+    /// `DCM2_equal_scalar::canonical_modify_ng(ng, increments, k)` (slot 248, 0x47fdf0) of the equal size `g`, with the
+    /// increment `u` of the component 0. O(1).
+    ///
+    /// The relocations of the vtable of `DCM2_equal_dist` (0xdc6670, the entry 0xdc6e40) give this function for slot
+    /// 248. (The base class `DCM2_equal_size` has the plain `canonical_modify_ng`, 0x5919f0, at 0xdc5670, but the port
+    /// makes only `DCM2_equal_dist` nodes.)
+    ///
+    /// 1. v = slot 377 (`size`, [`Self::equal_scalar_size`]) + u. The function adds no angle scale and no record
+    ///    scale.
+    /// 2. `DCM2_scalar_freedom::set_value(v, false)` of the scalar freedom (+208) in the present state, then +552 = v.
+    ///
+    /// # Panics
+    ///
+    /// For the byte +560 of the equal size (the x2d workflow or the localised solve, task K.5).
+    pub fn equal_scalar_canonical_modify(&mut self, g: Id<GNode>, u: f64) {
+        let v = self.equal_scalar_size(g) + u;
+        let state = self.globals.apply_state;
+        let es = self.g_nodes[g]
+            .equal_size
+            .as_deref_mut()
+            .expect("the record is an equal size");
+        es.set_value_in(state, v);
+        es.size = v;
     }
 
     /// `DCM2_variable_g_node::canonical_modify_ng(ng, increments, k)` (slot 248, 0xb7de90) of a public variable, with
