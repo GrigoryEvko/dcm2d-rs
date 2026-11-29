@@ -1134,13 +1134,16 @@ impl<F: Application> System<F> {
             "DCM2_r_node::residual (0x93ff90) of the type {} is not in the slice",
             node.kind.0
         );
+        // `use_gnode` of the owner of the radius bond (`*(*(r +120) +8) +24`): a position child after `split_position`
+        // moved the radius bond.
+        let owner = self.radius_bond_owner(n);
         let record =
             s.g.iter()
                 .chain(&s.fixed)
-                .find(|x| x.node == node.g_node)
+                .find(|x| x.node == owner)
                 .expect("the geometry of a radius row has a record");
         let value = self.numeric_geometry(record).value;
-        let circular = self.geometry(node.g_node).kind.0 == 17;
+        let circular = self.geometry(owner).kind.0 == 17;
         // Slot 158 (`effective_value`): the radius of the defining circle of a renormalise r node (0x93f750).
         let target = self
             .renormalise_effective_value(n)

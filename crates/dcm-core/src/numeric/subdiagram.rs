@@ -625,8 +625,9 @@ impl<F: Application> System<F> {
     /// decides if the walk continues through its bonds. If not, `extraordinary_propagation` (0x26c550) applies only to
     /// an alias parametric node, which the slice does not have.
     ///
-    /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
-    /// `all_connected` read the children, the sets, and the renormalised nodes, which are null in the slice.
+    /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`), then
+    /// [`Self::member_renormalised_radii`]. The position-only partner, the computing object, the sets, and the
+    /// renormalised d nodes are null in the slice.
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(g) {
             return;
@@ -653,8 +654,36 @@ impl<F: Application> System<F> {
             }
         }
         self.member_radius_bonds(g);
+        if !walk.single {
+            self.member_renormalised_radii(walk, g);
+        }
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
+        }
+    }
+
+    /// The renormalised radii of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0, the loop over +176 after
+    /// `all_con_hr`): for each of the first n radius bonds from the head (n the active count +16, read again after each
+    /// bond), slot 159 of the r node (`renormalise_r_node`, 0x944710 for a renormalise r node, else null) and slot 15
+    /// of the data (`DCM2_subdiagram_data::renormalised_radius_hit`, 0x26a070: the byte +32, thus a subdiagram that is
+    /// not single). Then the walk goes to [`Self::renormalised_radius_next`]. O(r·h) in the radius bonds and the hren
+    /// nodes, plus the walk.
+    ///
+    /// Measured with `gdb` in the CAD model 13890: the second `seek_numerical` of a `re_evaluate` makes a subdiagram
+    /// with the two circles of a split circle (7 members), and the first one, with a single subdiagram, has 6.
+    fn member_renormalised_radii(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let mut next = self.radius_bond_lists[list].head();
+        let mut i = 0;
+        while i < self.g_nodes[g].radius_bond_counts.0[0] {
+            let Some(h) = next else { break };
+            next = self.radius_bonds[h].links.next();
+            if let Some(x) = self.renormalised_radius_next(self.radius_bonds[h].r_node) {
+                self.member_next(walk, x, None);
+            }
+            i += 1;
         }
     }
 

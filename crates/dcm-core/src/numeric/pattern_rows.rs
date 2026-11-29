@@ -815,7 +815,7 @@ impl<F: Application> System<F> {
                     self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
                 }
                 assert!(
-                    member(self.r_nodes[n].g_node),
+                    member(self.radius_bond_owner(n)),
                     "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
                      subdiagram comes with task N.3"
                 );
@@ -875,7 +875,7 @@ impl<F: Application> System<F> {
                 // Slot 101 of a renormalise r node is its `move_dependent` (0x943610).
                 self.r_move_dependent(p, n, unknown);
                 assert!(
-                    member(self.r_nodes[n].g_node),
+                    member(self.radius_bond_owner(n)),
                     "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
                      task N.3"
                 );

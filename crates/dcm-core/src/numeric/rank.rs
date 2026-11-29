@@ -282,9 +282,9 @@ impl<F: Application> System<F> {
     ///
     /// For an r node of a type other than 3, 27, or 28, and for a record of the types 7 to 10 (a numerical set).
     pub fn write_radius_derivative(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, j: &mut Matrix) {
-        let node = &self.r_nodes[n];
         let c = self.internal_freedom_component(n);
-        let record = Self::numeric_record(s, node.g_node).expect("the geometry of a radius row has a record");
+        let record =
+            Self::numeric_record(s, self.radius_bond_owner(n)).expect("the geometry of a radius row has a record");
         assert!(
             !(7..=10).contains(&self.geometry(record.node).kind.0),
             "the numerical set of DCM2_radius_row::write_derivative (0x70a290) is not in the slice"

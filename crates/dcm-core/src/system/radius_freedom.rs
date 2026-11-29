@@ -122,6 +122,25 @@ impl<F: Application> System<F> {
         self.radius_bonds[self.r_nodes[r].bond].g_node
     }
 
+    /// The next node of the renormalised radius step of `DCM2_g_node_data::all_connected` (0x5df9b0) for the r node
+    /// `r`: for a renormalise r node (slot 159, `renormalise_r_node`, 0x944710), the owner of the radius bond of the r
+    /// node of the next hren node (+16 of the hren node +256, in the ring of the hren list). `None` for a plain r node
+    /// (0x287ae0 gives null). O(h) in the hren list.
+    ///
+    /// # Panics
+    ///
+    /// If the hren list of the radius freedom does not hold `r`.
+    #[must_use]
+    pub fn renormalised_radius_next(&self, r: Id<RNode>) -> Option<Id<GNode>> {
+        let freedom = self.r_radius_freedom(r)?;
+        let hren = &self.radius_freedom_data(freedom).hren;
+        let k = hren
+            .iter()
+            .position(|x| x.r == r)
+            .expect("a renormalise r node has its hren node (+256)");
+        Some(self.radius_bond_owner(hren[(k + 1) % hren.len()].r))
+    }
+
     /// Slot 163 of an r node (`radius_freedom`): the radius freedom of a renormalise r node (0x93e5c0), else `None`
     /// (0x93dda0). O(1).
     #[must_use]
