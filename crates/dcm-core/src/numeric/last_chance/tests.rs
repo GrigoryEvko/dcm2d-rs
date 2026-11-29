@@ -362,15 +362,11 @@ fn add_internal_bonds_skips_the_one_point_marker_of_a_bowtie() {
 }
 
 #[test]
-fn a_two_point_marker_root_enters_its_split_child() {
+#[should_panic(expected = "DCM2_two_point_marker::enter_lc_subdiag (0x6711c0) comes with task N.6")]
+fn a_two_point_marker_root_stops() {
     let (mut s, marker) = split_square_in_resolved();
-    let m = &s.split_nodes.markers[&marker];
-    let child = if m.split_a { m.a } else { m.b };
     let mut lc = LastChance::new(marker);
-    let entered = s.enter_lc_subdiag(marker, &mut lc, true);
-    let mut direct = LastChance::new(marker);
-    assert_eq!(entered, s.enter_lc_subdiag(child, &mut direct, true));
-    assert_eq!((&lc.members, lc.sub.seed), (&direct.members, direct.sub.seed));
+    let _ = s.enter_lc_subdiag(marker, &mut lc, true);
 }
 
 /// The model o4 with a resolved set r whose supports are the bonds of c to a and to b, as the set root of step 633

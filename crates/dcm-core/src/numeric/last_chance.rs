@@ -1457,10 +1457,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0) and a chain (0x2d7250), which have their own
-    /// slot 221, and for a two-point marker with no split child: task N.6 (part b). A two-point marker, a symmetric
-    /// pair, and a ladder resolved set have their own slot 221 too (read from the vtables 0xe18f58, 0xe1f0d0, and
-    /// 0xe208a8 of the file), which the port has.
+    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), a two-point marker, and a ladder resolved
+    /// set, which have their own slot 221 (read from the vtables 0xe18f58 and 0xe208a8 of the file): task N.6 (part
+    /// b). The symmetric pair (0xe1f0d0) and the chain have their own slot 221 too, which the port has.
     pub(crate) fn enter_lc_subdiag(&mut self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
@@ -1471,21 +1470,13 @@ impl<F: Application> System<F> {
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
         }
-        if let Some(m) = self.split_nodes.markers.get(&g) {
-            // `DCM2_two_point_marker::enter_lc_subdiag` (0x6711c0): slot 221 of slot 373 (`get_child_node`, 0x9b0ab0:
-            // the child a +552 with the byte +568, else the child b +560 with the byte +569) with the same arguments.
-            let child = if m.split_a {
-                m.a
-            } else if m.split_b {
-                m.b
-            } else {
-                not_ported(
-                    "DCM2_two_point_marker::enter_lc_subdiag of a marker with no split child (a call on null)",
-                    0x67_11c0,
-                    "N.6 (part b)",
-                )
-            };
-            return self.enter_lc_subdiag(child, lc, seed);
+        if self.split_nodes.markers.contains_key(&g) {
+            // `DCM2_two_point_marker::enter_lc_subdiag` (0x6711c0) is slot 221 of slot 373 (`get_child_node`,
+            // 0x9b0ab0: the child a +552 with the byte +568, else the child b +560 with the byte +569) with the same
+            // arguments. A port of it (commit 43afc46a) gave the records of the original at the `compute` entry of the
+            // CAD session 4993, but 2 sessions moved to "difference" and none to "agree": CAD 2490 (the original calls
+            // no last chance there) and COMSOL 12320 (the entry 16684). Thus the stop stays until the cause is known.
+            not_ported("DCM2_two_point_marker::enter_lc_subdiag", 0x67_11c0, "N.6 (part b)");
         }
         let node = &self.g_nodes[g];
         if let Some(pair) = node.symmetric_pair.as_deref() {
@@ -1493,10 +1484,11 @@ impl<F: Application> System<F> {
             let supports = pair.supports.clone();
             return self.lc_enter_supports(&supports, lc);
         }
-        if let Some(ladder) = node.ladder_set.as_deref() {
-            // `DCM2_ladder_resolved_set::enter_lc_subdiag` (0x670bd0): the supports +544 (the count +536).
-            let supports = ladder.supports.clone();
-            return self.lc_enter_supports(&supports, lc);
+        if node.ladder_set.is_some() {
+            // `DCM2_ladder_resolved_set::enter_lc_subdiag` (0x670bd0) is the loop of `lc_enter_supports` over the
+            // supports +544 (the count +536). With that port, the CAD session 11333 moved to "difference" (the entry
+            // 2324) and no session to "agree", thus the stop stays until the cause is known.
+            not_ported("DCM2_ladder_resolved_set::enter_lc_subdiag", 0x67_0bd0, "N.6 (part b)");
         }
         if node.chain.is_some() {
             return self.lc_enter_chain(g, lc, seed);
