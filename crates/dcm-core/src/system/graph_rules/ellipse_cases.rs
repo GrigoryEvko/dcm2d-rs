@@ -906,7 +906,7 @@ impl<F: Application> System<F> {
     /// `DCM2_st_same_tangent_on_one`), the prunes of the path with `a2`, and the make of a CONCENTRIC and a PARALLEL
     /// (with a constraint loop) of the path without `a2` come with task B.3. And for the panics of the readers of the
     /// type classes and of `can_be_merged`.
-    pub(crate) fn process_circle_ellipse_concentrics(&self, p: Id<Partition>, a2: bool) -> bool {
+    pub(crate) fn process_circle_ellipse_concentrics(&mut self, p: Id<Partition>, a2: bool) -> bool {
         if !self.use_type_classes() {
             return false;
         }
@@ -914,14 +914,15 @@ impl<F: Application> System<F> {
         if !self.ellipse_tables_complete(p, tt) {
             return false;
         }
-        let tc = &self.type_classes;
-        for class in tc.classes_of(p, tt, 4) {
-            let c = tc.class(class);
+        // `can_be_merged` moves geometry copies (`&mut self`), thus the walk keeps the class list, not a borrow.
+        let classes = self.type_classes.classes_of(p, tt, 4);
+        for class in classes {
+            let c = self.type_classes.class(class);
             if c.includes_contradiction() || c.members.is_empty() {
                 continue;
             }
-            let centre = self.sub_class_of(class, GComp::POSITION);
             let items = c.items.clone();
+            let centre = self.sub_class_of(class, GComp::POSITION);
             for (i, &item) in items.iter().enumerate() {
                 let Some(circle) = self.concentric_tangent_item(item) else {
                     continue;
