@@ -23,7 +23,7 @@ use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::directed::DirectedClass;
 use crate::system::e_node::ENode;
-use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
 
 /// The type bits that are not a geometry (0xA703800)
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -107,6 +107,11 @@ impl LcVisitor for GetDepWalk<'_> {
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
         let partner = s.split_nodes.renormalised[&s.bonds[h].d_node].partner;
         Some(s.bonds[s.d_nodes[partner].bonds[0]].g_node)
+    }
+    /// `DCM2_lc_dep_data::renormalised_radius_hit` (0x67d340, slot 15 of the vtable 0xde72d0, read with `gdb`): 1
+    fn renormalised_radius_hit<F: Application>(&mut self, s: &System<F>, r: Id<RNode>) -> bool {
+        let _ = (s, r);
+        true
     }
     /// `DCM2_lc_get_dep_data::hes_hit` (0x66dbb0): an equal size with the flag `fl_d` gives `false`. A size whose
     /// defining hes node (`DCM2_equal_size::defining`, 0x487770) is not this hes node also gives `false`. Each other

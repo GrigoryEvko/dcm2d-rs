@@ -167,6 +167,9 @@ pub(super) trait LcVisitor {
     fn computing_object_hit<F: Application>(&mut self, s: &System<F>, g: Id<GNode>) -> bool;
     /// Slot 12 (`renormalised_bond_hit`) of the bond `h` of a renormalised d node: the next node, or `None`
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>>;
+    /// Slot 15 (`renormalised_radius_hit`) of the renormalise r node `r`: `true` if the walk goes to the circle of
+    /// the next r node of the radius freedom
+    fn renormalised_radius_hit<F: Application>(&mut self, s: &System<F>, r: Id<RNode>) -> bool;
     /// Slot 16 (`hes_hit`) of the hes node of the d node `d` in the equal size `size`
     fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool;
     /// Slot 17 (`leaving_equal_size`) of the hes node of the d node `d`
@@ -258,6 +261,9 @@ impl LcVisitor for LcWalk<'_> {
     }
     fn renormalised_bond_hit<F: Application>(&mut self, s: &System<F>, h: Id<Bond>) -> Option<Id<GNode>> {
         s.lc_renormalised_bond_hit(self, h)
+    }
+    fn renormalised_radius_hit<F: Application>(&mut self, s: &System<F>, r: Id<RNode>) -> bool {
+        s.lc_renormalised_radius_hit(self, r)
     }
     fn hes_hit<F: Application>(&mut self, s: &System<F>, size: Id<GNode>, d: Id<DNode>) -> bool {
         s.lc_hes_hit(self, size, d)
@@ -405,11 +411,10 @@ impl<F: Application> System<F> {
     /// 7. `all_con_hr` ([`Self::lc_hr`]): the radius bonds.
     /// 8. Each bond of the list +168, from the head, whose d node is renormalised (slot 82): the node that
     ///    `renormalised_bond_hit` gives.
+    /// 9. The renormalise r nodes (slot 159) of the radius bonds of the list +176 ([`Self::lc_renormalised_radii`]).
+    /// 10. The cf list (+344, [`Self::lc_cf_walk`]).
     ///
-    /// 9. The cf list (+344, [`Self::lc_cf_walk`]).
-    ///
-    /// The radius bonds of the list +176 also give the renormalised radius nodes (slot 159), and the list +192 gives
-    /// the offset nodes. The port has no such nodes.
+    /// The list +192 gives the offset nodes between the steps 9 and 10. The port has no such nodes.
     fn lc_node_walk<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if w.abort() || !w.walked().insert(g) {
             return;
@@ -442,7 +447,66 @@ impl<F: Application> System<F> {
                 self.lc_next(w, next, None);
             }
         }
+        self.lc_renormalised_radii(w, g);
         self.lc_cf_walk(w, g);
+    }
+
+    /// The loop of the radius bonds (+176) of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0, decompiled lines
+    /// 139 thru 169). O(r) in the radius bonds, plus the walk below each circle.
+    ///
+    /// The loop reads the first n bonds from the head, with n the counter +16 of the list (the active bonds, which
+    /// `activate` keeps at the head). For each one, slot 159 of its r node gives the renormalise r node, or null for
+    /// each other r node class. With a renormalise r node, slot 15 of the visitor (`renormalised_radius_hit`) decides.
+    /// With `true`, the walk goes to the circle of the r node of the next hren node (`*(hren +16)`, the next node of
+    /// the circular hren list of the radius freedom), with no arriving bond.
+    fn lc_renormalised_radii<V: LcVisitor>(&self, w: &mut V, g: Id<GNode>) {
+        let Some(list) = self.g_nodes[g].radius_bonds else {
+            return;
+        };
+        let bonds = nodes_of(&self.radius_bonds, &self.radius_bond_lists, list);
+        let active = bonds.iter().filter(|&&h| !self.radius_bonds[h].passive).count();
+        for &h in bonds.iter().take(active) {
+            let r = self.radius_bonds[h].r_node;
+            if !self.r_renormalised(r) || !w.renormalised_radius_hit(self, r) {
+                continue;
+            }
+            let next = self.radius_bond_owner(self.lc_next_hren(r));
+            self.lc_next(w, next, None);
+        }
+    }
+
+    /// The r node of the next hren node (`*(hren +16)`) after the hren node (+256) of the renormalise r node `r` in
+    /// the circular hren list of its radius freedom. O(r) in the list.
+    ///
+    /// # Panics
+    ///
+    /// If `r` has no radius freedom or no hren node.
+    pub(super) fn lc_next_hren(&self, r: Id<RNode>) -> Id<RNode> {
+        let freedom = self
+            .r_radius_freedom(r)
+            .expect("a renormalise r node has its radius freedom (slot 163)");
+        let hren = &self.radius_freedom_data(freedom).hren;
+        let index = hren
+            .iter()
+            .position(|x| x.r == r)
+            .expect("a renormalise r node has its hren node (+256)");
+        hren[(index + 1) % hren.len()].r
+    }
+
+    /// `DCM2_last_chance_data::renormalised_radius_hit(rr)` (0x66e420): the circle of the next r node of the radius
+    /// freedom ([`Self::lc_next_hren`]) must be under-defined (13), have the status 12, be unmovable (slot 94 with
+    /// 0), or be `lc_fixed`. Then the byte +145 becomes 1 and the result is `true`. Else `false`. O(r) in the hren
+    /// list.
+    ///
+    /// Measured with `gdb` in the CAD session 11232 (the third `execute`): two calls give 1, the byte +21769 becomes
+    /// 1 after the first `add_dependants`, and `add_fixed_supports` does not occur.
+    fn lc_renormalised_radius_hit(&self, w: &mut LcWalk<'_>, r: Id<RNode>) -> bool {
+        let circle = self.radius_bond_owner(self.lc_next_hren(r));
+        if !self.lc_support_like(circle) {
+            return false;
+        }
+        w.split = true;
+        true
     }
 
     /// The cf list (+344) of `g` in `DCM2_g_node_data::all_connected` (0x5df9b0): for each cf node from the head, also
