@@ -197,30 +197,26 @@ impl<F: Application> System<F> {
     /// only a regenerated parametric ([`Self::a_regenerated_parametric`] with `false`) with the internal status 12 or
     /// 13 acts.
     ///
-    /// Such a node with a fixed state (+140) that is not 0 starts a walk at itself: `n_offsets` (0x76a1f0, the count
-    /// of the object +192) is 0 because the port has no offset geometry, and slot 48 (`DCM2_g_node::parent`,
-    /// 0x269a90) gives the split parent. With no parent the walk stops, and the node does not change. `gdb` measured
-    /// this path for each regenerated spline of `b3_comsol_spline` and `x2_comsol_spline` (the status 13 and the fixed
-    /// state 2).
+    /// Such a node with the fixed state 0 (+140) gets slot 29 `set_status(12)` (0xb46d6d), for the status 12 and for
+    /// the status 13. Each other such node starts a walk at itself: `n_offsets` (0x76a1f0, the count of the object
+    /// +192) is 0 because the port has no offset geometry, and slot 48 (`DCM2_g_node::parent`, 0x269a90) gives the
+    /// split parent. With no parent the walk stops, and the node does not change. `gdb` measured this path for each
+    /// regenerated spline of `b3_comsol_spline` and `x2_comsol_spline` (the status 13 and the fixed state 2). The
+    /// status 12 takes the same path (0xb46d53, not measured).
     ///
     /// # Panics
     ///
-    /// For a regenerated parametric with the status 12 (not measured, 0xb46d53), with the fixed state 0 (slot 29 with
-    /// the status 12, 0xb46d6d), and with a split parent (the copy of the status and of +508 to the parent, 0xb46d98):
+    /// For a regenerated parametric with a split parent (the copy of the status and of +508 to the parent, 0xb46d98):
     /// task B.3.
-    pub fn set_dependent_statuses(&self, list: Id<NodeList<GNode>>) {
+    pub fn set_dependent_statuses(&mut self, list: Id<NodeList<GNode>>) {
         for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
             if !self.a_regenerated_parametric(g, false) || !matches!(self.g_status(g), 12 | 13) {
                 continue;
             }
-            assert!(
-                self.g_status(g) == 13,
-                "set_dependent_statuses (0xb46d53) of a regenerated parametric with the status 12 comes with task B.3"
-            );
-            assert!(
-                self.g_nodes[g].fixed != FixedState::FIXED,
-                "set_dependent_statuses (0xb46d6d) of a fixed regenerated parametric comes with task B.3"
-            );
+            if self.g_nodes[g].fixed == FixedState::FIXED {
+                self.set_g_status(g, 12);
+                continue;
+            }
             assert!(
                 self.split_original(g) == g,
                 "set_dependent_statuses (0xb46d98) of a regenerated parametric with a split parent comes with task B.3"
@@ -416,6 +412,19 @@ mod tests {
         assert_eq!((s.g_status(g), s.g_nodes[g].underdefined), (UNDER_DEF, 0x2000));
         let after: Vec<_> = points.iter().map(|&cp| s.g_status(cp)).collect();
         assert_eq!(before, after);
+    }
+
+    #[test]
+    fn set_dependent_statuses_of_a_spline_with_the_status_12_and_no_parent_changes_nothing() {
+        let (mut s, p, g, _) = processed(3);
+        s.set_node_status(g, 12);
+        s.set_dependent_statuses(s.partitions[p].unknown);
+        assert_eq!(s.g_status(g), 12);
+        // A fixed plain spline is not a regenerated parametric, thus it does not act.
+        s.g_nodes[g].fixed = FixedState::FIXED;
+        s.set_node_status(g, UNDER_DEF);
+        s.set_dependent_statuses(s.partitions[p].unknown);
+        assert_eq!(s.g_status(g), UNDER_DEF);
     }
 
     #[test]
