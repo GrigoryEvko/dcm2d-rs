@@ -62,17 +62,14 @@ const SUB_CLASS_COUNTS: [usize; 28] = [
 ///   state 3 (the constructor 0x303b50 writes +32 = 3), and the port keeps the state 0. Refer to
 ///   [`System::merge_internal_freedom_list`] and [`System::prune_internal_freedom_list`] for the two readers of the
 ///   state.
-/// - `merge_point_dependent_classes` (0x27ff60) of slot 210 with the first argument `true`: no hit in `k3b_centre_order`
-///   and `k3b_point_at_fixed_centre`.
 /// - `DCM2_geo_2d::identical` of `DCM2_constrained_geometry::can_be_merged` (0x3033e0): no hit in the eight recorded
 ///   scenarios and eleven generated models, with the eight COMSOL models with a difference.
 /// - `DCM2_geometry::make_equivalent` of `transform_to_coincide` (0x591c80): no hit in `cad_3736_30`. The port has the
 ///   move of the points, the directions, the lines, the circles, and the ellipses. The mark stays for the other paths
 ///   of the move ([`super::merge::MAKE_EQUIVALENT_MARK`]).
-pub(crate) const DEFERRED_MARKS: [&str; 5] = [
+pub(crate) const DEFERRED_MARKS: [&str; 4] = [
     "the type classes of the geometry type 17 (",
     "the measured value (DCM2_geometry::measured_internal_freedom, 0x5b0470)",
-    "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true",
     super::merge::IDENTICAL_GEOMETRIES_MARK,
     super::merge::MAKE_EQUIVALENT_MARK,
 ];
@@ -712,8 +709,9 @@ impl<F: Application> System<F> {
     }
 
     /// [`Self::update_type_classes_of_plain_d`] with the first argument `a1` of 0x2802a0. With `a1`, an equivalence
-    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370):
-    /// the port marks the tables at that point. An equal radius with `a1` calls
+    /// of the component 512 or 520 calls `merge_point_dependent_classes` (0x27ff60, decompiled lines 310 and 370) of
+    /// the class of the first end (slot 334) after the merge. For 512 that is
+    /// [`Self::merge_point_dependent_classes`]. The component 520 marks the tables. An equal radius with `a1` calls
     /// `merge_internal_freedom_dependent_classes` (line 153). O(b·(m + b)) for b items and m members.
     pub fn update_type_classes_of_plain_d_with(&mut self, p: Id<Partition>, d: Id<DNode>, a1: bool) {
         if self.d_nodes[d].flags & D_DRAG_CONSTRUCTION != 0 || self.has_third_gnode(d) || !self.modify_type_classes(p) {
@@ -790,11 +788,12 @@ impl<F: Application> System<F> {
         }
         self.merge_type_classes(p, g1, c1, g2, tt);
         match c1.0 {
-            512 if a1 => self.mark_type_classes_unported(
-                p,
-                tt,
-                "merge_point_dependent_classes (0x27ff60) of slot 210 with the first argument true (task B.5, part u)",
-            ),
+            // The decompiled line 312: slot 334 of the first end for 512 after the merge.
+            512 if a1 => {
+                if let Some(class) = self.type_classes.type_class_unchecked(g1, c1, tt) {
+                    self.merge_point_dependent_classes(p, class, tt);
+                }
+            }
             1 | 512 | 1024 => {}
             1025 => self.merge_type_classes(p, g1, GComp::DIRECTION, g2, tt),
             other => self.mark_type_classes_unported(
@@ -1352,7 +1351,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn slot_210_of_a_new_d_node_marks_the_cases_of_its_first_argument() {
+    fn slot_210_of_a_new_d_node_merges_the_dependent_classes_of_its_first_argument() {
         let ((mut s, _, _, d), distance, _) = with_the_d_node_of_the_point_7();
         let main = s.main;
         let items = s.type_classes.items.iter().count();
@@ -1361,9 +1360,11 @@ pub(crate) mod tests {
         assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
         s.d_nodes[distance].kind = crate::model::kinds::ConstraintKind(6);
         s.update_type_classes_of_new_d(main, distance);
-        let marks = s.type_classes.marks(main, 0).to_vec();
-        assert_eq!(marks.len(), 1, "{marks:?}");
-        assert!(marks[0].contains("0x27ff60"), "the first argument: {marks:?}");
+        let [h1, h2] = s.d_nodes[distance].bonds;
+        let (g1, g2) = (s.bonds[h1].g_node, s.bonds[h2].g_node);
+        let class = |g| s.type_classes.type_class_unchecked(g, GComp::POSITION, 0);
+        assert_eq!(class(g1), class(g2), "the COINCIDENT merges the two position classes");
+        assert_eq!(s.type_classes.marks(main, 0), [] as [String; 0]);
         let star = s.equal_relative_transforms[&d[0]].star.expect("the star of (1, 2)");
         let star_d = s.g_nodes[star]
             .star
@@ -1392,7 +1393,7 @@ pub(crate) mod tests {
             s.mark_type_classes_unported(main, 0, "a case of the test");
         }));
         assert_eq!(text(other), "the make of the type classes stops at a case of the test");
-        let deferred = format!("{} of the test", super::DEFERRED_MARKS[3]);
+        let deferred = format!("{} of the test", super::DEFERRED_MARKS[2]);
         s.mark_type_classes_unported(main, 0, deferred.clone());
         assert_eq!(s.type_classes.marks(main, 0), std::slice::from_ref(&deferred));
         let alignment = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {

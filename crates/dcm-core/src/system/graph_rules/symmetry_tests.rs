@@ -78,9 +78,21 @@ impl<F: Application> System<F> {
     /// walk of `is_centre_on_line` with a new flag, and the patterns (the types 16 and 17) give the `default` case,
     /// `false`.
     pub(crate) fn self_symmetric(&self, g: Id<GNode>, axis: Id<GNode>) -> bool {
+        self.self_symmetric_with(g, axis, true)
+    }
+
+    /// `DCM2_g_node::self_symmetric(axis, all_bonds, null)` (slot 261, 0x270be0, then 0xade9f0) of `g`: refer to
+    /// [`Self::self_symmetric`]. With `all_bonds` `false`, the walk of `is_centre_on_line` (0xade060) reads the bonds of
+    /// each node from the head up to the first passive bond (h +52 is 1), and the recursion has the same argument.
+    /// O(b) in the bonds of the walk.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::self_symmetric`].
+    pub(crate) fn self_symmetric_with(&self, g: Id<GNode>, axis: Id<GNode>, all_bonds: bool) -> bool {
         match self.geometry(g).kind.0 {
-            0 => self.centre_on_line(g, axis),
-            2 | 12 => self.is_centre_on_line(g, axis, &mut HashSet::new()),
+            0 => self.centre_on_line(g, axis, all_bonds),
+            2 | 12 => self.is_centre_on_line(g, axis, all_bonds, &mut HashSet::new()),
             1 => self.line_self_symmetric(g, axis),
             16 | 17 => false,
             kind => panic!("self_symmetric (slot 261, 0xade9f0) of a g node of the type {kind} comes with task B.4"),
@@ -95,24 +107,27 @@ impl<F: Application> System<F> {
         self.perpendicular(g, axis) || (class > 0 && self.g_nodes[axis].identity_class == class)
     }
 
-    /// `DCM2_g_node::centre_on_line(line, true, null)` (0xade880) of the point `g`: the static `is_centre_on_line`
+    /// `DCM2_g_node::centre_on_line(line, all_bonds, null)` (0xade880) of the point `g`: the static `is_centre_on_line`
     /// (0xade060, [`Self::is_centre_on_line`]) with a new flag, which the function removes from the visited nodes at
     /// the end. O(n + b) for n nodes and b bonds of the walk.
     ///
     /// # Panics
     ///
     /// As [`Self::is_centre_on_line`].
-    pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>) -> bool {
+    pub(crate) fn centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, all_bonds: bool) -> bool {
         assert!(
             self.geometry(g).kind == GeometryKind::POINT,
             "is_centre_on_line (0xade060) of a node that is not a point comes with task B.4"
         );
-        self.is_centre_on_line(g, line, &mut HashSet::new())
+        self.is_centre_on_line(g, line, all_bonds, &mut HashSet::new())
     }
 
-    /// One node of the walk `is_centre_on_line(g, line, true, null, flag, stack)` (0xade060). A node in `visited`
+    /// One node of the walk `is_centre_on_line(g, line, all_bonds, null, flag, stack)` (0xade060). A node in `visited`
     /// gives 0. Else the node goes into `visited` (the flag and the stack of the original). O(n + b) for n nodes and b
     /// bonds of the walk.
+    ///
+    /// The steps that follow are for `all_bonds` `true`. With `false`, each walk of the bonds of a node stops at the
+    /// first passive bond (decompiled lines 161 and 267).
     ///
     /// 1. For a point (the type 0): the result is 1 if a COINCIDENT bond of the list (+168), passive bonds also, goes
     ///    to a node without the bit 0x8000 of +488 and with the identity class of `line` (more than 0). Then the
@@ -133,11 +148,20 @@ impl<F: Application> System<F> {
     ///
     /// For a node that is not a point, if `g` and `line` are fixed and the byte +19 is 0: the test of the centre
     /// (slot 169 of the geometry and `DCM2_line_intersects_point` at 0xade53b) comes with task B.4.
-    fn is_centre_on_line(&self, g: Id<GNode>, line: Id<GNode>, visited: &mut HashSet<Id<GNode>>) -> bool {
+    fn is_centre_on_line(
+        &self,
+        g: Id<GNode>,
+        line: Id<GNode>,
+        all_bonds: bool,
+        visited: &mut HashSet<Id<GNode>>,
+    ) -> bool {
         if !visited.insert(g) {
             return false;
         }
-        let bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        let mut bonds = nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds);
+        if !all_bonds && let Some(i) = bonds.iter().position(|&h| self.bonds[h].passive) {
+            bonds.truncate(i);
+        }
         if self.geometry(g).kind == GeometryKind::POINT {
             let class = self.g_nodes[line].identity_class;
             let on_line = bonds.iter().any(|&h| {
@@ -160,7 +184,7 @@ impl<F: Application> System<F> {
         }
         bonds.iter().any(|&h| {
             self.d_nodes[self.bonds[h].d_node].properties & CONCENTRIC_PROPERTY != 0
-                && self.is_centre_on_line(self.other_node(h), line, visited)
+                && self.is_centre_on_line(self.other_node(h), line, all_bonds, visited)
         })
     }
 
@@ -321,7 +345,7 @@ mod tests {
         let (mut s, g, ..) = symmetric_points();
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::CIRCLE;
         let mut visited = std::collections::HashSet::new();
-        let walk = s.is_centre_on_line(g[3], g[2], &mut visited);
+        let walk = s.is_centre_on_line(g[3], g[2], true, &mut visited);
         assert_eq!(s.self_symmetric(g[3], g[2]), walk);
         s.geometry_mut(g[3]).kind = crate::model::kinds::GeometryKind::LINEAR_PATTERN;
         assert!(!s.self_symmetric(g[3], g[2]));

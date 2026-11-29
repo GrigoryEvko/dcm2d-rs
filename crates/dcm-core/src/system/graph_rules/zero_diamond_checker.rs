@@ -15,7 +15,7 @@
 //! `effectively_distanced`, `symmetry_implies_pp_distance`, `midpoint_implies_pp_distance`, `distanced_from`, or
 //! `implied_non_zero_radius` occurs.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use dcm_frustum::app::Application;
 
@@ -49,12 +49,20 @@ enum Filter {
     Distance,
     /// `DCM2_pp_dist_no_equal_dist` (0x36e4d0): a DISTANCE that is not an internal equal dimension
     DistanceNoEqual,
+    /// `DCM2_pp_dimension_type<40>`: a SYMMETRY
+    Symmetry,
 }
 
 /// The state of one `DCM2_pp_distanced_checker` (constructor 0x3748b0).
 pub(super) struct Checker {
     /// The byte +1096: the global data counts DISTANCE constraints (+40 is more than 0)
     any_distances: bool,
+    /// The SYMMETRIC count of the global data (+52) is not 0
+    symmetric: bool,
+    /// The count of the midpoint stars of the global data (+92) is not 0
+    midstar_centres: bool,
+    /// The SYMMETRY stacks (+1136) of the identity classes, from the top
+    symmetry_stacks: HashMap<i32, Vec<Id<Bond>>>,
     /// The fixed sets (+1176) of the identity classes
     fixed_sets: HashMap<i32, Option<Id<GNode>>>,
     /// The results of `effectively_distanced_via_coi_lines` with no stack (the hash table +1080), by the smaller and
@@ -80,9 +88,12 @@ impl<F: Application> System<F> {
 
     /// A new `DCM2_pp_distanced_checker` (0x3748b0) for the global data of the partition of `g`. O(1).
     pub(super) fn new_checker(&self, g: Id<GNode>) -> Checker {
-        let p = self.partition_of(g);
+        let gd = &self.partitions[self.partition_of(g)].global_data;
         Checker {
-            any_distances: self.partitions[p].global_data.distances > 0,
+            any_distances: gd.distances > 0,
+            symmetric: gd.symmetric != 0,
+            midstar_centres: gd.midstar_centres != 0,
+            symmetry_stacks: HashMap::new(),
             fixed_sets: HashMap::new(),
             coi_lines: HashMap::new(),
         }
@@ -116,7 +127,7 @@ impl<F: Application> System<F> {
         if self.core_head(c, a1, a2) == 1 {
             return 1;
         }
-        self.implied_pp_distance(c, [a1, a2, a3, a4], stack)
+        self.implied_pp_distance(c, [a1, a2], [Some(a3), Some(a4)], stack)
     }
 
     /// Steps 1 and 2 of [`Self::implied_pp_min_dist_core`]: 1 if the fixed sets or `implied_pp_min_dist_test1` decide
@@ -141,37 +152,53 @@ impl<F: Application> System<F> {
         i32::from(c.any_distances && self.implied_pp_min_dist_test1(c, x, y) == 1)
     }
 
-    /// `DCM2_pp_distanced_checker::implied_pp_distance(a1, a2, a3, a4, stack)` (0x3775c0, with a new flag and a
-    /// stack of g nodes for 0x3768e0): the first test with a result that is not 0. O(b³).
+    /// `DCM2_pp_distanced_checker::implied_pp_distance(a1, a2, a3, a4, stack)` (0x3775c0): the flagged form
+    /// ([`Self::implied_pp_distance_flagged`]) with a new flag and a stack of g nodes. The destructor clears the flag.
+    /// O(b³) for each level of the SYMMETRY recursion.
+    fn implied_pp_distance(
+        &self,
+        c: &mut Checker,
+        nodes: [Id<GNode>; 2],
+        others: [Option<Id<GNode>>; 2],
+        stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        let mut flagged = HashSet::new();
+        self.implied_pp_distance_flagged(c, nodes, others, &mut flagged, stack)
+    }
+
+    /// `DCM2_pp_distanced_checker::implied_pp_distance(a1, a2, a3, a4, nodes, flag, stack)` (0x3768e0): the first test
+    /// with a result that is not 0. `a3` and `a4` can be null in the SYMMETRY recursion. O(b³) for each level of the
+    /// recursion.
     ///
     /// The tests: `radius_implies_pp_distance(a1, a2)`, `fixed_path_implies_pp_distance(a1, a2, a3, a4)`,
     /// `zero_diamond_misc_case_11(a1, a2)` (the result 1), `effectively_distanced_via_coi_lines(a1, a2)`,
     /// `fixed_path_implies_pp_distance(a2, a1, a3, a4)`, `radius_implies_pp_distance(a2, a1)`, then
-    /// `symmetry_implies_pp_distance` with the SYMMETRIC count of the global data (+52), `midpoint_implies_pp_distance`
-    /// of (`a1`, `a2`) and of (`a2`, `a1`) with the count of the midpoint stars (+92), and last
-    /// `pattern_implies_pp_distance(a1, a2)`.
+    /// [`Self::symmetry_implies_pp_distance`] with the SYMMETRIC count of the global data (+52),
+    /// `midpoint_implies_pp_distance` of (`a1`, `a2`) and of (`a2`, `a1`) with the count of the midpoint stars (+92),
+    /// and last `pattern_implies_pp_distance(a1, a2)`.
     ///
     /// # Panics
     ///
-    /// At `symmetry_implies_pp_distance` and `midpoint_implies_pp_distance`, and for the panics of the tests.
-    fn implied_pp_distance(
+    /// At `midpoint_implies_pp_distance`, and for the panics of the tests.
+    fn implied_pp_distance_flagged(
         &self,
         c: &mut Checker,
-        [a1, a2, a3, a4]: [Id<GNode>; 4],
-        stack: Option<&mut Vec<Id<Bond>>>,
+        [a1, a2]: [Id<GNode>; 2],
+        others: [Option<Id<GNode>>; 2],
+        flagged: &mut HashSet<Id<GNode>>,
+        mut stack: Option<&mut Vec<Id<Bond>>>,
     ) -> i32 {
-        let r = self.implied_pp_distance_head(c, [a1, a2, a3, a4], stack);
+        let r = self.implied_pp_distance_head(c, [a1, a2], others, stack.as_deref_mut());
         if r != 0 {
             return r;
         }
-        let gd = &self.partitions[self.partition_of(a1)].global_data;
-        if gd.symmetric != 0 {
-            not_ported(
-                "DCM2_pp_distanced_checker::symmetry_implies_pp_distance in implied_pp_distance",
-                0x37_75a0,
-            );
+        if c.symmetric {
+            let r = self.symmetry_implies_pp_distance(c, [a1, a2], others, flagged, stack);
+            if r != 0 {
+                return r;
+            }
         }
-        if gd.midstar_centres != 0 {
+        if c.midstar_centres {
             not_ported(
                 "DCM2_pp_distanced_checker::midpoint_implies_pp_distance in implied_pp_distance",
                 0x37_17e0,
@@ -180,19 +207,128 @@ impl<F: Application> System<F> {
         i32::from(self.pattern_implies_pp_distance(a1, a2))
     }
 
-    /// The first six tests of [`Self::implied_pp_distance`], up to the second radius test: the first result that is
-    /// not 0, else 0. O(b³).
+    /// `DCM2_pp_distanced_checker::symmetry_implies_pp_distance(a1, a2, a3, a4, nodes, flag, stack)` (0x376a40, the
+    /// part of 0x3775a0 after the test of the SYMMETRIC count). O(s²·r) for s SYMMETRY bonds and r the cost of the
+    /// recursion.
+    ///
+    /// 1. `a1`, `a2`, and their identicals get the flag (`set_flag_on_identicals`, 0x5efc50).
+    /// 2. S1 and S2 are the SYMMETRY stacks of `a1` and `a2` (`store_all_active<DCM2_pp_dimension_type<40>>`, the
+    ///    cache +1136 by identity class), each read from the top. With an axis A (slot 287) of a bond, a3' and a4' are
+    ///    the nodes symmetric to `a3` and `a4` about A (`symmetric_to(A, true, null, false, false)`,
+    ///    [`Self::symmetric_to_by_query`]), or null for a null node.
+    /// 3. Each bond h of S1 with the axis A and a star partner P with no flag: if `a2` is symmetric to itself about A
+    ///    (`self_symmetric(A, false, null)`, [`Self::self_symmetric_with`]), the recursion of (P, `a2`, a3', a4')
+    ///    gives 1 with h on the stack. Else each bond k of S2 whose axis has the identity class of A (more than 0) and
+    ///    whose star partner Q has no flag: the recursion of (P, Q, a3', a4') gives 1 with h, then k, on the stack.
+    /// 4. Each bond k of S2 with the axis A and a star partner Q with no flag: if `a1` is symmetric to itself about A,
+    ///    the recursion of (`a1`, Q, a3', a4') gives 1 with k on the stack.
+    /// 5. Else the result is 0.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of the recursion, of [`Self::self_symmetric_with`], and of [`Self::symmetric_to_by_query`].
+    fn symmetry_implies_pp_distance(
+        &self,
+        c: &mut Checker,
+        [a1, a2]: [Id<GNode>; 2],
+        [a3, a4]: [Option<Id<GNode>>; 2],
+        flagged: &mut HashSet<Id<GNode>>,
+        mut stack: Option<&mut Vec<Id<Bond>>>,
+    ) -> i32 {
+        self.flag_active_identicals(a1, flagged);
+        self.flag_active_identicals(a2, flagged);
+        let s1 = self.checker_symmetry_stack(c, a1);
+        let s2 = self.checker_symmetry_stack(c, a2);
+        let axis_of = |h: Id<Bond>| {
+            self.symmetry_axis(self.bonds[h].d_node)
+                .expect("a SYMMETRY d node has an axis (slot 287)")
+        };
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        let mirrored = |axis: Id<GNode>| {
+            [
+                a3.and_then(|g| self.symmetric_to_by_query(g, axis)),
+                a4.and_then(|g| self.symmetric_to_by_query(g, axis)),
+            ]
+        };
+        for &h in &s1 {
+            let axis = axis_of(h);
+            let p = self.star_partner(h);
+            if flagged.contains(&p) {
+                continue;
+            }
+            if self.self_symmetric_with(a2, axis, false) {
+                let others = mirrored(axis);
+                if self.implied_pp_distance_flagged(c, [p, a2], others, flagged, stack.as_deref_mut()) != 0 {
+                    if let Some(stack) = stack {
+                        stack.push(h);
+                    }
+                    return 1;
+                }
+                continue;
+            }
+            for &k in &s2 {
+                let k_class = class(axis_of(k));
+                if k_class <= 0 || class(axis) != k_class {
+                    continue;
+                }
+                let q = self.star_partner(k);
+                if flagged.contains(&q) {
+                    continue;
+                }
+                let others = mirrored(axis);
+                if self.implied_pp_distance_flagged(c, [p, q], others, flagged, stack.as_deref_mut()) != 0 {
+                    if let Some(stack) = stack {
+                        stack.push(h);
+                        stack.push(k);
+                    }
+                    return 1;
+                }
+            }
+        }
+        for &k in &s2 {
+            let axis = axis_of(k);
+            let q = self.star_partner(k);
+            if flagged.contains(&q) || !self.self_symmetric_with(a1, axis, false) {
+                continue;
+            }
+            let others = mirrored(axis);
+            if self.implied_pp_distance_flagged(c, [a1, q], others, flagged, stack.as_deref_mut()) != 0 {
+                if let Some(stack) = stack {
+                    stack.push(k);
+                }
+                return 1;
+            }
+        }
+        0
+    }
+
+    /// The SYMMETRY stack of `g` from the top, with the cache +1136 of the identity class (more than 0) of `g`. O(n +
+    /// b) for the first node of a class.
+    fn checker_symmetry_stack(&self, c: &mut Checker, g: Id<GNode>) -> Vec<Id<Bond>> {
+        let class = self.g_nodes[g].identity_class;
+        if class <= 0 {
+            return self.checker_stack(g, Filter::Symmetry);
+        }
+        c.symmetry_stacks
+            .entry(class)
+            .or_insert_with(|| self.checker_stack(g, Filter::Symmetry))
+            .clone()
+    }
+
+    /// The first six tests of [`Self::implied_pp_distance_flagged`], up to the second radius test: the first result
+    /// that is not 0, else 0. O(b³).
     fn implied_pp_distance_head(
         &self,
         c: &mut Checker,
-        [a1, a2, a3, a4]: [Id<GNode>; 4],
+        [a1, a2]: [Id<GNode>; 2],
+        others: [Option<Id<GNode>>; 2],
         mut stack: Option<&mut Vec<Id<Bond>>>,
     ) -> i32 {
         let r = self.radius_implies_pp_distance(a1, a2, stack.as_deref_mut());
         if r != 0 {
             return r;
         }
-        let r = self.fixed_path_implies_pp_distance(c, [a1, a2, a3, a4], stack.as_deref_mut());
+        let r = self.fixed_path_implies_pp_distance(c, [a1, a2], others, stack.as_deref_mut());
         if r != 0 {
             return r;
         }
@@ -203,7 +339,7 @@ impl<F: Application> System<F> {
         if r != 0 {
             return r;
         }
-        let r = self.fixed_path_implies_pp_distance(c, [a2, a1, a3, a4], stack.as_deref_mut());
+        let r = self.fixed_path_implies_pp_distance(c, [a2, a1], others, stack.as_deref_mut());
         if r != 0 {
             return r;
         }
@@ -236,6 +372,7 @@ impl<F: Application> System<F> {
                 Filter::CoincidentOrDistance => coincident || (distance && !self.an_internal_equal_dimension(d)),
                 Filter::Distance => distance,
                 Filter::DistanceNoEqual => distance && !self.an_internal_equal_dimension(d),
+                Filter::Symmetry => kind == ConstraintKind::SYMMETRY,
             };
             if taken && (class <= 0 || class != self.g_nodes[other].identity_class) {
                 stack.push(h);
@@ -325,7 +462,8 @@ impl<F: Application> System<F> {
     fn fixed_path_implies_pp_distance(
         &self,
         c: &mut Checker,
-        [a1, a2, a3, a4]: [Id<GNode>; 4],
+        [a1, a2]: [Id<GNode>; 2],
+        [a3, a4]: [Option<Id<GNode>>; 2],
         stack: Option<&mut Vec<Id<Bond>>>,
     ) -> i32 {
         let bonds = self.checker_stack(a1, Filter::CoincidentOrDistance);
@@ -346,7 +484,8 @@ impl<F: Application> System<F> {
             if self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT {
                 continue;
             }
-            if k > 0 && (k == class(a3) || k == class(a4)) {
+            // A null `a3` or `a4` of the SYMMETRY recursion is not compared (decompiled lines 215 thru 227).
+            if k > 0 && [a3, a4].into_iter().flatten().any(|x| k == class(x)) {
                 continue;
             }
             if let Some(fixed) = self.checker_fixed_set(c, n)
@@ -442,7 +581,7 @@ impl<F: Application> System<F> {
         let mut checker = self.new_checker(s);
         let c = &mut checker;
         if self.core_head(c, s, e) == 0 {
-            let _ = self.implied_pp_distance_head(c, [s, e, m1, m2], None);
+            let _ = self.implied_pp_distance_head(c, [s, e], [Some(m1), Some(m2)], None);
         }
     }
 
