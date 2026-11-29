@@ -326,14 +326,16 @@ mod tests {
         // Two reversals: the list keeps its order.
         assert_eq!(after, before);
         // The free nodes reach `resolvable`. In this model, the trial path goes through `full_pre_solve` (0x871240)
-        // to the outer solve `solve_constraints` (0x766e70), which stops after a failed solve. The cause is open
-        // (task N.7): the model of the oracle scenario gives the state 1 with no such step.
+        // to the outer solve `solve_constraints` (0x766e70). After a failed solve, the occurrence solve of the mode 1
+        // stops at `remove_overconstraining_equation` (0x765490) of its Newton loop. The cause is open (task N.7):
+        // the model of the oracle scenario gives the state 1 with no such step.
         let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.resolve_all_numerically(main, true)));
-        let text = stop
-            .expect_err("the outer solve after a failed solve is not ported")
-            .downcast_ref::<&str>()
-            .map(ToString::to_string)
+        let payload = stop.expect_err("the removal of a row in the occurrence solve is not ported");
+        let text = payload
+            .downcast_ref::<String>()
+            .cloned()
+            .or_else(|| payload.downcast_ref::<&str>().map(ToString::to_string))
             .unwrap_or_default();
-        assert!(text.contains("0x766e70"), "{text}");
+        assert!(text.contains("0x765490"), "{text}");
     }
 }
