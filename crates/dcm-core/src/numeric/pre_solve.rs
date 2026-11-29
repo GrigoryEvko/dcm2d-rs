@@ -17,7 +17,7 @@ use super::process::MatrixRow;
 use super::solve::RowRef;
 use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::nodes::VNode;
 
@@ -270,7 +270,9 @@ impl<F: Application> System<F> {
     ///
     /// - An r node (slot 24 is false): slot 736, `DCM2_r_node::measured_value` (0x93e1f0). For the radius (type 3)
     ///   of a circle, this is the transformed radius. For the MAJOR_RADIUS (10) and the MINOR_RADIUS (11) of an
-    ///   ellipse, it is the transformed radius of the ellipse.
+    ///   ellipse, it is the transformed radius of the ellipse. A PATTERN_VALUE (27) gives `pattern_sense ·
+    ///   pattern_value` of its pattern node (slot 96 is the integer +424 of a circular pattern, and 1 for a linear
+    ///   pattern), and the type 61 gives 1.0.
     /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0). A DISTANCE (type
     ///   0) that is not an offset (+296 bit 2) and not directed goes to `measure_undirected_distance` (0x40a310),
     ///   then to `DCM2_dm_distance` (0x395570) with no help point. An ANGLE (type 1) gives
@@ -295,6 +297,17 @@ impl<F: Application> System<F> {
                     (3, 2) => Some(self.circle_radius(g, true)),
                     (10, 3) => Some(self.ellipse_major_radius(g, true)),
                     (11, 3) => Some(self.ellipse_minor_radius(g, true)),
+                    // PATTERN_VALUE: `pattern_sense · pattern_value` of the pattern node (slot 135 of the g node,
+                    // the node itself), as `r_hit_measured_value` of the scalable search reads it.
+                    (27, pattern) => {
+                        let sense = if pattern == GeometryKind::CIRCULAR_PATTERN.0 {
+                            self.circular_sense(g)
+                        } else {
+                            1
+                        };
+                        Some(f64::from(sense) * self.pattern_value(g, true))
+                    }
+                    (61, _) => Some(1.0),
                     _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
                 }
             }

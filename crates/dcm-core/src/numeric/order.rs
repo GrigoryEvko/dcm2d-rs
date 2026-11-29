@@ -26,16 +26,12 @@ use dcm_frustum::app::Application;
 
 use super::equivalence::a_concentric_type;
 use super::subdiagram::Subdiagram;
-use crate::model::kinds::GeometryKind;
+use crate::measure::geometries::gm_distance_to_point;
 use crate::system::System;
 use crate::system::prepare::minsd;
-use crate::system::star::gm_distance_to_point;
 
 /// The type bits of a set (0x4000380): the loops of `re_order_nodes` walk the members of a set (slot 26).
 const SET_TYPE_BITS: u32 = 0x0400_0380;
-
-/// The geometry types that the circle loop of `re_order_nodes` reads: a circle (2), an ellipse (3), and the type 12.
-const CIRCLE_LOOP_TYPES: [i32; 3] = [2, 3, 12];
 
 /// Interchange the node pointers (+128) of the g records `a` and `b`, as `re_order_nodes` (0xaa94b0) does to move a
 /// member. The other fields of the two records stay. O(1).
@@ -51,9 +47,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each branch that the scenarios do not reach (task N.3): a set member, a concentric member that is not a
-    /// point, a member of the circle loop, and a call before `estimate_size`. The angular loop is
-    /// [`Self::re_order_angular`].
+    /// For a set member (task N.3), for a concentric ellipse (`DCM2_ellipse_distance_to_point`, task B.3), and for a
+    /// call before `estimate_size`. The angular loop is [`Self::re_order_angular`].
     pub fn re_order_nodes(&self, s: &mut Subdiagram) {
         let fixed = s.fixed.len();
         if fixed == 0 && s.g.len() > 1 {
@@ -83,8 +78,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric member that is not a point,
-    /// and if the subdiagram has no size.
+    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric ellipse (the panic of
+    /// [`gm_distance_to_point`]), and if the subdiagram has no size.
     fn re_order_concentric(&self, s: &mut Subdiagram) {
         let centre = s
             .size
@@ -102,11 +97,6 @@ impl<F: Application> System<F> {
                 );
                 continue;
             }
-            assert!(
-                geometry.kind == GeometryKind::POINT,
-                "DCM2_gm_distance_to_point (0x5c2ec0) of the type {} in re_order_nodes (0xaa94b0) comes with task N.3",
-                geometry.kind.0
-            );
             let d = gm_distance_to_point(centre, &self.bond_geometry(r.node), &view);
             if best > d {
                 index = Some(i);
@@ -119,31 +109,39 @@ impl<F: Application> System<F> {
     }
 
     /// The third loop of `re_order_nodes` (0xaa9780 to 0xaa98b6): the circle with the smallest radius goes to the
-    /// record 2. O(n) in the members.
+    /// record 2. O(n) in the members and their bonds.
     ///
     /// The best value starts at the model size, and the index at 0. A member of the type 2 or 12 gives slot 54 (the
-    /// radius) if one of its bonds (the list +168, with the count +16) is not `to_circle_centre` (0x61dce0). A member
-    /// of the type 3 gives slot 57. If the best value is more than the value (`cmovbe` keeps the index), the index
-    /// becomes the member, and the best value becomes `minsd(value, best)`. If the index is more than 2, the node
-    /// pointers of the record 2 and the record of the index change places. Thus a subdiagram with no member of these
-    /// types keeps its order.
-    ///
-    /// # Panics
-    ///
-    /// For a member of the types 2, 3, and 12 with a bond: the value comes with task N.3. A circle with no bond gives
-    /// no value and keeps the index (the local subdiagram of `e2_equation_g_node`).
-    fn re_order_circles(&self, s: &Subdiagram) {
-        for r in &s.g {
+    /// radius, `true`) if one of its active bonds (the first +16 bonds of the list +168, [`Self::active_bonds`]) is
+    /// not `to_circle_centre` (0x61dce0).
+    /// A member of the type 3 gives slot 57 (the major radius, `true`). If the best value is more than the value
+    /// (`comisd` with `cmovbe`: a NaN keeps the index), the index becomes the member, and the best value becomes
+    /// `minsd(value, best)`. If the index is more than 2, the node pointers of the record 2 and the record of the
+    /// index change places. Thus a subdiagram with no member of these types keeps its order.
+    fn re_order_circles(&self, s: &mut Subdiagram) {
+        let view = self.bond_globals().view;
+        let mut best = self.re_order_start();
+        let mut index = 0usize;
+        for (i, r) in s.g.iter().enumerate() {
             let kind = self.geometry(r.node).kind.0;
-            let no_bond =
-                crate::model::list::nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[r.node].bonds).is_empty();
-            if kind != 3 && no_bond {
-                continue;
+            let value = match kind {
+                2 | 12 => {
+                    let radius = self.bond_geometry(r.node).radius(&view);
+                    if self.active_bonds(r.node).into_iter().all(|h| self.to_circle_centre(h)) {
+                        continue;
+                    }
+                    radius
+                }
+                3 => self.bond_geometry(r.node).ellipse_major_radius(&view, true),
+                _ => continue,
+            };
+            if best > value {
+                index = i;
             }
-            assert!(
-                !CIRCLE_LOOP_TYPES.contains(&kind),
-                "the circle loop of re_order_nodes (0xaa94b0) with a member of the type {kind} comes with task N.3"
-            );
+            best = minsd(value, best);
+        }
+        if index > 2 {
+            swap_nodes(s, 2, index);
         }
     }
 }
@@ -290,24 +288,76 @@ pub(crate) mod tests {
         assert_eq!(sub, before);
     }
 
+    /// With one fixed neighbour, the circle loop reads the two tangent circles, but an index of 2 or less moves no
+    /// node.
     #[test]
-    #[should_panic(
-        expected = "the circle loop of re_order_nodes (0xaa94b0) with a member of the type 2 comes with task N.3"
-    )]
-    fn a_circle_with_one_fixed_neighbour_stops() {
+    fn two_circles_with_one_fixed_neighbour_keep_the_order() {
         let (s, [_, c2, ..], _, _) = tangent_circles();
         let mut sub = subdiagram(&s, c2);
         sub.fixed.truncate(1);
+        let before = sub.clone();
         s.re_order_nodes(&mut sub);
+        assert_eq!(sub, before);
     }
 
+    /// With no fixed neighbour, the concentric loop gives each circle the distance `||centre − c| − r|`. The circle
+    /// with the smaller distance goes to the record 0.
     #[test]
-    #[should_panic(expected = "DCM2_gm_distance_to_point (0x5c2ec0) of the type 2 in re_order_nodes (0xaa94b0)")]
-    fn a_concentric_circle_with_no_fixed_neighbour_stops() {
-        let (s, [_, c2, ..], _, _) = tangent_circles();
+    fn the_circle_nearest_to_the_centre_goes_to_the_record_0() {
+        let (s, [_, c2, c3, _], _, _) = tangent_circles();
         let mut sub = subdiagram(&s, c2);
         sub.fixed.clear();
+        let centre = sub.size.expect("a size").centre;
+        let view = s.bond_globals().view;
+        let distance = |g| gm_distance_to_point(centre, &s.bond_geometry(g), &view);
+        let nearest = if distance(c3) < distance(c2) { c3 } else { c2 };
         s.re_order_nodes(&mut sub);
+        assert_eq!(sub.g.len(), 2);
+        assert_eq!(sub.g[0].node, nearest);
+        assert_ne!(sub.g[1].node, nearest);
+    }
+
+    /// Four free circles in a chain of tangents, each also tangent to the fixed line. The circle loop gives the
+    /// circle with the smallest radius to the record 2, if its record is after the record 2.
+    #[test]
+    fn the_smallest_circle_goes_to_the_record_2() {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (2, Shape::Circle([0.0, 3.0], 3.0)),
+            (3, Shape::Circle([5.0, 2.0], 2.0)),
+            (4, Shape::Circle([8.0, 1.0], 1.0)),
+            (5, Shape::Circle([9.5, 0.5], 0.5)),
+        ]);
+        let pairs = [(2, 1), (3, 1), (4, 1), (5, 1), (2, 3), (3, 4), (4, 5)];
+        app.dimensions
+            .extend((0..pairs.len()).map(|k| (10 + k, (DType::Tangent, 0.0))));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<Id<GNode>> = (1..=5)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        for (k, &(g1, g2)) in pairs.iter().enumerate() {
+            s.add_d(AppPtr::from_addr(10 + k), g[g1 - 1], g[g2 - 1])
+                .expect("a dimension");
+        }
+        s.fix(g[0]);
+        let main = s.main;
+        assert!(s.evaluate_prepare(main, 1, &[]));
+        // The seed is the first visit of the walk, thus it is the last record.
+        let mut sub = subdiagram(&s, g[4]);
+        assert_eq!((sub.g.len(), sub.fixed.len()), (4, 1));
+        let k = sub
+            .g
+            .iter()
+            .position(|r| r.node == g[4])
+            .expect("the smallest circle is a member");
+        assert_eq!(k, 3, "the walk puts the smallest circle in the last record");
+        let before: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
+        s.re_order_nodes(&mut sub);
+        let mut expected = before;
+        expected.swap(2, k);
+        let after: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
+        assert_eq!(after, expected);
     }
 
     #[test]
