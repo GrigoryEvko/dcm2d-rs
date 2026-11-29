@@ -22,6 +22,7 @@ use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::status::TStatus;
 use crate::model::transform::Transform2d;
 use crate::system::System;
+use crate::system::dynamic_root::{LOOP_PARAMETRIC_REVERSAL, dimension_root_changed};
 use crate::system::nodes::{Bond, GNode};
 
 /// The option "strict chirality" (`DCM_OP_CHIRALITY_STRICT`): `DCM2_circle_centre_radius` reads it.
@@ -276,12 +277,16 @@ impl<F: Application> System<F> {
     /// 1. [`t_c_cp_1d`] writes T into an identity transform. `FAILED` gives `FAILED`.
     /// 2. `DCM2_gm_transform(T, circle)` moves the circle of the node. The bond then reads the moved circle.
     /// 3. [`measures_ok`]`(b, true)`: `false` gives `FAILED`.
-    /// 4. The option "strict chirality" (10150) tests the root of a TANGENT or a DISTANCE. Else the result is `EXACT`.
+    /// 4. With the option "strict chirality" (10150), for a DISTANCE (0) or a TANGENT (7) (the type +92):
+    ///    [`dimension_root_changed`]`(g1, g2, dd, 1)` of the bond geometries, with g1 the geometry that moves (+0) and
+    ///    g2 the fixed partner (+8) if the order byte (+40) is set, else the reverse. A changed root that slot 30 of the
+    ///    dimension data (`root_changed_due_to_loop_parametric_edge_reversal`, 0x81fd80) does not explain gives
+    ///    `FAILED`.
+    /// 5. Else the result of step 1 (`EXACT`).
     ///
     /// # Panics
     ///
-    /// With the option 10150 for a DISTANCE (0) or a TANGENT (7): `DCM2_dimension_root_changed` and slot 30 of the
-    /// dimension data come with task G.7. Also for the panics of [`t_c_cp_1d`] and [`measures_ok`].
+    /// For the panics of [`t_c_cp_1d`], [`measures_ok`], and [`dimension_root_changed`].
     pub(super) fn circle_centre_radius(
         &mut self,
         centre: Id<GNode>,
@@ -303,11 +308,19 @@ impl<F: Application> System<F> {
             return TStatus::Failed;
         }
         if self.globals.options.flag(CHIRALITY_STRICT) && matches!(b.kind.0, 0 | 7) {
-            not_ported(
-                "the strict chirality (option 10150) of DCM2_circle_centre_radius",
-                0x2e_4505,
-                "G.7",
-            );
+            let moving = b
+                .moving
+                .expect("the bond of DCM2_circle_centre_radius has the moved circle (+0)");
+            let fixed = b
+                .fixed
+                .expect("the bond of DCM2_circle_centre_radius has a fixed partner (+8)");
+            let (g1, g2) = if b.order { (moving, fixed) } else { (fixed, moving) };
+            let data = b
+                .dimension
+                .expect("the bond of DCM2_circle_centre_radius has its dimension data (+16)");
+            if dimension_root_changed(&g1, &g2, &data, 1, self.bond_globals()) && !LOOP_PARAMETRIC_REVERSAL {
+                return TStatus::Failed;
+            }
         }
         r
     }

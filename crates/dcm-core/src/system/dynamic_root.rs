@@ -378,7 +378,7 @@ pub fn dimension_root_changed(
 /// `DCM2_dimension_data::root_changed_due_to_loop_parametric_edge_reversal()` (dd slot 30, 0x81fd80): the XOR of
 /// the answers of the two dimension ends (0x80d990). An end without a help parameter (+24), or with a geometry that
 /// is not a PGM loop parametric, gives `false`. The port has no help parameter, thus the result is `false`.
-const LOOP_PARAMETRIC_REVERSAL: bool = false;
+pub(crate) const LOOP_PARAMETRIC_REVERSAL: bool = false;
 
 /// `DCM2_centres_have_swapped(g1, g2, dd, root)` (0x43a820). O(1) plus [`dimension_root_changed`].
 ///
