@@ -9,13 +9,20 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
 use crate::system::edit::status_slot;
-use crate::system::nodes::{DNode, FixedState, GNode, VNode};
+use crate::system::nodes::{DNode, GNode, VNode};
 
 /// The internal status 2 of a node (`DCM2_s_node::status`): `not_resolvable` stops at a member or a v record with it.
 const STATUS_2: i32 = 2;
 
-/// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. The other value is 215.
+/// The smaller value of `get_large_system_n_dof_threshold` (0x75f950): 210. The other value is
+/// [`LARGE_SYSTEM_N_DOF_THRESHOLD_17803`].
 const LARGE_SYSTEM_N_DOF_THRESHOLD: i32 = 210;
+
+/// The value of `get_large_system_n_dof_threshold` (0x75f950) with option 17803 on and without "use best code".
+const LARGE_SYSTEM_N_DOF_THRESHOLD_17803: i32 = 215;
+
+/// The key of option 17803, which `get_large_system_n_dof_threshold` (0x75f950) reads (slot 96 of the option).
+const OPTION_17803: i32 = 17_803;
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY_BITS: u32 = 0x0A70_3800;
@@ -46,6 +53,17 @@ const TYPE_12: GeometryKind = GeometryKind(12);
 const AUTODIM_V56: i32 = 10_240;
 
 impl<F: Application> System<F> {
+    /// `DCM2_subdiagram::get_large_system_n_dof_threshold()` (0x75f950): 210 with "use best code" (manager globals
+    /// +19) or with option 17803 off, else 215. O(1).
+    #[must_use]
+    pub fn large_system_n_dof_threshold(&self) -> i32 {
+        if !self.globals.use_best_code && self.globals.options.flag(OPTION_17803) {
+            LARGE_SYSTEM_N_DOF_THRESHOLD_17803
+        } else {
+            LARGE_SYSTEM_N_DOF_THRESHOLD
+        }
+    }
+
     /// The internal status of a d node: `DCM2_s_node::status` (0x9d6f90) in the present state.
     fn v_status(&self, d: Id<DNode>) -> i32 {
         self.d_nodes[d].s_status[status_slot(self.globals.apply_state.0)]
@@ -129,11 +147,9 @@ impl<F: Application> System<F> {
         if s.g.iter().any(|r| self.numerically_singular(r.node, s)) {
             s.numerically_singular = true;
         }
-        // Slot 1960 (`jiggle_for_subdiagram(i)`, 0x5919a0) of each frozen fixed neighbour.
-        assert!(
-            s.fixed.iter().all(|r| self.g_nodes[r.node].fixed != FixedState::FROZEN),
-            "jiggle_for_subdiagram of a frozen neighbour (resolvable, 0xaca400) is not in the slice"
-        );
+        // Slot 1960 (`jiggle_for_subdiagram(i)`) of each frozen fixed neighbour (+140 = 1). The base function
+        // (0x5919a0) is empty. Only `DCM2_scalar_value_g_node` (0x9531b0) and `DCM2_vec_2d_value_g_node` (0xb80d20)
+        // override the slot, and the port has no such node. Thus the loop changes nothing.
         s.state = 0;
         self.move_help_points(s, true);
         let always = self.always_solve(s);
@@ -174,12 +190,15 @@ impl<F: Application> System<F> {
                 "LABEL_96 of resolvable (0xaca400) after renormalised_angle_loop is not in the slice"
             );
         }
-        // LABEL_75: with n < m, n above `get_large_system_n_dof_threshold` (0x75f950: 210, or 215 with option
-        // 17803 and without "use best code") ends the test. A smaller n continues for the two values.
-        assert!(
-            s.n >= s.m || s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
-            "get_large_system_n_dof_threshold (resolvable, 0xaca400) with option 17803 comes with task N.3"
-        );
+        // LABEL_75: with n < m, n above `get_large_system_n_dof_threshold` goes to LABEL_55, then LABEL_56 with
+        // v21 = 1.
+        if s.n < s.m && s.n > self.large_system_n_dof_threshold() {
+            assert!(
+                !s.g.is_empty(),
+                "LABEL_87 of resolvable (0xaca400) without members is not in the slice"
+            );
+            return self.resolvable_end(s);
+        }
         assert!(
             !self.quick_resolvable(s),
             "the end of resolvable (0xaca400) after quick_resolvable comes with task N.3"
@@ -210,7 +229,7 @@ impl<F: Application> System<F> {
             "tidy_up_for_abort (resolvable, 0xaca400) is not in the slice"
         );
         if rank.rank + rank.count != s.m {
-            return self.resolvable_after_solve(s, params, rank);
+            return self.resolvable_after_solve(s, params, rank, executed, estimate);
         }
         assert!(
             !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
@@ -243,7 +262,15 @@ impl<F: Application> System<F> {
     ///    set, a result `true` of [`Self::store_part_od_set`] gives the state 2, and without the parameter byte 3
     ///    the end goes to LABEL_122 and [`Self::resolvable_end`].
     /// 4. LABEL_118: the state is 0, thus LABEL_119. Without the parameter byte 3, LABEL_120 and LABEL_121:
-    ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`].
+    ///    [`Self::check_derivatives`], then LABEL_122 and [`Self::resolvable_end`]. A result v other than 0, 2, and 3
+    ///    also goes to LABEL_118.
+    /// 5. For v = 2: if n is not more than `get_large_system_n_dof_threshold` (210), or the pre-solve executed (v50),
+    ///    `matrix_rank(null, &estimate, null, false, 0)` gives the estimate of the solved rows. Else the estimate of
+    ///    the first `matrix_rank` stays. Then LABEL_147: `estimate` gets it, and LABEL_149.
+    /// 6. For v = 3: `estimate` gets 0.0. The g2 byte +104 and the partition object +3280 set the parameter byte 3.
+    ///    The two are clear in the port. Then LABEL_149.
+    /// 7. LABEL_149: the state is 1, and [`Self::calculate_if_internally_well_defined`] (LABEL_150). Without the
+    ///    parameter byte 3, LABEL_120 and LABEL_121: [`Self::check_derivatives`], then [`Self::resolvable_end`].
     ///
     /// The calls 2 and 3 of `o4_tangent_circles` take this path with v = 0. The count k is 0 in the call 2 and 1
     /// in the call 3 ([`Self::subdiagram_n_independent`], measured with `gdb`). In the call 3, `store_part_od_set`
@@ -258,13 +285,15 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the results 2 and 3 of the solve, for the abort, for the panics of `store_part_od_set`, and for the
-    /// parameter byte 3 (`start_point_singularity_analysis`, LABEL_137).
+    /// For the abort, for the panics of `store_part_od_set`, and for the parameter byte 3
+    /// (`start_point_singularity_analysis`, LABEL_137).
     pub fn resolvable_after_solve(
         &mut self,
         s: &mut Subdiagram,
         params: &SubResolvabilityParameters,
         rank: dcm_matrix::MatrixRank,
+        executed: bool,
+        estimate: Option<&mut f64>,
     ) -> i32 {
         let solved = if s.m == 1 {
             0
@@ -277,10 +306,40 @@ impl<F: Application> System<F> {
             !self.user_abort(false),
             "tidy_up_for_abort after the solve (resolvable, 0xaca400) is not in the slice"
         );
-        assert!(
-            solved == 0,
-            "the result {solved} of solve_constraints (resolvable, 0xaca400) is not in the slice"
-        );
+        if solved == 2 || solved == 3 {
+            let value = if solved == 3 {
+                0.0
+            } else if s.n <= self.large_system_n_dof_threshold() || executed {
+                self.prepare_nl_derivatives(s);
+                let again = self.subdiagram_matrix_rank(s, false, 0);
+                s.nl_derivatives = None;
+                again.estimate
+            } else {
+                rank.estimate
+            };
+            if let Some(estimate) = estimate {
+                *estimate = value;
+            }
+            // LABEL_149 and LABEL_150.
+            s.state = 1;
+            self.calculate_if_internally_well_defined(s);
+            assert!(
+                !params.0[3],
+                "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
+            );
+            // LABEL_120: the state is not 2, thus LABEL_121.
+            self.check_derivatives(s);
+            return self.resolvable_end(s);
+        }
+        if solved != 0 {
+            // LABEL_118: the state is 0, thus LABEL_119.
+            assert!(
+                !params.0[3],
+                "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
+            );
+            self.check_derivatives(s);
+            return self.resolvable_end(s);
+        }
         self.prepare_nl_derivatives(s);
         let independent = self.subdiagram_n_independent(s);
         s.nl_derivatives = None;
