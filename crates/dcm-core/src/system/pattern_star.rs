@@ -212,6 +212,39 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// `DCM2_rigid_star_node::prune_non_angle_component()` (0x931de0) of the rigid star `star`, which slot 269 of its
+    /// star d nodes (`DCM2_rigid_star_d_node::prune_non_angle_component`, 0x9cb690) calls. The result is `true` if the
+    /// centre component goes, or if gact has no centre rows. O(1).
+    ///
+    /// The type of gact (an unsigned compare) gives the rows: 2 for an ellipse, 1 for a point, a line, a circle, and a
+    /// fixed radius circle (the types 0 thru 2 and 12). Each other type gives `true` with no change. The component
+    /// +552 goes from 3 to 2. With the component 1, `prune_whole(PRUNED)` (slot 367) follows. With another component,
+    /// the result is `false`. Then the rows (+248) of the three star d nodes decrease, and the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// If `star` is not a rigid star, and for the component 1 (`prune_whole`): task B.4.
+    pub fn prune_rigid_star_non_angle_component(&mut self, star: Id<GNode>) -> bool {
+        let rows = match u32::try_from(self.geometry(self.gact_node(star)).kind.0).unwrap_or(u32::MAX) {
+            3 => 2,
+            0..=2 | 12 => 1,
+            _ => return true,
+        };
+        let data = self.g_nodes[star]
+            .rigid_star
+            .as_mut()
+            .expect("prune_non_angle_component (0x931de0) of a rigid star");
+        match data.component {
+            3 => data.component = 2,
+            1 => panic!("prune_whole (slot 367) of prune_non_angle_component (0x931de0) comes with task B.4"),
+            _ => return false,
+        }
+        for d in self.star_d_nodes(star) {
+            self.d_nodes[d].rows -= rows;
+        }
+        true
+    }
+
     /// `DCM2_h_node::pattern_node()` (0x61ddd0) of the bond `h`: `None` if the d node of `h` is not of the type 42.
     /// Else the g node of `h` if it is a pattern node (the types 16 and 17), or the pattern node of the star at the
     /// other end: slot 134 of the star (`pattern_star`, 0x7a5a50, the star itself), its star d node +544, and the g

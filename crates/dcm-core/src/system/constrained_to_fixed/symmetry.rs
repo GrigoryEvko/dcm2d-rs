@@ -713,36 +713,11 @@ impl<F: Application> System<F> {
     }
 
     /// Slot 269 of a rigid star d node (`DCM2_rigid_star_d_node::prune_non_angle_component`, 0x9cb690):
-    /// `DCM2_rigid_star_node::prune_non_angle_component()` (0x931de0) of its star. O(1).
-    ///
-    /// The type of gact (an unsigned compare) gives the rows: 2 for an ellipse, 1 for a point, a line, a circle, and a
-    /// fixed radius circle (the types 0 thru 2 and 12). Each other type gives `true` with no change. The component
-    /// +552 goes from 3 to 2. With the component 1, `prune_whole(PRUNED)` (slot 367) follows. With another component,
-    /// the result is `false`. Then the rows (+248) of the three star d nodes decrease, and the result is `true`.
-    ///
-    /// # Panics
-    ///
-    /// For the component 1 (`prune_whole`): task B.4.
+    /// `DCM2_rigid_star_node::prune_non_angle_component()` (0x931de0) of its star
+    /// ([`Self::prune_rigid_star_non_angle_component`]). O(1).
     pub(super) fn ctf_prune_non_angle_component(&mut self, d: Id<DNode>) -> bool {
         let star = self.ctf_star_of(d);
-        let rows = match u32::try_from(self.geometry(self.gact_node(star)).kind.0).unwrap_or(u32::MAX) {
-            3 => 2,
-            0..=2 | 12 => 1,
-            _ => return true,
-        };
-        let data = self.g_nodes[star]
-            .rigid_star
-            .as_mut()
-            .expect("prune_non_angle_component (0x931de0) of a rigid star");
-        match data.component {
-            3 => data.component = 2,
-            1 => not_ported("prune_whole (slot 367) of prune_non_angle_component", 0x93_1de0),
-            _ => return false,
-        }
-        for x in self.star_d_nodes(star) {
-            self.d_nodes[x].rows -= rows;
-        }
-        true
+        self.prune_rigid_star_non_angle_component(star)
     }
 
     /// `DCM2_constrained_to_fixed::all_rigid_components_fixed(g)` (0x4d0f50): as
