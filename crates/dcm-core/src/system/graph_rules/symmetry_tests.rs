@@ -42,26 +42,32 @@ const D_IDENTITY: u32 = 1;
 impl<F: Application> System<F> {
     /// `DCM2_g_node::symmetric(b, axis, null)` (0xaded20) of `a`. O(n + b) in the identicals of `a`.
     ///
-    /// The measured path: the identity classes (+144) of `a` and `b` are different, and `store_all_bonds(40, stack,
-    /// null)` (0x5ecc80, [`Self::store_all_bonds_of_kind`]) of `a` gives no bond. The result is 0.
+    /// 1. If `a` and `b` have the same identity class (+144, more than 0), the result is slot 261 of `a`
+    ///    (`self_symmetric(axis, true, null)`, [`Self::self_symmetric`]).
+    /// 2. Else `store_all_bonds(40, stack, null)` (0x5ecc80, [`Self::store_all_bonds_of_kind`]) of `a`, read from the
+    ///    top: the result is `true` for the first bond whose star partner has the identity class of `b` and whose axis
+    ///    (slot 287 of the d node) has the identity class of `axis` (each more than 0).
+    /// 3. Else the result is `false`.
+    ///
+    /// Measured: in the first port, each call had different classes and no SYMMETRY bond (the result 0).
     ///
     /// # Panics
     ///
-    /// For the two other branches (task B.4): `a` and `b` in one identity class more than 0 (slot 261 of `a`), and a
-    /// SYMMETRY bond of `a` (its star partner and its axis decide).
+    /// As [`Self::self_symmetric`], and for a SYMMETRY d node that is not a star d node or has no axis.
     pub(crate) fn g_symmetric(&self, a: Id<GNode>, b: Id<GNode>, axis: Id<GNode>) -> bool {
-        let class = self.g_nodes[a].identity_class;
-        assert!(
-            class <= 0 || self.g_nodes[b].identity_class != class,
-            "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class comes with task B.4"
-        );
+        let class = |g: Id<GNode>| self.g_nodes[g].identity_class;
+        if class(a) > 0 && class(b) == class(a) {
+            return self.self_symmetric(a, axis);
+        }
         let mut stack = Vec::new();
         self.store_all_bonds_of_kind(a, ConstraintKind::SYMMETRY, None, &mut stack);
-        assert!(
-            stack.is_empty(),
-            "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20) about the axis {axis:?} come with task B.4"
-        );
-        false
+        stack.iter().rev().any(|&h| {
+            let partner = class(self.star_partner(h));
+            let d_axis = self
+                .symmetry_axis(self.bonds[h].d_node)
+                .expect("a SYMMETRY d node has an axis (slot 287)");
+            partner > 0 && partner == class(b) && class(d_axis) > 0 && class(d_axis) == class(axis)
+        })
     }
 
     /// `DCM2_g_node::self_symmetric(axis, true, null)` (slot 261, 0x270be0) of `g`: the slot 41 of the node data,
@@ -277,17 +283,16 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the SYMMETRY bonds of DCM2_g_node::symmetric (0xaded20)")]
-    fn the_symmetry_bond_of_a_point_stops_symmetric() {
+    fn the_symmetry_bond_of_a_point_gives_its_partner_about_the_axis() {
         let (s, g, ..) = symmetric_points();
-        s.g_symmetric(g[0], g[1], g[2]);
+        assert!(s.g_symmetric(g[0], g[1], g[2]));
+        assert!(!s.g_symmetric(g[0], g[3], g[2]), "a node that is not the partner");
     }
 
     #[test]
-    #[should_panic(expected = "DCM2_g_node::symmetric (0xaded20) of two nodes in one identity class")]
-    fn two_identical_nodes_stop_symmetric() {
+    fn two_identical_nodes_read_the_self_symmetry() {
         let (s, g, ..) = symmetric_points();
-        s.g_symmetric(g[3], g[3], g[2]);
+        assert_eq!(s.g_symmetric(g[3], g[3], g[2]), s.self_symmetric(g[3], g[2]));
     }
 
     #[test]
