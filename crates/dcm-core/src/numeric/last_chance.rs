@@ -1246,6 +1246,12 @@ impl<F: Application> System<F> {
     /// For no member: the original reads the type of the null top item (`ds:0xd0`, 0x66f378), task N.6 (part b).
     #[must_use]
     pub(crate) fn lc_wont_solve(&self, lc: &LastChance) -> bool {
+        // Slot 49 of a split marker (the two-point and the one-point marker vtables 0xe18f58 and 0xe18358) is
+        // `DCM2_split_marker_g_node::marker` (0x9b0700, gives 1). In the CAD session 4993, a two-point marker root
+        // with one member solves in the original (measured with `gdb`), thus `wont_solve` gives 0.
+        if self.lc_split_marker(lc.root) {
+            return false;
+        }
         let Some(&top) = lc.members.last() else {
             not_ported(
                 "wont_solve with no member (the read of the null top item)",
