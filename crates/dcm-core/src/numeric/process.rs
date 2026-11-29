@@ -683,16 +683,14 @@ impl<F: Application> System<F> {
     /// different subdiagram in the slice. Each d node record is a d node that is not a loop spoke of a pattern. A
     /// minimum d node record (slot 976, `is_a_minimum`, 0xacca7d) sets +356.
     ///
-    /// An r node record (vtable offset 56, `an_r_node`, is true) changes nothing. The first loop of the v records
-    /// writes the status 0 into all its rows only if vtable offset 512 (`n_constraints`, 0x93dd30) or vtable offset
-    /// 1352 (`allocate_matrix_row`, [`Self::r_allocate_matrix_row`]) of the r node gives 0. The two give 1 for a plain
-    /// r node. TODO(task N.7): a renormalise r node of a subdiagram that is not single gives 0 for
+    /// The first loop of the v records writes the status 0 into all the rows of an r record (vtable offset 56,
+    /// `an_r_node`, is true) if the subdiagram is not a last chance (slot 14) and vtable offset 512 (`n_constraints`)
+    /// or vtable offset 1352 (`allocate_matrix_row`, [`Self::r_allocate_matrix_row`]) of the r node gives 0. The two
+    /// give 1 for a plain r node. A renormalise r node of a subdiagram that is not single gives 0 for
     /// `allocate_matrix_row` (measured with `gdb` in the CAD models of the seeds 16617 and 3960, and in the COMSOL
     /// model of the seed 839: the sixth `resolvable` of the step 144 has two renormalise r records with the status 0),
-    /// thus the original makes no radius row for it. With the status 0, CAD models of the baselines 62001e16 and
-    /// 2088bd45 that agree stop or diverge later (the satisfied test of slot 82 in `DCM2_r_node::satisfied`, 0x93fc50,
-    /// the occurrence rows of `numerical_occs_solved`, and the seed 904), thus the port keeps the row.
-    /// `new_part_od_g_node` stops at such a record. The g node of the radius bond of the r node has a record (+296),
+    /// thus the original makes no radius row for it. The port keeps the row in a system with a pattern
+    /// ([`Self::renormalised_numerics_held`]). The g node of the radius bond of the r node has a record (+296),
     /// because it is a member. The last loop acts only if that g node is in a set.
     ///
     /// # Panics
@@ -746,6 +744,25 @@ impl<F: Application> System<F> {
             let k = usize::try_from(self.geometry(r.node).kind.freedoms()).unwrap_or(0);
             let index = !i32::try_from(j).unwrap_or(i32::MAX);
             self.init_numeric_g(r, k, index, scales, &flagged);
+        }
+        // The first loop of the v records (the decompiled lines 223 to 260): in a subdiagram that is not a last chance
+        // (slot 14), an r record whose slot 64 or slot 169 gives 0 gets the status 0 in all its rows.
+        // A system with a pattern keeps the rows (`renormalised_numerics_held`, task N.7).
+        if !s.last_chance && !self.renormalised_numerics_held() {
+            let no_row: Vec<bool> =
+                s.v.iter()
+                    .map(|v| match v.node {
+                        VNode::R(r) if self.r_renormalised(r) => {
+                            self.renormalise_n_constraints(r) == Some(0) || !self.r_allocate_matrix_row(r, s)
+                        }
+                        _ => false,
+                    })
+                    .collect();
+            for (v, no_row) in s.v.iter_mut().zip(no_row) {
+                if no_row {
+                    v.statuses.fill(0);
+                }
+            }
         }
         // The loop of the v records (decompiled line 405) clears the duplicate mark of each record.
         for r in &mut s.v {

@@ -64,8 +64,9 @@ impl<F: Application> System<F> {
     /// the baseline 62001e16 that make a node, most sessions with more nodes diverge (47 CAD and 3 COMSOL models)
     /// and few agree (10 and 12). The measured causes are before the node (a member with the status 2 in the original,
     /// and the jiggled row dependence of `store_part_od_set`) and in the solves after the node (the public statuses of
-    /// the members, and the transforms of a drag). The port also stops at a renormalise r record of a subdiagram that
-    /// is not single, because the port makes a radius row for it ([`Self::r_allocate_matrix_row`]).
+    /// the members, and the transforms of a drag). In a system with a pattern, the port also stops at a renormalise r
+    /// record of a subdiagram that is not single, because the port makes a radius row for it there
+    /// ([`Self::renormalised_numerics_held`]).
     ///
     /// # Panics
     ///
@@ -79,15 +80,17 @@ impl<F: Application> System<F> {
         );
         // The original makes no row for a renormalise r node of a subdiagram that is not single
         // (`r_allocate_matrix_row`), thus the statuses of `set_od_statuses_from_row_dependence` differ (measured with
-        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3).
+        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3). Only a system with a
+        // pattern keeps the row (`renormalised_numerics_held`).
         let renormalised_row = !subdiagram.single
+            && self.renormalised_numerics_held()
             && subdiagram.v.iter().any(
                 |v| matches!(v.node, crate::system::nodes::VNode::R(r) if !self.r_allocate_matrix_row(r, &subdiagram)),
             );
         assert!(
             !renormalised_row,
             "the radius row of a renormalise r node (allocate_matrix_row, 0x940ed0, gives 0) in a partly over-defined \
-             subdiagram comes with task N.7"
+             subdiagram of a system with a pattern comes with task N.7"
         );
         self.part_od_nodes += 1;
         let caching = self.globals.options.flag(CACHEING);

@@ -61,6 +61,9 @@ const CURVE_LENGTH: i32 = 25;
 /// The constraint type 46: `v_hit` (0x26f0e0) does not push such a d node.
 const TYPE_46: i32 = 46;
 
+/// The type of the three star d nodes of a pattern star (`DCM2_pattern_d_node`)
+const PATTERN_STAR_D: i32 = 42;
+
 /// `DCM2_numeric_g` (144 bytes): a g record of a subdiagram. The arrays at +56 (the members) and at +88 (the fixed
 /// neighbours) hold these records.
 ///
@@ -559,6 +562,8 @@ struct MemberWalk {
     renormalised: Vec<Id<DNode>>,
     /// The flag of the flagged nodes at +3248
     renormalised_flagged: HashSet<Id<DNode>>,
+    /// The walk skips the renormalised steps of `all_connected` ([`System::renormalised_numerics_held`])
+    no_renormalised: bool,
 }
 
 impl MemberWalk {
@@ -602,6 +607,7 @@ impl<F: Application> System<F> {
             single: s.single,
             ..MemberWalk::default()
         };
+        walk.no_renormalised = self.renormalised_numerics_held();
         self.member_next(&mut walk, s.seed, None);
         s.g = walk.members.iter().rev().map(|&node| NumericG::new(node)).collect();
         (s.v, s.equations, s.equation_slots) = (Vec::new(), Vec::new(), Vec::new());
@@ -618,6 +624,22 @@ impl<F: Application> System<F> {
         s.renormalised = walk.renormalised.iter().rev().copied().collect();
     }
 
+    /// `true` if the port keeps the walk of `collect_members` without the renormalised steps of `all_connected` (the
+    /// bonds of the renormalised d nodes and the next renormalise r node of the hren list) and makes a radius row for each renormalise r record ([`Self::init_numerics`]):
+    /// a system with a d node of the type 42 (a star d node of a pattern). O(d) in the d nodes.
+    ///
+    /// TODO(task N.7): the two steps of the original, and then the steps that follow them in the generated CAD models
+    /// 904 and 7208 of the baseline f1d2c4d6. Measured with `gdb`: with the two steps, the port gives the same counts
+    /// of members, v records, and fixed neighbours as the original in each `collect_members` (8 calls in 7208, 14 in
+    /// 904). Then the model 7208 goes to the mode 3 of `remove_overconstraining_equation` (the original calls
+    /// `DCM2_dimension_row::mark_occ_row`, 0x6d62f0, with k = −1), and the model 904 makes a partly over-defined node
+    /// in the step 80 (the original makes two nodes, and erases each before the next). Without the two steps the two
+    /// models agree.
+    #[must_use]
+    pub fn renormalised_numerics_held(&self) -> bool {
+        self.d_nodes.iter().any(|(_, d)| d.kind.0 == PATTERN_STAR_D)
+    }
+
     /// `DCM2_depth_first_recursive_search::next(g, ap)` (0x26b490) with `DCM2_g_node_data::all_connected` (0x5df9b0):
     /// visit a g node that the walk gets to through the bond `arriving`. O(n) for the walk below the node.
     ///
@@ -626,13 +648,7 @@ impl<F: Application> System<F> {
     /// an alias parametric node, which the slice does not have.
     ///
     /// After `all_con_hn`, `all_connected` calls [`Self::member_radius_bonds`] (`all_con_hr`). The other steps of
-    /// `all_connected` read the children, the sets, and the renormalised nodes. TODO(task N.7): the renormalised
-    /// steps after `all_con_hr` are not in the port. In a walk that is not single, `renormalised_bond_hit` (slot 12,
-    /// 0x26a5f0) gives the node of the partner (slot 162) of a renormalised d node, and `renormalised_radius_hit`
-    /// (slot 15, 0x26a070) gives the circle of the next renormalise r node of the hren list (measured with `gdb` in
-    /// the COMSOL model of the seed 839, step 144: the walk goes from the circle 82 of a split to the circle 78). With
-    /// these steps and with the status 0 of a renormalise r record (refer to [`Self::init_numerics`]), the generated
-    /// CAD models 904 and 7208 of the baseline 2088bd45, which agree, stop later.
+    /// `all_connected` read the children, the sets, and the renormalised nodes ([`Self::member_renormalised`]).
     fn member_next(&self, walk: &mut MemberWalk, g: Id<GNode>, arriving: Option<Id<Bond>>) {
         if !walk.visited.insert(g) {
             return;
@@ -659,9 +675,96 @@ impl<F: Application> System<F> {
             }
         }
         self.member_radius_bonds(g);
+        if !walk.no_renormalised {
+            self.member_renormalised(walk, g);
+        }
         if self.is_variable_g(g) {
             self.member_cf_list(walk, g);
         }
+    }
+
+    /// The renormalised steps of `DCM2_g_node_data::all_connected` (0x5df9b0) after `all_con_hr`, with
+    /// `DCM2_subdiagram_data`. O(b + r·h) in the bonds, the radius bonds, and the hren lists, plus the walk below each
+    /// next node.
+    ///
+    /// 1. For each bond of the list (+168) from the head, a renormalised d node (slot 82) asks `renormalised_bond_hit`
+    ///    (slot 12, 0x26a5f0, [`Self::renormalised_bond_hit`]). A node that it gives gets `next` with no caller bond.
+    /// 2. For each active radius bond (the count +16 of the list +176) from the head, slot 159 of the r node gives the
+    ///    renormalise r node, or null for a different class. `renormalised_radius_hit` (slot 15, 0x26a070) gives the
+    ///    byte +32 of the data (`single` is clear). With `true`, the g node of the radius bond (+120, +8, +24) of the r
+    ///    node of the next hren node (+256, +16) gets `next` with no caller bond.
+    ///
+    /// Measured with `gdb` in the COMSOL model of the seed 839 (step 144, the sixth `resolvable`): the walk goes from
+    /// the circle 82 of a split to the circle 78.
+    fn member_renormalised(&self, walk: &mut MemberWalk, g: Id<GNode>) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            if !self.split_nodes.renormalised.contains_key(&self.bonds[h].d_node) {
+                continue;
+            }
+            if let Some(next) = self.renormalised_bond_hit(walk, h) {
+                self.member_next(walk, next, None);
+            }
+        }
+        let node = &self.g_nodes[g];
+        let Some(list) = node.radius_bonds else {
+            return;
+        };
+        let active = usize::try_from(node.radius_bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(active)
+        {
+            let r = self.radius_bonds[h].r_node;
+            let Some(freedom) = self.r_radius_freedom(r) else {
+                continue;
+            };
+            if walk.single {
+                continue;
+            }
+            let hren = &self.radius_freedom_data(freedom).hren;
+            let index = hren
+                .iter()
+                .position(|x| x.r == r)
+                .expect("a renormalise r node has its hren node (+256)");
+            let next = hren[(index + 1) % hren.len()].r;
+            self.member_next(walk, self.radius_bond_owner(next), None);
+        }
+    }
+
+    /// `DCM2_subdiagram_data::renormalised_bond_hit(h)` (slot 12, 0x26a5f0) of the bond `h` of a renormalised d node.
+    /// O(1).
+    ///
+    /// A single walk (the byte +32 of the data is clear) gives null. Else with the partner p (slot 162) of the d node:
+    /// if one of the two is renormalised in a set (`renormalised_in_set`, 0x408710), null. Else for the first bond of
+    /// the d node (+120), the g node of the first bond of p, and for the second bond, the g node of the pair (+64) of
+    /// the first bond of p.
+    fn renormalised_bond_hit(&self, walk: &MemberWalk, h: Id<Bond>) -> Option<Id<GNode>> {
+        if walk.single {
+            return None;
+        }
+        let d = self.bonds[h].d_node;
+        let partner = self.split_nodes.renormalised.get(&d).map_or(d, |r| r.partner);
+        if self.renormalised_in_set(d) || self.renormalised_in_set(partner) {
+            return None;
+        }
+        let first = self.d_nodes[partner].bonds[0];
+        let target = if h == self.d_nodes[d].bonds[0] {
+            first
+        } else {
+            self.bonds[first].pair.expect("a bond of a d node has a pair")
+        };
+        Some(self.bonds[target].g_node)
+    }
+
+    /// `DCM2_d_node::renormalised_in_set()` (0x408710): a renormalised d node (slot 82) whose two ends have the same
+    /// set (`my_set(false)`). O(1).
+    fn renormalised_in_set(&self, d: Id<DNode>) -> bool {
+        if !self.split_nodes.renormalised.contains_key(&d) {
+            return false;
+        }
+        let [h1, h2] = self.d_nodes[d].bonds;
+        let set = self.my_set(self.bonds[h1].g_node);
+        set.is_some() && set == self.my_set(self.bonds[h2].g_node)
     }
 
     /// The cf list (+344) of the variable `g` in `DCM2_g_node_data::all_connected` (0x5df9b0): for each cf node from
