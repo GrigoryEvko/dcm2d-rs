@@ -26,7 +26,7 @@ use dcm_frustum::app::Application;
 
 use super::equivalence::a_concentric_type;
 use super::subdiagram::Subdiagram;
-use crate::measure::geometries::gm_distance_to_point;
+use crate::measure::geometries::gm_distance_to_point_in;
 use crate::system::System;
 use crate::system::prepare::minsd;
 
@@ -47,8 +47,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member (task N.3), for a concentric ellipse (`DCM2_ellipse_distance_to_point`, task B.3), and for a
-    /// call before `estimate_size`. The angular loop is [`Self::re_order_angular`].
+    /// For a set member (task N.3), for a concentric offset ellipse (`DCM2_offset_ellipse_distance_to_point`, task
+    /// B.3), and for a call before `estimate_size`. The angular loop is [`Self::re_order_angular`].
     pub fn re_order_nodes(&self, s: &mut Subdiagram) {
         let fixed = s.fixed.len();
         if fixed == 0 && s.g.len() > 1 {
@@ -78,14 +78,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric ellipse (the panic of
-    /// [`gm_distance_to_point`]), and if the subdiagram has no size.
+    /// For a set member (the loop on the members of the set, 0xaa9730), for a concentric offset ellipse (the panic of
+    /// [`gm_distance_to_point_in`]), and if the subdiagram has no size.
     fn re_order_concentric(&self, s: &mut Subdiagram) {
         let centre = s
             .size
             .map(|size| size.centre)
             .expect("re_order_nodes (0xaa94b0) reads the centre (+288) that estimate_size (0xac2a30) writes");
-        let view = self.bond_globals().view;
+        let globals = self.bond_globals();
         let mut best = self.re_order_start();
         let mut index: Option<usize> = None;
         for (i, r) in s.g.iter().enumerate() {
@@ -97,7 +97,7 @@ impl<F: Application> System<F> {
                 );
                 continue;
             }
-            let d = gm_distance_to_point(centre, &self.bond_geometry(r.node), &view);
+            let d = gm_distance_to_point_in(centre, &self.bond_geometry(r.node), &globals);
             if best > d {
                 index = Some(i);
             }
@@ -308,8 +308,8 @@ pub(crate) mod tests {
         let mut sub = subdiagram(&s, c2);
         sub.fixed.clear();
         let centre = sub.size.expect("a size").centre;
-        let view = s.bond_globals().view;
-        let distance = |g| gm_distance_to_point(centre, &s.bond_geometry(g), &view);
+        let globals = s.bond_globals();
+        let distance = |g| gm_distance_to_point_in(centre, &s.bond_geometry(g), &globals);
         let nearest = if distance(c3) < distance(c2) { c3 } else { c2 };
         s.re_order_nodes(&mut sub);
         assert_eq!(sub.g.len(), 2);

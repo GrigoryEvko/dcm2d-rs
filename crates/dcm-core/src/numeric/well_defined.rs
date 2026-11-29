@@ -6,15 +6,25 @@
 //! fixed neighbour and +361 is 0. The first call reads the state 2 of the constructor, writes 1, and gives 0. The
 //! next calls read 1 and give 0. Thus the points keep the status 13 (under defined).
 
+use std::collections::BTreeSet;
+
 use dcm_frustum::app::Application;
 
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
+use crate::model::list::nodes_of;
 use crate::system::System;
 use crate::system::nodes::GNode;
 
 /// The type bits that are not a geometry (0xA703800).
 const NOT_GEOMETRY: u32 = 0x0A70_3800;
+
+/// Bit 0 of the d node flag word +296: the d node is an identity
+const D_IDENTITY: u32 = 1;
+
+/// The under-defined bit set (+508) that `group_status_correction_1` gives (`make_under_defined(n, 16)`)
+const UNDER_DEFINED_BITS: i32 = 16;
 
 /// The internal status `WELL_DEF`.
 const WELL_DEF: i32 = 12;
@@ -73,13 +83,11 @@ impl<F: Application> System<F> {
     ///    computing object. Only `DCM2_numerical_g_node` overrides that slot (0x35d660, measured in the vtables of the
     ///    chain g node, the resolved set, and the numeric node): [`Self::subdiagram_well_defined`]. A `true` result
     ///    gives the status 12 and +508 = 0.
-    /// 2. For each node: `DCM2_g_node::group_status_correction_1` (0x5f9b80) acts only on a circle (types 2 and 12)
-    ///    with the status 12, a computing object for which slot 124 (`numerical_g_node`) is not null, and +140 not 0.
+    /// 2. For each node: `DCM2_g_node::group_status_correction_1` (0x5f9b80, [`Self::group_status_correction_1`]).
     ///
     /// # Panics
     ///
-    /// For a `true` result of `well_defined`, which writes the field +508 that the port does not keep, and for the
-    /// correction of a circle, which needs `make_under_defined` (task N.7).
+    /// For a `true` result of `well_defined`, which writes the field +508 (task N.7).
     pub fn numeric_status_corrections(&mut self, nodes: &[Id<GNode>]) {
         for &g in nodes {
             let Some(c) = self.numeric_computing_object(g) else {
@@ -105,14 +113,160 @@ impl<F: Application> System<F> {
             );
         }
         for &g in nodes {
-            if self.numeric_computing_object(g).is_none() {
+            self.group_status_correction_1(g);
+        }
+    }
+
+    /// `DCM2_g_node::group_status_correction_1()` (0x5f9b80): a well-defined circle on two well-defined points that a
+    /// numeric node solves becomes under defined, with the two points and the far ends of its CONCENTRIC bonds. O(b²)
+    /// in the bonds of the circle and of its neighbours.
+    ///
+    /// 1. The node must be a circle (the types 2 and 12) with the status 12, a computing object (+304) for which
+    ///    slot 124 (`numerical_g_node`) is not null, and +140 not 0. An identity bond among the first bonds of the
+    ///    list +168 (the count +16) to a node that is fixed (+140 is 0) or that has a fixed set (`fixed_set(h, null)`)
+    ///    stops the function.
+    /// 2. `store_all_active(stack, null)` (0x5e85d0) must give more than one bond. From the top of that stack, each
+    ///    bond to a node with the status 12 must be a COINCIDENT to a point, and goes onto a second stack. Each other
+    ///    bond to a node with the status 12 stops the function. The second stack must have two bonds.
+    /// 3. The two points (the top first) must pass `point_ok` ([`Self::gsc_point_ok`]).
+    /// 4. `store_all_bonds(CONCENTRIC, stack, null)` (0x5ecc80): for each bond from the top, the active bonds of the
+    ///    far node (from the top) to a node that is not of the identity class of the circle (+144) must go to a node
+    ///    with a status other than 12 and +140 not 0. Else the function stops. Each far node goes onto a third stack.
+    /// 5. `make_under_defined(n, 16)` ([`Self::make_under_defined`]) of the circle, the two points, and each node of
+    ///    the third stack from the top.
+    pub fn group_status_correction_1(&mut self, g: Id<GNode>) {
+        let node = &self.g_nodes[g];
+        let circle = matches!(self.geometry(g).kind.0, 2 | 12);
+        if !circle || self.s_status(g) != WELL_DEF || self.numeric_computing_object(g).is_none() || node.fixed.0 == 0 {
+            return;
+        }
+        let count = usize::try_from(node.bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.bonds, &self.bond_lists, node.bonds)
+            .into_iter()
+            .take(count)
+        {
+            if self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
                 continue;
             }
-            let fixed = self.g_nodes[g].fixed.0;
-            assert!(
-                !matches!(self.geometry(g).kind.0, 2 | 12) || self.s_status(g) != WELL_DEF || fixed == 0,
-                "group_status_correction_1 (0x5f9b80) of a numeric member comes with task N.7"
-            );
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            if self.fixed_set_node(self.bonds[pair].g_node, Some(pair)).is_some() {
+                return;
+            }
+        }
+        let mut stack = Vec::new();
+        self.store_active_bonds(g, None, &mut stack);
+        if stack.len() <= 1 {
+            return;
+        }
+        let mut points = Vec::new();
+        while let Some(h) = stack.pop() {
+            let other = self.other_node(h);
+            if self.s_status(other) != WELL_DEF {
+                continue;
+            }
+            if self.geometry(other).kind.0 != 0 || self.d_nodes[self.bonds[h].d_node].kind != ConstraintKind::COINCIDENT
+            {
+                return;
+            }
+            points.push(h);
+        }
+        let [second, first] = points[..] else {
+            return;
+        };
+        let (a, b) = (self.other_node(first), self.other_node(second));
+        if !self.gsc_point_ok(a, g) || !self.gsc_point_ok(b, g) {
+            return;
+        }
+        let mut concentric = Vec::new();
+        self.store_all_bonds_of_kind(g, ConstraintKind::CONCENTRIC, None, &mut concentric);
+        let class = self.g_nodes[g].identity_class;
+        let mut far = Vec::new();
+        while let Some(h) = concentric.pop() {
+            let x = self.other_node(h);
+            let mut bonds = Vec::new();
+            self.store_active_bonds(x, None, &mut bonds);
+            while let Some(k) = bonds.pop() {
+                let y = self.other_node(k);
+                let identity = self.g_nodes[y].identity_class;
+                if identity > 0 && identity == class {
+                    continue;
+                }
+                if self.s_status(y) == WELL_DEF || self.g_nodes[y].fixed.0 == 0 {
+                    return;
+                }
+            }
+            far.push(x);
+        }
+        for n in [g, a, b] {
+            self.make_under_defined(n, UNDER_DEFINED_BITS);
+        }
+        while let Some(x) = far.pop() {
+            self.make_under_defined(x, UNDER_DEFINED_BITS);
+        }
+    }
+
+    /// `point_ok(p, circle)` (0x5e8780): `true` if exactly one active bond of the point `p` (`store_all_active`,
+    /// 0x5e85d0, from the top), to a node that is not of the identity class of `circle`, goes to a node with the
+    /// status 12 or with +140 0, and if each such node is a line (the type 1). The original gives that line or null.
+    /// O(b) in the bonds of the point.
+    #[must_use]
+    pub fn gsc_point_ok(&self, p: Id<GNode>, circle: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_active_bonds(p, None, &mut stack);
+        let class = self.g_nodes[circle].identity_class;
+        let mut count = 0;
+        while let Some(h) = stack.pop() {
+            let x = self.other_node(h);
+            let identity = self.g_nodes[x].identity_class;
+            if identity > 0 && identity == class {
+                continue;
+            }
+            if self.s_status(x) != WELL_DEF && self.g_nodes[x].fixed.0 != 0 {
+                continue;
+            }
+            count += 1;
+            if self.geometry(x).kind.0 != 1 {
+                return false;
+            }
+        }
+        count == 1
+    }
+
+    /// `DCM2_g_node_util::make_under_defined(g, bits)` (0x60b8a0): `g` and its identicals get slot 29 with the status
+    /// 13 and the under-defined bit set `bits` (+508). O(n + b) in the identicals.
+    ///
+    /// The identicals come from `stack_identicals(g, flag, stack, null, true, false, false, true)` (0x606310): the
+    /// node, then the other node of each bond of the list +168 with an identity d node (bit 0 of +296) that does not
+    /// have two passive bonds, then the split children (`child(i)` from the index 0). The writes do not depend on the
+    /// sequence.
+    pub fn make_under_defined(&mut self, g: Id<GNode>, bits: i32) {
+        let mut flag = BTreeSet::new();
+        self.under_defined_identicals(g, &mut flag);
+        for n in flag {
+            self.set_node_status(n, UNDER_DEF);
+            self.g_nodes[n].underdefined = bits;
+        }
+    }
+
+    /// The recursion of `stack_identicals` (0x606310) for [`Self::make_under_defined`]. O(n + b).
+    fn under_defined_identicals(&self, g: Id<GNode>, flag: &mut BTreeSet<Id<GNode>>) {
+        flag.insert(g);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let both_passive = self.bonds[h].passive && self.bonds[pair].passive;
+            if both_passive || self.d_nodes[self.bonds[h].d_node].flags & D_IDENTITY == 0 {
+                continue;
+            }
+            let other = self.bonds[pair].g_node;
+            if !flag.contains(&other) {
+                self.under_defined_identicals(other, flag);
+            }
+        }
+        let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
+        for c in children {
+            if c != g && !flag.contains(&c) {
+                self.under_defined_identicals(c, flag);
+            }
         }
     }
 

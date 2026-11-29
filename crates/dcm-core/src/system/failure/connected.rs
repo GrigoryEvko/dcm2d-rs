@@ -90,6 +90,20 @@ enum Hits<'a> {
     },
     /// `DCM2_transform_unresolved_data` (constructor 0x26f460, vtable 0xd8bf40), with the transform at +32
     TransformUnresolved(Transform2d),
+    /// `DCM2_soft_reference_data` (constructor 0x26e6e0, vtable 0xd8b138)
+    SoftReference {
+        /// The number of the walk (+32)
+        number: i32,
+        /// The byte +36: the second call of `process_soft_reference`. An angle d node stops the walk.
+        second: bool,
+        /// The body freedom (+40)
+        freedom: crate::system::soft_reference::BodyFreedom,
+    },
+    /// `DCM2_reset_int_data` (constructor 0x26e750, vtable 0xd8b208)
+    ResetInt,
+    /// `DCM2_transform_all_data(T, rotate)` (constructor 0x26e780, vtable 0xd8b2d8), with the transform at +40 and
+    /// the byte +32 (`!rotate`: an angle d node stops the walk)
+    TransformAll(Transform2d, bool),
 }
 
 /// The state of a `DCM2_seek_fixed_data` (constructor 0x26e550) through its walks: the flag of the data (+8), the
@@ -408,6 +422,119 @@ impl<F: Application> System<F> {
             .collect()
     }
 
+    /// `DCM2_g_node_util::large_all_connected(g, data, stack, false, null)` (0x60cde0) with a
+    /// `DCM2_soft_reference_data(a1, number, flag)` (0x26e6e0), as `process_soft_reference` (0x9800c0) calls it. The
+    /// flag of the data is `marked`, which stays on the nodes after the walk. The constraints of the walk go into
+    /// `freedom`. O((n + b) log n) in the nodes and the bonds that the walk goes to.
+    ///
+    /// - `g_hit` (0x26d300): a plain geometry (no type bit of 0xA703800) gets the number in +48. Slot 279 (`t_node`)
+    ///   and slot 287 (`t_value_g_node`) give null in the port. An unmovable plain geometry is a constraint, and the
+    ///   walk stops there. Slot 53 of the node data (`a_locally_solved_spline`) gives `false` for a node that is not a
+    ///   spline.
+    /// - `d_hit` (0x26d9c0): `false` for a non-rigid bond, for the type 66 with no "use best code" (the manager
+    ///   globals byte +19), and in the second call for an angle d node (slot 204). Then the graph node of the other
+    ///   bond (`DCM2_h_node::graph_node`: the split parent of a split child), and then the node of the other bond, is a
+    ///   constraint and stops the walk if it is an unmovable plain geometry. Slot 140 (`interp_var_g`) gives null, thus
+    ///   a shaping constraint makes the node of the other bond a constraint and stops the walk, and each other d node
+    ///   gives `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a spline (slot 53 of its node data, task B.3), for a d node with a variable (the cf walk, task B.2), and
+    /// for a node that is not a geometry or a d node in a set (task B.5).
+    pub fn soft_reference_walk(
+        &mut self,
+        g: Id<GNode>,
+        number: i32,
+        second: bool,
+        freedom: &mut crate::system::soft_reference::BodyFreedom,
+        marked: &mut FlaggedNodes,
+    ) {
+        let mut walk = Walk {
+            hits: Hits::SoftReference {
+                number,
+                second,
+                freedom: *freedom,
+            },
+            marked: std::mem::take(marked),
+        };
+        self.large_all_connected(WalkNode::G(g), &mut walk);
+        let Hits::SoftReference { freedom: f, .. } = walk.hits else {
+            unreachable!("the walk keeps its hits")
+        };
+        *freedom = f;
+        *marked = walk.marked;
+    }
+
+    /// `large_all_connected(g, data, stack, false, null)` with a `DCM2_reset_int_data` (0x26e750), as
+    /// `process_soft_reference` (0x9800c0) calls it after its walks: `g_hit` (0x269e90) writes 0 into +48 and gives
+    /// `true`, and `d_hit` (0x269ae0) gives `true`. The flag of the data goes after the walk. O((n + b) log n).
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    pub fn reset_int_walk(&mut self, g: Id<GNode>) {
+        let mut walk = Walk {
+            hits: Hits::ResetInt,
+            marked: FlaggedNodes::default(),
+        };
+        self.large_all_connected(WalkNode::G(g), &mut walk);
+    }
+
+    /// `large_all_connected(g, data, null, true, null)` with a `DCM2_transform_all_data(T, rotate)` (0x26e780), as
+    /// `DCM2_soft_reference::position` (0x980780) calls it. `no_angles` is the byte +32. O((n + b) log n).
+    ///
+    /// - `g_hit` (0x26bd80): an unmovable node gives `false`. Else a plain geometry with no set gets slot 236
+    ///   (`transform_geometry(T, true)`), and the result is `true`.
+    /// - `d_hit` (0x26bc40): `false` for a non-rigid bond, for the type 66 with no "use best code", and with the byte
+    ///   +32 for an angle d node. Else `true` if the graph node of the other bond can move.
+    ///
+    /// # Panics
+    ///
+    /// For a node that is not a geometry, or a d node in a set (task B.5).
+    pub fn transform_all_walk(&mut self, g: Id<GNode>, t: Transform2d, no_angles: bool) {
+        let mut walk = Walk {
+            hits: Hits::TransformAll(t, no_angles),
+            marked: FlaggedNodes::default(),
+        };
+        self.large_all_connected(WalkNode::G(g), &mut walk);
+    }
+
+    /// The graph node of a g node (`DCM2_g_node::graph_node`, 0x5e52e0): the split parent of a split child, else the
+    /// node. O(log n).
+    fn walk_graph_node(&self, g: Id<GNode>) -> Id<GNode> {
+        self.split_parent(g).unwrap_or(g)
+    }
+
+    /// The first tests of `d_hit` of `DCM2_soft_reference_data` and of `DCM2_transform_all_data`: `false` for a
+    /// non-rigid bond, for the type 66 with no "use best code", and with `angles_stop` for an angle d node. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node with a variable (the cf walk of the data, task B.2).
+    fn soft_d_hit_gate(&self, d: Id<DNode>, angles_stop: bool) -> bool {
+        assert!(
+            !self.dimension_has_variable(d),
+            "the walk of a soft reference (0x26d9c0) through a d node with a variable comes with task B.2"
+        );
+        !(self.non_rigid_bond(d)
+            || (!self.globals.use_best_code && self.d_nodes[d].kind.0 == 66)
+            || (angles_stop && self.d_angle(d)))
+    }
+
+    /// `true` for an unmovable plain geometry: the constraint test of `DCM2_soft_reference_data`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a spline: slot 53 of its node data (`a_locally_solved_spline`) comes with task B.3.
+    fn soft_constraint(&self, g: Id<GNode>) -> bool {
+        assert!(
+            self.geometry(g).kind.0 != 5,
+            "a_locally_solved_spline (slot 53) of a spline in the walk of a soft reference comes with task B.3"
+        );
+        self.unmovable(g) && !self.geometry(g).is_not_geometry()
+    }
+
     /// One step of `not_consistent_propagation` for the d node of a rigid support: slot 30 (`set_worse_status`) with
     /// the status `s`, a walk from the d node, and the removal of the flag of the data from each visit. O((n + b) log
     /// n).
@@ -601,6 +728,32 @@ impl<F: Application> System<F> {
                 }
                 return true;
             }
+            Hits::SoftReference { number, freedom, .. } => {
+                if !self.geometry(g).is_not_geometry() {
+                    self.g_nodes[g].number = *number;
+                }
+                if self.soft_constraint(g) {
+                    let mut bf = *freedom;
+                    self.add_body_constraint(&mut bf, g, None);
+                    *freedom = bf;
+                    return false;
+                }
+                return true;
+            }
+            Hits::ResetInt => {
+                self.g_nodes[g].number = 0;
+                return true;
+            }
+            Hits::TransformAll(t, _) => {
+                if self.unmovable(g) {
+                    return false;
+                }
+                if self.my_set(g).is_none() && !self.geometry(g).is_not_geometry() {
+                    let t = *t;
+                    self.transform_geometry_rigid(g, &t);
+                }
+                return true;
+            }
         }
         !matches!(self.g_nodes[g].fixed, FixedState::FIXED | FixedState::FROZEN)
     }
@@ -615,9 +768,41 @@ impl<F: Application> System<F> {
     /// - `DCM2_reset_transforms_data::d_hit` (0x26e310): the same tests without the byte +33, and with no status.
     /// - `DCM2_not_consistent_data::d_hit` (0x26b8c0): for an active `h`, slot 30 (`set_worse_status`) with the
     ///   status of the data and `true`. For a passive `h`, slot 82 (`prune_angle_component`) gives 0, thus `false`.
-    fn walk_d_hit(&mut self, h: Id<Bond>, walk: &Walk<'_>) -> bool {
+    fn walk_d_hit(&mut self, h: Id<Bond>, walk: &mut Walk<'_>) -> bool {
         let d = self.bonds[h].d_node;
         let one_active = !self.bonds[h].passive || !self.bonds[self.other_bond(h)].passive;
+        match &mut walk.hits {
+            Hits::SoftReference { second, freedom, .. } => {
+                if !self.soft_d_hit_gate(d, *second) {
+                    return false;
+                }
+                let other = self.bond_partner(h);
+                let mut bf = *freedom;
+                let graph = self.walk_graph_node(other);
+                let result = if self.soft_constraint(graph) {
+                    self.add_body_constraint(&mut bf, graph, None);
+                    false
+                } else if self.soft_constraint(other)
+                    || crate::system::System::<F>::shaping_constraint(self.d_nodes[d].kind.0)
+                {
+                    self.add_body_constraint(&mut bf, other, None);
+                    false
+                } else {
+                    true
+                };
+                *freedom = bf;
+                return result;
+            }
+            Hits::ResetInt => return true,
+            Hits::TransformAll(_, no_angles) => {
+                if !self.soft_d_hit_gate(d, *no_angles) {
+                    return false;
+                }
+                let graph = self.walk_graph_node(self.bond_partner(h));
+                return !self.unmovable(graph);
+            }
+            _ => {}
+        }
         match walk.hits {
             Hits::NotChanged { all_dimensions, .. } => {
                 let hit = all_dimensions || self.always_hit(d) || one_active;
@@ -636,6 +821,9 @@ impl<F: Application> System<F> {
             }
             Hits::SeekFixed { .. } => self.d_nodes[d].flags & 2 == 0 && !self.bonds[h].passive,
             Hits::TransformUnresolved(_) => !self.bonds[h].passive,
+            Hits::SoftReference { .. } | Hits::ResetInt | Hits::TransformAll(..) => {
+                unreachable!("the first match gives the result of these hits")
+            }
         }
     }
 

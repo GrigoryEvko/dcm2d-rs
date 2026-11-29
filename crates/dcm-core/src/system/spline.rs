@@ -1089,17 +1089,20 @@ impl<F: Application> System<F> {
 
     /// The position of a control g node: slot 50 (`value(1)`) of its geometry, the cached point.
     ///
+    /// A `DCM2_copy_geometry` (a split copy of a point) reads the point of its original: `point_value` (0x5b73e0) and
+    /// `value` (0x5b7520) call slot 50 or slot 169 of the original (+392) with `false`. The caller applies the
+    /// transform of the copy. Thus the result is the cache of the root geometry ([`Self::cached_value`]).
+    ///
     /// # Panics
     ///
-    /// If the cache of the node is not a point (`check_data` gives a point), or if the node is internal: slot 55
-    /// (`system(false)`) is true, and `update_spline` writes the curve point into it (task B.3).
+    /// If the cache of the node is not a point (`check_data` gives a point), or if the root geometry is internal: slot
+    /// 55 (`system(false)`) is true, and `update_spline` writes the curve point into it (task B.3).
     pub(crate) fn control_point_position(&self, cp: Id<GNode>) -> [f64; 2] {
-        let geometry = self.geometry(cp);
         assert!(
-            !geometry.internal,
+            !self.geometry_internal(cp),
             "update_spline (0x99c9f0) of an internal control point comes with task B.3"
         );
-        match geometry.cached {
+        match self.cached_value(cp) {
             Some(GeometryValue::Point { position }) => [position.x, position.y],
             other => panic!("the control g node of a spline has the cache {other:?}, not a point"),
         }

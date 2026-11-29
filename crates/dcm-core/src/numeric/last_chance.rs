@@ -18,17 +18,17 @@
 //! 7. `flag_extra` (0x66fb30) and the arrays of the subdiagram (`initialise_arrays`, 0xaa67c0).
 //! 8. In `execute`: the count of the members that are not identical, `estimate_size` (0xac2a30), and
 //!    `re_order_nodes` (0xaa94b0) with "use best code".
-//! 9. `compute` (0x678490, the submodule `compute`) up to `DCM2_subdiagram::compute`. The port stops by name at
-//!    slot 6 of the subdiagram (`lc_modify_transforms`, 0x679c70).
+//! 9. `compute` (0x678490, the submodule `compute`): `DCM2_subdiagram::compute` with slot 6 of the subdiagram
+//!    (`lc_modify_transforms`, 0x679c70, the submodule `modify`), the tests `satisfied` of the v records, and
+//!    `set_increm` (0x677ed0, the submodule `increm`).
+//! 10. The loop of `execute` goes to the next collect, or after a solve to the end of `execute` (the submodule
+//!     `tail`): `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`.
 //!
 //! The port keeps the subdiagram as a [`LastChance`] value. The original flags (the auto-reset flag +17416) and
 //! stacks are fields of the value, thus the drop of the value is the flag reset of the destructor. The destructor
 //! also pops seven stacks: the flagged nodes (+11048), the internal bonds (+8936), the stacks +13160 and +14216, the
 //! bonds to activate (+15272) and to passify (+17384), and the ap nodes to activate (+16328). On the path of the port
 //! the seven stacks are empty (measured with `gdb` on `o4_not_consistent` and `c8_over_defined`).
-//!
-//! The steps of `execute` after `estimate_size` (the numeric solve of the subdiagram, 0x678490,
-//! `erase_radius_garbage`, `DCM2_lc_sub_dependants::compute`, and `lc_compute_flagged`) come with task N.6, part b.
 
 use std::collections::BTreeSet;
 
@@ -357,16 +357,24 @@ impl<F: Application> System<F> {
     /// The steps: `add_internal_bonds`, `flag_sympatt_res_sets`, the auto-reset flag `fl_dragged`, the cost 0, and the
     /// loop of the collects. A cost limit less than 0 or a collect that gives `false` writes the code 3.
     ///
-    /// The port has the first pass of the loop (the loop index 0). After the collect:
+    /// Each pass of the loop (the index `pass`, from 0) does a collect. Then:
     ///
-    /// 1. The byte `added` of the collect argument is not read, because the loop index is 0.
+    /// 1. A pass after the first one whose collect added nothing goes to [`Self::lc_quiet_pass`]: `false` gives the
+    ///    code 3. Else LABEL_72: `erase_radius_garbage` ([`Self::lc_erase_radius_garbage`]), the code 3 if the cost
+    ///    (+26064) is more than the cost limit (+26060), and the next pass with the collect argument byte +24.
     /// 2. The count of the members that are not identical ([`Self::lc_identical_members`]). A count of more than 250
-    ///    goes to `erase_radius_garbage` and the code 3.
-    /// 3. The counts of the g and v records are not the counts of the last pass (0 and 0 in the first pass), thus the
-    ///    loop stops. The next collect occurs if the start count of `result` is more than the loop index, or if the v
-    ///    records are new and the cost (+26064) is more than half the cost limit (+26060), or if no g record occurs.
-    /// 4. `estimate_size`, and `re_order_nodes` if the manager globals byte +19 ("use best code") is set. Then
-    ///    `compute` (0x678490).
+    ///    gives the code 3.
+    /// 3. If the counts of the g records or the v records are not the counts of the last pass that went to LABEL_17
+    ///    (0 and 0 at the start), the compute occurs if the start count of `result` is not more than `pass`, and if
+    ///    the v records are not more or the cost is not more than half the cost limit. If only the count of the fixed
+    ///    records changed, the compute occurs if the start count is not more than `pass`. With the same three
+    ///    counts, LABEL_72 and the next pass with no byte +24.
+    /// 4. A compute with no g record does not occur. The compute: `estimate_size`, `re_order_nodes` if the manager
+    ///    globals byte +19 ("use best code") is set, and `compute` (0x678490). The result 2 gives the code 3. The
+    ///    result 0 gives [`Self::lc_execute_solved`] after `erase_radius_garbage`. The result 3 gives the code 3 if
+    ///    the cost is more than the cost limit, and else LABEL_17.
+    /// 5. With no compute or the result 1 (LABEL_15): `erase_radius_garbage`, the code 3 if the cost limit is less
+    ///    than the cost, and else LABEL_17: the three counts are kept, and the next pass with no byte +24.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the two calls of `try_last_chance` at the aborts 3401 and
     /// 3505, and the two calls at the aborts 4046 and 4692): each `execute` does one collect and one `compute`. The
@@ -375,9 +383,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a count of more than 250 (0x67ceb0), for the next collect (LABEL_15, 0x67cae8, and a collect with no g
-    /// record, 0x67cb30), and after `compute` (0x678490, at 0x67cb94): task N.6, part b. Also where `compute`
-    /// panics.
+    /// For the drag mode 2 (0x67cc4b and 0x67cbf0): task N.6, part b. Also where the collect, `compute`, and the
+    /// steps after the compute panic.
     pub(crate) fn last_chance_execute(
         &mut self,
         p: Id<Partition>,
@@ -395,39 +402,133 @@ impl<F: Application> System<F> {
             result.code = 3;
             return;
         }
-        lc.added = false;
-        if !self.lc_collect(p, &mut lc, flags[3], result) {
-            result.code = 3;
-            return;
+        let [normal, propagate, incremental, build] = flags;
+        // The loop index (v12), the collect argument byte +24 (v13), and the record counts of the last pass that
+        // went to LABEL_17 (v60, v67, and v68).
+        let (mut pass, mut reset) = (0, false);
+        let mut last = (0, 0, 0);
+        loop {
+            lc.added = false;
+            if !self.lc_collect(p, &mut lc, build, reset, result) {
+                result.code = 3;
+                return;
+            }
+            let quiet = pass != 0 && !lc.added;
+            if quiet {
+                if !self.lc_quiet_pass(&mut lc) {
+                    result.code = 3;
+                    self.lc_erase_radius_garbage(&lc);
+                    return;
+                }
+                self.lc_erase_radius_garbage(&lc);
+                if lc.cost_limit < lc.cost {
+                    result.code = 3;
+                    return;
+                }
+                pass += 1;
+                reset = true;
+                continue;
+            }
+            if self.lc_identical_members(&lc) > 250 {
+                result.code = 3;
+                self.lc_erase_radius_garbage(&lc);
+                return;
+            }
+            let counts = (lc.sub.g.len(), lc.sub.v.len(), lc.sub.fixed.len());
+            let compute = if counts.0 != last.0 || counts.1 != last.1 {
+                start <= pass && (last.1 >= counts.1 || lc.cost <= lc.cost_limit / 2)
+            } else if counts.2 != last.2 {
+                start <= pass
+            } else {
+                if lc.drag_mode == 2 {
+                    not_ported(
+                        "the drag mode 2 of execute with the same records",
+                        0x67_cc4b,
+                        "N.6 (part b)",
+                    );
+                }
+                // LABEL_72
+                self.lc_erase_radius_garbage(&lc);
+                if lc.cost_limit < lc.cost {
+                    result.code = 3;
+                    return;
+                }
+                pass += 1;
+                reset = false;
+                continue;
+            };
+            if compute && counts.0 != 0 {
+                self.estimate_size(&mut lc.sub);
+                if self.globals.use_best_code {
+                    self.re_order_nodes(&mut lc.sub);
+                }
+                let computed = self.lc_compute(p, &mut lc, normal, propagate, incremental);
+                if computed == 2 {
+                    result.code = 3;
+                    self.lc_erase_radius_garbage(&lc);
+                    return;
+                }
+                if computed != 1 {
+                    self.lc_erase_radius_garbage(&lc);
+                    if computed == 0 {
+                        self.lc_execute_solved(p, &mut lc, [normal, incremental], pass, result);
+                        return;
+                    }
+                    if lc.cost > lc.cost_limit {
+                        result.code = 3;
+                        return;
+                    }
+                    last = counts;
+                    pass += 1;
+                    reset = false;
+                    continue;
+                }
+            }
+            // LABEL_15
+            if lc.drag_mode == 2 {
+                not_ported("the drag mode 2 of execute (LABEL_64)", 0x67_cbf0, "N.6 (part b)");
+            }
+            self.lc_erase_radius_garbage(&lc);
+            if lc.cost_limit < lc.cost {
+                result.code = 3;
+                return;
+            }
+            last = counts;
+            pass += 1;
+            reset = false;
         }
-        if self.lc_identical_members(&lc) > 250 {
+    }
+
+    /// A pass of the loop of `execute` (0x67c830, decompiled lines 153 thru 207) after the first pass, whose collect
+    /// added nothing. The result is `false` for the code 3 (LABEL_62). O(f) in the fixed records.
+    ///
+    /// 1. In the first pass mode (the collect argument +8) with an artificially fixed support (the byte +16), the mode
+    ///    ends, and the next collect gets the byte +24.
+    /// 2. Else, with the drag mode 0, no dragged node, or no `last_chance_solve_drag` (option 10080) of the value 2
+    ///    and a manager that is not configuring: with the byte +21770 set, or with no fixed record whose variable g
+    ///    node (slot 309) is an inequality variable that is not unmovable and not `lc_fixed`, the result is `false`.
+    ///    Else the byte +21770 becomes 1, and the next collect gets the byte +24.
+    ///
+    /// The port has no inequality variable: `add_e` stops at the inequality types 2 and 4, thus no e node makes a
+    /// variable an inequality variable (`inequality_variable`, 0xb7e380). Thus step 2 gives `false`.
+    ///
+    /// # Panics
+    ///
+    /// For a dragged node with the drag mode 0: the drag mode 2 of `execute` (the option 10080 and slot 21 of the
+    /// manager) comes with task N.6, part b.
+    fn lc_quiet_pass(&self, lc: &mut LastChance) -> bool {
+        if lc.first && lc.artificial_support {
+            lc.first = false;
+            return true;
+        }
+        if lc.drag_mode == 0 && !lc.dragged.is_empty() {
             not_ported(
-                "execute with more than 250 members that are not identical (erase_radius_garbage and the code 3)",
-                0x67_ceb0,
+                "the drag mode 2 of execute after a collect that added nothing",
+                0x67_cca0,
                 "N.6 (part b)",
             );
         }
-        if lc.sub.g.is_empty() {
-            not_ported(
-                "the next collect of execute after a collect with no g record",
-                0x67_cb30,
-                "N.6 (part b)",
-            );
-        }
-        if start > 0 || (!lc.sub.v.is_empty() && lc.cost > lc.cost_limit / 2) {
-            not_ported("the next collect of execute (LABEL_15)", 0x67_cae8, "N.6 (part b)");
-        }
-        self.estimate_size(&mut lc.sub);
-        if self.globals.use_best_code {
-            self.re_order_nodes(&mut lc.sub);
-        }
-        let [normal, propagate, incremental, _] = flags;
-        let computed = self.lc_compute(p, &mut lc, normal, propagate, incremental);
-        not_ported(
-            &format!("the steps of execute after the compute of the last chance (the result {computed})"),
-            0x67_cb94,
-            "N.6 (part b)",
-        )
+        false
     }
 
     /// The count of `execute` (0x67c830, decompiled lines 209 thru 235): each g record from the record 0 whose node
@@ -605,16 +706,17 @@ impl<F: Application> System<F> {
     /// `DCM2_last_chance_subdiag::collect(arg)` (0x67b480), up to the end of `add_supports`. O(n·b) in the members
     /// and their bonds.
     ///
-    /// The flags of the stack +22800 reset (the stack is empty on the first collect). The collect count +21760
-    /// increases. The first collect calls `enter_lc_subdiag` (slot 221) of the root with the seed (+40), and a `false`
-    /// gives `false`.
+    /// The stack of the sub-dependants (+21776, the pointers at +22800) is popped, and its nodes lose the flag +1056.
+    /// The collect count +21760 increases. The first collect calls `enter_lc_subdiag` (slot 221) of the root with the
+    /// seed (+40), and a `false` gives `false`.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 633, the aborts 473 and 577) after `add_supports`: four
     /// members (the two nodes of the supports of the resolved set root, then one support of each), no fixed support,
     /// no d node on the stack +5800, three renormalised d nodes on the stack +6856, and the seed is the node of the
     /// first support. The port has the same stacks in the same sequence.
-    /// The drag mode 2 calls `change_drag_configuration`. The second collect after an added support only writes the
-    /// byte of the argument. Each other collect calls `add_supports`, and a `false` gives `false`.
+    /// The drag mode 2 calls `change_drag_configuration`. The second collect with the byte +40 of the argument
+    /// ([`LastChance::repeat`]) only sets the byte `added`. Each other collect calls `add_supports` with the argument
+    /// byte +24 (`reset`), and a `false` gives `false`.
     ///
     /// After `add_supports`, the four stacks get copies, and the dependants go onto the copies
     /// ([`Self::lc_collect_dependants`]). The first collect asks `constrain_circle_radii`
@@ -631,9 +733,17 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0), for the second collect after an added support,
-    /// for `build_empty` (task N.6, part b), and where `build`, `process`, and `flag_extra` panic.
-    pub(crate) fn lc_collect(&self, p: Id<Partition>, lc: &mut LastChance, build: bool, result: &mut LcReturn) -> bool {
+    /// For the drag mode 2 (`change_drag_configuration`, 0x66d1a0) and for `build_empty` (task N.6, part b), and
+    /// where `build`, `process`, and `flag_extra` panic.
+    pub(crate) fn lc_collect(
+        &self,
+        p: Id<Partition>,
+        lc: &mut LastChance,
+        build: bool,
+        reset: bool,
+        result: &mut LcReturn,
+    ) -> bool {
+        lc.sub_dependants.clear();
         lc.collects += 1;
         if lc.collects == 1 && !self.enter_lc_subdiag(lc.root, lc, true) {
             return false;
@@ -646,9 +756,8 @@ impl<F: Application> System<F> {
             );
         }
         if lc.collects == 2 && lc.repeat {
-            not_ported("the second collect with the byte +40", 0x67_b480, "N.6 (part b)");
-        }
-        if !self.lc_add_supports(p, lc) {
+            lc.added = true;
+        } else if !self.lc_add_supports(p, lc, reset) {
             return false;
         }
         let mut stacks = LcStacks::copy_of(lc);
@@ -894,17 +1003,25 @@ impl<F: Application> System<F> {
     /// that is not a resolved set (slot 120, `a_resolved_set`) with no dragged node calls `wont_solve`, and a `true`
     /// gives `false`. The loop continues while the new supports add members.
     ///
-    /// The argument byte +24 (the low byte of `execute` rsp+0xD8) is 0 in the first pass of the loop of `execute`,
-    /// thus the reset of the flags of the stack +5768 does not occur in the port.
+    /// With the argument byte +24 (`reset`, the low byte of `execute` rsp+0xD8), the byte `added` becomes 1, the
+    /// fixed supports (the stack +4744, its pointers at +5768) are popped from the top and lose the flag +17416, and
+    /// each member counts as new.
     ///
     /// # Panics
     ///
     /// Where `wont_solve` and `lc_stack_immediate_supports` panic.
-    fn lc_add_supports(&self, p: Id<Partition>, lc: &mut LastChance) -> bool {
+    fn lc_add_supports(&self, p: Id<Partition>, lc: &mut LastChance, reset: bool) -> bool {
         let count = i32::try_from(lc.members.len()).expect("the member count fits an i32");
         let before = lc.stacked;
         lc.stacked = count;
         let (mut last, mut new) = (count, count - before);
+        if reset {
+            new = count;
+            lc.added = true;
+            while let Some(g) = lc.fixed.pop() {
+                lc.flagged_g.retain(|&f| f != g);
+            }
+        }
         if new <= 0 || lc.members.is_empty() {
             return true;
         }
@@ -1046,12 +1163,21 @@ impl<F: Application> System<F> {
     }
 
     /// Stop for a node of a class that the last chance of the port does not have. Each class with data in the node
-    /// (a numeric node, a set, a variable, a star, an equal size, a symmetric pair, a chain, a part child, or a split
-    /// child) overrides the slots of the last chance. O(1).
+    /// (a set, a variable, a star, an equal size, a symmetric pair, a chain, or a part child) overrides the slots of
+    /// the last chance. O(1).
+    ///
+    /// The angular, position, and radius split children have the base slots 26, 36, 48, 58, 94, 219 thru 222, 267,
+    /// 309, and 310 (read with `gdb` in the vtables by the coordinator of the port). Only slot 59
+    /// (`position_only_partner`) and slot 115 (`centre_only`) of the radius child are its own, and the port reads them
+    /// with [`Self::position_only_partner`] and [`Self::centre_only`].
+    ///
+    /// A numeric node (`DCM2_numerical_g_node`, vtable 0xdb3f90) has the base slots 26, 94, 219, 220, 309, and 310
+    /// (read from the vtable of the file), thus the three callers (slot 222, `lc_fixed`, and slot 219) accept it.
+    /// Only its slots 125 (`get_subdiagram`), 221 (`enter_lc_subdiag`, [`Self::enter_lc_subdiag`]), and 222
+    /// (`ok_for_last_chance_subdiag`, [`Self::lc_ok`]) are its own.
     fn lc_plain(&self, g: Id<GNode>, function: &str, address: u32) {
         let node = &self.g_nodes[g];
-        let special = node.subdiagram.is_some()
-            || node.set.is_some()
+        let special = node.set.is_some()
             || node.variable.is_some()
             || node.public_variable.is_some()
             || node.star.is_some()
@@ -1059,8 +1185,7 @@ impl<F: Application> System<F> {
             || node.equal_size.is_some()
             || node.symmetric_pair.is_some()
             || node.chain.is_some()
-            || node.part_parent.is_some()
-            || node.original.is_some();
+            || node.part_parent.is_some();
         if special {
             not_ported(function, address, "N.6 (part b)");
         }
@@ -1070,13 +1195,15 @@ impl<F: Application> System<F> {
     ///
     /// A resolved set (0x9136d0) and an equal size (`DCM2_equal_size::ok_for_last_chance_subdiag`, 0x489cd0) give 1
     /// (measured with `gdb` in the vtables). A ladder resolved set (vtable 0xe208b8) has the base slots 219 and 222,
-    /// thus it gives 0 for its type 23.
+    /// thus it gives 0 for its type 23. A numeric node gives 1 (`DCM2_numerical_g_node::ok_for_last_chance_subdiag`,
+    /// 0x3611d0).
     ///
     /// # Panics
     ///
     /// For a node of a different class (task N.6, part b).
     fn lc_ok(&self, g: Id<GNode>) -> bool {
-        if self.g_nodes[g].set.is_some() || self.g_nodes[g].equal_size.is_some() {
+        let node = &self.g_nodes[g];
+        if node.set.is_some() || node.equal_size.is_some() || node.subdiagram.is_some() {
             return true;
         }
         self.lc_plain(g, "ok_for_last_chance_subdiag of a node class", 0x67_1670);
@@ -1172,6 +1299,12 @@ impl<F: Application> System<F> {
     /// For a two-point marker, an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), and a node of a
     /// different class (task N.6, part b).
     pub(crate) fn enter_lc_subdiag(&self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
+        if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
+            // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
+            // subdiagram (+528), from the record 0, with the same seed argument. The first `false` gives `false`.
+            let nodes: Vec<Id<GNode>> = sub.g.iter().map(|r| r.node).collect();
+            return nodes.into_iter().all(|n| self.enter_lc_subdiag(n, lc, seed));
+        }
         if self.g_nodes[g].set.is_some() {
             return self.lc_enter_resolved_set(g, lc);
         }
@@ -1519,8 +1652,10 @@ impl<F: Application> System<F> {
 mod build;
 mod compute;
 mod dependants;
+mod increm;
 mod modify;
 mod process;
+mod tail;
 
 pub use self::modify::LcModify;
 

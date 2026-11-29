@@ -298,6 +298,22 @@ impl<F: Application> System<F> {
     /// 0, and a4 is 1, else 0. Else, with v = a3, or `a3 | (a1 + a2 + a3)` if a2 < 0, the code is 23 if v is not
     /// negative, else 0.
     pub fn local_subdiagram_resolvable(&self, g: Id<GNode>) -> i32 {
+        self.local_subdiagram_resolvable_with(g, false)
+    }
+
+    /// [`Self::local_subdiagram_resolvable`] of a local subdiagram with the byte +3677 `sing_tan`. With the byte, the
+    /// collect is [`Self::collect_ellipse_singular_tangent`], which gives no member. Thus `locate_subdiagram` gives
+    /// 0, and the code is 0. O(e·t), or O(b) in the bonds of `g` with the byte.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of `locate_subdiagram`.
+    fn local_subdiagram_resolvable_with(&self, g: Id<GNode>, sing_tan: bool) -> i32 {
+        if sing_tan {
+            let collected = self.collect_ellipse_singular_tangent(g);
+            debug_assert!(!collected, "the singular tangent collect of the port gives no member");
+            return 0;
+        }
         let mut s = new_local_subdiagram(g);
         let Some(c) = self.locate_subdiagram(&mut s) else {
             return 0;
@@ -322,6 +338,9 @@ impl<F: Application> System<F> {
     /// - V = 0: the types 0, 1, 2, 7 to 21, and 23 to 26 give 0 (0x9091a0). An ellipse (3) gives the code of
     ///   [`Self::local_subdiagram_resolvable`], with the byte +3677 = `n_constraints(true) > 5`. Measured with `gdb` in
     ///   the generated CAD model of seed 12854: the ellipse with a CONCENTRIC, a COINCIDENT, and a MAJOR_RADIUS gives 23.
+    ///   With the byte +3677 the code is 0 (the CAD seeds 13115 and 2382). A spline (5) with the solving mode 0 gives
+    ///   the code of [`Self::local_subdiagram_resolvable`] (the CAD seeds 2932 and 13271: 0). The other parametrics
+    ///   are [`Self::parametric_numerical_resolvable`].
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130): the circle 12 (V = 1) gives 0, because its walk fails at
     /// its fourth bond, and the point 9 (V = 1) gives 23. In `x2_comsol_fillet` (step 1135) each call gives 0: the
@@ -329,9 +348,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For V = 0 and the other types: the parametrics (4 to 6), and the types 22 and more than 26 (task N.3). For an
-    /// ellipse with more than five constraints (the byte +3677, task N.3). Also for the panics of
-    /// [`Self::local_subdiagram_resolvable`].
+    /// For V = 0 and the types 22 and more than 26 (task N.3). Also for the panics of
+    /// [`Self::local_subdiagram_resolvable`] and [`Self::parametric_numerical_resolvable`].
     #[must_use]
     pub fn locally_numerical_resolvable(&self, g: Id<GNode>, v: i32) -> i32 {
         if v != 0 {
@@ -339,17 +357,38 @@ impl<F: Application> System<F> {
         }
         match self.geometry(g).kind.0 {
             0..=2 | 7..=21 | 23..=26 => 0,
-            // The byte +3677 is `n_constraints(true) > 5` (slot 199), and +3675 and +3676 are clear. The walk and the
-            // records read +3677, thus only the clear byte has the port.
-            3 => {
-                assert!(
-                    self.n_constraints(g, true) <= 5,
-                    "the byte +3677 of locally_numerical_resolvable (0x909090) of an ellipse with more than five \
-                     constraints comes with task N.3"
-                );
-                self.local_subdiagram_resolvable(g)
-            }
+            // The byte +3677 is `n_constraints(true) > 5` (slot 199), and +3675 and +3676 are clear.
+            3 => self.local_subdiagram_resolvable_with(g, self.n_constraints(g, true) > 5),
+            5 if self.spline(g).solving_mode == 0 => self.local_subdiagram_resolvable(g),
+            4..=6 => self.parametric_numerical_resolvable(g),
             t => panic!("locally_numerical_resolvable (0x909090) of the type {t} with V = 0 comes with task N.3"),
+        }
+    }
+
+    /// The cases 4 and 6 of `locally_numerical_resolvable(0)` (0x909090, the decompiled label 7), and the case 5 of a
+    /// spline with the solving mode (slot 59 of the node data, +44) not 0. O(b) in the bonds, and the cost of the
+    /// walk.
+    ///
+    /// With n the constraints (`n_constraints(true)`, slot 199) and f the freedoms (+136): the code of
+    /// [`Self::local_subdiagram_resolvable`] if f is not less than n, else 0. The bytes +3675 thru +3677 are clear.
+    ///
+    /// # Panics
+    ///
+    /// With `use_t_nodes`: `currently_regenerating`, `all_fixed_shapes_resolved`, and `n_unique_dependees` (they can
+    /// decrease n, and they set +3676) come with task N.3. Also for the panics of the walk.
+    #[must_use]
+    pub fn parametric_numerical_resolvable(&self, g: Id<GNode>) -> i32 {
+        let rows = self.n_constraints(g, true);
+        let freedoms = i32::try_from(self.g_nodes[g].freedoms).unwrap_or(i32::MAX);
+        assert!(
+            !self.use_t_nodes(self.partition_of(g)),
+            "the t node path of locally_numerical_resolvable (0x909090) of the type {} comes with task N.3",
+            self.geometry(g).kind.0
+        );
+        if freedoms >= rows {
+            self.local_subdiagram_resolvable(g)
+        } else {
+            0
         }
     }
 
@@ -574,36 +613,82 @@ impl<F: Application> System<F> {
         let mut entries = Vec::new();
         for (index, &e) in s.equations.iter().enumerate() {
             // `derivatives` (0xabd360) skips a row with no active row number. A linear row needs no callback:
-            // `write_nl_derivatives` writes it.
+            // `write_equation_derivative` writes it.
             let Ok(row) = usize::try_from(s.nl_rows[index]) else {
                 continue;
             };
             if self.e_nodes[e].equation.kind == EType::LINEAR {
                 continue;
             }
-            for t in 0..self.e_nodes[e].terms.len() {
-                let term = self.e_nodes[e].terms[t];
-                let Some(r) = s.g.iter().chain(&s.fixed).find(|r| r.node == term.variable) else {
-                    continue;
-                };
-                let Some(c) = term.component else {
-                    panic!("the variable term of DCM2_nl_equation_row::write_derivative (0x70a700) comes with task N.3")
-                };
-                if r.columns.len() <= c || r.fixed[c] != 0 {
-                    continue;
-                }
-                let column = usize::try_from(r.columns[c]).expect("a free component has a column");
-                let angle = self.subdiagram_angle_component(s, r.node);
-                assert!(
-                    usize::try_from(angle).ok() != Some(c),
-                    "the angle component of DCM2_nl_equation_row::write_derivative (0x70a700) comes with task N.3"
-                );
-                if let Some(d) = self.gcf_derivative_value(e, term.variable, c) {
-                    entries.push((row, column, 1.0, d));
-                }
-            }
+            self.nl_row_derivatives(s, e, row, &mut entries);
         }
         s.nl_derivatives = Some(entries);
+    }
+
+    /// `DCM2_nl_equation_row::write_derivative(J, limits)` (0x70a700) of the non-linear equation `e` with the row
+    /// number `row`: one entry (row, column, factor, d) for each term that gives a derivative. O(t·n) in the terms and
+    /// the records, and the callbacks of the derivatives.
+    ///
+    /// For each cf node of the stack (+240), from the index 0: a g node with active dependees
+    /// ([`Self::active_dependees`]) or with no record (+296) gives nothing. Then the first case that applies:
+    ///
+    /// 1. A `DCM2_crcf_node` (cf slot 40): the port has no such cf node.
+    /// 2. A variable g node (slot 310, `variable_g`) with the component 0 free: the column of the component 0 and the
+    ///    factor `1.0 / L`, with the angle scale L (+40) of the numeric geometry. The derivative is
+    ///    `DCM2_cf_node::derivative_value` (slot 30, [`Self::cf_derivative_value`]): the callback
+    ///    `equation_derivative_value`.
+    /// 3. A `DCM2_gcf_node` (cf slot 37) with its component c (+80) in the record and free: the column of c and the
+    ///    factor 1.0 (`1.0 / L` for the angle component, which is not in the slice). A conic rho equation (slot
+    ///    1256) multiplies the factor by +424. The derivative is the finite difference of
+    ///    [`Self::gcf_derivative_value`].
+    /// 4. A `DCM2_t_cf_node`: the port has no such cf node.
+    ///
+    /// A derivative that does not fail gives `J[row][column] = factor·d + J`. The p node terms (+256) are not in the
+    /// port.
+    ///
+    /// # Panics
+    ///
+    /// For the angle component of a g node term (task N.3).
+    pub(crate) fn nl_row_derivatives(
+        &mut self,
+        s: &Subdiagram,
+        e: Id<ENode>,
+        row: usize,
+        entries: &mut Vec<(usize, usize, f64, f64)>,
+    ) {
+        for t in 0..self.e_nodes[e].terms.len() {
+            let term = self.e_nodes[e].terms[t];
+            if self.active_dependees(term.variable) {
+                continue;
+            }
+            let Some(r) = s.g.iter().chain(&s.fixed).find(|r| r.node == term.variable) else {
+                continue;
+            };
+            let Some(c) = term.component else {
+                if !self.is_variable_g(term.variable) || crate::numeric::scaling::fixed_type(r, 0) != 0 {
+                    continue;
+                }
+                let column = r.columns.first().and_then(|&c| usize::try_from(c).ok());
+                let column = column.expect("a free component has a column");
+                let factor = 1.0 / r.angle_scale;
+                if let Some(d) = self.cf_derivative_value(e, term.variable) {
+                    entries.push((row, column, factor, d));
+                }
+                continue;
+            };
+            if r.columns.len() <= c || r.fixed[c] != 0 {
+                continue;
+            }
+            let column = usize::try_from(r.columns[c]).expect("a free component has a column");
+            let angle = self.subdiagram_angle_component(s, r.node);
+            assert!(
+                usize::try_from(angle).ok() != Some(c),
+                "the angle component of DCM2_nl_equation_row::write_derivative (0x70a700) comes with task N.3"
+            );
+            if let Some(d) = self.gcf_derivative_value(e, term.variable, c) {
+                entries.push((row, column, 1.0, d));
+            }
+        }
     }
 
     /// `DCM2_equation_row::write_derivative(J, limits)` (0x70a540) of the linear equation `e` with the row number
@@ -648,37 +733,29 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// Write the derivatives of the equation rows into J: `J = factor·d + J`. A linear row gets
-    /// [`Self::linear_row_derivatives`], and a non-linear row the derivatives of [`Self::prepare_nl_derivatives`].
-    /// O(t·n) in the terms and the records.
+    /// Slot 280 (`write_derivative`) of the equation row of the e record `index` of [`Subdiagram::equations`], if
+    /// the row has an active row number: `J = factor·d + J` for each entry. O(t·n) in the terms and the records.
+    ///
+    /// A linear row gets [`Self::linear_row_derivatives`] (`DCM2_equation_row::write_derivative`, 0x70a540). A
+    /// non-linear row gets the entries of its row from [`Subdiagram::nl_derivatives`] if the rank test of
+    /// `resolvable` (0xaca400) prepared them (the finite difference changes the geometry), else
+    /// [`Self::nl_row_derivatives`] (`DCM2_nl_equation_row::write_derivative`, 0x70a700) with its callbacks.
     ///
     /// # Panics
     ///
-    /// If the subdiagram has a non-linear row and no prepared derivatives: a `matrix_rank` outside the rank test of
-    /// `resolvable` (0xaca400) comes with task N.3. Also for the panics of [`Self::linear_row_derivatives`].
-    pub(crate) fn write_nl_derivatives(&self, s: &Subdiagram, j: &mut Matrix) {
-        if s.nl_rows.is_empty() {
+    /// For the panics of [`Self::linear_row_derivatives`] and [`Self::nl_row_derivatives`].
+    pub(crate) fn write_equation_derivative(&mut self, s: &Subdiagram, index: usize, j: &mut Matrix) {
+        let Ok(row) = usize::try_from(s.nl_rows[index]) else {
             return;
-        }
+        };
+        let e = s.equations[index];
         let mut entries = Vec::new();
-        let mut non_linear = false;
-        for (index, &e) in s.equations.iter().enumerate() {
-            // `derivatives` (0xabd360) skips a row with no active row number.
-            let Ok(row) = usize::try_from(s.nl_rows[index]) else {
-                continue;
-            };
-            if self.e_nodes[e].equation.kind == EType::LINEAR {
-                self.linear_row_derivatives(s, e, row, &mut entries);
-            } else {
-                non_linear = true;
-            }
-        }
-        if non_linear {
-            let prepared = s.nl_derivatives.as_ref().expect(
-                "the derivatives of DCM2_nl_equation_row (0x70a700) outside the rank test of resolvable (0xaca400) \
-                 come with task N.3",
-            );
-            entries.extend_from_slice(prepared);
+        if self.e_nodes[e].equation.kind == EType::LINEAR {
+            self.linear_row_derivatives(s, e, row, &mut entries);
+        } else if let Some(prepared) = &s.nl_derivatives {
+            entries.extend(prepared.iter().filter(|entry| entry.0 == row));
+        } else {
+            self.nl_row_derivatives(s, e, row, &mut entries);
         }
         for (row, column, factor, d) in entries {
             let x = j.get_mut(row, column).expect("the row and the column are in J");
@@ -916,7 +993,7 @@ mod tests {
                 .all(|&(row, _, factor, d)| row == 0 && factor == 1.0 && d == 0.0)
         );
         let mut j = Matrix::zeros(3, 3);
-        s.write_nl_derivatives(&sub, &mut j);
+        s.write_equation_derivative(&sub, 0, &mut j);
         assert_eq!(j.get(0, 2), Some(0.0));
         assert_eq!(s.local_subdiagram_level(c, 23), 0);
         // The level 0 does not write the s index, with or without `want`.

@@ -427,9 +427,10 @@ impl<F: Application> System<F> {
     /// 3. Slot 369 (`set_value(value + step, false, false)`, [`Self::public_variable_set_value`]), with the value of
     ///    the present state (`DCM2_variable::value(true)`, 0xb7baa0).
     ///
-    /// The byte +552 is `distance_variable` (0xb7c3e0) of a dimension variable: `DCM2_variable_g_node::initialise`
-    /// (0xb7f7f0) writes it. For a d node, it is true if the d node is not an angle (slot 105) and its type (+236) is
-    /// not 25, 31, or 46 (the mask 0xFFFFBFFF7DFFFFFF).
+    /// The byte +552 is [`System::variable_resolution_byte`]: `distance_variable` (0xb7c3e0) of a dimension variable,
+    /// which `DCM2_variable_g_node::initialise` (0xb7f7f0) writes, and the result of `determine_resolution`
+    /// (0xb7c490) for a free variable. For a d node, it is true if the d node is not an angle (slot 105) and its type
+    /// (+236) is not 25, 31, or 46 (the mask 0xFFFFBFFF7DFFFFFF).
     ///
     /// Measured with `gdb` in `x2_comsol_params` (step 130, the jiggle of the local subdiagram of the point 9): the
     /// variable of the DISTANCE 47 has +552 = 1, the numeric geometry has 1.0 at +40 and at +48, the increment is
@@ -437,20 +438,14 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a free variable (`determine_resolution`, 0xb7c490, writes its byte +552), for the variable of an r node, and
-    /// for the variable g node of a chain.
+    /// For the variable of an r node, and for the variable g node of a chain.
     pub fn variable_canonical_modify(&mut self, r: &NumericG, u: f64) {
         let v = r.node;
         assert!(
             self.g_nodes[v].variable.is_none(),
             "canonical_modify_ng (0xb7de90) of the variable g node of a chain comes with task N.3"
         );
-        assert!(
-            self.public_variable(v).dimension.is_some(),
-            "the byte +552 of a free variable (determine_resolution, 0xb7c490) in canonical_modify_ng (0xb7de90) comes \
-             with task N.3"
-        );
-        let distance = self.distance_variable(v);
+        let distance = self.variable_resolution_byte(v);
         let u = if distance { u } else { u / r.angle_scale };
         let step = u / VARIABLE_RECORD_SCALE;
         let value = self.public_variable(v).value_in(self.globals.apply_state);

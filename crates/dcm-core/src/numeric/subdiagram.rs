@@ -923,8 +923,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, step 3 with +192 clear, and the
-    /// panics of `box_geometry_except_lines`: a set and a parametric geometry.
+    /// For "use best code" (the modes 4 and 5), a fixed circle in the diagnostic mode, and the panics of
+    /// `box_geometry_except_lines`: a set and a parametric geometry.
     pub fn estimate_size(&self, s: &mut Subdiagram) {
         assert!(
             !self.globals.use_best_code,
@@ -953,11 +953,19 @@ impl<F: Application> System<F> {
             self.box_except_lines(s, r.node, &mut bbox, &mut boxed);
         }
         self.box_fixed_circles(s, &mut bbox, &mut boxed);
-        assert!(
-            s.flag_192,
-            "the box of the records with slot 310 (estimate_size, 0xac2a30) comes with task N.3"
-        );
-        if boxed <= 1 {
+        if !s.flag_192 {
+            // The decompiled lines 115 to 129: each member, then each fixed neighbour, that is a variable g node (slot
+            // 310, `variable_g`) goes to `DCM2_gm_box(geometry, box, true)` (0x5bf330). Its case 13 adds the point
+            // (v, v) and then (−v, −v), with v = `DCM2_scalar_freedom::value(true)`. Then LABEL_30, with no line step.
+            for r in s.g.iter().chain(&s.fixed) {
+                if self.is_variable_g(r.node) {
+                    let v = self.variable_g_value_in(r.node, self.globals.apply_state);
+                    let point = Vec2::new(v, v);
+                    bbox.add(point);
+                    bbox.add(point * -1.0);
+                }
+            }
+        } else if boxed <= 1 {
             self.box_lines_and_intersections(s, &mut bbox);
         }
         let r = &self.globals.resolutions;

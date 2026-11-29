@@ -59,12 +59,13 @@ impl<F: Application> System<F> {
 
     /// `true` if `seek_numerical` (0x648f90, lines 212 to 220 of the decompiled text) gives the seed back to
     /// `unresolved_list`: the node is unmovable, or its status is 0 or 11, or it is not a set and it has the type 15
-    /// or no active bond, no active radius bond, and no active constraint frame (`n_active_cf`, 0 in the slice).
+    /// or no active bond, no active radius bond, and no active cf node (`DCM2_g_node::n_active_cf`,
+    /// [`Self::n_active_cf`]). Thus a variable with an active cf node is a seed.
     #[must_use]
     pub fn not_a_numeric_seed(&self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         let status = self.s_status(g);
-        let free = node.bond_counts.0[0] == 0 && node.radius_bond_counts.0[0] == 0;
+        let free = node.bond_counts.0[0] == 0 && node.radius_bond_counts.0[0] == 0 && self.n_active_cf(g) == 0;
         self.unmovable(g)
             || status == 0
             || status == 11
@@ -75,8 +76,8 @@ impl<F: Application> System<F> {
     /// result is `true` if a subdiagram becomes a plan node.
     ///
     /// The steps that do nothing for the slice: `use_t_nodes` (0xaf7ca0) is false, because the slice has no t node and
-    /// the manager globals byte +16 is 0. A seed that is a variable g node (slot 309) is not ported: the function
-    /// panics for it.
+    /// the manager globals byte +16 is 0. A variable g node with an active cf node is a seed (slot 309), as each
+    /// other node.
     ///
     /// After `resolvable` and its abort test:
     ///
@@ -134,12 +135,12 @@ impl<F: Application> System<F> {
                 move_to_list(&mut self.g_nodes, &mut self.g_lists, seed, Some(unresolved), None);
                 continue;
             }
-            // Slot 309 (`variable_g`) of a variable seed gives the node, and the original then reads its v node
-            // (0x648f90, the decompiled lines 226 thru 245).
-            assert!(
-                !self.is_public_variable(seed) && self.g_nodes[seed].variable.is_none(),
-                "the variable seed of seek_numerical (0x648f90) comes with task N.3"
-            );
+            // Slot 309 (`variable_g`) of a variable seed gives the node, and `variable_v` its v node (the decompiled
+            // lines 226 thru 267). The drag tests of the ends of the v node apply only with the bit 0 of its flag word
+            // +228, which only `mark_dependents` of an inequality e node sets (refer to
+            // `System::public_variable_mark_resolved`). Thus a variable seed goes to LABEL_35. Measured with `gdb`
+            // in the generated CAD model of seed 18751 (step 126): the second and the third call give the variable 8
+            // the first `g_hit` of the walk.
             if self.user_abort(false) {
                 let (unresolvable, unknown) = (self.partitions[p].plan.unresolvable, self.partitions[p].unknown);
                 if let Some(unresolvable) = unresolvable {
