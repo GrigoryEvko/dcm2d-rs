@@ -351,7 +351,7 @@ impl<F: Application> System<F> {
     ///   `DCM2_g_node::coincident_to` (0x5f2150) gives the d node.
     /// - PARALLEL (4) and PERPENDICULAR (5): if one of the two nodes has no fixed set, `DCM2_g_node::parallel`
     ///   (0x48d0b0) or `perpendicular` (0x48d0d0) of the classes, and [`Self::path_between`] with the bond type 3
-    ///   ([`Self::am_i_angular`]) without `d`. There is no d node.
+    ///   ([`Self::am_i_of_type`] 3) without `d`. There is no d node.
     /// - Each other type that is not 7 gives `None`.
     ///
     /// # Panics
@@ -395,7 +395,7 @@ impl<F: Application> System<F> {
                 } else {
                     self.g_perpendicular(a1, a2)
                 };
-                (classes && self.path_between(a1, a2, d, Self::am_i_angular)).then_some(None)
+                (classes && self.path_between(a1, a2, 3, Some(d))).then_some(None)
             }
             ConstraintKind::TANGENT => {
                 panic!("are_constrained (0x85f5b0) of the type {} comes with task B.4", kind.0)
@@ -404,55 +404,11 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_g_node_util::path_between(a1, a2, 1, d)` (0x60df00) with the bond type 1 ([`Self::am_i_concentric`]).
-    /// O(n + b) in the nodes and the bonds of the walk.
+    /// `DCM2_g_node_util::path_between(a1, a2, 1, d)` (0x60df00) with the bond type 1 (a CONCENTRIC): refer to
+    /// [`Self::path_between`]. O(n + b) in the nodes and the bonds of the walk.
     #[must_use]
     pub fn concentric_path_between(&self, a1: Id<GNode>, a2: Id<GNode>, d: Id<DNode>) -> bool {
-        self.path_between(a1, a2, d, Self::am_i_concentric)
-    }
-
-    /// `DCM2_g_node_util::path_between(a1, a2, t, d)` (0x60df00): `true` if a walk along the active bonds of the d
-    /// nodes other than `d` for which `of_type` (`DCM2_d_node::am_i_of_type(t)`, 0x406300) is true goes from `a1` to
-    /// `a2`. O(n + b) in the nodes and the bonds of the walk.
-    ///
-    /// The walk takes the nodes from the top of a stack, and each new node gets a flag before its push.
-    #[must_use]
-    pub fn path_between(
-        &self,
-        a1: Id<GNode>,
-        a2: Id<GNode>,
-        d: Id<DNode>,
-        of_type: fn(&Self, Id<DNode>) -> bool,
-    ) -> bool {
-        let mut flagged = HashSet::from([a1]);
-        let mut stack = vec![a1];
-        while let Some(g) = stack.pop() {
-            if g == a2 {
-                return true;
-            }
-            for h in self.active_bonds(g) {
-                let x = self.bonds[h].d_node;
-                if x == d || !of_type(self, x) {
-                    continue;
-                }
-                let other = self.other_node(h);
-                if flagged.insert(other) {
-                    stack.push(other);
-                }
-            }
-        }
-        false
-    }
-
-    /// `DCM2_d_node::am_i_of_type(3)` (0x406300) with the bond type 3: a PARALLEL or a PERPENDICULAR, or an identity
-    /// (bit 0 of +296) whose first end is an alias parametric (`an_alias_parametric`, 0x591380). O(1).
-    #[must_use]
-    pub fn am_i_angular(&self, d: Id<DNode>) -> bool {
-        let node = &self.d_nodes[d];
-        if matches!(node.kind, ConstraintKind::PARALLEL | ConstraintKind::PERPENDICULAR) {
-            return true;
-        }
-        node.flags & D_IDENTITY != 0 && self.an_alias_parametric(self.bonds[node.bonds[0]].g_node)
+        self.path_between(a1, a2, 1, Some(d))
     }
 
     /// `search_for_pp_aligned(g, a2, a3)` (0x8606d0) with two new flags: a2 on the g nodes and a3 on the d nodes. The
