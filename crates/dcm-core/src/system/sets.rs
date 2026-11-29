@@ -1225,6 +1225,46 @@ mod tests {
         assert_eq!(m.s.d_status(d13), 10);
     }
 
+    /// `computing_object_hit` of `DCM2_not_changed_data` (0x26d730): the walk of `not_changed` from the circle 1 goes
+    /// to the circle 2, whose computing object is the set. The set (the type 5) gets slot 69, thus the status 10, and
+    /// goes into the flag. The walk does not go into the set.
+    #[test]
+    fn the_walk_of_not_changed_gives_the_status_10_to_the_computing_object() {
+        let mut m = concentric_radius();
+        let (c1, c2, main) = (m.g[&1], m.g[&2], m.s.main);
+        let unknown = m.s.partitions[main].unknown;
+        assert!(m.s.resolve_node(main, c2, unknown));
+        let set = m.s.g_lists[m.s.partitions[main].resolved].head().expect("the set");
+        assert_eq!(m.s.g_nodes[c2].computing_object, Some(set));
+        assert!(m.s.g_status(set) > 10);
+        let mut flag = crate::system::failure::FlaggedNodes::new();
+        m.s.not_changed(c1, false, None, false, Some(&mut flag));
+        assert_eq!(m.s.g_status(set), 10);
+        assert!(flag.contains(&set) && flag.contains(&c2));
+    }
+
+    /// `stack_d_nodes_on_path` (0x5f3900) through the active bonds with the bond type 1: the path from the circle 2 to
+    /// the circle 1 has the CONCENTRIC 10. A second search with the same flag gives `false`, because the start node is
+    /// in the flag.
+    #[test]
+    fn the_path_of_the_active_bonds_gives_the_d_nodes_of_the_bond_type() {
+        let m = concentric_radius();
+        let (c1, c2, p3) = (m.g[&1], m.g[&2], m.g[&3]);
+        let d10 = m.s.bonds[m.h[&(10, 1)]].d_node;
+        let d13 = m.s.bonds[m.h[&(13, 3)]].d_node;
+        let mut stack = Vec::new();
+        let mut flagged = std::collections::HashSet::new();
+        assert!(m.s.stack_d_nodes_on_path_active(c2, c1, 1, &mut stack, &mut flagged, None));
+        assert_eq!(stack, [d10]);
+        let mut stack = Vec::new();
+        assert!(!m.s.stack_d_nodes_on_path_active(c2, c1, 1, &mut stack, &mut flagged, None));
+        // The DISTANCE 13 has no bit 1 in its property bits, thus no path goes to the point 3.
+        let mut flagged = std::collections::HashSet::new();
+        assert!(!m.s.stack_d_nodes_on_path_active(c1, p3, 1, &mut stack, &mut flagged, None));
+        assert_eq!(m.s.d_nodes[d13].properties & 2, 0);
+        assert!(stack.is_empty());
+    }
+
     /// The clean-up of the partition erases the set, and the members lose their computing object. The erase alone
     /// removes the set from the resolved list and from the arena.
     #[test]

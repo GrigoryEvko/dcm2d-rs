@@ -15,14 +15,16 @@
 //!   gives `true`, `all_con_hn` (0x5df770) does the bonds of the node. Then the split children (slot 11 of the data),
 //!   the split parent (slot 10), and the position-only partner (slot 13) can go into the walk. Then `all_con_hr`
 //!   (0x5df600) does the radius bonds, and a bond of a renormalised d node gets slot 12 (`renormalised_bond_hit`).
-//!   Last, the cf list (+344) can give its e nodes and the d node of a variable (slot 8, `v_hit`).
+//!   Last, the cf list (+344) can give its e nodes and the d node of a variable (slot 8, `v_hit`). The computing
+//!   object (+304) gets slot 14 (`computing_object_hit`) before `all_con_hr`.
+//! - The slot 36 of a resolved set (0x2695d0) gives the members of its supports.
 //! - A d node with a variable (+128) can give the variable g node (slot 7, `variable_v_hit`) in `all_con_hn`.
 //! - The slot 36 of a d node (0x3fe1c0) gives the g nodes of its two bonds, with the caller bond of the d node.
 //! - The slot 36 of an e node (0x458b10) gives the g nodes of its terms after slot 6 (`e_hit`).
 //!
 //! # The fields that are null in the port
 //!
-//! The walk of the port reads no computing object (+304), no set list (`my_set` is null), and no offset list (+192).
+//! The walk of the port reads no set list (`my_set` is null) and no offset list (+192).
 //! An r node has no variable (+128), and a d node has no equal size (+288). Slot 82 of a plain d node
 //! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
 //! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
@@ -159,8 +161,28 @@ impl Walk<'_> {
     }
 }
 
-/// The next nodes of one call of slot 36, in the sequence of the `next` calls, each with its caller bond.
-type NextNodes = Vec<(WalkNode, Option<Id<Bond>>)>;
+/// The caller node (`DCM2_ap_node`) of a node on the stack of `large_all_connected`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Caller {
+    /// A bond: the other bond of the d node of the walk
+    Bond(Id<Bond>),
+    /// The hes node of an internal equal dimension (slot 76 of the d node), here its d node: the caller of its equal
+    /// size (slot 77)
+    Hes(Id<DNode>),
+}
+
+impl Caller {
+    /// The bond of the caller node, or `None` for a hes node. O(1).
+    const fn bond(caller: Option<Self>) -> Option<Id<Bond>> {
+        match caller {
+            Some(Self::Bond(h)) => Some(h),
+            Some(Self::Hes(_)) | None => None,
+        }
+    }
+}
+
+/// The next nodes of one call of slot 36, in the sequence of the `next` calls, each with its caller node.
+type NextNodes = Vec<(WalkNode, Option<Caller>)>;
 
 impl<F: Application> System<F> {
     /// `DCM2_g_node::not_changed(a1, other, a3, flag)` (slot 72, 0x931530). O((n + b) log n) in the nodes and the
@@ -713,15 +735,25 @@ impl<F: Application> System<F> {
     /// Slot 21 (`abort`) gives `false`, and slot 20 (`exit_function`) is empty. Thus a node with the flag of the data
     /// gives nothing. A node with no flag gets the flag and `g_hit`. If `g_hit` gives `false`, slot 2
     /// (`extraordinary_propagation`) runs, which is the empty base function of the three data classes. If `g_hit`
-    /// gives `true`, `all_con_hn`, the split children, the split parent, the position-only partner, `all_con_hr`, the
-    /// renormalised bonds, and the cf list run, in that sequence. The other steps of the original read fields that the walk of the
-    /// port does not read (refer to the module documentation).
+    /// gives `true`, `all_con_hn`, the split children, the split parent, the position-only partner, the computing
+    /// object, `all_con_hr`, the renormalised bonds, and the cf list run, in that sequence. The other steps of the
+    /// original read fields that the walk of the port does not read (refer to the module documentation). A resolved
+    /// set has its own slot 36 ([`Self::set_all_connected`]).
     ///
     /// # Panics
     ///
-    /// For a node with a type bit of 0xA703800 (task B.5): the port has no node data of a set and no set list.
-    fn g_all_connected(&mut self, g: Id<GNode>, caller: Option<Id<Bond>>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+    /// For a node with a type bit of 0xA703800 that is not a resolved set (task B.5): the port has no node data of a
+    /// set and no set list.
+    fn g_all_connected(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
         if walk.marked.contains(&g) {
+            return;
+        }
+        if self.g_nodes[g].set.is_some() {
+            self.set_all_connected(g, walk, next);
+            return;
+        }
+        if self.g_nodes[g].equal_size.is_some() {
+            self.size_all_connected(g, caller, walk, next);
             return;
         }
         assert!(
@@ -752,6 +784,12 @@ impl<F: Application> System<F> {
         {
             next.push((WalkNode::G(partner), None));
         }
+        // The computing object (+304) with slot 14 (`computing_object_hit`) of the data.
+        if let Some(object) = self.g_nodes[g].computing_object
+            && self.walk_computing_object_hit(object, walk)
+        {
+            next.push((WalkNode::G(object), None));
+        }
         self.all_con_hr(g, walk);
         // The bonds of the list (+168) from the head, also the passive bonds: a renormalised d node (slot 82) gets
         // slot 12 (`renormalised_bond_hit`) of the data, which can give a g node.
@@ -776,6 +814,167 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_resolved_set::all_connected(search, caller)` (slot 36, 0x2695d0) of the resolved set `set`, which has no
+    /// flag of the data. O(k) in the supports.
+    ///
+    /// `DCM2_g_node::second_visit` (0x269380) gives the set the flag of the data and slot 3 (`g_hit`). If `g_hit`
+    /// gives `true`, the g node of each support (the array +528, from the index 0) goes into `next` with no caller
+    /// bond. The walk comes to a set only through `computing_object_hit` of `DCM2_not_consistent_data`, whose `g_hit`
+    /// gives `true` and writes nothing (slot 310 of a resolved set is the base 0x60e5f0).
+    ///
+    /// Measured with `gdb` in the generated CAD model 8466 (step 42): the walk of `set_failing_statuses_post_evaluate`
+    /// goes from the circle app#1 to its resolved set, and from the set to its support on the point app#6.
+    fn set_all_connected(&mut self, set: Id<GNode>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        walk.marked.insert(set);
+        if !self.walk_g_hit(set, walk) {
+            return;
+        }
+        let supports = &self.set_data(set).supports;
+        next.extend(supports.iter().map(|&h| (WalkNode::G(self.bonds[h].g_node), None)));
+    }
+
+    /// `DCM2_equal_size::all_connected(search, caller)` (slot 36, 0x269950) of the equal size `size`, which has no flag
+    /// of the data. O(h (h + b) + b + r) in the hes nodes, the bonds, and the radius bonds of `size`.
+    ///
+    /// 1. `DCM2_equal_size::second_visit` (0x269860): slot 22 (`flag_equal_size`) of the eight data classes is the
+    ///    base function, thus a node with the flag gives nothing. The node gets the flag. With a hes node as the
+    ///    caller node, slot 16 (`hes_hit`, [`Self::walk_hes_hit`]) decides, and else slot 3 (`g_hit`). With `false`,
+    ///    the equal size gives nothing.
+    /// 2. For each hes node of the list (+528) from the head, also the passive ones, that slot 17
+    ///    (`leaving_equal_size`, [`Self::walk_leaving_equal_size`]) accepts: the g nodes of the first bond (+120) and
+    ///    of its pair of the d node of the hes node go into `next` with no caller node.
+    /// 3. `all_con_hn` and `all_con_hr` of the node data (+120) of the equal size, with the same caller node.
+    ///
+    /// The function does not call `exit_function`. Slot 241 of an equal size is
+    /// `DCM2_equal_scalar::reset_geometry_transform` (0x47f860, refer to [`Self::reset_geometry_transform`]). Its
+    /// slots 69, 70, 94, and 310 are the base functions (measured in the relocations of the vtable 0xdc6680).
+    ///
+    /// Measured with `gdb` in the generated CAD model 335 (the first evaluate): the walk of `not_consistent` goes from
+    /// an internal distance of an EQUAL_DISTANCE to its equal size, which gets the status 7 from `hes_hit`
+    /// (0x26a750). The EQUAL_DISTANCE app#54 gives that status in its output (0x465970).
+    fn size_all_connected(
+        &mut self,
+        size: Id<GNode>,
+        caller: Option<Caller>,
+        walk: &mut Walk<'_>,
+        next: &mut NextNodes,
+    ) {
+        walk.marked.insert(size);
+        let hit = match caller {
+            Some(Caller::Hes(hes)) => self.walk_hes_hit(size, hes, walk),
+            _ => self.walk_g_hit(size, walk),
+        };
+        if !hit {
+            return;
+        }
+        for hes in self.equal_size(size).hes.clone() {
+            if self.walk_leaving_equal_size(size, hes, walk) {
+                let [h1, h2] = self.d_nodes[hes].bonds;
+                next.push((WalkNode::G(self.bonds[h1].g_node), None));
+                next.push((WalkNode::G(self.bonds[h2].g_node), None));
+            }
+        }
+        self.all_con_hn(size, caller, walk, next);
+        self.all_con_hr(size, walk);
+    }
+
+    /// Slot 16 (`hes_hit(hes)`) of the data for the hes node of the d node `hes` of the equal size `size`. The result
+    /// `true` lets the walk go through `size`. O(h + b) in the hes nodes and the bonds of `size`.
+    ///
+    /// - `DCM2_not_changed_data` (0x269b80): slot 30 (`set_worse_status`) of `size` with 10, and the result is `true`
+    ///   if slot 94 (`unmovable(null)`) gives `false`.
+    /// - `DCM2_reset_transforms_data` (0x269ae0): `true`.
+    /// - `DCM2_not_consistent_data` (0x26a750): `true` if `size` has a defining hes node
+    ///   ([`Self::equal_size_defining`]) that is not `hes`. Then slot 30 of `size` with the status of the data.
+    /// - The other five data classes (0x269b00): `false`.
+    fn walk_hes_hit(&mut self, size: Id<GNode>, hes: Id<DNode>, walk: &Walk<'_>) -> bool {
+        match walk.hits {
+            Hits::NotChanged { .. } => {
+                self.set_worse_g_status(size, NOT_CHANGED);
+                !self.unmovable(size)
+            }
+            Hits::ResetTransforms(_) => true,
+            Hits::NotConsistent(s) => {
+                let hit = self.equal_size_defining(size).is_some_and(|d| d != hes);
+                if hit {
+                    self.set_worse_g_status(size, s);
+                }
+                hit
+            }
+            _ => false,
+        }
+    }
+
+    /// Slot 17 (`leaving_equal_size(hes)`) of the data for the hes node of the d node `hes` of the equal size `size`.
+    /// The result `true` lets the walk go to the two ends of `hes`. O(h + b) in the hes nodes and the bonds of `size`.
+    ///
+    /// - `DCM2_not_changed_data` and `DCM2_reset_transforms_data` (0x269ae0): `true`.
+    /// - `DCM2_not_consistent_data` (0x26a7a0): `DCM2_hes_node::is_defining` (0x488420), the hes node is the defining
+    ///   hes node of `size`.
+    /// - The other five data classes (0x269b00): `false`.
+    fn walk_leaving_equal_size(&self, size: Id<GNode>, hes: Id<DNode>, walk: &Walk<'_>) -> bool {
+        match walk.hits {
+            Hits::NotChanged { .. } | Hits::ResetTransforms(_) => true,
+            Hits::NotConsistent(_) => self.equal_size_defining(size) == Some(hes),
+            _ => false,
+        }
+    }
+
+    /// Slot 14 (`computing_object_hit(g)`) of the data for the computing object `object` (+304) of the present g node.
+    /// The result `true` lets the walk go to `object`. O(1), plus the radius bonds of `object`.
+    ///
+    /// Let t be slot 58 (`computing_object_type`) of `object`: 3 for a numeric node, 5 for a resolved set, 6 for a
+    /// symmetric pair, 7 for a ladder resolved set, and 10 for a chain. Slots 69, 70, 94, and 241 of these classes are
+    /// the base functions, except slot 70 of a resolved set (0x930f50). The vtables are measured in the relocations.
+    ///
+    /// - `DCM2_not_consistent_data` (0x269d00): for t = 5, slot 70 (`set_not_consistent`) with the status of the data,
+    ///   and `true`. Else `false`.
+    /// - `DCM2_not_changed_data` (0x26d730): for t = 1, 2, or 5 thru 9, or for t = 3 with an internal status more than
+    ///   10, slot 69 (`set_not_changed`). With the flag (+40), the argument is `false` and `object` goes into the flag.
+    ///   Else the argument is `true`. The result is always `false`.
+    /// - `DCM2_reset_transforms_data` (0x26c470): for t = 1 thru 3 or 5 thru 9, and `object` in the flag of
+    ///   `not_changed`, slot 241 (`reset_geometry_transform(true)`) if slot 94 (`unmovable(null)`) gives `false`. The
+    ///   original also removes `object` from the flag. A second slot 241 gives the same transform, thus the port does
+    ///   not change the flag. The result is always `false`.
+    /// - The other data classes (0x269b00): `false`.
+    fn walk_computing_object_hit(&mut self, object: Id<GNode>, walk: &mut Walk<'_>) -> bool {
+        let t = self.lc_computing_object_type(object);
+        match &mut walk.hits {
+            Hits::NotConsistent(s) => {
+                if t != 5 {
+                    return false;
+                }
+                let s = *s;
+                self.set_not_consistent(object, s);
+                true
+            }
+            Hits::NotChanged { flag, .. } => {
+                let hit = match t {
+                    3 => self.s_status(object) > NOT_CHANGED,
+                    1 | 2 | 5..=9 => true,
+                    _ => false,
+                };
+                if hit {
+                    match flag {
+                        Some(flag) => {
+                            self.set_not_changed(object, false);
+                            flag.insert(object);
+                        }
+                        None => self.set_not_changed(object, true),
+                    }
+                }
+                false
+            }
+            Hits::ResetTransforms(flag) => {
+                if matches!(t, 1..=3 | 5..=9) && flag.contains(&object) && !self.unmovable(object) {
+                    self.reset_geometry_transform(object);
+                }
+                false
+            }
+            _ => false,
+        }
+    }
+
     /// `DCM2_e_node::all_connected(search, caller)` (0x458b10). O(t) in the terms of `e`.
     ///
     /// An e node with the flag of the data gives nothing. Else it gets the flag and slot 6 (`e_hit`) of the data. If
@@ -788,7 +987,7 @@ impl<F: Application> System<F> {
     /// - The other six data classes have 0x269ae0 (`true`), which writes nothing.
     ///
     /// Measured with `gdb` in the generated CAD model 7072 (refer to [`Self::walk_v_hit`]).
-    fn e_all_connected(&mut self, e: Id<ENode>, caller: Option<Id<Bond>>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+    fn e_all_connected(&mut self, e: Id<ENode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
         if !walk.marked_e.insert(e) {
             return;
         }
@@ -874,16 +1073,18 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node_data::all_con_hn(search, caller)` (0x5df770): the bonds of `g`. O(b).
     ///
     /// The loop goes through all the bonds of the list (+168), also the passive bonds, and skips the caller bond.
-    /// `in_scalable_set` gives `false`, and the d node has no variable (+128) and no equal size (+288). Thus slot 262
+    /// `in_scalable_set` gives `false`. For a d node with no variable (+128) and no equal handler (+288), slot 262
     /// (`internal_to_set`, 0x404ad0) is the first test, and it gives `false` for a d node of the slice. Then `d_hit`
     /// makes the decision. With `true`, the partner goes into `next` with the other bond of the d node as its caller
-    /// bond. A d node with its two ends on `g` gives no next node.
+    /// bond. A d node with its two ends on `g` gives no partner. Then the variable, or else the equal size of an
+    /// internal equal dimension, goes into `next`.
     ///
     /// # Panics
     ///
     /// For a d node with its two ends on one set (task B.5). For a d node of the type 25 with its two ends on `g`
     /// (task B.3): the original reads its solve object.
-    fn all_con_hn(&mut self, g: Id<GNode>, caller: Option<Id<Bond>>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+    fn all_con_hn(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
+        let caller = Caller::bond(caller);
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             if Some(h) == caller {
                 continue;
@@ -891,7 +1092,7 @@ impl<F: Application> System<F> {
             let d = self.bonds[h].d_node;
             let variable = self.v_variable_g(VNode::D(d));
             assert!(
-                variable.is_some() || !self.internal_to_set(d),
+                variable.is_some() || self.an_internal_equal_dimension(d) || !self.internal_to_set(d),
                 "DCM2_d_node::internal_to_set (0x404ad0) of a d node in a set comes with task B.5"
             );
             if !self.walk_d_hit(h, walk) {
@@ -900,7 +1101,7 @@ impl<F: Application> System<F> {
             let pair = self.other_bond(h);
             let partner = self.bonds[pair].g_node;
             if partner != g {
-                next.push((WalkNode::G(partner), Some(pair)));
+                next.push((WalkNode::G(partner), Some(Caller::Bond(pair))));
             } else {
                 assert!(
                     self.d_nodes[d].kind.0 != CURVE_LENGTH,
@@ -908,11 +1109,17 @@ impl<F: Application> System<F> {
                 );
             }
             // The cf node (+128) of a d node with a variable: slot 7 (`variable_v_hit`) of the data, then the
-            // variable g node (slot 309 of the g node of the cf node) with no caller node.
-            if let Some(v) = variable
-                && self.walk_variable_v_hit(v, walk)
-            {
-                next.push((WalkNode::G(v), None));
+            // variable g node (slot 309 of the g node of the cf node) with no caller node. Else an internal equal
+            // dimension (+288) gives its equal size (slot 77) with its hes node (slot 76) as the caller node.
+            if let Some(v) = variable {
+                if self.walk_variable_v_hit(v, walk) {
+                    next.push((WalkNode::G(v), None));
+                }
+            } else if self.an_internal_equal_dimension(d) {
+                let size = self
+                    .equal_size_of_d(d)
+                    .expect("an internal equal dimension has its equal size (slot 77)");
+                next.push((WalkNode::G(size), Some(Caller::Hes(d))));
             }
         }
     }

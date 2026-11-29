@@ -794,13 +794,14 @@ impl<F: Application> System<F> {
     /// the set does not change its status. O(n) in the supports.
     ///
     /// For the argument 16, the function is the base function (0x9303a0), refer to [`Self::set_not_consistent`].
-    /// Else, m is the member of the first support. For each other support, in the array +528: if its member is not
-    /// m, `stack_d_nodes_on_path(m, member)` gives the d nodes between them, and each gets slot 30 with `s`. Then m
-    /// becomes the member of that support.
+    /// Else, m is the member of the first support, and the bond type is 1 if m is not a line (the type 1), else 0.
+    /// For each other support, in the array +528: if its member is not m, [`Self::stack_d_nodes_on_path_active`] from
+    /// m to the member gives the d nodes between them. Each d node gets slot 30 (`set_worse_status`) with `s`, from
+    /// the top of the stack (the d node at m first). Then m becomes the member of that support. O(k (n + b) log n) in
+    /// the supports and the paths.
     ///
-    /// # Panics
-    ///
-    /// For two supports with different members: `DCM2_g_node::stack_d_nodes_on_path` (0x5f3900) comes with task B.5.
+    /// Measured with `gdb` in the generated CAD model 8466 (step 42): the walk of `set_failing_statuses_post_evaluate`
+    /// gives this slot to the resolved set of the circle app#1 with the status 6.
     pub fn set_set_not_consistent(&mut self, set: Id<GNode>, s: i32) -> i32 {
         let members: Vec<Id<GNode>> = self
             .set_data(set)
@@ -808,12 +809,75 @@ impl<F: Application> System<F> {
             .iter()
             .map(|&h| self.bonds[h].g_node)
             .collect();
-        for pair in members.windows(2) {
-            if pair[0] != pair[1] {
-                not_in_slice("stack_d_nodes_on_path of set_not_consistent", 0x5f_3900, "B.5");
+        let Some(&first) = members.first() else {
+            return s;
+        };
+        let bond_type = u32::from(self.geometry(first).kind != GeometryKind::LINE);
+        let mut m = first;
+        for &member in &members[1..] {
+            if member != m {
+                let mut stack = Vec::new();
+                let mut flagged = HashSet::new();
+                if self.stack_d_nodes_on_path_active(m, member, bond_type, &mut stack, &mut flagged, None) {
+                    for d in stack.into_iter().rev() {
+                        self.set_worse_d_status(d, s);
+                    }
+                }
             }
+            m = member;
         }
         s
+    }
+
+    /// `DCM2_g_node::stack_d_nodes_on_path(target, bond_type, stack, flagged, from)` (0x5f3900) on `g`: a depth-first
+    /// search from `g` to `target` through the active bonds. The result is `true` if the search finds `target`. Then
+    /// `stack` holds the d nodes of the path in the push sequence: the d node at `target` first. O(n + b) in the nodes
+    /// and the bonds of the search.
+    ///
+    /// The node `g` goes into `flagged`. A node that is in `flagged` gives `false`. Then the first n bonds of the list
+    /// (+168) from the head, with n the active count (+16), give the next nodes. The search skips the bond `from`, a
+    /// bond whose pair is passive (+52 is 1), and a d node with no bit `bond_type` in its property bits (+284) or with
+    /// bit 1 of its flag word (+296). The 8-argument function (0x5f3650) is `stack_d_nodes_on_path` of `midpoint.rs`.
+    pub fn stack_d_nodes_on_path_active(
+        &self,
+        g: Id<GNode>,
+        target: Id<GNode>,
+        bond_type: u32,
+        stack: &mut Vec<Id<crate::system::nodes::DNode>>,
+        flagged: &mut HashSet<Id<GNode>>,
+        from: Option<Id<Bond>>,
+    ) -> bool {
+        if !flagged.insert(g) {
+            return false;
+        }
+        let count = usize::try_from(self.g_nodes[g].bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds)
+            .into_iter()
+            .take(count)
+        {
+            if Some(h) == from {
+                continue;
+            }
+            let pair = self.bonds[h]
+                .pair
+                .expect("a bond of a d node has the other bond of the d node (+64)");
+            if self.bonds[pair].passive {
+                continue;
+            }
+            let d = self.bonds[h].d_node;
+            let node = &self.d_nodes[d];
+            if (node.properties >> bond_type) & 1 == 0 || node.flags & 2 != 0 {
+                continue;
+            }
+            let other = self.bonds[pair].g_node;
+            if other == target
+                || self.stack_d_nodes_on_path_active(other, target, bond_type, stack, flagged, Some(pair))
+            {
+                stack.push(d);
+                return true;
+            }
+        }
+        false
     }
 
     /// `DCM2_resolved_set::not_consistent(s)` (slot 74, 0x911c40). O(k (n + b) log n) in the supports and the walks.
