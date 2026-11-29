@@ -96,12 +96,13 @@ impl<F: Application> System<F> {
     /// `DCM2_matrix_row::determine_g_node_scalability(s, g, &scalability)` (0x709240). O(n) in the records.
     ///
     /// Slot 302 (`copy_parent`, 0x31d7d0) of a g node gives the node. With no record (`use_numericg`), or for an
-    /// ellipse (the type 3), the kind is 0. The record types 5, 7, 8, and 9 read the spline data or the set of the
-    /// node. The other types give the kind 0.
+    /// ellipse (the type 3), the kind is 0. The record type 5 reads the spline data ([`Self::spline_scalability`]),
+    /// and the types 7, 8, and 9 the set of the node. The other types give the kind 0.
     ///
     /// # Panics
     ///
-    /// For a node of the types 5, 7, 8, and 9 (the scale vectors of slot 616 or 624 of a set, task N.3).
+    /// For a node of the types 7, 8, and 9 (the scale vectors of slot 616 or 624 of a set, task N.3), and for the
+    /// panics of [`Self::spline_scalability`].
     pub fn determine_g_node_scalability(&self, s: &Subdiagram, g: Id<GNode>) -> Scalability {
         let Some(r) = Self::numeric_record(s, g) else {
             return Scalability::NONE;
@@ -111,11 +112,40 @@ impl<F: Application> System<F> {
             return Scalability::NONE;
         }
         let record_kind = self.geometry(r.node).kind.0;
+        if record_kind == 5 {
+            return self.spline_scalability(r.node);
+        }
         assert!(
-            !matches!(record_kind, 5 | 7 | 8 | 9),
+            !(7..=9).contains(&record_kind),
             "determine_g_node_scalability (0x709240) of the type {record_kind} comes with task N.3"
         );
         Scalability::NONE
+    }
+
+    /// The case of a spline record (the type 5) of `determine_g_node_scalability` (0x709240): the rigidity (+36) of
+    /// the spline node data (slot 58 of the node data), through the base functions `flexible`, `rigid`, `scalable`,
+    /// and `bi_scalable` of `DCM2_spline_g_node_data`. O(1).
+    ///
+    /// `FLEXIBLE` (3) and `RIGID` (0) give the kind 0, and `SCALABLE` (1) the kind 1 with no vector. Another rigidity
+    /// gives the kind 0.
+    ///
+    /// # Panics
+    ///
+    /// For `UNI_SCALABLE` (2) and `BI_SCALABLE` (4): the kinds 2 and 3 read the scale vectors of slot 616 or 624 of
+    /// the set of the node (`my_set`), task N.3.
+    #[must_use]
+    pub fn spline_scalability(&self, g: Id<GNode>) -> Scalability {
+        match self.spline(g).rigidity {
+            1 => Scalability {
+                kind: 1,
+                ..Scalability::NONE
+            },
+            rigidity @ (2 | 4) => panic!(
+                "the scale vector of determine_g_node_scalability (0x709240) of a spline with the rigidity {rigidity} \
+                 comes with task N.3"
+            ),
+            _ => Scalability::NONE,
+        }
     }
 
     /// `DCM2_subdiagram_parameter::pt_on_curve()` (0xad0570), that is `DCM2_numeric_parameter::pt_on_curve()`
@@ -135,18 +165,29 @@ impl<F: Application> System<F> {
         if !matches!(kind.0, 3..=6 | 18..=21) {
             return CurveData::of_value(t);
         }
-        assert!(
-            kind == GeometryKind::ELLIPSE,
-            "slot 227 and slot 61 of pt_on_curve (0x74f770) of the parametric type {} come with task N.3",
-            kind.0
-        );
         let view = self.bond_globals().view;
-        let e = self.bond_geometry(g).ellipse_evaluator(&view, t, true);
+        let geometry = self.bond_geometry(g);
+        let (point, first, second) = match kind {
+            GeometryKind::ELLIPSE => {
+                let e = geometry.ellipse_evaluator(&view, t, true);
+                (e.point, e.first, e.second)
+            }
+            // The map of a spline has no discontinuity (refer to `help_parameter_limits`), thus slot 227 gives t. The
+            // evaluator clamps t to the limits, and the curve data keeps t.
+            GeometryKind::SPLINE => {
+                let e = geometry.spline_evaluator(&view, t, true, p.numeric.side);
+                (e.point, e.first, e.second)
+            }
+            other => panic!(
+                "slot 227 and slot 61 of pt_on_curve (0x74f770) of the parametric type {} come with task N.3",
+                other.0
+            ),
+        };
         CurveData {
             t,
-            point: e.point,
-            first: e.first,
-            second: e.second,
+            point,
+            first,
+            second,
         }
     }
 

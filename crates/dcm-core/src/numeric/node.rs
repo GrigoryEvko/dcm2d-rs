@@ -201,16 +201,21 @@ impl<F: Application> System<F> {
     /// than 0: none in the slice. `DCM2_roots::override_values(-1)` (0x9480a0) writes −1 into each root value, thus
     /// the root number becomes −1, and `DCM2_g_node::compute` skips the member.
     ///
+    /// For the types 4 to 6, a node that is not a regenerated parametric (`a_regenerated_parametric(false)`) gives its
+    /// original (slot 62) to `move_regenerated_parametric(list)`. A regenerated parametric (a spline with its control
+    /// points, for example) does nothing more.
+    ///
     /// # Panics
     ///
-    /// For the geometry types 4 to 6: the regenerated parametrics come with task N.7.
+    /// For a node of the types 4 to 6 that is not a regenerated parametric (`move_regenerated_parametric`, task
+    /// N.7), and for the panics of [`Self::a_regenerated_parametric`].
     pub fn resolve_numerically(&mut self, g: Id<GNode>) {
         self.set_g_status(g, RESOLVED);
         self.g_nodes[g].root_number = -1;
         let kind = self.geometry(g).kind.0;
         assert!(
-            !(4..=6).contains(&kind),
-            "the regenerated parametric of the type {kind} in resolve_numerically (0x5f3bd0) comes with task N.7"
+            !(4..=6).contains(&kind) || self.a_regenerated_parametric(g, false),
+            "move_regenerated_parametric of the type {kind} in resolve_numerically (0x5f3bd0) comes with task N.7"
         );
     }
 

@@ -31,8 +31,11 @@ use dcm_frustum::app::Application;
 use super::children::Record;
 use super::process::MatrixRow;
 use super::subdiagram::Subdiagram;
+use crate::construct::spline_root::PN_DEFAULT;
 use crate::model::arena::Id;
+use crate::model::help_parameter::ParametricLimits;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
+use crate::model::spline::BsCurve;
 use crate::system::System;
 use crate::system::nodes::{Bond, DNode, GNode};
 
@@ -70,7 +73,8 @@ pub struct NumericParameter {
     pub fixed: i32,
     /// The column of the unknown (+88): −1 with no unknown, −2 for an auxiliary freedom
     pub column: i32,
-    /// The dword +92: the limit (1 for the upper, 2 for the lower) of a parameter that is fixed during the solve
+    /// The dword +92: the limit (1 for the lower, 2 for the upper) of a parameter that is fixed during the solve
+    /// (`post_iteration_check`, 0xacf8f0, writes it, and `update_variables`, 0xace960, reads it)
     pub limit: i32,
 }
 
@@ -194,6 +198,39 @@ pub const fn end_discon_side(mask: u32) -> i32 {
     } else {
         0
     }
+}
+
+/// The numeric parameter of the help parameter `i` (0 or 1) of the parametric row `index` of `s`. O(1).
+///
+/// # Panics
+///
+/// If the row is not a parametric row.
+fn row_numeric(s: &mut Subdiagram, index: usize, i: usize) -> &mut NumericParameter {
+    &mut s.rows[index]
+        .parametric
+        .as_deref_mut()
+        .expect("a parametric row")
+        .parameters[i]
+        .numeric
+}
+
+/// The number of discontinuities of a spline (+1232, `DCM2_spline::update_dcm_spline_geometry`, 0x5db6f0, with
+/// `DCM2_bs2_basis_funcs::knot_multiplicity(p, 3)`, 0x2c2d30): the distinct inner knots (strictly between the knots p
+/// and n − p − 1) with a multiplicity of the degree p or more. An open spline adds no discontinuity at its start. O(k)
+/// in the knots.
+#[must_use]
+pub fn spline_discontinuity_count(curve: &BsCurve) -> usize {
+    let p = curve.degree;
+    let knots = &curve.knots;
+    if knots.len() < 2 * p + 2 {
+        return 0;
+    }
+    let (lo, hi) = (knots[p], knots[knots.len() - p - 1]);
+    let inner: Vec<f64> = knots.iter().copied().filter(|&k| k > lo && hi > k).collect();
+    inner
+        .chunk_by(|a, b| a == b)
+        .filter(|run| run.len() >= p.max(1))
+        .count()
 }
 
 impl<F: Application> System<F> {
@@ -440,27 +477,67 @@ impl<F: Application> System<F> {
         s.n = n;
     }
 
-    /// Stop by name for a parametric geometry other than an ellipse: the slots 225 to 227 (`mapped_parameter`,
-    /// `unmapped_parameter`, and `snapped_parameter`) of an ellipse are the identity, because its discontinuity map
-    /// (+448) has no entry (the byte +48 of the map is clear), and slot 66 gives no limits. O(1).
+    /// The limits of the geometry of a help parameter: slot 66 (`parametric_limits`) and slot 69
+    /// (`DCM2_parametric::effective_limits`, 0x770590) of an ellipse or a spline. O(k) in the knots of a spline.
+    ///
+    /// The two slots give the same limits for the two types:
+    ///
+    /// - An ellipse (`DCM2_ellipse::parametric_limits`, 0x43c250) writes 2π and 0.0 and gives `false`.
+    /// - A spline (`DCM2_spline::parametric_limits`, 0x5dbfe0) with no extension (+472 and +480 are null for an
+    ///   application spline) gives +408 (the upper limit), +416 (the lower limit), and the byte +424 (not periodic).
+    /// - Slot 69 calls slot 66. The discontinuity map (+448) of the two types has the byte +48 clear (only
+    ///   `construct_internal_discontinuities`, 0x3c05b0, sets it, and `refresh`, 0x3c07b0, does not call it for an
+    ///   ellipse or a spline), thus slot 69 gives the result of slot 66 with no change of the limits.
+    ///
+    /// The same map makes the slots 225 thru 227 (`mapped_parameter`, `unmapped_parameter`, and `snapped_parameter`)
+    /// the identity. `DCM2_geometry::is_discon` (0x774ae0) gives `false`: the two types have no extension (the slots
+    /// 108 and 109), and slot 73 (`parametric_n_discons`) gives 0 for an ellipse and +1232 for a spline. The spline
+    /// count is the number of inner knots with a multiplicity of the degree or more
+    /// (`DCM2_spline::update_dcm_spline_geometry`, 0x5db6f0), which this function asserts is 0.
     ///
     /// # Panics
     ///
-    /// For a geometry other than an ellipse (task N.3).
-    fn assert_ellipse_parameter(&self, g: Id<GNode>, reader: &str) {
-        assert!(
-            self.geometry(g).kind == GeometryKind::ELLIPSE,
-            "{reader} of a help parameter on the geometry type {} comes with task N.3",
-            self.geometry(g).kind.0
-        );
+    /// For a geometry other than an ellipse or a spline, and for a spline with a discontinuity (the discontinuity
+    /// data of slot 74 in `is_discon`), both task N.3.
+    #[must_use]
+    pub fn help_parameter_limits(&self, g: Id<GNode>, reader: &str) -> ParametricLimits {
+        match self.geometry(g).kind {
+            GeometryKind::ELLIPSE => ParametricLimits::ELLIPSE,
+            GeometryKind::SPLINE => {
+                let spline = self.spline(g);
+                assert!(
+                    spline_discontinuity_count(&spline.curve) == 0,
+                    "DCM2_geometry::is_discon (0x774ae0) of a spline with a discontinuity in {reader} comes with task \
+                     N.3"
+                );
+                spline.limits
+            }
+            other => panic!(
+                "{reader} of a help parameter on the geometry type {} comes with task N.3",
+                other.0
+            ),
+        }
     }
 
-    /// `DCM2_g_misc::zero_curvature(g, t)` (0x5d5a70) of an ellipse: `|P″(t)| ≤ 10·L`, with P″ of slot 61 (`true`
-    /// and the side 2) and L the linear accuracy of the g2 globals (+88). O(1).
+    /// `DCM2_g_misc::zero_curvature(g, t)` (0x5d5a70) of an ellipse or a spline: `|P″(t)| ≤ 10·L`, with P″ of slot 61
+    /// (`true` and the side 2) and L the linear accuracy of the g2 globals (+88). The evaluator of a spline clamps t
+    /// to its limits. O(p²) in the degree of a spline.
+    ///
+    /// # Panics
+    ///
+    /// For a geometry other than an ellipse or a spline (task N.3), and for the panics of the spline evaluator.
     #[must_use]
     pub fn zero_curvature(&self, g: Id<GNode>, t: f64) -> bool {
         let view = self.bond_globals().view;
-        let second = self.bond_geometry(g).ellipse_evaluator(&view, t, true).second;
+        let geometry = self.bond_geometry(g);
+        let second = match geometry.kind {
+            GeometryKind::ELLIPSE => geometry.ellipse_evaluator(&view, t, true).second,
+            GeometryKind::SPLINE => geometry.spline_evaluator(&view, t, true, PN_DEFAULT).second,
+            other => panic!(
+                "DCM2_g_misc::zero_curvature (0x5d5a70) of the geometry type {} comes with task N.3",
+                other.0
+            ),
+        };
         second.length() <= 10.0 * self.globals.linear_accuracy
     }
 
@@ -468,17 +545,24 @@ impl<F: Application> System<F> {
     /// correct_jiggle_sign(v)` (0xad0340) of the first, then of the second help parameter. O(1).
     ///
     /// For a parameter that is not fixed (+52 is not 1) with a column c ≥ 0, with t the value, S the parameter scale
-    /// (+48 of the record), x = v\[c\] / S, and u = t + x (the slots 225 and 226 are the identity for an ellipse):
+    /// (+48 of the record), x = v\[c\] / S, and u = t + x (the slots 225 and 226 are the identity, refer to
+    /// [`Self::help_parameter_limits`]):
     ///
-    /// 1. With limits (slot 66), a value u out of the limits uses w = t − x.
+    /// 1. With limits (slot 66, hi and lo), u > hi or lo > u (`comisd` with `ja`, thus a NaN is in the limits) uses
+    ///    w = t − x.
     /// 2. Else, with the side 2 or no discontinuity at t (`DCM2_geometry::is_discon`, 0x774ae0, which gives `false`
-    ///    for an ellipse), v\[c\] becomes (u − t)·S, unless the curvature is zero at u
-    ///    ([`Self::zero_curvature`]) and not at w = t − x (with w in the limits). Then v\[c\] becomes (w − t)·S.
+    ///    for an ellipse and a spline), v\[c\] becomes (u − t)·S, unless the curvature is zero at u
+    ///    ([`Self::zero_curvature`]) and not at w = t − x, with w in the limits (`jnb` for lo and `jb` for hi, thus a
+    ///    NaN w uses u). Then v\[c\] becomes (w − t)·S.
     /// 3. With a discontinuity and a side 0 or 1, w = t + |x| (side 0) or t − |x| (side 1).
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 7987 (a point on a spline): the column 8 with t =
+    /// 0x3FE182C352B30FEE and S = 1.2025179122289484 changes v from 0xBF72082BECF669B0 to 0xBF72082BECF669BF, and
+    /// `update_variables` then gives t = 0x3FE164C5D02AA3BD. The port gives the same bits.
     ///
     /// # Panics
     ///
-    /// For a parameter on a geometry other than an ellipse.
+    /// For the panics of [`Self::help_parameter_limits`] and [`Self::zero_curvature`].
     pub fn parametric_correct_jiggle_sign(&self, s: &Subdiagram, row: &ParametricRow, v: &mut [f64]) {
         for p in &row.parameters {
             let Ok(c) = usize::try_from(p.numeric.column) else {
@@ -488,15 +572,17 @@ impl<F: Application> System<F> {
                 continue;
             }
             let g = s.record(p.record).node;
-            self.assert_ellipse_parameter(g, "correct_jiggle_sign (0xad0340)");
+            let limits = self.help_parameter_limits(g, "correct_jiggle_sign (0xad0340)");
             let scale = s.record(p.record).parameter_scale;
             let t = p.numeric.value;
             let x = v[c] / scale;
             let u = t + x;
-            // No limits and no discontinuity of an ellipse.
-            let w = if self.zero_curvature(g, u) {
+            let w = if limits.limited && (u > limits.hi || limits.lo > u) {
+                t - x
+            } else if self.zero_curvature(g, u) {
                 let w = t - x;
-                if self.zero_curvature(g, w) { u } else { w }
+                let outside = limits.limited && (crate::branch::jb(w, limits.lo) || crate::branch::jb(limits.hi, w));
+                if outside || self.zero_curvature(g, w) { u } else { w }
             } else {
                 u
             };
@@ -511,15 +597,18 @@ impl<F: Application> System<F> {
     ///
     /// 1. If the parameter is not fixed (`fixed_or_fixed_during_solve`), not locked (+24), and has a column c ≥ 0,
     ///    the value becomes v\[c\] / S + t, with S the parameter scale (+48 of the record).
-    /// 2. Slot 69 (`effective_limits`) of an ellipse gives no limits. Thus, with no t node,
-    ///    `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0): if the data has a help point at the end of g
-    ///    (`help_point_available`, 0x386220), `DCM2_dim_end::set_help_parameter(t, null)` (0x389860) of that end. An
-    ///    end that is not locked (+28 and +32 of the help parameter are not 1) gets `set_value(t)` (slot 30), the bit
-    ///    0 of +36, and the status 2 (+32).
+    /// 2. With the limits hi and lo of slot 69 (`effective_limits`, [`Self::help_parameter_limits`]; an ellipse has
+    ///    none): a parameter that is fixed during the solve (+52 is 2) gets the value lo for the limit 1 (+92) and
+    ///    hi for the limit 2, with no change of t. Then t > hi gives t = hi, else lo > t gives t = lo (`comisd` with
+    ///    `ja`, thus a NaN stays), and the value gets t.
+    /// 3. With no t node, `DCM2_dm_set_help_parameter(g, data, t, null)` (0x38c9b0): if the data has a help point at
+    ///    the end of g (`help_point_available`, 0x386220), `DCM2_dim_end::set_help_parameter(t, null)` (0x389860) of
+    ///    that end. An end that is not locked (+28 and +32 of the help parameter are not 1) gets `set_value(t)` (slot
+    ///    30), the bit 0 of +36, and the status 2 (+32).
     ///
     /// # Panics
     ///
-    /// For a parameter on a geometry other than an ellipse.
+    /// For the panics of [`Self::help_parameter_limits`].
     pub fn parametric_update_variables(&mut self, s: &mut Subdiagram, index: usize, v: &[f64]) {
         let state = self.globals.apply_state;
         for i in 0..2 {
@@ -532,20 +621,31 @@ impl<F: Application> System<F> {
                 continue;
             }
             let g = s.record(p.record).node;
-            self.assert_ellipse_parameter(g, "update_variables (0xace960)");
+            let limits = self.help_parameter_limits(g, "update_variables (0xace960)");
             let mut t = p.numeric.value;
             if !p.numeric.fixed_or_fixed_during_solve()
                 && !p.numeric.locked
                 && let Ok(c) = usize::try_from(p.numeric.column)
             {
                 t += v[c] / s.record(p.record).parameter_scale;
-                s.rows[index]
-                    .parametric
-                    .as_deref_mut()
-                    .expect("a parametric row")
-                    .parameters[i]
-                    .numeric
-                    .value = t;
+                row_numeric(s, index, i).value = t;
+            }
+            if limits.limited {
+                let n = row_numeric(s, index, i);
+                if n.fixed == PARAMETER_FIXED_DURING_SOLVE {
+                    match n.limit {
+                        1 => n.value = limits.lo,
+                        2 => n.value = limits.hi,
+                        _ => {}
+                    }
+                }
+                if t > limits.hi {
+                    t = limits.hi;
+                    n.value = t;
+                } else if limits.lo > t {
+                    t = limits.lo;
+                    n.value = t;
+                }
             }
             let d = self.bonds[p.bond].d_node;
             let kind = self.g_kind(g);
@@ -627,42 +727,99 @@ impl<F: Application> System<F> {
     /// A help parameter with no column, with the fixed status 1 or 2, or that is locked (+24) gives 2.0. Else (with
     /// no t node, +48):
     ///
-    /// 1. `peg_step` (0xad0060): slot 69 (`effective_limits`) of an ellipse gives no limits, thus δ does not change.
-    /// 2. `DCM2_parameter_bounds(g, parameter)` (0x794790) and `step_factor(δ/S, globals)` (0x7949a0): the bound
-    ///    handler of an ellipse (slot 199, `bounds_handler`, +456) is null, thus the factor is 2.0.
-    /// 3. The test of the limits after `allow_fixed` needs slot 69 of the geometry, which gives `false` for an
-    ///    ellipse. Thus the factor stays.
+    /// 1. `peg_step(δ)` ([`Self::peg_step`]) can change δ\[c\].
+    /// 2. `DCM2_parameter_bounds(g, parameter)` (0x794790) and `step_factor(x, globals)` (0x7949a0) with x = δ\[c\]/S:
+    ///    the bound handler of an ellipse (slot 199, `bounds_handler`, +456) is null, thus the factor is 2.0. A spline
+    ///    has a handler (a `DCM2_para_limits`), but 10ε > |x| (`comisd` with `ja`) also gives 2.0.
+    /// 3. The test of the limits needs `allow_fixed`, a factor of 1.0 or less, and slot 69. The factor 2.0 fails the
+    ///    test, and `allow_fixed` only reads a byte, thus the port tests the factor first.
     ///
     /// # Panics
     ///
-    /// For a help parameter on a geometry other than an ellipse.
+    /// For the panics of [`Self::help_parameter_limits`], and for a spline parameter with 10ε ≤ |x| (`new_bounds`,
+    /// 0x794830, with the bound handler of the spline, task N.3).
     #[must_use]
-    pub fn parametric_check_step(&self, s: &Subdiagram, row: &ParametricRow) -> f64 {
+    pub fn parametric_check_step(&self, s: &Subdiagram, row: &ParametricRow, delta: &mut [f64]) -> f64 {
         let [first, second] = row.parameters.map(|p| {
             if p.numeric.column < 0 || p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
                 return 2.0;
             }
-            self.assert_ellipse_parameter(s.record(p.record).node, "check_step (0xad0180)");
+            let g = s.record(p.record).node;
+            let limits = self.help_parameter_limits(g, "check_step (0xad0180)");
+            self.peg_step(s, &p, limits, delta);
+            let c = usize::try_from(p.numeric.column).expect("a column");
+            let x = delta[c] / s.record(p.record).parameter_scale;
+            assert!(
+                self.geometry(g).kind != GeometryKind::SPLINE || self.globals.resolutions.relative > x.abs(),
+                "DCM2_parameter_bounds::new_bounds (0x794830) of step_factor (0x7949a0) of a spline help parameter \
+                 comes with task N.3"
+            );
             2.0
         });
         // `minsd xmm1, xmm0` with the first factor in xmm1.
         if first < second { first } else { second }
     }
 
+    /// `DCM2_subdiagram_parameter::peg_step(δ)` (0xad0060) of a help parameter with a column c ≥ 0, with the limits
+    /// `limits` of slot 69 (refer to [`Self::help_parameter_limits`]). O(1).
+    ///
+    /// With no limits, nothing changes. Else, with x = δ\[c\]/S, A the angular resolution (manager globals +96), ε the
+    /// relative resolution (+104), t the value, and u = x + t:
+    ///
+    /// 1. |x| > A (`comisd` with `ja`) gives no change.
+    /// 2. If lo > u (`jbe` not taken) and (|lo| + 1)·ε > |t − lo|, δ\[c\] becomes (lo − t)·S.
+    /// 3. Else, if u > hi and (|hi| + 1)·ε > |t − hi|, δ\[c\] becomes (hi − t)·S.
+    ///
+    /// Thus a step pegs only a parameter at a limit, to that limit. A NaN gives no change.
+    pub fn peg_step(&self, s: &Subdiagram, p: &SubdiagramParameter, limits: ParametricLimits, delta: &mut [f64]) {
+        let Ok(c) = usize::try_from(p.numeric.column) else {
+            return;
+        };
+        if !limits.limited {
+            return;
+        }
+        let r = &self.globals.resolutions;
+        let scale = s.record(p.record).parameter_scale;
+        let x = delta[c] / scale;
+        if x.abs() > r.angular {
+            return;
+        }
+        let t = p.numeric.value;
+        let u = x + t;
+        let at = |bound: f64| (bound.abs() + 1.0) * r.relative > (t - bound).abs();
+        let bound = if limits.lo > u && at(limits.lo) {
+            limits.lo
+        } else if u > limits.hi && at(limits.hi) {
+            limits.hi
+        } else {
+            return;
+        };
+        delta[c] = (bound - t) * scale;
+    }
+
     /// `DCM2_parametric_row::post_iteration_check(δ, flag)` (slot 328, 0x6d03f0): `DCM2_subdiagram_parameter::
     /// post_iteration_check(δ, flag)` (0xacf8f0) of the first, then of the second help parameter of the row `index`.
     /// The result is the OR of the two results. O(1).
     ///
-    /// A help parameter with the fixed status 1 or 2, or that is locked, gives 0. Else (with no t node), slot 69
-    /// (`effective_limits`) of an ellipse gives `false`, and its slot 66 (`parametric_limits`, 0x43c250) writes 2π and
-    /// 0.0 as the two limits. Thus a parameter that is not locked, not fixed during the solve, and not unmapped (+16)
-    /// gets `map_to_period(t, 10ε, 2π, 0.0)`, and the result is 0.
+    /// A help parameter with the fixed status 1 or 2, or that is locked, gives 0. Else (with no t node), with the
+    /// limits hi and lo of slot 69 ([`Self::help_parameter_limits`]):
+    ///
+    /// 1. With no limits (an ellipse, whose slot 66 writes 2π and 0.0), a parameter that is not unmapped (+16) gets
+    ///    `map_to_period(t, 10ε, hi, lo)`, and the result is 0.
+    /// 2. Else, with e = L/S (L the linear accuracy of the g2 globals +88, S the parameter scale) and t the value: if
+    ///    t > hi − e (`ja`), the parameter goes to hi with `flag` or a step δ\[c\] > 0. Else, if lo + e > t (`jbe`
+    ///    not taken), it goes to lo with `flag` or a step δ\[c\] < 0. With no `flag`, a parameter at hi with a step
+    ///    δ\[c\] ≤ 0 (or a NaN) can also go to lo, if lo + e > t and 0 > δ\[c\]. Else the result is 0.
+    /// 3. A parameter that goes to a limit gets the value of the limit and +92 = 1 (lo) or 2 (hi). The result is
+    ///    `allow_fixed`, and a parameter that allows it gets the status 2 (`set_fixed_during_solve(true)`).
     ///
     /// # Panics
     ///
-    /// For a help parameter on a geometry other than an ellipse.
-    pub fn parametric_post_iteration_check(&self, s: &mut Subdiagram, index: usize) -> bool {
+    /// For the panics of [`Self::help_parameter_limits`], and for `allow_fixed` of an alias parametric end
+    /// ([`NumericParameter::allow_fixed`]).
+    pub fn parametric_post_iteration_check(&self, s: &mut Subdiagram, index: usize, delta: &[f64], flag: bool) -> bool {
         let zero = self.globals.resolutions.relative;
+        let mut again = false;
         for i in 0..2 {
             let p = s.rows[index]
                 .parametric
@@ -672,20 +829,52 @@ impl<F: Application> System<F> {
             if p.numeric.fixed_or_fixed_during_solve() || p.numeric.locked {
                 continue;
             }
-            self.assert_ellipse_parameter(s.record(p.record).node, "post_iteration_check (0xacf8f0)");
-            if p.numeric.unmapped {
+            let limits = self.help_parameter_limits(s.record(p.record).node, "post_iteration_check (0xacf8f0)");
+            if !limits.limited {
+                if !p.numeric.unmapped {
+                    row_numeric(s, index, i).value =
+                        crate::model::help_parameter::map_to_period(p.numeric.value, zero, limits.hi, limits.lo);
+                }
                 continue;
             }
-            let value = crate::model::help_parameter::map_to_period(p.numeric.value, zero, core::f64::consts::TAU, 0.0);
-            s.rows[index]
-                .parametric
-                .as_deref_mut()
-                .expect("a parametric row")
-                .parameters[i]
-                .numeric
-                .value = value;
+            let e = self.globals.linear_accuracy / s.record(p.record).parameter_scale;
+            let t = p.numeric.value;
+            let step = || {
+                let c = usize::try_from(p.numeric.column).expect("a help parameter with a step has a column");
+                delta[c]
+            };
+            let lower = |step: f64| !crate::branch::jbe(e + limits.lo, t) && 0.0 > step;
+            let target = if t > limits.hi - e {
+                if flag {
+                    Some((limits.hi, 2))
+                } else {
+                    let step = step();
+                    if step > 0.0 {
+                        Some((limits.hi, 2))
+                    } else {
+                        lower(step).then_some((limits.lo, 1))
+                    }
+                }
+            } else if crate::branch::jbe(e + limits.lo, t) {
+                None
+            } else if flag {
+                Some((limits.lo, 1))
+            } else {
+                lower(step()).then_some((limits.lo, 1))
+            };
+            let Some((value, limit)) = target else {
+                continue;
+            };
+            let n = row_numeric(s, index, i);
+            n.value = value;
+            n.limit = limit;
+            let allow = n.allow_fixed();
+            if allow {
+                n.fixed = PARAMETER_FIXED_DURING_SOLVE;
+            }
+            again |= allow;
         }
-        false
+        again
     }
 
     /// `DCM2_parametric_row::check_parameters(flag)` (slot 480, 0x6d0470): `in_arc` (0xacfb40) of the first help
@@ -881,7 +1070,12 @@ mod tests {
             .position(|r| r.parametric.is_some())
             .expect("a parametric row");
         let p = sub.rows[index].parametric.as_deref().expect("a parametric row").clone();
-        assert_eq!(s.parametric_check_step(&sub, &p).to_bits(), 2.0_f64.to_bits());
+        let mut delta = vec![0.25; usize::try_from(sub.n).expect("n")];
+        assert_eq!(
+            s.parametric_check_step(&sub, &p, &mut delta).to_bits(),
+            2.0_f64.to_bits()
+        );
+        assert!(delta.iter().all(|&d| d == 0.25));
         assert!(s.parametric_check_parameters(&p));
         fn parameter(sub: &mut Subdiagram, index: usize) -> &mut NumericParameter {
             &mut sub.rows[index]
@@ -892,7 +1086,7 @@ mod tests {
                 .numeric
         }
         parameter(&mut sub, index).value = 7.0;
-        assert!(!s.parametric_post_iteration_check(&mut sub, index));
+        assert!(!s.parametric_post_iteration_check(&mut sub, index, &delta, false));
         let zero = s.globals.resolutions.relative;
         let expected = crate::model::help_parameter::map_to_period(7.0, zero, core::f64::consts::TAU, 0.0);
         assert_eq!(parameter(&mut sub, index).value.to_bits(), expected.to_bits());
@@ -942,6 +1136,28 @@ mod tests {
         assert_eq!(sub.g[0].fixed, [0, 0, 1, 1, 1]);
         sub.v.push(sub.v[0].clone());
         assert!(!s.limit_dofs(&mut sub));
+    }
+
+    /// A clamped spline with simple inner knots has no discontinuity. An inner knot with the multiplicity of the
+    /// degree is one discontinuity, and the end knots do not count.
+    #[test]
+    fn the_discontinuities_of_a_spline_are_its_inner_knots_of_full_multiplicity() {
+        let curve = |degree: usize, knots: &[f64]| {
+            let n = knots.len() - degree - 1;
+            BsCurve::new(degree, knots.to_vec(), vec![[0.0, 0.0, 1.0]; n])
+        };
+        assert_eq!(
+            spline_discontinuity_count(&curve(3, &[0.0, 0.0, 0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 1.0])),
+            0
+        );
+        assert_eq!(
+            spline_discontinuity_count(&curve(2, &[0.0, 0.0, 0.0, 0.5, 0.5, 1.0, 1.0, 1.0])),
+            1
+        );
+        assert_eq!(
+            spline_discontinuity_count(&curve(1, &[0.0, 0.0, 0.25, 0.5, 1.0, 1.0])),
+            2
+        );
     }
 
     /// The side of a dimension end follows the bits 0x10 and 0x20 of its flag word.
