@@ -92,6 +92,43 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The case 16 (PATTERNED) of `DCM2_d_node::satisfied` (0x40f150, decompiled lines 1344 thru 1386) for the d node
+    /// `d`. O(1).
+    ///
+    /// 1. A first end of the types 4 thru 6, or a first end whose g node data slot 12 is not the base `offset_node`,
+    ///    goes to `parametric_pattern_satisfied` (LABEL_61). The port has no other data class.
+    /// 2. `DCM2_geometries_patterned` (0x5c1c20, [`Self::geometries_patterned`]) of the geometries of the first bond
+    ///    (+120) and of its pair (+64), the pattern (slot 290), the multiplier m (slot 23 of the data,
+    ///    `pattern_multiplier()`, the cached m), and the linear and the angular resolutions.
+    /// 3. A `true` result goes to LABEL_65: with the data flag 0x40 (alignment specified),
+    ///    `DCM2_check_alignment_against_bit_1_of_root` gives the result. Else the result is `true`.
+    ///
+    /// # Panics
+    ///
+    /// For a parametric first end and for the data flag 0x40 (task S.3), and for the panics of
+    /// [`Self::geometries_patterned`].
+    fn patterned_satisfied(&self, d: Id<DNode>) -> bool {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        let (g1, g2) = (self.bonds[first].g_node, self.bonds[pair].g_node);
+        assert!(
+            !matches!(self.geometry(g1).kind.0, 4..=6),
+            "parametric_pattern_satisfied in satisfied (0x40f150) of a PATTERNED comes with task S.3"
+        );
+        let pattern = self.patterned_d(d).expect("a PATTERNED d node").pattern;
+        let m = self.signed_pattern_multiplier(d, g1, g2);
+        if !self.geometries_patterned(g1, g2, pattern, m).0 {
+            return false;
+        }
+        assert!(
+            self.d_nodes[d].data.flags & crate::model::dimension::flags::ALIGNMENT_SPECIFIED == 0,
+            "DCM2_check_alignment_against_bit_1_of_root in satisfied (0x40f150) of a PATTERNED comes with task S.3"
+        );
+        true
+    }
+
     /// Tell if the port measures slot 107 of a d node. O(1).
     ///
     /// The port measures DISTANCE (0), ANGLE (1), CONCENTRIC (2), PARALLEL (4), PERPENDICULAR (5), COINCIDENT (6),
@@ -196,20 +233,15 @@ impl<F: Application> System<F> {
         }
         if self.d_satisfied_measure(d) == SatisfiedMeasure::NotMeasured {
             self.assert_no_satisfied_reads(d);
-            // A PATTERNED of a partly over-defined subdiagram: its members are not solved, and the original measures
+            // A PATTERNED of a partly over-defined subdiagram: its members are not solved, and the original can measure
             // the PATTERNED as not satisfied (measured with `gdb` in the CAD model of the seed 1942:
-            // `post_solve_satisfied` gives it the status 8).
+            // `post_solve_satisfied` gives it the status 8). The port measures only this PATTERNED.
             let part_od = self.satisfied_ends(d).iter().any(|&g| {
                 self.g_nodes[g]
                     .computing_object
                     .is_some_and(|c| self.g_nodes.contains(c) && self.g_nodes[c].part_od.is_some())
             });
-            assert!(
-                !part_od,
-                "satisfied (0x40f150) of a PATTERNED of a partly over-defined subdiagram (DCM2_geometries_patterned, \
-                 0x5c1c20) comes with task S.3"
-            );
-            return true;
+            return !part_od || self.patterned_satisfied(d);
         }
         assert!(
             node.equal.is_none() && (node.flags & 1 == 0 || node.kind == ConstraintKind::COINCIDENT),
