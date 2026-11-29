@@ -23,7 +23,7 @@ use crate::measure::dimension_points::dm_measured_distance;
 use crate::measure::residual::{
     CurvePoint, EffectiveValue, RowTarget, d_node_angle, d_node_effective_value, dimension_row_solved,
     dm_residual_with_curve, equal_distance_concentric_measure, equal_distance_target, measured_radius, r_node_an_angle,
-    r_node_residual, row_residual,
+    r_node_residual, row_residual, uses_node_target,
 };
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -873,7 +873,9 @@ impl<F: Application> System<F> {
         let d_id = row.d_node("DCM2_dimension_row::write_residual (0x719da0)");
         let d = &self.d_nodes[d_id];
         let root = CircleRoot(d.circle_roots[1]);
-        if !root.is_minimum_distance() {
+        // v52 = v55 | is_min_dist_root: with the byte +377 (the pass 9 of `compute`), a help-point root takes the path
+        // of a minimum-distance root.
+        if !uses_node_target(root, s.flag_377) {
             self.write_help_point_residual(s, row, d_id, r);
             return;
         }
