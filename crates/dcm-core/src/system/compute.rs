@@ -1931,7 +1931,11 @@ impl<F: Application> System<F> {
     ///    (`reset_all_locked_help`) of the dimension data. These two have no effect with no help point. A d node with
     ///    a help object goes to `reset_dimension_help_points` (`system/ellipse.rs`). The original then calls
     ///    `DCM2_d_node_list::reset_for_compute` on the list +2912 (no d node in the port) and on
-    ///    `system_dimension_list` (+144): each d node gets [`Self::reset_d_status`] and the help points.
+    ///    `system_dimension_list` (+144): each d node gets [`Self::reset_d_status`] and the help points. Then
+    ///    `DCM2_r_node_list::reset_status` (0x72ed60) on the radius list (+160), the list +2920, and the system radius
+    ///    list (+152) ([`Self::reset_r_statuses`]): a failure status of an r node becomes 11, and its output status
+    ///    (+216) becomes 0. Measured with `gdb` in the CAD seed 10220: the output status 9 of a radius becomes 0 there,
+    ///    and the next evaluation sends `d_status(9, 11)`. Then `DCM2_e_node_list::reset_status` on the e lists.
     /// 3. `reset_geometry_for_compute` and `reset_positioned` on `resolved_list`, then on `unresolved_list`. The
     ///    PGM path needs the manager globals byte +33, which is 0 in the slice. `reset_positioned`
     ///    ([`Self::reset_positioned`]) clears the positioned byte of a split child. Then, with a spline or a conic in
@@ -1944,8 +1948,8 @@ impl<F: Application> System<F> {
     ///    An angular child has its own slot 203 ([`Self::stop_at_angular_unresolved`]).
     /// 6. `passify_transient_bonds` on `resolved_list` ([`Self::passify_transient_bonds_of_list`]).
     ///
-    /// The parametric curves (`regenerate_parametrics` with the global data +20), the snapping, and the r and e lists
-    /// have no node in the slice.
+    /// The parametric curves (`regenerate_parametrics` with the global data +20) and the snapping have no node in the
+    /// slice.
     pub fn reset_for_compute(&mut self, p: Id<Partition>, a1: bool) -> bool {
         let resolved = self.partitions[p].resolved;
         let unresolved = self.partitions[p].unresolved;
@@ -1976,6 +1980,9 @@ impl<F: Application> System<F> {
                 self.check_directed_reset_for_compute(d);
             }
         }
+        // `DCM2_r_node_list::reset_status` (0x72ed60) on the radius list (+160), the list +2920 (no r node in the
+        // port), and the system radius list (+152).
+        self.reset_r_statuses(p);
         self.reset_e_statuses(p);
         for list in [resolved, unresolved] {
             for g in nodes_of(&self.g_nodes, &self.g_lists, list) {
