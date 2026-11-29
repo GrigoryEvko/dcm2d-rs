@@ -740,8 +740,9 @@ impl<F: Application> System<F> {
     /// `failing_constraints` (0x4359f0) on the resolved list. Else `false`. O(n + b).
     ///
     /// `failing_constraints` asks slot 107 (`satisfied(1, 1, 0)`) of each active bond of each node with no
-    /// incremental bit. The port assumes that a solve with no failure leaves each constraint satisfied, as
-    /// `post_solve_satisfied` does. Thus the result is `false`.
+    /// incremental bit. For a point, a line, a circle, an ellipse, and a public variable, the port assumes that a
+    /// solve with no failure leaves each constraint satisfied, as `post_solve_satisfied` does. A pattern node gets the
+    /// measure of [`Self::failing_pattern_node_constraints`] (refer to the loop of the original).
     ///
     /// # Panics
     ///
@@ -760,12 +761,45 @@ impl<F: Application> System<F> {
             // are false, and `glist` (slot 26) and `numerical_g_node` (slot 124) are null. Thus only the d node of the
             // cf node of a dimension variable (`cf_of_variable_v`) is asked, with the same assumption.
             let kind = self.geometry(g).kind.0;
+            if matches!(kind, 16 | 17) {
+                if self.failing_pattern_node_constraints(g) {
+                    return true;
+                }
+                continue;
+            }
             assert!(
                 matches!(kind, 0..=3) || (kind == 13 && self.is_public_variable(g)),
                 "failing_constraints (0x4359f0) of the geometry type {kind} comes with task K.5"
             );
         }
         false
+    }
+
+    /// The loop of `failing_constraints` (0x4359f0) for a pattern node `g` (the types 16 and 17): `true` if slot 107
+    /// (`satisfied(1, 1, 0)`) of the d node of an active bond (the first n of the list +168, from the head) is
+    /// false. O(b) in the active bonds.
+    ///
+    /// A pattern node is not a resolved set (slot 120 is false), is not a variable (slot 309 is null), has no
+    /// member list (slot 26), and has no numerical node (slot 124), thus only its bonds are asked. Its bonds are the
+    /// internal PARALLEL or CONCENTRIC to its reference ([`Self::d_node_satisfied`]) and the star d nodes of its
+    /// pattern stars (the case 42, [`Self::star_satisfied`]). The second argument 1 acts only in the cases 6 (the
+    /// parametric coincident) and 54 of `satisfied`, which the port does not have.
+    ///
+    /// # Panics
+    ///
+    /// For a d node class that overrides slot 107 (task B.4), and for the panics of the two measures.
+    #[must_use]
+    pub fn failing_pattern_node_constraints(&self, g: Id<GNode>) -> bool {
+        self.active_bonds(g).into_iter().any(|h| {
+            let d = self.bonds[h].d_node;
+            let satisfied = if self.pattern_star_of_d(d).is_some() {
+                self.star_satisfied(d)
+            } else {
+                self.stop_at_override(d, 107);
+                self.d_node_satisfied(d)
+            };
+            !satisfied
+        })
     }
 
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
