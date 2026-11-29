@@ -24,10 +24,13 @@
 
 use dcm_frustum::app::Application;
 
+use crate::branch;
 use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
-use crate::system::nodes::{Bond, DNode};
+use crate::system::nodes::{Bond, DNode, GNode};
+use crate::system::spline_interp::G_COI;
+use crate::system::type_classes::TypeClass;
 use crate::system::{Partition, System};
 
 /// The internal type 41 (`AXIS_SYMMETRY`): the star d node of a symmetry star on the axis
@@ -45,6 +48,8 @@ const CONIC: i32 = 6;
 /// The index of the table that `prune_self_sym_spline_tans` reads: the pointer +64 of the types tables (the tables
 /// start at +16), the mask 0x4001
 const SPLINE_SHAPE_TABLE: usize = 6;
+/// `DCM_BS_DEPENDENCE_INTERP`: the dependence (+40) for which `an_interp_dependent_spline` (0x987ed0) gives 1
+const INTERP: i32 = 1;
 
 impl<F: Application> System<F> {
     /// The active type 41 d nodes of `list`, in its sequence. A d node is active if its first bond is not passive
@@ -122,25 +127,41 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The guard of `prune_self_sym_spline_tans(system)` (0xa52d40, the calls at 0xa8134b and 0xa815b5). The function
-    /// returns 0 without `use_type_classes`. Else its body needs a SYMMETRIC count (global data +52) more than 1. Then
-    /// it reads the classes of the table +64 of the types tables of the global data (+272 + 8·tt, with tt the dword
-    /// +216): the table of the index 6. For a class that is not empty and has no contradiction, slot 52 of the node
-    /// data of `simplest_node` tells if it is a spline. Only a spline goes on to `can_be_self_symmetric` and the rule.
-    /// The simplest node is a member of the class, thus the guard reads all members. O(k) for k members.
+    /// `prune_self_sym_spline_tans(system)` (0xa52d40, the calls at 0xa8134b and 0xa815b5) up to the act. The
+    /// function returns 0 without `use_type_classes`. Else its body needs a SYMMETRIC count (global data +52) that is
+    /// more than one. Then it reads the classes of the table +64 of the types tables of the global data (+272 + 8·tt, with tt the
+    /// dword +216): the table of the index 6, from the head. O(k·(i + m)) for k classes with i bond items and m
+    /// conditions.
+    ///
+    /// For each class that is not empty and has no contradiction, with S its simplest node
+    /// ([`Self::simplest_node`]):
+    ///
+    /// 1. Slot 52 of the node data of S (`an_interp_dependent_spline`) must give 1: a spline with the dependence
+    ///    `INTERP` (+40 is 1). The base function of the other node data gives 0.
+    /// 2. [`Self::can_be_self_symmetric`] of S must give 1.
+    /// 3. C1 and C2 are the point classes ([`Self::point_class`]) of the g nodes of the first condition (slot 55 with
+    ///    0) and of the last condition (`n_interp_conditions` − 1). C1 and C2 must have no contradiction, and they must
+    ///    be different.
+    /// 4. `symmetric_about(C1, C2, stack, true, null)` ([`Self::symmetric_about`]) must give `true`. Then the act
+    ///    of the rule starts.
+    ///
+    /// A partition with no spline (+28 is 0) has no class whose simplest node is a spline, thus the port returns
+    /// before `tables_of`.
     ///
     /// Measured with `gdb`: in `x2_comsol_mirror` the body stops after the two option reads. In the generated CAD
     /// models of the seeds 475, 1430, and 8749 (a SYMMETRIC count 3 and a spline), the loop reads 15 to 18 classes,
-    /// and slot 52 gives 0 for each. The port does not make all type classes of these models, thus the guard stops
-    /// there at the check of `tables_of`.
+    /// and slot 52 gives 0 for each. In the CAD seeds 10771 (three calls) and 2933 (five calls) one class has a
+    /// spline as its simplest node: slot 52 gives 1, `can_be_self_symmetric` gives 1, the two point classes are
+    /// different, and `symmetric_about` gives 0. Slot 108 and slot 109 of the spline geometry are
+    /// `parametric_lower_extension` and `parametric_upper_extension`, and slot 70 is `has_limits`.
     ///
     /// # Panics
     ///
-    /// For a class of the table 6 with a spline member: the rule comes with task B.4. Also as
-    /// `TypeClasses::tables_of` for incomplete classes.
+    /// For the act after `symmetric_about` gives `true` (`self_symmetric_dependees`, 0x99ec60, `prune(4)`, and the
+    /// constraint loop): task B.4. Also as `TypeClasses::tables_of` for incomplete classes, for a condition with no g
+    /// node or a g node with no point class (the original reads a null pointer), and for a split spline.
     pub(in crate::system) fn guard_self_sym_spline_tans(&self, p: Id<Partition>) {
         let gd = &self.partitions[p].global_data;
-        // With no spline in the partition (+28 is 0), no class has a spline member.
         if !self.use_type_classes() || gd.symmetric <= 1 || gd.splines == 0 {
             return;
         }
@@ -148,15 +169,84 @@ impl<F: Application> System<F> {
         let tables = self.type_classes.tables_of(p, tt);
         for &c in &tables.classes[SPLINE_SHAPE_TABLE] {
             let class = self.type_classes.class(c);
-            let spline = class
-                .members
-                .iter()
-                .any(|&g| self.geometry(g).kind == GeometryKind(SPLINE));
+            if class.members.is_empty() || class.includes_contradiction() {
+                continue;
+            }
+            let g = self
+                .simplest_node(c)
+                .expect("simplest_node (0xb351b0) of a class with a member of a type with a component");
+            let spline = self.geometry(g).kind == GeometryKind(SPLINE);
+            if !spline || self.spline(g).dependence != INTERP || !self.can_be_self_symmetric(g) {
+                continue;
+            }
+            let first = self.spline_end_class(g, 0);
+            if self.type_classes.class(first).includes_contradiction() {
+                continue;
+            }
+            let n = self.spline(g).conditions.len();
+            let last = self.spline_end_class(g, n.wrapping_sub(1));
+            if first == last || self.type_classes.class(last).includes_contradiction() {
+                continue;
+            }
             assert!(
-                class.members.is_empty() || class.includes_contradiction() || !spline,
-                "prune_self_sym_spline_tans (0xa52d40) of a class with a spline comes with task B.4"
+                self.symmetric_about(first, last, true).is_empty(),
+                "the act of prune_self_sym_spline_tans (0xa52d40) after symmetric_about gives true \
+                 (self_symmetric_dependees, 0x99ec60) comes with task B.4"
             );
         }
+    }
+
+    /// `DCM2_spline_g_node_data::can_be_self_symmetric()` (0x998a80) of the spline `g`. O(m) in the m conditions.
+    ///
+    /// 1. `DCM2_g_node::changing_shape` (0x6ff210) gives 0: the system object +3280 is null in the port.
+    /// 2. The extensions of the geometry (slot 109, `parametric_upper_extension`, +480, and slot 108,
+    ///    `parametric_lower_extension`, +472) are null for an application spline.
+    /// 3. Slot 52 (`an_interp_dependent_spline`, the base function of the spline data): the dependence (+40) must be
+    ///    1, else 0.
+    /// 4. Slot 70 (`has_limits`) gives the result v. No limits gives 0.
+    /// 5. The parameterisation (+48) 0, 2, 3, or 4 (`sub 2`, `cmp 2`, and `jbe`): each condition from the index 0 to
+    ///    `n_interp_conditions` (+336) must have the type `G_COI` (1), the duration 1, and |weight − 1| not more than
+    ///    the relative resolution (manager globals +104). A condition that fails gives 0. Then the result is v.
+    /// 6. Each other parameterisation gives 0.
+    ///
+    /// # Panics
+    ///
+    /// For a split spline: `n_interp_conditions` and `ic_node` of a split child (task B.3).
+    #[must_use]
+    pub fn can_be_self_symmetric(&self, g: Id<GNode>) -> bool {
+        assert!(
+            !self.split_nodes.parent.contains_key(&g),
+            "DCM2_split_child_data::n_interp_conditions of can_be_self_symmetric (0x998a80) of a split spline comes \
+             with task B.3"
+        );
+        let spline = self.spline(g);
+        if spline.dependence != INTERP || !spline.limits.limited {
+            return false;
+        }
+        if !matches!(spline.parameterisation, 0 | 2..=4) {
+            return false;
+        }
+        let relative = self.globals.resolutions.relative;
+        (0..spline.conditions.len()).all(|i| {
+            let ic = self.ic_node(g, i);
+            // `comisd` and `ja` (0x998bc8): a NaN difference passes.
+            ic.kind == G_COI && ic.duration == 1 && branch::jbe((ic.weight - 1.0).abs(), relative)
+        })
+    }
+
+    /// The point class ([`Self::point_class`]) of the g node of the condition `i` of the spline `g` (slot 55 with i
+    /// and 0, then `DCM2_ic_node::gnode`, +104). O(m) in the m conditions.
+    ///
+    /// # Panics
+    ///
+    /// For a condition with no g node, or a g node with no point class: the original reads a null pointer.
+    fn spline_end_class(&self, g: Id<GNode>, i: usize) -> Id<TypeClass> {
+        let node = self
+            .ic_node(g, i)
+            .g_node
+            .expect("the condition of a self symmetric spline has a g node (DCM2_ic_node::gnode, 0x620cc0)");
+        self.point_class(node)
+            .expect("the g node of a condition of a self symmetric spline has a point class (0xb37380)")
     }
 
     /// The guard of `prune_patterns(local, gd)` (0xa59200, the calls at 0xa8135e, 0xa8150c, and 0xa815d0). The
