@@ -1,14 +1,12 @@
 //! The over-defined path of `process_statuses` (0x6480f0): the selection of the constraint loops and the angle
 //! loops (notes section 74.3).
 //!
-//! The port makes no constraint loop. Each constructor of `DCM2_constraint_loop` (0x316480, 0x3163b0, 0x317620) puts
-//! the loop into the loop list of its partition (+256). The callers of the constructors are in the parts of the
-//! resolve that the port does not have (conics, ellipses, symmetries, equal distances, ic nodes, and diamonds), or in
-//! a branch that the port does not reach (the rigid pair stack of `partition_equal_radii`, 0x48fe00). The port keeps no
-//! loop list. Two loops of the original are known: the loops of an equal distance, and the loop that slot 89 of a
-//! SYMMETRIC d node (0x413700) makes when `collect_constraint_loops(0)` is true. `set_loop_statuses` stops for them.
-//! `gdb` measured no call of the three constructors in `x2_comsol_spline` and in `b3_comsol_spline`: the
-//! `InterpolationCurve` of x2 makes no constraint loop.
+//! Each constructor of `DCM2_constraint_loop` (0x316480, 0x3163b0, 0x317620) puts the loop into the loop list of its
+//! partition (+256). The port keeps no loop list: each rule that makes a loop keeps its members in a field of
+//! `PlanState` (for example `copy_bond_loops`), and `old_algorithm` reads these fields. The loop that slot 89 of a
+//! SYMMETRIC d node (0x413700) makes when `collect_constraint_loops(0)` is true stops the port. `gdb` measured no call
+//! of the three constructors in `x2_comsol_spline` and in `b3_comsol_spline`: the `InterpolationCurve` of x2 makes no
+//! constraint loop.
 //!
 //! The manager globals bytes +29 and +30 and the partition byte +3274 are 0: the constructors (0x5a6ba0 and
 //! 0x63ed40) write 0, and the port has no writer. Manager slot 21 (`configuring_state`) is the base function, thus
@@ -20,7 +18,7 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::super::nodes::DNode;
+use super::super::nodes::{DNode, RNode};
 use super::super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::list::{NodeList, nodes_of};
@@ -42,6 +40,15 @@ const ANGLE_BOND_TYPE: u32 = 3;
 const D_BETWEEN_FIXED: u32 = 2;
 /// The public g status `G_OVER_DEFINED`.
 const G_OVER_DEFINED: i32 = 3;
+
+/// A member of a `DCM2_constraint_loop` (`DCM2_constraint_loop_member`, 0x40 bytes): a v node.
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
+enum LoopMember {
+    /// A d node
+    D(Id<DNode>),
+    /// An r node, for example the lock r node of a lock direction
+    R(Id<RNode>),
+}
 
 /// The algorithm that `DCM2_constraint_loop_list::set_statuses()` (0x31bf10) selects.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -111,15 +118,15 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_constraint_loop_list::set_statuses()` (0x31bf10) on the loop list of the partition (+256). The result is
-    /// the selected algorithm. O(1).
+    /// the selected algorithm. O(L·m + v) for L loops with m members.
     ///
-    /// `old_algorithm` (0x319750) runs only on a loop list with a head, and the port keeps no loop list (refer to the
-    /// module text). Thus [`LoopAlgorithm::Old`] has no effect.
+    /// [`LoopAlgorithm::Old`] is [`Self::old_algorithm`].
     ///
     /// # Panics
     ///
-    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of an equal distance and
-    /// of a symmetry star: task B.4.
+    /// For `new_algorithm` (option 1038700) and `algorithm_three`: task K.2. For the loops of a symmetry star and of
+    /// an equal relative transform star (task B.4), and for the loops whose members the port does not know (the
+    /// paths of `add_path`, 0x318e10).
     pub fn set_loop_statuses(&mut self, p: Id<Partition>) -> LoopAlgorithm {
         let algorithm = self.select_loop_algorithm(p);
         assert!(
@@ -127,62 +134,205 @@ impl<F: Application> System<F> {
             "{algorithm:?} of DCM2_constraint_loop_list::set_statuses (0x31bf10) comes with task K.2"
         );
         assert!(
-            self.partitions[p].plan.equal_distance_loops.is_empty(),
-            "old_algorithm (0x319750) on the loops of an equal distance comes with task B.4"
-        );
-        assert!(
-            self.partitions[p].plan.lock_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of a lock direction comes with the task of the locks (X.5 c)"
-        );
-        assert!(
-            self.partitions[p].plan.zero_triangle_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of a zero triangle comes with task B.5"
-        );
-        assert!(
-            self.partitions[p].plan.directed_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of a directed distance comes with task B.4 (part p)"
-        );
-        assert!(
-            self.partitions[p].plan.circle_on_line_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of implied_circle_on_line_1 (0x9e6900) comes with task B.5"
-        );
-        assert!(
-            self.partitions[p].plan.concentric_point_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of DCM2_imply_identical_concentric_points (0xa3ed10) comes with \
-             task G.7"
-        );
-        assert!(
-            self.partitions[p].plan.identical_circle_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of DCM2_prune_implied_identical_circles (0xa3bd00) comes with task \
-             X.4"
-        );
-        assert!(
-            self.partitions[p].plan.identical_ellipse_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of DCM2_imply_identical_ellipses (0xa36ab0) comes with task B.4"
-        );
-        assert!(
-            self.partitions[p].plan.copy_bond_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of copy_bond (0x9b52f0) comes with task B.5"
-        );
-        assert!(
-            self.partitions[p].plan.symmetry_ladder_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of DCM2_symmetry_ladder::propagate_ladder (0xa9e600) comes with task \
-             B.4"
-        );
-        assert!(
-            self.partitions[p].plan.zero_diamond_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of impose_coincidents_from_stacks (0x37bbf0) comes with task G.7"
-        );
-        assert!(
-            self.partitions[p].plan.pseudo_fixed_line_loops.is_empty(),
-            "old_algorithm (0x319750) on the loop of pseudo_fixed_lines_case_1 (0x9dcdc0) comes with task K.3"
-        );
-        assert!(
             !self.symmetry_star_loop(p),
             "old_algorithm (0x319750) on the loop of a symmetry star comes with task B.4"
         );
         self.stop_at_ert_star_loop(p);
+        self.old_algorithm(p);
         algorithm
+    }
+
+    /// `DCM2_constraint_loop_list::old_algorithm()` (0x319750) on the loops of `constraint_loops`. O(L·m + v)
+    /// for L loops with m members.
+    ///
+    /// The original does two passes over the loop list from the head:
+    ///
+    /// 1. `set_statuses_from_node_statuses` (0x319530): a loop with a member whose internal status gives the d status
+    ///    3 (`node_status_to_d_node_status`) becomes `OVER_DEF` (+104 = 3). Each member gets slot 44
+    ///    (`override_output_status`, 0xb853e0) with slot 42 (`compute_output_status(3)`).
+    /// 2. `update_statuses_from_output_statuses` (0x319660) on each loop that is not `OVER_DEF`: a member with the
+    ///    public status 3 (+216) makes the loop `OVER_DEF`, with the same writes. A d node member with bit 1 of +296
+    ///    (between fixed geometries, through slot 65 `actual_d_node`) does not count. Then each `OVER_DEF` loop that is
+    ///    not in the loop flag goes into it, and `propagate_overdefined` (0x315650) gives slot 44 with 3 to each of its
+    ///    members (one time for each top call, the v node flag). The walk continues through the loops of each member
+    ///    (the v node list +176) that are not in the loop flag.
+    ///
+    /// Thus the result does not depend on the sequence of the loops: the `OVER_DEF` loops are the loops that share a
+    /// member, directly or through other loops, with a loop of step 1 or with a loop that has a member with the public
+    /// status 3 at the start. Each member of these loops gets the public status 3 last, because slot 44 writes +216
+    /// with no test and no class overrides it. Slot 42 has no side effect. The port does these steps on the closure.
+    pub fn old_algorithm(&mut self, p: Id<Partition>) {
+        let loops = self.constraint_loops(p);
+        let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+        let over_defined = |s: &Self, m: LoopMember| -> bool {
+            let (internal, public, between_fixed) = match m {
+                LoopMember::D(d) => {
+                    let node = &s.d_nodes[d];
+                    (node.s_status[k], node.status, node.flags & D_BETWEEN_FIXED != 0)
+                }
+                LoopMember::R(r) => {
+                    let node = &s.r_nodes[r];
+                    (node.s_status[k], node.status, false)
+                }
+            };
+            crate::model::status::d_node_status_of(internal) == D_OVER_DEFINED
+                || (!between_fixed && public == D_OVER_DEFINED)
+        };
+        let mut loops_of: std::collections::HashMap<LoopMember, Vec<usize>> = std::collections::HashMap::new();
+        for (i, members) in loops.iter().enumerate() {
+            for &m in members {
+                loops_of.entry(m).or_default().push(i);
+            }
+        }
+        let mut flagged = vec![false; loops.len()];
+        let mut stack: Vec<usize> = (0..loops.len())
+            .filter(|&i| loops[i].iter().any(|&m| over_defined(self, m)))
+            .collect();
+        while let Some(i) = stack.pop() {
+            if std::mem::replace(&mut flagged[i], true) {
+                continue;
+            }
+            for m in &loops[i] {
+                stack.extend(loops_of[m].iter().copied().filter(|&j| !flagged[j]));
+            }
+        }
+        for (members, _) in loops.iter().zip(&flagged).filter(|(_, f)| **f) {
+            for &m in members {
+                match m {
+                    LoopMember::D(d) => self.d_nodes[d].status = D_OVER_DEFINED,
+                    LoopMember::R(r) => self.r_nodes[r].status = D_OVER_DEFINED,
+                }
+            }
+        }
+    }
+
+    /// The members of each constraint loop of the partition (+256), each loop in the sequence of its adds and with
+    /// each member one time (the flag +96 of the loop). O(L·m²) for L loops with m members.
+    ///
+    /// The constructor with a v node (0x317620) adds the v node first. `add(v)` (0x3174e0) and `add_implied`
+    /// (0x317e60) add a d node of a rigid star (slot 324, `rigid_star_d_node`) as the third d node of its star
+    /// (+544). The members of each kind:
+    ///
+    /// - An equal distance (0x4664b0): the EQUAL_DISTANCE d node and its two internal d nodes.
+    /// - A lock direction (0x942240): the lock r node and its PARALLEL.
+    /// - A directed distance: the original DISTANCE, the d stack, and the r stack.
+    /// - `copy_bond` (0x9b52f0): the d node and the copy (the implied d node), or the PARALLEL and its implied d node.
+    /// - The other kinds: the d nodes that the port keeps, and the implied d node.
+    ///
+    /// # Panics
+    ///
+    /// For a loop with `add_path` (0x318e10): the zero triangle and each loop with a path step (tasks B.5, G.7, X.4,
+    /// B.4, and K.3). For a rigid star of a 2D pattern or an equal relative transform (task B.4).
+    fn constraint_loops(&self, p: Id<Partition>) -> Vec<Vec<LoopMember>> {
+        let plan = &self.partitions[p].plan;
+        assert!(
+            plan.zero_triangle_loops.is_empty(),
+            "old_algorithm (0x319750) on the loop of a zero triangle (add_path, 0x318e10) comes with task B.5"
+        );
+        let mut loops: Vec<Vec<LoopMember>> = Vec::new();
+        let mut push = |s: &Self, nodes: Vec<LoopMember>| {
+            let mut members = Vec::with_capacity(nodes.len());
+            for m in nodes {
+                // The erase of a v node also erases its loop members (the list +176), thus an erased node is not a
+                // member.
+                let m = match m {
+                    LoopMember::D(d) if s.d_nodes.contains(d) => LoopMember::D(s.loop_member_d(d)),
+                    LoopMember::R(r) if s.r_nodes.contains(r) => LoopMember::R(r),
+                    _ => continue,
+                };
+                if !members.contains(&m) {
+                    members.push(m);
+                }
+            }
+            loops.push(members);
+        };
+        let ds = |nodes: &[Id<DNode>]| nodes.iter().map(|&d| LoopMember::D(d)).collect::<Vec<_>>();
+        for &[first, second] in &plan.equal_distance_loops {
+            // The handler (+40) of a live internal d node gives the EQUAL_DISTANCE d node.
+            let owner = [first, second]
+                .into_iter()
+                .find_map(|x| match self.d_nodes.get(x)?.equal {
+                    Some(crate::system::equal_distance::EqualLink::Handler { origin, .. }) => Some(origin),
+                    _ => None,
+                });
+            let mut nodes: Vec<LoopMember> = owner.into_iter().map(LoopMember::D).collect();
+            nodes.extend(ds(&[first, second]));
+            push(self, nodes);
+        }
+        for &parallel in &plan.lock_loops {
+            let lock = self
+                .r_nodes
+                .iter()
+                .find(|(_, r)| r.lock.as_ref().is_some_and(|l| l.constraint == Some(parallel)))
+                .map(|(id, _)| id);
+            let mut nodes: Vec<LoopMember> = lock.into_iter().map(LoopMember::R).collect();
+            nodes.push(LoopMember::D(parallel));
+            push(self, nodes);
+        }
+        for directed in &plan.directed_loops {
+            let mut nodes = ds(&[directed.origin]);
+            nodes.extend(ds(&directed.members));
+            nodes.extend(directed.readouts.iter().map(|&r| LoopMember::R(r)));
+            push(self, nodes);
+        }
+        for nodes in &plan.circle_on_line_loops {
+            push(self, ds(nodes));
+        }
+        for record in &plan.concentric_point_loops {
+            let mut nodes = ds(&record.members);
+            nodes.push(LoopMember::D(record.implied));
+            push(self, nodes);
+        }
+        let added = |steps: &[crate::system::graph_rules::CircleLoopStep], name: &str| -> Vec<LoopMember> {
+            steps
+                .iter()
+                .map(|step| match *step {
+                    crate::system::graph_rules::CircleLoopStep::Add(d) => LoopMember::D(d),
+                    crate::system::graph_rules::CircleLoopStep::Path(..) => {
+                        panic!(
+                            "old_algorithm (0x319750) on a loop of {name} with add_path (0x318e10) comes with task B.4"
+                        )
+                    }
+                })
+                .collect()
+        };
+        for record in plan.identical_circle_loops.iter().chain(&plan.identical_ellipse_loops) {
+            let mut nodes = added(&record.steps, "the identical circles or ellipses");
+            nodes.push(LoopMember::D(record.implied));
+            push(self, nodes);
+        }
+        for pair in plan.copy_bond_loops.iter().chain(&plan.symmetry_ladder_loops) {
+            push(self, ds(pair));
+        }
+        for record in &plan.zero_diamond_loops {
+            let mut nodes = added(&record.steps, "impose_coincidents_from_stacks (0x37bbf0)");
+            nodes.push(LoopMember::D(record.implied));
+            push(self, nodes);
+        }
+        for record in &plan.pseudo_fixed_line_loops {
+            push(self, added(&record.steps, "pseudo_fixed_lines_case_1 (0x9dcdc0)"));
+        }
+        loops
+    }
+
+    /// The member of `add(d)` (0x3174e0): the third d node of the star (+544) for a d node of a rigid star (slot
+    /// 324), else `d`. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node of a 2D pattern star or of an equal relative transform star (task B.4).
+    fn loop_member_d(&self, d: Id<DNode>) -> Id<DNode> {
+        use crate::system::star::StarKind;
+        let Some(star) = self.star_of_d(d) else {
+            return d;
+        };
+        match self.g_nodes[star].star.as_ref().map(|s| s.kind) {
+            Some(StarKind::Symmetry | StarKind::Pattern) => self.star_d_nodes(star)[2],
+            Some(StarKind::Midpoint) | None => d,
+            Some(kind) => {
+                panic!("DCM2_constraint_loop::add (0x3174e0) of a d node of a {kind:?} star comes with task B.4")
+            }
+        }
     }
 
     /// `DCM2_v_node_list::any_overdefined(false) const` (0x72fb00) on a d list: a node has the public status 3
@@ -316,6 +466,38 @@ mod tests {
         s.globals.options.set_key(EARLY_X2D_OD_STATUSES, 0, || false);
         assert!(!s.use_constraint_loops_for_od_statuses());
         assert!(!s.collect_constraint_loops(main, 0));
+    }
+
+    #[test]
+    fn the_old_algorithm_gives_3_to_each_member_of_the_loops_that_share_members() {
+        let (mut s, d1) = two_points();
+        let main = s.main;
+        let ends = s.d_nodes[d1].bonds.map(|h| s.bonds[h].g_node);
+        let mut d = vec![d1];
+        for a in 10..15 {
+            s.app.dimensions.insert(a, (dcm_types::enums::DType::Distance, 1.0));
+            d.push(s.add_d(AppPtr::from_addr(a), ends[0], ends[1]).expect("a distance"));
+        }
+        for &x in &d {
+            s.d_nodes[x].status = 11;
+            s.d_nodes[x].s_status = [11; 3];
+        }
+        // The loops (0, 1), (1, 2), and (3, 4). The internal status 3 of the d node 2 makes the first two loops
+        // over-defined through the shared d node 1. The public status 3 of the d node 5 has the bit 1 of +296, thus it
+        // does not count.
+        let loops = &mut s.partitions[main].plan.copy_bond_loops;
+        loops.extend([[d[0], d[1]], [d[1], d[2]], [d[3], d[4]]]);
+        s.d_nodes[d[2]].s_status = [3; 3];
+        s.d_nodes[d[5]].status = D_OVER_DEFINED;
+        s.d_nodes[d[5]].flags |= D_BETWEEN_FIXED;
+        s.partitions[main].plan.symmetry_ladder_loops.push([d[4], d[5]]);
+        s.set_loop_statuses(main);
+        let statuses: Vec<i32> = d.iter().map(|&x| s.d_nodes[x].status).collect();
+        assert_eq!(statuses, [3, 3, 3, 11, 11, 3]);
+        // A public status 3 of a member without the bit 1 makes the third loop over-defined.
+        s.d_nodes[d[3]].status = D_OVER_DEFINED;
+        s.set_loop_statuses(main);
+        assert_eq!(s.d_nodes[d[4]].status, D_OVER_DEFINED);
     }
 
     #[test]

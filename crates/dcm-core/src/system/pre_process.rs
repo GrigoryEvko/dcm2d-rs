@@ -293,7 +293,10 @@ impl<F: Application> System<F> {
             let status = match state {
                 0 => not_in_slice("the result 0 (a set) of passify_unusable_dimensions", 0x63_05b0, "B.4"),
                 1 => self.between_fixed_status(p, d),
-                2 => self.frozen_end_status(d, system),
+                2 => match self.frozen_end_status(d, system) {
+                    Some(status) => status,
+                    None => continue,
+                },
                 3 => not_in_slice("the result 3 (a lock) of passify_unusable_dimensions", 0x63_05b0, "L.3"),
                 4 if !a3 => continue,
                 // Slot 254 (`an_interp_d_node`, 0x2878c0) gives 0, thus slot 107 (`satisfied(1, 0, 0)`, 0x40f150)
@@ -399,14 +402,20 @@ impl<F: Application> System<F> {
         NodeStatus::BetweenFixed
     }
 
-    /// The case 2 of the switch of `passify_unusable_dimensions` (decompiled lines 148 to 188): an end is frozen. A
-    /// d node that is not of a between-fixed type (`DCM2_between_fixed_type`, 0x540dc0) gets `BETWEEN_FIXED`. O(1).
+    /// The case 2 of the switch of `passify_unusable_dimensions` (decompiled lines 148 to 188): an end is frozen. O(1),
+    /// plus the measure of slot 107.
+    ///
+    /// A d node of a between-fixed type (`DCM2_between_fixed_type`, 0x540dc0) that slot 107 (`satisfied(1, 0, 0)`,
+    /// the call at 0x630b97) gives as satisfied gets bit 1 of +296 (between fixed geometries) and slot 29
+    /// (`set_status(4, 0)`). Then the result is `None`: the walk goes to the next d node, and the d node stays active.
+    /// Each other d node gets `BETWEEN_FIXED` (`LABEL_18`).
     ///
     /// # Panics
     ///
-    /// For a line-line distance with `system` (the parallel test and `make_constraint`), and for a between-fixed type
-    /// (`satisfied`, slot 107): task L.3.
-    fn frozen_end_status(&self, d: Id<DNode>, system: Option<Id<NodeList<DNode>>>) -> NodeStatus {
+    /// For a line-line distance with `system` (the parallel test and `make_constraint`): task L.3. For the panics of
+    /// slot 107 ([`Self::d_node_satisfied`]). The between-fixed types (2, 4 thru 7, 12, 44, and 45) have no star d
+    /// node.
+    fn frozen_end_status(&mut self, d: Id<DNode>, system: Option<Id<NodeList<DNode>>>) -> Option<NodeStatus> {
         let node = &self.d_nodes[d];
         let lines = node
             .bonds
@@ -416,10 +425,12 @@ impl<F: Application> System<F> {
         }
         let between_fixed_type =
             u32::try_from(node.kind.0).is_ok_and(|t| t <= 45 && (BETWEEN_FIXED_TYPES >> t) & 1 != 0);
-        if between_fixed_type {
-            not_in_slice("satisfied (slot 107) of a d node with a frozen end", 0x40_f150, "L.3");
+        if !between_fixed_type || !self.d_node_satisfied(d) {
+            return Some(NodeStatus::BetweenFixed);
         }
-        NodeStatus::BetweenFixed
+        self.d_nodes[d].flags |= D_BETWEEN_FIXED;
+        self.set_d_status(d, NodeStatus::BetweenFixed as i32);
+        None
     }
 
     /// `DCM2_d_node::passive()` (slot 106, 0x281430): `true` if the two bonds are passive. O(1).

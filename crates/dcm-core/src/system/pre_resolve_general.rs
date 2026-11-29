@@ -370,20 +370,23 @@ impl<F: Application> System<F> {
     ///
     /// 1. The flag D and the prune of the pruned d nodes: refer to [`Self::prg_prune_pruned`].
     /// 2. `DCM2_do_pre_resolve(g, true)`: refer to [`Self::do_pre_resolve_g_with_roots`].
-    /// 3. Slot 185 of the d node: [`Self::pre_resolve_and_passify`] gives the next node (`v323`).
+    /// 3. Slot 185 of the d node with `g` gives the next node (`v323`): [`Self::pre_resolve_and_passify`] for a star
+    ///    d node (0x861720), else [`Self::d_pre_resolve_and_passify`] (0x8617c0, for example a DISTANCE or a
+    ///    COINCIDENT).
     /// 4. For each bond of the full list of `g` with a d node of [`Self::prg_pre_res_support`] whose two bonds are
     ///    passive, `DCM2_do_pre_resolve(star, false)` of its star (slot 279).
     /// 5. A line with a linear pattern d node (`DCM2_d_node_util::is_linear_pattern`, 0x417440) or an identity
     ///    (decompiled lines 2038 thru 2056): with no second d node, the second d node becomes the PARALLEL of the
-    ///    line and the next node (`prg_make_parallel`). Then slot 268 of the d node (`prune_angle_component`,
-    ///    0x9cb610, [`Self::prune_rigid_star_angle_component`]).
+    ///    line and the next node (`prg_make_parallel`). Then slot 268 of the d node (`prune_angle_component`):
+    ///    0x9cb610 ([`Self::prune_rigid_star_angle_component`]) for a linear pattern d node, and 0x3fe240 (no change)
+    ///    for a plain d node.
     /// 6. Slot 185 of the second d node: [`Self::d_pre_resolve_and_passify`] gives the second next node (`v324`).
     ///
     /// # Panics
     ///
-    /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a d node that is not a star d
-    /// node (the other slots 185), and for a line with an identity that is not a linear pattern d node (slot 268 of
-    /// that d node): task B.4.
+    /// Where [`Self::prg_candidate_data`] and [`Self::prg_prune_pruned`] panic, for a supported d node of step 4 that
+    /// is not a star d node (slot 279), and for a line with an identity star d node that is not a linear pattern d
+    /// node (slot 268 of that d node): task B.4.
     pub fn prg_pre_resolve_nodes(&mut self, g: Id<GNode>, level: i32) -> Option<(Id<GNode>, Option<Id<GNode>>)> {
         self.prg_pre_resolve_nodes_with(g, level, &mut HashSet::new())
     }
@@ -405,11 +408,12 @@ impl<F: Application> System<F> {
         let d = candidate.kept;
         self.prg_prune_pruned(g, &candidate.pruned);
         self.do_pre_resolve_g_with_roots(g, true);
-        assert!(
-            self.star_of_d(d).is_some(),
-            "slot 185 of a d node that is not a star d node in DCM2_pre_resolve_general (0x862fd2) comes with task B.4"
-        );
-        let next = self.pre_resolve_and_passify(d);
+        // Slot 185 at 0x862fd2 with `g` (r12): 0x861720 for a star d node, else 0x8617c0.
+        let next = if self.star_of_d(d).is_some() {
+            self.pre_resolve_and_passify(d)
+        } else {
+            self.d_pre_resolve_and_passify(d, g)
+        };
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let x = self.bonds[h].d_node;
             if !self.prg_pre_res_support(x, level) || !self.d_nodes[x].bonds.iter().all(|&b| self.bonds[b].passive) {
@@ -424,16 +428,20 @@ impl<F: Application> System<F> {
             let linear =
                 star.is_some_and(|s| self.geometry(self.star_third_node(s)).kind == GeometryKind::LINEAR_PATTERN);
             let identity = self.d_nodes[d].flags & D_IDENTITY != 0;
-            assert!(
-                linear || !identity,
-                "slot 268 of an identity d node of a line in DCM2_pre_resolve_general (0x861a20, decompiled line 2054) \
-                 comes with task B.4"
-            );
-            if let Some(star) = star.filter(|_| linear) {
+            if linear || identity {
                 if constraint.is_none() {
                     constraint = Some(self.prg_make_parallel(g, next));
                 }
-                let _ = self.prune_rigid_star_angle_component(star);
+                if let Some(star) = star.filter(|_| linear) {
+                    let _ = self.prune_rigid_star_angle_component(star);
+                } else {
+                    // Slot 268 of a plain d node is 0x3fe240, which gives 0 and changes nothing.
+                    assert!(
+                        self.star_of_d(d).is_none(),
+                        "slot 268 of an identity star d node of a line in DCM2_pre_resolve_general (0x861a20, \
+                         decompiled line 2054) comes with task B.4"
+                    );
+                }
             }
         }
         let second = constraint.map(|c| self.d_pre_resolve_and_passify(c, g));

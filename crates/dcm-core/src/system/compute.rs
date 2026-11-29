@@ -971,8 +971,9 @@ impl<F: Application> System<F> {
     /// The correction of a propagation transform for a point and a line partner, in `support_propagation_transform`
     /// (0x2f9320 thru 0x2f94cb). It moves the point along the line when the transform does not move its projection.
     ///
-    /// `computing_object_type` (slot 58, 0x5e5380) of the partner reads +304, which is null for a plain node. Thus
-    /// it gives 0, and the test of a translation along the line (0x2f94e8) does not run. The correction runs for a
+    /// `computing_object_type` (slot 58, 0x5e5380) of the partner reads +304, which is null for a plain node. Only the
+    /// type 1 runs the test of a translation along the line (0x2f94e8, `cmp eax, 1` at 0x2f9336). Each other type
+    /// (also the 5 of a resolved set) continues as the type 0 does. The correction runs for a
     /// COINCIDENT bond (type 6), when the node has one bond (+168, its +16), in the states 2, 5, 6, 12, 13
     /// (`CSWTCH_270` at 0xb89e60), and 7 to 9:
     ///
@@ -982,21 +983,20 @@ impl<F: Application> System<F> {
     /// 3. If L > |a − b| (`comisd` with `jbe` at 0x2f9464): `p.then_translate((10.0·L)·d)`, with d the direction of
     ///    the line (slot 52 with `(true, true)`).
     fn point_on_line_correction(&self, h: Id<Bond>, p: &mut Transform2d) {
-        // Slot 58 of a resolved set (0x9136c0) gives 5. Then the test at 0x2f94e8 runs.
+        // 0x2f9336 (`cmp eax, 1`): only the type 1 jumps to the translation test at 0x2f94e8. The classes of the
+        // port give 3 (a numerical node), 5 (a resolved set), 6 (a symmetric pair), 7 (a ladder resolved set), and 10
+        // (a chain). The type 1 comes from a scalable g node (0x361120) or an equal distance chain (0x474ee0).
         if let Some(o) = self.g_nodes[self.partner(h)].computing_object {
+            let n = &self.g_nodes[o];
+            let not_type_1 = n.subdiagram.is_some()
+                || n.set.is_some()
+                || n.symmetric_pair.is_some()
+                || n.ladder_set.is_some()
+                || n.chain.is_some();
             assert!(
-                self.g_nodes[o].set.is_none(),
-                "the computing object type 5 of a set in support_propagation_transform (0x2f94e8) comes with task B.5"
-            );
-            assert!(
-                self.g_nodes[o].symmetric_pair.is_none(),
-                "the computing object type 6 of a symmetric pair in support_propagation_transform (0x2f94e8) comes \
-                 with task B.4"
-            );
-            assert!(
-                self.g_nodes[o].ladder_set.is_none(),
-                "the computing object type 7 of a ladder resolved set in support_propagation_transform (0x2f94e8) \
-                 comes with task B.4"
+                not_type_1,
+                "the computing object type 1 (a scalable g node or an equal distance chain) in \
+                 support_propagation_transform (0x2f94e8) comes with task B.5"
             );
         }
         let state = self.globals.apply_state;
@@ -1007,14 +1007,6 @@ impl<F: Application> System<F> {
         if !(coincident && one_bond && in_states) {
             return;
         }
-        let partner = self.partner(h);
-        assert!(
-            self.g_nodes[partner]
-                .computing_object
-                .is_none_or(|c| self.g_nodes[c].chain.is_none()),
-            "the translation test of a partner that a chain computes (computing_object_type 10, 0x2f94e8) comes \
-             with task K.6c"
-        );
         let view = self.bond_globals().view;
         let zero = ViewContext {
             state: crate::model::view::ApplyState(0),
