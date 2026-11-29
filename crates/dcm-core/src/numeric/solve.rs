@@ -1111,6 +1111,16 @@ impl<F: Application> System<F> {
     /// (`use_gnode`). The target is the value of the dimension data. Refer to [`r_node_residual`]. The type 27 (the
     /// step of a pattern) goes to [`Self::write_step_residual`].
     ///
+    /// The original reads the target through slot 158 (`effective_value`). For a renormalise r node that is 0x93f750
+    /// ([`Self::renormalise_effective_value`]), which the port does not use here. Measured with `gdb` in the CAD
+    /// model 1567: the residual of the original is the radius minus 0.58, and the port uses the target 0. In that
+    /// model the radius freedom has the status 13 in `solve_numerically` (`DCM2_radius_freedom::resolve`, 0x93ee20,
+    /// gave 11 in `resolve_more`, and `compute` gave 13), and the port keeps the status 1 with two active hren nodes.
+    /// The original also gives the status 1 in solves (model 11022), thus no status test can tell the two cases
+    /// apart. A port of slot 158 here moved 157 CAD models from a stop to a difference (the second hren node of the
+    /// original has the radius 0.58), and a stop at the status 1 lost 85 agreements. Thus slot 158 waits for the
+    /// resolve of the radius freedom.
+    ///
     /// # Panics
     ///
     /// For an r node of a type other than 3, 10, 11, 27, or 35, and for a row with no active row number.
@@ -1427,10 +1437,16 @@ impl<F: Application> System<F> {
     /// 1. A minimum with the flag set (the radius of a circle, the radii of an ellipse): a free value less than
     ///    (L + L)·1.1 (`comisd` with `ja`) goes to `DCM2_invert_circle(g, 0)` (a circle of the type 2 or 12 with the
     ///    record byte +68 clear), or gets the fixed type 4 (`set_fixed`), and the last chance object of slot 3
-    ///    records it.
+    ///    (`DCM2_last_chance_subdiag::removed_components`, 0x67d2a0, the object +26048) records it.
     /// 2. Else, for a type that is not 7 and with the base slot 117 (`any_kind_of_anisotropically_scalable_set`,
     ///    which each node of the port has): a minimum without the flag that is not less than the value, or a maximum
     ///    that is not more than the value, gives the fixed type 4. The two functions give no such bound in the slice.
+    ///
+    /// Measured with `gdb` (breakpoints at `set_fixed` with the type 4, `DCM2_invert_circle`, and
+    /// `process_failure`) in the generated CAD models 1195, 1567, 10599, 15840, 17575, and 18376, which the port
+    /// stops at step 1: the original calls none of them. In the model 1567 the first Newton step of the port moved
+    /// the radius of a circle with a renormalise r node away from the original (the radius freedom of the original has
+    /// the status 13 in `solve_numerically`, and the port has the status 1). Thus the step 1 stays a stop.
     ///
     /// # Panics
     ///
@@ -1450,10 +1466,11 @@ impl<F: Application> System<F> {
                 let minimum = self.variable_has_minimum(r.node, c);
                 let maximum = self.variable_has_maximum(r.node, c);
                 if let Some((value, _)) = minimum {
+                    // `comisd (L + L)·1.1, value` with `jbe` (0x75d957): a NaN does not fix the component.
                     assert!(
                         branch::jbe(bound, value),
-                        "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0) comes with \
-                         task N.3"
+                        "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0), which no \
+                         measured model of the original reaches, comes with task N.3"
                     );
                 } else if let Some((value, max)) = maximum {
                     // `v34 >= v36` as `comisd` with `jb`: a NaN does not fix the component.
@@ -1749,6 +1766,40 @@ mod tests {
         assert_eq!(sub.m, m + i32::try_from(k).expect("a small count"));
         // A row with no number −2 or −3 does not come again.
         assert!(!s.numerical_occ_add_again(&mut sub, v, 1));
+    }
+
+    /// `post_iteration_check` (0x75d8a0) without `skip`: a circle radius of 1 has no bound, and a radius less than
+    /// (L + L)·1.1 stops by name.
+    #[test]
+    fn a_small_radius_stops_by_name() {
+        use crate::numeric::subdiagram::NumericG;
+        use crate::system::test_app::{Shape, TestApp};
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Circle([0.0, 0.0], 1.0e-9)),
+            (2, Shape::Circle([5.0, 0.0], 1.0)),
+        ]);
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let [small, large] = [1, 2].map(|a| s.add_g(dcm_types::AppPtr::from_addr(a)).expect("a circle"));
+        let record = |g| NumericG {
+            fixed: vec![0; 3],
+            columns: vec![0, 1, 2],
+            ..NumericG::new(g)
+        };
+        let mut sub = Subdiagram::new(large, false);
+        sub.g = vec![record(large)];
+        assert!(!s.post_iteration_check(&mut sub, &[0.0; 3], false, true));
+        sub.g.push(record(small));
+        let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            s.post_iteration_check(&mut sub, &[0.0; 6], false, true)
+        }));
+        let text = stop.expect_err("a small radius stops");
+        let text = text
+            .downcast_ref::<String>()
+            .map(String::as_str)
+            .or_else(|| text.downcast_ref::<&str>().copied())
+            .unwrap_or("");
+        assert!(text.contains("set_fixed (4) of a radius"), "{text}");
     }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the
