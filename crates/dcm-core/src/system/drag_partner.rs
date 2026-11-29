@@ -104,6 +104,13 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::pos_only_allowed()` (0x42dde0): the byte +49 of the drag data, or `true` for a node with no drag
+    /// data. O(1).
+    #[must_use]
+    pub fn pos_only_allowed(&self, g: Id<GNode>) -> bool {
+        self.g_nodes[g].drag.is_none_or(|d| d.pos_only_allowed)
+    }
+
     /// `DCM2_d_node::set_drag_construction()` (0x412c20): bit 16 of +296. O(1).
     pub fn set_drag_construction(&mut self, d: Id<DNode>) {
         self.d_nodes[d].flags |= D_DRAG_CONSTRUCTION;
@@ -1101,10 +1108,18 @@ mod tests {
         let main = s.main;
         let unknown = s.partitions[main].unknown;
         s.g_nodes[line].fixed = FixedState::FIXED;
+        // The constructor of the drag data writes 1 into +49.
+        assert!(s.g_nodes[line].drag.is_some() && s.pos_only_allowed(line));
         assert_eq!(s.unfix_line_rotate(line, unknown), 1);
         let partner = s.drag_partner(line).expect("a partner");
         assert_eq!(s.g_nodes[line].fixed, FixedState::FREE);
         assert_eq!(s.g_nodes[line].drag.map(|d| d.pos_only_allowed), Some(false));
+        assert!(!s.pos_only_allowed(line));
+        // A node with no drag data gives `true`.
+        assert!(s.g_nodes[partner].drag.is_some_and(|d| d.pos_only_allowed));
+        let fresh = s.g_nodes[line].drag.take();
+        assert!(s.pos_only_allowed(line));
+        s.g_nodes[line].drag = fresh;
         let coincident = s.drag_partner_bond(line, ConstraintKind::COINCIDENT);
         assert!(coincident.is_some());
         // The second call erases the COINCIDENT, which is not resolved.

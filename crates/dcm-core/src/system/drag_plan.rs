@@ -59,7 +59,8 @@ const CIRCLE_TYPE_BITS: u32 = 0x404;
 
 /// `DCM2_drag_data` (80 bytes at g node +328, constructor 0x42dcf0) for the slice.
 ///
-/// The constructor writes the type 9, the status 0, and zero into the other fields. `make_drag_partner` (0x432c20)
+/// The constructor writes the type 9, the status 0, 1 into the bytes +48 and +49, and zero into the other fields.
+/// The port does not keep the byte +48, which has no known reader. `make_drag_partner` (0x432c20)
 /// writes the drag partner (refer to `drag_partner`), `make_trans_only_line` (0x4325c0) writes the
 /// translation-only line (+24, refer to `drag_trans_only`), and `make_rotating_line` (0x4322c0) writes the rotating
 /// line of an ellipse (+40, refer to `drag_ellipse`). `DCM2_g_node::initialise` (0x5fa9b0) deletes the data.
@@ -76,7 +77,8 @@ pub struct DragData {
     pub partner: Option<Id<GNode>>,
     /// The splittable state (+16): `DCM2_g_node::set_splittable_state` (0x42de70) writes it. The reader is not known.
     pub splittable: i32,
-    /// The byte +49: `DCM2_g_node::set_pos_only_allowed` (0x42de80) writes it. The reader is not known.
+    /// The byte +49: `DCM2_g_node::set_pos_only_allowed` (0x42de80) writes it, and `DCM2_g_node::pos_only_allowed`
+    /// (0x42dde0) reads it. The constructor writes 1 (the word 0x101 at +48).
     pub pos_only_allowed: bool,
     /// The translation-only line (+24): `make_trans_only_line` (0x4325c0) writes it, and
     /// `DCM2_g_node::drag_trans_only_line` (0x42de20) reads it
@@ -97,7 +99,7 @@ impl DragData {
         position: Vec2::ZERO,
         partner: None,
         splittable: 0,
-        pos_only_allowed: false,
+        pos_only_allowed: true,
         trans_only: None,
         fixed_set: None,
         rotating: None,

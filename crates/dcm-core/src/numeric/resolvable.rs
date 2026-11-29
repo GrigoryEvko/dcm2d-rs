@@ -162,12 +162,21 @@ impl<F: Application> System<F> {
             "the end of resolvable (0xaca400, LABEL_26) after a failed process_for_resolve comes with task N.3"
         );
         // `a_localised_solving_mode` is false in the slice, thus n above 3000 does not go to LABEL_96.
-        assert!(
-            s.n == 0 || (s.m != 0 && s.n <= 3000),
-            "the end of resolvable (0xaca400) with n = {} and m = {} comes with task N.3",
-            s.n,
-            s.m
-        );
+        if s.n != 0 && s.m == 0 {
+            // The decompiled lines 269 to 284: no row. The state becomes 1 unless `just_angles`, the estimate is 1.0,
+            // and a subdiagram with members goes to LABEL_56 (v21 = 1).
+            if !self.just_angles(s) {
+                s.state = 1;
+            }
+            if let Some(estimate) = estimate {
+                *estimate = 1.0;
+            }
+            assert!(
+                !s.g.is_empty(),
+                "LABEL_87 of resolvable (0xaca400) without members is not in the slice"
+            );
+            return self.resolvable_end(s);
+        }
         let more_rows = !s.minimum && (!params.0[5] || s.side > 5000) && s.m > s.n;
         if s.n == 0 || more_rows || (!always && !s.params_374 && s.m > s.n && !self.globals.allow_num_occ) {
             // LABEL_55, then LABEL_56 with v21 = 1.
@@ -432,6 +441,18 @@ impl<F: Application> System<F> {
     pub fn renormalised_angle_loop(&self, s: &Subdiagram) -> bool {
         let _ = s;
         false
+    }
+
+    /// `DCM2_subdiagram::just_angles()` (0xab8a00): `true` if each v record is a d node (slot 24, `a_d_node`) whose
+    /// slot 204 (`angle(false)`, refer to `slot_204_angle`) is true or whose flag word +296 has bit 0. A subdiagram
+    /// with no v record gives `true`. An r node record gives `false`, because its slot 24 is the base
+    /// `DCM2_node::a_d_node` (0x277030). O(m) in the v records.
+    #[must_use]
+    pub fn just_angles(&self, s: &Subdiagram) -> bool {
+        s.v.iter().all(|r| match r.node {
+            VNode::D(d) => self.slot_204_angle(d) || self.d_nodes[d].flags & 1 != 0,
+            _ => false,
+        })
     }
 
     /// `DCM2_subdiagram::calculate_if_internally_well_defined()` (0xaa8810): +361 becomes 1 if n plus the member
@@ -891,6 +912,24 @@ mod tests {
         assert!(!s.always_solve(&sub));
         s.set_partner(first, Some(second));
         assert!(s.always_solve(&sub));
+    }
+
+    /// `just_angles` needs an angle (or bit 0 of +296) in each d record. The free angle lines have a DISTANCE, and no
+    /// v record gives `true`.
+    #[test]
+    fn just_angles_needs_an_angle_in_each_d_record() {
+        let (mut s, [_, l2, ..], _) = free_angle_lines();
+        let mut sub = Subdiagram::new(l2, false);
+        s.collect_members(&mut sub);
+        assert!(!s.just_angles(&sub));
+        for r in &sub.v {
+            if let VNode::D(d) = r.node {
+                s.d_nodes[d].flags |= 1;
+            }
+        }
+        assert!(s.just_angles(&sub));
+        sub.v.clear();
+        assert!(s.just_angles(&sub));
     }
 
     #[test]

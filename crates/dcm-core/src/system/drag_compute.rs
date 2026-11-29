@@ -14,6 +14,7 @@ use super::drag_plan::{DRAG_RESET, DRAG_TRANSFORMED};
 use super::drag_radius::{DRAG_RADIUS, drag_radius_type};
 use super::jiggle::PerturbationGenerator;
 use super::nodes::{DNode, GNode};
+use super::type_classes::FcState;
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
@@ -202,11 +203,14 @@ impl<F: Application> System<F> {
     /// - `adjust_translation_direction` (0x602280) acts only on a point with a COINCIDENT bond to a spline
     ///   (`coi_to_discontinuity`, 0x60abf0) and on the type 10.
     ///
-    /// The port has no direction class (g node +440): the types tables of the slice give no class to a geometry.
+    /// A direction class (`DCM2_g_node::direction_class`, 0xb37320) with the fixed state 3 (`fc_state`, 0xb327a0)
+    /// stops the rotation. Measured with `gdb` in the CAD model of the seed 8839 (a line parallel to a line with a
+    /// LOCK_DIRECTION): the first call has no class and rotates, and the next calls have a class with the state 3.
     ///
     /// # Panics
     ///
-    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, and the type 10.
+    /// For the scale drag (type 6), a set, a point with a COINCIDENT bond to a spline, the type 10, and a direction
+    /// class in types tables that the make did not complete.
     pub fn transform_for_jiggled_drag(
         &self,
         p: Id<Partition>,
@@ -235,7 +239,12 @@ impl<F: Application> System<F> {
                 );
             }
         }
-        let rotate = kind == 9 || kind == 0;
+        // A direction class with the fixed state (3) stops the rotation (decompiled lines 54 to 62).
+        let fixed_direction = self
+            .direction_class(g)
+            .unwrap_or_else(|reason| panic!("transform_for_jiggled_drag (0x436b60): {reason}"))
+            .is_some_and(|c| self.type_classes.class_unchecked(c).state == FcState::Fixed);
+        let rotate = (kind == 9 || kind == 0) && !fixed_direction;
         let mut generator = PerturbationGenerator::new(&self.globals, 1.0, rotate);
         let factor = f64::from(v) * 0.1;
         let make_transform2 = |generator: &PerturbationGenerator| {
