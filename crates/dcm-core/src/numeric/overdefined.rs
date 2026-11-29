@@ -142,13 +142,13 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_dimension_row::set_overdefined` (0x6d60f0): slot 232 with the status 3 for the g node of the first
     ///   bond (+120), for the g node of its pair (+64), and for the d node. An internal equal dimension (+288) also
-    ///   writes the status 3 into a node of its equal handler.
+    ///   writes the status 3 into its equal size g node, if the node has a record in `s`.
     /// - `DCM2_star_row::set_overdefined` (0x6d1f50) for a pattern row: [`Self::star_row_set_overdefined`].
     /// - `DCM2_radius_row::set_overdefined` (0x6cf860): slot 232 of the r node with the status 3.
     ///
     /// # Panics
     ///
-    /// For an internal equal dimension (task B.4) and for a singular tangent row.
+    /// For a singular tangent row.
     pub fn row_set_overdefined(&mut self, s: &Subdiagram, row: &MatrixRow) {
         if let Some(pp) = &row.pp_on_l {
             let VNode::D(d) = row.d else {
@@ -169,7 +169,7 @@ impl<F: Application> System<F> {
             self.set_v_node_status(row.d, OVER_DEFINED);
             return;
         };
-        self.dimension_row_set_overdefined(d);
+        self.dimension_row_set_overdefined(s, d);
     }
 
     /// `DCM2_star_row::set_overdefined` (0x6d1f50) of the star `star` (+72 of the row). O(1).
@@ -206,21 +206,23 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_dimension_row::set_overdefined` (0x6d60f0) of the d node `d`: refer to [`Self::row_set_overdefined`].
-    /// O(1).
+    /// O(n) in the records.
     ///
-    /// # Panics
-    ///
-    /// For an internal equal dimension (task B.4).
-    pub(super) fn dimension_row_set_overdefined(&mut self, d: Id<DNode>) {
+    /// An internal equal dimension (`an_internal_equal_dimension`) then takes the owner (+24) of the list (+8) of its
+    /// hes node (slot 76, `hes_node`): the equal size g node. If that node has a numeric record (+296), its slot 232
+    /// (the base `DCM2_g_node::set_status`, 0x930f20, for a `DCM2_equal_dist`) gets the status 3. The port takes the
+    /// record of the node in `s`.
+    pub(super) fn dimension_row_set_overdefined(&mut self, s: &Subdiagram, d: Id<DNode>) {
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         self.set_node_status(g1, OVER_DEFINED);
         self.set_node_status(g2, OVER_DEFINED);
         self.set_v_node_status(VNode::D(d), OVER_DEFINED);
-        assert!(
-            !matches!(self.d_nodes[d].equal, Some(EqualLink::Handler { .. })),
-            "DCM2_dimension_row::set_overdefined (0x6d60f0) of an internal equal dimension comes with task B.4"
-        );
+        if let Some(EqualLink::Handler { size, .. }) = self.d_nodes[d].equal
+            && Self::subdiagram_record(s, size).is_some()
+        {
+            self.set_node_status(size, OVER_DEFINED);
+        }
     }
 
     /// The record of a g node in a subdiagram (g node +296): a member record or a fixed record. O(n).
@@ -467,6 +469,18 @@ mod tests {
         assert!(!d.independent(3) && d.base_independent(3));
         assert_eq!(d.n_independent(), 1);
         assert_eq!(RowDependence::empty(1.0).n_independent(), 0);
+    }
+
+    /// The dependent values 0.5, 0.3, and 1.0e-4 (the value 1.0 does not count) have the mean 0.2667. Thus the limit
+    /// is 2.667e-4, and only the value 1.0e-4 becomes −1.0. With no dependent value, nothing changes.
+    #[test]
+    fn eliminate_weak_dependences_frees_the_rows_below_a_thousandth_of_the_mean() {
+        let mut d = RowDependence::of_values(1.0e-5, vec![0.5, 1.0, 0.3, 1.0e-4, 0.0]);
+        d.eliminate_weak_dependences();
+        assert_eq!(d.values, vec![0.5, 1.0, 0.3, -1.0, 0.0]);
+        let mut free = RowDependence::of_values(1.0, vec![0.5, 0.25]);
+        free.eliminate_weak_dependences();
+        assert_eq!(free.values, vec![0.5, 0.25]);
     }
 
     /// `set_status(10)` gives 10 to the circle 2, to the r node of its radius bond, and to the v records, as in the

@@ -49,7 +49,7 @@ pub use general::{
     Lapack, SolveOutcome, calculate_aat, calculate_aat_non_sparse, calculate_aat_sparse,
     maths_frustum_solve_general_linear, solve_general_linear,
 };
-pub use rank::{MatrixRank, matrix_rank, matrix_rank_with_dependence};
+pub use rank::{MatrixRank, matrix_rank, matrix_rank_with_dependence, matrix_rank_with_shifted_dependence};
 pub use sparse::{SparseCol, SparseOutcome, solve_sparse_linear_system};
 pub use svd::{form_nr_svd, solve_degenerate_linear, solve_general_linear_from_nr_svd};
 pub use system::{LuSolver, PluFactors, plu_factorise, solve_1x1, solve_2x2, solve_nxn};

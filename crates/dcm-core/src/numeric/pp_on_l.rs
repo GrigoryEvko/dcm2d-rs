@@ -498,9 +498,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of `dimension_row_set_overdefined` and of `original_class`.
+    /// For the panics of `original_class`.
     pub fn pp_on_l_set_overdefined(&mut self, s: &Subdiagram, d: Id<DNode>, pp: &PpOnL) {
-        self.dimension_row_set_overdefined(d);
+        self.dimension_row_set_overdefined(s, d);
         let line = self.g_nodes[pp.line].identity_class;
         let first = self.collect_coincidents_onto(s, pp.p1).into_iter().rev().find(|&h| {
             let c = self.g_nodes[self.bond_far_end(h)].identity_class;

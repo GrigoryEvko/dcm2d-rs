@@ -408,6 +408,9 @@ pub struct Subdiagram {
     /// accurately parallel or perpendicular, if a DISTANCE of the first one has a v record. No function clears it.
     /// `compute_succeeded` (0x75e170) reads it.
     pub inaccurate: bool,
+    /// The byte +145: `remove_overconstraining_equation` (0x765490) sets it when it removes one component of a row
+    /// (the second choice of its walk). The occurrence path of `solve_constraints` (0x766e70) clears it.
+    pub removed_occ_component: bool,
 }
 
 impl Subdiagram {
@@ -484,6 +487,7 @@ impl Subdiagram {
             dependence_rows: Vec::new(),
             sorter: super::equivalence::EquivalencesSorter::new(),
             inaccurate: false,
+            removed_occ_component: false,
         }
     }
 

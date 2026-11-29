@@ -79,7 +79,65 @@ pub fn matrix_rank(
     lapack: Option<&dyn Lapack>,
     cutoff: Option<usize>,
 ) -> MatrixRank {
-    rank_and_values(a, singular, strategy, angular, zero, lapack, cutoff, None).0
+    rank_and_values(a, singular, false, strategy, angular, zero, lapack, cutoff, None).0
+}
+
+/// [`matrix_rank_with_dependence`] with the shift flag (the eighth argument of 0x6812f0) set or clear. O(rows cols²
+/// + cols³) for the decomposition, and O(n²) for the dependence.
+///
+/// With `shift`, the cutoff of the dependence is `0.99 · σ_(c + count)` in place of `0.99 · σ_c`, with the count of
+/// [`MatrixRank::count`] (0 or less). Thus the cutoff is a value that is more than or equal to `σ_c`, and more columns
+/// of U go into the dependence. The rank, the count, and the estimate do not change.
+///
+/// # Panics
+///
+/// For a matrix that is not square, and for the panics of [`matrix_rank`].
+#[must_use]
+#[expect(clippy::too_many_arguments, reason = "the arguments of DCM2_matrix_rank (0x6812f0)")]
+pub fn matrix_rank_with_shifted_dependence(
+    a: &Matrix,
+    singular: bool,
+    shift: bool,
+    strategy: i32,
+    angular: f64,
+    zero: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> (MatrixRank, Option<Vec<f64>>) {
+    assert_eq!(
+        a.rows(),
+        a.cols(),
+        "the row dependence of DCM2_matrix_rank (0x6812f0) needs the square Jacobian of the subdiagram"
+    );
+    let n = a.rows();
+    let mut u = Matrix::zeros(n, n);
+    let (rank, w) = rank_and_values(
+        a,
+        singular,
+        shift,
+        strategy,
+        angular,
+        zero,
+        lapack,
+        cutoff,
+        Some(&mut u),
+    );
+    let Some(w) = w else {
+        return (rank, None);
+    };
+    let mut d = vec![0.0; n];
+    if usize::try_from(rank.rank).ok() != Some(n) {
+        for (i, value) in d.iter_mut().enumerate() {
+            // `cutoff > w_j` is false for a NaN, thus a NaN singular value does not count.
+            for (j, _) in w.iter().enumerate().filter(|&(_, &x)| rank.cutoff > x) {
+                let x = u.get(i, j).expect("U is n × n").abs();
+                if x > angular && (angular > *value || x > *value) {
+                    *value = x;
+                }
+            }
+        }
+    }
+    (rank, Some(d))
 }
 
 /// Return the rank of `a` and the row dependence: `DCM2_matrix_rank(globals, g2, a, dependence, null, null,
@@ -107,38 +165,17 @@ pub fn matrix_rank_with_dependence(
     lapack: Option<&dyn Lapack>,
     cutoff: Option<usize>,
 ) -> (MatrixRank, Option<Vec<f64>>) {
-    assert_eq!(
-        a.rows(),
-        a.cols(),
-        "the row dependence of DCM2_matrix_rank (0x6812f0) needs the square Jacobian of the subdiagram"
-    );
-    let n = a.rows();
-    let mut u = Matrix::zeros(n, n);
-    let (rank, w) = rank_and_values(a, singular, strategy, angular, zero, lapack, cutoff, Some(&mut u));
-    let Some(w) = w else {
-        return (rank, None);
-    };
-    let mut d = vec![0.0; n];
-    if usize::try_from(rank.rank).ok() != Some(n) {
-        for (i, value) in d.iter_mut().enumerate() {
-            // `cutoff > w_j` is false for a NaN, thus a NaN singular value does not count.
-            for (j, _) in w.iter().enumerate().filter(|&(_, &x)| rank.cutoff > x) {
-                let x = u.get(i, j).expect("U is n × n").abs();
-                if x > angular && (angular > *value || x > *value) {
-                    *value = x;
-                }
-            }
-        }
-    }
-    (rank, Some(d))
+    matrix_rank_with_shifted_dependence(a, singular, false, strategy, angular, zero, lapack, cutoff)
 }
 
 /// The steps of [`matrix_rank`], with the matrix U of the decomposition in `u` if it is present. The second value
-/// is the vector of the singular values in the order of the decomposition, or `None` after a failure.
+/// is the vector of the singular values in the order of the decomposition, or `None` after a failure. `shift` is
+/// the shift flag of the cutoff (refer to [`matrix_rank_with_shifted_dependence`]).
 #[expect(clippy::too_many_arguments, reason = "the arguments of DCM2_matrix_rank (0x6812f0)")]
 fn rank_and_values(
     a: &Matrix,
     singular: bool,
+    shift: bool,
     strategy: i32,
     angular: f64,
     zero: f64,
@@ -192,11 +229,17 @@ fn rank_and_values(
         }
     }
     let kept = sorted[usize::try_from(index).expect("the kept index is in the vector")];
+    // 0x681ae0: with the shift flag, `0.99 · σ_(c + count)`. Else 0x681839: `σ_c · 0.99`.
+    let cutoff = if shift {
+        0.99 * sorted[usize::try_from(index + count).expect("the shifted index is in the vector")]
+    } else {
+        kept * 0.99
+    };
     let rank = MatrixRank {
         rank: i32::try_from(index + 1).unwrap_or(i32::MAX),
         count: i32::try_from(count).unwrap_or(i32::MAX),
         estimate: kept / first,
-        cutoff: kept * 0.99,
+        cutoff,
     };
     (rank, Some(w))
 }
@@ -261,6 +304,20 @@ mod tests {
             None,
         );
         assert_eq!((rank.rank, d), (2, Some(vec![0.0, 0.0])));
+    }
+
+    /// With the shift flag, the cutoff is `0.99 · σ_(c + count)`: the step of the values 0.5 and 0.005 gives the
+    /// count −1, thus the cutoff of the value 0.5. The rank and the count do not change.
+    #[test]
+    fn the_shift_flag_moves_the_cutoff_by_the_count() {
+        let a = diagonal(&[0.5, 0.005, 4.0]);
+        let (plain, _) =
+            matrix_rank_with_shifted_dependence(&a, false, false, STRATEGY_SCALED, ANGULAR, ZERO, None, None);
+        let (shifted, d) =
+            matrix_rank_with_shifted_dependence(&a, false, true, STRATEGY_SCALED, ANGULAR, ZERO, None, None);
+        assert_eq!((plain.rank, plain.count, plain.cutoff), (3, -1, 0.005 * 0.99));
+        assert_eq!((shifted.rank, shifted.count, shifted.cutoff), (3, -1, 0.99 * 0.5));
+        assert_eq!(d, Some(vec![0.0; 3]));
     }
 
     #[test]

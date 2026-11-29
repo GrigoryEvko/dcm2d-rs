@@ -59,6 +59,18 @@ const MAX_ITERATIONS: i32 = 40;
 /// The start factor of the uniform scale of the step (0xba0bf8).
 const SCALE_START: f64 = 1.1;
 
+/// The result of the Newton loop of one level of `solve_constraints` (0x765850): the variable v69 and the
+/// occurrence path LABEL_231.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum NewtonLevel {
+    /// The loop converged, and each removed row is satisfied (v69 = 1)
+    Solved,
+    /// The loop did not converge, or a removed row that is not satisfied cannot come back (v69 = 0)
+    Failed,
+    /// A removed row came back (LABEL_231): the mode 1 solves the same level again
+    Again,
+}
+
 /// A scale factor below this value causes one jiggle (0xb91470).
 const SCALE_JIGGLE: f64 = 1.0e-4;
 
@@ -413,7 +425,7 @@ impl<F: Application> System<F> {
         let mut j = Matrix::zeros(side, side);
         let mut limits = vec![0.0; n];
         self.subdiagram_derivatives(s, &mut j, &mut limits);
-        let _ = self.remove_overconstraining_equation(s, &j, false);
+        let _ = self.remove_overconstraining_equation(s, &j, 3, false);
         let (m1, r1) = (s.m, self.subdiagram_matrix_rank(s, false, 0).rank);
         let mut m = 0;
         for row in &mut s.rows {
@@ -533,6 +545,8 @@ impl<F: Application> System<F> {
             return true;
         }
         self.initialise_accuracies_inline(s);
+        // The decompiled lines 212 to 222: slot 259 (`initialise_variable`) of each member, as `initialise_variables`.
+        self.initialise_variables(s);
         assert!(
             mode == 0 || mode == 1,
             "solve_constraints (0x765850) with the mode {mode} comes with task N.4"
@@ -543,15 +557,39 @@ impl<F: Application> System<F> {
         );
         let mut small_scales = 0;
         let result = if mode == 0 {
-            self.solve_constraints_newton(s, mode, check_occs, &mut small_scales)
+            // A pass stops the loop at LABEL_101 (v157 is 0). A row that comes again (LABEL_231) jiggles, and the
+            // do-while loop (v156 stays 0) solves again.
+            loop {
+                match self.solve_constraints_newton(s, mode, check_occs, &mut small_scales) {
+                    NewtonLevel::Solved => break true,
+                    NewtonLevel::Failed => break false,
+                    NewtonLevel::Again => {
+                        let _ = self.jiggle_and_restart(s, 1.0, false);
+                    }
+                }
+            }
         } else {
-            let mut result = true;
-            for level in 0..=4 {
-                if self.occurrence_level_pass(s, level)
-                    && !self.solve_constraints_newton(s, mode, check_occs, &mut small_scales)
-                {
-                    result = false;
-                    break;
+            // v156 is the level and v160 the flag of an added row. A row that comes again (LABEL_231) solves the
+            // same level again, with v160 = `check_occs` (v159), after `jiggle_and_restart(1.0, false)`.
+            let (mut result, mut level, mut carry) = (true, 0, false);
+            while level <= 4 {
+                let added = self.occurrence_level_pass(s, level) || carry;
+                carry = false;
+                level += 1;
+                if !added {
+                    continue;
+                }
+                match self.solve_constraints_newton(s, mode, check_occs, &mut small_scales) {
+                    NewtonLevel::Solved => {}
+                    NewtonLevel::Failed => {
+                        result = false;
+                        break;
+                    }
+                    NewtonLevel::Again => {
+                        level -= 1;
+                        carry = check_occs;
+                        let _ = self.jiggle_and_restart(s, 1.0, false);
+                    }
                 }
             }
             result
@@ -573,7 +611,9 @@ impl<F: Application> System<F> {
     ///    [`Self::post_iteration_check`], and q becomes the new sum.
     /// 3. A failed solve, a failed `check_step`, or 20 rejected trial steps stop the loop, as do 40 iterations. Then
     ///    the strict test decides. With a mode that is not 0, the first three first call
-    ///    `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490).
+    ///    `remove_overconstraining_equation(J, mode, true, null, &k)` ([`Self::remove_overconstraining_equation`]).
+    ///    If it removes a row, the loop goes on: s = max(m, n), J and r get the new size,
+    ///    [`Self::jiggle_and_restart`] with the factor 1.0, the new residuals, and the count of the iteration.
     /// 4. On success with `check_occs`, [`Self::numerical_occs_solved`] decides.
     ///
     /// A singular tangent row has its own slots 528 (`reset_equations`, 0x6e3270, which clears the byte +70) and 320
@@ -584,30 +624,17 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the jiggle after the first small scale, for `remove_overconstraining_equation` of a mode that is not 0,
-    /// and for the panics of the steps.
+    /// For the jiggle after the first small scale, and for the panics of the steps.
     fn solve_constraints_newton(
         &mut self,
         s: &mut Subdiagram,
         mode: i32,
         check_occs: bool,
         small_scales: &mut i32,
-    ) -> bool {
-        // `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490) after a failed solve or a failed
-        // `check_step` of a mode that is not 0 (the decompiled lines 687 and 791).
-        let no_removal = |mode: i32| {
-            assert!(
-                mode == 0,
-                "remove_overconstraining_equation (0x765490) of the Newton loop of solve_constraints (0x765850) with \
-                 the mode {mode} comes with task N.4"
-            );
-        };
+    ) -> NewtonLevel {
         s.side = s.m.max(s.n);
         let side = usize::try_from(s.side).expect("the side is not negative");
-        let (m, n) = (
-            usize::try_from(s.m).expect("m is not negative"),
-            usize::try_from(s.n).expect("n is not negative"),
-        );
+        let n = usize::try_from(s.n).expect("n is not negative");
         let mut j = Matrix::zeros(side, side);
         let mut r = vec![0.0; side];
         let mut delta = vec![0.0; n];
@@ -638,44 +665,62 @@ impl<F: Application> System<F> {
                 sum = self.residuals(s, &mut r);
             }
             self.subdiagram_derivatives(s, &mut j, &mut limits);
+            let m = usize::try_from(s.m).expect("m is not negative");
             let mut jmn = Matrix::zeros(m, n);
             for row in 0..m {
                 for column in 0..n {
                     *jmn.get_mut(row, column).expect("in J_mn") = j.get(row, column).expect("in J");
                 }
             }
-            if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
-                no_removal(mode);
-                break self.check_convergence(s, &r, true);
-            }
-            let mut scale = SCALE_START;
-            for (d, &limit) in delta.iter().zip(&limits) {
-                // `andpd`, then `comisd` with `jbe` (0x7662c2), then `divsd` and `minsd`.
-                let size = d.abs();
-                if !branch::jbe(size, limit) {
-                    scale = minsd(limit / size, scale);
+            // A failed solve, a failed `check_step`, and 20 rejected trial steps (LABEL_135) give `None`.
+            let step: Option<f64> = 'step: {
+                if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
+                    break 'step None;
                 }
-            }
-            if !branch::jbe(SCALE_JIGGLE, scale) {
-                *small_scales += 1;
-                assert!(
-                    *small_scales > 1,
-                    "the jiggle of solve_constraints (0x765850) after a small scale is not in the slice"
-                );
-            }
-            if 1.0 > scale {
-                for d in &mut delta {
-                    *d *= scale;
+                let mut scale = SCALE_START;
+                for (d, &limit) in delta.iter().zip(&limits) {
+                    // `andpd`, then `comisd` with `jbe` (0x7662c2), then `divsd` and `minsd`.
+                    let size = d.abs();
+                    if !branch::jbe(size, limit) {
+                        scale = minsd(limit / size, scale);
+                    }
                 }
-            }
-            if !self.check_step(s, &mut delta, true) {
-                no_removal(mode);
-                break self.check_convergence(s, &r, true);
-            }
-            let Some(trial) = self.trial_steps(s, &mut delta, &mut r, sum) else {
-                // 20 rejected trial steps go to LABEL_135, as a failed `check_step` does.
-                no_removal(mode);
-                break self.check_convergence(s, &r, true);
+                if !branch::jbe(SCALE_JIGGLE, scale) {
+                    *small_scales += 1;
+                    assert!(
+                        *small_scales > 1,
+                        "the jiggle of solve_constraints (0x765850) after a small scale is not in the slice"
+                    );
+                }
+                if 1.0 > scale {
+                    for d in &mut delta {
+                        *d *= scale;
+                    }
+                }
+                if !self.check_step(s, &mut delta, true) {
+                    break 'step None;
+                }
+                self.trial_steps(s, &mut delta, &mut r, sum)
+            };
+            let Some(trial) = step else {
+                // The decompiled lines 686 to 706 and 790 to 807: with a mode that is not 0,
+                // `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490). A result that is more than
+                // 0 gives s = max(m, n), the new sizes of the two matrices, `jiggle_and_restart(1.0, false)`, and the
+                // new residuals. Then the loop counts the iteration (LABEL_93).
+                if mode == 0 || self.remove_overconstraining_equation(s, &j, mode, true) <= 0 {
+                    break self.check_convergence(s, &r, true);
+                }
+                s.side = s.m.max(s.n);
+                let side = usize::try_from(s.side).expect("the side is not negative");
+                j = Matrix::zeros(side, side);
+                r = vec![0.0; side];
+                let _ = self.jiggle_and_restart(s, 1.0, false);
+                sum = self.residuals(s, &mut r);
+                iterations += 1;
+                if iterations == MAX_ITERATIONS {
+                    break self.check_convergence(s, &r, true);
+                }
+                continue;
             };
             assert!(
                 !self.post_iteration_check(s, &delta, true, true),
@@ -687,7 +732,18 @@ impl<F: Application> System<F> {
                 break self.check_convergence(s, &r, true);
             }
         };
-        converged && (!check_occs || self.numerical_occs_solved(s))
+        if !converged {
+            return NewtonLevel::Failed;
+        }
+        if !check_occs {
+            return NewtonLevel::Solved;
+        }
+        // LABEL_144: a v record that is not solved goes to LABEL_149.
+        match self.numerical_occ_not_solved(s) {
+            None => NewtonLevel::Solved,
+            Some(v) if self.numerical_occ_add_again(s, v, mode) => NewtonLevel::Again,
+            Some(_) => NewtonLevel::Failed,
+        }
     }
 
     /// `DCM2_subdiagram::residuals(r)` (0x75e3e0): write the residual of each row and return the sum of squares.
@@ -1243,38 +1299,36 @@ impl<F: Application> System<F> {
     /// The factor starts at 2.0. A member with no children and no t parametric (slot 2352) can give a factor at a
     /// bound of a variable. A free component with a negative step and a minimum (`variable_has_minimum`) gives
     /// `minsd(variable_restriction, f)` ([`Self::variable_restriction`]). A positive step with a maximum
-    /// (`variable_has_maximum`) is not in the slice: a point, a line, a circle, and an ellipse have no maximum. Each
+    /// (`variable_has_maximum`) gives `minsd((maximum − value) / δ, f)`, but no node of the slice has a maximum. Each
     /// row from the head gives its limit (slot 344): 2.0 for a dimension row and a radius row (0x6cf2d0), and
     /// [`Self::parametric_check_step`] for a parametric row. If the factor is less than 1, δ gets the factor.
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point, a line, a circle, an ellipse, a variable, a pattern star, or a
-    /// linear pattern.
+    /// For the panics of [`Self::variable_has_minimum`] and [`Self::variable_has_maximum`].
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
         let mut scale = 2.0;
         for r in &s.g {
             if r.children != 0 {
                 continue;
             }
-            // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line. The radii of
-            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse. A variable
-            // (13) has no bound: slot 287 (`t_value_g_node`, 0x270bf0) gives null in the two functions.
-            assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=3 | 5 | 13 | 15 | 16),
-                "the variable bounds of check_step (0x75deb0) are not in the slice"
-            );
+            // Slot 294 (`t_parametric`, 0x2776a0) gives 0 for each node of the port: only a t node overrides it.
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }
                 let column = usize::try_from(r.columns[c]).expect("a free component has a column");
                 let step = delta[column];
-                // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step.
+                // `comisd` with `jbe` (0x75dfb5): the minimum only for a negative step, the maximum only for a
+                // positive step.
                 if step < 0.0 {
                     if let Some((value, minimum)) = self.variable_has_minimum(r.node, c) {
                         let restriction = self.variable_restriction(value, step, minimum, r.node, flag);
                         scale = minsd(restriction, scale);
+                    }
+                } else if step > 0.0 {
+                    if let Some((value, maximum)) = self.variable_has_maximum(r.node, c) {
+                        scale = minsd((maximum - value) / step, scale);
                     }
                 }
             }
@@ -1337,30 +1391,14 @@ impl<F: Application> System<F> {
     ///
     /// With `skip`, the function only calls slot 328 of each row, which gives 0 for a `DCM2_dimension_row`
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
-    /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
-    /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
-    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. A circle and an ellipse go
-    /// to [`Self::radius_bounds`]. The types 11 and 13 share one case of the two functions (slot 287,
-    /// `t_value_g_node`). The slot of a variable g node is the base `DCM2_g_node::t_value_g_node` (0x270bf0), which
-    /// gives null: thus a variable has no bound, and the type is not 7, thus slot 117
-    /// (`any_kind_of_anisotropically_scalable_set`) asks nothing more. The type 12 has no case, thus no bound. Then,
-    /// in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// ([`Self::radius_bounds`]). Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of the types 7, 8, 9, 11, or 27, or of the type 13 that is not a variable g node,
-    /// and for the panics of [`Self::radius_bounds`].
+    /// Without `skip`, for the panics of [`Self::radius_bounds`].
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
-        assert!(
-            skip || s.g.iter().all(|r| match self.geometry(r.node).kind.0 {
-                7 | 8 | 9 | 11 | 27 => false,
-                13 => self.is_variable_g(r.node),
-                _ => true,
-            }),
-            "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
-        );
         if !skip {
             self.radius_bounds(s);
         }
@@ -1378,36 +1416,50 @@ impl<F: Application> System<F> {
         again
     }
 
-    /// The bound tests of `post_iteration_check` (0x75d8a0) for the circle (type 2) and ellipse members. O(n) in the
-    /// members.
+    /// The bound tests of `post_iteration_check` (0x75d8a0, the decompiled lines 48 to 151). O(n) in the members and
+    /// their components.
     ///
-    /// For each record with no children (+60), from the record 0, and each free component from 0: the radius of a
-    /// circle (the component 2) and the radii of an ellipse (the components 3 and 4) have a minimum with the flag set
-    /// (`variable_has_minimum`). Thus a circle radius asks `allow_zero_radius` (slot 472) at this point, which can call
-    /// the frustum function `circle_allow_zero_radius`. A free radius less than (L + L)·1.1 (`comisd` with `ja`) goes
-    /// to `DCM2_invert_circle(g, 0)` (a circle with the record byte +68 clear), or gets the fixed type 4
-    /// (`set_fixed`), and the last chance object of slot 3 records it. The other components have no bound, and
-    /// `variable_has_maximum` gives 0 for the two types.
+    /// For each record with no children (+60), from the record 0, and each free component from 0, the function calls
+    /// `variable_has_minimum` ([`Self::variable_has_minimum`]) and then `variable_has_maximum`
+    /// ([`Self::variable_has_maximum`]). Thus a circle radius asks `allow_zero_radius` (slot 472) at this point, which
+    /// can call the frustum function `circle_allow_zero_radius`.
+    ///
+    /// 1. A minimum with the flag set (the radius of a circle, the radii of an ellipse): a free value less than
+    ///    (L + L)·1.1 (`comisd` with `ja`) goes to `DCM2_invert_circle(g, 0)` (a circle of the type 2 or 12 with the
+    ///    record byte +68 clear), or gets the fixed type 4 (`set_fixed`), and the last chance object of slot 3
+    ///    records it.
+    /// 2. Else, for a type that is not 7 and with the base slot 117 (`any_kind_of_anisotropically_scalable_set`,
+    ///    which each node of the port has): a minimum without the flag that is not less than the value, or a maximum
+    ///    that is not more than the value, gives the fixed type 4. The two functions give no such bound in the slice.
     ///
     /// # Panics
     ///
-    /// For a free radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed`, task N.3).
+    /// For a free radius less than (L + L)·1.1 (`DCM2_invert_circle` and `set_fixed`, task N.3), for a maximum, and
+    /// for the panics of the two bound functions.
     pub fn radius_bounds(&self, s: &Subdiagram) {
         let l = self.globals.resolutions.linear;
         let bound = (l + l) * 1.1;
         for r in &s.g {
-            if r.children != 0 || !matches!(self.geometry(r.node).kind.0, 2 | 3) {
+            if r.children != 0 {
                 continue;
             }
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }
-                if let Some((value, _)) = self.variable_has_minimum(r.node, c) {
+                let minimum = self.variable_has_minimum(r.node, c);
+                let maximum = self.variable_has_maximum(r.node, c);
+                if let Some((value, _)) = minimum {
                     assert!(
                         branch::jbe(bound, value),
                         "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0) comes with \
                          task N.3"
+                    );
+                } else if let Some((value, max)) = maximum {
+                    // `v34 >= v36` as `comisd` with `jb`: a NaN does not fix the component.
+                    assert!(
+                        branch::jb(value, max),
+                        "set_fixed (4) of a maximum in post_iteration_check (0x75d8a0) is not in the slice"
                     );
                 }
             }
@@ -1415,26 +1467,104 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_subdiagram::numerical_occs_solved(null, null, false)` (0x760670): `true` if each overconstrained
-    /// row is satisfied. O(m).
-    ///
-    /// The subdiagram has no occurrence row (+312), thus the part 0x75fbe0 runs. In the diagnostic mode (+177), a
-    /// v record with a row number below −1 (`contains_occ`) asks its d node. Else a v record with the status 0
-    /// asks it. The slice has neither.
+    /// row is satisfied. O(m) and the cost of the satisfied tests.
     ///
     /// # Panics
     ///
-    /// For a row with an occurrence, and for a v record with the status 0 out of the diagnostic mode.
+    /// For the panics of [`Self::numerical_occ_not_solved`].
     #[must_use]
     pub fn numerical_occs_solved(&self, s: &Subdiagram) -> bool {
-        let occurrences = if s.diagnostic {
-            s.rows.iter().any(|row| row.numbers.iter().any(|&x| x < -1))
-        } else {
-            s.v.iter().any(|v| v.any_status_equal(0))
-        };
-        assert!(
-            !occurrences,
-            "the occurrences of numerical_occs_solved (0x75fbe0) are not in the slice"
-        );
+        self.numerical_occ_not_solved(s).is_none()
+    }
+
+    /// `DCM2_subdiagram::numerical_occs_solved(&v, null, false)` (0x760670): the index of the first v record whose
+    /// removed rows are not satisfied, or `None`. O(m) and the cost of the satisfied tests.
+    ///
+    /// The subdiagram has no occurrence row (+312), thus the part 0x75fbe0 runs. For each v record from the record
+    /// 0: in the diagnostic mode (+177), a record whose row has a number below −1 (`contains_occ`, 0x6d5320) asks
+    /// its d node. Out of the diagnostic mode, a record with no singular tangent iq (+64) and a row with the status 0
+    /// asks it. The d node (slot 24, then slot 65) is not solved if slot 107 (`satisfied(0, 0, 0)`,
+    /// [`Self::d_node_satisfied`]) is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an r node (slots 7, 4, 69, and 67 of the v node), for the type 46 (`parameter_bond_satisfied`), and for
+    /// the panics of [`Self::d_node_satisfied`].
+    #[must_use]
+    pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
+        for (i, v) in s.v.iter().enumerate() {
+            let asks = if s.diagnostic {
+                s.rows
+                    .iter()
+                    .find(|row| row.v == i)
+                    .is_some_and(|row| row.numbers.iter().any(|&x| x < -1))
+            } else {
+                v.singular_iq.is_none() && v.any_status_equal(0)
+            };
+            if !asks {
+                continue;
+            }
+            let VNode::D(d) = v.node else {
+                panic!("the r node of numerical_occs_solved (0x75fbe0) comes with task N.4");
+            };
+            assert!(
+                self.d_nodes[d].kind.0 != 46,
+                "parameter_bond_satisfied of numerical_occs_solved (0x75fbe0) comes with task N.4"
+            );
+            if !self.d_node_satisfied(d) {
+                return Some(i);
+            }
+        }
+        None
+    }
+
+    /// The occurrence path of the Newton loop of `solve_constraints(mode, true)` (0x765850, LABEL_149 thru
+    /// LABEL_231) for the v record `v` that [`Self::numerical_occ_not_solved`] gives. The result is `true` if the
+    /// function adds a row again. O(m).
+    ///
+    /// The row of the record (+8) must have a number −2 or −3 (`(x + 3)` as unsigned is not more than 1). Else the
+    /// result is `false` (LABEL_253). Without the byte +145, the row gets the next row numbers from m, m increases
+    /// by its count, and the row gets the byte +69. With the byte +145, m becomes 0, and each row in the order of
+    /// the construction renumbers its numbers that are not −1: a number `~mode` stays, except in the row of the
+    /// record, which gets the byte +69 and a new number. Each other number that is not −4 gets the next number.
+    ///
+    /// # Panics
+    ///
+    /// For a record with no row.
+    pub fn numerical_occ_add_again(&self, s: &mut Subdiagram, v: usize, mode: i32) -> bool {
+        let index = s
+            .rows
+            .iter()
+            .position(|row| row.v == v)
+            .expect("the v record of an occurrence of numerical_occs_solved (0x75fbe0) has a matrix row");
+        // `(x + 3)` as unsigned not more than 1 (the decompiled line 1016): the numbers −3 and −2.
+        if !s.rows[index].numbers.iter().any(|&x| matches!(x, -3 | -2)) {
+            return false;
+        }
+        if !s.removed_occ_component {
+            let row = &mut s.rows[index];
+            row.set_row_numbers_from(s.m);
+            s.m += i32::try_from(row.numbers.len()).unwrap_or(i32::MAX);
+            row.occ = true;
+            return true;
+        }
+        let mut m = 0;
+        for (i, row) in s.rows.iter_mut().enumerate() {
+            for k in 0..row.numbers.len() {
+                let x = row.numbers[k];
+                if x == -1 || (x == !mode && i != index) {
+                    continue;
+                }
+                if x == !mode {
+                    row.occ = true;
+                }
+                if x != -4 {
+                    row.numbers[k] = m;
+                    m += 1;
+                }
+            }
+        }
+        s.m = m;
         true
     }
 
@@ -1461,8 +1591,8 @@ impl<F: Application> System<F> {
     /// 3. Let v = A × S/(2π) (+400). If a_lin > v or a_lin > L (`comisd` and `ja`, a NaN gives no change), a_lin = L
     ///    and a_ang = v.
     ///
-    /// The original then calls slot 2072 (`single_active_state_caching_on`, 0x5e8270, empty) of each member. A
-    /// subdiagram with no row returns 1 before step 1.
+    /// The original then calls slot 259 of each member ([`Self::initialise_variables`]). A subdiagram with no row
+    /// returns 1 before step 1.
     ///
     /// This differs from notes section 62.2: the inline copy reads no "use best code", and it has no `max(v, 10ε)`.
     ///
@@ -1594,8 +1724,8 @@ mod tests {
         assert_eq!(r.iter().fold(0.0, |q, x| q + x * x), solved);
     }
 
-    /// The steps of the loop: the row limit 2.0 does not scale the step, a row with an occurrence is not in the
-    /// slice, and the slots of the rows give no change.
+    /// The steps of the loop: the row limit 2.0 does not scale the step, a removed row asks its d node, and the slots
+    /// of the rows give no change.
     #[test]
     fn the_steps_of_the_newton_loop() {
         let (s, mut sub) = processed();
@@ -1607,9 +1737,18 @@ mod tests {
         assert!(s.numerical_occs_solved(&sub));
         sub.diagnostic = true;
         assert!(s.numerical_occs_solved(&sub));
-        sub.rows[0].numbers[0] = -4;
-        let occurrence = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.numerical_occs_solved(&sub)));
-        assert!(occurrence.is_err());
+        // A removed row (−2) in the diagnostic mode asks its d node. The DISTANCE of the model is satisfied.
+        sub.rows[0].numbers[0] = -2;
+        let d = sub.rows[0].d_node("the test");
+        assert_eq!(s.numerical_occs_solved(&sub), s.d_node_satisfied(d));
+        // Without the byte +145, the removed row comes again with the next numbers from m and the byte +69.
+        let (v, m, k) = (sub.rows[0].v, sub.m, sub.rows[0].numbers.len());
+        assert!(s.numerical_occ_add_again(&mut sub, v, 1));
+        assert!(sub.rows[0].occ);
+        assert_eq!(sub.rows[0].numbers[0], m);
+        assert_eq!(sub.m, m + i32::try_from(k).expect("a small count"));
+        // A row with no number −2 or −3 does not come again.
+        assert!(!s.numerical_occ_add_again(&mut sub, v, 1));
     }
 
     /// With S = S_o = 1, a_lin = a_ang = 10ε (the measured values of the two scenarios). A large S_o gives the
