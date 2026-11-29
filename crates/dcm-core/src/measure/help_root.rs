@@ -44,24 +44,25 @@ fn is_circle(g: &BondGeometry) -> bool {
 /// 1. v is `vector(true)` (slot 3) of the help vector of the end, in the present state.
 /// 2. The manager globals byte +34 is 0 (the constructor writes 0, and the port has no write of it). Thus:
 ///    - In a state that is not 0, T is the transform of `g` (`DCM2_geometry::transform`). If T is not the identity to
-///      E (manager globals +104) and Lg (the g2 globals +88 of `g`), the original applies T to v.
+///      E (manager globals +104) and Lg (the g2 globals +88 of `g`), v becomes `T.apply(v, E)` (0xb18cd0, at
+///      0x38c31d).
 ///    - The projection of v onto `g` (`DCM2_gm_projected_point`) replaces v, unless the projection fails.
 /// 3. `hp.new_vector(v)` (slot 7).
 ///
+/// `DCM2_dim_end::dm_help_point(g, hp)` (0x38c340) has the same steps for a help vector.
+///
 /// # Panics
 ///
-/// For a transform of `g` that is not the identity (`DCM2_transform_2d::apply` at 0x38c31d, task G.7), and for the
-/// panics of [`gm_projected_point`].
+/// For the panics of [`gm_projected_point`].
 #[must_use]
 pub fn vector_end_help_point(end: &VectorEnd, g: &BondGeometry, globals: &BondGlobals) -> HelpVector {
     let view = &globals.view;
     let mut v = end.vector(view.state, true);
-    if view.state.0 != 0 && !g.transform(view).am_i_identity(globals.epsilon, globals.accuracy) {
-        not_ported(
-            "DCM2_transform_2d::apply of DCM2_dim_end::dm_help_point",
-            0x38_c31d,
-            "G.7",
-        );
+    if view.state.0 != 0 {
+        let t = g.transform(view);
+        if !t.am_i_identity(globals.epsilon, globals.accuracy) {
+            v = t.apply_with_tolerance(v, globals.epsilon);
+        }
     }
     let (p, failed) = gm_projected_point(v, g, view);
     if !failed {

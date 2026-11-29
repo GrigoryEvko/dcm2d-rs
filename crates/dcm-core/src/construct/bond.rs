@@ -633,34 +633,35 @@ impl<'a> BondData<'a> {
     /// A bond with no dimension data gives [`Self::gm_value`]. A bond with dimension data asks its dimension end (+24,
     /// the end [`Self::order`]): `DCM2_dim_end::dm_dimension_point(g)` (0x3906a0) makes a stack help point of the
     /// geometry that moves, writes it with `dm_help_point` (0x38c340), and gives `vector(true)`. An end with no help
-    /// object gives `value(true)` of the geometry, plus the zero slot vector of the state
-    /// ([`super::ellipse::plain_end_help_point`]).
+    /// object gives `value(true)` of the geometry, plus the zero slot vector of the state, and an end with a help
+    /// vector gives the help vector on the geometry ([`super::ellipse::dim_end_help_point`]).
     ///
     /// # Panics
     ///
-    /// For an end with a help point (the help points of the dimension ends come with task G.7).
+    /// For an end with a help parameter, and for the panics of [`super::ellipse::dim_end_help_point`].
     #[must_use]
     pub fn dimension_point(&self) -> Vec2 {
         match &self.dimension {
             None => self.gm_value(),
-            Some(d) => super::ellipse::plain_end_help_point(d, self.order, self.moving(), self.view())
+            Some(d) => super::ellipse::dim_end_help_point(d, self.order, self.moving(), &self.globals)
                 .vector(self.view().state, true),
         }
     }
 
     /// The dimension point of the partner: `DCM2_bond_data::dimension_point_f` (0x2bdcd0). As
-    /// [`Self::dimension_point`], with [`Self::gm_value_f`].
+    /// [`Self::dimension_point`], with [`Self::gm_value_f`], and with the other end of the dimension data
+    /// (`other_dim_end`) on the partner.
     ///
     /// # Panics
     ///
-    /// For a bond with dimension data (task G.7).
+    /// For the panics of [`Self::dimension_point`].
     #[must_use]
     pub fn dimension_point_f(&self) -> Vec2 {
-        assert!(
-            self.dimension.is_none(),
-            "the dimension point of a dimension end (DCM2_dim_end::dm_dimension_point) comes with task G.7"
-        );
-        self.gm_value_f()
+        match &self.dimension {
+            None => self.gm_value_f(),
+            Some(d) => super::ellipse::dim_end_help_point(d, !self.order, self.fixed(), &self.globals)
+                .vector(self.view().state, true),
+        }
     }
 
     /// The root that the constructions read: root 1 (+104) of the dimension data, or the local root (+56) when the

@@ -181,7 +181,7 @@ pub fn r_l_l_d(b: &mut BondData) -> i32 {
 ///
 /// # Panics
 ///
-/// In the dimension point branch for a bond with dimension data (task G.7).
+/// For the panics of [`BondData::dimension_point`] in the dimension point branch.
 pub fn t_p_p(b: &BondData, t: &mut Transform2d) -> TStatus {
     let g = b.globals;
     let v = b.value;
@@ -428,16 +428,19 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "task G.7")]
-    fn t_p_p_of_concentric_circles_needs_the_dimension_points() {
+    fn t_p_p_of_concentric_circles_reads_the_dimension_points() {
+        // The two ends have no help object, thus the two dimension points are the centres, e = 0 is not more than E,
+        // and u stays (1, 0).
         let b = bond(
             circle(0.0, 0.0, 2.0),
             circle(0.0, 0.0, 0.5),
             ConstraintKind::DISTANCE,
             1.0,
         );
+        assert_eq!(b.dimension_point_f() - b.dimension_point(), Vec2::ZERO);
         let mut t = Transform2d::IDENTITY;
-        t_p_p(&b, &mut t);
+        assert_eq!(t_p_p(&b, &mut t), TStatus::Exact);
+        assert_eq!(t.translation(), Vec2::new(1.0, 0.0));
     }
 
     #[test]
