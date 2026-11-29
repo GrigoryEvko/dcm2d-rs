@@ -41,6 +41,21 @@ const SET_TYPE_BITS: u32 = 0x0400_0380;
 /// The drag status 7 of a translation-only line.
 const DRAG_STATUS_7: i32 = 7;
 
+/// The drag status 8 of a rotating line.
+const DRAG_STATUS_8: i32 = 8;
+
+/// The drag type 9 that `make_rotating_line` (0x4322c0) writes into the drag data of a rotating line.
+const DRAG_TYPE_9: i32 = 9;
+
+/// The helper line of [`System::make_drag_line`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DragLine {
+    /// The translation-only line (drag data +24, `make_trans_only_line`, 0x4325c0)
+    TransOnly,
+    /// The rotating line (drag data +40, `make_rotating_line`, 0x4322c0)
+    Rotating,
+}
+
 /// The splittable state 2 of the helpers.
 const SPLITTABLE_2: i32 = 2;
 
@@ -147,32 +162,18 @@ impl<F: Application> System<F> {
     /// 1. `fixed_set(3, true)` of `g` ([`Self::fixed_set_with_identities`]). A result that is not null goes into the
     ///    drag data (+32), and the function stops with `None`. For a free node, the result is null if no fixed node
     ///    is in the walk.
-    /// 2. The point q = v + (4.35632246547·d)·L, with v slot 169 (`value(false)`), d slot 172 (`direction(false,
-    ///    true)`), and L the linear resolution (manager globals +88). A new internal `DCM2_line` (0x5c9c10) through q
-    ///    with the direction d, with no application pointer. The g node constructor (a6 = 1) puts it at the head of
-    ///    the unknown list (+56), and the geometry takes the next creation number.
-    /// 3. `DCM2_g_node::initialise` (0x5fa9b0) and slot 86 (`fix`), which writes the fixed state 0. New drag data with
-    ///    the splittable state 2, the drag status 7, and the drag type 1. The graph depth (+448) of `g` is −1 in the
-    ///    port, thus `set_graph_depth` does not run. `store_in_cache` has no positions cache in the port.
-    /// 4. The drag data of `g` (+24) gets the line. Then `make_constraint(g, line, PARALLEL, +144, null, 0, null, a2,
-    ///    NOT_SPECIFIED, 3, 0)` (0x5f0ff0) and the bit 0x200 of the v node flag word +228, which has no state in the
-    ///    port (only the constraint loops read it). The initialise of the d node calls slot 258 (`set_alignment`).
-    /// 5. With `a1`, the line gets the identity class +2508 + 1 and the parallel class of `g` (+148).
+    /// 2. [`Self::make_drag_line`] makes the line, with the drag status 7 and the drag type 1, and its PARALLEL to
+    ///    `g`. A line and an ellipse take this path. The line of an ellipse has the direction of the major axis.
     ///
     /// # Panics
     ///
     /// For a set (`directed_node_in_set`, task B.5), for `a2` (the pruned `make_constraint`), and for a new PARALLEL
-    /// that counts as alignment specified (`process_new_constraint`, task B.4). For a node that is not a line with
-    /// no fixed set: the steps after `make_trans_only_line` read the PARALLEL of an ellipse or a parametric curve
-    /// with the functions of a line, which the port does not have (task K.5).
+    /// that counts as alignment specified (`process_new_constraint`, task B.4). For a parametric curve (the types 4
+    /// to 6) with no fixed set: the drag of a parametric curve comes with task B.3.
     pub fn make_trans_only_line(&mut self, g: Id<GNode>, a1: bool, a2: bool) -> Option<Id<DNode>> {
         assert!(
             self.geometry(g).type_bit & SET_TYPE_BITS == 0,
             "directed_node_in_set in make_trans_only_line (0x4325c0) comes with task B.5"
-        );
-        assert!(
-            !a2,
-            "make_trans_only_line (0x4325c0) with a2 (the pruned make_constraint) comes with task K.5"
         );
         if let Some(set) = self.fixed_set_with_identities(g, BOND_TYPE_3) {
             if let Some(data) = &mut self.g_nodes[g].drag {
@@ -182,9 +183,41 @@ impl<F: Application> System<F> {
         }
         let kind = self.geometry(g).kind.0;
         assert!(
-            kind == 1,
-            "the translation-only line of the geometry type {kind} in make_trans_only_line (0x4325c0) comes with task \
-             K.5 (the PARALLEL to an ellipse or a parametric curve)"
+            !(4..=6).contains(&kind),
+            "the translation-only line of the parametric geometry type {kind} in make_trans_only_line (0x4325c0) \
+             comes with task B.3"
+        );
+        Some(self.make_drag_line(g, DragLine::TransOnly, a1, a2))
+    }
+
+    /// The common steps of `make_trans_only_line` (0x4325c0) and `make_rotating_line` (0x4322c0) for a node `g` with
+    /// no set: the helper line and its PARALLEL. The result is the PARALLEL. O(1).
+    ///
+    /// 1. The point q = v + (4.35632246547·d)·L, with v slot 169 (`value(false)`), d slot 172 (`direction(false,
+    ///    true)`), and L the linear resolution (manager globals +88). For an ellipse, v is the centre and d the
+    ///    direction of the major axis. A new internal `DCM2_line` (0x5c9c10) through q with the direction d, with no
+    ///    application pointer. The g node constructor (a6 = 1) puts it at the head of the unknown list (+56), and the
+    ///    geometry takes the next creation number.
+    /// 2. The translation-only line gets `DCM2_g_node::initialise` (0x5fa9b0) and slot 86 (`fix`). The rotating line
+    ///    gets only `DCM2_g_node::fix` (0x5f74f0). The two calls write the fixed state 0.
+    /// 3. New drag data with the splittable state 2. The translation-only line gets the drag status 7 and the drag
+    ///    type 1, the rotating line the drag status 8 and the drag type 9. The graph depth (+448) of `g` is −1 in the
+    ///    port, thus `set_graph_depth` does not run. `store_in_cache` has no positions cache in the port.
+    /// 4. The drag data of `g` gets the line (+24 or +40). Then `make_constraint(g, line, PARALLEL, +144, null, 0,
+    ///    null, a2, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) and the bit 0x200 of the v node flag word +228, which has no
+    ///    state in the port (only the constraint loops read it). The initialise of the d node calls slot 258
+    ///    (`set_alignment`).
+    /// 5. With `a1`, the line gets the identity class +2508 + 1 and the parallel class of `g` (+148).
+    ///
+    /// # Panics
+    ///
+    /// For `a2` (the pruned `make_constraint`, task K.5), and for a new PARALLEL that counts as alignment specified
+    /// (`process_new_constraint`, task B.4).
+    pub fn make_drag_line(&mut self, g: Id<GNode>, which: DragLine, a1: bool, a2: bool) -> Id<DNode> {
+        assert!(
+            !a2,
+            "make_trans_only_line (0x4325c0) and make_rotating_line (0x4322c0) with a2 (the pruned make_constraint) \
+             come with task K.5"
         );
         let p = self.partition_of(g);
         let (unknown, list) = (self.partitions[p].unknown, self.partitions[p].system_dimensions);
@@ -203,26 +236,33 @@ impl<F: Application> System<F> {
         let line = self.insert_g_node(geometry, bonds);
         move_to_list(&mut self.g_nodes, &mut self.g_lists, line, Some(unknown), None);
         self.set_creation_number(line);
-        self.initialise_g_node(p, line);
+        if which == DragLine::TransOnly {
+            self.initialise_g_node(p, line);
+        }
         self.set_fixed_state(line, FixedState::FIXED, 0);
         let data = self.g_nodes[line].drag.get_or_insert(DragData::NEW);
         data.splittable = SPLITTABLE_2;
-        data.status = DRAG_STATUS_7;
-        data.kind = super::drag_plan::DRAG_TRANSLATION;
+        (data.status, data.kind) = match which {
+            DragLine::TransOnly => (DRAG_STATUS_7, super::drag_plan::DRAG_TRANSLATION),
+            DragLine::Rotating => (DRAG_STATUS_8, DRAG_TYPE_9),
+        };
         if let Some(data) = &mut self.g_nodes[g].drag {
-            data.trans_only = Some(line);
+            match which {
+                DragLine::TransOnly => data.trans_only = Some(line),
+                DragLine::Rotating => data.rotating = Some(line),
+            }
         }
         let parallel = self.make_aligned_constraint(g, line, ConstraintKind::PARALLEL, list, NOT_SPECIFIED);
         assert!(
             !self.count_as_alignment_specified(parallel),
-            "process_new_constraint (0x85d640) of the PARALLEL of a translation-only line comes with task B.4"
+            "process_new_constraint (0x85d640) of the PARALLEL of a drag line comes with task B.4"
         );
         if a1 {
             self.partitions[p].plan.identity_count += 1;
             self.g_nodes[line].identity_class = self.partitions[p].plan.identity_count;
             self.g_nodes[line].classes[0] = self.g_nodes[g].classes[0];
         }
-        Some(parallel)
+        parallel
     }
 
     /// `DCM2_g_node::set_drag_translate()` (0x433e70) for a line (the type 1). O(b), as [`Self::make_drag_partner`].
@@ -231,23 +271,26 @@ impl<F: Application> System<F> {
     /// globals byte +245 (the soft drag), the original calls `add_minimum_constraint(null)` in place of the partner:
     /// that byte is 0 in the port (the defaults at 0xb98680).
     ///
-    /// The other cases of the switch on the geometry type: the types 3 to 6 (the ellipses and the parametric
-    /// curves) get a point partner and a depth root seed (`DCM2_depth_root_seed`, which the port does not keep). The
-    /// types 7 to 10 (the sets) get a point partner and `DCM2_depth_root_seed_list::replace`. The types 0 and 2 do
-    /// not change.
+    /// An ellipse (the type 3) gets a point partner (`make_drag_partner(POINT, true)`) and the splittable state 2.
+    /// Then a new `DCM2_depth_root_seed` of the partner goes into the seed list +2640, which the port does not keep
+    /// (refer to [`Self::set_minimum_move_depths`]).
+    ///
+    /// The other cases of the switch on the geometry type: the types 4 to 6 (the parametric curves) get a point
+    /// partner with the splittable state 2 and a depth root seed. The types 7 to 10 (the sets) get a point partner
+    /// with the splittable state 0 and `DCM2_depth_root_seed_list::replace`. The types 0 and 2 do not change.
     ///
     /// # Panics
     ///
-    /// For the types 3 to 10 (task K.5 for the ellipses, task B.3 for the parametric curves, task B.5 for the sets).
+    /// For the types 4 to 10 (task B.3 for the parametric curves, task B.5 for the sets).
     pub fn set_drag_translate(&mut self, g: Id<GNode>) {
         match self.geometry(g).kind.0 {
-            1 => {
+            1 | 3 => {
                 self.make_drag_partner(g, GeometryKind::POINT, true);
                 self.set_splittable_state(g, SPLITTABLE_2);
             }
-            kind @ 3..=10 => panic!(
+            kind @ 4..=10 => panic!(
                 "set_drag_translate (0x433e70) of the geometry type {kind} (make_drag_partner and the depth root seed) \
-                 comes with task K.5"
+                 comes with task B.3 or B.5"
             ),
             _ => {}
         }

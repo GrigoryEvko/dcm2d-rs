@@ -190,13 +190,17 @@ impl<F: Application> System<F> {
     /// (`make_drag_partner(POINT, false)`), and the point itself is the first end of the DISTANCE. The original reads
     /// no `point` argument in that case.
     ///
+    /// An ellipse takes the default case of the switch: the DISTANCE joins `point` to the partner that the ellipse has
+    /// before the call. The other steps are the steps of a circle.
+    ///
     /// # Panics
     ///
-    /// For a node that is not a point or a circle, and for a circle with no partner (task K.5).
+    /// For a node that is not a point, a circle, or an ellipse, and for a circle or an ellipse with no partner (task
+    /// K.5).
     pub fn add_minimum_constraint(&mut self, g: Id<GNode>, point: Id<GNode>) -> Id<DNode> {
         let kind = self.geometry(g).kind;
         assert!(
-            kind == GeometryKind::CIRCLE || kind == GeometryKind::POINT,
+            matches!(kind, GeometryKind::CIRCLE | GeometryKind::POINT | GeometryKind::ELLIPSE),
             "add_minimum_constraint (0x433b70) of the geometry type {} comes with task K.5",
             kind.0
         );

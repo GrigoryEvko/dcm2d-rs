@@ -29,6 +29,7 @@ pub mod dof;
 pub mod drag;
 pub mod drag_circle;
 pub mod drag_compute;
+pub mod drag_ellipse;
 pub mod drag_partner;
 pub mod drag_plan;
 pub mod drag_radius;
