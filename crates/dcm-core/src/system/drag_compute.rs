@@ -17,7 +17,7 @@ use super::nodes::{DNode, GNode};
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::model::arena::Id;
-use crate::model::kinds::ConstraintKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::model::transform::Transform2d;
 
@@ -742,11 +742,13 @@ impl<F: Application> System<F> {
     /// `failing_constraints` asks slot 107 (`satisfied(1, 1, 0)`) of each active bond of each node with no
     /// incremental bit. For a point, a line, a circle, an ellipse, and a public variable, the port assumes that a
     /// solve with no failure leaves each constraint satisfied, as `post_solve_satisfied` does. A star node and a
-    /// pattern node get the measure of [`Self::failing_bond_constraints`] (refer to the loop of the original).
+    /// pattern node get the measure of [`Self::failing_bond_constraints`] (refer to the loop of the original). A node of
+    /// the type 23 (`NOT_GEOMETRY`) gets [`Self::failing_bond_constraints`] and then
+    /// [`Self::failing_support_constraints`].
     ///
     /// # Panics
     ///
-    /// For a set, a variable node, or a numerical node with no incremental bit (task K.5).
+    /// For a variable node or a numerical node with no incremental bit (task K.5), and for the panics of the measures.
     #[must_use]
     pub fn failing_non_incremental_constraints(&self, p: Id<Partition>) -> bool {
         if self.partitions[p].incremental_status != incremental::COMPLETE {
@@ -763,6 +765,12 @@ impl<F: Application> System<F> {
             let kind = self.geometry(g).kind.0;
             if matches!(kind, 15..=17) {
                 if self.failing_bond_constraints(g) {
+                    return true;
+                }
+                continue;
+            }
+            if kind == GeometryKind::NOT_GEOMETRY.0 {
+                if self.failing_bond_constraints(g) || self.failing_support_constraints(g) {
                     return true;
                 }
                 continue;
@@ -791,19 +799,50 @@ impl<F: Application> System<F> {
     /// For a d node class that overrides slot 107 (task B.4), and for the panics of the measures.
     #[must_use]
     pub fn failing_bond_constraints(&self, g: Id<GNode>) -> bool {
-        self.active_bonds(g).into_iter().any(|h| {
-            let d = self.bonds[h].d_node;
-            let star = self.pattern_star_of_d(d).is_some()
-                || self.symmetry_star_of_d(d).is_some()
-                || self.star_of_d(d).is_some();
-            let satisfied = if star {
-                self.star_satisfied(d)
-            } else {
-                self.stop_at_override(d, 107);
-                self.d_node_satisfied(d)
-            };
-            !satisfied
-        })
+        self.active_bonds(g)
+            .into_iter()
+            .any(|h| !self.bond_d_node_satisfied(self.bonds[h].d_node))
+    }
+
+    /// The support loop of `failing_constraints` (0x4359f0) for a node of the type 23 (`NOT_GEOMETRY`) `g`: `true` if
+    /// slot 107 (`satisfied(1, 1, 0)`) of the d node (+56) of a support (the array +528 and its count +536) is false.
+    /// O(s) in the supports.
+    ///
+    /// Only `DCM2_resolved_set` has its own slot 120 (`a_resolved_set`, 0x9136b0, true). Each other class of the type
+    /// 23 of the port (the ladder set, the symmetric pair, the markers, the chains, and the equally local pairs) has
+    /// the base slot 120 (0x277290, false), thus the result is `false`. Each of these classes has the base slots 309,
+    /// 26, and 124 (null), and their slot 55 (`system(false)`) has no side effect, thus only the bonds and the
+    /// supports are asked.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::bond_d_node_satisfied`].
+    #[must_use]
+    pub fn failing_support_constraints(&self, g: Id<GNode>) -> bool {
+        let Some(set) = self.g_nodes[g].set.as_deref() else {
+            return false;
+        };
+        set.supports
+            .iter()
+            .any(|&h| !self.bond_d_node_satisfied(self.bonds[h].d_node))
+    }
+
+    /// Slot 107 (`satisfied(1, 1, 0)`) of the d node `d` of a bond, as `failing_constraints` (0x4359f0) calls it. A
+    /// star d node (of a pattern, a symmetry, or a midpoint star) uses [`Self::star_satisfied`]. Each other d node uses
+    /// [`Self::d_node_satisfied`]. O(1), plus the measure.
+    ///
+    /// # Panics
+    ///
+    /// For a d node class that overrides slot 107 (task B.4), and for the panics of the measures.
+    #[must_use]
+    pub fn bond_d_node_satisfied(&self, d: Id<DNode>) -> bool {
+        let star =
+            self.pattern_star_of_d(d).is_some() || self.symmetry_star_of_d(d).is_some() || self.star_of_d(d).is_some();
+        if star {
+            return self.star_satisfied(d);
+        }
+        self.stop_at_override(d, 107);
+        self.d_node_satisfied(d)
     }
 
     /// `DCM2_idimension_system::dragged_geometry_result(option, null, null, null, false)` (0x438550). O(n) in the
