@@ -87,7 +87,8 @@ impl<F: Application> System<F> {
             return None;
         }
         let classes = if self.use_type_classes() {
-            self.point_class(p1).zip(self.point_class(p2))
+            let class = |g| self.node_class(g, GComp::POSITION);
+            class(p1).and_then(|c1| class(p2).map(|c2| (c1, c2)))
         } else {
             None
         };
@@ -114,15 +115,16 @@ impl<F: Application> System<F> {
         )
     }
 
-    /// `DCM2_g_node::point_class()` (0xb37380): the position class of the type node of `g` (+440) in the active
-    /// types table of its partition (+56 → +216), or `None`. O(1) for a class.
+    /// `DCM2_g_node::point_class()` (0xb37380) for `GComp::POSITION`, and `line_class()` (0xb373e0) for
+    /// `GComp::LINE`: the class of the kind `comp` of the type node of `g` (+440) in the active types table of its
+    /// partition (+56 → +216), or `None`. O(1) for a class.
     ///
     /// # Panics
     ///
     /// For a node that is not in the list of a partition, and where `TypeClasses::type_class` panics.
-    fn point_class(&self, g: Id<GNode>) -> Option<Id<TypeClass>> {
+    pub(in crate::system) fn node_class(&self, g: Id<GNode>, comp: GComp) -> Option<Id<TypeClass>> {
         let tt = self.active_tt(self.partition_of(g));
-        self.type_classes.type_class(g, GComp::POSITION, tt)
+        self.type_classes.type_class(g, comp, tt)
     }
 
     /// `DCM2_geometry::can_be_inverted()` (0x5bbb40) of the geometry of `g`: `true` if the circle can become

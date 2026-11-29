@@ -43,13 +43,14 @@ use std::collections::BTreeSet;
 
 use dcm_frustum::app::Application;
 
-use super::nodes::{DNode, FixedState, GNode, RNode, VNode};
+use super::nodes::{Bond, DNode, FixedState, GNode, RNode, VNode};
+use super::type_classes::GComp;
 use super::{Partition, System};
 use crate::branch::jbe;
 use crate::measure::residual::r_node_an_angle;
 use crate::model::arena::Id;
 use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
+use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::numeric::cache::a_dimension;
 use crate::numeric::params::SubResolvabilityParameters;
@@ -68,6 +69,8 @@ const LOCAL_SUBDIAGRAM: GeometryKind = GeometryKind(22);
 const PATTERN: i32 = 42;
 /// The constraint type 25 (`CURVE_LENGTH`): `all_con_hn` reads the solve object of such a d node on one node.
 const CURVE_LENGTH: i32 = 25;
+/// The constraint type 6 (COINCIDENT): `conflict` (0x3ff180) reads it.
+const COINCIDENT: i32 = 6;
 /// The constraint type 43: an unresolved system dimension of this type stops `DCM2_split_reducible`.
 const TYPE_43: i32 = 43;
 /// The key of option 1000510 (`FNUMERICAL_RESOLVE_METHOD`). The default is 2.
@@ -149,6 +152,11 @@ struct Search {
     /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, the flag g hitter of its flagged nodes):
     /// a hit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter, thus no node.
     invalid: BTreeSet<Id<GNode>>,
+    /// The walk found a part of the graph that the port does not walk: a g node with a cf node (a term of an e node,
+    /// the cf list +344), a d node with a variable (+128), or a hit r node with a variable. The original walks the
+    /// variables and the e nodes (`e_hit`, 0x26c370, which makes the search not valid for an e node that is not scale
+    /// invariant).
+    unwalked: bool,
 }
 
 impl Search {
@@ -166,31 +174,8 @@ impl Search {
             affine_angles: [None; 2],
             last_r: None,
             invalid: BTreeSet::new(),
+            unwalked: false,
         }
-    }
-
-    /// `DCM2_scalable_search::progress()` (0x9594c0). O(1).
-    ///
-    /// # Panics
-    ///
-    /// For a valid search with one d node or one r node: `DCM2_d_node::scalable` and `is_r_node_scalable` (0x959030)
-    /// come with task N.3.
-    fn progress(&self) -> bool {
-        if !self.valid {
-            return false;
-        }
-        if self.d_count + self.r_count != 1 {
-            return false;
-        }
-        assert!(
-            !self.count,
-            "the freedom count of DCM2_scalable_search::progress (0x9594c0) comes with task K.5"
-        );
-        not_in_slice(
-            "DCM2_scalable_search::progress with one scalable d node or r node",
-            0x95_94c0,
-            "N.3",
-        )
     }
 
     /// The test of `DCM2_scalable` (decompiled lines 243 to 255) after the walk of an affine search: the search is
@@ -479,11 +464,16 @@ impl<F: Application> System<F> {
                 geometry.kind.0
             );
             self.search_g_hit(g, search);
+            search.unwalked |= self
+                .e_nodes
+                .iter()
+                .any(|(_, e)| e.terms.iter().any(|t| t.variable == g));
             let mut next = Vec::new();
             for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
                 if Some(h) == caller || !self.search_d_hit(h, search) {
                     continue;
                 }
+                search.unwalked |= self.dimension_has_variable(self.bonds[h].d_node);
                 let pair = self.bonds[h]
                     .pair
                     .expect("a bond of a d node has the other bond of the d node (+64)");
@@ -503,8 +493,12 @@ impl<F: Application> System<F> {
                     .into_iter()
                     .enumerate()
                 {
-                    // A plain r node has no variable (+128), thus `all_con_hr` (0x5df600) gets no next node.
-                    self.search_r_hit(self.radius_bonds[h].r_node, i >= active, search);
+                    // A plain r node has no variable (+128), thus `all_con_hr` (0x5df600) gets no next node. The port
+                    // does not walk the variable of an r node: refer to `Search::unwalked`.
+                    let r = self.radius_bonds[h].r_node;
+                    if self.search_r_hit(r, i >= active, search) && self.v_variable_g(VNode::R(r)).is_some() {
+                        search.unwalked = true;
+                    }
                 }
             }
             stack.extend(next.into_iter().rev());
@@ -760,27 +754,216 @@ impl<F: Application> System<F> {
         search.affine_counts[1] = n + 1;
     }
 
-    /// `DCM2_scalable_search::progress()` (0x9594c0) with the first two tests of `DCM2_d_node::scalable` (0x4083c0)
-    /// on the one counted d node (+96): a d node that is scale invariant (slot 108) or of the type 43 is not
-    /// scalable, thus the result is `false`. Each other case goes to [`Search::progress`]. O(1).
+    /// `DCM2_scalable_search::progress()` (0x9594c0). O(b) in the bonds of the ends of the counted node and of their
+    /// identical nodes.
+    ///
+    /// 1. A search that is not valid (+88), or whose counts +112 and +116 do not add to 1, gives `false`.
+    /// 2. With the byte +40 and the dwords +72 and +76 not equal: `false`. The port has no such search.
+    /// 3. One counted d node (+96): [`Self::d_scalable`] and not slot 249 ([`Self::conflicting_bonds`]).
+    /// 4. One row of an r node (+104): `is_r_node_scalable` ([`Self::r_node_scalable`]).
     ///
     /// Measured in `c8_rectangle` (step 85): the scalable search from a split child of a two-point marker counts only
-    /// the renormalised d node of the type 43.
+    /// the renormalised d node of the type 43. Measured with `gdb`: in `gen_13980_30` (the verify of the marker cn
+    /// 17/18, the search from cn 5) and in `gen_13404_30`, a valid search counts one d node that is not scale
+    /// invariant, and `progress` gives 1 on the original.
     ///
     /// # Panics
     ///
-    /// Where [`Search::progress`] panics. Measured with `gdb`: in `gen_13980_30` (the verify of the marker cn 17/18,
-    /// the search from cn 5) and in `gen_13404_30` (the markers cn 123/125, cn 162/164, and cn 201/203), a valid
-    /// search counts one d node that is not scale invariant, and `progress` gives 1 on the original. Thus the port
-    /// stops there (task N.3).
+    /// For the byte +40 (the freedom count of the localised modes, task K.5), for a result `true` after a walk that
+    /// found a part of the graph that the port does not walk ([`Search::unwalked`], the walk of the variables and the
+    /// e nodes, task N.3), and where the callees panic.
     fn search_progress(&self, search: &Search) -> bool {
-        let one_d = search.valid && !search.count && search.d_count == 1 && search.r_count == 0;
-        if let Some(d) = search.last_d.filter(|_| one_d)
-            && (self.d_scale_invariant(d) || self.d_nodes[d].kind.0 == TYPE_43)
-        {
+        if !search.valid || search.d_count + search.r_count != 1 {
             return false;
         }
-        search.progress()
+        assert!(
+            !search.count,
+            "the freedom count of DCM2_scalable_search::progress (0x9594c0) comes with task K.5"
+        );
+        let result = if search.d_count == 1 {
+            let d = search.last_d.expect("a counted d node is the last d node (+96)");
+            self.d_scalable(d) && !self.conflicting_bonds(d)
+        } else if search.r_count == 1 {
+            let r = search.last_r.expect("a counted r node is the last r node (+104)");
+            self.r_node_scalable(r)
+        } else {
+            true
+        };
+        // Measured with `gdb` in `cad_10035_30`: the e node of a variable makes the search not valid (`e_hit`).
+        if result && search.unwalked {
+            not_in_slice(
+                "the walk of the variables and the e nodes (e_hit) of DCM2_scalable_search before progress",
+                0x26_c370,
+                "N.3",
+            );
+        }
+        result
+    }
+
+    /// `DCM2_d_node::scalable()` (0x4083c0). O(1).
+    ///
+    /// 1. A d node that is scale invariant (slot 108, [`Self::d_scale_invariant`]) or of the type 43 is not
+    ///    scalable.
+    /// 2. With the identity class (+144) of the first end 0 or less, or a different class of the second end: `true`.
+    /// 3. Two ends of one identity class: `false`, but for a first end of the type 2 or 12,
+    ///    `DCM2_dm_between_opposite_sides` of the dimension data (slot 40) decides.
+    ///
+    /// # Panics
+    ///
+    /// For `DCM2_dm_between_opposite_sides` (0x38d2a0): the help vectors of the dimension data come with task N.3.
+    fn d_scalable(&self, d: Id<DNode>) -> bool {
+        if self.d_scale_invariant(d) || self.d_nodes[d].kind.0 == TYPE_43 {
+            return false;
+        }
+        let [g1, g2] = self.first_bond_ends(d);
+        let class = self.g_nodes[g1].identity_class;
+        if class <= 0 || self.g_nodes[g2].identity_class != class {
+            return true;
+        }
+        if matches!(self.geometry(g1).kind.0, 2 | 12) {
+            not_in_slice(
+                "DCM2_dm_between_opposite_sides of DCM2_d_node::scalable",
+                0x38_d2a0,
+                "N.3",
+            );
+        }
+        false
+    }
+
+    /// `DCM2_d_node::conflicting_bonds()` (slot 249, 0x3ff3c0). O(b) in the bonds of the two ends and of their
+    /// identical nodes.
+    ///
+    /// With `lines` for two ends of the type 1: if the identity class (+144) of the first end is 0 or less, the first
+    /// end is a circle (the type 2 or 12), or the second end has a different class, the result is
+    /// `conflict(g1, g2)`, then `conflict(g2, g1)` ([`Self::conflict`]). Else the result is `true`.
+    ///
+    /// The slot of a `DCM2_renormalise_d_node` (0x403080) makes the same tests, and then, if they give `false`, the
+    /// base function (a direct call) of its partner (+312).
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::conflict`] panics.
+    fn conflicting_bonds(&self, d: Id<DNode>) -> bool {
+        let partner = self.split_nodes.renormalised.get(&d).map(|r| r.partner);
+        self.base_conflicting_bonds(d) || partner.is_some_and(|e| self.base_conflicting_bonds(e))
+    }
+
+    /// The base slot 249 `DCM2_d_node::conflicting_bonds()` (0x3ff3c0) of [`Self::conflicting_bonds`]. O(b) in the
+    /// bonds of the two ends and of their identical nodes.
+    fn base_conflicting_bonds(&self, d: Id<DNode>) -> bool {
+        let [g1, g2] = self.first_bond_ends(d);
+        let (t1, t2) = (self.geometry(g1).kind, self.geometry(g2).kind);
+        let lines = t1 == GeometryKind::LINE && t2 == GeometryKind::LINE;
+        let class = self.g_nodes[g1].identity_class;
+        let separate = class <= 0 || matches!(t1.0, 2 | 12) || self.g_nodes[g2].identity_class != class;
+        !separate || self.conflict(g1, g2, d, lines) || self.conflict(g2, g1, d, lines)
+    }
+
+    /// `conflict(a1, a2, d, lines)` (0x3ff180): `true` if a different d node joins `a1` to the identity class of
+    /// `a2` in a form that conflicts with `d`. O(b) in the bonds of `a1` and of its identical nodes.
+    ///
+    /// 1. With `lines` and a line class of `a1` (`line_class`, 0xb373e0): slot 47 of that class
+    ///    (`mutual_coincident(line class of a2, 512, null, true)`) gives `true` if a point class is COINCIDENT to the
+    ///    two line classes.
+    /// 2. `store_all_bonds(a1, stack, null)` (0x5ecab0, [`Self::store_all_bonds_of_node`]). From the top of the
+    ///    stack, a bond whose other end has an identity class more than 0 that is the class of `a2`, with a d node
+    ///    that is not `d`, gives `true` if its d node is a COINCIDENT (type 6). With `lines`, an angle (slot 204) that
+    ///    is not a PARALLEL (type 4) also gives `true`, and an angle that is a PARALLEL does not.
+    ///
+    /// # Panics
+    ///
+    /// For a line class of `a1` with no line class of `a2`, and where `mutual_coincident_classes` and the class
+    /// readers panic.
+    fn conflict(&self, a1: Id<GNode>, a2: Id<GNode>, d: Id<DNode>, lines: bool) -> bool {
+        if lines && let Some(c1) = self.node_class(a1, GComp::LINE) {
+            let c2 = self.node_class(a2, GComp::LINE).expect(
+                "conflict (0x3ff180) of two lines with a line class for the first line only is not in the slice",
+            );
+            if !self.mutual_coincident_classes(c1, c2, GComp::POSITION, true).is_empty() {
+                return true;
+            }
+        }
+        let mut stack = Vec::new();
+        self.store_all_bonds_of_node(a1, None, &mut stack);
+        let class = self.g_nodes[a2].identity_class;
+        stack.iter().rev().any(|&h| {
+            let other = self.partner(h);
+            let e = self.bonds[h].d_node;
+            let joined = self.g_nodes[other].identity_class;
+            if joined <= 0 || joined != class || e == d {
+                return false;
+            }
+            let kind = self.d_nodes[e].kind.0;
+            if lines && self.d_angle(e) {
+                kind != 4
+            } else {
+                kind == COINCIDENT
+            }
+        })
+    }
+
+    /// The g nodes of the first bond (+120) of `d` and of its pair (+64). O(1).
+    fn first_bond_ends(&self, d: Id<DNode>) -> [Id<GNode>; 2] {
+        let first = self.d_nodes[d].bonds[0];
+        [self.bonds[first].g_node, self.partner(first)]
+    }
+
+    /// `DCM2_g_node::store_all_bonds(stack, skip)` (0x5ecab0): push each bond of `g` onto `stack`. O(b) in the bonds
+    /// of `g` and of its identical nodes.
+    ///
+    /// For each bond h of `g` from the head, passive bonds also, with a d node that is not `skip` and that `ignore`
+    /// ([`Self::d_ignore`]) does not accept: an identity (bit 0 of +296) with one active bond of the two recurses
+    /// into the other node of h, with the d node of h as `skip`. Else h goes onto the stack if the identity class of
+    /// `g` (+144) is 0 or less or is not the class of the other node of h. The original reads the stack from the
+    /// top, thus the caller reads `stack` from its end.
+    ///
+    /// This is `store_all_bonds_of_kind` (0x5ecc80) with no test of the type.
+    fn store_all_bonds_of_node(&self, g: Id<GNode>, skip: Option<Id<DNode>>, stack: &mut Vec<Id<Bond>>) {
+        for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
+            let d = self.bonds[h].d_node;
+            if skip == Some(d) || self.d_ignore(d) {
+                continue;
+            }
+            let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
+            let other = self.bonds[pair].g_node;
+            if self.d_nodes[d].flags & 1 != 0 && !(self.bonds[h].passive && self.bonds[pair].passive) {
+                self.store_all_bonds_of_node(other, Some(d), stack);
+                continue;
+            }
+            let class = self.g_nodes[g].identity_class;
+            if class <= 0 || self.g_nodes[other].identity_class != class {
+                stack.push(h);
+            }
+        }
+    }
+
+    /// `is_r_node_scalable(r)` (0x959030). O(b) in the bonds of the concentric point and of its identical nodes.
+    ///
+    /// 1. For a circle (the type 2 or 12) with a concentric point (`concentric_point(g, false)`): an active COINCIDENT
+    ///    of that point (`store_all_active(6)`, from the top of the stack) whose other end is a line that is TANGENT
+    ///    to the circle (`tangent_to`) gives `false`.
+    /// 2. An r node that is not rigid (bit 0 of +232) gives `true`.
+    /// 3. A rigid r node with no variable (+128) gives L ≤ |v| (`comisd` with `setbe`: a NaN gives `true`), with v
+    ///    the solved value (slot 95, `r_solved_value`). The port makes no variable of an r node.
+    fn r_node_scalable(&self, r: Id<RNode>) -> bool {
+        let g = self.r_nodes[r].g_node;
+        if matches!(self.geometry(g).kind.0, 2 | 12)
+            && let Some(point) = self.concentric_point(g, false)
+        {
+            let mut stack = Vec::new();
+            self.store_active_bonds_of_kind(point, ConstraintKind::COINCIDENT, None, &mut stack);
+            let tangent_line = stack.iter().rev().any(|&h| {
+                let other = self.partner(h);
+                self.geometry(other).kind == GeometryKind::LINE && self.tangent_to(other, g)
+            });
+            if tangent_line {
+                return false;
+            }
+        }
+        if !self.r_nodes[r].rigid {
+            return true;
+        }
+        jbe(self.globals.resolutions.linear, self.r_solved_value(r).abs())
     }
 
     /// `DCM2_affine_search::possible(a1)` (0x959530) after [`Search::affine_candidate`]: the result is not -1. The
@@ -1123,11 +1306,12 @@ mod tests {
 
     #[test]
     fn a_search_that_is_not_valid_gives_no_progress_and_no_affine_candidate() {
+        let (s, _) = angle_lines(&[2, 1, 3, 4]);
         let mut search = Search::new(SearchKind::Scalable, false);
-        assert!(!search.progress());
+        assert!(!s.search_progress(&search));
         search.valid = false;
         search.d_count = 1;
-        assert!(!search.progress());
+        assert!(!s.search_progress(&search));
         let mut affine = Search::new(SearchKind::Affine, false);
         assert!(!affine.affine_candidate());
         affine.affine_counts = [2, 0, 0];
@@ -1152,10 +1336,9 @@ mod tests {
         let distance = d_ids(&s, &[12])[0];
         let mut search = Search::new(SearchKind::Scalable, false);
         (search.d_count, search.last_d) = (1, Some(distance));
-        // A DISTANCE is scalable or not after the identity class test, which comes with task N.3.
-        let stop =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.search_progress(&search))).expect_err("a panic");
-        assert!(stop.downcast_ref::<String>().is_some_and(|t| t.contains("0x9594c0")));
+        // The two ends of the DISTANCE have no identity class, thus the d node is scalable, and no other d node of
+        // an end conflicts with it.
+        assert!(s.search_progress(&search));
         let mut affine = Search::new(SearchKind::Affine, false);
         (affine.affine_counts, affine.affine_records) = ([2, 1, 0], [Some(distance), Some(distance), None]);
         assert!(affine.affine_candidate());
@@ -1341,7 +1524,11 @@ mod tests {
         // The measured search of `c8_arc`: the radius 11 counts, and the fixed centre 1 makes the search not valid.
         assert_eq!((search.valid, search.r_count, search.last_r), (false, 1, Some(r)));
         assert!(marked.contains(&centre));
-        assert!(!search.progress());
+        assert!(!s.search_progress(&search));
+        // A valid search with the one radius: the radius of the free circle is not rigid, thus it is scalable.
+        search.valid = true;
+        assert!(!s.r_nodes[r].rigid);
+        assert!(s.search_progress(&search));
     }
 
     #[test]
