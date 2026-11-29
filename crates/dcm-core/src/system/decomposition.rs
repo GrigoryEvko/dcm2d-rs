@@ -1010,12 +1010,16 @@ impl<F: Application> System<F> {
         measured.then_some(v)
     }
 
-    /// The value of a point or a line in the present view: slot 169, and for a line slot 51 and slot 52 with `(true,
-    /// true)`. O(1).
+    /// The value of a point, a line, or a circle in the present view: slot 169, for a line slot 51 and slot 52 with
+    /// `(true, true)`, and for a circle slot 54 (`circle_radius(true)`). O(1).
+    ///
+    /// `DCM2_dm_measured_value` (0x38aaa0) reads the alias (slot 3) of each end: a circle has the alias 0 of a point.
+    /// Thus it reads only slot 169 of a circle, which gives the centre in the present view. The radius of the result
+    /// is for the other callers.
     ///
     /// # Panics
     ///
-    /// For a geometry that is not a point or a line (task N.3).
+    /// For a geometry that is not a point, a line, or a circle (task N.3).
     pub(crate) fn view_value(&self, g: Id<GNode>) -> GeometryValue {
         let view = self.bond_globals().view;
         let geometry = self.bond_geometry(g);
@@ -1026,6 +1030,10 @@ impl<F: Application> System<F> {
             GeometryKind::LINE => GeometryValue::Line {
                 point: geometry.line_base_point(&view),
                 direction: geometry.line_direction(&view, true, true),
+            },
+            GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => GeometryValue::Circle {
+                centre: geometry.value(&view),
+                radius: geometry.radius(&view),
             },
             kind => not_in_slice(
                 &format!(
