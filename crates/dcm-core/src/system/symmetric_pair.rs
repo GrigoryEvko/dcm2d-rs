@@ -1538,5 +1538,7 @@ impl<F: Application> System<F> {
     }
 }
 
+mod s_index;
+
 #[cfg(test)]
 mod tests;

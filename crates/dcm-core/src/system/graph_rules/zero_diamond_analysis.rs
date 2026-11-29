@@ -476,7 +476,7 @@ impl<F: Application> System<F> {
     /// The type class of a bond: `DCM2_h_node::type_class()` (0x61ef70). The class of the bond item of the active tt
     /// (the type class data +72, its +16 + 8·tt), else slot 334 (`type_class(comp)`) of the g node of the bond with
     /// [`Self::applies_to`]. O(1).
-    fn bond_type_class(&self, h: Id<Bond>, tt: u8) -> Option<Id<TypeClass>> {
+    pub(crate) fn bond_type_class(&self, h: Id<Bond>, tt: u8) -> Option<Id<TypeClass>> {
         if let Some(&t) = self.type_classes.bond_items.get(&(h, tt)) {
             return Some(self.type_classes.items[t].class);
         }
