@@ -435,8 +435,13 @@ impl<F: Application> System<F> {
         }
         if s.state & !2 == 1 {
             for v in &s.v {
-                if v.statuses.iter().copied().max().unwrap_or(0) == 0 {
-                    self.d_nodes[v.d_node("the end of resolvable (0xaca400)")].no_status = true;
+                // The bit 1 of the flag word +228 of the v node. A renormalise r node with no row
+                // (`r_allocate_matrix_row`) also gets it: the port keeps no flag word of an r node, and no step of the
+                // port reads the bit.
+                if v.statuses.iter().copied().max().unwrap_or(0) == 0
+                    && let VNode::D(d) = v.node
+                {
+                    self.d_nodes[d].no_status = true;
                 }
             }
         }

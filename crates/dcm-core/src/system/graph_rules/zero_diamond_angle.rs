@@ -162,6 +162,7 @@ impl<F: Application> System<F> {
         let other_class = node.set.is_some()
             || node.equal_size.is_some()
             || node.subdiagram.is_some()
+            || node.part_od.is_some()
             || node.variable.is_some()
             || node.public_variable.is_some()
             || node.star.is_some()

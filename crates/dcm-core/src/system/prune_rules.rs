@@ -611,6 +611,126 @@ impl<F: Application> System<F> {
             .expect("slot 277 of a pin gives the other end of its star");
         self.g_nodes[partner].identity_class
     }
+
+    /// `DCM2_some_preprocessing::mark_not_resolvable_parallelograms()` (0x85f230), after
+    /// `mark_unresolvable_equal_distances` at the end of `prune_overconstrained` (decompiled line 2279). O(d²) in
+    /// the DISTANCE d nodes of the dimension list, and the cost of the pair test.
+    ///
+    /// With more than one d node in the dimension list (+104), each pair (a, b) of DISTANCE d nodes (the type 0)
+    /// between two points, with a before b in the list from the head, gets the pair test of
+    /// `mark_not_resolvable_parallelograms(a, b)` (0x85ee80).
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 4978: the walk gives the status 2 to two DISTANCE d nodes and
+    /// their points app#20, app#24, app#28, and app#18. Thus `not_resolvable` (0xab9bb0) of a subdiagram with these
+    /// points is true, and `seek_numerical` makes no partly over-defined node.
+    pub fn mark_not_resolvable_parallelograms(&mut self, p: Id<Partition>) {
+        let list = nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions);
+        if list.len() <= 1 {
+            return;
+        }
+        let point_distance = |s: &Self, d: Id<DNode>| {
+            let node = &s.d_nodes[d];
+            node.kind == ConstraintKind::DISTANCE
+                && node
+                    .bonds
+                    .iter()
+                    .all(|&h| s.geometry(s.bonds[h].g_node).kind == GeometryKind::POINT)
+        };
+        for (i, &a) in list.iter().enumerate() {
+            if !point_distance(self, a) {
+                continue;
+            }
+            for &b in &list[i + 1..] {
+                if point_distance(self, b) {
+                    self.mark_not_resolvable_parallelogram(a, b);
+                }
+            }
+        }
+    }
+
+    /// `DCM2_some_preprocessing::mark_not_resolvable_parallelograms(a, b)` (0x85ee80) for two DISTANCE d nodes
+    /// between points: a1 and a2 are the ends of `a` (the first bond +120 and its pair), b1 and b2 the ends of `b`.
+    /// O(b²) in the COINCIDENT bonds of the points.
+    ///
+    /// 1. No change if the two d nodes have the status 2, if one d node is passive (slot 106, the two bonds +52 are
+    ///    1), or if one has a variable (+128). Two rigid d nodes (+232 bit 0) with values that differ by less than
+    ///    the linear resolution (manager globals +88, `comisd` with `ja`) change nothing.
+    /// 2. No change if two of the four points have the same identity class (+144, more than 0): the decompiled lines
+    ///    77 thru 105.
+    /// 3. The lines `line_through_points(a1, a2)` and `line_through_points(b1, b2)` (0x5f18d0 with the last argument
+    ///    false: all the COINCIDENT bonds) must be different (an identity class of the first that is 0 or less, or
+    ///    that is not the class of the second) and parallel (`DCM2_g_node::parallel`, 0x48d0b0). Then the lines
+    ///    (a1, b1) and (a2, b2), or else the lines (a1, b2) and (a2, b1), must also be different and parallel.
+    /// 4. Then `set_unresolvable` (0x85ebf0) of `a` and of `b`: a d node without the status 2 gets slot 29 with 2,
+    ///    and each of its two ends gets slot 29 with 2.
+    fn mark_not_resolvable_parallelogram(&mut self, a: Id<DNode>, b: Id<DNode>) {
+        const NOT_RESOLVABLE: i32 = 2;
+        if self.d_status(a) == NOT_RESOLVABLE && self.d_status(b) == NOT_RESOLVABLE {
+            return;
+        }
+        let passive = |s: &Self, d: Id<DNode>| s.d_nodes[d].bonds.iter().all(|&h| s.bonds[h].passive);
+        if passive(self, a) || passive(self, b) {
+            return;
+        }
+        if self.dimension_variables.contains_key(&a) || self.dimension_variables.contains_key(&b) {
+            return;
+        }
+        if self.d_nodes[a].rigid
+            && self.d_nodes[b].rigid
+            && self.globals.resolutions.linear > (self.d_nodes[a].data.value() - self.d_nodes[b].data.value()).abs()
+        {
+            return;
+        }
+        let ends = |s: &Self, d: Id<DNode>| s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        let ([a1, a2], [b1, b2]) = (ends(self, a), ends(self, b));
+        let class = |s: &Self, g: Id<GNode>| s.g_nodes[g].identity_class;
+        let (c13, c14, c16, c17) = (class(self, a1), class(self, a2), class(self, b1), class(self, b2));
+        let shared_b = c16 > 0 && (c16 == c17 || (c13 > 0 && c13 == c16));
+        let shared_a = c13 > 0 && (c13 == c14 || c13 == c17);
+        if shared_a || shared_b || (c14 > 0 && (c14 == c16 || c14 == c17)) {
+            return;
+        }
+        let distinct_parallel = |s: &Self, p: [Id<GNode>; 2], q: [Id<GNode>; 2]| {
+            let (Some(l1), Some(l2)) = (
+                s.line_through_points_all(p[0], p[1]),
+                s.line_through_points_all(q[0], q[1]),
+            ) else {
+                return false;
+            };
+            let c = class(s, l1);
+            (c <= 0 || c != class(s, l2)) && s.g_parallel(l1, l2)
+        };
+        if !distinct_parallel(self, [a1, a2], [b1, b2]) {
+            return;
+        }
+        if distinct_parallel(self, [a1, b1], [a2, b2]) || distinct_parallel(self, [a1, b2], [a2, b1]) {
+            for d in [a, b] {
+                if self.d_status(d) != NOT_RESOLVABLE {
+                    self.set_d_status(d, NOT_RESOLVABLE);
+                    for g in ends(self, d) {
+                        self.set_node_status(g, NOT_RESOLVABLE);
+                    }
+                }
+            }
+        }
+    }
+
+    /// `DCM2_g_node::line_through_points(q, null, null, false)` (0x5f18d0) of the point `p`: the first line at the
+    /// other end of a COINCIDENT bond of `p` (`store_all_bonds(6)`, passive bonds too) whose identity class (+144) is
+    /// more than 0 and is the class of the partner of a COINCIDENT bond of `q`. O(m·n) in the bonds of the two points.
+    fn line_through_points_all(&self, p: Id<GNode>, q: Id<GNode>) -> Option<Id<GNode>> {
+        let first = self.all_bonds_stack(p, ConstraintKind::COINCIDENT);
+        let second = self.all_bonds_stack(q, ConstraintKind::COINCIDENT);
+        first.iter().map(|&h| self.other_node(h)).find(|&line| {
+            let c = self.g_nodes[line].identity_class;
+            self.geometry(line).kind == GeometryKind::LINE
+                && !second.is_empty()
+                && c > 0
+                && second
+                    .iter()
+                    .any(|&k| self.g_nodes[self.other_node(k)].identity_class == c)
+        })
+    }
 }
 
 #[cfg(test)]
@@ -688,6 +808,76 @@ mod tests {
         s.add_v_to_e(AppPtr::from_addr(9), e, w);
         s.e_nodes[e].equation.kind = EType::RIGID_LINEAR;
         s.prune_identical_parameter_equations(s.main);
+    }
+
+    /// The square of the points 1 to 4 with the lines 5 (1, 2), 6 (3, 4), 7 (1, 3), and 8 (2, 4), each line with
+    /// two COINCIDENT, and the DISTANCE d nodes (1, 2) and (3, 4). The identity classes are 1 to 8, and the parallel
+    /// classes of the opposite lines are 1 and 2. Return the system, the g nodes, and the two DISTANCE d nodes.
+    fn parallelogram() -> (System<TestApp>, Vec<Id<GNode>>, [Id<DNode>; 2]) {
+        let mut app = TestApp::default();
+        let points = [[0.0, 0.0], [1.0, 0.0], [0.0, 1.0], [1.0, 1.0]];
+        for (a, p) in (1..).zip(points) {
+            app.shapes.insert(a, Shape::Point(p));
+        }
+        let lines = [
+            ([0.0, 0.0], [1.0, 0.0]),
+            ([0.0, 1.0], [1.0, 0.0]),
+            ([0.0, 0.0], [0.0, 1.0]),
+        ];
+        for (a, (p, u)) in (5..).zip(lines.into_iter().chain([([1.0, 0.0], [0.0, 1.0])])) {
+            app.shapes.insert(a, Shape::Line(p, u));
+        }
+        for a in 10..18 {
+            app.dimensions.insert(a, (DType::Coincident, 0.0));
+        }
+        app.dimensions.insert(20, (DType::Distance, 1.0));
+        app.dimensions.insert(21, (DType::Distance, 1.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g: Vec<_> = (1..=8)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let incidences = [(4, 0), (4, 1), (5, 2), (5, 3), (6, 0), (6, 2), (7, 1), (7, 3)];
+        for (a, (line, point)) in (10..).zip(incidences) {
+            s.add_d(AppPtr::from_addr(a), g[line], g[point]).expect("a COINCIDENT");
+        }
+        let d =
+            [(20, 0, 1), (21, 2, 3)].map(|(a, i, j)| s.add_d(AppPtr::from_addr(a), g[i], g[j]).expect("a DISTANCE"));
+        for (class, &x) in (1..).zip(&g) {
+            s.g_nodes[x].identity_class = class;
+        }
+        for (k, class) in [(4, 1), (5, 1), (6, 2), (7, 2)] {
+            s.g_nodes[g[k]].classes[0] = class;
+        }
+        (s, g, d)
+    }
+
+    #[test]
+    fn the_distances_of_a_parallelogram_become_not_resolvable() {
+        let (mut s, g, d) = parallelogram();
+        s.mark_not_resolvable_parallelograms(s.main);
+        assert!(d.iter().all(|&x| s.d_status(x) == 2));
+        assert!(g[..4].iter().all(|&x| s.g_status(x) == 2));
+        assert!(g[4..].iter().all(|&x| s.g_status(x) != 2));
+    }
+
+    #[test]
+    fn the_distances_of_a_trapezium_do_not_change() {
+        let (mut s, g, d) = parallelogram();
+        s.g_nodes[g[7]].classes[0] = 3;
+        let before: Vec<i32> = g.iter().map(|&x| s.g_status(x)).collect();
+        s.mark_not_resolvable_parallelograms(s.main);
+        assert!(d.iter().all(|&x| s.d_status(x) != 2));
+        assert_eq!(g.iter().map(|&x| s.g_status(x)).collect::<Vec<_>>(), before);
+    }
+
+    #[test]
+    fn two_equal_rigid_distances_of_a_parallelogram_do_not_change() {
+        let (mut s, _, d) = parallelogram();
+        for x in d {
+            s.d_nodes[x].rigid = true;
+        }
+        s.mark_not_resolvable_parallelograms(s.main);
+        assert!(d.iter().all(|&x| s.d_status(x) != 2));
     }
 
     #[test]
