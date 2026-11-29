@@ -905,8 +905,9 @@ impl<F: Application> System<F> {
     ///
     /// - `DCM2_not_changed_data::d_hit` (0x26bf40): with the byte +33, or for a d node that `always_hit` accepts, or
     ///   if one of the two bonds is active (+52 is 0), `DCM2_v_node::set_not_changed` (0xb86470: slot 30 with 10) and
-    ///   `true`. With two passive bonds, the original reads the computing objects (+304) of the two g nodes. They are
-    ///   null, thus the result is `false`.
+    ///   `true`. With two passive bonds, the same result if slot 201 (`a_transient_bond(d)`) of the computing object
+    ///   (+304) of the g node of `h`, or else of the g node of the pair, gives `true`
+    ///   ([`Self::transient_bond_of_computing_objects`]).
     /// - `DCM2_reset_transforms_data::d_hit` (0x26e310): the same tests without the byte +33, and with no status.
     /// - `DCM2_not_consistent_data::d_hit` (0x26b8c0): for an active `h`, slot 30 (`set_worse_status`) with the
     ///   status of the data and `true`. For a passive `h`, slot 82 (`prune_angle_component`) gives 0, thus `false`.
@@ -947,13 +948,14 @@ impl<F: Application> System<F> {
         }
         match walk.hits {
             Hits::NotChanged { all_dimensions, .. } => {
-                let hit = all_dimensions || self.always_hit(d) || one_active;
+                let hit =
+                    all_dimensions || self.always_hit(d) || one_active || self.transient_bond_of_computing_objects(h);
                 if hit {
                     self.set_worse_d_status(d, NOT_CHANGED);
                 }
                 hit
             }
-            Hits::ResetTransforms(_) => self.always_hit(d) || one_active,
+            Hits::ResetTransforms(_) => self.always_hit(d) || one_active || self.transient_bond_of_computing_objects(h),
             Hits::NotConsistent(s) => {
                 if self.bonds[h].passive {
                     return false;
@@ -967,6 +969,54 @@ impl<F: Application> System<F> {
                 unreachable!("the first match gives the result of these hits")
             }
         }
+    }
+
+    /// The test of two passive bonds in `d_hit` of `DCM2_not_changed_data` (0x26bf40) and of
+    /// `DCM2_reset_transforms_data` (0x26e310): slot 201 (`a_transient_bond(d)`) of the computing object (+304) of the
+    /// g node of `h`, and then of the g node of its pair. O(s) in the supports of the two objects.
+    ///
+    /// Slot 201 of a `DCM2_resolved_set` (0x9116e0) is `true` if `d` is the d node of a support (the array +528). The
+    /// first part of slot 201 of a `DCM2_ladder_resolved_set` (0xae56e0) reads its external bonds (the array +544) in
+    /// the same way. Then, for each support object (the array +552), the star node (slot 279) of the d node of its
+    /// ladder bond gives `true` if `d` is one of its three star d nodes (+528, +536, +544). Slot 201 of the other
+    /// computing objects of the port (a numeric node, a partly over-defined node,
+    /// a symmetric pair, and a chain) is the base `DCM2_g_node::a_transient_bond` (0x5e8030), which gives `false`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 6290 (the evaluate of step 245): after the failure of a numeric
+    /// node, the walk of `not_changed` goes through the passive TANGENT of app#9 and app#14, because app#14 is a member
+    /// of a resolved set with that TANGENT as a support. Thus app#14 and app#13 get the status 10.
+    ///
+    /// # Panics
+    ///
+    /// If the d node of a ladder support object is not a star d node (the original calls `BUG()`).
+    fn transient_bond_of_computing_objects(&self, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        [h, self.other_bond(h)].iter().any(|&b| {
+            let Some(c) = self.g_nodes[self.bonds[b].g_node].computing_object else {
+                return false;
+            };
+            let Some(node) = self.g_nodes.get(c) else {
+                return false;
+            };
+            let supports = |list: &[Id<Bond>]| list.iter().any(|&s| self.bonds[s].d_node == d);
+            if let Some(set) = &node.set {
+                return supports(&set.supports);
+            }
+            if let Some(ladder) = &node.ladder_set {
+                return supports(&ladder.supports)
+                    || ladder.links.iter().flatten().any(|link| {
+                        let star = self
+                            .star_of_d(self.bonds[link.h].d_node)
+                            .expect("the d node of a ladder support object is a star d node (slot 279)");
+                        let data = self.g_nodes[star]
+                            .star
+                            .as_ref()
+                            .expect("a star g node has its star data");
+                        data.d_nodes.contains(&Some(d))
+                    });
+            }
+            false
+        })
     }
 
     /// The d nodes that `d_hit` of `DCM2_not_changed_data` and of `DCM2_reset_transforms_data` always accepts: the

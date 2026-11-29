@@ -1210,15 +1210,19 @@ mod tests {
         assert_eq!(m.s.set_first_member(set), c2);
         assert_eq!(m.s.set_not_consistent(set, 6), 6);
         assert_eq!(m.s.g_status(set), crate::system::resolve::RESOLVED);
+        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
         m.s.set_uncomputed_statuses(set, true);
         assert_eq!(m.s.g_status(set), 8);
         assert_eq!(m.s.g_status(c2), 1);
+        // The passive support is a transient bond of the set, the computing object of c2 (slot 201, 0x9116e0): the
+        // walk of `not_changed` gives it the status 10.
+        assert_eq!(m.s.d_status(d13), 10);
         let k = crate::system::edit::status_slot(m.s.globals.apply_state.0);
         m.s.g_nodes[c2].s_status[k] = 13;
         m.s.not_consistent(set, 7);
         assert_eq!(m.s.g_status(c2), 7);
-        let d13 = m.s.bonds[m.h[&(13, 2)]].d_node;
-        assert_eq!(m.s.d_status(d13), crate::system::resolve::RESOLVED);
+        // `d_hit` of `DCM2_not_consistent_data` does not go through a passive bond.
+        assert_eq!(m.s.d_status(d13), 10);
     }
 
     /// The clean-up of the partition erases the set, and the members lose their computing object. The erase alone
