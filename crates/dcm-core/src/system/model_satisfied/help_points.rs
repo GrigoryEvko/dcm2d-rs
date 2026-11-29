@@ -121,6 +121,9 @@ impl Help {
     fn point(&self, g: &BondGeometry, view: &ViewContext) -> Vec2 {
         match self {
             Self::Vector(h) => h.vector(view.state, true),
+            Self::Parameter(h) if g.kind == GeometryKind::SPLINE => {
+                crate::construct::spline_root::help_parameter_point(g, h, view)
+            }
             Self::Parameter(h) => help_parameter_point(g, h, view),
         }
     }
@@ -139,6 +142,27 @@ fn any_relaxed_hps(
     globals: &BondGlobals,
     linear: f64,
 ) -> ([Help; 4], bool) {
+    if g1.kind == GeometryKind::SPLINE || g2.kind == GeometryKind::SPLINE {
+        let first = g1.kind == GeometryKind::SPLINE;
+        let (spline, other) = if first { (g1, g2) } else { (g2, g1) };
+        assert!(
+            other.kind != GeometryKind::SPLINE,
+            "relaxed_hps (0x6fbcb0) of two splines comes with task B.3"
+        );
+        let r = crate::construct::spline_root::spline_relaxed_hps(data, first, spline, other, globals);
+        let (hs, ho, hs_out, ho_out) = (
+            Help::Parameter(r.spline),
+            Help::Vector(r.other),
+            Help::Parameter(r.spline_out),
+            Help::Vector(r.other_out),
+        );
+        let helps = if first {
+            [hs, ho, hs_out, ho_out]
+        } else {
+            [ho, hs, ho_out, hs_out]
+        };
+        return (helps, r.ok);
+    }
     if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
         return (ellipse_relaxed_hps(data, g1, g2, globals), true);
     }

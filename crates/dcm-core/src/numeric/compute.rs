@@ -324,15 +324,19 @@ impl<F: Application> System<F> {
     /// 2. After a result of 1 or less, the restore of a cache with the detail 0: the first cache (the state of the
     ///    start) with `restore_first`, else the second cache (the last failed state of a pass with f3 = 1, or the
     ///    state of the start).
-    /// 3. No member has active dependees, and `unacceptable_geometry_solution` (slot 608) is false for a point and a
-    ///    line. After the result 2, +370 becomes 1 if +371 is clear.
+    /// 3. With a new `DCM2_auto_reset_flag`, each member with active dependees (`active_dependees`, 0x795e50), in the
+    ///    order of the records, gets [`Self::safe_regenerate`]`(g, false, flag, null)`. A failed regeneration gives the
+    ///    result 0. Then slot 76 of each member (`unacceptable_geometry_solution`, offset 608, 0x5e8160) is `false`
+    ///    for a g node with no conic node data. A `true` gives the result 0.
+    /// 4. `tidy_up_after_fixed_hp_pass` (0x75a4c0) changes nothing. After the result 2, +370 becomes 1 if +371 is
+    ///    clear.
     ///
-    /// The result is the result of the status.
+    /// The result is the result of the status, or 0 after step 3.
     ///
     /// # Panics
     ///
-    /// For a restore of a cache that the port could not make ([`Self::try_state_cache`]), and for the panics of
-    /// [`Self::restore_state_from_cache`].
+    /// For a restore of a cache that the port could not make ([`Self::try_state_cache`]), for a member that is a conic
+    /// or a set (slot 76), and for the panics of [`Self::restore_state_from_cache`] and [`Self::safe_regenerate`].
     pub fn compute_tail(
         &mut self,
         s: &mut Subdiagram,
@@ -345,10 +349,31 @@ impl<F: Application> System<F> {
             let cache = Self::cache_of(if restore_first { first } else { saved });
             self.restore_state_from_cache(cache, s, RESTORE_DETAIL_0);
         }
-        if status.result == SOLVED_LOOSE && !s.flag_371 {
+        let mut result = status.result;
+        // A new `DCM2_auto_reset_flag` for all the members.
+        let members: Vec<Id<GNode>> = s.g.iter().map(|r| r.node).collect();
+        let mut flagged = Vec::new();
+        let mut regenerated = true;
+        for &g in &members {
+            if self.active_dependees(g) && !self.safe_regenerate(s, g, false, &mut flagged) {
+                regenerated = false;
+            }
+        }
+        if !regenerated {
+            result = 0;
+        }
+        for &g in &members {
+            let geometry = self.geometry(g);
+            assert!(
+                geometry.kind.0 != 6 && geometry.type_bit & 0x0400_0380 == 0,
+                "unacceptable_geometry_solution (slot 76, 0x5e8160) of a conic or a set in compute (0x762f50) comes \
+                 with task B.3"
+            );
+        }
+        if result == SOLVED_LOOSE && !s.flag_371 {
             s.flag_370 = true;
         }
-        status.result
+        result
     }
 
     /// `DCM2_subdiagram_compute_helpers::try_again_with_safe_equations(s, status)` (0x75c480, inline in `compute`):

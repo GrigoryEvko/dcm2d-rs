@@ -1,5 +1,6 @@
-//! The measures of a spline with no help point: `DCM2_spline::value(transformed)` (slot 169, 0x5dd270) and the branch
-//! of `DCM2_dm_measured_value` (0x38aaa0) for a parametric end.
+//! The measures of a spline with no help point: `DCM2_bs2_curve::start` (0x2c7d90), which `DCM2_spline::value`
+//! (slot 169, 0x5dd270, refer to `BondGeometry::value`) reads, and the branch of `DCM2_dm_measured_value` (0x38aaa0)
+//! for a parametric end.
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -7,8 +8,6 @@ use dcm_frustum::app::Application;
 use super::System;
 use super::nodes::GNode;
 use crate::model::arena::Id;
-use crate::model::geometry::GeometryValue;
-use crate::model::kinds::GeometryKind;
 use crate::model::spline::{BsCurve, Side};
 
 /// `DCM2_bs2_curve::start()` (0x2c7d90) of `curve`: the point at the knot of the index +128 (the degree p), with the
@@ -25,53 +24,32 @@ pub(crate) fn spline_start(curve: &BsCurve) -> Vec2 {
 }
 
 impl<F: Application> System<F> {
-    /// `DCM2_spline::value(true)` (slot 169, 0x5dd270) of the spline `g`: [`spline_start`] of the curve (the temporary
-    /// shape +1384, which the port does not have, or the application spline +520). In an apply state that is not 0,
-    /// `DCM2_geometry::apply_transform_to` (0x5b6f50). O(p²) in the degree.
-    ///
-    /// `gdb` measured `b3_comsol_spline` (step 30): the index 3 and the knot 0.0 of the clamped cubic, thus the first
-    /// control point.
-    ///
-    /// # Panics
-    ///
-    /// For the panics of [`spline_start`].
-    pub(crate) fn spline_value(&self, g: Id<GNode>) -> Vec2 {
-        let view = self.bond_globals().view;
-        let point = spline_start(&self.spline(g).curve);
-        if view.state.0 == 0 {
-            point
-        } else {
-            self.bond_geometry(g).apply_transform_to(point, &view)
-        }
-    }
-
-    /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) of a point and a spline, in any order. O(p²) in
+    /// `DCM2_dm_measured_value(DISTANCE, &m, origin, g)` (0x38aaa0) with a spline at one end, in any order. O(p²) in
     /// the degree.
     ///
-    /// The help point kind (slot 3) of a spline is 3, thus the function does not take the branches of two points or of
-    /// a point and a line. The type 5 is a parametric type (`type − 4 ≤ 2`) and has no offset type bit (0xF0000), thus
-    /// the decompiled `LABEL_18` gives m = |`value(true)` of `origin` − `value(true)` of `g`| (slot 169) and the
-    /// result `true`. The `DCM2_disable_parametric_extensions` objects have no effect on a spline with no extension.
+    /// The alias (slot 3) of a spline is 3, thus the function does not take the branches of two points or of a point
+    /// and a line. The type 5 is a parametric type (`type − 4 ≤ 2`) and has no offset type bit (0xF0000), thus the
+    /// decompiled `LABEL_18` gives m = |`value(true)` of `origin` − `value(true)` of `g`| (slot 169, `g` read first)
+    /// and the result `true`. The other end can be a point, a line (the base point), a circle or an ellipse (the
+    /// centre), or a spline. The `DCM2_disable_parametric_extensions` objects have no effect on a geometry with no
+    /// extension.
     ///
     /// `gdb` measured `b3_comsol_spline` (step 30, the state 11): the point (1, 2) and the spline give m =
     /// 2.23606797749979 (0x4001E3779B97F4A8).
     ///
     /// # Panics
     ///
-    /// For an end that is not a point or a spline: task B.3.
+    /// For an end of a type other than 0 thru 3, 5, and 12 (for example an offset curve): task B.3.
     pub(crate) fn spline_measured_distance(&self, origin: Id<GNode>, g: Id<GNode>) -> f64 {
-        let value = |x: Id<GNode>| match self.geometry(x).kind {
-            GeometryKind::SPLINE => self.spline_value(x),
-            GeometryKind::POINT => match self.view_value(x) {
-                GeometryValue::Point { position } => position,
-                other => panic!("the value of a point is a point, not {other:?}"),
-            },
-            kind => panic!(
-                "DCM2_dm_measured_value (0x38aaa0) of a spline and the geometry type {} comes with task B.3",
-                kind.0
-            ),
+        let view = self.bond_globals().view;
+        let value = |x: Id<GNode>| match self.geometry(x).kind.0 {
+            0..=3 | 5 | 12 => self.bond_geometry(x).value(&view),
+            kind => {
+                panic!("DCM2_dm_measured_value (0x38aaa0) of a spline and the geometry type {kind} comes with task B.3")
+            }
         };
-        (value(origin) - value(g)).length()
+        let b = value(g);
+        (value(origin) - b).length()
     }
 }
 
@@ -108,7 +86,10 @@ mod tests {
             ..SplineInput::default()
         };
         let g = s.add_spline_g(AppPtr::from_addr(5), &data).node.expect("a spline");
-        assert_eq!(s.spline_value(g), Vec2::new(0.0, 0.0));
+        // `DCM2_spline::value(true)` (slot 169, 0x5dd270): measured with gdb in b3_comsol_spline (step 30), the index 3
+        // and the knot 0.0 of the clamped cubic, thus the first control point.
+        let view = s.bond_globals().view;
+        assert_eq!(s.bond_geometry(g).value(&view), Vec2::new(0.0, 0.0));
         let m = s.spline_measured_distance(points[1], g);
         assert_eq!(m.to_bits(), 0x4001_E377_9B97_F4A8);
         assert_eq!(s.spline_measured_distance(g, points[1]).to_bits(), m.to_bits());
