@@ -67,7 +67,7 @@ pub enum ParallelMode {
 /// # Panics
 ///
 /// For a scale of another kind (the division by the scale, task B.5).
-fn then_offset_2(t: &mut Transform2d, delta: f64) {
+pub(crate) fn then_offset_2(t: &mut Transform2d, delta: f64) {
     assert!(
         t.scale.kind() == 0,
         "then_offset_2 of a scaled transform (0xb18b70) comes with task B.5"

@@ -295,10 +295,16 @@ impl<F: Application> System<F> {
             pass = pass.wrapping_add(1);
         }
         if !matches!(status.result, SOLVED_LOOSE | SOLVED_TIGHT) && self.try_homotopy_solving(p, s) {
-            panic!(
-                "solve_numerically_using_homotopy (compute, 0x760300) of the pass {solved_pass} comes with task N.7 \
-                 (part h)"
-            );
+            // v114: a cache with the supports. A failed homotopy gives back this state with the detail 0.
+            let start = self.state_cache(s, true);
+            let f = &PASS_CONFIGS[solved_pass];
+            let result =
+                self.solve_numerically_using_homotopy(p, s, normal, propagate, size_origin, f, &mut status.residual);
+            if matches!(result, SOLVED_LOOSE | SOLVED_TIGHT) {
+                status.result = result;
+            } else {
+                self.restore_state_from_cache(&start, s, RESTORE_DETAIL_0);
+            }
         }
         self.compute_tail(s, &status, restore_first, &first, &saved)
     }

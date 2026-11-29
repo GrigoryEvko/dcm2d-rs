@@ -339,12 +339,12 @@ impl<F: Application> System<F> {
     ///   thus `invalidate_incremental` does not occur. The result is `true`.
     /// - For the result 1: with `incremental`, `invalidate_incremental`. The byte +2813 of the partition becomes 0, and
     ///   `restore_subgraphs` (slot 187, [`Self::numerical_restore_subgraphs`]) runs. The result is `true`.
-    /// - For the result 0: the worst t status 0 and the solve statistic 8 for some states, then slot 186. The result
-    ///   is `false`.
+    /// - For the result 0: the worst t status 0 and the solve statistic 8 for the apply states 2, 5 to 9, 12, and 13,
+    ///   then slot 186. The result is `false`.
     ///
     /// # Panics
     ///
-    /// For the results 0 and 1, for a regenerated parametric member, and for the panics of the compute.
+    /// For a regenerated parametric member, and for the panics of the compute.
     pub fn numerical_g_node_compute(
         &mut self,
         p: Id<Partition>,
@@ -367,10 +367,28 @@ impl<F: Application> System<F> {
             true,
             None,
         );
-        assert!(
-            matches!(result, 2 | 3),
-            "the result {result} of DCM2_numerical_g_node::compute (0x35ed80) is not in the slice"
-        );
+        if result == 1 {
+            // `invalidate_incremental` (0x659c40) writes 4 into the incremental status (+2816). Slot 187 of the node
+            // is `restore_subgraphs`, thus the original calls slot 62 of each v record directly.
+            if args.incremental {
+                self.partitions[p].incremental_status = 4;
+            }
+            self.partitions[p].compute_complete = false;
+            self.numerical_restore_subgraphs(&s);
+            self.g_nodes[g].subdiagram = Some(Box::new(s));
+            return true;
+        }
+        if result == 0 {
+            // `**(partition +2400 +256)` is the apply state: `CSWTCH_176` (0xb8cbc0) gives 1 for the states 2, 5, 6,
+            // 12, and 13, and the states 7 to 9 also get the worst t status 0. The solve statistic 8 is not in the
+            // port.
+            if matches!(self.globals.apply_state.0, 2 | 5..=9 | 12 | 13) {
+                self.set_worst_t_status(g, crate::model::status::TStatus::Failed);
+            }
+            self.numerical_restore_graph(g, &s);
+            self.g_nodes[g].subdiagram = Some(Box::new(s));
+            return false;
+        }
         self.numerical_restore_graph(g, &s);
         if args.incremental {
             if s.modified {
