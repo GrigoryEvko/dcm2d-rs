@@ -17,6 +17,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::model::list::nodes_of;
 use crate::system::System;
+use crate::system::e_node::EType;
 use crate::system::nodes::{Bond, DNode, GNode};
 
 /// `DCM_ZD_DEFAULT`: the library decides
@@ -341,20 +342,64 @@ impl<F: Application> System<F> {
         Some(excited)
     }
 
-    /// `DCM2_d_node_util::distance_value_can_be_zero(d)` (0x418a50): `false` for a d node with no variable (+128).
-    /// O(n) in the g nodes.
+    /// `DCM2_d_node_util::distance_value_can_be_zero(d)` (0x418a50). O(n) in the g nodes, and O(t) in the cf nodes.
     ///
-    /// # Panics
+    /// A d node with no variable (+128, `DCM2_v_node::variable_g`) gives `false`. Else, with L the linear resolution
+    /// (manager globals +88), the active cf nodes of the cf list (+344) of the variable V, from the head:
     ///
-    /// For a d node with a variable: the cf nodes and the bounds of the variable.
+    /// - A cf node whose node is not an e node (slot 4, `an_e_node`: the cf node of the d node) is skipped.
+    /// - The e node gives `inequality` (slot 160) 0, thus a node that is not a linear expression (slot 155) gives
+    ///   `false`, and an e node with no rigid flag (+232 bit 0) gives `false`.
+    /// - A rigid e node gives `false` if |r| is more than L (`comisd` with `ja`), with r the required value of V
+    ///   (slot 94, 0.0 before the call, and the result of the call is not read).
+    ///
+    /// With a rigid e node and no `false`, the result is `true`. With no e node,
+    /// `DCM2_variable_g_node::bounds()` (0xb7e4e0) gives the bounds: a lower bound more than L gives `false` (`jbe`,
+    /// thus a NaN continues), then no upper bound gives `true`, and an upper bound u gives −L ≤ u (`setbe`, thus a NaN
+    /// gives `true`).
+    ///
+    /// The port has no inequality e node (`add_e` stops at the types 2 and 4), thus `inequality_variable` (0xb7e380)
+    /// is `false` and the bounds have no lower bound and no upper bound. The rigid flag of an e node is
+    /// `i_am_rigid` (0x45a820) of `DCM2_e_node::initialise` and `update_cache`: the port has no rigid e node (the type
+    /// 3 stops in `add_e`), but a `DCM_RIGID_LINEAR_EQUATION` gets the flag here, as in
+    /// [`Self::rigid_equation_variable`]. The variable of a chain has no term of an e node.
     fn distance_value_can_be_zero(&self, d: Id<DNode>) -> bool {
-        if self.dimension_has_variable(d) {
-            not_ported(
-                "DCM2_d_node_util::distance_value_can_be_zero of a d node with a variable",
-                0x41_8a50,
-            );
+        let Some(v) = self.v_variable_g(crate::system::nodes::VNode::D(d)) else {
+            return false;
+        };
+        let linear = self.globals.resolutions.linear;
+        let cfs = if self.is_public_variable(v) {
+            self.active_cfs(v)
+        } else {
+            Vec::new()
+        };
+        let mut rigid = false;
+        for cf in cfs {
+            let crate::system::variable_solve::Cf::Equation(e) = cf else {
+                continue;
+            };
+            let kind = self.e_nodes[e].equation.kind;
+            if kind == EType::NON_LINEAR {
+                return false;
+            }
+            rigid = kind == EType::RIGID_LINEAR;
+            if !rigid {
+                return false;
+            }
+            let r = self.linear_required_value(e, v).unwrap_or(0.0);
+            if r.abs() > linear {
+                return false;
+            }
         }
-        false
+        if rigid {
+            return true;
+        }
+        // `bounds()` (0xb7e4e0) reads only the inequality e nodes of the variable: the port has none.
+        let (lower, upper): (Option<f64>, Option<f64>) = (None, None);
+        if lower.is_some_and(|l| !jbe(l, linear)) {
+            return false;
+        }
+        upper.is_none_or(|u| jbe(-linear, u))
     }
 
     /// `zero_diamond_misc_case_3(a1, a2, a3, a4)` (0x364270, static): a symmetry of `a3` with an axis A parallel to

@@ -342,10 +342,21 @@ impl<F: Application> System<F> {
     /// is +40 plus +24, because the manager globals byte +146 is 0. Each coefficient is the cached value (+16,
     /// 0x45d460).
     pub fn required_value(&mut self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
-        let node = &self.e_nodes[e];
-        if node.equation.kind == EType::NON_LINEAR {
+        if self.e_nodes[e].equation.kind == EType::NON_LINEAR {
             return self.nl_required_value(e, v);
         }
+        self.linear_required_value(e, v)
+    }
+
+    /// The linear part of [`Self::required_value`]: the value of the variable `v` that gives the residual 0 of the
+    /// linear equation `e`, or `None` if the coefficient of `v` is 0.0. O(t).
+    ///
+    /// # Panics
+    ///
+    /// If `v` is not a term of `e`.
+    #[must_use]
+    pub fn linear_required_value(&self, e: Id<ENode>, v: Id<GNode>) -> Option<f64> {
+        let node = &self.e_nodes[e];
         let c = self.term_of(e, v).value;
         if c == 0.0 {
             return None;
