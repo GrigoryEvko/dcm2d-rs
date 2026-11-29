@@ -13,6 +13,7 @@ pub mod balance;
 pub mod chain;
 pub mod changes;
 pub mod check;
+pub mod check_d_node;
 pub mod chirality;
 pub mod circle_root;
 pub mod compute;
@@ -416,6 +417,9 @@ pub struct Partition {
     /// compute), and delete it at the end. `lc_compute_flagged` (0x671790) also writes it, and
     /// `DCM2_g_node_util::computed_already` (0x603ad0) reads it. `None` out of these two walks.
     pub computed: Option<std::collections::BTreeSet<Id<GNode>>>,
+    /// The dword +2808: the start of the second jiggler. `set_second_jiggle_factor_start` (0x2dd450) writes it, and
+    /// `jiggle_and_recompute` with `second` gives it to `reset(11, start)` of the second jiggler.
+    pub second_jiggle_start: i32,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -494,6 +498,7 @@ impl Partition {
             move_inexact: false,
             soft_references: Vec::new(),
             computed: None,
+            second_jiggle_start: 0,
         }
     }
 }
@@ -641,6 +646,10 @@ pub struct System<F> {
     /// The MIDPOINT d node (+344) of each SYMMETRIC d node of `replace_star` (0x6e6610). The erase of the MIDPOINT
     /// (0x6e48c0) writes null into it. Refer to [`midpoint_symmetry`].
     pub symmetric_midpoints: std::collections::HashMap<Id<DNode>, Id<DNode>>,
+    /// The manager byte +1120: the starts of the second jigglers are set. The check of two geometries
+    /// (`DCM2_idim_sys_manager::check`, 0x690530) sets the starts and writes 1. `evaluate`, `re_evaluate_compute`,
+    /// `undo`, and `undo_to_last_step` write 0. The constructor (0x6a01c0) writes 0.
+    pub second_jiggle_starts_set: bool,
 }
 
 impl<F: Application> System<F> {
@@ -712,6 +721,7 @@ impl<F: Application> System<F> {
             post_solve_outcome: None,
             midpoint_symmetries: std::collections::HashMap::new(),
             symmetric_midpoints: std::collections::HashMap::new(),
+            second_jiggle_starts_set: false,
         }
     }
 }

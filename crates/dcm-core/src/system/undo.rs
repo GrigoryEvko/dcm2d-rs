@@ -211,6 +211,7 @@ impl<F: Application> System<F> {
             q.last_e_status = 2;
             q.stale = true;
             q.evaluated = true;
+            self.second_jiggle_starts_set = false;
         } else {
             q.last_e_status = e_status;
             q.e_status = 2;
@@ -237,6 +238,7 @@ impl<F: Application> System<F> {
             q.e_status = 1;
             q.stale = true;
             q.evaluated = true;
+            self.second_jiggle_starts_set = false;
         } else {
             q.e_status = 3;
         }

@@ -135,15 +135,23 @@ impl<F: Application> System<F> {
     /// `DCM2_geometry::allow_zero_radius()` (slot 472, 0x5b16d0): `true` if the circle can have the radius zero.
     /// O(1).
     ///
-    /// An internal geometry (slot 6, `internal`) gives option 10050 (`ALLOW_ZERO_RADIUS`). Else
-    /// `DCM2_frustum_wrapper::circle_allow_zero_radius` (0x55d2a0) asks the frustum function (frustum slot 136) with
-    /// the application pointer (+40), because the geometry has no PGM pointer (+48). The answer 2
+    /// An internal geometry (slot 6, `internal`, [`Self::geometry_internal`]) gives option 10050
+    /// (`ALLOW_ZERO_RADIUS`). Slot 6 of a `DCM2_copy_geometry` (a split child) gives the result of its original, thus
+    /// the copy of an application circle asks the frustum. Else `DCM2_frustum_wrapper::circle_allow_zero_radius`
+    /// (0x55d2a0) asks the frustum function (frustum slot 136) with the application pointer (+40), because the
+    /// geometry has no PGM pointer (+48). A null application pointer gives 2 with no call. The answer 2
     /// (`DCM_ALLOW_ZERO_RADIUS_DEFAULT`) gives option 10050, and else the result is `true` for the answer 0
     /// (`DCM_ALLOW_ZERO_RADIUS_ON`).
+    ///
+    /// Measured with `gdb` in the generated COMSOL model 12015: the parent record of a circle and its split children
+    /// in `post_iteration_check` (0x75d8a0) is a split child with the vtable 0xDAA5F8 (slot 6 is
+    /// `DCM2_copy_geometry::internal`, 0x5b06f0, and the slots 10 and 11 are the base `app_frustum_pointer`, 0x2741f0,
+    /// and `pgm_frustum_pointer`, 0x274200), +32 = 0, and the application pointer of the circle. The original then
+    /// asks the frustum.
     #[must_use]
     pub fn allow_zero_radius(&self, g: Id<GNode>) -> bool {
         let geometry = self.geometry(g);
-        if geometry.internal {
+        if self.geometry_internal(g) || geometry.app == dcm_types::AppPtr::NULL {
             return self.globals.options.flag(ALLOW_ZERO_RADIUS);
         }
         match self.app.circle_allow_zero_radius(geometry.app).0 {
