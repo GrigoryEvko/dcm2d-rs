@@ -525,11 +525,18 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_idim_sys_manager::partition_nodes(group, k, split)` (0x6ab700): each node of the group gets the number
-    /// `k` (+48). With `split`, the g output stack goes from the top (the last found node first), and each split node
-    /// with a relation to a node of a different number gets a part child (module `part_child`). O(group).
+    /// `k` (+48). With `split`, each split node of the g stack, in the order of the walk of the fill (the first node
+    /// that the fill took from its stack first), with a relation to a node of a different number gets a part child
+    /// (module `part_child`). O(group).
     ///
     /// The scenario `k3b_shared_fixed_line` measures the result: the refresh of `re_evaluate` reads the line, the point
     /// 3, and dv(11) in P1, then only the point 2 and dv(10) in P2.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 89 (size 30), the second `partition()`: the fill of the first
+    /// group tests the fixed nodes 1, 3, and 2 in this order (`possible_partition_split_node`, 0x603a50), and the
+    /// split loop tests them in the same order. The between-fixed bonds join the lines 2 and 3, thus the order
+    /// matters: the line 3 keeps its number because the line 2 still has the number of the group, and then only the
+    /// line 2 gets a part child.
     fn partition_nodes(&mut self, group: &Group, k: i32, split: bool) {
         for &g in &group.g {
             self.g_nodes[g].number = k;
@@ -546,7 +553,7 @@ impl<F: Application> System<F> {
         if !split {
             return;
         }
-        for &g in group.g.iter().rev() {
+        for &g in &group.g {
             if self.is_split_node(g) {
                 self.split_shared_node(g, k);
             }
