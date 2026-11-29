@@ -268,6 +268,45 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The part of `DCM2_last_chance_subdiag::init_numerics()` (slot 0, 0x677a50) after `DCM2_subdiagram::init_numerics`
+    /// ([`Self::init_numerics`] calls it for a last chance). O(n·m) in the members and the v records.
+    ///
+    /// The v records of `s` get a flag. For each member from the record 0, slot 124 (`numerical_g_node`) of the
+    /// computing object (+304) gives a node only for a numeric node (the base 0x2772d0 gives null). Each numeric node
+    /// is read one time. If each v record of its subdiagram (slot 125, `get_subdiagram`) has the flag, each one gives
+    /// its row statuses to the record of `s` of the same node (`DCM2_numeric_v::set_nv_status`, 0x74e600, on the
+    /// record of slot 103 of the v node, which is the last record of the node: the record of `s`).
+    ///
+    /// `set_nv_status` with a source that has rows: the record gets the number of rows of the source and its
+    /// statuses. A source with no row changes nothing.
+    pub(crate) fn lc_numeric_statuses(&self, s: &mut super::super::subdiagram::Subdiagram) {
+        let mut seen = Vec::new();
+        for i in 0..s.g.len() {
+            let Some(c) = self.g_nodes[s.g[i].node].computing_object else {
+                continue;
+            };
+            let Some(sub) = self.g_nodes[c].subdiagram.as_deref() else {
+                continue;
+            };
+            if seen.contains(&c) {
+                continue;
+            }
+            seen.push(c);
+            let flagged = |v: VNode| s.v.iter().any(|r| r.node == v);
+            if sub.v.is_empty() || !sub.v.iter().all(|r| flagged(r.node)) {
+                continue;
+            }
+            for source in &sub.v {
+                if source.statuses.is_empty() {
+                    continue;
+                }
+                if let Some(target) = s.v.iter_mut().rev().find(|r| r.node == source.node) {
+                    target.statuses.clone_from(&source.statuses);
+                }
+            }
+        }
+    }
+
     /// `DCM2_subdiagram::set_minimized()` (0xaa9230): +356 is `true` if the d node of a v record (slot 3, then slot
     /// 65) is a minimum (slot 122, `is_a_minimum`). O(m).
     fn lc_set_minimized(&self, lc: &mut LastChance) {
