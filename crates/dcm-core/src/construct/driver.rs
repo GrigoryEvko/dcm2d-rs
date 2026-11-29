@@ -58,7 +58,7 @@ impl GeometrySolver<'_> {
                     if self.bonds[..3].iter().all(|b| b.to_centre) {
                         TStatus::Failed
                     } else {
-                        not_ported("variable_circle_compute_from_three", 0x59_02a0, "G.7")
+                        self.variable_circle_compute_from_three(&mut t)
                     }
                 }
                 Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),
@@ -129,7 +129,7 @@ impl GeometrySolver<'_> {
                     if self.bonds[..3].iter().all(|b| b.to_centre) {
                         TStatus::Failed
                     } else {
-                        not_ported("variable_circle_compute_from_three", 0x59_02a0, "G.7")
+                        self.variable_circle_compute_from_three(t)
                     }
                 }
                 Some(GeometryKind::ELLIPSE) => not_ported("ellipse_compute_from_three", 0x58_f690, "B.3"),

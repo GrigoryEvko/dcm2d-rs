@@ -666,12 +666,16 @@ fn a_variable_circle_with_a_failed_measure_needs_the_root_flips() {
 }
 
 #[test]
-#[should_panic(expected = "DCM2_rigid_set_g_g_compute of DCM2_variable_circle_set_g_g_compute (0x2fce50)")]
-fn the_compute_of_a_variable_circle_with_two_bonds_to_the_centre_stops() {
-    // The circle has no identity class, thus the two bonds hold the centre (+129).
+fn the_compute_of_a_variable_circle_with_two_bonds_to_the_centre_is_rigid() {
+    // The circle has no identity class, thus the two bonds hold the centre (+129): the compute is
+    // `DCM2_rigid_set_g_g_compute(h1, h2, root, prop, false, T)`.
     let (mut s, c, h1, h2) = variable_circle(1);
-    let b = !s.a_variable_circle(c);
-    s.g_g_g_compute(h1, h2, false, b);
+    let (mut t1, mut t2) = (Transform2d::IDENTITY, Transform2d::IDENTITY);
+    let r1 = s.variable_circle_set_g_g_compute(c, h1, h2, 0, false, &mut t1);
+    let (mut s, _, h1, h2) = variable_circle(1);
+    let r2 = s.rigid_set_g_g_compute(h1, h2, 0, false, false, &mut t2);
+    assert_eq!(r1, r2);
+    assert_eq!(format!("{t1:?}"), format!("{t2:?}"));
 }
 
 #[test]

@@ -472,7 +472,8 @@ impl<F: Application> System<F> {
             [h1, h2] => self.set_g_g_compute(set_type, h1, h2, root, prop, kind_2, variable, t),
             [h1, h2, h3] => {
                 if set_type == 2 {
-                    not_in_slice("DCM2_variable_circle_set_g_g_g_compute", 0x2f_bad0, "G.7");
+                    let g = variable.expect("a set of the type 2 has a variable circle (+552)");
+                    return self.variable_circle_set_g_g_g_compute(g, [h1, h2, h3], root, prop, t);
                 }
                 if self.geometry(self.bonds[h1].g_node).kind != GeometryKind::POINT {
                     return TStatus::Failed;
