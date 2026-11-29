@@ -39,6 +39,7 @@
 //! `exit_function` changes nothing. The flag of `resolve_more` marks a node only with the manager globals byte +251
 //! (`resolve_level`, 0x637bb0), which is 0. Thus the flag test of `g_hit` does not change the search.
 
+mod possible;
 mod walk;
 
 use std::collections::BTreeSet;
@@ -152,10 +153,13 @@ struct Search {
     affine_angles: [Option<Id<DNode>>; 2],
     /// The qword +104 of the scalable search: the last r node with rows that the search counted
     last_r: Option<Id<RNode>>,
-    /// The nodes of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, a `DCM2_invalid_graph_g_hitter` of its
-    /// flagged nodes): the exit of one of them makes the search not valid. `DCM2_scalable` gives the null g hitter,
-    /// thus no node.
+    /// The flagged nodes (+1104) of the g hitter (+80) of `DCM2_scale_or_affine` (0x95a4d0, a
+    /// `DCM2_invalid_graph_g_hitter`): a hit of one of them makes the search not valid. `DCM2_scalable` gives the null
+    /// g hitter, thus no node.
     invalid: BTreeSet<Id<GNode>>,
+    /// The nodes that `register_ghit` (0x26ac50) of the g hitter keeps (its flagged nodes +8). `on_exit` (0x26acb0)
+    /// moves them into [`Self::invalid`] at each exit of a search that is not valid.
+    registered: Vec<Id<GNode>>,
     /// The byte +89 (+81): the search has a `DCM2_invalid_graph_g_hitter`, thus `abort` (slot 21) gives `true` when
     /// the search is not valid. `DCM2_scale_or_affine` gives such a g hitter to each search, and `DCM2_scalable` gives
     /// none.
@@ -177,6 +181,7 @@ impl Search {
             affine_angles: [None; 2],
             last_r: None,
             invalid: BTreeSet::new(),
+            registered: Vec::new(),
             abort: false,
         }
     }
@@ -345,7 +350,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (task K.5), for `perform` and `possible` (task N.3), and where the hits panic.
+    /// In the localised modes 4 and 5 (task K.5), for `perform` (the constructors of `DCM2_d_scalable_g_node`,
+    /// `DCM2_r_scalable_g_node`, and `DCM2_affine_g_node`, task N.3), and where the hits and `possible` panic.
     pub fn scalable(&mut self, p: Id<Partition>) -> bool {
         let unresolved = self.partitions[p].unresolved;
         let nodes = nodes_of(&self.g_nodes, &self.g_lists, unresolved);
@@ -365,20 +371,57 @@ impl<F: Application> System<F> {
                 }
                 let mut search = Search::new(kind, false);
                 self.search_walk(g, &mut search, &mut flags);
-                let perform = match kind {
-                    SearchKind::Scalable => self.search_progress(&search),
-                    SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
-                };
-                if perform {
-                    not_in_slice(
-                        "possible and perform of the searches of DCM2_scalable",
-                        0x95_b740,
-                        "N.3",
-                    );
+                match kind {
+                    SearchKind::Scalable if self.search_progress(&search) => Self::scalable_perform(&search),
+                    SearchKind::Affine if search.affine_candidate() && self.affine_possible(&search) => {
+                        Self::affine_perform()
+                    }
+                    _ => {}
                 }
             }
         }
         false
+    }
+
+    /// `DCM2_scalable_search::perform(g, a2, a3, a4)` (0x95b360) after a `progress` of 1. O(1).
+    ///
+    /// With one counted d node (+112 is 1), the first step makes a `DCM2_d_scalable_g_node` (0x238 bytes) of the d
+    /// node +96. Else it makes a `DCM2_r_scalable_g_node` (0x230 bytes) of the r node +104. Measured with `gdb` in
+    /// `gen_246_30`: `DCM2_scalable` (from `subdiagram_decomposition`) calls `perform` after a valid search with
+    /// one counted d node.
+    ///
+    /// # Panics
+    ///
+    /// Always: the port has no scalable g node (task N.3).
+    fn scalable_perform(search: &Search) -> ! {
+        if search.d_count == 1 {
+            not_in_slice(
+                "the constructor of DCM2_d_scalable_g_node in DCM2_scalable_search::perform",
+                0x36_0940,
+                "N.3",
+            )
+        }
+        not_in_slice(
+            "the constructor of DCM2_r_scalable_g_node in DCM2_scalable_search::perform",
+            0x36_0760,
+            "N.3",
+        )
+    }
+
+    /// `DCM2_affine_search::perform(a2, a3, a4, gd, mg)` (0x95b510) after a `possible` that is not −1. O(1).
+    ///
+    /// The function calls `possible` again (it reads only the search). With a result that is not −1, the first step
+    /// that changes the system makes a `DCM2_affine_g_node` (0x240 bytes, constructor 0x35ff20) of the records.
+    ///
+    /// # Panics
+    ///
+    /// Always: the port has no affine g node (task N.3).
+    fn affine_perform() -> ! {
+        not_in_slice(
+            "the constructor of DCM2_affine_g_node in DCM2_affine_search::perform",
+            0x35_ff20,
+            "N.3",
+        )
     }
 
     /// The searches of `DCM2_scale_or_affine(a1, a2, a3, a4, a5, a6)` (0x95a4d0), which `verify` of a split marker
@@ -389,12 +432,15 @@ impl<F: Application> System<F> {
     ///    found. A node of a5 makes a search not valid (the flag g hitter). `progress` decides.
     /// 2. The flags go. With a5, each node of the four walks that is not a system node (slot 5 `a_g_node`, slot 55
     ///    `system(false)`) goes into a5.
-    /// 3. The same with an affine search and a6. The counts of [`Search::affine_candidate`] decide.
+    /// 3. The same with an affine search and a6. The counts of [`Search::affine_candidate`] and `possible` decide.
+    ///
+    /// A success stops the searches, and the result is `true` with no other change (the decompiled lines 231 and
+    /// 485). Measured with `gdb` in `gen_1334_30` (step 53): the scalable search from the first start of the fifth
+    /// call (a5 null) gives `progress` 1.
     ///
     /// # Panics
     ///
-    /// In the localised modes 4 and 5 (option 1038300, task K.5), for a success (`possible`, task N.3), and where the
-    /// hits panic.
+    /// In the localised modes 4 and 5 (option 1038300, task K.5), and where the hits and `possible` panic.
     pub(crate) fn scale_or_affine_searches(
         &self,
         starts: &[Id<GNode>],
@@ -409,7 +455,9 @@ impl<F: Application> System<F> {
                     "DCM2_scale_or_affine (0x95a4d0) in a localised mode comes with task K.5"
                 );
             }
-            let invalid: BTreeSet<Id<GNode>> = sets
+            // The local flagged nodes v112 of the phase: a copy of a5 (a6). The g hitter of each search adds the nodes
+            // that it registers when the search is not valid.
+            let mut invalid: BTreeSet<Id<GNode>> = sets
                 .as_ref()
                 .map(|s| s[k].iter().copied().collect())
                 .unwrap_or_default();
@@ -419,15 +467,17 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let mut search = Search::new(kind, false);
-                search.invalid.clone_from(&invalid);
+                search.invalid = std::mem::take(&mut invalid);
                 search.abort = true;
                 self.search_walk(g, &mut search, &mut flags);
+                invalid = std::mem::take(&mut search.invalid);
                 let found = match kind {
                     SearchKind::Scalable => self.search_progress(&search),
                     SearchKind::Affine => search.affine_candidate() && self.affine_possible(&search),
                 };
+                // `LABEL_99` and `LABEL_100`: a success releases the flags and gives 1. The sets do not change.
                 if found {
-                    not_in_slice("a success of DCM2_scale_or_affine", 0x95_a4d0, "N.3");
+                    return true;
                 }
             }
             // The visit list of each walk goes onto the stack from its last visit, and the loop reads the stack from
@@ -446,13 +496,21 @@ impl<F: Application> System<F> {
     /// `g_hit` of the two searches: `DCM2_scalable_search::g_hit` (0x26e130) and `DCM2_affine_search::g_hit`
     /// (0x26e220). The result is always `true`. O(1).
     ///
-    /// A node that is not valid for the search makes the search not valid. A valid node of a valid search adds its
-    /// freedoms only with the byte +40 (+32), which is clear in the slice.
+    /// 1. `register_ghit` (slot 3) and `hit_invalid_piece_of_graph` (slot 2) of the g hitter: a node of a5 (a6) of
+    ///    `DCM2_scale_or_affine` makes the search not valid.
+    /// 2. A node that is not valid for the search makes the search not valid. A valid node of a valid search adds
+    ///    its freedoms only with the byte +40 (+32), which is clear in the slice.
+    ///
+    /// Measured with `gdb` in `gen_9703_30`: the affine search of `DCM2_scale_or_affine` from a node of a6 records no
+    /// d node, thus the test of the g hitter comes before the bonds of the node.
     ///
     /// # Panics
     ///
     /// For a valid node of a valid search with the byte +40 (the localised modes, task K.5).
     fn search_g_hit(&self, g: Id<GNode>, search: &mut Search) {
+        if search.invalid.contains(&g) {
+            search.valid = false;
+        }
         let valid = match search.kind {
             SearchKind::Scalable => self.valid_scalable_subdiagram(g),
             SearchKind::Affine => self.valid_affine_subdiagram(g),
@@ -891,31 +949,6 @@ impl<F: Application> System<F> {
         jbe(self.globals.resolutions.linear, self.r_solved_value(r).abs())
     }
 
-    /// `DCM2_affine_search::possible(a1)` (0x959530) after [`Search::affine_candidate`]: the result is not -1. The
-    /// walk over the recorded d nodes (+88, the count +128) gives -1 at a d node that `DCM2_d_node::scalable`
-    /// (0x4083c0) refuses in its first two tests: a d node that is scale invariant or of the type 43. O(1).
-    ///
-    /// Measured in `c8_rectangle` (step 85): the affine search from a split child records two renormalised d nodes
-    /// of the type 43 (the counts 2, 1, and 0), and `possible` gives -1.
-    ///
-    /// # Panics
-    ///
-    /// If the first recorded d node passes the two tests, or if no d node is recorded (the identity class test, slot
-    /// 249, and the rest of `possible`, task N.3).
-    fn affine_possible(&self, search: &Search) -> bool {
-        let count = usize::try_from(search.affine_counts[0]).unwrap_or(0);
-        if let Some(&d) = search.affine_records.iter().take(count).flatten().next()
-            && (self.d_scale_invariant(d) || self.d_nodes[d].kind.0 == TYPE_43)
-        {
-            return false;
-        }
-        not_in_slice(
-            "DCM2_affine_search::possible with a scalable first record",
-            0x95_9530,
-            "N.3",
-        )
-    }
-
     /// `true` if an equal size has the byte +548 (`zero_value`, [`super::equal_distance::EqualSize::zero`]). O(n) in
     /// the g nodes.
     fn zero_valued_equal_size(&self) -> bool {
@@ -1266,9 +1299,9 @@ mod tests {
         let mut affine = Search::new(SearchKind::Affine, false);
         (affine.affine_counts, affine.affine_records) = ([2, 1, 0], [Some(distance), Some(distance), None]);
         assert!(affine.affine_candidate());
-        let stop =
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.affine_possible(&affine))).expect_err("a panic");
-        assert!(stop.downcast_ref::<String>().is_some_and(|t| t.contains("0x959530")));
+        // The first angle record is null, thus the key is 1 + 4·1 = 5 (two records of a point and a line). The line
+        // 1 of the two records has no parallel class: `possible` gives the key.
+        assert!(s.affine_possible(&affine));
         // The type 43 is not scalable: the progress is false, and `possible` gives -1.
         s.d_nodes[distance].kind.0 = super::TYPE_43;
         assert!(!s.search_progress(&search));

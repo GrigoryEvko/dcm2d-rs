@@ -129,8 +129,11 @@ impl<F: Application> System<F> {
     /// 2. The flag, and `g_hit` ([`Self::search_g_hit`]), which always gives `true`.
     /// 3. `all_con_hn` ([`Self::search_all_con_hn`]), `all_con_hr` ([`Self::search_all_con_hr`]), and the cf list
     ///    ([`Self::search_cf_list`]).
-    /// 4. `exit_function`: the g hitter of a search of `DCM2_scale_or_affine` makes the search not valid if `g` has the
-    ///    flag of a5 (a6). The null g hitter of `DCM2_scalable` does nothing.
+    /// 4. `exit_function`, also after step 1: the g hitter of a search of `DCM2_scale_or_affine` registers `g`, and
+    ///    makes the search not valid if `g` is one of its flagged nodes (a5 or a6, and the nodes of the searches before
+    ///    in the same phase). If the search is not valid, `on_exit` moves the registered nodes into the flagged nodes.
+    ///    The null g hitter of `DCM2_scalable` does nothing. Measured with `gdb` in `gen_9703_30`: the affine search
+    ///    of the fourth start, which the walk of the second start reached after its abort, records no d node.
     ///
     /// A star g node (the type 15) has the node data walk of a geometry: the star classes keep the base `parent` (slot
     /// 48, 0x269a90) and `position_only_partner` (slot 59, 0x5e53b0), which read the split data (+112, null in the
@@ -163,9 +166,17 @@ impl<F: Application> System<F> {
             self.search_all_con_hr(g, search, next);
             self.search_cf_list(g, next);
         }
-        // `hit_invalid_piece_of_graph` (slot 2) of the g hitter in `exit_function`.
-        if search.invalid.contains(&g) {
-            search.valid = false;
+        // `exit_function` (0x26d860, 0x26d810) with a `DCM2_invalid_graph_g_hitter`: `register_ghit`, then
+        // `hit_invalid_piece_of_graph`, and `on_exit` if the search is not valid.
+        if search.abort {
+            search.registered.push(g);
+            if search.invalid.contains(&g) {
+                search.valid = false;
+            }
+            if !search.valid {
+                let registered = std::mem::take(&mut search.registered);
+                search.invalid.extend(registered);
+            }
         }
     }
 
