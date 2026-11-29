@@ -1115,8 +1115,10 @@ impl<F: Application> System<F> {
     ///
     /// 1. `mark_unresolvable_equal_distances` (0x4653e0) again: refer to
     ///    [`Self::mark_unresolvable_equal_distances`].
-    /// 2. `unify_statuses_after_preprocessing` (0x6336a0, line 2290), which is not an equal size step: refer to
-    ///    [`Self::unify_statuses_after_preprocessing`]. The steps of the lines 2278 thru 2289 are not read.
+    /// 2. `mark_not_resolvable_parallelograms` (0x85f230, line 2279), which is not an equal size step: refer to
+    ///    [`Self::mark_not_resolvable_parallelograms`]. Then `unify_statuses_after_preprocessing` (0x6336a0, line
+    ///    2290): refer to [`Self::unify_statuses_after_preprocessing`]. The other steps of the lines 2278 thru 2289
+    ///    are not read.
     /// 3. `DCM2_constraint_loop_list::tidy_equal_distances` (0x31a1b0): for each loop of the type 8 (an equal
     ///    distance loop), it erases the other loops of its d nodes if all their loops have the type 7 or 8. The port
     ///    keeps only the equal distance loops, and each internal distance is in one loop, thus nothing changes.
@@ -1126,6 +1128,7 @@ impl<F: Application> System<F> {
     /// (measured with `gdb` at 0x6402fa in `empty_unknown_list`: each level, the code +288, and the sequence).
     pub fn equal_sizes_at_prune_end(&mut self, p: Id<Partition>) {
         self.mark_unresolvable_equal_distances(p);
+        self.mark_not_resolvable_parallelograms(p);
         self.unify_statuses_after_preprocessing(p);
         for g in self.equal_sizes_of(p) {
             self.mark_zero_valued_equal_size(g);
