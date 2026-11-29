@@ -767,8 +767,9 @@ impl<F: Application> System<F> {
     ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and with no t
     ///   nodes, the head of the bond list of the star becomes passive while it is active.
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
-    ///   (0x942b30) is slot 29 with the status. `numerical_passify_all_active` (0x93e130) changes nothing if the g
-    ///   node of the bond is a member, and the r node has no variable.
+    ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
+    ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
+    ///   node) changes nothing if the g node of the bond is a member, and the r node has no variable.
     ///
     /// # Panics
     ///
@@ -807,8 +808,12 @@ impl<F: Application> System<F> {
                 true
             }
             VNode::R(n) => {
-                let k = crate::system::edit::status_slot(self.globals.apply_state.0);
-                self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
+                if self.r_renormalised(n) {
+                    self.renormalise_numerical_resolve(n, crate::system::resolve::RESOLVED, s);
+                } else {
+                    let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+                    self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
+                }
                 assert!(
                     member(self.r_nodes[n].g_node),
                     "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
@@ -828,7 +833,9 @@ impl<F: Application> System<F> {
     ///   `resolve_common`. Each bond of the star, from the head and with the passive bonds, gives the g node of its
     ///   other bond (+64) to slot 177 (`move_now_resolvable_to_unknown_list`) if that node is not a member.
     /// - An r node with no variable: slot 101 (0x93e8a0) calls slot 63 (`move_dependent`, 0x93dd50), which changes
-    ///   nothing. Slot 102 (0x93e920) changes nothing for a g node that is a member.
+    ///   nothing. Slot 101 of a renormalise r node is its slot 63 (0x943610, [`Self::r_move_dependent`]), measured
+    ///   with `gdb` in the vtable 0xe0fff8. Slot 102 (0x93e920, of the two classes) changes nothing for a g node that
+    ///   is a member.
     ///
     /// # Panics
     ///
@@ -865,6 +872,8 @@ impl<F: Application> System<F> {
                 true
             }
             VNode::R(n) => {
+                // Slot 101 of a renormalise r node is its `move_dependent` (0x943610).
+                self.r_move_dependent(p, n, unknown);
                 assert!(
                     member(self.r_nodes[n].g_node),
                     "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
