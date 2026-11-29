@@ -291,7 +291,7 @@ impl<F: Application> System<F> {
     /// if `an_angular_geometry(false)` (0x5913e0) of the g node of the first bond is `true` and the component of the
     /// star (+552) is 2 (the angle only). Each other d node has the base function ([`Self::d_angle`], 0x3fe120), also
     /// the star d node of a midpoint star (its vtable 0xdf3be0 does not override slot 204).
-    pub(super) fn slot_204_angle(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn slot_204_angle(&self, d: Id<DNode>) -> bool {
         match self.rigid_star_data_of_d(d) {
             Some(rigid) => {
                 let first = self.bonds[self.d_nodes[d].bonds[0]].g_node;
@@ -999,8 +999,9 @@ impl<F: Application> System<F> {
             }
             return self.within(g, u, with_stack);
         }
-        // `pos_only_allowed` (0x42dde0) is true: +328 is null in the slice.
-        if u.ac > u.ang && u.pos == u.d {
+        // `pos_only_allowed` (0x42dde0): `unfix_line_rotate` (0xb41140) clears it for a line with an angle to a fixed
+        // node. A false goes to LABEL_99, the test below.
+        if u.ac > u.ang && u.pos == u.d && self.pos_only_allowed(g) {
             return if self.coupled_constraints(u) {
                 self.locally_resolvable(g, u)
             } else {

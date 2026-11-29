@@ -62,8 +62,9 @@ fn not_ported(function: &str, address: u32) -> ! {
 /// The data of a walk: `DCM2_two_point_data` (constructor 0x26e640) or `DCM2_one_point_data` (constructor 0x26e590).
 /// The two classes have the same hits with the fields at different offsets.
 ///
-/// The constructors also take the byte +33 (`am_i_translation_only` with the propagation clear). The measured paths
-/// give the byte 0.
+/// The constructors also take the byte +33 and the vector +40: with the propagation clear (the argument `!a1`),
+/// `DCM2_transform_2d::am_i_translation_only(E, &v)` (0xb1a480) of T with the relative resolution E (manager globals
+/// +104) gives the byte, and v is the translation of T. Else the byte and v are 0.
 #[derive(Clone, Copy, Debug)]
 struct PointData {
     /// The transform (+72 of the two-point data, +56 of the one-point data)
@@ -76,6 +77,15 @@ struct PointData {
     angles: bool,
     /// The t status (+64 of the two-point data, +72 of the one-point data) that `g_hit` gives to each node
     status: TStatus,
+    /// The translation v (+40) if the byte +33 is set: `d_hit` then does not go through a d node that is
+    /// translation invariant for v
+    translation: Option<Vec2>,
+}
+
+/// The byte +33 and the vector +40 of the constructors of the point data (0x26e590 and 0x26e640): with `test` (the
+/// propagation clear), `am_i_translation_only(E, &v)` of T. O(1).
+fn translation_only(t: &Transform2d, test: bool, relative: f64) -> Option<Vec2> {
+    (test && t.am_i_translation_only(relative)).then(|| Vec2::new(t.tx, t.ty))
 }
 
 impl<F: Application> System<F> {
@@ -127,7 +137,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For two sides that are not split (no scenario measures it), the translation-only test (`a1` clear), the
+    /// For two sides that are not split (no scenario measures it), the
     /// non-algebraic walks, and where [`Self::gm_align`] and the walk panic (task B.5).
     pub fn two_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.markers[&m];
@@ -165,14 +175,12 @@ impl<F: Application> System<F> {
         let (t, aligned) = self.gm_align(a, pa, Some((b, pb)), !angles);
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.linear_accuracy);
         if aligned && !t.am_i_identity(relative, accuracy) {
-            if !a1 {
-                not_ported("am_i_translation_only of DCM2_two_point_data", 0x26_e640);
-            }
             let data = PointData {
                 t,
                 node,
                 angles,
                 status,
+                translation: translation_only(&t, !a1, relative),
             };
             let mut walked = BTreeSet::new();
             if marker.split_a {
@@ -217,7 +225,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the pattern path, the translation-only test (`a1` clear), and where [`Self::gm_align`] and the walk panic
+    /// For the pattern path, and where [`Self::gm_align`] and the walk panic
     /// (task B.5).
     pub fn one_point_position_subdiagram(&mut self, m: Id<GNode>, a1: bool, a2: bool) -> bool {
         let marker = self.split_nodes.one_point_markers[&m];
@@ -243,15 +251,13 @@ impl<F: Application> System<F> {
         }
         let (relative, accuracy) = (self.globals.resolutions.relative, self.globals.incremental_accuracy);
         let identity = t.am_i_identity(relative, accuracy);
-        if !a1 {
-            not_ported("am_i_translation_only of DCM2_one_point_data", 0x26_e590);
-        }
         let angles = self.marker_byte_528(marker.kind);
         let data = PointData {
             t,
             node: None,
             angles,
             status,
+            translation: translation_only(&t, !a1, relative),
         };
         self.point_walk(&data, child, None, &mut BTreeSet::new());
         if !identity && a2 {
@@ -679,7 +685,9 @@ impl<F: Application> System<F> {
     /// 2. With no t node: the types 46 and 66 and a non-rigid bond (0x40b3b0) give `false`.
     /// 3. `propagate_along(d, +32)` ([`Self::split_propagate_along`]) must be `true`, and slot 165 of the d node
     ///    ([`Self::d_positioned`]) must be `false`.
-    /// 4. The byte +33 (translation only) is 0, thus the result is `true`.
+    /// 4. With the byte +33 (translation only), the manager globals byte +19 clear, and the solving mode (+2432) 0,
+    ///    the result is `true` only if the d node is not translation invariant for v
+    ///    ([`Self::d_translation_invariant`]). Else the result is `true`.
     ///
     /// Measured with `gdb` in `x2_comsol_polygon` (step 538): an EQUAL_DISTANCE with two passive bonds gives 0, an
     /// angle with the byte +32 gives 0, and a renormalised d node of a positioned marker gives 0.
@@ -702,7 +710,47 @@ impl<F: Application> System<F> {
         if matches!(self.d_nodes[d].kind.0, 46 | 66) || self.split_non_rigid_bond(d) {
             return false;
         }
-        self.split_propagate_along(d, data.angles) && !self.d_positioned(d)
+        if !self.split_propagate_along(d, data.angles) || self.d_positioned(d) {
+            return false;
+        }
+        // The byte +19 is clear here (the test above).
+        match data.translation {
+            Some(v) if self.partitions[self.partition_of(self.bonds[h].g_node)].mode == 0 => {
+                !self.d_translation_invariant(d, v)
+            }
+            _ => true,
+        }
+    }
+
+    /// `DCM2_d_node::translation_invariant(v)` (0x408550): `true` if a translation by v does not change the
+    /// constraint `d`. O(1).
+    ///
+    /// Only a d node with a line at an end (the g node of the first bond +120, or of its pair) can be invariant. An
+    /// angle (slot 204, `angle(false)`) is invariant. Else d is the direction (slot 52, `line_direction(true, true)`)
+    /// of the line of the second end (or of the first end if the second end is not a line), and the result is
+    /// A > |d × n| (`D3U_vec2::operator*`, the cross product), with n the unit vector of v (`D3U_vec2::normalised`,
+    /// which has the arithmetic of `D3U_normalise`) and A the angular resolution of the d node (+64, +96).
+    ///
+    /// Measured with `gdb` in the CAD models of the seeds 18784, 4218, 4105, 5232, 6269, 11397, and 11234: 81 calls
+    /// for d nodes of the types 0, 2, and 6, and the sequence and the results agree with the port. Each result
+    /// is 0, thus the path of an invariant d node is from reading only.
+    fn d_translation_invariant(&self, d: Id<DNode>, v: Vec2) -> bool {
+        let first = self.d_nodes[d].bonds[0];
+        let pair = self.bonds[first]
+            .pair
+            .expect("a bond of a d node has the other bond (+64)");
+        let (a, b) = (self.bonds[first].g_node, self.bonds[pair].g_node);
+        let line = |g: Id<GNode>| self.geometry(g).kind == GeometryKind::LINE;
+        if !line(a) && !line(b) {
+            return false;
+        }
+        if self.slot_204_angle(d) {
+            return true;
+        }
+        let g = if line(b) { b } else { a };
+        let view = self.bond_globals().view;
+        let direction = self.bond_geometry(g).line_direction(&view, true, true);
+        self.globals.resolutions.angular > direction.cross(v.normalised()).abs()
     }
 
     /// Slot 165 of a d node. `DCM2_renormalise_d_node::positioned` (0x3fe4d0) gives slot 254 of its marker (+328),
