@@ -518,6 +518,45 @@ mod tests {
         }
     }
 
+    /// The restore with the detail 0 moves the circle member onto its copy (`DCM2_gm_make_identical`): the moved
+    /// centre and radius come back, and the slot keeps the composed transform.
+    #[test]
+    fn the_restore_with_the_detail_0_moves_the_member_onto_its_copy() {
+        let (mut s, mut sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let c2 = sub.g[0].node;
+        let view = s.bond_globals().view;
+        let (centre, radius) = {
+            let g = s.bond_geometry(c2);
+            (g.value(&view), g.radius(&view))
+        };
+        let cache = s.state_cache(&sub, false);
+        let mut moved = Transform2d::IDENTITY;
+        moved.tx = 0.5;
+        moved.offset_1 = 0.25;
+        s.gm_transform(c2, &moved);
+        s.restore_state_from_cache(&cache, &mut sub, RESTORE_DETAIL_0);
+        let g = s.bond_geometry(c2);
+        assert!((g.value(&view) - centre).length() < 1.0e-12);
+        assert!((g.radius(&view) - radius).abs() < 1.0e-12);
+    }
+
+    /// `set_transform` in the state 4 writes `T ∘ inverse(slot 1)` into slot 0, thus the read of the state gives T.
+    #[test]
+    fn set_transform_in_the_state_4_composes_with_slot_1() {
+        let (mut s, sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let c2 = sub.g[0].node;
+        s.geometry_mut(c2).slots.slots[1].tx = 0.125;
+        s.globals.apply_state = ApplyState(4);
+        let mut t = Transform2d::IDENTITY;
+        t.tx = 0.5;
+        t.ty = -0.25;
+        s.geometry_set_transform(c2, &t);
+        let r = s.globals.resolutions;
+        let read = s.geometry(c2).slots.read(ApplyState(4), r.angular, r.relative);
+        assert_eq!((read.tx, read.ty), (0.5, -0.25));
+        assert_eq!(s.geometry(c2).slots.slots[0].tx, 0.375);
+    }
+
     /// The help point pass skips the r node record 11, and the value pass keeps it: the type 3 is a dimension. The
     /// three records of the call 2 of `o4_tangent_circles` are the tangent 10, the concentric 15, and the radius 11.
     /// The tangent (type 7) and the concentric (type 2) are not dimensions. The restore gives back the value of the

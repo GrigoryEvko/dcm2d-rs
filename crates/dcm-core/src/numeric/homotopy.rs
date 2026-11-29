@@ -453,6 +453,48 @@ mod tests {
         }
     }
 
+    /// The deform at t = 0.5 gives the dimension `target·t + (1 − t)·start` and the support half of its translation.
+    /// At t = 0 the support gets the identity.
+    #[test]
+    fn the_deform_at_a_half_step() {
+        let (mut s, sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let r11 = sub.v[2].node;
+        let c2 = sub.g[0].node;
+        let mut support = Transform2d::IDENTITY;
+        support.tx = 0.5;
+        support.ty = 0.25;
+        let mut h = Homotopy {
+            supports: vec![(c2, support)],
+            dimensions: vec![(r11, 1.07, 1.1)],
+            t: 0.5,
+            ..empty()
+        };
+        assert!(!h.is_identity());
+        s.deform_homotopy(&h);
+        assert_eq!(
+            s.data(r11).value.to_bits(),
+            (1.07 * 0.5 + (1.0 - 0.5) * 1.1_f64).to_bits()
+        );
+        let k = s.globals.apply_state.slot();
+        let slot = s.geometry(c2).slots.slots[k];
+        assert_eq!((slot.tx, slot.ty, slot.c, slot.s), (0.25, 0.125, 1.0, 0.0));
+        h.t = 0.0;
+        s.deform_homotopy(&h);
+        assert_eq!(s.data(r11).value, 1.1);
+        assert_eq!(s.geometry(c2).slots.slots[k], Transform2d::IDENTITY);
+    }
+
+    /// The r node radius of the circle is satisfied, thus the homotopy has no unsatisfied dimension. A value that
+    /// differs from the measure by more than L gives one.
+    #[test]
+    fn an_unsatisfied_radius_is_a_dimension_of_the_homotopy() {
+        let (mut s, sub, _) = crate::numeric::subdiagram::tests::circle_2_alone();
+        let r11 = sub.v[2].node;
+        assert!(s.homotopy_dimensions(&sub).is_empty());
+        s.data_mut(r11).value = 1.5;
+        assert_eq!(s.homotopy_dimensions(&sub), vec![(r11, 1.5, 1.0)]);
+    }
+
     /// The step after the success at t = 0.5 of the seed 2082 (5 iterations of 40): h = (0.35·(35/39)² + 1)·0.5,
     /// thus t + h > 1 and the next t is 1.
     #[test]
