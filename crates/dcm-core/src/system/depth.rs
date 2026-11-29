@@ -268,7 +268,8 @@ impl<F: Application> System<F> {
             let next = if self.equivalence(dn) { d } else { d + 1 };
             let node = &self.d_nodes[dn];
             if node.kind == ConstraintKind::MIDPOINT {
-                let midpoint = node.extra[1].expect("a MIDPOINT d node has its third point (+320)");
+                // Slot 175 (`DCM2_midpoint_d_node::midpoint`) reads +320, which is `extra[0]` of the port.
+                let midpoint = node.extra[0].expect("a MIDPOINT d node has its third point (+320)");
                 self.set_depth(midpoint, next, Some(origin), rc, level + 1);
                 continue;
             }
