@@ -34,7 +34,7 @@ use crate::model::arena::Id;
 use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::system::directed::DirectedClass;
-use crate::system::nodes::{Bond, DNode, GNode, RadiusBond, VNode};
+use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
 use crate::system::{Partition, System};
 
 /// The node status `UNDER_DEFINED` (13): `d_hit` and the other hits follow a bond to such a node
@@ -69,8 +69,8 @@ const LC_COMPUTING_OBJECT_TYPES: u64 = 0x6CE1;
 pub struct LcStacks {
     /// The g nodes to solve (`v131`)
     pub g: Vec<Id<GNode>>,
-    /// The d nodes that are not renormalised (`v134`, a stack of v nodes)
-    pub v: Vec<Id<DNode>>,
+    /// The v nodes (`v134`): the d nodes that are not renormalised, and the r nodes
+    pub v: Vec<VNode>,
     /// The renormalised d nodes (`v133`)
     pub d: Vec<Id<DNode>>,
     /// The fixed supports (`v132`)
@@ -100,6 +100,8 @@ pub struct LcFlags {
     pub a_d: BTreeSet<Id<DNode>>,
     /// The g nodes with the flag B: the nodes that `g_hit` accepted
     pub b_g: BTreeSet<Id<GNode>>,
+    /// The r nodes with the flag A: the r nodes of the v stack
+    pub a_r: BTreeSet<Id<RNode>>,
 }
 
 impl LcFlags {
@@ -108,8 +110,23 @@ impl LcFlags {
     pub fn of(stacks: &LcStacks) -> Self {
         let mut flags = Self::default();
         flags.a_g.extend(stacks.g.iter().chain(&stacks.fixed));
-        flags.a_d.extend(stacks.v.iter().chain(&stacks.d));
+        for &v in &stacks.v {
+            match v {
+                VNode::D(d) => flags.a_d.insert(d),
+                VNode::R(r) => flags.a_r.insert(r),
+            };
+        }
+        flags.a_d.extend(&stacks.d);
         flags
+    }
+
+    /// `true` if `v` has the flag A. O(log n).
+    #[must_use]
+    pub fn a_v(&self, v: VNode) -> bool {
+        match v {
+            VNode::D(d) => self.a_d.contains(&d),
+            VNode::R(r) => self.a_r.contains(&r),
+        }
     }
 }
 
@@ -419,24 +436,23 @@ impl<F: Application> System<F> {
     /// Measured with `gdb` in the CAD sessions 4420, 3909, 10201, 18560, 2552, and 634 (96 calls): each call has a
     /// `DCM2_r_node` of the type 3 with an active bond, no variable, and no byte +147, and gives 1.
     ///
+    /// Step 4 sets the flag A (+64 of the visitor) with the base `DCM2_node::set_flag` (slot 18, 0x263c20, of each
+    /// r node class), thus the flag has no notify, and pushes onto the stack +48 (`v134`, [`LcStacks::v`]).
+    ///
     /// # Panics
     ///
-    /// For step 4: the v stack of the port holds only d nodes, and `process` and `build` do not read an r node (task
-    /// N.6, part b). Also where [`Self::lc_computing_object_type`] panics.
+    /// Where [`Self::lc_computing_object_type`] panics.
     fn lc_r_hit(&self, w: &mut LcWalk<'_>, h: Id<RadiusBond>) -> bool {
         let bond = &self.radius_bonds[h];
-        if self.r_nodes[bond.r_node].lock.is_some() {
+        let r = bond.r_node;
+        if self.r_nodes[r].lock.is_some() {
             return false;
         }
         if bond.passive && !matches!(self.lc_computing_object_type(bond.g_node), 5 | 6) {
             return false;
         }
-        if w.towards {
-            not_ported(
-                "the push of an r node onto the v stack in DCM2_last_chance_data::r_hit (the byte +147)",
-                0x66_d8a0,
-                "N.6 (part b)",
-            );
+        if w.towards && w.flags.a_r.insert(r) {
+            w.stacks.v.push(VNode::R(r));
         }
         true
     }
@@ -677,7 +693,7 @@ impl<F: Application> System<F> {
             if self.d_directed(d) {
                 w.stacks.d.push(d);
             } else {
-                w.stacks.v.push(d);
+                w.stacks.v.push(VNode::D(d));
             }
             if self.is_a_minimum(d) {
                 not_ported(

@@ -1044,25 +1044,25 @@ impl<F: Application> System<F> {
     /// (0x6cf250). Without `skip`, each free component of each member with no children goes to the bound tests
     /// (`variable_has_minimum` and `variable_has_maximum`). Only the types 2, 3, 7, 8, 9, 11, 13, and 27 have a bound
     /// (`variable_has_minimum`, 0x75cf20, and `variable_has_maximum`, 0x75d750, give 0 for the other types). Thus for
-    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. An ellipse goes to
-    /// `ellipse_radius_bounds`. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
+    /// a point, a line, a pattern star, and a linear pattern, these tests change nothing. A circle and an ellipse go
+    /// to `radius_bounds`. Then, in the two modes, slot 328 of each row runs: a singular tangent row gives
     /// `singular_post_iteration_check` (0x6e30a0), and a parametric row [`Self::parametric_post_iteration_check`].
     ///
     /// # Panics
     ///
-    /// Without `skip`, for a member of a type with a bound other than an ellipse, and for an ellipse radius at its
-    /// bound (`set_fixed(c, 4)` and `removed_components`, task N.3).
+    /// Without `skip`, for a member of a type with a bound other than a circle or an ellipse, and for a radius at its
+    /// bound (`DCM2_invert_circle`, `set_fixed(c, 4)`, and `removed_components`, task N.3).
     #[must_use]
     pub fn post_iteration_check(&self, s: &mut Subdiagram, delta: &[f64], skip: bool, flag: bool) -> bool {
         assert!(
             skip || s
                 .g
                 .iter()
-                .all(|r| !matches!(self.geometry(r.node).kind.0, 2 | 7 | 8 | 9 | 11 | 13 | 27)),
+                .all(|r| !matches!(self.geometry(r.node).kind.0, 7 | 8 | 9 | 11 | 13 | 27)),
             "the variable bounds of post_iteration_check (0x75d8a0) are not in the slice"
         );
         if !skip {
-            self.ellipse_radius_bounds(s);
+            self.radius_bounds(s);
         }
         // Slot 328 of each row, from the head (LABEL_26): a singular tangent row and a parametric row can ask for new
         // residuals.
@@ -1078,23 +1078,28 @@ impl<F: Application> System<F> {
         again
     }
 
-    /// The bound tests of `post_iteration_check` (0x75d8a0) for the ellipse members. O(n) in the members.
+    /// The bound tests of `post_iteration_check` (0x75d8a0) for the circle (type 2) and ellipse members. O(n) in the
+    /// members.
     ///
-    /// The radii (the components 3 and 4) have a minimum with the flag set (`variable_has_minimum`). A free radius
-    /// less than (L + L)·1.1 gets the fixed type 4 (`set_fixed`), and the last chance object of slot 3 records it.
-    /// The other components have no bound.
+    /// For each record with no children (+60), from the record 0, and each free component from 0: the radius of a
+    /// circle (the component 2) and the radii of an ellipse (the components 3 and 4) have a minimum with the flag set
+    /// (`variable_has_minimum`). Thus a circle radius asks `allow_zero_radius` (slot 472) at this point, which can call
+    /// the frustum function `circle_allow_zero_radius`. A free radius less than (L + L)·1.1 goes to
+    /// `DCM2_invert_circle` (a circle with no byte +68), or gets the fixed type 4 (`set_fixed`), and the last chance
+    /// object of slot 3 records it. The other components have no bound, and `variable_has_maximum` gives 0 for the two
+    /// types.
     ///
     /// # Panics
     ///
-    /// For a free ellipse radius less than (L + L)·1.1 (task N.3).
-    fn ellipse_radius_bounds(&self, s: &Subdiagram) {
+    /// For a free radius less than (L + L)·1.1 (task N.3).
+    fn radius_bounds(&self, s: &Subdiagram) {
         let l = self.globals.resolutions.linear;
         let bound = (l + l) * 1.1;
         for r in &s.g {
-            if r.children != 0 || self.geometry(r.node).kind.0 != 3 {
+            if r.children != 0 || !matches!(self.geometry(r.node).kind.0, 2 | 3) {
                 continue;
             }
-            for c in 3..self.n_freedoms(r.node).min(r.fixed.len()) {
+            for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {
                 if r.fixed[c] != 0 {
                     continue;
                 }
@@ -1102,7 +1107,8 @@ impl<F: Application> System<F> {
                     // `comisd` of the bound with the value: the radius is fixed if the bound is more.
                     assert!(
                         branch::jbe(bound, value),
-                        "set_fixed (4) of an ellipse radius in post_iteration_check (0x75d8a0) comes with task N.3"
+                        "DCM2_invert_circle or set_fixed (4) of a radius in post_iteration_check (0x75d8a0) comes with \
+                         task N.3"
                     );
                 }
             }

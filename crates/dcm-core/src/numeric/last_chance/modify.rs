@@ -36,7 +36,7 @@ pub struct LcModify {
     /// The drag mode (+26056)
     pub drag_mode: i32,
     /// The nodes with the flag +19600 (its bits are at +19608): `compute` (0x678490) gives it to the two ends of a
-    /// d node of the type 7 whose circle root changes. The port stops by name at that step, thus the set is empty.
+    /// d node of the type 7 whose circle root changes ([`LastChance::circle_roots`]).
     pub circle_roots: Vec<Id<GNode>>,
 }
 
@@ -48,7 +48,7 @@ impl LcModify {
             root: lc.root,
             members: lc.member_stack.clone(),
             drag_mode: lc.drag_mode,
-            circle_roots: Vec::new(),
+            circle_roots: lc.circle_roots.clone(),
         }
     }
 }
