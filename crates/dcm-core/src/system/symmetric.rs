@@ -38,6 +38,52 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// `DCM2_g_node::make_constraint(g2, SYMMETRIC, list, axis, true, null, true, NOT_SPECIFIED, 3, false)`
+    /// (0x5f0ff0) on `g1`: an internal SYMMETRIC d node of `g1` and `g2` with the axis `axis`, at the head of `list`.
+    /// Return the d node. O(1) plus the star.
+    ///
+    /// 1. `DCM2_symmetric_d_node(null, g1, g2, axis, list, null, false, 3)` (0x40df50): the d node constructor with no
+    ///    dimension and the next creation number ([`Self::construct_plain_d_node`]), the hx node of the axis (+304
+    ///    and +312), null at +320 thru +351 (the star and the equal radii), and the component 3 at +352. The d node is
+    ///    in a system dimension list, thus `DCM2_d_node::system` is true, and the axis does not get the d node as an
+    ///    application d node.
+    /// 2. Slot 39 (`just_constructed`, the base 0x412f50), and dd +72 gets `NOT_SPECIFIED`.
+    /// 3. Slot 51 (`initialise(false, true, false)`, the base 0x414740). Its activate (slot 52, 0x4003a0) calls
+    ///    `prepare_for_resolve` (0x413700), because the d node has no star: refer to
+    ///    [`Self::prepare_symmetric_for_resolve`].
+    /// 4. The flag word +296 has no bit 0, thus no `prune_identity_class`. The alignment is `NOT_SPECIFIED`, thus no
+    ///    `DCM2_pp_alignment_handler::add_constraint`.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::prepare_symmetric_for_resolve`].
+    pub(crate) fn make_symmetric_constraint(
+        &mut self,
+        g1: Id<GNode>,
+        g2: Id<GNode>,
+        axis: Id<GNode>,
+        list: Id<crate::model::list::NodeList<DNode>>,
+    ) -> Id<DNode> {
+        let d = self.construct_plain_d_node(g1, g2, ConstraintKind::SYMMETRIC, list);
+        self.d_nodes[d].extra[0] = Some(axis);
+        self.just_constructed(d);
+        self.initialise_d_node_with(d, Some(false));
+        d
+    }
+
+    /// `DCM2_symmetric_d_node::erase_equal_radii()` (0x40e330): slot 21 (`erase`) of the internal equal radius d
+    /// nodes at +328 and then +336, and null into the two fields. O(b) in the bonds of the two circles.
+    ///
+    /// The d nodes are in the system dimension list, thus the erase is [`Self::erase_between_fixed`].
+    pub(crate) fn erase_symmetric_equal_radii(&mut self, d: Id<DNode>) {
+        let Some(radii) = self.symmetric_equal_radii.remove(&d) else {
+            return;
+        };
+        for radius in radii.into_iter().flatten() {
+            self.erase_between_fixed(radius);
+        }
+    }
+
     /// `DCM2_symmetric_d_node::set_root_number(ref)` (slot 60, 0x401a30). O(1).
     ///
     /// 1. `DCM2_temp_view_model_mode(g2, globals, 0, ref == 0)` (0xb848b0): with the reference 0, the mode 0 sets

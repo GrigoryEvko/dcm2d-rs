@@ -449,7 +449,8 @@ impl<'a> GeometrySolver<'a> {
     /// | 5, 65 | (0, 5), (5, 0) | −1 if the class-5 bond is not an angle, else `DCM2_r_1gp_1d(class 5, other)` |
     /// | 18, 66 | (1, 5), (5, 1) | −1 if the class-5 bond is an angle, else `DCM2_r_1gp_1a`, which gives 0 |
     /// | 20, 92, 58, 82 | (1, 7), (7, 1), (4, 6), (6, 4) | `DCM2_r_1rte_1a` and `DCM2_r_1np_1c`, which give 0 |
-    /// | 2, 26, 6, 78, 19, 79, 84 | the other rows | the root functions of task B.4, after the guards of the notes |
+    /// | 2, 26 | (0, 2), (2, 0) | −1 for a midpoint star end. Else a class-2 bond that is not an angle with +121: `DCM2_r_1ds_1d` (task B.4). Else [`super::symmetry_star::r_1as_1d`] with the class-2 bond first |
+    /// | 6, 78, 19, 79, 84 | the other rows | the root functions of task B.4, after the guards of the notes |
     /// | other | | −1 |
     ///
     /// The root functions of the rows 28, 29, 41, and 42 are trivial. Thus this port gives their results.
@@ -478,10 +479,11 @@ impl<'a> GeometrySolver<'a> {
             13 => r_1d_1a(bb, ba, flag),
             2 if ba.kind_before_midpoint == midstar_end => -1,
             2 if !bb.angle() && bb.distance_part => not_ported("DCM2_r_1ds_1d", 0xb2_b6d0, "B.4"),
-            2 => not_ported("DCM2_r_1as_1d", 0xb2_b9a0, "B.4"),
+            // `DCM2_r_1as_1d` gets a null flag (the decompiled lines 52 and 99).
+            2 => super::symmetry_star::r_1as_1d(bb, ba),
             26 if bb.kind_before_midpoint == midstar_end => -1,
             26 if !ba.angle() && ba.distance_part => not_ported("DCM2_r_1ds_1d", 0xb2_b6d0, "B.4"),
-            26 => not_ported("DCM2_r_1as_1d", 0xb2_b9a0, "B.4"),
+            26 => super::symmetry_star::r_1as_1d(ba, bb),
             3 => {
                 if bb.angle() {
                     0
@@ -563,7 +565,10 @@ impl<'a> GeometrySolver<'a> {
     /// | 19, 79 | 0 if the class-6 bond is an angle, else `DCM2_t_1np_1a` (task B.4) |
     /// | 70 | 0 unless the angle and distance bytes pair, else `DCM2_t_1ap_1cp` (task B.4) |
     /// | 9, 117 | `DCM2_t_1d_1mind` (0xb245a0) with the distance first ([`t_1d_1mind`]) |
-    /// | 2, 26, 5, 65, 6, 78, 7, 91, 15, 27, 16, 40, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
+    /// | 2, 26 | a class-2 bond that is not an angle with +121: `DCM2_t_1ds_1d` (task B.4). Else [`super::symmetry_star::t_1as_1d`] with the class-2 bond first |
+    /// | 15, 27 | [`super::symmetry_star::t_1s_1a`] with the class-2 bond first |
+    /// | 16, 40 | [`super::symmetry_star::t_1x_1a`] with the class-3 bond first |
+    /// | 5, 65, 6, 78, 7, 91, 20, 92, 58, 82, 84, 112 | the constructions of task B.4 |
     /// | other | 0 |
     ///
     /// Pitfall: the root table and this table are different. For example, the rows 9 and 117 construct with
@@ -590,7 +595,10 @@ impl<'a> GeometrySolver<'a> {
             }
             1 => t_1d_1a(ba, bb, t, centre),
             13 => t_1d_1a(bb, ba, t, centre),
-            2 | 26 => not_ported("DCM2_t_1ds_1d or DCM2_t_1as_1d", 0xb2_b800, "B.4"),
+            2 if !bb.angle() && bb.distance_part => not_ported("DCM2_t_1ds_1d", 0xb2_b800, "B.4"),
+            2 => super::symmetry_star::t_1as_1d(bb, ba, root, t),
+            26 if !ba.angle() && ba.distance_part => not_ported("DCM2_t_1ds_1d", 0xb2_b800, "B.4"),
+            26 => super::symmetry_star::t_1as_1d(ba, bb, root, t),
             3 if !bb.angle() => TStatus::Failed,
             39 if !ba.angle() => TStatus::Failed,
             3 | 39 => not_ported("DCM2_t_1ax_1d", 0xb2_cc70, "B.4"),
@@ -599,8 +607,10 @@ impl<'a> GeometrySolver<'a> {
             7 | 91 => not_ported("DCM2_t_1rte_1d", 0x94_9ac0, "B.4"),
             9 => t_1d_1mind(ba, bb, t),
             117 => t_1d_1mind(bb, ba, t),
-            15 | 27 => not_ported("DCM2_t_1s_1a", 0xb2_be00, "B.4"),
-            16 | 40 => not_ported("DCM2_t_1x_1a", 0xb2_ce70, "B.4"),
+            15 => super::symmetry_star::t_1s_1a(bb, ba, t),
+            27 => super::symmetry_star::t_1s_1a(ba, bb, t),
+            16 => super::symmetry_star::t_1x_1a(bb, ba, t),
+            40 => super::symmetry_star::t_1x_1a(ba, bb, t),
             18 | 19 if bb.angle() => TStatus::Failed,
             66 | 79 if ba.angle() => TStatus::Failed,
             18 => super::pattern_star::t_1gp_1a(bb, ba, t),

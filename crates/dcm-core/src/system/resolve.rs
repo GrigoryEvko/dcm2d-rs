@@ -1162,7 +1162,7 @@ impl<F: Application> System<F> {
             return 1;
         }
         let line = GeometryKind::LINE;
-        if self.geometry(g).kind == line && self.geometry(e1.other).kind == line && !self.d_angle(e1.d) {
+        if self.geometry(g).kind == line && self.geometry(e1.other).kind == line && !self.slot_204_angle(e1.d) {
             return 0;
         }
         if !want {
@@ -1192,11 +1192,17 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// The path k ≥ 3 of a line (0x915180, notes section 114.5).
+    /// The path k ≥ 3 of a line (0x915180, notes section 114.5, decompiled lines 1836 thru 1896).
+    ///
+    /// 1. An angle bond is a bond with slot 204 (`angle(false)`, [`Self::slot_204_angle`]), slot 303
+    ///    ([`Self::active_angle_component`]), or the type 73. The rows minus the angle bonds more than 1 give 0.
+    /// 2. Without `want`, the level is 1.
+    /// 3. Each bond with no slot 204, from the top: a d node with a variable (slot 91) gives 2, and a partner whose
+    ///    resolving bias comes after the bias of `g` gives 2.
     fn level_line_many(&mut self, g: Id<GNode>, ends: &[End], want: bool) -> i32 {
         let angles = ends
             .iter()
-            .filter(|e| self.d_angle(e.d) || self.d_nodes[e.d].kind.0 == 73)
+            .filter(|e| self.slot_204_angle(e.d) || self.active_angle_component(e.d) || self.d_nodes[e.d].kind.0 == 73)
             .count();
         let rows: i32 = ends.iter().map(|e| self.d_rows(e.d)).sum();
         if rows - i32::try_from(angles).unwrap_or(i32::MAX) > 1 {
@@ -1206,7 +1212,10 @@ impl<F: Application> System<F> {
             return 1;
         }
         let tol = self.globals.resolutions.linear;
-        for e in ends.iter().filter(|e| !self.d_angle(e.d)) {
+        for e in ends.iter().filter(|e| !self.slot_204_angle(e.d)) {
+            if self.dimension_has_variable(e.d) {
+                return 2;
+            }
             let own = self.bias_of(g);
             let other = self.bias_of(e.other);
             if own.compare(&other, tol) < 0 {
@@ -1214,6 +1223,65 @@ impl<F: Application> System<F> {
             }
         }
         1
+    }
+
+    /// The star tests of the path k = 2 of `resolve_level` for a line (0x915919 thru 0x915d0d, decompiled lines 850
+    /// thru 876). The result is `true` for the level 0. O(1).
+    ///
+    /// 1. Two d nodes of the types 40 or 41 (the type +236) with no active angle component (slot 303,
+    ///    [`Self::active_angle_component`]) give 0.
+    /// 2. With the effective types (slot 155) 42 and 0, in one of the two sequences, the d node of the type 42 with no
+    ///    active angle component gives 0.
+    /// 3. Each other pair goes to the general tests.
+    fn line_star_level(&self, d1: Id<DNode>, d2: Id<DNode>) -> bool {
+        let symmetry = |d: Id<DNode>| matches!(self.d_nodes[d].kind.0, 40 | 41);
+        if symmetry(d1) && symmetry(d2) && !self.active_angle_component(d1) && !self.active_angle_component(d2) {
+            return true;
+        }
+        match (self.d_effective_type(d1).0, self.d_effective_type(d2).0) {
+            (42, 0) => !self.active_angle_component(d1),
+            (0, 42) => !self.active_angle_component(d2),
+            _ => false,
+        }
+    }
+
+    /// The axis classes of the path k = 2 of `resolve_level` for a point or a circle that is not a variable circle
+    /// (decompiled lines 756 thru 783 and 926 thru 943, from 0x914d37). The result is `true` for the level 0. O(1).
+    ///
+    /// v60 and v59 are [`Self::star_axis_class`] of the d nodes of `e1` and `e2`. The level is 0 if:
+    ///
+    /// - v60 and v59 are not 0, and v60 is v59.
+    /// - v60 is not 0, the other end of `e2` is a line, and v60 is its parallel class (+148).
+    /// - v59 is not 0, the other end of `e1` is a line, and v59 is its parallel class.
+    fn symmetric_axis_classes_level(&self, e1: End, e2: End) -> bool {
+        let (v60, v59) = (self.star_axis_class(e1.d), self.star_axis_class(e2.d));
+        let line_class = |g: Id<GNode>, class: i32| {
+            self.geometry(g).kind == GeometryKind::LINE && self.g_nodes[g].classes[0] == class
+        };
+        (v60 != 0 && ((v59 != 0 && v60 == v59) || line_class(e2.other, v60))) || (v59 != 0 && line_class(e1.other, v59))
+    }
+
+    /// v60 (or v59) of `resolve_level` (decompiled lines 763 thru 782): for a d node of the type 40 whose star has no
+    /// centre component (slot 304, `active_centre_component`, 0x9cb590), the negative of the parallel class (+148) of
+    /// the axis (slot 287, `symmetry_axis`, which gives slot 281). Else 0. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a d node of the type 40 that is not a star d node of a rigid star.
+    fn star_axis_class(&self, d: Id<DNode>) -> i32 {
+        if self.d_nodes[d].kind.0 != 40 {
+            return 0;
+        }
+        let star = self
+            .star_of_d(d)
+            .expect("a d node of the type 40 is a star d node (slot 279)");
+        let rigid = self.g_nodes[star]
+            .rigid_star
+            .expect("a d node of the type 40 has a rigid star (slot 280)");
+        if rigid.active_centre() {
+            return 0;
+        }
+        self.g_nodes[self.star_third_node(star)].classes[0].wrapping_neg()
     }
 
     /// The resolving bias of a node from its working record (+520, its +16): `resolving_bias(n, null)` (0x5f60d0).
@@ -1237,15 +1305,14 @@ impl<F: Application> System<F> {
                 return 1;
             }
             if self.equivalent(g1, g2) {
-                if self.d_angle(e1.d) == self.d_angle(e2.d) {
+                if self.slot_204_angle(e1.d) == self.slot_204_angle(e2.d) {
                     return 0;
                 }
             } else {
                 self.assert_line_partners_not_in_one_class(g1, g2);
             }
-            let (et1, et2) = (self.d_effective_type(e1.d).0, self.d_effective_type(e2.d).0);
-            if matches!(et1, 40 | 41) || matches!(et2, 40 | 41) || (et1 == 42 && et2 == 0) || (et2 == 42 && et1 == 0) {
-                not_in_slice("the star tests of resolve_level for a line", 0x91_58c8, "B.4");
+            if self.line_star_level(e1.d, e2.d) {
+                return 0;
             }
         } else if t == GeometryKind::POINT || is_circle(t) {
             let code = self.g_nodes[g].resolvable_type;
@@ -1260,8 +1327,8 @@ impl<F: Application> System<F> {
                     return level;
                 }
             } else {
-                if self.d_nodes[e1.d].kind.0 == 40 || self.d_nodes[e2.d].kind.0 == 40 {
-                    not_in_slice("the star tests of resolve_level", 0x91_4d37, "B.4");
+                if self.symmetric_axis_classes_level(e1, e2) {
+                    return 0;
                 }
                 if self.equivalent(g1, g2) || self.identical_partners_level(g1, g2) {
                     return 0;
@@ -1446,10 +1513,10 @@ impl<F: Application> System<F> {
         if t == line && self.coincident_pair_in_class(e1, e2) {
             return 3;
         }
-        if self.d_angle(e1.d) {
+        if self.slot_204_angle(e1.d) {
             return 3;
         }
-        2 + i32::from(self.d_angle(e2.d))
+        2 + i32::from(self.slot_204_angle(e2.d))
     }
 
     /// The test of L443 at 0x916adb thru 0x916b25: `true` if d1 and d2 have the type 6 (COINCIDENT), and the own end

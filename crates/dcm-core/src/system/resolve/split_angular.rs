@@ -193,9 +193,19 @@ impl<F: Application> System<F> {
     /// 1. The child (the constructor 0x35f0d0, `new_angular_g_node`).
     /// 2. The loop reads the active count n of the bond list one time, at its start. It walks the first n bonds from
     ///    the head, and reads the next bond before the move. A bond whose d node is an angle (slot 204,
-    ///    `angle(false)`) or of the type 73 goes to the child ([`Self::move_bond_to_g_node`]).
-    /// 3. +536 = the head of the bond list of `g` after the moves.
-    /// 4. `make_constraint(g, child, PARALLEL, D, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) goes to +544, as
+    ///    `angle(false)`, `slot_204_angle`: also a star d node of a rigid star with the component 2) or of the
+    ///    type 73 goes to the child ([`Self::move_bond_to_g_node`]). Measured with `gdb` in the seed 5070 (COMSOL):
+    ///    the third split moves the AXIS_SYMMETRY bond of a star with the component 2 to the child. A bond of the star
+    ///    types 40, 41, 42, and 64 with 2 rows (slot 64, `n_constraints`) gets slot 269 of its d node
+    ///    (`prune_non_angle_component`, 0x9cb690, [`Self::prune_rigid_star_non_angle_component`]), then goes to the
+    ///    child. The type 41 keeps the star of its d node (slot 288) before slot 269. A star bond with other rows
+    ///    stays.
+    /// 3. The last bond of the type 40 selects `split_symmetry_end` (a new SYMMETRIC d node of `g`, its star partner,
+    ///    and the axis, with no angle component). Else the last bond of the type 41 selects `split_symmetry_axis` (a
+    ///    new SYMMETRIC d node of the two ends of the star about `g`, with no angle component). Else the types 42
+    ///    (`make_pattern_constraint`) and 64 (`make_constraint` of the type 30) have their own branches.
+    /// 4. +536 = the head of the bond list of `g` after the moves.
+    /// 5. `make_constraint(g, child, PARALLEL, D, null, 1, null, 1, NOT_SPECIFIED, 3, 0)` (0x5f0ff0) goes to +544, as
     ///    in `lock_direction`: `make_constraint`, then slot 258 of its initialise (`set_alignment`).
     ///    The bit 0x200 of the v node flag word +228 has no state in the port, because only the constraint loops read
     ///    it.
@@ -206,29 +216,54 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a bond of the star types 40, 41, 42, and 64: the star branches with their `make_constraint` calls of the
-    /// types 9 and 30, `make_pattern_constraint`, and the constraint loops of the type 3 come with task B.4.
+    /// For a bond of the star types 42 and 64 with 2 rows: the pattern branch (`make_pattern_constraint`) and the
+    /// equal relative transform branch (`make_constraint` of the type 30) come with task B.4. Also for the panics of
+    /// [`Self::prepare_symmetric_for_resolve`] for the new SYMMETRIC d node, and for the component 2 of its star
+    /// (`prune_whole`).
     pub fn split_angular(&mut self, p: Id<Partition>, g: Id<GNode>, unknown: Id<NodeList<GNode>>) -> Id<GNode> {
         let child = self.new_angular_g_node(p, g, unknown);
+        let list = self.partitions[p].system_dimensions;
         let n = self.g_nodes[g].bond_counts.0[0];
         let mut next = self.bond_lists[self.g_nodes[g].bonds].head();
+        // v61 (the last bond of the type 40) and v63 (the symmetry star of the last bond of the type 41).
+        let mut symmetry_bond = None;
+        let mut axis_star = None;
         for _ in 0..n.max(0) {
             let Some(h) = next else { break };
             next = self.bonds[h].links.next();
             let d = self.bonds[h].d_node;
             let kind = self.d_nodes[d].kind.0;
-            if self.d_angle(d) || kind == TYPE_73 {
+            if self.slot_204_angle(d) || kind == TYPE_73 {
                 self.move_bond_to_g_node(h, child);
-            } else if matches!(kind, 40 | 41 | 42 | 64) {
-                not_in_slice(
+                continue;
+            }
+            if !matches!(kind, 40 | 41 | 42 | 64) || self.d_rows(d) != 2 {
+                continue;
+            }
+            match (kind, self.symmetry_star_of_d(d)) {
+                (40, Some(star)) => {
+                    self.prune_rigid_star_non_angle_component(star);
+                    self.move_bond_to_g_node(h, child);
+                    symmetry_bond = Some(h);
+                }
+                (41, Some(star)) => {
+                    axis_star = Some(star);
+                    self.prune_rigid_star_non_angle_component(star);
+                    self.move_bond_to_g_node(h, child);
+                }
+                _ => not_in_slice(
                     &format!("split_angular of a bond of the star type {kind}"),
                     0x90_2220,
                     "B.4",
-                );
+                ),
             }
         }
+        if let Some(h) = symmetry_bond {
+            self.split_symmetry_end(g, h, list);
+        } else if let Some(star) = axis_star {
+            self.split_symmetry_axis(g, star, list);
+        }
         let head = self.bond_lists[self.g_nodes[g].bonds].head();
-        let list = self.partitions[p].system_dimensions;
         let d = self.make_constraint(g, child, ConstraintKind::PARALLEL, list);
         self.set_alignment(d);
         let data = self.g_nodes[child]
@@ -238,6 +273,61 @@ impl<F: Application> System<F> {
         data.bond = head;
         data.parallel = Some(d);
         child
+    }
+
+    /// The type 40 branch of `split_angular` (0x902220, decompiled lines 284 thru 317): the line `g` is an end of a
+    /// symmetry star, and the bond `h` of a star d node of that star went to the angular child. O(1) plus the star.
+    ///
+    /// 1. The axis is slot 287 of the star d node (`DCM2_d_node::symmetry_axis`, 0x287d00, which gives slot 281,
+    ///    `star_third_node`). The partner is `DCM2_h_node::star_partner(h)` (0x61dd70): the star partner of the g node
+    ///    of the list of `h`, which is the child after the move.
+    /// 2. `make_constraint(g, partner, SYMMETRIC, D, axis, ...)` (0x5f0ff0, [`Self::make_symmetric_constraint`]).
+    /// 3. `prune_angle_component` (0x931c70) of the star of the new d node (slot 288, `symmetry_star`): the new star
+    ///    keeps the position of `g`, and the old star keeps the direction of the child.
+    /// 4. If `collect_constraint_loops(0)` (0x316130) is true, a `DCM2_constraint_loop` of the type 3 with the new d
+    ///    node and the third star d node (+544) of the old star, and `loop_complete`. The port keeps no constraint
+    ///    loop: the SYMMETRIC d node of the old star is in the dimension list with its star, thus
+    ///    `set_loop_statuses` stops for the loop of a symmetry star before the loop of this step can change a status.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_symmetric_constraint`], and for the component 2 of the new star (`prune_whole`).
+    fn split_symmetry_end(&mut self, g: Id<GNode>, h: Id<Bond>, list: Id<NodeList<DNode>>) {
+        let star = self
+            .symmetry_star_of_d(self.bonds[h].d_node)
+            .expect("a d node of the type 40 is a star d node of a symmetry star");
+        let axis = self.star_third_node(star);
+        let partner = self
+            .star_partner_of(star, self.bonds[h].g_node)
+            .expect("an end of a symmetry star has a partner (DCM2_h_node::star_partner)");
+        let d = self.make_symmetric_constraint(g, partner, axis, list);
+        let new = self.d_nodes[d]
+            .star
+            .expect("the activate of a SYMMETRIC d node makes its star");
+        self.prune_rigid_star_angle_component(new);
+    }
+
+    /// The type 41 branch of `split_angular` (0x902220, decompiled lines 182 thru 216): the line `g` is the axis of the
+    /// symmetry star `star`, and the bond of the third star d node went to the angular child. O(1) plus the star.
+    ///
+    /// 1. `make_constraint(gact, goth, SYMMETRIC, D, g, ...)` (0x5f0ff0, [`Self::make_symmetric_constraint`]), with
+    ///    `gact_node` and `goth_node` of `star`.
+    /// 2. `prune_angle_component` (0x931c70) of the star of the new d node.
+    /// 3. `erase_equal_radii` (0x40e330) of the new d node: two circles lose the EQUAL_RADIUS of its prepare.
+    /// 4. The constraint loop of the type 3 with the new d node and the third star d node (+544) of `star`, as in
+    ///    [`Self::split_symmetry_end`].
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::make_symmetric_constraint`], and for the component 2 of the new star (`prune_whole`).
+    fn split_symmetry_axis(&mut self, g: Id<GNode>, star: Id<GNode>, list: Id<NodeList<DNode>>) {
+        let (gact, goth) = (self.gact_node(star), self.goth_node(star));
+        let d = self.make_symmetric_constraint(gact, goth, g, list);
+        let new = self.d_nodes[d]
+            .star
+            .expect("the activate of a SYMMETRIC d node makes its star");
+        self.prune_rigid_star_angle_component(new);
+        self.erase_symmetric_equal_radii(d);
     }
 
     /// `DCM2_g_node::position_only_partner()` (slot 59): the parent for an angular child (0x35c7e0) and for a position
@@ -848,6 +938,122 @@ mod tests {
         assert_eq!(s.d_nodes[d].s_status[k], STATUS_3);
         // The two active bonds of the child are PARALLEL bonds. No bond is a line distance, thus no test.
         assert_eq!(s.parallel_line_pair_compute(child, &args), None);
+    }
+
+    /// The lines 1 and 2, the axis line 3 (the x axis), and a SYMMETRIC d node of the three with its star.
+    fn symmetric_lines() -> (System<TestApp>, [Id<GNode>; 3], Id<GNode>) {
+        let mut app = TestApp::default();
+        app.shapes.extend([
+            (1, Shape::Line([0.0, 1.0], [1.0, 1.5])),
+            (2, Shape::Line([0.0, -1.0], [1.0, -1.5])),
+            (3, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+        ]);
+        app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let mut s = System::new(app, 1.0e-8, 1000.0);
+        let g = [1, 2, 3].map(|a| s.add_g(AppPtr::from_addr(a)).expect("a line"));
+        let d = s.add_d3(AppPtr::from_addr(10), g[0], g[1], g[2]).expect("a symmetry");
+        s.prepare_symmetric_for_resolve(d, true);
+        let star = s.d_nodes[d].star.expect("the star of the symmetry");
+        (s, g, star)
+    }
+
+    /// The SYMMETRIC d node at the head of the system dimension list, its three ends, and the component and the rows
+    /// of its star.
+    fn new_symmetry(s: &System<TestApp>) -> ([Id<GNode>; 3], i32, [i32; 3]) {
+        let list = s.partitions[s.main].system_dimensions;
+        let d = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .find(|&d| s.d_nodes[d].kind == ConstraintKind::SYMMETRIC)
+            .expect("the new SYMMETRIC d node");
+        let [h1, h2] = s.d_nodes[d].bonds;
+        assert!(
+            s.bonds[h1].passive && s.bonds[h2].passive,
+            "the prepare passifies the d node"
+        );
+        let ends = [
+            s.bonds[h1].g_node,
+            s.bonds[h2].g_node,
+            s.d_nodes[d].extra[0].expect("the axis"),
+        ];
+        let star = s.d_nodes[d].star.expect("the activate makes the star");
+        let component = s.g_nodes[star].rigid_star.expect("a rigid star").component;
+        (ends, component, s.star_d_nodes(star).map(|x| s.d_nodes[x].rows))
+    }
+
+    /// The type 40 branch, as `gdb` measured in the seed 5070 (COMSOL): the old star keeps the angle (the
+    /// component 2, 1 row) on the child, and the new star of the line, its partner, and the axis keeps the centre.
+    #[test]
+    fn the_split_of_a_symmetric_line_keeps_the_angle_on_the_child() {
+        let (mut s, g, star) = symmetric_lines();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let child = s.split_angular(main, g[0], unknown);
+        let rigid = s.g_nodes[star].rigid_star.expect("a rigid star");
+        assert_eq!(rigid.component, 2);
+        assert_eq!(s.star_d_nodes(star).map(|x| s.d_nodes[x].rows), [1; 3]);
+        assert_eq!(s.gact_node(star), child, "the bond of the type 40 went to the child");
+        assert_eq!(new_symmetry(&s), ([g[0], g[1], g[2]], 1, [1; 3]));
+        // The new PARALLEL is the head of the child, then the star bond.
+        let kinds: Vec<i32> = nodes_of(&s.bonds, &s.bond_lists, s.g_nodes[child].bonds)
+            .into_iter()
+            .map(|h| s.d_nodes[s.bonds[h].d_node].kind.0)
+            .collect();
+        assert_eq!(kinds, [4, 40]);
+    }
+
+    /// The type 41 branch, as `gdb` measured in the seed 8887 (CAD): the new SYMMETRIC d node has the ends of the old
+    /// star and the parent line as the axis.
+    #[test]
+    fn the_split_of_an_axis_makes_a_symmetry_about_the_parent() {
+        let (mut s, g, star) = symmetric_lines();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let child = s.split_angular(main, g[2], unknown);
+        assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(2));
+        assert_eq!(s.star_third_node(star), child);
+        assert_eq!(new_symmetry(&s), ([g[0], g[1], g[2]], 1, [1; 3]));
+    }
+
+    /// The star tests of `resolve_level` after the split of an axis: the old star keeps the angle (the component 2),
+    /// and the new star keeps the centre (the component 1).
+    #[test]
+    fn the_star_tests_of_resolve_level_read_the_components() {
+        let (mut s, g, old) = symmetric_lines();
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let child = s.split_angular(main, g[2], unknown);
+        let list = s.partitions[main].system_dimensions;
+        let new = nodes_of(&s.d_nodes, &s.d_lists, list)
+            .into_iter()
+            .find_map(|d| (s.d_nodes[d].kind == ConstraintKind::SYMMETRIC).then(|| s.d_nodes[d].star))
+            .flatten()
+            .expect("the new star");
+        let [o1, ..] = s.star_d_nodes(old);
+        let [n1, n2, _] = s.star_d_nodes(new);
+        // Two SYMMETRY d nodes with no angle component give the level 0. A d node of the old star has the angle.
+        assert!(s.line_star_level(n1, n2));
+        assert!(!s.line_star_level(o1, n1));
+        // The old star has no centre: the negative of the parallel class of its axis, which is the child.
+        assert_eq!(s.star_axis_class(n1), 0);
+        assert_eq!(s.star_axis_class(o1), s.g_nodes[child].classes[0].wrapping_neg());
+        // A slot 204 angle: the star d node of the component 2 on a line.
+        assert!(s.slot_204_angle(o1));
+        assert!(!s.slot_204_angle(n1));
+    }
+
+    /// A star bond with a row count other than 2 stays on the line, with no new d node.
+    #[test]
+    fn a_star_bond_with_one_row_stays() {
+        let (mut s, g, star) = symmetric_lines();
+        for d in s.star_d_nodes(star) {
+            s.d_nodes[d].rows = 1;
+        }
+        let main = s.main;
+        let unknown = s.partitions[main].unknown;
+        let child = s.split_angular(main, g[0], unknown);
+        assert_eq!(s.gact_node(star), g[0]);
+        assert_eq!(s.g_nodes[star].rigid_star.map(|r| r.component), Some(3));
+        assert_eq!(s.g_nodes[child].bond_counts.0[0], 1, "only the new PARALLEL");
     }
 
     #[test]

@@ -374,30 +374,75 @@ impl<F: Application> System<F> {
     /// The walk of `DCM2_end_of_chain` in `star_set_resolvable` (0x921840, decompiled lines 146 to 406). The result is
     /// the end of the chain, or `None`. O(n + b) in the nodes of the walk.
     ///
-    /// A fixed set of `g` ([`Self::fixed_set_node`]) gives `None`. Else the first item of the walk is `g` with the count
-    /// 0: a fixed set of the item gives `None`, and a found flag of
-    /// [`Self::find_end_and_update_n_external_bonds`] gives its end. With no found flag and no bonds, the walk has no
-    /// other item, thus the result is `None`.
+    /// A fixed set of `g` ([`Self::fixed_set_node`]) gives `None`. Else `g` gets the node flag, and the walk is a
+    /// stack of items (a node and a count) with `(g, 0)` at the start. The walk pops the top item:
+    ///
+    /// 1. A fixed set of the node of the item gives `None`. The original asks `fixed_set` of `g` again for the first
+    ///    item (0x921ce2).
+    /// 2. A found flag of [`Self::find_end_and_update_n_external_bonds`] (with the count of the item) gives its end.
+    /// 3. Else the bonds of that function, from the last to the first (decompiled lines 241 to 372): a bond with no
+    ///    bond flag whose star (slot 280, `rigid_star_node`) is active (`DCM2_rigid_star_node::active_star`, 0x9319e0:
+    ///    the six bonds of the three star d nodes are active) gets the bond flag. Then its star partner
+    ///    (`DCM2_h_node::star_partner`) with no node flag gets the node flag, and goes onto the stack with the count
+    ///    after step 2.
+    ///
+    /// An empty stack gives `None`. The flags are reset at the end and have no other effect. O(n + b) in the nodes
+    /// and the bonds of the walk.
     ///
     /// # Panics
     ///
-    /// For an item with no found flag and a ladder bond: the walk of the star partners (`active_star` of slot 280 and
-    /// the flags of the bonds and of the nodes, decompiled lines 241 to 381) comes with task B.4.
+    /// For a ladder bond whose d node is not a star d node of a rigid star, and for the panics of
+    /// [`Self::find_end_and_update_n_external_bonds`].
     #[must_use]
     pub fn end_of_chain(&self, g: Id<GNode>, along: u32, set_kind: i32) -> Option<Id<GNode>> {
-        if self.fixed_set_node(g, None).is_some() || self.fixed_set_node(g, None).is_some() {
-            // The original asks `fixed_set` of `g` again for the first item of the walk (0x921ce2).
+        if self.fixed_set_node(g, None).is_some() {
             return None;
         }
-        let mut count = 0;
-        let (found, end, bonds) = self.find_end_and_update_n_external_bonds(g, along, set_kind, &mut count);
-        if found {
-            return end;
-        }
-        if !bonds.is_empty() {
-            not_ported("the walk of the star partners in star_set_resolvable", 0x92_1840, "B.4");
+        let mut flagged_nodes = std::collections::HashSet::from([g]);
+        let mut flagged_bonds = std::collections::HashSet::new();
+        let mut stack = vec![(g, 0)];
+        while let Some((node, mut count)) = stack.pop() {
+            if self.fixed_set_node(node, None).is_some() {
+                return None;
+            }
+            let (found, end, bonds) = self.find_end_and_update_n_external_bonds(node, along, set_kind, &mut count);
+            if found {
+                return end;
+            }
+            for &h in bonds.iter().rev() {
+                if flagged_bonds.contains(&h) || !self.active_star(h) {
+                    continue;
+                }
+                flagged_bonds.insert(h);
+                let star = self
+                    .star_of_d(self.bonds[h].d_node)
+                    .expect("a ladder bond is a bond of a star d node (slot 280)");
+                let partner = self
+                    .star_partner_of(star, self.bonds[h].g_node)
+                    .expect("an end of a rigid star has a partner (DCM2_h_node::star_partner)");
+                if flagged_nodes.insert(partner) {
+                    stack.push((partner, count));
+                }
+            }
         }
         None
+    }
+
+    /// `DCM2_rigid_star_node::active_star()` (0x9319e0) of the star of the d node of `h` (slot 280): the two bonds of
+    /// each of the three star d nodes are active (h +52 is 0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the d node of `h` is not a star d node of a rigid star.
+    fn active_star(&self, h: Id<Bond>) -> bool {
+        let d = self.bonds[h].d_node;
+        let star = self
+            .star_of_d(d)
+            .filter(|&star| self.g_nodes[star].rigid_star.is_some())
+            .unwrap_or_else(|| panic!("active_star (0x9319e0) of the d node {d:?}, which has no rigid star"));
+        self.star_d_nodes(star)
+            .into_iter()
+            .all(|x| self.d_nodes[x].bonds.iter().all(|&b| !self.bonds[b].passive))
     }
 
     /// `DCM2_resolving_util::coupled_angles(d)` (0x923c00) of the util stack `stack` (the top is the last item).

@@ -36,4 +36,5 @@ pub mod points_lines;
 pub mod relative_transform;
 pub mod s_index;
 pub mod spline_root;
+pub mod symmetry_star;
 pub mod three_ended;
