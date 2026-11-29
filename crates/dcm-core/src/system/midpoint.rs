@@ -68,8 +68,7 @@ impl<F: Application> System<F> {
     /// 1. `DCM2_g_node::remove_application_d_node(g3, this)` with g3 of slot 175 (`midpoint`, +320): the d node leaves
     ///    the list of application d nodes of g3.
     /// 2. If +328 is not null, +344 of that object becomes null. Only `replace_star` (0x6e6610) of the rule
-    ///    `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +328. The port of the rule (the module
-    ///    `midpoint_symmetry`) stops by name at `replace_star` (task B.4), thus it has no such object.
+    ///    `DCM2_replace_midpoints_with_symmetry` (0x6ef160) writes +328 ([`System::midpoint_symmetries`]).
     ///
     /// # Panics
     ///
@@ -82,6 +81,9 @@ impl<F: Application> System<F> {
         );
         let g3 = self.d_nodes[d].extra[0].expect("a MIDPOINT d node has its third point at +320");
         self.g_nodes[g3].app_d_nodes.retain(|&x| x != d);
+        if let Some(m) = self.midpoint_symmetries.remove(&d) {
+            self.symmetric_midpoints.remove(&m.symmetric);
+        }
     }
 
     /// `DCM2_d_node::correct_pruned_status()` (0x4155b0): the internal status of a pruned d node (the statuses 14 and

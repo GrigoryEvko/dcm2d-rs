@@ -122,6 +122,9 @@ pub struct PlanState {
     /// `resolve_level` (0x637bb0) marks a node with a low s index in the singular mode, and `DCM2_scalable` reads the
     /// flag. The destructor at the end of `resolve_more` clears the bit of each node.
     pub resolve_flag: std::collections::BTreeSet<Id<GNode>>,
+    /// The `DCM2_constraint_loop` objects ("DCM2_repeating_constraint::prune_symmetric") of the prune of a symmetric
+    /// repeat (0x8e6530). Each loop has `add_path` steps. `clean_up_nodes` (0x640850) empties the loop list.
+    pub repeating_symmetric_loops: Vec<super::graph_rules::RepeatingSymmetricLoop>,
 }
 
 /// The four temporary lists of `resolve_more`: I, Z, P, and U.

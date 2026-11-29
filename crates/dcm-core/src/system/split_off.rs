@@ -1257,6 +1257,36 @@ impl<F: Application> System<F> {
         })
     }
 
+    /// The reads of slot 125 of the copy `copy` in `copy_bond` (`DCM2_d_node::set_satisfied_and_exciting_caches`,
+    /// 0x414b10). O(1).
+    ///
+    /// For a type that is not 46, `DCM2_v_node::set_satisfied_and_exciting_caches` clears the bits 2 and 4 of +232 and
+    /// calls `satisfied_cached(false)` (slot 126). That calls slot 107 (`satisfied(1, 0, 0)`) in a temporary view
+    /// model mode 5 or 6, and keeps the result in +232. Then slot 106, and slot 128 if slot 106 is false. The port
+    /// keeps no cache. But slot 107 reads the geometry of a part child with no cache through the application, thus
+    /// the port runs [`Self::d_node_satisfied_option`] with the option 1 for its reads, only if an end has no cache.
+    ///
+    /// Measured with `gdb` in `cad_11625_30` (step 174): the copy of an identity COINCIDENT between a part child of a
+    /// fixed line and a line reads the direction (`DCM2_geometries_parallel`), then the base point
+    /// (`DCM2_geometry::identical`) of the part child, after the reads of `set_circle_root` of the copy.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::d_node_satisfied_option`].
+    fn copy_satisfied_cache_reads(&self, copy: Id<DNode>) {
+        let node = &self.d_nodes[copy];
+        if node.kind.0 == 46 {
+            return;
+        }
+        if node
+            .bonds
+            .iter()
+            .any(|&h| self.geometry(self.bonds[h].g_node).frustum_reads)
+        {
+            let _ = self.d_node_satisfied_option(copy, 1);
+        }
+    }
+
     /// `copy_bond(d, a, b, D)` (0x9b52f0): a copy of the splitting equivalence `d` between the split children `a` and
     /// `b`, at the head of the system dimension list (split +144) of `p`. Return the copy. O(b) in the bonds of the
     /// two ends of `d`.
@@ -1268,7 +1298,8 @@ impl<F: Application> System<F> {
     /// 2. Slot 39 (`just_constructed`) and slot 51 (`initialise(0, 1, 0)`) of the copy, as
     ///    [`Self::make_unpruned_constraint`] does.
     /// 3. If o is a drag construction (bit 16 of +296), `set_drag_construction` of the copy.
-    /// 4. Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the caches that the port does not keep.
+    /// 4. Slot 125 (`set_satisfied_and_exciting_caches`, 0x414b10) writes only the caches that the port does not keep,
+    ///    but a part child with no cache sends its reads ([`Self::copy_satisfied_cache_reads`]).
     /// 5. If `collect_constraint_loops(0)` is true, a `DCM2_constraint_loop(system, "copy_bond")` with `d` and the
     ///    implied copy ([`super::plan::PlanState::copy_bond_loops`]).
     /// 6. A `DCM2_temp_view_model_mode(3, true)` for the steps 7 and 8.
@@ -1303,6 +1334,7 @@ impl<F: Application> System<F> {
         if self.d_nodes[original].flags & D_DRAG_CONSTRUCTION != 0 {
             not_ported("copy_bond of a drag construction", 0x9b_52f0);
         }
+        self.copy_satisfied_cache_reads(copy);
         if self.collect_constraint_loops(p, 0) {
             self.partitions[p].plan.copy_bond_loops.push([d, copy]);
         }

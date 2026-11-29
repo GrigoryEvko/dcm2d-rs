@@ -11,8 +11,9 @@ use super::bond::BondData;
 use super::geometry::BondGeometry;
 use super::identical::identical;
 use super::midstar::lines_intersect;
-use super::points_lines::t_l_l_a;
 use super::points_lines::two_bonds::{r_2d, t_2d};
+use super::points_lines::{t_l_l_a, t_l_p};
+use super::three_ended::t_l_l_symmetry;
 use crate::model::geometry::GeometryValue;
 use crate::model::kinds::GeometryKind;
 use crate::model::status::TStatus;
@@ -79,21 +80,72 @@ pub fn r_1as_1d(a1: &BondData, a2: &mut BondData) -> i32 {
 /// `DCM2_t_1as_1d(a1, a2, root, T)` (0xb2bfd0): the construction of a symmetry bond `a1` and a distance `a2`. O(1).
 ///
 /// - The alias 0 (a point): `DCM2_t_2d(B, a2, root, T, false, false, 0.0)` with B the bond of `perpendicular_bond`.
-/// - The alias 1 (a line): `DCM2_t_l_l_symmetry` (0xb2c7f0) and `DCM2_t_l_p` (task B.4).
+/// - The alias 1 (a line): R = the identity, then `DCM2_t_l_l_symmetry(a1, R)` ([`t_l_l_symmetry`]). A copy of the
+///   geometry that moves of `a2` (`DCM2_copy_geometry`) gets R (`DCM2_gm_transform`), and T becomes `R ∘ T`
+///   (`DCM2_transform_2d::apply` with A and E of the manager globals, and `false`). Then `DCM2_t_l_p(B, T)`
+///   ([`t_l_p`]) with B a copy of `a2` that has the copy geometry (`load_geom(copy, false)`).
 /// - Each other alias gives the status 0.
 ///
 /// # Panics
 ///
-/// For a line, and as [`t_2d`].
+/// As [`t_2d`] and [`t_l_p`].
 pub fn t_1as_1d(a1: &BondData, a2: &mut BondData, root: i32, t: &mut Transform2d) -> TStatus {
     match a1.moving_alias.0 {
         0 => {
             let mut b = perpendicular_bond(a1);
             t_2d(&mut b, a2, root, t, false, None)
         }
-        1 => not_ported("DCM2_t_l_l_symmetry of DCM2_t_1as_1d", 0xb2_c7f0),
+        1 => {
+            let g = a1.globals;
+            let view = g.view;
+            let mut r = Transform2d::IDENTITY;
+            t_l_l_symmetry(a1, &mut r);
+            let mut copy = BondGeometry {
+                copy: true,
+                ..*a2.moving()
+            };
+            copy.apply_transform(&r, &view);
+            r.compose_onto(t, g.angular, g.epsilon, false);
+            let mut b = *a2;
+            b.load_geom(copy, false);
+            t_l_p(&b, t)
+        }
         _ => TStatus::Failed,
     }
+}
+
+/// `DCM2_r_sym_lla(a1, a2)` (0xadac20): the root of a line of a symmetric pair with an angle bond `a1` (the line M
+/// and its partner F) and the bond `a2` of M and the axis A. The function writes no root. O(1).
+///
+/// 1. v = slot 52 of the partner of `a2` (the axis) with `(true, true)`. y = `gm_direction(a1)` and z =
+///    `gm_direction_f(a1)`; with the order byte (+40) of `a1` clear, the two change places.
+/// 2. b = atan2(y * z, y % z), plus 2π if it is negative, and c = (cos, sin) of `b·0.5 + atan2(y)` (`sincos`): the
+///    bisecting direction of the two lines.
+/// 3. The root 2 of `a2` (root 1 of the dimension data, or the local root +56) gives c the vector (y, −x).
+/// 4. The result is 2 if `v % c < 0`, else 1.
+///
+/// # Panics
+///
+/// If `a2` has no partner.
+#[must_use]
+pub fn r_sym_lla(a1: &BondData, a2: &BondData) -> i32 {
+    let view = *a1.view();
+    let v = a2.fixed().line_direction(&view, true, true);
+    let (mut y, mut z) = (a1.gm_direction(), a1.gm_direction_f());
+    if !a1.order {
+        (y, z) = (z, y);
+    }
+    let start = d3u::maths::atan2(y.y, y.x);
+    let mut angle = d3u::maths::atan2(y.cross(z), y.dot(z));
+    if angle < 0.0 {
+        angle += std::f64::consts::TAU;
+    }
+    let (sin, cos) = d3u::maths::sincos(angle * 0.5 + start);
+    let mut c = Vec2::new(cos, sin);
+    if a2.kept_root() == 2 {
+        c = Vec2::new(c.y, -c.x);
+    }
+    i32::from(v.dot(c) < 0.0) + 1
 }
 
 /// `DCM2_t_1s_1a(a1, a2, T)` (0xb2be00): the construction of a symmetry bond `a1` and an angle `a2` of a line. The

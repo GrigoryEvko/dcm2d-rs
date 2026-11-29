@@ -226,6 +226,11 @@ impl<F: Application> System<F> {
     /// For a rigid star of a 2D pattern or an equal relative transform (task B.4).
     fn constraint_loops(&self, p: Id<Partition>) -> Vec<Vec<LoopMember>> {
         let plan = &self.partitions[p].plan;
+        assert!(
+            plan.repeating_symmetric_loops.is_empty(),
+            "old_algorithm (0x319750) on a loop of DCM2_repeating_constraint::prune_symmetric (add_path, 0x318e10) \
+             comes with task B.4"
+        );
         let mut loops: Vec<Vec<LoopMember>> = Vec::new();
         let mut push = |s: &Self, nodes: Vec<LoopMember>| {
             let mut members = Vec::with_capacity(nodes.len());

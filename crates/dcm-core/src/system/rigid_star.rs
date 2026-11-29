@@ -568,10 +568,14 @@ impl<F: Application> System<F> {
     /// resolution (manager globals +96). The original calls the second function also when the first gives `false`
     /// (decompiled lines 1504 to 1559). The result is the AND of the two.
     ///
+    /// With one component (`LABEL_258`): `false` if the centre component is active and
+    /// [`geometries_centre_symmetric`] with L gives `false`. Else the result is [`geometries_angle_symmetric`] with A
+    /// and the linear accuracy if the angle component is active, and `true` if not.
+    ///
     /// # Panics
     ///
-    /// If `d` is not a star d node of a symmetry star, for a star with one component, for a line with the byte +19,
-    /// and for an end that is not a point or a line: task B.4.
+    /// If `d` is not a star d node of a symmetry star, for a star with one component and the byte +19, for a line with
+    /// the byte +19, and for an end that is not a point or a line: task B.4.
     #[must_use]
     pub fn symmetry_star_satisfied(&self, d: Id<DNode>) -> bool {
         let star = self
@@ -590,13 +594,28 @@ impl<F: Application> System<F> {
             return true;
         }
         let rigid = self.g_nodes[star].rigid_star.expect("a symmetry star is a rigid star");
-        assert!(
-            rigid.active_centre() && rigid.active_angle(),
-            "satisfied (0x40f150) of a symmetry star with one component comes with task B.4"
-        );
         let view = self.bond_globals().view;
         let (ga, gb, gx) = (self.bond_geometry(a), self.bond_geometry(b), self.bond_geometry(axis));
         let resolutions = self.globals.resolutions;
+        let (centre, angle) = (rigid.active_centre(), rigid.active_angle());
+        if !(centre && angle) {
+            // `LABEL_258` (decompiled lines 1542 thru 1564) with the manager globals byte +19 clear.
+            assert!(
+                !self.globals.use_best_code,
+                "satisfied (0x40f150) of a symmetry star with one component and the manager globals byte +19 comes \
+                 with task B.4"
+            );
+            let accuracy = self.globals.linear_accuracy;
+            let angle_symmetric = || geometries_angle_symmetric(&ga, &gb, &gx, resolutions.angular, accuracy, &view);
+            if centre && !geometries_centre_symmetric(&ga, &gb, &gx, resolutions.linear, &view) {
+                // The original also reads the angle test, and the AND with `false` gives `false`.
+                if angle {
+                    let _ = angle_symmetric();
+                }
+                return false;
+            }
+            return !angle || angle_symmetric();
+        }
         match self.geometry(a).kind {
             GeometryKind::POINT => {
                 let reflected = gm_reflect(ga.value(&view), &gx, &view);
