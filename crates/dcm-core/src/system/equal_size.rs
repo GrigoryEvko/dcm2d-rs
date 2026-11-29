@@ -40,34 +40,76 @@ const EXTERNAL_EQUAL_DIST: i32 = 11;
 
 impl<F: Application> System<F> {
     /// `DCM2_equal_dist::mark_resolved(alt, want, prune)` (slot 178, 0x4893f0) and
-    /// `DCM2_equal_size::mark_resolved` (0x4891a0) for the paths of the slice. The result is the level, and the
-    /// resolvable type (+288) of the node changes. O(1).
+    /// `DCM2_equal_size::mark_resolved` (0x4891a0). The result is the level, and the resolvable type (+288) of the
+    /// node changes. O(b) in the bonds, with a `resolvable` call at most.
     ///
-    /// 1. Slot 262 (`equal_distance_chain_resolvable`, 0x4746f0) needs more than two active hes nodes. Else it gives
-    ///    0.
-    /// 2. Slot 165 ([`Self::equal_size_resolvable`]) gives the resolvable type. The type 0 gives the level 0.
-    /// 3. With one active hes node and no external equal d node (slot 149), the level is 4.
+    /// 1. Slot 165 ([`Self::equal_size_resolvable`]) gives the resolvable type. The type 0 gives the level 0.
+    /// 2. With one active hes node: 4, because slot 149 (`external_equal_dist`, the base function 0x277400) is null for
+    ///    each node of the port. A node of slot 149 would give 2 or 6 from the system byte +2432.
+    /// 3. With no active hes node and no active bond: 1 if the partition is not in a localising mode
+    ///    (`solving_mode_localising`, [`Self::solving_mode_localising`]), else 6 (slot 149 is null).
+    /// 4. Else slot 262 (`equal_distance_chain_resolvable`, 0x4746f0, [`Self::equal_size_chain_resolvable`]) can give
+    ///    the type 26 and the level 1.
+    /// 5. Else, with one active bond: 2 if slot 165 (`resolvable(null, null, true, null)`) of the other node of the
+    ///    head bond is not 0, else 1. With no other count, one active radius bond (+176) gives 1, because the r node
+    ///    has no variable (`DCM2_v_node::variable_g`) in the port. Each other case gives 0.
+    ///
+    /// The original writes the node into `alt` after step 1, and the caller already has it.
     ///
     /// # Panics
     ///
-    /// For a chain of equal distances (more than two active hes nodes) and for no active hes node (task B.4).
+    /// As [`Self::equal_size_chain_resolvable`].
     pub fn equal_size_mark_resolved(&mut self, g: Id<GNode>) -> i32 {
-        let active = self.equal_size(g).active;
-        assert!(
-            active <= 2,
-            "equal_distance_chain_resolvable (0x4746f0) of an equal size with more than two active hes nodes \
-             comes with task B.4 (the type {CHAIN_TYPE})"
-        );
         let code = self.equal_size_resolvable(g);
         self.g_nodes[g].resolvable_type = code;
         if code == 0 {
             return 0;
         }
-        assert!(
-            active == 1,
-            "the levels of DCM2_equal_size::mark_resolved (0x4891a0) with no active hes node come with task B.4"
-        );
-        4
+        let active = self.equal_size(g).active;
+        let bonds = self.g_nodes[g].bond_counts.0[0];
+        if active == 1 {
+            return 4;
+        }
+        if active == 0 && bonds == 0 {
+            let p = self.partition_of(g);
+            return if self.solving_mode_localising(p) { 6 } else { 1 };
+        }
+        if self.equal_size_chain_resolvable(g) {
+            self.g_nodes[g].resolvable_type = CHAIN_TYPE;
+            return 1;
+        }
+        if bonds == 1 {
+            let head = self.bond_lists[self.g_nodes[g].bonds]
+                .head()
+                .expect("an equal size with one active bond has a head bond");
+            let other = self.other_node(head);
+            return if self.resolvable_code(other) == 0 { 1 } else { 2 };
+        }
+        let one_radius = self.g_nodes[g].radius_bonds.is_some() && self.g_nodes[g].radius_bond_counts.0[0] == 1;
+        i32::from(one_radius)
+    }
+
+    /// Slot 262 of an equal size: `DCM2_equal_dist::equal_distance_chain_resolvable(alt, null, null)` (0x4746f0).
+    /// O(b) in the bonds.
+    ///
+    /// With `solving_for_foa` false (the port has no FOA solve), the counts of `DCM2_equal_size_util` (0x486770) must
+    /// give a free node, no active radius bond, and more than two active hes nodes. Then
+    /// `DCM2_equal_dist_chain_finder` decides. Else the result is `false`.
+    ///
+    /// # Panics
+    ///
+    /// For an equal size with identicals (the util), and for a chain of equal distances: `DCM2_equal_dist_chain_finder`
+    /// comes with task B.4 (the type 26).
+    #[must_use]
+    pub fn equal_size_chain_resolvable(&self, g: Id<GNode>) -> bool {
+        let counts = self.equal_size_util_counts(g);
+        if counts.free && counts.active_radius <= 0 && counts.active_hes > 2 {
+            panic!(
+                "DCM2_equal_dist_chain_finder of equal_distance_chain_resolvable (0x4746f0) comes with task B.4 (the \
+                 type {CHAIN_TYPE})"
+            );
+        }
+        false
     }
 
     /// `DCM2_equal_size::resolvable(alt, stack, want, stack2)` (slot 165, 0x489110): 4 if the active hes nodes plus
@@ -222,9 +264,10 @@ impl<F: Application> System<F> {
     /// `DCM2_equal_dist::compute_size()` (slot 367, 0x4803e0) for the paths of the slice. The result is the result of
     /// the measure. O(h) in the hes nodes.
     ///
-    /// A node that is not free gives `true` with no change. Else the d node of the first hes node of the array +536
-    /// (the defining hes node) gets slot 93 (`measure_dimension(&m, 0, 0, 0, 0, 0)`, with no circle root and no help
-    /// point). The byte +48 of its handler is 1 (the constructor 0x46f120 writes it, and only
+    /// A node that is not free gives `true` with no change. Else the defining hes node is the first hes node of the
+    /// array +536. With no array +536, it is the tail of the hes list if no hes node is active, else the head. An
+    /// empty array or an empty list gives `true`. The d node of the defining hes node gets slot 93
+    /// (`measure_dimension(&m, 0, 0, 0, 0, 0)`, with no circle root and no help point). The byte +48 of its handler is 1 (the constructor 0x46f120 writes it, and only
     /// `set_same_sign_as_size` changes it), thus the size is m. The scalar freedom and +552 get the size. Then each
     /// other hes node of the list, from the head, gives its d node the value `DCM2_d_node::size` (0x409e20, slot 2
     /// of the handler, 0x46ed70: slot 377 of the equal size).
@@ -234,8 +277,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size with a bond or a radius bond (task B.4), with no array +536 (task B.4), and for a defining d
-    /// node that is not a DISTANCE of two points.
+    /// For an equal size with a bond or a radius bond (task B.4), and for a defining d node that is not a DISTANCE of
+    /// two points.
     pub fn equal_dist_compute_size(&mut self, g: Id<GNode>) -> bool {
         let node = &self.g_nodes[g];
         if node.fixed != super::nodes::FixedState::FREE {
@@ -245,12 +288,15 @@ impl<F: Application> System<F> {
             node.bond_counts.0[0] == 0 && node.radius_bonds.is_none(),
             "the bond paths of DCM2_equal_dist::compute_size (0x4803e0) come with task B.4"
         );
-        let defining = self
-            .equal_size(g)
-            .defining
-            .clone()
-            .expect("DCM2_equal_dist::compute_size (0x4803e0) with no array +536 comes with task B.4");
-        let Some(&d) = defining.first() else {
+        let es = self.equal_size(g);
+        let first = match &es.defining {
+            Some(array) => array.first().copied(),
+            // No array +536 (0x480480): the tail of the hes list (the hes node +24 of the head) with no active hes
+            // node, else the head.
+            None if es.active == 0 => es.hes.last().copied(),
+            None => es.hes.first().copied(),
+        };
+        let Some(d) = first else {
             return true;
         };
         let ends = self.equal_ends_of(d);
@@ -550,12 +596,12 @@ impl<F: Application> System<F> {
     /// - The hes list (+528) has an active hes node.
     /// - The array +536 does not have exactly one hes node.
     ///
-    /// Else the hes node of the array +536 is the result.
+    /// Else the hes node of the array +536 is the result. With no array +536, the result is the tail of the hes list
+    /// if the two bonds of its d node have the same passive state (+52). An empty hes list gives `None`.
     ///
     /// # Panics
     ///
-    /// For an equal size with identicals, and for an equal size with no array +536 (the original then reads the tail
-    /// of the hes list): task B.4.
+    /// For an equal size with identicals (task B.4).
     #[must_use]
     pub fn equal_size_defining(&self, g: Id<GNode>) -> Option<Id<DNode>> {
         let identical = self
@@ -573,7 +619,11 @@ impl<F: Application> System<F> {
             return None;
         }
         let Some(array) = es.defining.as_ref() else {
-            panic!("DCM2_equal_size::defining (0x487770) with no array +536 comes with task B.4");
+            // The tail of the hes list (the hes node +24 of the head), if the two bonds of its d node (slot 65,
+            // `actual_d_node`) have the same passive state (+52).
+            let &tail = es.hes.last()?;
+            let [h1, h2] = self.d_nodes[tail].bonds;
+            return (self.bonds[h1].passive == self.bonds[h2].passive).then_some(tail);
         };
         match array[..] {
             [x] => Some(x),
@@ -1024,12 +1074,16 @@ pub(crate) mod tests {
         assert_eq!(s.equal_size_defining(size), None, "two hes nodes in the array +536");
     }
 
+    /// With no array +536, `defining` (0x487770) reads the tail of the hes list: its two bonds must have the same
+    /// passive state.
     #[test]
-    #[should_panic(expected = "DCM2_equal_size::defining (0x487770) with no array +536")]
-    fn the_defining_hes_node_stops_with_no_array() {
-        let (mut s, size, _) = resolved();
+    fn the_defining_hes_node_with_no_array_is_the_tail_of_the_hes_list() {
+        let (mut s, size, internal) = resolved();
         s.equal_size_mut_for_resolve(size).defining = None;
-        let _ = s.equal_size_defining(size);
+        assert_eq!(s.equal_size_defining(size), Some(internal[0]));
+        let h = s.d_nodes[internal[0]].bonds[0];
+        s.bonds[h].passive = false;
+        assert_eq!(s.equal_size_defining(size), None, "the two bonds have different states");
     }
 
     #[test]
@@ -1108,12 +1162,33 @@ pub(crate) mod tests {
         s.restore_subgraph(d);
     }
 
+    /// The resolvable test comes first: three active hes nodes are more than the freedom of the equal size.
+    #[test]
+    fn the_mark_resolved_of_three_hes_nodes_is_0_with_one_freedom() {
+        let (mut s, size, _, _) = prepared();
+        s.equal_size_mut_for_resolve(size).active = 3;
+        assert_eq!(s.equal_size_mark_resolved(size), 0);
+    }
+
     #[test]
     #[should_panic(expected = "equal_distance_chain_resolvable (0x4746f0)")]
     fn the_mark_resolved_stops_at_a_chain() {
         let (mut s, size, _, _) = prepared();
         s.equal_size_mut_for_resolve(size).active = 3;
+        s.g_nodes[size].freedoms = 4;
         s.equal_size_mark_resolved(size);
+    }
+
+    /// With no active hes node and no bond, the level is 1 outside a localising mode and 6 in one.
+    #[test]
+    fn the_mark_resolved_with_no_active_hes_node_reads_the_mode() {
+        let (mut s, size, _, _) = prepared();
+        s.equal_size_mut_for_resolve(size).active = 0;
+        let p = s.partition_of(size);
+        s.partitions[p].mode = 1;
+        assert_eq!(s.equal_size_mark_resolved(size), 1);
+        s.partitions[p].mode = 4;
+        assert_eq!(s.equal_size_mark_resolved(size), 6);
     }
 
     /// `count_active` (0x923070) counts each bond whose d node is an internal equal dimension (+288) in V: the point 2
