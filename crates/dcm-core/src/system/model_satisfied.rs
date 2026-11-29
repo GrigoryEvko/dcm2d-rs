@@ -10,6 +10,8 @@
 //! The port has no rigid set g node (`DCM2_g_node::my_set` gives null, refer to [`System::my_set`]), no extension
 //! object (manager globals +344), and no high level d node (slot 168 gives `false`).
 
+mod help_points;
+
 use std::collections::HashSet;
 
 use dcm_frustum::app::Application;
@@ -222,7 +224,8 @@ impl<F: Application> System<F> {
     /// 3. A PATTERNED d node (slot 219) uses `patterned_d_node_satisfied_in_ms` (0x6f7120), and a SYMMETRIC (slot
     ///    226) uses `DCM2_geometries_symmetric` and the pp alignment.
     /// 4. `use_hps` (0x6f7030): a help point of the dimension data (`help_point_available`, +32 for g1 and +40 for
-    ///    g2) at an end with none of the type bits 0xA703800. The help point path measures the help points.
+    ///    g2) at an end with none of the type bits 0xA703800. The help point path measures the help points (refer to
+    ///    the module `help_points`).
     /// 5. With `imply_aligned_parallel` (0x417340) or `directly_pp_aligned` (0x417400: PARALLEL, PERPENDICULAR,
     ///    SYMMETRIC, or a circular pattern), and a pp alignment a of the data more than 1 (an unsigned compare), slot
     ///    172 (`direction(true, true)`) of g1 and then of g2 gives d1 and d2. A PERPENDICULAR uses m = d1 × d2, the
@@ -232,8 +235,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths 2, 3, and 4, for an override of slot 259 (EQUAL_DISTANCE, 0x6fc300), and for the panics of
-    /// [`Self::d_node_satisfied`] (task S.3).
+    /// For the paths 2 and 3, for an override of slot 259 (EQUAL_DISTANCE, 0x6fc300), and for the panics of the help
+    /// point path and of [`Self::d_node_satisfied`] (task S.3).
     #[must_use]
     pub fn d_model_satisfied(&self, d: Id<DNode>) -> i32 {
         self.stop_at_override(d, 259);
@@ -257,10 +260,9 @@ impl<F: Application> System<F> {
             node.kind != ConstraintKind::SYMMETRIC,
             "DCM2_geometries_symmetric of DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3"
         );
-        assert!(
-            !self.use_help_points(d),
-            "the help points (relaxed_hps, 0x6fbcb0) of DCM2_d_node::model_satisfied (0x6fc570) come with task S.3"
-        );
+        if self.use_help_points(d) {
+            return self.help_points_model_satisfied(d);
+        }
         if !self.model_pp_aligned(d) {
             return SS_NOT_SATISFIED;
         }
