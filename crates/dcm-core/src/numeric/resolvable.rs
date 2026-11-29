@@ -163,6 +163,17 @@ impl<F: Application> System<F> {
         );
         // `a_localised_solving_mode` is false in the slice, thus n above 3000 does not go to LABEL_96.
         if s.n != 0 && s.m == 0 {
+            // Measured with `gdb` in the COMSOL models of the seeds 839 and 5744: lines with PARALLELs and
+            // PERPENDICULARs give m = 0 in the port, but the original takes the trial path (`jiggle_and_restart`), thus
+            // its m is not 0. With PARALLELs only (the CAD model of the seed 8839), the two agree. The rows of a
+            // PERPENDICULAR in that case are not known.
+            let perpendicular =
+                s.v.iter()
+                    .any(|r| matches!(r.node, VNode::D(d) if self.d_nodes[d].kind == ConstraintKind::PERPENDICULAR));
+            assert!(
+                !perpendicular,
+                "the rows of a PERPENDICULAR in a subdiagram with m = 0 (resolvable, 0xaca400) come with task N.3"
+            );
             // The decompiled lines 269 to 284: no row. The state becomes 1 unless `just_angles`, the estimate is 1.0,
             // and a subdiagram with members goes to LABEL_56 (v21 = 1).
             if !self.just_angles(s) {
