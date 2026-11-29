@@ -485,7 +485,7 @@ impl<F: Application> System<F> {
 
 /// `DCM2_subdiagram::contains(g, false, true)` (0xaafea0): `true` if `g` is a member. `my_set` (0x5e5f20) of a node
 /// that is not in a set is null, and no member is null. O(n) in the members.
-fn contains_member(s: &Subdiagram, g: Id<GNode>) -> bool {
+pub(super) fn contains_member(s: &Subdiagram, g: Id<GNode>) -> bool {
     s.g.iter().any(|r| r.node == g)
 }
 

@@ -15,6 +15,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::node::contains_member;
 use super::singular_tangent_row::SingularRowState;
 use super::subdiagram::Subdiagram;
 use crate::branch;
@@ -120,6 +121,19 @@ impl<F: Application> System<F> {
         skip: Option<Id<DNode>>,
         stack: &mut Vec<Id<Bond>>,
     ) {
+        self.store_all_bonds_of_kinds(g, &[kind], skip, stack);
+    }
+
+    /// `DCM2_g_node::store_all_bonds(type1, type2, stack, skip)` (0x5ecf80), and with one type 0x5ecc80: the same walk
+    /// as [`Self::store_all_bonds_of_kind`] in one pass, with a push for each bond whose type is in `kinds`. O(b) in
+    /// the bonds of `g` and of its identical nodes.
+    pub fn store_all_bonds_of_kinds(
+        &self,
+        g: Id<GNode>,
+        kinds: &[ConstraintKind],
+        skip: Option<Id<DNode>>,
+        stack: &mut Vec<Id<Bond>>,
+    ) {
         for h in nodes_of(&self.bonds, &self.bond_lists, self.g_nodes[g].bonds) {
             let d = self.bonds[h].d_node;
             if skip == Some(d) || self.d_ignore(d) {
@@ -128,11 +142,11 @@ impl<F: Application> System<F> {
             let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
             let other = self.bonds[pair].g_node;
             if self.d_nodes[d].flags & 1 != 0 && !(self.bonds[h].passive && self.bonds[pair].passive) {
-                self.store_all_bonds_of_kind(other, kind, Some(d), stack);
+                self.store_all_bonds_of_kinds(other, kinds, Some(d), stack);
                 continue;
             }
             let class = self.g_nodes[g].identity_class;
-            if (class > 0 && self.g_nodes[other].identity_class == class) || self.d_nodes[d].kind != kind {
+            if (class > 0 && self.g_nodes[other].identity_class == class) || !kinds.contains(&self.d_nodes[d].kind) {
                 continue;
             }
             stack.push(h);
@@ -180,38 +194,165 @@ impl<F: Application> System<F> {
     /// O(b²) in the bonds of the ends.
     ///
     /// The function makes a new flag and calls `singular_tangent_row`, then clears the new flag of each d node on its
-    /// stack. `singular_tangent_row` gives null if the d node has the new flag or the second flag of the caller
-    /// (`flagged`). Else the d node gets the new flag, and [`Self::find_singular_tangent_row`] runs. The port has no
-    /// recursion, thus only `flagged` can give null at the start. `gdb` on `c8_fillet` measured the flags 0x2 and 0x4
-    /// of `d_node_diag_row`, and the second COINCIDENT of a row gives null with no search.
-    ///
-    /// With no row, for a type other than 7 (a tangent), `singular_tangent_row` examines the bonds of the types 40 (a
-    /// symmetry star) and 42 (a pattern star) of the two ends (decompiled lines 95 to 405). With no such bond, the
-    /// result is null.
+    /// stack. `gdb` on `c8_fillet` measured the flags 0x2 and 0x4 of `d_node_diag_row`, and the second COINCIDENT of
+    /// a row gives null with no search. Refer to [`Self::singular_tangent_row_from`] for the search.
     ///
     /// # Panics
     ///
-    /// For the panics of [`Self::find_singular_tangent_row`], and for a bond of the type 40 or 42 at an end (task N.3,
-    /// part o).
+    /// For the panics of [`Self::singular_tangent_row_from`].
     pub fn singular_tangent_row(&self, s: &Subdiagram, h: Id<Bond>, flagged: &[Id<DNode>]) -> Option<SingTangData> {
+        let mut visited = Vec::new();
+        self.singular_tangent_row_from(s, h, flagged, &mut visited)
+    }
+
+    /// `DCM2_subdiagram::singular_tangent_row(h, first, flag, flag, new flag, stack, shared)` (0x979c00): the sing
+    /// tang data of a new row for the bond `h`, or `None`. `visited` holds the d nodes with the new flag (the stack
+    /// of the d nodes). O(b²) in the bonds of the ends, for each level of the recursion.
+    ///
+    /// The d node of `h` gives null if it has the new flag (`visited`) or the second flag of the caller (`flagged`).
+    /// Else it gets the new flag, and [`Self::find_singular_tangent_row`] runs. With no row, for a type other than 7
+    /// (a tangent), four loops examine the star bonds of the types 40 (a symmetry star) and 42 (a pattern star) of
+    /// g1 (the node of `h`) and g2 (the other end). Each loop reads the stars from the top of the shared stack
+    /// (`examine`, the last push first). For a star bond b with the star partner P:
+    ///
+    /// 1. The stars of g1: the image I of g2 is `symmetric_to(axis, true, null, false, false)`
+    ///    (`symmetric_to_by_query`) or `patterned_to(pattern, m)` (0x7bf040), with m the multiplier of
+    ///    (g of b, P) (slot 293). A pattern star with no partner is ignored. For each COINCIDENT bond hc of P from
+    ///    the top: the far node of hc has an identity class (+144) more than 0 that is the class of I, the two ends
+    ///    of hc are members (`contains(g, false, true)`, 0xaafea0), and [`Self::find_singular_tangent_row`] of hc
+    ///    gives the result.
+    /// 2. The stars of g2: g1 must be symmetric to itself about the axis (slot 261, `self_symmetric`) or
+    ///    patterned to itself (`self_patterned`, 0x7befe0). The COINCIDENT bonds of P need the class of g1, and
+    ///    [`Self::find_singular_tangent_row`] of the other bond of hc (+64) gives the result.
+    /// 3. As the loop 1, with the recursion on hc.
+    /// 4. As the loop 2, with the recursion on the other bond of hc.
+    ///
+    /// Each loop and each stack of the COINCIDENT bonds has its own lock of the shared stack, thus the port gives
+    /// each one its own vector.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::find_singular_tangent_row`] and of the callees, and for a symmetry star bond with no
+    /// star partner (the original reads the bonds of a null node).
+    pub fn singular_tangent_row_from(
+        &self,
+        s: &Subdiagram,
+        h: Id<Bond>,
+        flagged: &[Id<DNode>],
+        visited: &mut Vec<Id<DNode>>,
+    ) -> Option<SingTangData> {
         let d = self.bonds[h].d_node;
-        if flagged.contains(&d) {
+        if visited.contains(&d) || flagged.contains(&d) {
             return None;
         }
+        visited.push(d);
         if let Some(data) = self.find_singular_tangent_row(s, h, flagged) {
             return Some(data);
         }
-        if self.d_nodes[d].kind != ConstraintKind::TANGENT {
-            for g in [self.bonds[h].g_node, self.far_end(h)] {
-                let mut stars = Vec::new();
-                self.store_all_bonds_of_kind(g, SYMMETRY_STAR, None, &mut stars);
-                self.store_all_bonds_of_kind(g, PATTERN_STAR, None, &mut stars);
-                if !stars.is_empty() {
-                    not_ported(
-                        "the symmetry and pattern stars of singular_tangent_row",
-                        0x97_9c00,
-                        "N.3 (part o)",
-                    );
+        if self.d_nodes[d].kind == ConstraintKind::TANGENT {
+            return None;
+        }
+        let (g1, g2) = (self.bonds[h].g_node, self.far_end(h));
+        // The image of g2 through a star bond of g1 (the loops 1 and 3).
+        let image_of_g2 = |b: Id<Bond>, star: Id<GNode>, partner: Option<Id<GNode>>| {
+            let third = self.star_third_node(star);
+            if self.star_kind(b) == SYMMETRY_STAR.0 {
+                return self.symmetric_to_by_query(g2, third);
+            }
+            let origin = self
+                .pattern_star_origin(self.bonds[b].d_node)
+                .expect("a star d node of a pattern star has its PATTERNED d node");
+            let partner = partner.expect("a pattern star bond with no partner gives no image");
+            let m = self.signed_pattern_multiplier(origin, self.bonds[b].g_node, partner);
+            self.patterned_to_node(g2, third, m)
+        };
+        // g1 if it is symmetric or patterned to itself through a star bond of g2 (the loops 2 and 4).
+        let g1_to_itself = |b: Id<Bond>, star: Id<GNode>, _: Option<Id<GNode>>| {
+            let third = self.star_third_node(star);
+            let own = if self.star_kind(b) == SYMMETRY_STAR.0 {
+                self.self_symmetric(g1, third)
+            } else {
+                self.self_patterned(g1, third)
+            };
+            own.then_some(g1)
+        };
+        for recurse in [false, true] {
+            if let Some(data) = self.star_coincidents(s, g1, false, recurse, flagged, visited, image_of_g2) {
+                return Some(data);
+            }
+            if let Some(data) = self.star_coincidents(s, g2, true, recurse, flagged, visited, g1_to_itself) {
+                return Some(data);
+            }
+        }
+        None
+    }
+
+    /// The type of the d node of the star bond `b`: 40 or 42. O(1).
+    fn star_kind(&self, b: Id<Bond>) -> i32 {
+        self.d_nodes[self.bonds[b].d_node].kind.0
+    }
+
+    /// One loop of [`Self::singular_tangent_row_from`] on the star bonds of `g`, from the top. `image` gives the node
+    /// I of the star bond b and its star, or `None` for no search. With I, each COINCIDENT bond hc of the star
+    /// partner (from the top) whose far node has the identity class of I (more than 0), with its two ends in `s`,
+    /// goes to the search. The search takes hc, or with `other_bond` the other bond of hc (+64). With `recurse`, the
+    /// search is [`Self::singular_tangent_row_from`], else [`Self::find_singular_tangent_row`]. O(b²) in the bonds
+    /// of `g` and of the partners.
+    ///
+    /// # Panics
+    ///
+    /// For a star bond with no star (slot 279), and for a symmetry star bond with no star partner.
+    #[allow(clippy::too_many_arguments)]
+    fn star_coincidents(
+        &self,
+        s: &Subdiagram,
+        g: Id<GNode>,
+        other_bond: bool,
+        recurse: bool,
+        flagged: &[Id<DNode>],
+        visited: &mut Vec<Id<DNode>>,
+        image: impl Fn(Id<Bond>, Id<GNode>, Option<Id<GNode>>) -> Option<Id<GNode>>,
+    ) -> Option<SingTangData> {
+        let mut stars = Vec::new();
+        self.store_all_bonds_of_kinds(g, &[SYMMETRY_STAR, PATTERN_STAR], None, &mut stars);
+        for &b in stars.iter().rev() {
+            let kind = self.star_kind(b);
+            let star = self
+                .star_of_d(self.bonds[b].d_node)
+                .unwrap_or_else(|| panic!("a star bond of the type {kind} has its star (slot 279)"));
+            let partner = self.star_partner_of(star, self.bonds[b].g_node);
+            if kind == PATTERN_STAR.0 && partner.is_none() {
+                continue;
+            }
+            let Some(target) = image(b, star, partner) else {
+                continue;
+            };
+            let partner = partner.unwrap_or_else(|| {
+                panic!("a symmetry star bond with no star partner in singular_tangent_row (0x979c00)")
+            });
+            let class = self.g_nodes[target].identity_class;
+            let mut coincidents = Vec::new();
+            self.store_all_bonds_of_kind(partner, ConstraintKind::COINCIDENT, None, &mut coincidents);
+            for &hc in coincidents.iter().rev() {
+                let far = self.far_end(hc);
+                let c = self.g_nodes[far].identity_class;
+                if c <= 0 || c != class || !contains_member(s, self.bonds[hc].g_node) || !contains_member(s, far) {
+                    continue;
+                }
+                let next = if other_bond {
+                    self.bonds[hc]
+                        .pair
+                        .expect("a bond of a d node has the other bond (+64)")
+                } else {
+                    hc
+                };
+                let found = if recurse {
+                    self.singular_tangent_row_from(s, next, flagged, visited)
+                } else {
+                    self.find_singular_tangent_row(s, next, flagged)
+                };
+                if found.is_some() {
+                    return found;
                 }
             }
         }
@@ -1405,5 +1546,44 @@ mod tests {
         let (s, _, _, d) = fillet();
         let h = s.d_nodes[d[2]].bonds[1];
         assert_eq!(s.find_repeated_constraint(h), Some(h));
+    }
+
+    /// The point 1 is on the line 4, and the points 1 and 2 are symmetric about the fixed line 3. The SYMMETRY star
+    /// bond of the point gives the loops 1 and 3 of `singular_tangent_row`: the line 4 has no star and is not
+    /// symmetric to itself, thus no image and no row. The line 4 has no star bond for the loops 2 and 4.
+    #[test]
+    fn a_symmetry_star_with_no_image_gives_no_row() {
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.extend([
+            (1, Shape::Point([0.5, 1.0])),
+            (2, Shape::Point([0.5, -1.0])),
+            (3, Shape::Line([0.0, 0.0], [1.0, 0.0])),
+            (4, Shape::Line([0.5, 1.0], [1.0, 1.0])),
+        ]);
+        s.app
+            .dimensions
+            .extend([(10, (DType::Coincident, 0.0)), (11, (DType::Symmetric, 0.0))]);
+        let g: Vec<Id<GNode>> = (1..=4)
+            .map(|a| s.add_g(AppPtr::from_addr(a)).expect("a geometry"))
+            .collect();
+        let coincident = s.add_d(AppPtr::from_addr(10), g[0], g[3]).expect("a coincident");
+        let symmetric = s
+            .add_d3(AppPtr::from_addr(11), g[0], g[1], g[2])
+            .expect("two points and an axis");
+        s.fix(g[2]);
+        s.prepare_symmetric_for_resolve(symmetric, true);
+        s.g_nodes[g[2]].identity_class = 3;
+        let mut stars = Vec::new();
+        s.store_all_bonds_of_kinds(g[0], &[SYMMETRY_STAR, PATTERN_STAR], None, &mut stars);
+        assert_eq!(stars.len(), 1, "the point has one SYMMETRY star bond");
+        let h = s.d_nodes[coincident].bonds[0];
+        assert_eq!(s.bonds[h].g_node, g[0]);
+        let sub = Subdiagram::new(g[0], false);
+        let mut visited = Vec::new();
+        assert_eq!(s.singular_tangent_row_from(&sub, h, &[], &mut visited), None);
+        assert_eq!(visited, [coincident]);
+        // A d node with the new flag gives null with no search.
+        assert_eq!(s.singular_tangent_row_from(&sub, h, &[], &mut visited), None);
+        assert_eq!(visited, [coincident]);
     }
 }
