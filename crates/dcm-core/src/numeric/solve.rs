@@ -47,9 +47,6 @@ const OPTION_10330: i32 = 10_330;
 /// command 9 if the option is not 1.
 const OPTION_10100: i32 = 10_100;
 
-/// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
-const PARAMETRIC_TYPES: u64 = 0x34_0070;
-
 /// The limit of the Newton iterations of `solve_constraints` (the counter at `rsp+0x40` against 40).
 const MAX_ITERATIONS: i32 = 40;
 
@@ -1188,23 +1185,50 @@ impl<F: Application> System<F> {
 
     /// `DCM2_subdiagram::parameter_size()` (0xaa9320): the size of the parameters of the parametric geometries. O(n).
     ///
-    /// The original returns 0.0 if the counts at +16, +20, and +28 of the object at +24 are 0, or if the subdiagram
-    /// has no v record. The slice has no parametric geometry. The two scenarios measure a_lin = 10ε × S_o, thus the
-    /// result is not more than S_o.
+    /// The result is 0.0 if the counts of the ellipses (+16), the parametric curves (+20), and the splines (+28) of
+    /// the global data (+24) are 0, or if the subdiagram has no v record. Else, for each end of each d record (the
+    /// first bond, then its pair) on an alias parametric g node with a help point (`help_point_available`: no type
+    /// bit of 0xA703800, and a help object at the end) and a record in `s`: the maximum m = `maxsd(t·S, m)`, with t
+    /// the help parameter (`enquire_help_parameter`, `parameter(true)`) and S the parameter scale of the record. The
+    /// result is m·0.2.
     ///
-    /// # Panics
-    ///
-    /// For a member or a fixed neighbour of a parametric type.
+    /// `gdb` measured the counts 0, 0, and 1 in the generated CAD model of seed 7987 (a point on a spline).
     #[must_use]
     pub fn parameter_size(&self, s: &Subdiagram) -> f64 {
-        assert!(
-            s.g.iter().chain(&s.fixed).all(|r| {
-                let kind = self.geometry(r.node).kind.0;
-                !(0..64).contains(&kind) || PARAMETRIC_TYPES & (1 << kind) == 0
-            }),
-            "parameter_size (0xaa9320) of a parametric geometry is not in the slice"
-        );
-        0.0
+        let data = &self.partitions[self.subdiagram_partition(s)].global_data;
+        if data.ellipses + data.parametrics + data.splines == 0 || s.v.is_empty() {
+            return 0.0;
+        }
+        let state = self.globals.apply_state;
+        let mut size = 0.0;
+        for r in &s.v {
+            let VNode::D(d) = r.node else {
+                continue;
+            };
+            let first = self.d_nodes[d].bonds[0];
+            let pair = self.bonds[first].pair.expect("a bond of a d node has a pair");
+            for (end, h) in [first, pair].into_iter().enumerate() {
+                let g = self.bonds[h].g_node;
+                if !self.an_alias_parametric(g) || self.geometry(g).type_bit & 0xA70_3800 != 0 {
+                    continue;
+                }
+                let help = &self.d_nodes[d].data;
+                let Some(e) = help.parameters[end] else {
+                    assert!(
+                        help.vectors[end].is_none(),
+                        "the help vector of an alias parametric end in parameter_size (0xaa9320) comes with task N.3"
+                    );
+                    continue;
+                };
+                let Some(record) = Self::numeric_record(s, g) else {
+                    continue;
+                };
+                let t = e.help.parameter(state, true) * record.parameter_scale;
+                // `maxsd xmm0, m`: a NaN product gives m.
+                size = if t > size { t } else { size };
+            }
+        }
+        size * 0.2
     }
 }
 

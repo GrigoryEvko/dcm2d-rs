@@ -479,14 +479,23 @@ impl<F: Application> System<F> {
     /// `DCM2_subdiagram_pre_solve::pre_solve_case_1()` (0x86dfe0): a spline (type 5) member that depends on three
     /// control points. Each other member gives no change, and the result is `false`. O(n).
     ///
+    /// The function makes a `DCM2_apply_transforms` of the state 0, which its destructor undoes. A spline member acts
+    /// only if it is a control point spline (`a_cp_dependent_spline`, the dependence +40 is 0) with three control
+    /// points (slot 23, `n_control_points`). The other splines go to the next member (`LABEL_8`).
+    ///
     /// # Panics
     ///
-    /// For a member of the type 5.
+    /// For a control point spline member with three control points (task N.3).
     #[must_use]
     pub fn pre_solve_case_1(&self, s: &Subdiagram) -> bool {
         assert!(
-            s.g.iter().all(|r| self.geometry(r.node).kind.0 != 5),
-            "pre_solve_case_1 (0x86dfe0) of a spline member is not in the slice"
+            s.g.iter().all(|r| {
+                self.geometry(r.node).kind.0 != 5 || {
+                    let spline = self.spline(r.node);
+                    spline.dependence != 0 || spline.control_nodes.len() != 3
+                }
+            }),
+            "pre_solve_case_1 (0x86dfe0) of a control point spline with three control points is not in the slice"
         );
         false
     }
