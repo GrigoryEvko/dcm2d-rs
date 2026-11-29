@@ -1605,10 +1605,11 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// In the modes 4 and 5 (task K.5), and in the singular mode for a low s index: the flag of `resolve_more` and
-    /// its reader `g_hit` of the subdiagram decomposition come with task B.6.
+    /// In the modes 4 and 5 (task K.5).
     pub fn partition_resolve_level(&mut self, p: Id<Partition>, g: Id<GNode>) -> i32 {
         let level = self.mark_resolved(p, g, true, true);
+        // Slot 19 (`reset_flag`) of the node: the bit of the flag of `resolve_more` goes.
+        self.partitions[p].plan.resolve_flag.remove(&g);
         if level == 0 {
             return 0;
         }
@@ -1616,11 +1617,9 @@ impl<F: Application> System<F> {
         if singular {
             self.ensure_s_index_set(g);
             if self.node_s_index(g).low() {
-                not_in_slice(
-                    "the flag of resolve_more for a low s index in resolve_level",
-                    0x63_7bb0,
-                    "B.6",
-                );
+                // Slot 18 (`set_flag`): the bit, and slot 2 of the flag adds the node to its list.
+                self.partitions[p].plan.resolve_flag.insert(g);
+                return 0;
             }
         }
         if matches!(self.partitions[p].mode, 4 | 5) {
@@ -2082,8 +2081,9 @@ impl<F: Application> System<F> {
     ///
     /// For one bond with correct s indices (`s_index_from_one`, task L.6), for a point with four bonds
     /// (`point_4ed_case`, task L.6), for an ellipse with four bonds (task B.3), for the code 1 of a line or a type 4
-    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7, 12 to 15, 24, 25,
-    /// 30, and 31, task B.4). The codes 8 and 9 use [`Self::calculate_symmetric_pair_s_index`] and its panics. The
+    /// thru 6 with correct s indices (task L.6), and for the codes with their own s index (5, 7, 12 to 14, 30, and 31,
+    /// task B.4). The code 15 gives the case 4, the code 24 the case 4 with the g2 globals byte +8, and the codes 24
+    /// and 25 take the default path. The codes 8 and 9 use [`Self::calculate_symmetric_pair_s_index`] and its panics. The
     /// codes 2, 3, and 26, and the code 1 of a line or a type 4 thru 6, give 1.0. The
     /// code 1 of each other type (for example a circle of `split_position`) has the plain path. The code 27 uses
     /// [`Self::two_equal_d_plus_one_s_index`]. For three bonds: the panics of `three_bond_s_index` (for example
@@ -2143,8 +2143,16 @@ impl<F: Application> System<F> {
                 index.define_from_single_double(self.calculate_symmetric_pair_s_index(g));
                 return index;
             }
-            5 | 7 | 12..=15 | 24 | 25 | 30 | 31 => {
-                not_in_slice("the s index of a special resolve", 0x90_fa80, "B.4");
+            // The decompiled lines 219 and 220, and 227 to 230: the code 15, and the code 24 with the g2 globals byte +8,
+            // give the case 4 (`LABEL_23`). The code 24 without the byte takes the default path.
+            15 => return SIndex::new(SIndexCase::LARGE),
+            24 if self.globals.correct_s_indices_required => return SIndex::new(SIndexCase::LARGE),
+            5 | 7 | 12..=14 | 30 | 31 => {
+                not_in_slice(
+                    &format!("the s index of the special resolve {}", node.resolvable_type),
+                    0x90_fa80,
+                    "B.4",
+                );
             }
             _ => {}
         }

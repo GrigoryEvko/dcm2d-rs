@@ -36,8 +36,8 @@
 //!
 //! The g hitter of the two searches is a `DCM2_null_g_hitter` (vtable 0xd8ab50): `register_ghit` (0x270ca0) and
 //! `on_exit` (0x270cb0) do nothing, and `hit_invalid_piece_of_graph` (0x270c90) gives `false`. Thus
-//! `exit_function` changes nothing. The flag of `resolve_more` marks a node only with the manager globals byte +251
-//! (`resolve_level`, 0x637bb0), which is 0. Thus the flag test of `g_hit` does not change the search.
+//! `exit_function` changes nothing. The flag of `resolve_more` marks a node only in the singular mode (the manager
+//! globals byte +251, `resolve_level` 0x637bb0): a hit of a marked node makes the search not valid.
 
 mod possible;
 mod walk;
@@ -164,6 +164,10 @@ struct Search {
     /// the search is not valid. `DCM2_scale_or_affine` gives such a g hitter to each search, and `DCM2_scalable` gives
     /// none.
     abort: bool,
+    /// The nodes with the bit of the flag (+128 of the scalable search, +144 of the affine search) that
+    /// `DCM2_scalable` gives: the flag of `resolve_more`. A hit of one of them makes the search not valid (0x26e16a
+    /// and 0x26e25a). Only `resolve_level` in the singular mode sets the flag.
+    flagged: BTreeSet<Id<GNode>>,
 }
 
 impl Search {
@@ -183,6 +187,7 @@ impl Search {
             invalid: BTreeSet::new(),
             registered: Vec::new(),
             abort: false,
+            flagged: BTreeSet::new(),
         }
     }
 
@@ -370,6 +375,7 @@ impl<F: Application> System<F> {
                     continue;
                 }
                 let mut search = Search::new(kind, false);
+                search.flagged.clone_from(&self.partitions[p].plan.resolve_flag);
                 self.search_walk(g, &mut search, &mut flags);
                 match kind {
                     SearchKind::Scalable if self.search_progress(&search) => Self::scalable_perform(&search),
@@ -508,7 +514,7 @@ impl<F: Application> System<F> {
     ///
     /// For a valid node of a valid search with the byte +40 (the localised modes, task K.5).
     fn search_g_hit(&self, g: Id<GNode>, search: &mut Search) {
-        if search.invalid.contains(&g) {
+        if search.invalid.contains(&g) || search.flagged.contains(&g) {
             search.valid = false;
         }
         let valid = match search.kind {

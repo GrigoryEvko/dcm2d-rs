@@ -18,8 +18,10 @@
 
 use dcm_frustum::app::Application;
 
+use super::nodes::GNode;
 use super::{Partition, System};
 use crate::model::arena::Id;
+use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
 use crate::options::keys;
 
@@ -130,13 +132,14 @@ impl<F: Application> System<F> {
     /// 8. `process_pruned_only_bonds` and `reprocess_pruned_bonds` on the list +2912, and slot 344
     ///    (`set_output_status`) on the v nodes of the lists +2912 and +2920. The port has no node in the two lists, thus
     ///    these steps do nothing. Between them, `process_statuses(0, false, true, false)`.
-    /// 9. `splines_and_conics_set_from_previous` again, `zero_transform(true)` of each regenerated parametric curve of
-    ///    the resolved list, and `mark_angle_underdefined`.
+    /// 9. `splines_and_conics_set_from_previous` again. Then each spline of the resolved list that
+    ///    `a_regenerated_parametric(false)` accepts gives `zero_transform(true)` to the geometry of its original (slot
+    ///    62). Then `mark_angle_underdefined`.
     ///
     /// # Panics
     ///
-    /// For a spline or a conic (`DCM2_g_node_list::splines_and_conics_set_from_previous`, 0x72cb40) and for a
-    /// parametric curve (`DCM2_g_node_list::regenerate_parametrics`), and for the panics of the steps.
+    /// For a conic or a set in `splines_and_conics_set_from_previous`, for a parametric curve
+    /// (`DCM2_g_node_list::regenerate_parametrics`), and for the panics of the steps.
     pub fn autodim_evaluate(&mut self, p: Id<Partition>) -> bool {
         self.use_g2(p);
         self.reset_with(p, false, false, false, false);
@@ -160,8 +163,37 @@ impl<F: Application> System<F> {
         partition.e_status = 1;
         self.process_statuses_with(p, 0, false, true, false);
         self.splines_and_conics_set_from_previous(p);
+        let resolved = self.partitions[p].resolved;
+        for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, resolved) {
+            if self.geometry(g).kind == GeometryKind::SPLINE && self.a_regenerated_parametric(g, false) {
+                let original = self.split_original(g);
+                self.zero_geometry_transforms(original);
+            }
+        }
         self.mark_angle_underdefined(p);
         true
+    }
+
+    /// `DCM2_geometry::zero_transform(true)` (0x5b5620) of the geometry of `g`: the five transform slots (+56 thru
+    /// +280), then the rigid concatenation (+336) and its copy (+344) if they exist, become the identity
+    /// (`set_identity`, which keeps the kind of the scale). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the types 8 and 9 (`set_directed_identity`, task B.5).
+    fn zero_geometry_transforms(&mut self, g: Id<GNode>) {
+        assert!(
+            !matches!(self.geometry(g).kind.0, 8 | 9),
+            "the directed identity of a scalable set in DCM2_geometry::zero_transform(true) (0x5b5620) comes with task \
+             B.5"
+        );
+        let slots = &mut self.geometry_mut(g).slots;
+        for t in &mut slots.slots {
+            t.set_identity();
+        }
+        for t in [slots.rigid.as_mut(), slots.rigid_copy.as_mut()].into_iter().flatten() {
+            t.set_identity();
+        }
     }
 
     /// Steps 4 thru 6 of [`Self::autodim_evaluate`]. The result is `false` at the first step that fails. O(n²) in
@@ -184,16 +216,46 @@ impl<F: Application> System<F> {
         self.reset_for_compute(p, false) && self.compute_resolved(p, false, false, false) && self.set_solved_statuses(p)
     }
 
-    /// `DCM2_idimension_system::splines_and_conics_set_from_previous()` (0x63c730): the work occurs only if the
-    /// global data counts a spline (+28) or a conic (+32). O(1).
+    /// `DCM2_idimension_system::splines_and_conics_set_from_previous()` (0x63c730): if the global data counts a spline
+    /// (+28) or a conic (+32), `DCM2_g_node_list::splines_and_conics_set_from_previous` (0x72cb40) on the unknown list
+    /// (+56), the resolved list (+72), and the unresolved list (+80). O(n) in the g nodes, plus the control points of
+    /// each spline.
+    ///
+    /// Each node of a list, from the head:
+    ///
+    /// - A spline that is its own original (slot 62): `DCM2_spline::set_from_previous` (0x5dd310), the copy of the
+    ///   curve "previous" (+2816) into the curve (+520) with `DCM2_spl_2d::operator=`. The limits do not change.
+    /// - A conic that is its own original: `DCM2_conic::set_from_previous` (0x306b60).
+    /// - Each other node: the same walk on its member list (slot 26), if it has one.
     ///
     /// # Panics
     ///
-    /// For a spline or a conic: `DCM2_g_node_list::splines_and_conics_set_from_previous` (0x72cb40).
-    fn splines_and_conics_set_from_previous(&self, p: Id<Partition>) {
-        let data = &self.partitions[p].global_data;
-        if data.splines != 0 || data.conics != 0 {
-            not_ported("DCM2_g_node_list::splines_and_conics_set_from_previous", 0x72_cb40);
+    /// For a conic (task B.3) and for a node with a member list (task B.5).
+    fn splines_and_conics_set_from_previous(&mut self, p: Id<Partition>) {
+        const SET_TYPE_BITS: u32 = 0x0400_0380;
+        if !self.splines_or_conics(p) {
+            return;
+        }
+        let q = &self.partitions[p];
+        for list in [q.unknown, q.resolved, q.unresolved] {
+            for g in crate::model::list::nodes_of(&self.g_nodes, &self.g_lists, list) {
+                let geometry = self.geometry(g);
+                let (kind, type_bit) = (geometry.kind, geometry.type_bit);
+                let own = self.split_original(g) == g;
+                match kind {
+                    GeometryKind::SPLINE if own => {
+                        let spline = self.spline_mut(g);
+                        spline.curve = spline.previous.clone();
+                    }
+                    GeometryKind::CONIC if own => {
+                        panic!("DCM2_conic::set_from_previous (0x306b60) in autodim_evaluate comes with task B.3");
+                    }
+                    _ => assert!(
+                        type_bit & SET_TYPE_BITS == 0,
+                        "splines_and_conics_set_from_previous (0x72cb40) of the members of a set comes with task B.5"
+                    ),
+                }
+            }
         }
     }
 
