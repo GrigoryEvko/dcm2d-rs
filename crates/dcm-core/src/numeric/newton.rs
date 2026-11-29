@@ -226,6 +226,27 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The guard of the reads of a geometry with no cache in the Newton loop of `s`. O(n) in the records.
+    ///
+    /// A geometry with no cache (a fixed line of the frustum, `frustum_reads`) gives a callback at each read. The
+    /// residuals (`DCM2_derivatives::dm_residual`, 0x3d3320, from `write_residual`, 0x719da0) and the derivatives
+    /// (`dm_derivatives`, 0x3f48e0, from `write_derivative`, 0x709c50) of the original read such a geometry in each
+    /// iteration. The numeric geometries of the port record no reads. Measured with `gdb` in `cad_10921_30` (step
+    /// 123, the state 4): the first read of the solve is the read 799 of the run (`line_direction` from
+    /// `lsm_residual`, 0xad0af0), and 83 reads come before the restore of the failed pass. The port sends the reads of
+    /// that restore in their place.
+    ///
+    /// # Panics
+    ///
+    /// If a member or a fixed record of `s` is a geometry with no cache (task K.3).
+    fn assert_no_frustum_reads_in_the_solve(&self, s: &Subdiagram) {
+        assert!(
+            !s.g.iter().chain(&s.fixed).any(|r| self.geometry(r.node).frustum_reads),
+            "the reads of a geometry with no cache in the Newton loop of solve_numerically (0x75fe60, dm_residual \
+             0x3d3320) are not ported: task K.3"
+        );
+    }
+
     /// `DCM2_subdiagram::solve_numerically(a1, a2, a3, residual, done, a6, iterations, limit)` (0x75fe60, notes
     /// section 63.2): the Newton loop of the numeric node compute. O(iterations · (m·k + n³)).
     ///
@@ -256,6 +277,7 @@ impl<F: Application> System<F> {
         if !case {
             let _ = self.pre_solve_case_5(s);
         }
+        self.assert_no_frustum_reads_in_the_solve(s);
         let mut nr = self.newton_build(s);
         self.initialise_settings(s, &mut nr, params);
         while nr.data.state.limit > nr.data.state.iteration {

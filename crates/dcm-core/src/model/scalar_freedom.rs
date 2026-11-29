@@ -45,9 +45,19 @@ pub fn transform(transforms: &[f64; 5], state: ApplyState) -> f64 {
     }
 }
 
-/// `DCM2_scalar_freedom::set_value(x, false)` (0x59a410) in the apply state `state`: the state 0 changes nothing.
+/// `DCM2_scalar_freedom::set_value(x, rigid)` (0x59a410) in the apply state `state`: the state 0 changes nothing.
 /// Else the transform of the slot of the state becomes x − start, minus the transform of slot 1 in the states 4, 5,
 /// 8, and 13. O(1).
+///
+/// The second argument `rigid` changes the function only in the state 4 (0x59a500): before the same write of slot
+/// 0, the rigid transform +112 becomes `(x − ((t0 + start) + t1)) + r`, with r = +112 if the byte +129 is set, else
+/// 0. Only the constructor (0x59a3b0, the dword +128 = 1) and `wipe_rigid` (0x599490) write the byte +129, and they
+/// write 0. Each read of +112 (`reset_for_compute`, `invert_transform_last_step`, `concatenate_rigid`) has the byte
+/// +129 as its condition. Thus the port keeps no +112, and the two forms give the same state.
+///
+/// Measured with `gdb` in `cad_6077_30` (step 30, `restore_state_from_cache` from 0xaa1776, state 4, rigid 1): the
+/// start 0x4004000000000000, the slots 0 and 1 are 0 and 0x8000000000000000 before and after, +112 changes from
+/// uninitialised bits to 0, and the bytes +128 thru +131 are 1, 0, 0, 0.
 pub fn set_value(start: f64, transforms: &mut [f64; 5], state: ApplyState, x: f64) {
     if state.0 == 0 {
         return;
