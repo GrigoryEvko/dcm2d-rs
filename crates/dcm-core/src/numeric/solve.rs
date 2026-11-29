@@ -43,6 +43,10 @@ const LARGE_SYSTEM_N_DOF_THRESHOLD: i32 = 210;
 /// The key of option 10330: with `check`, `solve_constraints(check, rank, count)` sets +450 if the option is 2.
 const OPTION_10330: i32 = 10_330;
 
+/// The key of option 10100: LABEL_29 of `solve_constraints(check, rank, count)` goes to LABEL_144 for the last
+/// command 9 if the option is not 1.
+const OPTION_10100: i32 = 10_100;
+
 /// The parametric geometry types (the mask 0x340070: the types 4, 5, 6, 18, 20, and 21).
 const PARAMETRIC_TYPES: u64 = 0x34_0070;
 
@@ -157,26 +161,31 @@ impl<F: Application> System<F> {
     /// 6. The destructor of the jiggled collection ([`Self::reset_jiggled_collection`], 0x767029) resets the jiggled
     ///    nodes on each path, before the one `retn` of the function.
     ///
+    /// A failed solve, or a count that is not 0 or a rank that is not m after the solve, goes to the paths of
+    /// `solve_constraints_occurrences` (LABEL_28, LABEL_29, and LABEL_144).
+    ///
     /// # Panics
     ///
-    /// For each other path: a large system, no row after a removal, a failed solve, a count that is not 0 or a rank
-    /// that is not m after the solve, a second level, and `globally_overconstrained`.
+    /// For each other path: a large system, no row after a removal, a second level, `globally_overconstrained`, and
+    /// the numerical occurrences of LABEL_29 (task N.4).
     pub fn solve_constraints_with_rank(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
         assert!(
             s.n <= LARGE_SYSTEM_N_DOF_THRESHOLD,
             "large_system_diagnostics of solve_constraints (0x766e70) is not in the slice"
         );
-        // The rank and the count of the arguments go only into the paths that the asserts stop.
-        let _ = (rank, count);
         let mut collection = self.jiggled_collection(s);
-        let result = self.solve_constraints_jiggled(s, check);
+        let result = self.solve_constraints_jiggled(s, check, rank, count);
         self.reset_jiggled_collection(s, &mut collection);
         result
     }
 
     /// The steps 2 thru 5 of [`Self::solve_constraints_with_rank`] after the construction of the jiggled
-    /// collection. O(m) and the cost of the solves and the ranks.
-    fn solve_constraints_jiggled(&mut self, s: &mut Subdiagram, check: bool) -> i32 {
+    /// collection. `rank` and `count` are the arguments a2 and a3. O(m) and the cost of the solves and the ranks.
+    ///
+    /// A failed solve, and a solve after which the rows have a count that is not 0 or a rank that is not m, go to
+    /// [`Self::solve_constraints_occurrences`] (LABEL_28, LABEL_29, and LABEL_144). With no removed row, the rank and
+    /// the count after the solve replace the arguments (decompiled lines 268 to 273).
+    fn solve_constraints_jiggled(&mut self, s: &mut Subdiagram, check: bool, rank: i32, count: i32) -> i32 {
         s.flag_450 = check && self.globals.options.get(OPTION_10330) == 2;
         let (more, removed) = self.remove_dimensions(s, 0);
         if s.m == 0 {
@@ -187,16 +196,19 @@ impl<F: Application> System<F> {
                 "the second level of remove_dimensions with no row (solve_constraints, 0x766e70) is not in the slice"
             );
         } else {
-            assert!(
-                self.solve_constraints(s, 0, true),
-                "solve_constraints (0x766e70) after a failed solve (LABEL_29, LABEL_144) is not in the slice"
-            );
+            if !self.solve_constraints(s, 0, true) {
+                // Decompiled lines 255 to 264: without +233, LABEL_144. Else LABEL_29 with v129 = 0.
+                return self.solve_constraints_occurrences(s, false, None, more);
+            }
             let after = self.subdiagram_matrix_rank(s, false, 0);
-            assert!(
-                after.count == 0 && after.rank == s.m,
-                "LABEL_28 of solve_constraints (0x766e70) is not in the slice"
-            );
+            if after.count != 0 || after.rank != s.m {
+                let first = (removed == 0).then_some(after.rank);
+                return self.solve_constraints_occurrences(s, true, first, more);
+            }
         }
+        // The arguments go only into the second level of a failed solve (v29 of the decompiled line 445), which
+        // `solve_constraints_occurrences` stops.
+        let _ = (rank, count);
         // LABEL_12.
         s.restore_rows();
         self.relax_dimensions(s);
@@ -220,6 +232,70 @@ impl<F: Application> System<F> {
             "globally_overconstrained (solve_constraints, 0x766e70) is not in the slice"
         );
         2
+    }
+
+    /// The paths of `solve_constraints(check, rank, count)` (0x766e70) after the first solve of the rows that stay:
+    /// LABEL_28 (a solve after which the rank is not m or the count is not 0), and the failed solve (decompiled lines
+    /// 255 to 264). `solved` is v25. `first` is the rank a2 of the solve if no row was removed (then v129 is set).
+    /// `more` is the result v15 of `remove_dimensions`. The result is 0 or 3. O(m) and the cost of the ranks.
+    ///
+    /// 1. LABEL_28 without "allow numerical occurrences" (manager globals +233, [`System::globals`]): the rows get back
+    ///    their numbers ([`Subdiagram::restore_rows`]). The rank a2 is the rank of all the rows, or `first`. The result
+    ///    is 3 if a2 = m, else 0.
+    /// 2. A failed solve without +233 goes to LABEL_144: the rows get back their numbers, and the result is 0.
+    /// 3. LABEL_29: the last command 9 of the partition of the subdiagram (+32, then +2800) with an option 10100 that
+    ///    is not 1 goes to LABEL_144.
+    /// 4. A single subdiagram (+176): the rows get back their numbers. With v129 and a2 = m, the result is 3
+    ///    (LABEL_142). A failed solve gives 0. Else the result is 3 if the rank of all the rows is m, else 0.
+    /// 5. Else the numerical occurrences: with `more`, the second level of `remove_dimensions`. Then each row of the
+    ///    list +304 gets `omit_row(-1)`, and `solve_constraints(1, true)` solves the occurrence rows.
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 6: the two calls of 0x766e70 give 3 with the byte +176
+    /// set, m = 3, and n = 3 after the return. The port gives the same values.
+    ///
+    /// # Panics
+    ///
+    /// For the step 5: the second level of `remove_dimensions` and the occurrence solve (the mode 1 of
+    /// `solve_constraints`, task N.4).
+    fn solve_constraints_occurrences(
+        &mut self,
+        s: &mut Subdiagram,
+        solved: bool,
+        first: Option<i32>,
+        more: bool,
+    ) -> i32 {
+        if !self.globals.allow_num_occ {
+            s.restore_rows();
+            if !solved {
+                return 0;
+            }
+            let rank = first.unwrap_or_else(|| self.subdiagram_matrix_rank(s, false, 0).rank);
+            return if rank == s.m { 3 } else { 0 };
+        }
+        let last_command_9 = s.partition.is_some_and(|p| self.partitions[p].last_command == 9);
+        if last_command_9 && self.globals.options.get(OPTION_10100) != 1 {
+            s.restore_rows();
+            return 0;
+        }
+        if s.single {
+            s.restore_rows();
+            if first == Some(s.m) {
+                return 3;
+            }
+            if !solved {
+                return 0;
+            }
+            let rank = self.subdiagram_matrix_rank(s, false, 0).rank;
+            return if rank == s.m { 3 } else { 0 };
+        }
+        assert!(
+            !more,
+            "the second level of remove_dimensions of LABEL_29 (solve_constraints, 0x766e70) comes with task N.4"
+        );
+        panic!(
+            "solve_constraints (0x765850) with the mode 1 for the numerical occurrences of LABEL_29 \
+             (solve_constraints, 0x766e70) comes with task N.4"
+        )
     }
 
     /// `DCubed_dcm2_num_solv_helpers::DCM2_jiggled_collection(subdiagram)` (0x760f30) for the slice. O(n + m) and
@@ -881,7 +957,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a member of a type other than a point, a line, a circle, a pattern star, or a linear pattern.
+    /// For a member of a type other than a point, a line, a circle, an ellipse, a variable, a pattern star, or a
+    /// linear pattern.
     pub fn check_step(&self, s: &Subdiagram, delta: &mut [f64], flag: bool) -> bool {
         let mut scale = 2.0;
         for r in &s.g {
@@ -889,9 +966,10 @@ impl<F: Application> System<F> {
                 continue;
             }
             // The pattern star (15) and the linear pattern (16) have no bounds, as a point and a line. The radii of
-            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse.
+            // an ellipse (3) have a minimum, and `variable_has_maximum` (0x75d750) gives 0 for an ellipse. A variable
+            // (13) has no bound: slot 287 (`t_value_g_node`, 0x270bf0) gives null in the two functions.
             assert!(
-                matches!(self.geometry(r.node).kind.0, 0..=3 | 15 | 16),
+                matches!(self.geometry(r.node).kind.0, 0..=3 | 13 | 15 | 16),
                 "the variable bounds of check_step (0x75deb0) are not in the slice"
             );
             for c in 0..self.n_freedoms(r.node).min(r.fixed.len()) {

@@ -413,7 +413,7 @@ impl<F: Application> System<F> {
                 "convert_to_set_derivatives of DCM2_singular_tangent_row::write_derivative (0x70b440) comes with task \
                  N.3 (part s)"
             );
-            self.write_derivative_terms(record, number, &d, j, limits);
+            self.write_derivative_terms(s, record, number, &d, j, limits);
         }
     }
 

@@ -17,7 +17,6 @@
 use dcm_frustum::app::Application;
 
 use super::equivalence::a_concentric_type;
-use super::process::angle_component;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::model::arena::Id;
 use crate::system::System;
@@ -132,8 +131,8 @@ impl<F: Application> System<F> {
         };
         let own = record(g).clone();
         let kind = self.geometry(g).kind.0;
-        // The angle component of `g` (v28, 0x760733) goes only into step 3. The call stops for a parametric type.
-        let _ = angle_component(self.geometry(g).kind);
+        // The angle component of `g` (v28, 0x760733) goes only into step 3.
+        let _ = self.subdiagram_angle_component(s, g);
         let count = if self.g_nodes[g].fixed == FixedState::FROZEN {
             s.g.len() + s.fixed.len()
         } else {
@@ -160,7 +159,7 @@ impl<F: Application> System<F> {
             {
                 self.make_concentric(h, g);
             }
-            if angle_component(self.geometry(h).kind) >= 0 && self.an_angular_geometry(g) {
+            if self.subdiagram_angle_component(s, h) >= 0 && self.an_angular_geometry(g) {
                 not_in_slice(
                     "the parallel and perpendicular equivalences of solve_equivalences",
                     0x76_08f5,

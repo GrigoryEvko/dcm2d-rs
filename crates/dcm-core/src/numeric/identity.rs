@@ -25,7 +25,6 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
 use super::children::Record;
-use super::process::angle_component;
 use super::subdiagram::Subdiagram;
 use crate::branch::jbe;
 use crate::construct::geometry::BondGeometry;
@@ -151,7 +150,7 @@ impl<F: Application> System<F> {
     #[must_use]
     pub fn angle_equivalence(&self, s: &Subdiagram, a: Record, i: usize) -> Option<f64> {
         let (a_node, member) = (s.record(a).node, s.g[i].node);
-        let c = angle_component(self.geometry(member).kind);
+        let c = self.subdiagram_angle_component(s, member);
         let owned = usize::try_from(c).is_ok_and(|c| s.g[i].owned.get(c).copied().unwrap_or(false));
         if !(self.an_angular_geometry(member) && self.an_angular_geometry(a_node) && owned) || a_node == member {
             return None;
@@ -160,7 +159,7 @@ impl<F: Application> System<F> {
         if !parallel && !self.perpendicular_classes(member, a_node) {
             return None;
         }
-        let a_angle = usize::try_from(angle_component(self.geometry(a_node).kind)).ok()?;
+        let a_angle = usize::try_from(self.subdiagram_angle_component(s, a_node)).ok()?;
         if !self.sufficient_path(s, a_node, member, DIRECTION_BOND, a, a_angle) {
             return None;
         }
@@ -378,8 +377,8 @@ impl<F: Application> System<F> {
             s.record(self.use_numericg(s, second)),
         );
         let (a, b) = (
-            angle_component(self.geometry(x.node).kind),
-            angle_component(self.geometry(y.node).kind),
+            self.subdiagram_angle_component(s, x.node),
+            self.subdiagram_angle_component(s, y.node),
         );
         let (Ok(a), Ok(b)) = (usize::try_from(a), usize::try_from(b)) else {
             return true;
@@ -408,7 +407,7 @@ impl<F: Application> System<F> {
     pub fn find_dof_with_angle_scale(&self, s: &mut Subdiagram, i: usize, c: usize, angle_scales: &mut [f64]) {
         self.find_dof(s, i, c);
         let r = &s.g[i];
-        if usize::try_from(angle_component(self.geometry(r.node).kind)) == Ok(c) && r.fixed[c] == 0 {
+        if usize::try_from(self.subdiagram_angle_component(s, r.node)) == Ok(c) && r.fixed[c] == 0 {
             let column = usize::try_from(r.columns[c]).expect("a component with the fixed type 0 has an unknown");
             if !jbe(r.angle_scale, angle_scales[column]) {
                 angle_scales[column] = r.angle_scale;

@@ -416,7 +416,7 @@ impl<F: Application> System<F> {
         );
         let number = usize::try_from(row.numbers[0]).expect("the row has an active row number");
         for (record, derivative) in records.iter().zip(&derivatives) {
-            self.write_derivative_terms(record, number, derivative, j, limits);
+            self.write_derivative_terms(s, record, number, derivative, j, limits);
         }
         self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
         self.write_equal_dist_and_angle_derivative(s, d);

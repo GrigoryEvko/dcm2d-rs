@@ -354,13 +354,14 @@ impl<F: Application> System<F> {
     /// `DCM2_dim_end::dm_init_parameter_values(end, ng1, ng2, &t1, &t2, true)` (0x3ece30) with the end of the first
     /// bond, the records of the two ends, and the present values (0.0 after the constructors). For each end whose
     /// record has the alias 3 (the first end, then the other end), `dm_parametric_dimension_point` (0x38bd40) gives
-    /// the value: with a help object (+24 of the end), `snapped_parameter` (slot 227, no effect for an ellipse) of
-    /// slot 4 of the help object (`parameter(true)`). With no t node, the two values then go to `set_value`.
+    /// the value: with a help object (+24 of the end), `snapped_parameter` (slot 227, no effect for an ellipse and a
+    /// spline) of slot 4 of the help object (`parameter(true)`). With no t node, the two values then go to
+    /// `set_value`.
     ///
     /// # Panics
     ///
     /// For an alias end with no help parameter (`dm_get_parameters` and `DCM2_ellipse_near_point`, task N.3), and for
-    /// an alias parametric other than an ellipse (`snapped_parameter`).
+    /// an alias parametric other than an ellipse or a spline (`snapped_parameter`).
     pub fn initialise_parameters(&self, s: &Subdiagram, d: Id<DNode>, parameters: &mut [SubdiagramParameter; 2]) {
         let _ = s;
         let state = self.globals.apply_state;
@@ -369,9 +370,11 @@ impl<F: Application> System<F> {
             if alias_kind(self.geometry(p.g).kind) != 3 {
                 continue;
             }
+            // Slot 227 is `DCM2_discontinuity_map::snapped_parameter` (0x3c1210): the map of an ellipse and of a spline
+            // has no discontinuity, thus the value does not change (refer to `Nr1Geometry::snapped_parameter`).
             assert!(
-                self.geometry(p.g).kind == GeometryKind::ELLIPSE,
-                "snapped_parameter (slot 227) of a parametric geometry other than an ellipse in \
+                matches!(self.geometry(p.g).kind, GeometryKind::ELLIPSE | GeometryKind::SPLINE),
+                "snapped_parameter (slot 227) of a parametric geometry other than an ellipse or a spline in \
                  dm_parametric_dimension_point (0x38bd40) comes with task N.3"
             );
             let Some(e) = data.parameters[p.end] else {

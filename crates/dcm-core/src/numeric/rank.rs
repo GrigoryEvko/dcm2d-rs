@@ -10,7 +10,7 @@ use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 use dcm_matrix::{Matrix, MatrixRank, matrix_rank, matrix_rank_with_dependence};
 
-use super::process::{MatrixRow, angle_component};
+use super::process::MatrixRow;
 use super::subdiagram::{NumericG, Subdiagram};
 use crate::construct::geometry::BondGeometry;
 use crate::measure::correct_points::PointTolerances;
@@ -493,8 +493,8 @@ impl<F: Application> System<F> {
                     end.values[2] = 0.0;
                 }
             }
-            self.write_derivative_terms(r1, number, &d1, j, limits);
-            self.write_derivative_terms(r2, number, &d2, j, limits);
+            self.write_derivative_terms(s, r1, number, &d1, j, limits);
+            self.write_derivative_terms(s, r2, number, &d2, j, limits);
             self.write_variable_derivative(s, self.v_variable_g(row.d), number, j);
             self.write_equal_dist_and_angle_derivative(s, d_id);
         }
@@ -584,16 +584,22 @@ impl<F: Application> System<F> {
     /// component of a record with the byte +52. A value that is not 0.0 adds to `J[row][j]`. If the absolute value
     /// of the derivative is more than the angular resolution and the limit j is more than the step limit of c, the
     /// limit j becomes the step limit of c. The node has no offset base (slot 96), thus the derivative of c is at
-    /// the index c.
+    /// the index c. The angle component (`DCM2_subdiagram::angle_component` of the subdiagram `s` of the matrix) is
+    /// read only for a record with the byte +52, as in the original.
     pub(super) fn write_derivative_terms(
         &self,
+        s: &Subdiagram,
         r: &NumericG,
         row: usize,
         derivatives: &GeometryDerivatives,
         j: &mut Matrix,
         limits: &mut [f64],
     ) {
-        let angle = angle_component(self.geometry(r.node).kind);
+        let angle = if r.angle_reversed {
+            self.subdiagram_angle_component(s, r.node)
+        } else {
+            -1
+        };
         for c in 0..self.n_freedoms(r.node) {
             if r.fixed.get(c).copied() != Some(0) {
                 continue;

@@ -6,7 +6,6 @@
 //! [`super::process::angle_component`]), the scales, the offsets, and the positions. `find_dof` gives a component
 //! with a different owner the component of the owner with the same kind.
 
-use super::process::angle_component;
 use crate::model::kinds::GeometryKind;
 
 /// The types of `DCM2_numeric_g::is_a_position_component` (0x74d4d0) with two position components (0 and 1): the
@@ -77,64 +76,66 @@ pub fn is_a_position_component(kind: GeometryKind, c: i32) -> bool {
 }
 
 /// The component of the owner that `DCM2_subdiagram::find_dof(record, c)` (0xaa3b90) reads for the component `c` of
-/// a record of the type `kind`, with an owner of the type `owner`. O(1).
+/// a record of the type `kind`, with an owner of the type `owner`. `angles` holds the angle components
+/// (`DCM2_numeric_g::angle_component`, 0x74d520) of the record and of the owner. The result is the component of the
+/// owner, and `true` if the record gets the byte +52. O(1).
 ///
-/// 1. The angle component of the record gives the angle component of the owner.
+/// 1. The angle component of the record gives the angle component of the owner. If the two numbers are different,
+///    the record and its children (the list +32) get the byte +52.
 /// 2. Else the first scale, the second scale, and (for a component that is not a position) the first and the second
 ///    offset give the same kind of component of the owner.
 /// 3. Each other component gives the same number `c`.
 ///
 /// # Panics
 ///
-/// For an angle component that has a different number in the owner: the original then sets the byte +52 of the record
-/// and of the records of the list at +32, which is not in the slice. Also for the panics of the component functions.
+/// For the panics of the component functions.
 #[must_use]
-pub fn owner_component(kind: GeometryKind, owner: GeometryKind, c: i32) -> i32 {
-    if c == angle_component(kind) {
-        let v = angle_component(owner);
-        assert!(
-            v == c,
-            "find_dof (0xaa3b90) of the angle component {c} of the type {} with an owner of the type {} (the byte +52) \
-             is not in the slice",
-            kind.0,
-            owner.0
-        );
-        return v;
+pub fn owner_component(kind: GeometryKind, owner: GeometryKind, c: i32, angles: (i32, i32)) -> (i32, bool) {
+    if c == angles.0 {
+        return (angles.1, angles.1 != c);
     }
     if c == scale_1_component(kind) {
-        return scale_1_component(owner);
+        return (scale_1_component(owner), false);
     }
     if c == scale_2_component(kind) {
-        return scale_2_component(owner);
+        return (scale_2_component(owner), false);
     }
     if !is_a_position_component(kind, c) {
         if c == offset_1_component(kind) {
-            return offset_1_component(owner);
+            return (offset_1_component(owner), false);
         }
         if c == offset_2_component(kind) {
-            return offset_2_component(owner);
+            return (offset_2_component(owner), false);
         }
     }
-    c
+    (c, false)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    /// The angle components of a line and of a linear pattern (the types 1 and 16).
+    const LINE_ANGLES: (i32, i32) = (1, 1);
+
     #[test]
     fn the_angle_of_a_pattern_is_the_angle_of_its_line() {
-        assert_eq!(owner_component(GeometryKind::LINEAR_PATTERN, GeometryKind::LINE, 1), 1);
-        assert_eq!(owner_component(GeometryKind::LINE, GeometryKind::LINE, 1), 1);
-        assert_eq!(owner_component(GeometryKind::LINE, GeometryKind::LINE, 0), 0);
+        let (pattern, line) = (GeometryKind::LINEAR_PATTERN, GeometryKind::LINE);
+        assert_eq!(owner_component(pattern, line, 1, LINE_ANGLES), (1, false));
+        assert_eq!(owner_component(line, line, 1, LINE_ANGLES), (1, false));
+        assert_eq!(owner_component(line, line, 0, LINE_ANGLES), (0, false));
     }
 
     #[test]
     fn the_offset_of_a_linear_pattern_is_the_component_0() {
         assert_eq!(offset_1_component(GeometryKind::LINEAR_PATTERN), 0);
         assert!(!is_a_position_component(GeometryKind::LINEAR_PATTERN, 0));
-        assert_eq!(owner_component(GeometryKind::LINEAR_PATTERN, GeometryKind(17), 0), 2);
-        assert_eq!(owner_component(GeometryKind::LINEAR_PATTERN, GeometryKind::LINE, 0), -1);
+        let pattern = GeometryKind::LINEAR_PATTERN;
+        assert_eq!(owner_component(pattern, GeometryKind(17), 0, (1, -1)), (2, false));
+        assert_eq!(
+            owner_component(pattern, GeometryKind::LINE, 0, LINE_ANGLES),
+            (-1, false)
+        );
     }
 
     #[test]
@@ -150,12 +151,17 @@ mod tests {
             (-1, -1)
         );
         assert_eq!(offset_2_component(GeometryKind(19)), 4);
-        assert_eq!(owner_component(GeometryKind(2), GeometryKind(2), 2), 2);
+        assert_eq!(
+            owner_component(GeometryKind(2), GeometryKind(2), 2, (-1, -1)),
+            (2, false)
+        );
     }
 
     #[test]
-    #[should_panic(expected = "the byte +52")]
-    fn an_angle_with_a_different_number_in_the_owner_stops() {
-        let _ = owner_component(GeometryKind::LINE, GeometryKind(2), 1);
+    fn an_angle_with_a_different_number_in_the_owner_gives_the_byte_52() {
+        assert_eq!(
+            owner_component(GeometryKind::LINE, GeometryKind(7), 1, (1, 2)),
+            (2, true)
+        );
     }
 }

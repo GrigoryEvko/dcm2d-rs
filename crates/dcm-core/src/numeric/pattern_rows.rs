@@ -523,7 +523,7 @@ impl<F: Application> System<F> {
                 s.scales.scales[0],
             );
             for (record, d) in records.iter().zip(&derivatives) {
-                self.write_derivative_terms(record, number, d, j, limits);
+                self.write_derivative_terms(s, record, number, d, j, limits);
             }
         }
     }
@@ -729,8 +729,8 @@ impl<F: Application> System<F> {
                 res.angular,
                 scale,
             );
-            self.write_derivative_terms(records[0], number, &d1, j, limits);
-            self.write_derivative_terms(records[1], number, &d2, j, limits);
+            self.write_derivative_terms(s, records[0], number, &d1, j, limits);
+            self.write_derivative_terms(s, records[1], number, &d2, j, limits);
         }
         true
     }
