@@ -34,6 +34,8 @@ const PAIR_TYPES: [u8; 28] = [
 const STATE_1_SLOT: usize = 0;
 /// `DCM2_transform_id` 2: the transform slot 2 (+168), which the state 2 reads.
 const STATE_2_SLOT: usize = 2;
+/// The type bits for which `DCM2_g_node::rigid_body` (slot 85, 0x930b30) gives `false`: 0xA703800.
+const NOT_RIGID_BODY_BITS: u32 = 0x0A70_3800;
 
 /// The kind of a rigid body (+32).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -215,13 +217,33 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node of a type other than a point, a line, or a circle (the tasks B.2, B.3, B.4, B.5, and G.7). Also for
-    /// a support with no cached value (option 10000 off).
+    /// For a node of a type other than a point, a line, a circle, or an ellipse (the tasks B.2, B.3, B.4, B.5, and
+    /// G.7). Also for a support with no cached value (option 10000 off). For a stack with an ellipse, after the result:
+    /// the port has the functions of the result of an ellipse (`DCM2_ellipse::is_rigid`, `DCM2_ellipse::rigid_body`,
+    /// and `rigid_set(S, node)`), but the paths of the callers after it are not measured. In the CAD models, the move
+    /// of a rigid set with an ellipse misses the help-parameter updates of the ellipse (seed 11811), and a result
+    /// `false` gives other statuses (task B.3).
     pub fn rigid_set(&mut self, nodes: &[Id<GNode>]) -> bool {
+        // The slot 84 loop stops at the first `false`: the nodes after it are not read.
+        let first_false = nodes.iter().position(|&n| !self.internally_rigid(n));
+        let read = first_false.map_or(nodes, |i| &nodes[..=i]);
+        let rigid = self.rigid_set_of_stack(nodes, first_false.is_none());
+        let ellipse = read.iter().any(|&n| self.geometry(n).kind == GeometryKind::ELLIPSE);
+        assert!(
+            !ellipse,
+            "the rigid set with an ellipse of DCM2_rig::rigid_set (0x92f6c0) gives {rigid}: the paths after it are not \
+             measured (task B.3)"
+        );
+        rigid
+    }
+
+    /// The result of `DCM2_rig::rigid_set(stack)` (0x92f6c0), with `internal` the result of the slot 84 loop of
+    /// step 1. Refer to [`Self::rigid_set`].
+    fn rigid_set_of_stack(&self, nodes: &[Id<GNode>], internal: bool) -> bool {
         if nodes.is_empty() {
             return true;
         }
-        if !nodes.iter().all(|&n| self.internally_rigid(n)) {
+        if !internal {
             return false;
         }
         if nodes.len() == 1 {
@@ -235,10 +257,12 @@ impl<F: Application> System<F> {
             .collect();
         if let Some(&n) = stack.iter().find(|&&n| !internal_symmetries(kind(self, n))) {
             let k = kind(self, n);
-            panic!(
+            assert!(
+                k == GeometryKind::ELLIPSE,
                 "DCM2_rig::rigid_set (0x92f300) for a node of the type {k} comes with task {}",
                 owner_task(k)
             );
+            return self.rigid_set_of(&stack, n);
         }
         let mut parallel = false;
         for (i, &a) in stack.iter().enumerate() {
@@ -275,7 +299,7 @@ impl<F: Application> System<F> {
     ///    plain g node, thus the result is `false`.
     /// 2. The types 4 thru 6 call `a_regenerated_parametric` (0x7953c0) first.
     /// 3. Else the result is geometry slot 12. `DCM2_geometry_base::internal` (0x5b0400) gives `true` for a point and
-    ///    a line. A circle uses `DCM2_circle::is_rigid` (0x5b1cb0).
+    ///    a line. A circle uses `DCM2_circle::is_rigid` (0x5b1cb0), and an ellipse `DCM2_ellipse::is_rigid` (0x43da30).
     ///
     /// # Panics
     ///
@@ -294,6 +318,7 @@ impl<F: Application> System<F> {
         match kind {
             GeometryKind::POINT | GeometryKind::LINE => true,
             GeometryKind::CIRCLE => self.circle_is_rigid(g),
+            GeometryKind::ELLIPSE => self.ellipse_is_rigid(g),
             _ if matches!(kind.0, 4..=6) => {
                 panic!("DCM2_g_node::a_regenerated_parametric (0x7953c0) comes with task B.3")
             }
@@ -310,6 +335,18 @@ impl<F: Application> System<F> {
         let slots = &self.geometry(g).slots.slots;
         let difference = slots[STATE_1_SLOT].offset_1 - slots[STATE_2_SLOT].offset_1;
         !branch::jbe(self.globals.resolutions.linear, difference.abs())
+    }
+
+    /// `DCM2_ellipse::is_rigid` (0x43da30): L > |a1 − a2| and L > |b1 − b2|, with a and b the offsets 1 and 2 (the
+    /// changes of the major and the minor radius) of the transforms 0 and 2 (`DCM2_geometry::transform`, 0x5b4a30, at
+    /// +56 and +168), and L the linear resolution. `comisd` with `seta` for each test: a NaN gives `false`. O(1).
+    fn ellipse_is_rigid(&self, g: Id<GNode>) -> bool {
+        let slots = &self.geometry(g).slots.slots;
+        let (first, second) = (&slots[STATE_1_SLOT], &slots[STATE_2_SLOT]);
+        let linear = self.globals.resolutions.linear;
+        let major = !branch::jbe(linear, (first.offset_1 - second.offset_1).abs());
+        let minor = !branch::jbe(linear, (first.offset_2 - second.offset_2).abs());
+        major && minor
     }
 
     /// The geometry of a g node as a bond geometry: the bond geometry of the compute. O(k) in the copies.
@@ -416,11 +453,61 @@ impl<F: Application> System<F> {
                     kind: BodyKind::Line,
                 }
             }
+            (
+                GeometryKind::ELLIPSE,
+                GeometryValue::Ellipse {
+                    centre,
+                    direction: d,
+                    major_radius: a,
+                    minor_radius: b,
+                },
+            ) => {
+                // The kind is 2 if L > |(a + o1) − (b + o2)| (`comisd` with `setnbe`), else 0.
+                let round = !branch::jbe(
+                    self.globals.resolutions.linear,
+                    ((a + t.offset_1) - (b + t.offset_2)).abs(),
+                );
+                RigidBody {
+                    point: t.apply_with_tolerance(centre, tol),
+                    direction: Vec2::new((t.c * d.x) + (d.y * t.s), ((-t.s) * d.x) + (d.y * t.c)),
+                    kind: if round { BodyKind::Point } else { BodyKind::Nonsymmetric },
+                }
+            }
             (kind, value) => panic!(
                 "the geometry slot 13 (rigid_body) of the type {kind} with the value {value:?} comes with task {}",
                 owner_task(kind)
             ),
         }
+    }
+
+    /// `DCM2_rig::rigid_set(stack, node)` (0x92f300) for a node with no internal symmetries: `true` if each other node
+    /// of the stack has the same relation to the body of `node` in the states 1 and 2. O(n) in the stack.
+    ///
+    /// 1. a1 and a2 are the bodies of `node` (g node slot 85 with the ids 0 and 2).
+    /// 2. Each other node of a type of `CSWTCH_325` gives its bodies b1 and b2. Slot 85 gives `false` for the type bits
+    ///    0xA703800, thus such a node gives `false`. If `rigidly_connected(a1, a2, b1, b2)` gives `false`, the result is
+    ///    `false`.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 11811 (size 30, step 28): the bodies of the ellipse are
+    /// (0x3fd2048e485c0f18, 0x40053dad8dc415ce) and (0x3fefe49c58ce1cde, 0xbfb4ea9918bd6912) with the kind 0 in the
+    /// state 1, (0x3fd214f380f875c8, 0x40053d75d2dbb193) and (0x3fefe45b9e186a64, 0xbfb50337344fea5f) in the state 2,
+    /// and the result is `true`. The port gives the same bits.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::rigid_body`].
+    fn rigid_set_of(&self, stack: &[Id<GNode>], node: Id<GNode>) -> bool {
+        let (a1, a2) = (self.rigid_body(node, STATE_1_SLOT), self.rigid_body(node, STATE_2_SLOT));
+        stack
+            .iter()
+            .filter(|&&n| n != node && pair_type(self.geometry(n).kind))
+            .all(|&n| {
+                if self.geometry(n).type_bit & NOT_RIGID_BODY_BITS != 0 {
+                    return false;
+                }
+                let (b1, b2) = (self.rigid_body(n, STATE_1_SLOT), self.rigid_body(n, STATE_2_SLOT));
+                self.rigidly_connected(&a1, &a2, &b1, &b2)
+            })
     }
 
     /// `DCM2_rig::rigid_symmetric_set(stack, a, b)` (0x92f050). O(n) in the stack.
