@@ -155,11 +155,75 @@ fn a_target_that_no_dimension_points_give_stops() {
     s.update_help_data(d, true, 5.0);
 }
 
+/// The help points of `failed_dimension_points` (0x38fd90) of a point and a circle with no transform: the dimension
+/// points of the geometries at their start positions, which are the present positions.
+fn expected_failed_points(s: &System<TestApp>, d: Id<DNode>) -> (i32, [HelpVector; 2]) {
+    let [h1, h2] = s.d_nodes[d].bonds;
+    let (g1, g2) = (s.bond_geometry(s.bonds[h1].g_node), s.bond_geometry(s.bonds[h2].g_node));
+    let globals = s.bond_globals();
+    let tol = PointTolerances {
+        linear: s.globals.resolutions.linear,
+        accuracy: globals.accuracy,
+        prepare_undone: s.globals.prepare_undone,
+        circle_help_points: globals.circle_help_points,
+    };
+    let (mut v1, mut v2) = (HelpVector::default(), HelpVector::default());
+    let data = s.d_nodes[d].data;
+    let root = s.d_nodes[d].circle_roots[1];
+    let r = failed_dimension_points(&g1, &g2, &data, root, &mut v1, &mut v2, &globals.view, tol);
+    let (mut w1, mut w2) = (HelpVector::default(), HelpVector::default());
+    let direct = crate::measure::dimension_points::get_dimension_points_with_tolerances(
+        &g1,
+        &g2,
+        &data,
+        root,
+        &mut w1,
+        &mut w2,
+        &globals.view,
+        tol,
+    );
+    // The start positions are the present positions, thus the first dimension points are the same.
+    if direct == 3 {
+        assert_eq!((r, v1, v2), (3, w1, w2));
+    }
+    (r, [v1, v2])
+}
+
 #[test]
-#[should_panic(expected = "failed_dimension_points in DCM2_dm_update_help_points (0x395280)")]
-fn a_d_node_that_is_not_solved_stops() {
+fn a_d_node_that_is_not_solved_gets_the_failed_dimension_points() {
     let (mut s, d) = system_with_distance(0.5);
+    s.globals.apply_state = ApplyState(2);
+    let (r, [_, v2]) = expected_failed_points(&s, d);
+    assert_ne!(r, 0, "a point and a circle have dimension points");
+    s.app.take_log();
     s.update_help_data(d, false, 0.0);
+    let end = s.d_nodes[d].data.vectors[1].expect("a help vector on the circle");
+    assert_eq!(end.help.slots[ApplyState(2).slot()], v2.vector(ApplyState(2), true));
+    assert_eq!((end.reset_state, end.dword_32), (2, 0));
+    assert!(s.d_nodes[d].data.vectors[0].is_none());
+    assert!(s.app.take_log().is_empty());
+}
+
+#[test]
+fn the_failed_dimension_points_of_a_moved_circle_go_back_with_its_transform() {
+    let (mut s, d) = system_with_distance(0.5);
+    measured_state(&mut s, d);
+    let [_, h2] = s.d_nodes[d].bonds;
+    let circle = s.bonds[h2].g_node;
+    // Slot 1 is the slot of the state 4: the circle moves by (0.5, −0.25) from its start position.
+    let shift = Transform2d {
+        tx: 0.5,
+        ty: -0.25,
+        ..Transform2d::IDENTITY
+    };
+    s.geometry_mut(circle).slots.slots[ApplyState(4).slot()] = shift;
+    let (r, [_, v2]) = expected_failed_points(&s, d);
+    assert_ne!(r, 0);
+    // The help point of the circle is on the moved circle.
+    let c = s.bond_geometry(circle);
+    let view = s.bond_globals().view;
+    let on_circle = (v2.vector(ApplyState(4), true) - c.value(&view)).length() - c.radius(&view);
+    assert!(on_circle.abs() < 1.0e-12, "the distance to the circle is {on_circle}");
 }
 
 #[test]

@@ -211,7 +211,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `a1` = `false` (`failed_dimension_points`, task B.3), for an end that is not a help vector and not the help
+    /// For `a1` = `false` with a help parameter (`failed_dimension_points`, task B.3), for an end that is not a help
+    /// vector and not the help
     /// parameter of an ellipse at end 1 of a point and an ellipse or of a spline at end 0 of a spline and a point (task
     /// B.3), and for the panics of [`Self::update_readout_help_points`], [`Self::update_vector_help_points`], and the
     /// two `correct_dimension_points` functions.
@@ -230,13 +231,9 @@ impl<F: Application> System<F> {
             self.update_readout_help_points(d, available);
             return;
         }
-        assert!(
-            a1,
-            "failed_dimension_points in DCM2_dm_update_help_points (0x395280) comes with task B.3"
-        );
         let kinds = [g1, g2].map(|g| self.geometry(g).kind);
         if kinds.iter().all(|&k| super::update_help_points::has_help_vector(k)) {
-            self.update_vector_help_points(d, available, a2);
+            self.update_vector_help_points(d, available, a1, a2);
             return;
         }
         use crate::model::kinds::GeometryKind;
@@ -253,6 +250,35 @@ impl<F: Application> System<F> {
             && bg2.kind == GeometryKind::SPLINE
             && available == [false, true]
             && data.parameters[1].is_some();
+        if !a1 {
+            // `failed_dimension_points` (0x38fd90) of two ends with no radius (the type bits 0x404) is
+            // `DCM2_get_dimension_points` (0x38dea0). A result 0 changes nothing (the label 10).
+            let globals = self.bond_globals();
+            let (end, result, help) = if point_spline {
+                let (result, _, help) =
+                    crate::construct::spline_root::point_spline_dimension_points(&bg1, &bg2, &data, &globals);
+                (1, result, help)
+            } else if point_ellipse {
+                let (result, _, _) =
+                    crate::construct::ellipse::point_ellipse_dimension_points(&bg1, &bg2, &data, &globals.view);
+                let help = crate::construct::ellipse::point_ellipse_help_parameter(&data, &globals.view);
+                (1, result, help)
+            } else if spline_point {
+                let (result, help, _) =
+                    crate::construct::spline_root::spline_point_dimension_points(&bg1, &bg2, &data, &globals);
+                (0, result, help)
+            } else {
+                panic!(
+                    "failed_dimension_points (0x38fd90) of a help parameter of the types {} and {} in \
+                     DCM2_dm_update_help_points (0x395280) comes with task B.3",
+                    bg1.kind.0, bg2.kind.0
+                )
+            };
+            if result != 0 {
+                self.set_end_help_parameter(d, end, &help);
+            }
+            return;
+        }
         let (end, result, help) = if point_spline {
             let globals = self.bond_globals();
             let (result, help) =
@@ -943,11 +969,24 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "failed_dimension_points in DCM2_dm_update_help_points (0x395280)")]
-    fn the_update_of_the_help_points_of_a_d_node_that_is_not_solved_stops() {
+    fn the_update_of_the_help_points_of_a_d_node_that_is_not_solved_writes_the_present_parameter() {
+        use crate::model::view::ApplyState;
         let (mut s, d) = system_with_distance();
+        s.globals.apply_state = ApplyState(2);
         let p = s.partition_of(s.bonds[s.d_nodes[d].bonds[0]].g_node);
+        let view = s.bond_globals().view;
+        let help = crate::construct::ellipse::point_ellipse_help_parameter(&s.d_nodes[d].data, &view);
+        let before = s.d_nodes[d].data.parameters[1].expect("an end");
+        s.app.take_log();
+        // The d node is not solved (its d status is not 11): `failed_dimension_points` of a point and an ellipse is
+        // `DCM2_get_dimension_points`, and the ellipse end gets `parameter(true)` of a new help parameter.
         s.update_help_points(p);
+        let after = s.d_nodes[d].data.parameters[1].expect("an end");
+        let mut expected = before.help;
+        expected.set_value(ApplyState(2), help.parameter(ApplyState(2), true));
+        assert_eq!(after.help.slots.map(f64::to_bits), expected.slots.map(f64::to_bits));
+        assert_eq!((after.help.reset_state, after.help.dword_32), (expected.reset_state, 0));
+        assert!(s.app.take_log().is_empty());
     }
 
     #[test]

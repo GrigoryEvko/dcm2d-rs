@@ -17,9 +17,10 @@ use super::process::MatrixRow;
 use super::solve::RowRef;
 use super::subdiagram::Subdiagram;
 use crate::measure::residual::{d_node_angle, dm_measured_value, r_node_an_angle};
+use crate::model::arena::Id;
 use crate::model::kinds::{ConstraintKind, GeometryKind};
 use crate::system::System;
-use crate::system::nodes::VNode;
+use crate::system::nodes::{DNode, VNode};
 
 /// The key of option 1038100 (`FX2D_BEHAVIOUR`): with the option on and no object at partition +3280, the mode is 2.
 const X2D_BEHAVIOUR: i32 = 1_038_100;
@@ -273,18 +274,13 @@ impl<F: Application> System<F> {
     ///   ellipse, it is the transformed radius of the ellipse. A PATTERN_VALUE (27) gives `pattern_sense ·
     ///   pattern_value` of its pattern node (slot 96 is the integer +424 of a circular pattern, and 1 for a linear
     ///   pattern), and the type 61 gives 1.0.
-    /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0). A DISTANCE (type
-    ///   0) that is not an offset (+296 bit 2) and not directed goes to `measure_undirected_distance` (0x40a310),
-    ///   then to `DCM2_dm_distance` (0x395570) with no help point. An ANGLE (type 1) gives
-    ///   `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the result is always true.
-    ///
-    /// The port measures a DISTANCE with [`dm_measured_value`] of the two ends in the present view. The original
-    /// measures with `DCM2_m_1d`, and the last bits can be different. Only the test `L > |m|` reads the value.
+    /// - A d node (slot 24 is true): slot 744, `measure_dimension(&m, 0, 0, 0, 0, 0)` (0x415ac0), refer to
+    ///   [`Self::presolve_measure_dimension`].
     ///
     /// # Panics
     ///
-    /// For an r node that is not the radius of a circle or a radius of an ellipse. For a d node that is not a DISTANCE or an ANGLE of points
-    /// and lines with no help point, and for a value with |m| in [L/2, 2L] (task N.3).
+    /// For an r node that is not the radius of a circle, a radius of an ellipse, or a pattern value, and for the
+    /// panics of [`Self::presolve_measure_dimension`].
     #[must_use]
     pub fn removed_measured_value(&self, v: VNode) -> Option<f64> {
         match v {
@@ -311,28 +307,66 @@ impl<F: Application> System<F> {
                     _ => panic!("DCM2_r_node::measured_value (0x93e1f0) of the type {kind} is not in the slice"),
                 }
             }
-            VNode::D(d) => {
-                let node = &self.d_nodes[d];
-                assert!(
-                    node.flags & 4 == 0
-                        && matches!(node.kind, ConstraintKind::DISTANCE | ConstraintKind::ANGLE)
-                        && node.data.directed.is_none()
-                        && node.data.help_points == [false; 2],
-                    "measure_dimension (0x415ac0) of the d node type {} in presolve_without_dimensions (0x870d70) \
-                     comes with task N.3",
-                    node.kind.0
-                );
+            VNode::D(d) => self.presolve_measure_dimension(d),
+        }
+    }
+
+    /// `DCM2_d_node::measure_dimension(&m, false, false, false, null, null)` (slot 93, 0x415ac0) of a d node that
+    /// `presolve_without_dimensions` (0x870d70) removed. The result is m, or `None` if the measure gives `false`.
+    /// O(1).
+    ///
+    /// 1. An offset (+296 bit 2) goes to `measure_offset_dimension` (0x409e80).
+    /// 2. The arguments a4 = `false` select the ends of the bonds (+120 and its pair +64), as the port reads them.
+    /// 3. A DISTANCE (type 0) with a directed record (`DCM2_d_node::directed_distance`, 0x408630) goes to
+    ///    `measure_directed_distance(&m, false, null, null)` (0x4157f0, [`Self::measure_directed_distance`]).
+    /// 4. Each other DISTANCE goes to `measure_undirected_distance(&m, false, false, false, null, null)` (0x40a310).
+    ///    With a2 = `false`, slot 760 does not run. Its call `DCM2_dm_distance(&m, g1, g2, data, root, false, 0.0,
+    ///    null, null, null, false)` (0x395570), with the root +244, is the same call as slot 92 of the base class
+    ///    ([`Self::d_measured_value_in_present_state`]): the path of `DCM2_m_1d` for the root 0 with no help point and
+    ///    for two lines, else the dimension points of the help points. With a3 = `false`, the signs of the roots do
+    ///    not change m. Last, `DCM2_dm_factorisable_chirality(g1, g2)` and the bit 0 of the data byte +122 can negate
+    ///    m. The caller reads only |m|, thus the port does not do that last step.
+    /// 5. An ANGLE (type 1) gives `DCM2_dm_measured_value(1, &m, g1, g2)` (0x38aaa0), and the result is always true.
+    ///
+    /// Measured with `gdb` (a breakpoint on 0x415ac0 with a return address in 0x870d70, and m after `finish`) in the
+    /// generated models of the profile `cad` with the seeds 1457 and 2484: each of the 15 measures of the first call in
+    /// 1457 and of the 8 measures of the two calls in 2484 agrees with the port bit for bit. These DISTANCE d nodes have the roots 0, 73,
+    /// and 79 (help points), for example m = 0x3fff0cb5a688de91 for the root 79 and 0x3fd124772320570d for the root
+    /// 73 in 1457.
+    ///
+    /// # Panics
+    ///
+    /// For an offset, for a type other than DISTANCE and ANGLE (task N.3), for an ANGLE that
+    /// [`dm_measured_value`] does not measure, and for the panics of [`Self::measure_directed_distance`] and
+    /// [`Self::d_measured_value_in_present_state`].
+    #[must_use]
+    pub fn presolve_measure_dimension(&self, d: Id<DNode>) -> Option<f64> {
+        let node = &self.d_nodes[d];
+        assert!(
+            node.flags & 4 == 0,
+            "measure_offset_dimension (0x409e80) of measure_dimension in presolve_without_dimensions (0x870d70) \
+             comes with task N.3"
+        );
+        match node.kind {
+            ConstraintKind::DISTANCE => {
+                let (measured, m) = if self.d_directed_distance(d).0 == 0 {
+                    self.d_measured_value_in_present_state(d)
+                } else {
+                    self.measure_directed_distance(d)
+                };
+                measured.then_some(m)
+            }
+            ConstraintKind::ANGLE => {
                 let [h1, h2] = node.bonds;
                 let ends = [self.bonds[h1].g_node, self.bonds[h2].g_node].map(|g| self.view_value(g));
-                let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular)?;
-                let linear = self.globals.resolutions.linear;
-                assert!(
-                    !(m.abs() >= 0.5 * linear && m.abs() <= 2.0 * linear),
-                    "the exact measured value of DCM2_m_1d near L in presolve_without_dimensions (0x870d70) comes \
-                     with task N.3"
-                );
-                Some(m)
+                let m = dm_measured_value(node.kind, &ends[0], &ends[1], self.globals.resolutions.angular);
+                Some(m.expect("DCM2_dm_measured_value of an ANGLE in presolve_without_dimensions has a value"))
             }
+            kind => panic!(
+                "measure_dimension (0x415ac0) of the d node type {} in presolve_without_dimensions (0x870d70) comes \
+                 with task N.3",
+                kind.0
+            ),
         }
     }
 
@@ -598,6 +632,8 @@ impl<F: Application> System<F> {
 mod tests {
     use super::*;
     use crate::numeric::subdiagram::tests::free_angle_lines;
+
+    mod measure;
 
     /// The parameter byte 4 gives the mode 0 and a cache. Without it the mode is 2, and `execute` gives 0.
     #[test]
