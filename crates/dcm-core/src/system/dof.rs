@@ -6,10 +6,15 @@
 //! `DCM2_dof_info::get_info` (0x41bfa0). The manager calls `DCM2_idimension_system::underdefined_dof` (0x642bc0) on
 //! the partition of `g`, which calls `DCM2_dof_calculator::calculate` (0x41da80).
 //!
-//! The port has the paths that give the result with no support search. The support search of a geometry that can move
-//! stops by name: `DCM2_known_dof_point` (0x41c0b0) for a point, which reads the type classes, and
-//! `DCM2_dof_find_supports` (0x420e20) for the other types. The calculator keeps a cache of the results of that search
-//! (`DCM2_cached_dof_info`), which the port does not need: only the search adds to it.
+//! A single geometry that can move goes to `DCM2_calc_single_geom_dof` (0x41d4f0): the known case of a point
+//! (submodule `known_point`), the support searches (submodule `supports`), and the directions and centres that agree
+//! with the jiggle (submodule `matching`). The calculator and the partition keep caches of the results (submodule
+//! `cache`).
+
+pub mod cache;
+mod known_point;
+mod matching;
+pub mod supports;
 
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
@@ -21,6 +26,7 @@ use super::{Partition, System};
 use crate::model::arena::Id;
 use crate::model::kinds::GeometryKind;
 use crate::model::view::ApplyState;
+use supports::{DOF_GEOMETRY_TYPES, SupportType};
 
 /// The type bits of a node that is not a geometry (0xA703800): the result is `DCM_DOF_UNKNOWN` with zero outputs.
 const NOT_GEOMETRY_TYPES: u32 = 0x0A70_3800;
@@ -85,6 +91,31 @@ impl DofInfo {
         self.rotations = 0;
         self.translations = 0;
         self.internal = [false, false];
+    }
+
+    /// `DCM2_dof_info::set_rot_well_defined()` (0x41bc60): no rotational freedom. O(1).
+    pub const fn set_rot_well_defined(&mut self) {
+        self.rotations = 0;
+    }
+
+    /// `DCM2_dof_info::set_trans_well_defined()` (0x41bc70): no translational freedom. O(1).
+    pub const fn set_trans_well_defined(&mut self) {
+        self.translations = 0;
+    }
+
+    /// The translation setters (`set_trans_dir`, 0x41bd10, the type 2; `set_trans_inst_dir`, 0x41bd30, the type 3;
+    /// `set_trans_centre`, 0x41bd50, the type 4): one translational freedom, the first type, and the first vector.
+    /// O(1).
+    const fn set_translation(&mut self, kind: i32, value: Vec2) {
+        self.translations = 1;
+        self.types[0] = kind;
+        self.values[0] = value;
+    }
+
+    /// `DCM2_dof_info::rot_centre_set()` (0x41bd00): the first type is 1. O(1).
+    #[must_use]
+    pub const fn rot_centre_set(&self) -> bool {
+        self.types[0] == 1
     }
 }
 
@@ -204,12 +235,12 @@ impl<F: Application> System<F> {
     ///    status is 12) is well defined, and the result is `DCM_DOF_SUCCESS`.
     /// 5. A bad output status (`DCM2_geom_bad_output_status`, 0x428f10: the status +496 is 0 or 3 to 9) gives
     ///    `DCM_DOF_UNKNOWN`.
-    /// 6. A set geometry (`DCM2_calc_set_dof`, 0x425590) and a single geometry (`DCM2_calc_single_geom_dof`,
-    ///    0x41d4f0) search the supports: refer to the module documentation.
+    /// 6. A set geometry (`DCM2_calc_set_dof`, 0x425590) stops (task T.4). A single geometry goes to
+    ///    [`Self::calc_single_geom_dof`] with the calculator of the partition, which the first call makes.
     ///
     /// # Panics
     ///
-    /// At step 2, and at the support searches of step 6 (task T.4).
+    /// At step 2, for a set at step 6 (task T.4), and for the panics of [`Self::calc_single_geom_dof`].
     fn calculate_dof(&mut self, g: Id<GNode>, info: &mut DofInfo) -> DofResultStatus {
         let p = self.partition_of(g);
         self.use_g2(p);
@@ -234,19 +265,95 @@ impl<F: Application> System<F> {
             DofResultStatus::Unknown
         } else if self.geometry(g).type_bit & SET_TYPES != 0 {
             panic!("DCM2_calc_set_dof (0x425590) of DCM_underdefined_dof comes with task T.4")
-        } else if kind == GeometryKind::POINT {
-            panic!(
-                "DCM2_known_dof_point (0x41c0b0) of a point that can move in DCM_underdefined_dof comes with task T.4"
-            )
         } else {
-            panic!(
-                "DCM2_dof_find_supports (0x420e20) of a geometry of the type {} that can move in DCM_underdefined_dof \
-                 comes with task T.4",
-                kind.0
-            )
+            self.calc_single_geom_dof(g, info);
+            DofResultStatus::Success
         };
         self.globals.apply_state = saved;
         status
+    }
+
+    /// `DCM2_calc_single_geom_dof(g, data, info)` (0x41d4f0). O((n + b) log n) for the support searches.
+    ///
+    /// 1. A geometry that cannot move is well defined. A cached result of the calculator (`DCM2_cached_dof_info::
+    ///    lookup`, the creation number of `g`) is copied into `info`.
+    /// 2. Else a `DCM2_dof_auto_cacher` puts `info` into the cache at the end (`add` does not replace an entry).
+    /// 3. A geometry with a type bit of 0xF047F tries the known case of a point ([`Self::known_dof_point`]).
+    /// 4. Else the three support searches ([`Self::dof_find_supports`], the types 0, 1, and 2). A geometry with a
+    ///    rotational freedom stops (step 5). A translational freedom: the centre of a rotation, or else the jiggled
+    ///    centre ([`Self::find_jiggled_centre`]). With a jiggle ([`Self::find_trans_dir`]), the first of
+    ///    [`Self::find_matching_trans_dir`] (`set_trans_dir`), [`Self::find_matching_trans_centre`]
+    ///    (`set_trans_centre`), and [`Self::find_matching_inst_dir`] (`set_trans_inst_dir`) that matches gives the
+    ///    information. With no jiggle, the translations are well defined.
+    /// 5. The internal freedoms: a circle and the type 12 get bit 0 of the under-defined bits (+508), and an ellipse
+    ///    gets bit 1 and bit 2.
+    ///
+    /// # Panics
+    ///
+    /// For a rotational freedom: `DCM2_check_if_rotating` (0x42a070), `DCM2_find_matching_rot_centre` (0x41dd70),
+    /// and `line_rotates_about_para` (0x41c9e0) come with task T.4. For the panics of the callees.
+    fn calc_single_geom_dof(&mut self, g: Id<GNode>, info: &mut DofInfo) {
+        if !self.geometry_can_move(g) {
+            info.set_well_defined();
+            return;
+        }
+        let p = self.partition_of(g);
+        let key = self.dof_key(g);
+        if let Some(cached) = self.partitions[p]
+            .dof_calculator
+            .as_ref()
+            .and_then(|c| c.infos.get(&key))
+        {
+            *info = *cached;
+            return;
+        }
+        let known = self.geometry(g).type_bit & DOF_GEOMETRY_TYPES != 0 && self.known_dof_point(g, info);
+        if !known {
+            self.single_geom_dof_search(g, info);
+        }
+        self.partitions[p]
+            .dof_calculator
+            .get_or_insert_default()
+            .infos
+            .entry(key)
+            .or_insert(*info);
+    }
+
+    /// Steps 4 and 5 of [`Self::calc_single_geom_dof`]: the support searches and the information. Refer to that
+    /// function.
+    fn single_geom_dof_search(&mut self, g: Id<GNode>, info: &mut DofInfo) {
+        let singles = self.dof_find_supports(g, SupportType::Single, None);
+        let fulls = self.dof_find_supports(g, SupportType::PairwiseFull, None);
+        let angles = self.dof_find_supports(g, SupportType::PairwiseAngle, None);
+        assert!(
+            info.rotations == 0,
+            "DCM2_check_if_rotating (0x42a070) and the rotation centre of DCM2_calc_single_geom_dof (0x41d4f0) come \
+             with task T.4"
+        );
+        if info.translations != 0 {
+            // `extra_info` of a rotation centre, or the jiggled centre: only the line case of `find_trans_dir` reads it.
+            let _centre = if info.rot_centre_set() {
+                info.values[0]
+            } else {
+                self.find_jiggled_centre(g)
+            };
+            let trans = self.find_trans_dir(g);
+            if !trans.found {
+                info.set_trans_well_defined();
+            } else if let Some(direction) = self.find_matching_trans_dir(&trans, &singles, &fulls, &angles) {
+                info.set_translation(2, direction);
+            } else if let Some(centre) = self.find_matching_trans_centre(g, &singles) {
+                info.set_translation(4, centre);
+            } else if let Some(direction) = self.find_matching_inst_dir(g, &singles) {
+                info.set_translation(3, direction);
+            }
+        }
+        let bits = self.g_nodes[g].underdefined;
+        match self.geometry(g).kind.0 {
+            2 | 12 => info.internal[0] = bits & 1 != 0,
+            3 => info.internal = [bits & 2 != 0, bits & 4 != 0],
+            _ => {}
+        }
     }
 
     /// `DCM2_geom_can_move(g)` (0x428eb0): the fixed state (+140) is more than 1 (unsigned), and the node status in

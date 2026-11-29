@@ -420,6 +420,13 @@ pub struct Partition {
     /// The dword +2808: the start of the second jiggler. `set_second_jiggle_factor_start` (0x2dd450) writes it, and
     /// `jiggle_and_recompute` with `second` gives it to `reset(11, start)` of the second jiggler.
     pub second_jiggle_start: i32,
+    /// The caches of the `DCM2_dof_calculator` (+2872): `DCM2_idimension_system::underdefined_dof` (0x642bc0) makes
+    /// the calculator at the first call, and event 0 of the event observers (+3096) clears it. `None` is a partition
+    /// with no calculator.
+    pub dof_calculator: Option<dof::cache::DofCalculator>,
+    /// The twelve `DCM2_dof_cache` objects (+3120 thru +3208) of the support searches: `reset` (0x641bd0) makes new
+    /// ones if `e_status` is not 0 or `a2` is set
+    pub dof_caches: dof::cache::SupportCaches,
 }
 
 /// The counters of the specified alignments in the global data of a partition (`DCM2_global_data`, partition +2400).
@@ -499,6 +506,8 @@ impl Partition {
             soft_references: Vec::new(),
             computed: None,
             second_jiggle_start: 0,
+            dof_calculator: None,
+            dof_caches: Default::default(),
         }
     }
 }

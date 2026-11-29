@@ -2002,10 +2002,10 @@ impl<F: Application> System<F> {
     /// Compute the plan of a partition: `DCM2_idimension_system::compute_resolved(jiggled, incremental, steps_off)`
     /// (0x64c890, notes section 49). The result is `false` after an abort.
     ///
+    /// With `jiggled`, the event observers get event 0 first: the dof calculator of the partition clears its caches.
     /// The byte +2813 becomes 1. An empty `resolved_list` gives `true` with no abort test. Else the code stores
     /// the statuses and the hub data, runs `do_the_compute`, and does the abort test at the end. The slice has no
-    /// event observer and no PGM object, thus the steps of those objects and the text "Jiggled compute failure" do
-    /// not occur.
+    /// PGM object, thus the steps of that object and the text "Jiggled compute failure" do not occur.
     ///
     /// The step handlers: the `DCM2_step_handler_janitor` gives slot 6 (`initialise_for_compute`) of the angle handler
     /// (+2768) first, and slot 4 (`tidy_up`) at the end, also for an empty `resolved_list`. With an angle handler
@@ -2018,6 +2018,11 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the angle steps (`system/compute/steps.rs`).
     pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
+        // Event 0 of the event observers (+3096): the dof calculator (`DCM2_dof_calculator::notify`, 0x41d080) is
+        // the only observer of the port.
+        if jiggled && let Some(calculator) = self.partitions[p].dof_calculator.as_mut() {
+            calculator.clear();
+        }
         let mut handler = self.partitions[p].angle_handler.take();
         if let Some(h) = handler.as_mut() {
             self.angle_handler_initialise_for_compute(h);
