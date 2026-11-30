@@ -133,6 +133,7 @@ pub mod statuses;
 pub mod symmetric;
 pub mod symmetric_pair;
 pub mod symmetry_rules;
+pub mod temp_move_transforms;
 #[cfg(test)]
 pub(crate) mod test_app;
 pub mod transform_enquiry;

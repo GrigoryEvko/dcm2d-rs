@@ -25,7 +25,6 @@ use super::rank::zero_matrix_values;
 use super::solve::RowAt;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
-use crate::model::kinds::GeometryKind;
 use crate::system::System;
 use crate::system::e_node::EType;
 use crate::system::nodes::{DNode, VNode};
@@ -315,15 +314,8 @@ impl<F: Application> System<F> {
             }
         };
         if mode == 3 {
-            // Measured in the generated COMSOL models 2203, 2451, 5032, 7008, 7279, 7280, 8640, 9179, 10344, 11207,
-            // and 13622 of the baseline ef4b909b: the port gets here in a subdiagram of lines only, which the original
-            // never makes (an earlier step of the decomposition differs, and the original calls `resolvable` only for
-            // the full subdiagrams). With the mark, these models diverge. Thus they stop here.
-            assert!(
-                !s.g.iter().all(|r| self.geometry(r.node).kind == GeometryKind::LINE),
-                "slot 600 (mark_occ_row) of remove_overconstraining_equation (0x765490) in a subdiagram of lines only, \
-                 which the original does not make, comes with task N.7"
-            );
+            // Measured with `gdb` in the generated CAD model of seed 469 (step 258): the original calls the mode 3 in
+            // a subdiagram of five lines (two fixed neighbours), and `resolvable` gives 0.
             self.mark_occ_row(s, index, k, true, 0);
         } else {
             let row = &mut s.rows[index];

@@ -731,8 +731,7 @@ impl<F: Application> System<F> {
     /// give 1 for a plain r node. A renormalise r node of a subdiagram that is not single gives 0 for
     /// `allocate_matrix_row` (measured with `gdb` in the CAD models of the seeds 16617 and 3960, and in the COMSOL
     /// model of the seed 839: the sixth `resolvable` of the step 144 has two renormalise r records with the status 0),
-    /// thus the original makes no radius row for it. The port keeps the row in a system with a pattern
-    /// ([`Self::renormalised_numerics_held`]). The g node of the radius bond of the r node has a record (+296),
+    /// thus the original makes no radius row for it. The g node of the radius bond of the r node has a record (+296),
     /// because it is a member. The last loop acts only if that g node is in a set.
     ///
     /// # Panics
@@ -789,8 +788,7 @@ impl<F: Application> System<F> {
         }
         // The first loop of the v records (the decompiled lines 223 to 260): in a subdiagram that is not a last chance
         // (slot 14), an r record whose slot 64 or slot 169 gives 0 gets the status 0 in all its rows.
-        // A system with a pattern keeps the rows (`renormalised_numerics_held`, task N.7).
-        if !s.last_chance && !self.renormalised_numerics_held() {
+        if !s.last_chance {
             let no_row: Vec<bool> =
                 s.v.iter()
                     .map(|v| match v.node {

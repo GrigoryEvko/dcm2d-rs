@@ -430,12 +430,17 @@ impl<F: Application> System<F> {
     /// 2. m > n gives 0 (LABEL_21).
     /// 3. With the fixed components (+168) equal to the non-rigid components (+172) and n ≤ m + 2,
     ///    `globally_overconstrained` (0xab8530).
-    /// 4. If a2 + a3 ≠ m and a2 = m, `omit_rigid_dimensions` (0x75f710) decides about a second solve. Else the
-    ///    result is 1 (LABEL_155).
+    /// 4. If a2 + a3 ≠ m, a2 = m, and [`Self::omit_rigid_dimensions`] gives `true`: `solve_constraints(0, true)`.
+    ///    After a success, `matrix_rank(null, null, &c, false, 0)` gives the rank r and the count c, and the result is
+    ///    2 if c = 0 and r = m, else 1. A failed solve gives 1. Then the rows get back their numbers
+    ///    ([`Subdiagram::restore_rows`]). Else the result is 1 (LABEL_155).
+    ///
+    /// Measured with `gdb` in the generated CAD model of seed 12742: the original calls `omit_rigid_dimensions` in
+    /// the `re_evaluate` calls of the steps 82, 84, and 112, after the third `solve_constraints` (0x766e70) of each.
     ///
     /// # Panics
     ///
-    /// For `globally_overconstrained` and for `omit_rigid_dimensions` (task N.4).
+    /// For the panics of `globally_overconstrained` and of the solve.
     fn occurrences_not_solved(&mut self, s: &mut Subdiagram, args: (i32, i32)) -> i32 {
         s.restore_rows();
         if s.n < s.m {
@@ -445,12 +450,51 @@ impl<F: Application> System<F> {
             return 0;
         }
         let (rank, count) = args;
-        assert!(
-            !(rank + count != s.m && rank == s.m),
-            "omit_rigid_dimensions (0x75f710) after a failed occurrence solve (solve_constraints, 0x766e70) comes \
-             with task N.4"
-        );
-        1
+        if rank + count == s.m || rank != s.m || !self.omit_rigid_dimensions(s) {
+            return 1;
+        }
+        let result = if self.solve_constraints(s, 0, true) {
+            let after = self.subdiagram_matrix_rank(s, false, 0);
+            if after.count == 0 && after.rank == s.m { 2 } else { 1 }
+        } else {
+            1
+        };
+        s.restore_rows();
+        result
+    }
+
+    /// `DCM2_subdiagram::omit_rigid_dimensions()` (0x75f710). The result is `true` if a row of the list +304 has a
+    /// rigid d node. O(m).
+    ///
+    /// The d node of a row is slot 656 (`my_dnode`): the d node of a dimension row (0x6e30d0, also a parametric
+    /// row) and of a pp on l row (0x6e3280). The base (0x4566e0) of a radius row, a singular tangent row, a pattern
+    /// row, and an equation row gives null. A d node is rigid if
+    /// [`Self::numerical_occ_rigid_renormalised_distance`] or the bit 0 of +232 is set.
+    ///
+    /// 1. The walk of the rows in the order of the construction (from the tail with +24) looks for a rigid d node.
+    ///    With none, the result is `false` and nothing changes.
+    /// 2. m becomes 0. The same walk gives each row with a rigid d node the number −1 (`omit_row(-1)`), and each
+    ///    other row the next row numbers (`set_row_numbers_from`). m is the count of the numbers, and s (+164)
+    ///    becomes max(m, n).
+    pub fn omit_rigid_dimensions(&self, s: &mut Subdiagram) -> bool {
+        let rigid = |row: RowRef<'_>| match row {
+            RowRef::Matrix(row) if row.singular.is_none() && row.pattern.is_none() => match row.d {
+                VNode::D(d) => self.numerical_occ_rigid_renormalised_distance(d) || self.d_nodes[d].rigid,
+                VNode::R(_) => false,
+            },
+            _ => false,
+        };
+        let order = s.construction_order();
+        let any = order.iter().any(|&at| match at {
+            RowAt::Matrix(i) => rigid(RowRef::Matrix(&s.rows[i])),
+            RowAt::Equation(e) => rigid(RowRef::Equation(e)),
+        });
+        if !any {
+            return false;
+        }
+        let _ = s.renumber_rows(|row| !rigid(row));
+        s.side = s.m.max(s.n);
+        true
     }
 
     /// The path of LABEL_29 of `solve_constraints(check, rank, count)` (0x766e70) after a successful

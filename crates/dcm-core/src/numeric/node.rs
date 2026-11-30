@@ -251,17 +251,11 @@ impl<F: Application> System<F> {
     }
 
     /// `true` if the v record of the d node `d` gets the slots of a `DCM2_renormalise_d_node` in
-    /// `DCM2_subdiagram::resolve` (0x75ea10): `free_subgraph` (0x3fe470) and `move_dependent` (0x3fe920). O(1) for a
-    /// d node that is not renormalised, else O(d) in the d nodes.
-    ///
-    /// TODO(task N.7): a system with a star d node of a pattern ([`Self::renormalised_numerics_held`]) keeps the
-    /// plain d node slots. Its walk of `collect_members` does not have the renormalised steps, thus its renormalised
-    /// d nodes are not the d nodes of the original. Measured in the generated CAD model of seed 15353: with the two
-    /// slots, the port moves the renormalised d node of the lines 31 and 36 in a numeric resolve, which the original
-    /// never does, and the order of the status callbacks of the last `re_evaluate` changes.
+    /// `DCM2_subdiagram::resolve` (0x75ea10): `free_subgraph` (0x3fe470) and `move_dependent` (0x3fe920). O(log d) in
+    /// the renormalised d nodes.
     #[must_use]
     pub fn renormalised_v_record(&self, d: Id<DNode>) -> bool {
-        self.split_nodes.renormalised.contains_key(&d) && !self.renormalised_numerics_held()
+        self.split_nodes.renormalised.contains_key(&d)
     }
 
     /// `DCM2_d_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x3ff510). O(n) in the members.

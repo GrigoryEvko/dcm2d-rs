@@ -60,31 +60,15 @@ impl<F: Application> System<F> {
     /// Unlike `DCM2_numerical_g_node`, the constructor writes no status, no undo flag, and no plan counter (+320).
     /// Slot 55 (`system`) of the node gives 1, thus the port gives the geometry the flag `internal`.
     ///
-    /// A system can have more than one node. In a system with a pattern, the port stops at a renormalise r record of
-    /// a subdiagram that is not single, because the port makes a radius row for it there
-    /// ([`Self::renormalised_numerics_held`], [`Self::r_allocate_matrix_row`]). That row also changes the rank tests
-    /// of `resolvable` before the node: `gdb` measured in the CAD model of the seed 7909 that the original does not
-    /// call `store_part_od_set`, but the port does and makes a node.
+    /// A system can have more than one node. The original makes no radius row for a renormalise r record of a
+    /// subdiagram that is not single ([`Self::r_allocate_matrix_row`]), thus the record keeps the status 10 of
+    /// `set_od_statuses_from_row_dependence` (measured with `gdb` in the CAD model of the seed 16617).
     ///
     /// # Panics
     ///
-    /// For a renormalise r record with a row (task N.7), if the partition has no unresolvable list, and for the
-    /// panics of [`Self::set_od_statuses_from_row_dependence`].
+    /// If the partition has no unresolvable list, and for the panics of
+    /// [`Self::set_od_statuses_from_row_dependence`].
     pub fn new_part_od_g_node(&mut self, p: Id<Partition>, subdiagram: Subdiagram) -> Id<GNode> {
-        // The original makes no row for a renormalise r node of a subdiagram that is not single
-        // (`r_allocate_matrix_row`), thus the statuses of `set_od_statuses_from_row_dependence` differ (measured with
-        // `gdb` in the CAD model of the seed 16617: the record keeps 10, and the port gives 3). Only a system with a
-        // pattern keeps the row (`renormalised_numerics_held`).
-        let renormalised_row = !subdiagram.single
-            && self.renormalised_numerics_held()
-            && subdiagram.v.iter().any(
-                |v| matches!(v.node, crate::system::nodes::VNode::R(r) if !self.r_allocate_matrix_row(r, &subdiagram)),
-            );
-        assert!(
-            !renormalised_row,
-            "the radius row of a renormalise r node (allocate_matrix_row, 0x940ed0, gives 0) in a partly over-defined \
-             subdiagram of a system with a pattern comes with task N.7"
-        );
         let caching = self.globals.options.flag(CACHEING);
         let bonds = self.bond_lists.insert(NodeList::<Bond>::new());
         let mut geometry = Geometry::new(GeometryKind::NOT_GEOMETRY, AppPtr::NULL, caching);
