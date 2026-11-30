@@ -235,13 +235,36 @@ impl<F: Application> System<F> {
         true
     }
 
+    /// Step 2 of [`Self::symmetric_pair_resolvable`] (decompiled lines 127 to 160): `true` if a DISTANCE bond of
+    /// `g` makes the pair of the dragged ends not resolvable. O(n + b) in the identicals of `g`.
+    ///
+    /// `store_all_active(0, stack, null)` (0x5ea880, [`Self::store_active_bonds_of_kind`]) gives the active DISTANCE
+    /// bonds of `g`, and the loop reads them from the top of the stack. A bond whose other node has an identity
+    /// class (+144) more than 0 and equal to the class of the star partner gives `true` if its d node is not an
+    /// internal equal distance, is not renormalised (slot 82, [`Self::d_directed`]), and has no variable (+128).
+    /// The tests read no state, thus the sequence of the loop has no effect.
+    fn pair_dragged_distance(&self, g: Id<GNode>, partner: Id<GNode>) -> bool {
+        let mut stack = Vec::new();
+        self.store_active_bonds_of_kind(g, ConstraintKind::DISTANCE, None, &mut stack);
+        let class = self.g_nodes[partner].identity_class;
+        stack.iter().rev().any(|&h| {
+            let d = self.bonds[h].d_node;
+            let other = self.g_nodes[self.other_node(h)].identity_class;
+            other > 0
+                && other == class
+                && !self.an_internal_equal_distance(d)
+                && !self.d_directed(d)
+                && !self.dimension_has_variable(d)
+        })
+    }
+
     /// `DCM2_g_node::symmetric_pair_resolvable()` (0x920ce0). The result is the code 8 (`symmetric_pair_resolve`), 9
     /// (`position_only_symmetric_pair_resolve`), or 0. O(b) in the active bonds of the two ends.
     ///
     /// 1. The node has one active type 40 bond, and its star partner P (the graph node of slot 277) is movable (slot
     ///    94), has no active cf, and has no type bit of 0x4000380.
-    /// 2. A node or a partner that is dragged directly makes the original stack the active bonds with the identity
-    ///    class of P (`store_all_active`).
+    /// 2. If the node or P is dragged directly (`being_dragged_directly(false)`), a DISTANCE bond of the node to the
+    ///    identity class of P gives 0 (`pair_dragged_distance`).
     /// 3. The count loop on the node (with P as the other end), then on P (with the node as the other end):
     ///    `pair_count_bonds`. A d node counts one time.
     /// 4. The type 40 d node with one row and the centre component (slot 304) on a line: the counts of the bonds,
@@ -253,10 +276,6 @@ impl<F: Application> System<F> {
     /// 8. A circle (the types 2 and 12) adds the active radius bonds (+176) of the two ends and their fixed-radius
     ///    circles: the code 8 needs a sum of 1 or less with the `EQUAL_RADIUS` bonds, and of 3 or less with the
     ///    rows. Each other type gives 8.
-    ///
-    /// # Panics
-    ///
-    /// For a drag (step 2): task B.4.
     #[must_use]
     pub fn symmetric_pair_resolvable(&self, g: Id<GNode>) -> i32 {
         let Some((partner, d40)) = self.pair_star_bond(g) else {
@@ -265,10 +284,11 @@ impl<F: Application> System<F> {
         if self.unmovable(partner) || self.geometry(partner).type_bit & PARTNER_TYPE_BITS != 0 {
             return 0;
         }
-        assert!(
-            self.drag_status(g) == 0 && self.drag_status(partner) == 0,
-            "store_all_active of a dragged end in symmetric_pair_resolvable (0x920ce0) comes with task B.4"
-        );
+        if (self.being_dragged_directly(g, false) || self.being_dragged_directly(partner, false))
+            && self.pair_dragged_distance(g, partner)
+        {
+            return 0;
+        }
         let mut counts = PairCounts::default();
         let mut stack = Vec::new();
         let mut flagged = Vec::new();
@@ -1358,8 +1378,8 @@ impl<F: Application> System<F> {
     /// 3. The support h with the d node d: slot 156 (`effective_value`) of d gives the value v. A value that is not
     ///    valid gives the status 0. B1 = `DCM2_bond_data(M, F, dim_end(h), v)` with M the node of h and F the other
     ///    node, and B2 = `DCM2_bond_data(M, A, dim_end(h1 of the SYMMETRIC d node), 0.0)` with A the axis. A point M
-    ///    gives `DCM2_c_sym_pp` (0xadce80, `c_sym_pp`). Each other type gives 0 (a line with an angle d node:
-    ///    `DCM2_c_sym_lla`).
+    ///    gives `DCM2_c_sym_pp` (0xadce80, `c_sym_pp`), and a line M with an angle d node (slot 204) gives
+    ///    `DCM2_c_sym_lla` (0xadd070, `c_sym_lla`) with the root number of the pair. Each other type gives 0.
     /// 4. The result is the worse of the status and S. A result that is not 0 applies the transform of the
     ///    supports (the identity, because the constructions of step 3 apply their transforms themselves) to gact
     ///    (`DCM2_gm_transform`), and goth becomes the reflection of gact (`gm_make_symmetric(goth, gact, A, r)`).
@@ -1371,8 +1391,8 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For two circles (`DCM2_gm_make_radii_equal`), and with +560 for the type 12 supports, +561, two supports
-    /// (`DCM2_c_sym_pp_d`, `DCM2_c_sym_lla_d`, `DCM2_c_sym_lld_a`), and a line with an angle (`DCM2_c_sym_lla`): task
-    /// B.4. Without +560, as [`Self::pair_star_set_compute`].
+    /// (`DCM2_c_sym_pp_d`, `DCM2_c_sym_lla_d`, `DCM2_c_sym_lld_a`): task B.4. Without +560, as
+    /// [`Self::pair_star_set_compute`].
     pub fn pair_compute_root(&mut self, pair: Id<GNode>, supports: &[Id<Bond>]) -> TStatus {
         let data = self.pair_data(pair).clone();
         let (gact, goth, axis) = (
@@ -1437,7 +1457,6 @@ impl<F: Application> System<F> {
 
     /// Step 3 of [`Self::pair_compute_root`]: the construction of one support `h`. O(1).
     fn pair_one_support(&mut self, star: Id<GNode>, h: Id<Bond>, root: i32) -> TStatus {
-        let _ = root;
         let d = self.bonds[h].d_node;
         let (own, other, axis) = (self.bonds[h].g_node, self.other_node(h), self.star_third_node(star));
         let dn = &self.d_nodes[d];
@@ -1457,8 +1476,18 @@ impl<F: Application> System<F> {
         if !ev.valid {
             return TStatus::Failed;
         }
-        // `c_sym_pp` moves the two points while it keeps the bond, thus the bond borrows no spline.
-        let plain = |g: Id<GNode>| self.bond_geometry(g).detached("DCM2_c_sym_pp", 0xad_ce80, "B.4");
+        let kind = self.geometry(own).kind.0;
+        let angle = kind == 1 && self.d_angle(d);
+        if kind != 0 && !angle {
+            return TStatus::Failed;
+        }
+        // `c_sym_pp` and `c_sym_lla` move the two ends while they keep the bond, thus the bond borrows no spline.
+        let (name, address) = if angle {
+            ("DCM2_c_sym_lla", 0xad_d070)
+        } else {
+            ("DCM2_c_sym_pp", 0xad_ce80)
+        };
+        let plain = |g: Id<GNode>| self.bond_geometry(g).detached(name, address, "B.4");
         let b1 = BondData::with_root(
             Some(plain(own)),
             Some(plain(other)),
@@ -1468,11 +1497,54 @@ impl<F: Application> System<F> {
             ev.value,
             globals,
         );
-        match self.geometry(own).kind.0 {
-            0 => self.c_sym_pp(h, b1, axis, self.symmetry_origin(star)),
-            1 if self.d_angle(d) => not_ported("DCM2_c_sym_lla", 0xad_d070, "B.4"),
-            _ => TStatus::Failed,
+        let origin = self.symmetry_origin(star);
+        if angle {
+            self.c_sym_lla(h, b1, axis, origin, root)
+        } else {
+            self.c_sym_pp(h, b1, axis, origin)
         }
+    }
+
+    /// `DCM2_c_sym_lla(B1, B2, root)` (0xadd070): the construction of two lines that are symmetric about an axis,
+    /// with the angle support `h` between them. B2 gives only the axis A and the dimension data of the SYMMETRIC d node
+    /// `origin`: r2 is its `root(1)`. `root` is the root number of the pair (`DCM2_g_node::root_number`). O(1).
+    ///
+    /// 1. A copy of B1 gets A as its partner (`load_geom_f`).
+    /// 2. a = `fmod(v, 2π)` of the value v of B1, plus 2π if a < 0 (`comisd` with `jbe`: a NaN stays). With r2 = 2,
+    ///    a = a − π. Then h = a·0.5. With o the order byte of B1 (+40) plus 1, h = h + π if r2 = 2 and
+    ///    `root` = o, or if `root` = 2 and r2 = 1. The copy gets the value h: the angle of M to the axis.
+    /// 3. T = the identity, `DCM2_t_l_l_a(copy, T, null)` turns the line M of `h`, and M moves by T
+    ///    (`DCM2_gm_transform`).
+    /// 4. T becomes the identity, `DCM2_t_make_symmetric(F, M, A, r2, T)` gives the move of the other line F onto the
+    ///    reflection of M, and F moves by T (geometry slot 38). The result is 2.
+    ///
+    /// `DCM2_t_l_l_a` writes no root, thus the dimension data of the d node of `h` does not change.
+    fn c_sym_lla(&mut self, h: Id<Bond>, b1: BondData, axis: Id<GNode>, origin: Id<DNode>, root: i32) -> TStatus {
+        use std::f64::consts::{PI, TAU};
+        let (own, other) = (self.bonds[h].g_node, self.other_node(h));
+        let r2 = self.d_nodes[origin].data.root(1);
+        let mut copy = b1;
+        copy.load_geom_f(self.bond_geometry(axis));
+        let mut a = d3u::maths::fmod(b1.value, TAU);
+        if a < 0.0 {
+            a += TAU;
+        }
+        if r2 == 2 {
+            a -= PI;
+        }
+        let mut half = a * 0.5;
+        let order = i32::from(b1.order) + 1;
+        if (r2 == 2 && root == order) || (root == 2 && r2 == 1) {
+            half += PI;
+        }
+        copy.value = half;
+        let mut t = Transform2d::IDENTITY;
+        let _ = crate::construct::points_lines::t_l_l_a(&copy, &mut t, None);
+        self.gm_transform(own, &t);
+        t.set_identity();
+        self.t_make_symmetric(other, own, axis, r2, &mut t);
+        self.gm_transform(other, &t);
+        TStatus::Exact
     }
 
     /// `DCM2_c_sym_pp(B1, B2, root)` (0xadce80): the construction of two points that are symmetric about an axis,
