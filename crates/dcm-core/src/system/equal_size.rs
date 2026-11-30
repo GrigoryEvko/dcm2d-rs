@@ -715,7 +715,17 @@ impl<F: Application> System<F> {
     ///
     /// If `d` has a helper object (+288) and its hes node is the defining hes node of its equal size, slot 53
     /// (`make_active`) of `d` runs. Each other d node does not change.
+    ///
+    /// Slot 272 of a renormalised d node is `DCM2_renormalise_d_node::activate_transient_bonds`, which is the same
+    /// code as its `restore_subgraph` (0x402240, one symbol for the two names): the bonds of the defining member of
+    /// its ring become active. Measured with `gdb` in the CAD seed 10862: `set_failing_statuses_post_evaluate`
+    /// activates the renormalised bonds of the two split children through this slot, and the walk of
+    /// `stack_computed_supports` then goes through them.
     pub fn d_activate_transient_bonds(&mut self, d: Id<DNode>) {
+        if self.split_nodes.renormalised.contains_key(&d) {
+            self.restore_subgraph(d);
+            return;
+        }
         let Some(size) = self.helper_equal_size(d) else {
             return;
         };
