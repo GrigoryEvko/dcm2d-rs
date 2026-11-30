@@ -748,7 +748,8 @@ impl<F: Application> System<F> {
     ///
     /// Two functions write that qword: `DCM2_g_node_data::initialise` (0x5de470) writes `my_set` of the node, and
     /// `DCM2_g_node::move_to_set` (0x5fc060) writes the set of the application. The port has no set list (refer to
-    /// [`Self::my_set`]) and does not port `DCM_move_to_set`. Thus the result is `my_set` of the original.
+    /// [`Self::my_set`]), and its `DCM_move_to_set` puts no node into a set. Thus the result is `my_set` of the
+    /// original.
     #[must_use]
     pub(crate) fn lc_original_set(&self, g: Id<GNode>) -> Option<Id<GNode>> {
         self.my_set(self.split_original(g))
@@ -1318,8 +1319,8 @@ impl<F: Application> System<F> {
     ///   `false`.
     /// - Each other count gives `false`.
     ///
-    /// The port makes no extension of a curve (`DCM_update_extensions` is a stub, and the slice has no callback of
-    /// the extension data), thus slots 108 and 109 give null for each type.
+    /// The port makes no extension of a curve (`DCM_update_extensions` stops for an extension, and the slice has no
+    /// other callback of the extension data), thus slots 108 and 109 give null for each type.
     ///
     /// # Panics
     ///

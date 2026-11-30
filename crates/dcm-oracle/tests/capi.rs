@@ -97,8 +97,9 @@ fn library_path() -> PathBuf {
 /// The file name of the request that calls a stub of the C library, not a scenario.
 const STUB_REQUEST: &str = "stub";
 
-/// The name of a function that is a stub of the C library: `DCM_add_dv(ds, app_ptr, gn, vn)` (0x39a7b0).
-const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_dv";
+/// The name of a function that is a stub of the C library: `DCM_add_conic_g(ds, app_ptr, conic_data, conic_status)`
+/// (0x39a750).
+const STUB_FUNCTION: &std::ffi::CStr = c"DCM_add_conic_g";
 
 /// Call [`STUB_FUNCTION`] of the C library with null arguments. The stub reads no argument and stops the process.
 fn call_stub() -> ! {
@@ -107,7 +108,7 @@ fn call_stub() -> ! {
     let library =
         Library::open(&path).unwrap_or_else(|error| panic!("cannot open the C library {}: {error}", path.display()));
     let address = library.symbol(STUB_FUNCTION).expect("the C library exports the stub");
-    // SAFETY: the symbol is a C function with a system, an application pointer, and two node pointers. The stub reads
+    // SAFETY: the symbol is a C function with a system, an application pointer, and two data pointers. The stub reads
     // no argument.
     let stub = unsafe {
         std::mem::transmute::<*mut c_void, unsafe extern "C" fn(*mut c_void, *mut c_void, *mut c_void, *mut c_void)>(
@@ -346,7 +347,7 @@ fn a_call_of_a_stub_stops_the_runner_and_not_the_process() {
 /// A stub of the C library stops the child process, and the parent gets the cause from the standard error stream.
 #[test]
 fn a_stub_stops_only_the_child_process() {
-    // The child calls `DCM_add_dv`, which is a stub of the C library.
-    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_dv stops the child process");
-    assert!(cause.contains("DCM_add_dv has no implementation yet"), "{cause}");
+    // The child calls `DCM_add_conic_g`, which is a stub of the C library.
+    let cause = run_child(STUB_REQUEST, false, 0).expect_err("the stub of DCM_add_conic_g stops the child process");
+    assert!(cause.contains("DCM_add_conic_g has no implementation yet"), "{cause}");
 }

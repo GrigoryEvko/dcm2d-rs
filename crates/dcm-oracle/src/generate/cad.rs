@@ -737,6 +737,61 @@ impl Sketch {
         key
     }
 
+    /// Return the variables of the session whose dimension is live and was never erased (an erase of a dimension or of
+    /// its geometry also erases the variable, and the session does not add the variable again), and the equations with
+    /// terms that are all such variables (a spare equation has no term and no step). O(s + v·d + e·t) for s steps.
+    pub(super) fn live_variables_and_equations(&self) -> (Vec<u32>, Vec<u32>) {
+        if self.steps.iter().any(|s| matches!(s, Step::EraseAll)) {
+            return (Vec::new(), Vec::new());
+        }
+        let erased: BTreeSet<u32> = self
+            .steps
+            .iter()
+            .filter_map(|s| match s {
+                Step::Erase { id } => Some(*id),
+                _ => None,
+            })
+            .collect();
+        let intact = |d: u32| {
+            self.live_d.contains(&d)
+                && !erased.contains(&d)
+                && self
+                    .dimensions
+                    .iter()
+                    .find(|spec| spec.id == d)
+                    .is_some_and(|spec| spec.geometry.iter().all(|g| !erased.contains(g)))
+        };
+        let variables: Vec<u32> = self
+            .cad
+            .variables
+            .iter()
+            .filter(|v| v.dimension.is_some_and(intact))
+            .map(|v| v.id)
+            .collect();
+        let equations = self
+            .cad
+            .equations
+            .iter()
+            .filter(|e| !e.terms.is_empty() && e.terms.iter().all(|t| variables.contains(&t.node)))
+            .map(|e| e.id)
+            .collect();
+        (variables, equations)
+    }
+
+    /// Add a linear equation with no term to the scenario, with no step: a step `call` gives its application pointer
+    /// to a function that adds an e node. Return its id.
+    pub(super) fn spare_equation(&mut self) -> u32 {
+        let id = self.id();
+        self.cad.equations.push(EquationSpec {
+            id,
+            e_type: name("DCM_LINEAR_EQUATION"),
+            constant: 0.0,
+            terms: Vec::new(),
+            values: BTreeMap::new(),
+        });
+        id
+    }
+
     /// Add a variable of a dimension with its start value, with `DCM_add_vd` or `DCM_add_vr`. Return its id.
     fn variable(&mut self, dimension: u32, value: f64) -> u32 {
         let id = self.id();

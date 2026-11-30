@@ -9,7 +9,13 @@
 //! - `DCM_transform_spline` with a turn and a move of a spline, of a geometry that is not a spline, or of the null node
 //! - `DCM_spline_discontinuities` of a spline with a derivative 0 thru the degree + 1, or of a different geometry
 //! - `DCM_update_extensions` of a geometry or of the null node
-//! - `DCM_query_copy_transform` of a geometry.
+//! - `DCM_query_copy_transform` of a geometry
+//! - `DCM_move_to_set` of a geometry into a different geometry or out of its set
+//! - `DCM_add_e_value`, `DCM_add_e_pointer_value`, `DCM_add_v_to_e_value`, and `DCM_add_dv`: an equation with no
+//!   term and a fixed constant, a fixed coefficient of a variable of the session, and a distance to a variable.
+//!
+//! The functions that add a node get the application pointer of a node of the scenario with no step: an equation
+//! with no term, or a distance between the first two geometries. Its callbacks answer.
 //!
 //! A call that changes the model can get a solve of the CAD profile after it. The exact variant has no calls.
 
@@ -47,7 +53,7 @@ impl Sketch {
         for _ in 0..self.rng.between(2, 5) {
             let geometry = self.live_g.clone();
             let splines = self.live_splines();
-            let (step, changes) = match self.rng.weighted(&[0.25, 0.2, 0.2, 0.15, 0.2]) {
+            let (step, changes) = match self.rng.weighted(&[0.2, 0.15, 0.15, 0.1, 0.15, 0.1, 0.15]) {
                 0 => (self.transform_spline_call(&geometry, &splines), true),
                 1 => (self.discontinuities_call(&geometry, &splines), false),
                 2 => {
@@ -63,7 +69,9 @@ impl Sketch {
                         .map(|g| call("DCM_query_copy_transform", vec![Arg::Node(g)])),
                     false,
                 ),
-                _ => (self.enquire_spline_step(&geometry, &splines), false),
+                4 => (self.enquire_spline_step(&geometry, &splines), false),
+                5 => (self.move_to_set_call(&geometry), true),
+                _ => (self.equation_call(&geometry), true),
             };
             let Some(step) = step else { continue };
             self.steps.push(step);
@@ -101,6 +109,76 @@ impl Sketch {
             _ => FIELDS | SCALE_DIRECTION,
         };
         Some(Step::EnquireSpline { geometry, mask })
+    }
+
+    /// A call of `DCM_move_to_set`: a geometry into a different geometry (which is not a set: the CAD session makes no
+    /// set), or out of its set (a null set), or (with the chance 0.05) a null geometry.
+    fn move_to_set_call(&mut self, geometry: &[u32]) -> Option<Step> {
+        if geometry.is_empty() {
+            return None;
+        }
+        let g = if self.rng.chance(0.05) {
+            Arg::Null
+        } else {
+            Arg::Node(geometry[self.rng.below(geometry.len())])
+        };
+        let set = if self.rng.chance(0.3) {
+            Arg::Null
+        } else {
+            Arg::Node(geometry[self.rng.below(geometry.len())])
+        };
+        Some(call("DCM_move_to_set", vec![g, set]))
+    }
+
+    /// A call of one of the four functions of equations with values:
+    ///
+    /// - `DCM_add_e_value` with a constant
+    /// - `DCM_add_e_pointer_value` with the application pointer of a new equation of the scenario with no step
+    /// - `DCM_add_v_to_e_value` with an equation and a variable of the session: a new term, or the removal of a term
+    /// - `DCM_add_dv` with a geometry, a variable, and the application pointer of a new distance of the scenario with
+    ///   no step.
+    fn equation_call(&mut self, geometry: &[u32]) -> Option<Step> {
+        let value = snap(self.rng.range(-3.0, 3.0), 0.25);
+        let (variables, equations) = self.live_variables_and_equations();
+        match self.rng.weighted(&[0.25, 0.25, 0.3, 0.2]) {
+            0 => Some(call("DCM_add_e_value", vec![Arg::F64(value)])),
+            1 => {
+                let spare = self.spare_equation();
+                Some(call("DCM_add_e_pointer_value", vec![Arg::App(spare), Arg::F64(value)]))
+            }
+            2 => {
+                if variables.is_empty() || equations.is_empty() {
+                    return None;
+                }
+                let e = equations[self.rng.below(equations.len())];
+                let v = variables[self.rng.below(variables.len())];
+                Some(call(
+                    "DCM_add_v_to_e_value",
+                    vec![Arg::F64(value), Arg::Node(e), Arg::Node(v)],
+                ))
+            }
+            _ => {
+                if variables.is_empty() || geometry.len() < 2 {
+                    return None;
+                }
+                let g = geometry[self.rng.below(geometry.len())];
+                let v = variables[self.rng.below(variables.len())];
+                let id = self.id();
+                self.dimensions.push(DimensionSpec {
+                    id,
+                    d_type: EnumValue::Name("DCM_DISTANCE".to_owned()),
+                    value: value.abs(),
+                    geometry: vec![geometry[0], geometry[1]],
+                    answers: BTreeMap::new(),
+                    multipliers: Vec::new(),
+                    help_parameters: BTreeMap::new(),
+                    parameters: None,
+                    help_points: BTreeMap::new(),
+                    direction: None,
+                });
+                Some(call("DCM_add_dv", vec![Arg::App(id), Arg::Node(g), Arg::Node(v)]))
+            }
+        }
     }
 
     /// Return a spline of `splines` with the chance 0.6, else a geometry of `geometry`. `None` if the two are empty.
@@ -192,6 +270,9 @@ mod tests {
             "DCM_spline_discontinuities",
             "DCM_update_extensions",
             "DCM_query_copy_transform",
+            "DCM_move_to_set",
+            "DCM_add_e_value",
+            "DCM_add_e_pointer_value",
         ] {
             assert!(calls.contains(function), "no call of {function}");
         }

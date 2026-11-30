@@ -66,6 +66,7 @@ pub mod midpoint;
 pub mod midpoint_symmetry;
 pub mod model_satisfied;
 pub mod move_evaluate;
+pub mod move_to_set;
 pub mod multi_add;
 pub mod newton_1d;
 pub mod newton_2d;

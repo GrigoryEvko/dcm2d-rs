@@ -162,6 +162,103 @@ pub unsafe extern "C" fn DCM_add_v_to_e(
     unsafe { with_system(ds, NAME, 0, work) }
 }
 
+/// `DCM_add_e_value(ds, value)` (0x39a840): a linear equation with the fixed constant `value` and no application
+/// pointer. Refer to `System::add_e_value` of the core. A failed system gives null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_e_value(ds: *mut ffi::dimension_system, value: f64) -> *mut ffi::e_node {
+    const NAME: &str = "DCM_add_e_value";
+    let work = |system: &mut System<CApp>| {
+        let e = system.add_e_value(value);
+        system.app.pointer(NodeId::E(e)).cast()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// `DCM_add_e_pointer_value(ds, app_ptr, value)` (0x39a850): an equation with the application pointer `app_ptr` and
+/// the fixed constant `value`. Refer to `System::add_e_pointer_value` of the core. A failed system gives null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_e_pointer_value(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    value: f64,
+) -> *mut ffi::e_node {
+    const NAME: &str = "DCM_add_e_pointer_value";
+    let work = |system: &mut System<CApp>| {
+        let e = system.add_e_pointer_value(AppPtr::from_raw(app_ptr), value);
+        system.app.pointer(NodeId::E(e)).cast()
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
+/// `DCM_add_v_to_e_value(ds, value, en, vn)` (0x39a870): add the variable `vn` to the equation `en` with the fixed
+/// coefficient `value`, or remove it. Refer to `System::add_v_to_e_value` of the core. The manager (0x68fd50) gives 0 for
+/// a null node, with no other step. A failed system gives 0.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `en` and `vn` must be null or a live e node and a live variable of the
+/// system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_v_to_e_value(
+    ds: *mut ffi::dimension_system,
+    value: f64,
+    en: *mut ffi::e_node,
+    vn: *mut ffi::v_node,
+) -> c_int {
+    const NAME: &str = "DCM_add_v_to_e_value";
+    let work = |system: &mut System<CApp>| {
+        if en.is_null() || vn.is_null() {
+            return 0;
+        }
+        let e = e_node(system, NAME, en);
+        let v = v_node(system, NAME, vn);
+        system.add_v_to_e_value(value, e, v)
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, 0, work) }
+}
+
+/// `DCM_add_dv(ds, app_ptr, gn, vn)` (0x39a7b0): `dimension_system::add_d(void *, g_node *, v_node *)` (0x39f5f0)
+/// calls the manager `add_d(app_ptr, g, v, false)` (0x68e830), the function of `DCM_add_d`, with the variable as the
+/// second g node. Refer to `System::add_dv` of the core. The manager returns null with no other step if a node is null.
+/// A failed system gives null.
+///
+/// # Safety
+///
+/// `ds` must be a live system of this library. `gn` and `vn` must be null or a live g node and a live variable of the
+/// system.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn DCM_add_dv(
+    ds: *mut ffi::dimension_system,
+    app_ptr: *mut c_void,
+    gn: *mut ffi::g_node,
+    vn: *mut ffi::v_node,
+) -> *mut ffi::d_node {
+    const NAME: &str = "DCM_add_dv";
+    let work = |system: &mut System<CApp>| {
+        if gn.is_null() || vn.is_null() {
+            return null_mut();
+        }
+        let g = g_node(system, NAME, gn);
+        let v = v_node(system, NAME, vn);
+        system
+            .add_dv(AppPtr::from_raw(app_ptr), g, v)
+            .map_or(null_mut(), |d| system.app.pointer(NodeId::D(d)).cast())
+    };
+    // SAFETY: the caller guarantees that `ds` is a live system of this library.
+    unsafe { with_system(ds, NAME, null_mut(), work) }
+}
+
 /// `DCM_add_g_to_e(ds, app_ptr, en, gn)` (0x39a880): add a geometry to an equation. Refer to `System::add_g_to_e` of
 /// the core.
 ///

@@ -553,6 +553,18 @@ calls! {
     DCM_update_extensions(g: p = N('g')) -> Unsigned;
     /// `DCM_move_to_set(ds, g, set)` (0x39a8c0): put the geometry `g` into the set `set` (the geometry types 7 thru 10)
     DCM_move_to_set(g: p = N('g'), set: p = N('g')) -> Int;
+    /// `DCM_add_e_value(ds, value)` (0x39a840): a linear equation with the fixed constant `value` and no application
+    /// pointer. The log gives the e node; the scenario has no id for it
+    DCM_add_e_value(value: d = Double) -> Node;
+    /// `DCM_add_e_pointer_value(ds, app, value)` (0x39a850): an equation with the application pointer of an equation of
+    /// the scenario (whose callbacks answer) and the fixed constant `value`
+    DCM_add_e_pointer_value(app: p = Param::App, value: d = Double) -> Node;
+    /// `DCM_add_v_to_e_value(ds, value, e, v)` (0x39a870): add the variable `v` to the equation `e` with the fixed
+    /// coefficient `value`, or remove it if it is a term of `e`
+    DCM_add_v_to_e_value(value: d = Double, e: p = N('e'), v: p = N('v')) -> Int;
+    /// `DCM_add_dv(ds, app, g, v)` (0x39a7b0): a dimension between the geometry `g` and the variable `v`, with the
+    /// application pointer of a dimension of the scenario (whose callbacks answer)
+    DCM_add_dv(app: p = Param::App, g: p = N('g'), v: p = N('v')) -> Node;
 }
 
 /// The rows of [`CALLS`] that call a frustum function with no default, which the recording application of
@@ -1127,7 +1139,7 @@ mod tests {
     #[test]
     fn the_stub_list_has_the_stubs_of_dcm_capi_only() {
         let stubs = capi_stubs();
-        assert!(stubs.contains("DCM_add_dv") && stubs.contains("DCM_autodimension"));
+        assert!(stubs.contains("DCM_add_conic_g") && stubs.contains("DCM_autodimension"));
         assert!(!stubs.contains("DCM_enquire_transform") && !stubs.contains("DCM_evaluate_mode"));
         assert!(!stubs.contains("DCM_change_chirality") && !stubs.contains("DCM_help_point"));
         assert!(!stubs.contains("DCM_add_g") && !stubs.contains("DCM_help_parameters"));

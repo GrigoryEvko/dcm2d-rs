@@ -17,7 +17,10 @@ use dcm_core::system::nodes::{DNode, GNode};
 use dcm_types::enums::{BsStatus, EvaluationType, SolvingMode, UndoMode};
 use dcm_types::ffi;
 
-use super::{PortApp, PortNode, PortPlay, PortPointer, StepOutcome};
+use dcm_core::system::e_node::ENode;
+use dcm_types::AppPtr;
+
+use super::{PortApp, PortNode, PortPlay, PortPointer, StepOutcome, app_ptr};
 use crate::calls::{self, Arg};
 use crate::log::Value;
 
@@ -25,12 +28,17 @@ use crate::log::Value;
 type Output = (Vec<Value>, Option<Value>);
 
 /// The C functions of [`crate::calls::CALLS`] with a binding in [`PortPlay::call_function`].
-pub const BOUND: [&str; 34] = [
+pub const BOUND: [&str; 39] = [
     "DCM_change_chirality",
     "DCM_transform_spline",
     "DCM_spline_discontinuities",
     "DCM_update_extensions",
     "DCM_query_copy_transform",
+    "DCM_move_to_set",
+    "DCM_add_e_value",
+    "DCM_add_e_pointer_value",
+    "DCM_add_v_to_e_value",
+    "DCM_add_dv",
     "DCM_check_type",
     "DCM_change_chirality_ex",
     "DCM_help_point",
@@ -102,6 +110,10 @@ struct Args<'a> {
     nodes: Vec<Option<Vec<Id<GNode>>>>,
     /// The d node or the r node of each node argument of a dimension
     dimensions: Vec<Option<Dimension>>,
+    /// The e node of each node argument of an equation
+    equations: Vec<Option<Id<ENode>>>,
+    /// The g node of each node argument of a variable
+    variables: Vec<Option<Id<GNode>>>,
 }
 
 impl Args<'_> {
@@ -147,6 +159,44 @@ impl Args<'_> {
         match (self.args.get(index), self.nodes(index)) {
             (Some(Arg::Node(_)), Ok(&[g])) => Ok(g),
             _ => Err(format!("the argument {index} of {} is not a g node", self.function)),
+        }
+    }
+
+    /// Return the e node of the node argument `index`.
+    fn equation(&self, index: usize) -> Result<Id<ENode>, String> {
+        self.equations
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("the argument {index} of {} is not an e node", self.function))
+    }
+
+    /// Return the variable of the node argument `index`.
+    fn variable(&self, index: usize) -> Result<Id<GNode>, String> {
+        self.variables
+            .get(index)
+            .copied()
+            .flatten()
+            .ok_or_else(|| format!("the argument {index} of {} is not a variable", self.function))
+    }
+
+    /// Return the application pointer of the argument `index`.
+    fn app(&self, index: usize) -> Result<AppPtr, String> {
+        match self.args.get(index) {
+            Some(Arg::App(id)) => Ok(app_ptr(*id)),
+            _ => Err(format!(
+                "the argument {index} of {} is not an application pointer",
+                self.function
+            )),
+        }
+    }
+
+    /// Return the `double` of the argument `index`: a double or an integer, as `calls::prepare` takes it.
+    fn double(&self, index: usize) -> Result<f64, String> {
+        match self.args.get(index) {
+            Some(Arg::F64(value)) => Ok(*value),
+            Some(Arg::Int(value)) => Ok(f64::from(*value)),
+            _ => Err(format!("the argument {index} of {} is not a double", self.function)),
         }
     }
 
@@ -279,6 +329,8 @@ impl PortPlay {
                     Some(PortNode::G(Some(g))) => app.number(PortPointer::G(*g)),
                     Some(PortNode::D(Some(d))) => app.number(PortPointer::D(*d)),
                     Some(PortNode::R(Some(r))) => app.number(PortPointer::R(*r)),
+                    Some(PortNode::E(Some(e))) => app.number(PortPointer::E(*e)),
+                    Some(PortNode::V(v)) => app.number(PortPointer::V(*v)),
                     _ => Value::Null,
                 }
             };
@@ -308,6 +360,26 @@ impl PortPlay {
                     Arg::Node(id) => match self.nodes.get(id) {
                         Some(PortNode::D(Some(d))) => Some(Dimension::D(*d)),
                         Some(PortNode::R(Some(_))) => Some(Dimension::R),
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            equations: args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Node(id) => match self.nodes.get(id) {
+                        Some(PortNode::E(e)) => *e,
+                        _ => None,
+                    },
+                    _ => None,
+                })
+                .collect(),
+            variables: args
+                .iter()
+                .map(|arg| match arg {
+                    Arg::Node(id) => match self.nodes.get(id) {
+                        Some(PortNode::V(v)) => Some(*v),
                         _ => None,
                     },
                     _ => None,
@@ -614,6 +686,43 @@ impl PortPlay {
                     // The manager (0x690480) gives 1 for a null g node.
                     let result = g.map_or(1, |g| s.update_extensions(g));
                     Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_move_to_set" => {
+                let (g, set) = (typed.optional_node(0)?, typed.optional_node(1)?);
+                Box::new(move |s| {
+                    // The manager (0x690260) gives 0 for a null g node.
+                    let result = g.map_or(0, |g| s.move_to_set(g, set));
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_add_e_value" => {
+                let value = typed.double(0)?;
+                Box::new(move |s| {
+                    let e = s.add_e_value(value);
+                    Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
+                })
+            }
+            "DCM_add_e_pointer_value" => {
+                let (ae, value) = (typed.app(0)?, typed.double(1)?);
+                Box::new(move |s| {
+                    let e = s.add_e_pointer_value(ae, value);
+                    Ok((Vec::new(), Some(s.app.number(PortPointer::E(e)))))
+                })
+            }
+            "DCM_add_v_to_e_value" => {
+                let (value, e, v) = (typed.double(0)?, typed.equation(1)?, typed.variable(2)?);
+                Box::new(move |s| {
+                    let result = s.add_v_to_e_value(value, e, v);
+                    Ok((Vec::new(), Some(Value::Int(result.into()))))
+                })
+            }
+            "DCM_add_dv" => {
+                let (ad, g, v) = (typed.app(0)?, typed.node(1)?, typed.variable(2)?);
+                Box::new(move |s| {
+                    let d = s.add_dv(ad, g, v);
+                    let result = d.map_or(Value::Null, |d| s.app.number(PortPointer::D(d)));
+                    Ok((Vec::new(), Some(result)))
                 })
             }
             "DCM_query_copy_transform" => {
