@@ -136,6 +136,19 @@ fn satisfied_status(status: i32) -> SatisfiedStatus {
     SatisfiedStatus::try_from(ffi::DCM_satisfied_status(status)).expect("a DCM_satisfied_status value")
 }
 
+/// `DCM2_check_alignment_against_bit_1_of_root(flag, root, fallback)` (0x85bd20). O(1).
+///
+/// A root less than 1 (`sub eax, 1` with `js`) gives `!fallback`. Else the flag selects the bit 0 of the root
+/// (`true`) or the bit 0 of root − 1 (`false`).
+#[must_use]
+pub const fn check_alignment_against_bit_1_of_root(flag: bool, root: i32, fallback: bool) -> bool {
+    let less = root.wrapping_sub(1);
+    if less < 0 {
+        return !fallback;
+    }
+    if flag { root & 1 != 0 } else { less & 1 != 0 }
+}
+
 impl<F: Application> System<F> {
     /// The three g nodes of the test of slot 146: the two ends, and the third geometry of SYMMETRIC (+312) and of
     /// MIDPOINT (+320). O(1).
@@ -240,7 +253,7 @@ impl<F: Application> System<F> {
     /// 2. A directed distance (`DCM2_d_node::directed_distance` 1, 2, or 3) uses
     ///    `fixed_direction_distance_satisfied` (0x6faa70).
     /// 3. A PATTERNED d node (slot 219) uses `patterned_d_node_satisfied_in_ms` (0x6f7120), and a SYMMETRIC (slot
-    ///    226) uses `DCM2_geometries_symmetric` and the pp alignment.
+    ///    226) uses `DCM2_geometries_symmetric` and the pp alignment (`symmetric_model_satisfied`).
     /// 4. `use_hps` (0x6f7030): a help point of the dimension data (`help_point_available`, +32 for g1 and +40 for
     ///    g2) at an end with none of the type bits 0xA703800. The help point path measures the help points (refer to
     ///    the module `help_points`).
@@ -253,8 +266,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the paths 2 and 3, and for the panics of the help point path, of the EQUAL_DISTANCE override of slot 259
-    /// (0x6fc300), and of [`Self::d_node_satisfied`] (task S.3).
+    /// For the path 2, a PATTERNED d node with no pattern data, and for the panics of the paths of a PATTERNED and of
+    /// a SYMMETRIC d node, of the help point path, of the EQUAL_DISTANCE override of slot 259 (0x6fc300), and of
+    /// [`Self::d_node_satisfied`] (task S.3).
     #[must_use]
     pub fn d_model_satisfied(&self, d: Id<DNode>) -> i32 {
         if self.d_nodes[d].kind == ConstraintKind::EQUAL_DISTANCE {
@@ -277,10 +291,9 @@ impl<F: Application> System<F> {
             node.kind != ConstraintKind::PATTERNED,
             "patterned_d_node_satisfied_in_ms (0x6f7120) of a PATTERNED d node with no pattern data comes with task S.3"
         );
-        assert!(
-            node.kind != ConstraintKind::SYMMETRIC,
-            "DCM2_geometries_symmetric of DCM2_d_node::model_satisfied (0x6fc570) comes with task S.3"
-        );
+        if node.kind == ConstraintKind::SYMMETRIC {
+            return self.symmetric_model_satisfied(d);
+        }
         if self.use_help_points(d) {
             return self.help_points_model_satisfied(d);
         }
@@ -292,6 +305,62 @@ impl<F: Application> System<F> {
         } else {
             SS_NOT_SATISFIED
         }
+    }
+
+    /// The SYMMETRIC path of `DCM2_d_node::model_satisfied` (0x6fc570, decompiled lines 148 thru 181): slot 226
+    /// (`symmetric_d_node`) gives the d node. O(1).
+    ///
+    /// 1. With a and b the geometries of the two bonds, the axis X (slot 287, `symmetry_axis`, +312), and the
+    ///    resolutions L and A of the check (manager globals +88 and +96): `DCM2_geometries_symmetric(a, b, X, L, A)`
+    ///    ([`super::symmetric::geometries_symmetric`]) `false` gives `DCM_SS_NOT_SATISFIED` (1).
+    /// 2. The pp alignment p of the dimension data (slot 40): 0 gives `DCM_SS_SATISFIED` (3).
+    /// 3. Else d1 and d2, the directions of a and b (slot 172 with `(1, 1)`, in this sequence), and r =
+    ///    `DCM2_gm_reflect_dir(d1, X)` (slot 52 of X with `(true, true)`). The flag is `r % d2 > −A` (the scalar
+    ///    product, `comisd` with `seta`).
+    /// 4. p = 1: `DCM2_check_alignment_against_bit_1_of_root(flag, root(1), false)` (0x85bd20,
+    ///    [`check_alignment_against_bit_1_of_root`]). Else the flag XOR (p ≠ 2). `false` gives 1, else 3.
+    ///
+    /// Measured with `gdb` in the generated CAD models 2837, 1498, 3113, and 2397 (each in `DCM_model_satisfied` and
+    /// `DCM_degree_of_singularity`): two SYMMETRIC d nodes of two points and one of two lines, each with a line as the
+    /// axis, give `DCM2_geometries_symmetric` 1, p = 0, and the result 3.
+    ///
+    /// # Panics
+    ///
+    /// For the geometry types of `DCM2_geometries_symmetric` that the port does not have (the parametric curves and
+    /// the types 5 and 6, task S.3).
+    fn symmetric_model_satisfied(&self, d: Id<DNode>) -> i32 {
+        let node = &self.d_nodes[d];
+        let [g1, g2] = node.bonds.map(|h| self.bonds[h].g_node);
+        let axis = node.extra[0].expect("a SYMMETRIC d node has its axis at +312");
+        let view = self.bond_globals().view;
+        let r = self.globals.resolutions;
+        let (a, b, x) = (self.bond_geometry(g1), self.bond_geometry(g2), self.bond_geometry(axis));
+        let symmetric =
+            super::symmetric::geometries_symmetric(&a, &b, &x, r.linear, r.angular, &view).unwrap_or_else(|| {
+                panic!(
+                    "DCM2_geometries_symmetric (0x5c9eb0) of the types {} and {} in DCM2_d_node::model_satisfied \
+                     (0x6fc570) comes with task S.3",
+                    a.kind.0, b.kind.0
+                )
+            });
+        if !symmetric {
+            return SS_NOT_SATISFIED;
+        }
+        let data = &node.data;
+        let alignment = data.pp_alignment();
+        if alignment == 0 {
+            return SS_SATISFIED;
+        }
+        let d1 = a.direction(&view);
+        let d2 = b.direction(&view);
+        let reflected = crate::construct::three_ended::reflect_dir(d1, x.line_direction(&view, true, true));
+        let flag = reflected.dot(d2) > -r.angular;
+        let aligned = if alignment == 1 {
+            check_alignment_against_bit_1_of_root(flag, data.root(1), false)
+        } else {
+            flag ^ (alignment != 2)
+        };
+        if aligned { SS_SATISFIED } else { SS_NOT_SATISFIED }
     }
 
     /// `use_hps(d)` (0x6f7030): an end with none of the type bits 0xA703800 has a help object in its end of the
@@ -731,6 +800,75 @@ mod tests {
         assert_eq!(data.result(), SS_NOT_SATISFIED);
         data.push(d, 7);
         assert!(data.has_failures());
+    }
+
+    #[test]
+    fn the_alignment_against_bit_1_of_the_root_reads_the_root_or_the_root_minus_1() {
+        assert!(check_alignment_against_bit_1_of_root(true, 0, false));
+        assert!(!check_alignment_against_bit_1_of_root(false, -3, true));
+        // `sub eax, 1` of the smallest root gives the largest positive value: no `js`.
+        assert!(check_alignment_against_bit_1_of_root(false, i32::MIN, true));
+        assert!(check_alignment_against_bit_1_of_root(true, 1, false));
+        assert!(!check_alignment_against_bit_1_of_root(false, 1, false));
+        assert!(!check_alignment_against_bit_1_of_root(true, 2, false));
+        assert!(check_alignment_against_bit_1_of_root(false, 2, false));
+    }
+
+    /// The status of `DCM2_d_node::model_satisfied` for a SYMMETRIC d node of `first` and `second` about the
+    /// horizontal line 3, with the pp alignment `alignment` and the roots `roots` of the data.
+    fn symmetric_status(
+        first: crate::system::test_app::Shape,
+        second: crate::system::test_app::Shape,
+        alignment: i32,
+        roots: [i32; 2],
+    ) -> i32 {
+        use crate::system::test_app::{Shape, TestApp};
+        use dcm_types::AppPtr;
+        use dcm_types::enums::DType;
+        let mut s = System::new(TestApp::default(), 1.0e-8, 1000.0);
+        s.app.shapes.insert(1, first);
+        s.app.shapes.insert(2, second);
+        s.app.shapes.insert(3, Shape::Line([0.0, 0.0], [1.0, 0.0]));
+        s.app.dimensions.insert(10, (DType::Symmetric, 0.0));
+        let g: Vec<_> = (1..=3).map(|a| s.add_g(AppPtr::from_addr(a)).unwrap()).collect();
+        let d = s
+            .add_d3(AppPtr::from_addr(10), g[0], g[1], g[2])
+            .expect("two geometries and an axis");
+        s.d_nodes[d].data.alignments[0] = alignment;
+        s.d_nodes[d].data.roots = roots;
+        s.d_model_satisfied(d)
+    }
+
+    #[test]
+    fn a_symmetric_d_node_tests_the_reflection_and_then_the_alignment() {
+        use crate::system::test_app::Shape;
+        let point = |x: f64, y: f64| Shape::Point([x, y]);
+        assert_eq!(
+            symmetric_status(point(0.5, 1.0), point(0.5, -1.0), 0, [0, 0]),
+            SS_SATISFIED
+        );
+        assert_eq!(
+            symmetric_status(point(0.5, 1.0), point(0.5, -1.5), 0, [0, 0]),
+            SS_NOT_SATISFIED
+        );
+        // The reflection of the direction (1, 1) is (1, −1), and its scalar product with the direction of the second
+        // line is 1 (the same direction) or −1 (the opposite direction).
+        let first = || Shape::Line([0.0, 1.0], [1.0, 1.0]);
+        let line = |dx: f64, dy: f64| Shape::Line([0.0, -1.0], [dx, dy]);
+        let (same, opposite) = (line(1.0, -1.0), line(-1.0, 1.0));
+        assert_eq!(symmetric_status(first(), same, 2, [0, 0]), SS_SATISFIED);
+        assert_eq!(symmetric_status(first(), opposite, 2, [0, 0]), SS_NOT_SATISFIED);
+        assert_eq!(symmetric_status(first(), opposite, 3, [0, 0]), SS_SATISFIED);
+        assert_eq!(symmetric_status(first(), same, 3, [0, 0]), SS_NOT_SATISFIED);
+        // The alignment 1 reads the root of the chirality 1.
+        assert_eq!(symmetric_status(first(), same, 1, [0, 1]), SS_SATISFIED);
+        assert_eq!(symmetric_status(first(), same, 1, [0, 2]), SS_NOT_SATISFIED);
+        assert_eq!(symmetric_status(first(), opposite, 1, [0, 2]), SS_SATISFIED);
+        assert_eq!(
+            symmetric_status(first(), Shape::Line([0.0, -0.5], [1.0, -1.0]), 0, [0, 0]),
+            SS_NOT_SATISFIED,
+            "a parallel line that is not the reflection"
+        );
     }
 
     /// The check of a PATTERNED d node with the multiplier 2 of the points 2 and 3 on a linear pattern of the

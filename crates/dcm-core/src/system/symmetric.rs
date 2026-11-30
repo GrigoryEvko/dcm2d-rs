@@ -151,21 +151,15 @@ impl<F: Application> System<F> {
     ///
     /// With g1 and g2 the nodes of the two bonds and A the axis (+312): a geometry of the type 4 at g1 gives `true`.
     /// Else `DCM2_geometries_component_symmetric(g1, g2, A, +352, L, MG +96)` (0x5ca540) with the component 3 gives
-    /// `DCM2_geometries_symmetric` (0x5c9eb0): for two points, `2L > |DCM2_gm_reflect(g1, A) − g2|` (`comisd` with
-    /// `seta`, thus a NaN gives `false`), with L the linear resolution (manager globals +88). Then a `true` result
-    /// asks slot 183 ([`Self::symmetric_pp_alignment_satisfied`]).
-    ///
-    /// For two lines, `DCM2_geometries_symmetric` gives [`geometries_symmetric_lines`] with L and the angular
-    /// resolution A (manager globals +96). For two circles (the types 2 and 12, case 2 of the switch on the type of
-    /// g1), it gives [`geometries_symmetric_circles`].
+    /// [`geometries_symmetric`] (0x5c9eb0) with L the linear resolution (manager globals +88) and the angular
+    /// resolution (+96). Then a `true` result asks slot 183 ([`Self::symmetric_pp_alignment_satisfied`]).
     ///
     /// # Panics
     ///
-    /// For a component other than 3, and for two geometries that are not two points, two lines, or two circles: task
-    /// B.4.
+    /// For a component other than 3, and for the geometry types of `DCM2_geometries_symmetric` that the port does not
+    /// have (the parametric curves and the types 5 and 6): task B.4.
     #[must_use]
     pub fn symmetric_satisfied(&self, d: Id<DNode>) -> bool {
-        use crate::model::kinds::GeometryKind;
         let [h1, h2] = self.d_nodes[d].bonds;
         let (g1, g2) = (self.bonds[h1].g_node, self.bonds[h2].g_node);
         let axis = self.d_nodes[d].extra[0].expect("a SYMMETRIC d node has its axis at +312");
@@ -174,37 +168,21 @@ impl<F: Application> System<F> {
         }
         let (k1, k2) = (self.geometry(g1).kind, self.geometry(g2).kind);
         let view = self.bond_globals().view;
-        let linear = self.globals.resolutions.linear;
-        let symmetric = match (k1, k2) {
-            (GeometryKind::POINT, GeometryKind::POINT) => {
-                let p1 = self.bond_geometry(g1).value(&view);
-                let reflected = super::rigid_star::gm_reflect(p1, &self.bond_geometry(axis), &view);
-                let r = reflected - self.bond_geometry(g2).value(&view);
-                linear + linear > r.length()
-            }
-            (GeometryKind::LINE, GeometryKind::LINE) => geometries_symmetric_lines(
-                &self.bond_geometry(g1),
-                &self.bond_geometry(g2),
-                &self.bond_geometry(axis),
-                linear,
-                self.globals.resolutions.angular,
-                &view,
-            ),
-            (
-                GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE,
-                GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE,
-            ) => geometries_symmetric_circles(
-                &self.bond_geometry(g1),
-                &self.bond_geometry(g2),
-                &self.bond_geometry(axis),
-                linear,
-                &view,
-            ),
-            _ => panic!(
+        let r = self.globals.resolutions;
+        let symmetric = geometries_symmetric(
+            &self.bond_geometry(g1),
+            &self.bond_geometry(g2),
+            &self.bond_geometry(axis),
+            r.linear,
+            r.angular,
+            &view,
+        )
+        .unwrap_or_else(|| {
+            panic!(
                 "DCM2_geometries_symmetric (0x5c9eb0) of the types {} and {} comes with task B.4",
                 k1.0, k2.0
-            ),
-        };
+            )
+        });
         symmetric && self.symmetric_pp_alignment_satisfied(d)
     }
 
@@ -374,6 +352,84 @@ pub fn geometries_symmetric_circles(
     let ca = a.value(view);
     let r = super::rigid_star::gm_reflect(ca, axis, view) - cb;
     linear + linear > r.length().abs() && crate::construct::identical::equal_radii(a, b, linear, view)
+}
+
+/// `DCM2_geometries_symmetric(a, b, axis, L, A)` (0x5c9eb0): `Some(true)` if `b` is the reflection of `a` in the
+/// line `axis`, with L the linear and A the angular resolution. O(1).
+///
+/// Two geometries of different types (+24) give `false`, unless the two have one of the type bits 0x404. Then the
+/// type of `a` selects the test:
+///
+/// - A point (0): the value of `b` (slot 50, `true`) first, then of `a`. The reflection of `a` about the axis
+///   (`DCM2_gm_reflect`) minus `b` gives r, and the result is `2L > |r|`.
+/// - A line (1): [`geometries_symmetric_lines`].
+/// - A circle (2 and 12): [`geometries_symmetric_circles`].
+/// - An ellipse (3): `DCM2_geometries_centre_symmetric(a, b, axis, L, A)` (0x5c84b0,
+///   [`super::rigid_star::geometries_centre_symmetric`]). Then u, the direction of the axis (slot 172 with `(1, 1)`),
+///   and `DCM2_geometries_angle_symmetric(a, b, u, A)` (0x5c19c0). Then `DCM2_equal_radii(a, b, L)` (0x5c0600).
+/// - The other types give `false`.
+///
+/// The result is `None` for the types that the port does not have: the parametric curves 4, 18, and 21 (six
+/// evaluations of slot 61), and the types 5 and 6 (the slots 149, 141, and 142 or 152, 156, and 158). The caller
+/// stops with its name.
+#[must_use]
+pub fn geometries_symmetric(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    axis: &crate::construct::geometry::BondGeometry,
+    linear: f64,
+    angular: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> Option<bool> {
+    use crate::model::kinds::GeometryKind;
+    if a.kind != b.kind && (a.type_bit() & 0x404 == 0 || b.type_bit() & 0x404 == 0) {
+        return Some(false);
+    }
+    let result = match a.kind {
+        GeometryKind::POINT => {
+            let vb = b.value(view);
+            let va = a.value(view);
+            let r = super::rigid_star::gm_reflect(va, axis, view) - vb;
+            linear + linear > r.length()
+        }
+        GeometryKind::LINE => geometries_symmetric_lines(a, b, axis, linear, angular, view),
+        GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE => {
+            geometries_symmetric_circles(a, b, axis, linear, view)
+        }
+        GeometryKind::ELLIPSE => {
+            if !super::rigid_star::geometries_centre_symmetric(a, b, axis, linear, view) {
+                return Some(false);
+            }
+            let u = axis.direction(view);
+            geometries_angle_symmetric_ellipse(a, b, u, angular, view)
+                && crate::construct::identical::equal_radii(a, b, linear, view)
+        }
+        kind if matches!(kind.0, 4..=6 | 18 | 21) => return None,
+        _ => false,
+    };
+    Some(result)
+}
+
+/// `DCM2_geometries_angle_symmetric(a, b, u, A)` (0x5c19c0), the overload with the direction `u` of the axis in place
+/// of the axis geometry, for an ellipse `a`. O(1).
+///
+/// The bit of the type of `a` selects the test. The only caller, the case 3 of [`geometries_symmetric`], gives an
+/// ellipse, thus the mask 0xA (a line or an ellipse): with w the direction of `b` and v the direction of `a` (slot 172
+/// with `(1, 1)`, in this sequence), the result is `A > |DCM2_gm_reflect_dir(v, u) * w|` (the cross product,
+/// [`crate::construct::three_ended::reflect_dir`]). The other masks (0x1005: a test of the positions with the
+/// accuracy of the g2 globals of `a`, 0x60: `true`) do not occur for an ellipse.
+fn geometries_angle_symmetric_ellipse(
+    a: &crate::construct::geometry::BondGeometry,
+    b: &crate::construct::geometry::BondGeometry,
+    u: Vec2,
+    angular: f64,
+    view: &crate::construct::geometry::ViewContext,
+) -> bool {
+    debug_assert_eq!(a.kind, crate::model::kinds::GeometryKind::ELLIPSE);
+    let w = b.direction(view);
+    let v = a.direction(view);
+    let reflected = crate::construct::three_ended::reflect_dir(v, u);
+    angular > reflected.cross(w).abs()
 }
 
 /// The projection of the translation of `p` onto the unit direction `u`, from `support_propagation_transform`
