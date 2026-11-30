@@ -10,9 +10,9 @@
 use d3u::geom::Vec2;
 use dcm_frustum::app::Application;
 
-use super::no_cache::LineRead;
 use super::nodes::{Bond, DNode, GNode};
 use super::patterns::internal_freedoms_can_be_merged;
+use super::temp_move_transforms::TempMoveTransforms;
 use super::type_classes::merge::IDENTICAL_GEOMETRIES_MARK;
 use super::type_classes::{GComp, sub_class};
 use super::{Partition, System};
@@ -236,8 +236,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a set of L, for the last command 4 or 7 (`DCM2_temp_move_transforms::apply_to`), in the functions of the
-    /// steps, and for an act with types tables that are not complete with a mark other than `DCM2_geo_2d::identical`
+    /// For a set of L, in the functions of the steps, and for an act with types tables that are not complete with a mark other than `DCM2_geo_2d::identical`
     /// (task B.5, part u).
     fn zero_triangle(&mut self, h: Id<Bond>, system: Id<NodeList<DNode>>) -> i32 {
         let own = self.bonds[h].d_node;
@@ -447,14 +446,17 @@ impl<F: Application> System<F> {
     /// with `gdb` in the CAD model of the seed 89 (size 30): the fixed part child of the line 2 reads its base point,
     /// then its direction.
     ///
-    /// `DCM2_temp_move_transforms::apply_to(F, S, null, null)` (0x6ff650) acts only with the last command 4 or 7.
-    /// From reading: in the prune, the transform slots are the identity, thus the cache gives the values of the slots.
-    /// Measured in `x2_comsol_model2`: S is P, and the two products are 0.
+    /// Before the reads, a `DCM2_temp_move_transforms` object gets F and S (`apply_to(F, S, null, null)`, 0x6ff650,
+    /// [`Self::temp_move_apply_to`]), and its destructor runs after the two products. The reads use the transform of
+    /// the present state. Measured in `x2_comsol_model2`: S is P, and the two products are 0. Measured with `gdb` in
+    /// the 20 smallest generated CAD models of the baseline 0bedba2e that read the step in a move and evaluate (the
+    /// last command 4 or 7, for example the seeds 14643, 19269, and 8724): F and S are fixed nodes with no bit 26 of
+    /// +488, thus each of the 94 calls puts no node onto the stack and changes no transform.
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7, and for a geometry with no value.
-    fn zero_triangle_distances(&self, point: Id<GNode>, line: Id<GNode>, other: Id<GNode>) -> bool {
+    /// For a geometry with no value, and for a fixed set that is not a point.
+    fn zero_triangle_distances(&mut self, point: Id<GNode>, line: Id<GNode>, other: Id<GNode>) -> bool {
         let fixed = |g: Id<GNode>| self.g_nodes[g].fixed.0 == 0;
         let (f, o) = match (fixed(line), fixed(other)) {
             (true, _) => (line, other),
@@ -464,25 +466,29 @@ impl<F: Application> System<F> {
         let Some(set) = self.fixed_set_node(point, None) else {
             return true;
         };
-        let p = self.partition_of(point);
-        assert!(
-            !matches!(self.partitions[p].last_command, 4 | 7),
-            "DCM2_temp_move_transforms::apply_to (0x6ff650) of zero_triangle (0xa261c0) with the last command 4 or 7 \
-             comes with task B.5"
-        );
+        let mut temp = TempMoveTransforms::new();
+        self.temp_move_apply_to(&mut temp, [Some(f), Some(set), None, None]);
+        let view = self.bond_globals().view;
+        let line_reads = |g: Id<GNode>| {
+            assert!(
+                matches!(self.zero_triangle_value(g), GeometryValue::Line { .. }),
+                "zero_triangle (0xa261c0) reads two lines"
+            );
+            let geometry = self.bond_geometry(g);
+            (
+                geometry.line_base_point(&view),
+                geometry.line_direction(&view, true, true),
+            )
+        };
+        let (f_point, f_direction) = line_reads(f);
         let s = match self.zero_triangle_value(set) {
-            GeometryValue::Point { position } => position,
+            GeometryValue::Point { .. } => self.bond_geometry(set).value(&view),
             _ => panic!("the fixed set of the point of zero_triangle (0xa261c0) is not a point: task B.5"),
         };
-        let distance = |g: Id<GNode>| -> f64 {
-            let GeometryValue::Line { point, direction } = self.zero_triangle_value(g) else {
-                unreachable!("zero_triangle (0xa261c0) reads two lines")
-            };
-            self.record_line_reads(g, &[LineRead::Point, LineRead::Direction]);
-            (s - point).cross(direction.normalised())
-        };
-        let on_fixed = distance(f);
-        let on_other = distance(o).abs();
+        let (o_point, o_direction) = line_reads(o);
+        let on_fixed = (s - f_point).cross(f_direction);
+        let on_other = (s - o_point).cross(o_direction).abs();
+        self.temp_move_release(temp);
         let linear = self.globals.resolutions.linear;
         let skip = !jbe(linear, on_other) && !jbe(on_fixed.abs(), linear);
         !skip
