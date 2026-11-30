@@ -2024,39 +2024,49 @@ impl<F: Application> System<F> {
     /// PGM object, thus the steps of that object and the text "Jiggled compute failure" do not occur.
     ///
     /// The step handlers: the `DCM2_step_handler_janitor` gives slot 6 (`initialise_for_compute`) of the angle handler
-    /// (+2768) first, and slot 4 (`tidy_up`) at the end, also for an empty `resolved_list`. With an angle handler
-    /// that `is_needed` (slot 2: it has a stepper) and `steps_off` false, `compute_in_steps` (0x64c620) replaces
-    /// `do_the_compute`, with a `DCM2_status_cache` of the partition. Refer to
-    /// `system/compute/steps.rs`. The distance handler (+2760), which can run `compute_in_steps` again after a compute
-    /// that is not complete, is open: it has steppers only with the g2 byte +156.
+    /// (+2768) and then of the distance handler (+2760) first, and slot 4 (`tidy_up`) of the two in the same order at
+    /// the end, also for an empty `resolved_list`. With an angle handler that `is_needed` (slot 2: it has a stepper)
+    /// and `steps_off` false, `compute_in_steps(true, …)` (0x64c620) replaces `do_the_compute`, with a
+    /// `DCM2_status_cache` of the partition. Refer to `system/compute/steps.rs`. After a compute that is not complete
+    /// (+2813 = 0), a distance handler that `is_needed` gets `reset_during_steps`, the read of the status cache, +2813
+    /// = 1, and `compute_in_steps(false, …)` (the module `distance_steps`).
     ///
     /// # Panics
     ///
-    /// For the panics of the angle steps (`system/compute/steps.rs`).
+    /// For the panics of the angle steps and of the distance steps.
     pub fn compute_resolved(&mut self, p: Id<Partition>, jiggled: bool, incremental: bool, steps_off: bool) -> bool {
+        let mut angle = self.partitions[p].angle_handler.take();
+        let mut distance = self.partitions[p].distance_handler.take();
+        if let Some(h) = angle.as_mut() {
+            self.angle_handler_initialise_for_compute(h);
+        }
+        if let Some(h) = distance.as_mut() {
+            self.distance_handler_initialise_for_compute(h);
+        }
         // Event 0 of the event observers (+3096): the dof calculator (`DCM2_dof_calculator::notify`, 0x41d080) is
         // the only observer of the port.
         if jiggled && let Some(calculator) = self.partitions[p].dof_calculator.as_mut() {
             calculator.clear();
         }
-        let mut handler = self.partitions[p].angle_handler.take();
-        if let Some(h) = handler.as_mut() {
-            self.angle_handler_initialise_for_compute(h);
-        }
-        let result = self.compute_resolved_with(p, handler.as_mut(), jiggled, incremental, steps_off);
-        if let Some(h) = handler.as_mut() {
+        let result = self.compute_resolved_with(p, angle.as_mut(), distance.as_mut(), jiggled, incremental, steps_off);
+        if let Some(h) = angle.as_mut() {
             self.angle_handler_tidy_up(h);
         }
-        self.partitions[p].angle_handler = handler;
+        if let Some(h) = distance.as_mut() {
+            self.distance_handler_tidy_up(h);
+        }
+        self.partitions[p].angle_handler = angle;
+        self.partitions[p].distance_handler = distance;
         result
     }
 
     /// The steps of `compute_resolved` (0x64c890) between the constructor and the destructor of the janitor, with the
-    /// angle handler `handler` of the partition.
+    /// angle handler `angle` and the distance handler `distance` of the partition.
     fn compute_resolved_with(
         &mut self,
         p: Id<Partition>,
-        handler: Option<&mut steps::AngleStepHandler>,
+        angle: Option<&mut steps::AngleStepHandler>,
+        distance: Option<&mut distance_steps::DistanceStepHandlers>,
         jiggled: bool,
         incremental: bool,
         steps_off: bool,
@@ -2067,14 +2077,24 @@ impl<F: Application> System<F> {
             return true;
         }
         // `DCM2_status_cache::store` only reads the system, thus the port stores it only for the steps.
-        match handler {
-            Some(h) if !steps_off => {
-                let cache = self.store_status_cache(p);
-                self.compute_in_steps(p, h, &cache, jiggled, incremental);
+        let distance = distance.filter(|h| h.is_needed());
+        let angle = angle.filter(|_| !steps_off);
+        let cache = (angle.is_some() || distance.is_some()).then(|| self.store_status_cache(p));
+        match (angle, cache.as_ref()) {
+            (Some(h), Some(cache)) => {
+                self.compute_in_steps(p, &mut steps::StepHandler::Angle(h), cache, jiggled, incremental);
             }
             _ => {
                 self.do_the_compute(p, jiggled, incremental);
             }
+        }
+        if !self.partitions[p].compute_complete
+            && let (Some(h), Some(cache)) = (distance, cache.as_ref())
+        {
+            self.reset_during_steps(p);
+            self.read_status_cache(cache);
+            self.partitions[p].compute_complete = true;
+            self.compute_in_steps(p, &mut steps::StepHandler::Distance(h), cache, jiggled, incremental);
         }
         !self.user_abort(false)
     }
@@ -2094,6 +2114,7 @@ fn root_with_flag(solver: &mut GeometrySolver, ok: Option<&mut bool>) -> i32 {
 
 mod circles;
 mod common_line;
+pub mod distance_steps;
 mod equal_radius;
 mod renormalised;
 pub mod steps;

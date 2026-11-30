@@ -309,7 +309,7 @@ impl<F: Application> System<F> {
 
     /// Slot 95 (`solved_value`) of a v node of `init_unsatisfied_dimensions`: [`Self::r_solved_value`] of an r node,
     /// [`Self::solved_value`] (0x400f60) of a d node. O(1).
-    fn homotopy_solved_value(&self, v: VNode) -> f64 {
+    pub(crate) fn homotopy_solved_value(&self, v: VNode) -> f64 {
         match v {
             VNode::R(n) => self.r_solved_value(n),
             VNode::D(d) => self.solved_value(d),
@@ -326,7 +326,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For an r node with a measure that fails, and for the panics of [`Self::homotopy_measure_d`].
-    fn homotopy_measure(&self, v: VNode, m: f64) -> (bool, f64) {
+    pub(crate) fn homotopy_measure(&self, v: VNode, m: f64) -> (bool, f64) {
         match v {
             VNode::R(_) => {
                 let value = self
@@ -528,11 +528,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the panics of the steps. Also for a failed homotopy (the result 0 after a solve) with a d node dimension:
-    /// the evaluation after it is not measured. Found in the COMSOL models of the seeds 13066, 14008, 14752, and
-    /// 16674 (size 30): the homotopy steps agree with the original in bits, but then `re_evaluate_internal`
-    /// (0x69f3e0) runs `Re_evaluator::execute` (0x6501f0) for the partitions A, B, A, and B, and the port runs no
-    /// second compute of A (task N.7, part h).
+    /// For the panics of the steps.
+    ///
+    /// The deformed value of a dimension stays in its data after a failed homotopy: the destructor of
+    /// `DCM2_subdiagram_homotopy` (0xaa2d30) only releases the arrays. Measured with `gdb` in the COMSOL models of the
+    /// seeds 14008, 14752, and 16674 (size 30): after the failed homotopy and the last chance of the numeric node,
+    /// `compute_resolved` (0x64c890) runs `compute_in_steps(false, …)` with the distance step handler (the module
+    /// `system::compute::distance_steps`), and the steps start more homotopies.
     #[allow(clippy::too_many_arguments, reason = "the arguments of the original")]
     pub fn solve_numerically_using_homotopy(
         &mut self,
@@ -581,11 +583,6 @@ impl<F: Application> System<F> {
             h.succeeded = matches!(status, SOLVED_LOOSE | SOLVED_TIGHT);
             self.homotopy_next(&mut h, s);
         }
-        assert!(
-            h.done || h.solves == 0 || !h.dimensions.iter().any(|(v, ..)| matches!(v, VNode::D(_))),
-            "the evaluation after a failed homotopy (0x760300) of a d node dimension (the repeated Re_evaluator of \
-             re_evaluate_internal, 0x69f3e0) comes with task N.7 (part h)"
-        );
         if h.done { status } else { 0 }
     }
 }

@@ -11,12 +11,11 @@
 //! The vtable slots of the handler (0xd99ab8, the base `DCM2_step_handler`): 2 `is_needed`, 3 `zero`, 4 `tidy_up`, 5
 //! `increment`, 6 `initialise_for_compute`, and 7 `bookmark_failing_step`. Each stepper has only the default angle
 //! mode (`DCM2_default_ang_step_mode`, the mode 2, vtable 0xd99838): `DCM2_angle_stepper::create_step_mode`
-//! (0x9d2f30) makes no mode 1 (`try_harder`). `CSWTCH_474` (0xba6617, the bytes 0, 1, 0) gives `false` for the mode 2,
+//! (0x9d2f30) makes no mode 1 (`try_harder`). `CSWTCH_474` (0xba6617, the bytes 1, 0, 0) gives `false` for the mode 2,
 //! thus `bookmark_failing_step` gives `false`, and the failed step of a stepper (+1104) stays −1.
 //!
-//! The distance handler (+2760, `make_distance_handler`, 0x9d5a40) has steppers only with the g2 byte +156. Its
-//! `compute_in_steps(false, …)` after a compute that is not complete is not ported (an open item of
-//! `compute_resolved`).
+//! The distance handler (+2760, `make_distance_handler`, 0x9d5a40) is in the module `distance_steps`. `compute_resolved`
+//! gives it to `compute_in_steps(false, …)` after a compute that is not complete.
 
 use std::f64::consts::PI;
 
@@ -100,6 +99,16 @@ pub struct AngleStepHandler {
     pub steppers: Vec<AngleStepper>,
     /// The step count (+16): the maximum of the counts of the ANGLEs
     pub n_steps: i32,
+}
+
+/// The step handler of `compute_in_steps(a1, …)` (0x64c620): the angle handler (+2768) for `a1` true, the distance
+/// handler (+2760) for `a1` false.
+#[derive(Debug)]
+pub enum StepHandler<'a> {
+    /// The angle step handler
+    Angle(&'a mut AngleStepHandler),
+    /// The multi handler of the three distance step handlers
+    Distance(&'a mut super::distance_steps::DistanceStepHandlers),
 }
 
 /// The internal statuses of one g node in the status cache.
@@ -434,77 +443,128 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_idimension_system::compute_in_steps(true, cache, jiggled, incremental)` (0x64c620) with the angle
-    /// handler. The result is `false` after an abort. O(k·c) for k steps of a compute c.
+    /// Slot 3 (`zero`) of a step handler. O(s) in the steppers.
+    fn step_handler_zero(&mut self, handler: &mut StepHandler<'_>) {
+        match handler {
+            StepHandler::Angle(h) => self.angle_handler_zero(h),
+            StepHandler::Distance(h) => self.distance_handler_zero(h),
+        }
+    }
+
+    /// Slot 5 (`increment`) of a step handler. O(s) in the steppers.
+    fn step_handler_increment(&mut self, p: Id<Partition>, handler: &mut StepHandler<'_>) -> bool {
+        match handler {
+            StepHandler::Angle(h) => self.angle_handler_increment(h),
+            StepHandler::Distance(h) => self.distance_handler_increment(p, h),
+        }
+    }
+
+    /// Slot 7 (`bookmark_failing_step`) of a step handler. The default angle mode (mode 2) has the byte 0 in
+    /// `CSWTCH_474` (0xba6617, the bytes 1, 0, 0), thus the angle handler gives `false`. O(s) in the steppers.
+    fn step_handler_bookmark_failing_step(&self, handler: &mut StepHandler<'_>) -> bool {
+        match handler {
+            StepHandler::Angle(_) => false,
+            StepHandler::Distance(h) => self.distance_handler_bookmark_failing_step(h),
+        }
+    }
+
+    /// Slot 4 (`tidy_up`) of a step handler: `DCM2_step_handler_auto_tidy_up` gives it. O(s) in the steppers.
+    fn step_handler_tidy_up(&mut self, handler: &mut StepHandler<'_>) {
+        match handler {
+            StepHandler::Angle(h) => self.angle_handler_tidy_up(h),
+            StepHandler::Distance(h) => self.distance_handler_tidy_up(h),
+        }
+    }
+
+    /// `DCM2_idimension_system::compute_in_steps(angle, cache, jiggled, incremental)` (0x64c620): the angle handler
+    /// (+2768) with `angle`, else the distance handler (+2760). The result is `false` after an abort. O(k·c) for k
+    /// steps of a compute c.
     ///
     /// 1. The help point cache ([`Self::step_help_point_copies`]) of the two d lists.
     /// 2. [`Self::compute_in_steps_inner`] with `reset` true. Its result `false` gives `false`. A complete compute
-    ///    (+2813) gives `true`. The bookmark of a failing step is `false` (refer to the module doc), thus the loop of
-    ///    the original runs only one time.
+    ///    (+2813) gives `true`. After a bookmark of a failing step (slot 7, only a distance stepper), a second pass
+    ///    follows the read of the status cache, [`Self::reset_during_steps`], and the restore of the help points.
     /// 3. Else `tidy_up` of the handler, +2813 = 1, the read of the status cache, [`Self::reset_during_steps`], the
     ///    restore of the help points, the status `RESOLVED` on the resolved list, and `do_the_compute`. If it is not
-    ///    complete (and no abort), [`Self::compute_in_steps_inner`] with `reset` false gives the result.
+    ///    complete (and no abort) and `angle` is set, [`Self::compute_in_steps_inner`] with `reset` false gives the
+    ///    result.
     ///
     /// `DCM2_step_handler_auto_tidy_up` gives `tidy_up` of the handler at the end of each pass of the inner function.
     pub(crate) fn compute_in_steps(
         &mut self,
         p: Id<Partition>,
-        handler: &mut AngleStepHandler,
+        handler: &mut StepHandler<'_>,
         cache: &StatusCache,
         jiggled: bool,
         incremental: bool,
     ) -> bool {
+        let angle = matches!(handler, StepHandler::Angle(_));
         let copies = self.step_help_point_copies(p);
-        let ok = self.compute_in_steps_inner(p, handler, cache, jiggled, incremental, true);
-        if !ok || self.partitions[p].compute_complete {
-            self.angle_handler_tidy_up(handler);
-            return ok;
+        for pass in 1..=2 {
+            let mut bookmark = false;
+            let ok = self.compute_in_steps_inner(p, handler, cache, jiggled, incremental, true, &mut bookmark);
+            if !ok || self.partitions[p].compute_complete {
+                self.step_handler_tidy_up(handler);
+                return ok;
+            }
+            if !bookmark || pass != 1 {
+                break;
+            }
+            self.read_status_cache(cache);
+            self.reset_during_steps(p);
+            self.restore_help_points(&copies);
         }
-        self.angle_handler_tidy_up(handler);
+        self.step_handler_tidy_up(handler);
         self.partitions[p].compute_complete = true;
         self.read_status_cache(cache);
         self.reset_during_steps(p);
         self.restore_help_points(&copies);
         self.reset_resolved_statuses(p);
         let complete = self.do_the_compute(p, jiggled, incremental);
-        if !complete || self.partitions[p].compute_complete {
+        if !complete || self.partitions[p].compute_complete || !angle {
             return complete;
         }
-        let ok = self.compute_in_steps_inner(p, handler, cache, jiggled, incremental, false);
-        self.angle_handler_tidy_up(handler);
+        let ok = self.compute_in_steps_inner(p, handler, cache, jiggled, incremental, false, &mut false);
+        self.step_handler_tidy_up(handler);
         ok
     }
 
-    /// `DCM2_idimension_system::compute_in_steps_inner(true, cache, handler, jiggled, incremental, reset, &bookmark)`
+    /// `DCM2_idimension_system::compute_in_steps_inner(angle, cache, handler, jiggled, incremental, reset, &bookmark)`
     /// (0x64c450). The result is `false` after an abort in `do_the_compute`. O(k·c) for k steps of a compute c.
     ///
     /// The byte +2753 is 1 during the function (`DCM2_set_compute_in_steps_tidy_up`). First `zero` of the handler,
     /// the step counter +2756 = 0, and +2813 = 1. Then, while `increment` moves a stepper:
     ///
-    /// 1. After the first step: with `reset`, [`Self::reset_during_steps`]. Then the read of the status cache.
+    /// 1. After the first step: with `angle` and `reset`, [`Self::reset_during_steps`]. Then the read of the status
+    ///    cache.
     /// 2. The counter increases, the resolved list gets the status `RESOLVED`, and `do_the_compute` runs.
-    /// 3. A compute that is not complete (+2813 = 0) stops the loop with the result `true`. The bookmark of the
-    ///    handler is `false`.
+    /// 3. A compute that is not complete (+2813 = 0) stops the loop with the result `true`, and `bookmark` gets slot 7
+    ///    (`bookmark_failing_step`) of the handler.
+    ///
+    /// At the end, the destructor of `DCM2_set_compute_in_steps_tidy_up` writes 0 into +2753 and +2754.
     /// 4. `update_help_points` on the dimension list and the system dimension list.
+    #[allow(clippy::too_many_arguments, reason = "the arguments of the original")]
     fn compute_in_steps_inner(
         &mut self,
         p: Id<Partition>,
-        handler: &mut AngleStepHandler,
+        handler: &mut StepHandler<'_>,
         cache: &StatusCache,
         jiggled: bool,
         incremental: bool,
         reset: bool,
+        bookmark: &mut bool,
     ) -> bool {
+        let angle = matches!(handler, StepHandler::Angle(_));
         self.partitions[p].compute_in_steps = true;
-        self.angle_handler_zero(handler);
+        self.step_handler_zero(handler);
         self.partitions[p].compute_complete = true;
         let mut steps = 0_u32;
         let ok = loop {
-            if !self.angle_handler_increment(handler) {
+            if !self.step_handler_increment(p, handler) {
                 break true;
             }
             if steps != 0 {
-                if reset {
+                if angle && reset {
                     self.reset_during_steps(p);
                 }
                 self.read_status_cache(cache);
@@ -515,11 +575,13 @@ impl<F: Application> System<F> {
                 break false;
             }
             if !self.partitions[p].compute_complete {
+                *bookmark = self.step_handler_bookmark_failing_step(handler);
                 break true;
             }
             self.update_help_points(p);
         };
         self.partitions[p].compute_in_steps = false;
+        self.partitions[p].try_harder_steps = false;
         ok
     }
 }

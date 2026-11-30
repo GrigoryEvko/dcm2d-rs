@@ -759,6 +759,7 @@ impl<F: Application> System<F> {
     /// freedom list, the bytes +2534 and +2661, the dword +2824, and the manager globals byte +27.
     pub fn initialise_nodes(&mut self, p: Id<Partition>, a1: bool) {
         self.partitions[p].global_data.zero();
+        self.partitions[p].subdiagram_made.set(false);
         let unknown = self.partitions[p].unknown;
         self.initialise_for_resolve(unknown, false);
         let partition = &mut self.partitions[p];
@@ -1255,19 +1256,21 @@ impl<F: Application> System<F> {
     /// angle handler (+2768) go. With `a1`, `make_distance_handler` and `make_angle_handler` make new handlers in
     /// the apply-transforms state 0. The result is `true`.
     ///
-    /// The port keeps the angle handler (`angle_step_handler`, `system/satisfied.rs`) in the partition, which
-    /// `compute_resolved` reads. Open (not ported): the distance handler, whose steppers need the g2 byte +156.
+    /// The port keeps the distance handler (`make_distance_handler`, the module `distance_steps`) and the angle handler
+    /// (`angle_step_handler`, `system/satisfied.rs`) in the partition, which `compute_resolved` reads.
     pub fn initialise_step_handlers(&mut self, p: Id<Partition>, a1: bool) -> bool {
-        let handler = if a1 {
+        let (distance, angle) = if a1 {
             let state = self.globals.apply_state;
             self.globals.apply_state = ApplyState(0);
-            let handler = self.angle_step_handler(p);
+            let distance = self.make_distance_handler(p);
+            let angle = self.angle_step_handler(p);
             self.globals.apply_state = state;
-            handler
+            (Some(distance), angle)
         } else {
-            None
+            (None, None)
         };
-        self.partitions[p].angle_handler = handler;
+        self.partitions[p].distance_handler = distance;
+        self.partitions[p].angle_handler = angle;
         true
     }
 

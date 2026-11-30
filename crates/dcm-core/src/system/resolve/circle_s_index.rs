@@ -215,6 +215,7 @@ impl<F: Application> System<F> {
         match s.case {
             SIndexCase::LARGE => SIndex::new(SIndexCase::LARGE),
             SIndexCase::NO_VALUE => {
+                self.note_subdiagram();
                 let mut sub = new_local_subdiagram_of_kind(g, self.g_nodes[g].set_bond_type);
                 let mut estimate = 0.0;
                 let mut index = s;

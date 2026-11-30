@@ -434,6 +434,7 @@ impl<F: Application> System<F> {
         flags: [bool; 4],
         result: &mut LcReturn,
     ) {
+        self.note_subdiagram();
         let mut lc = LastChance::new(root);
         lc.sub.partition = Some(p);
         self.lc_add_internal_bonds(p);
