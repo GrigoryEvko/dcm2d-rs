@@ -1080,8 +1080,11 @@ impl<F: Application> System<F> {
     /// 1. The radius r of the candidate. With `main_compute` (0x634bc0: the apply state is 1 or 4), no bit 5 of +488,
     ///    and no `being_dragged_directly(false)`: the transform T of the geometry in the apply state 1, its inverse
     ///    (`set_inverse` with the tolerance of the manager globals +104), and the radius of a `DCM2_copy_geometry`
-    ///    with that inverse (`circle_radius(true)`, 0x5b8a20: slot 54 of the geometry with no transform, then the
-    ///    offset 1 of the inverse if it is not 0.0). Else slot 54 (`circle_radius(true)`) of the geometry.
+    ///    with that inverse (`circle_radius(true)`, 0x5b8a20: slot 54 of the geometry in the apply state of the
+    ///    caller, then the offset 1 of the inverse if it is not 0.0). Else slot 54 (`circle_radius(true)`) of the
+    ///    geometry. Measured with `gdb` in the CAD model 2724 (apply state 4): the radius of the circle is
+    ///    0x3fe9999999999996, the offset 1 of the inverse is 4.440892098500626e-16, and the new r node gets
+    ///    0x3fe999999999999a (0.8).
     /// 2. A new `DCM2_dimension(3, 0.0, NON_RIGID)` with the value r, and a new `DCM2_r_node` of the type 3 (RADIUS)
     ///    with a null application pointer at the head of the system radius list (+152) of the partition of the
     ///    candidate ([`LastChance::radius`]).
@@ -1134,12 +1137,10 @@ impl<F: Application> System<F> {
                 state: ApplyState(1),
                 ..view
             });
-            let base = geometry.radius(&ViewContext {
-                state: ApplyState(0),
-                ..view
-            });
+            // The copy reads the geometry in the apply state of the caller (`restore` runs before the copy).
+            let current = geometry.radius(&view);
             let o1 = t.inverse(view.epsilon).offset_1;
-            if o1 != 0.0 { o1 + base } else { base }
+            if o1 != 0.0 { o1 + current } else { current }
         };
         let list = self.system_radius_list(self.partition_of(g));
         let r = self.insert_r_node(list, AppPtr::NULL, g, ConstraintKind::RADIUS, Some(radius));
