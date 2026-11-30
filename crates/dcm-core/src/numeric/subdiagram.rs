@@ -1210,33 +1210,28 @@ impl<F: Application> System<F> {
     ///    That record clears +357. Slot 7 of a d node is false: `actual_r_node` of a d node (0xb85430) is null. Slot
     ///    82 of a plain `DCM2_r_node` (0x93dd40) gives 0, and each r node of the port is a plain r node. Thus no
     ///    record clears +357 (measured in `o4_tangent_circles`: the v records 10, 15, and 11 give +357 = 1).
-    /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal-size member (slot 267, the base
-    ///    `equal_size` 0x277500 gives 0) that is not fully in the subdiagram leaves the g records and clears +357.
+    /// 2. A member of type 24 (a loop hub of a pattern) can set +365. An equal size member (slot 267) that does not
+    ///    have the d nodes of all its active hes nodes in the subdiagram leaves the g records and clears +357
+    ///    ([`Self::remove_partial_equal_size_members`]).
     /// 3. With renormalised d nodes (+96), `process_renormalised` keeps some of them and makes v records of the others,
     ///    and +357 becomes 0.
     /// 4. Without the constructor flag, +357 becomes 1 again.
     ///
-    /// `locate_subdiagram` removes the equal size members of the step 2 first (`remove_partial_equal_size_members`).
-    ///
     /// # Panics
     ///
-    /// For a member of type 24 (task N.3), and for an equal size member that is not fully in the subdiagram (task
-    /// B.4).
+    /// For a member of type 24 (task N.3).
     #[must_use]
     pub fn process_members(&self, s: &mut Subdiagram) -> bool {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 24),
             "process_members (0xaa7a30) with a loop hub of a pattern comes with task N.3"
         );
-        assert!(
-            (s.g.iter()).all(|r| self.g_nodes[r.node].equal_size.is_none() || self.all_active_in_subdiagram(r.node, s)),
-            "the equal size member of process_members (0xaa7a30) that is not fully in the subdiagram comes with task B.4"
-        );
-        if s.renormalised.is_empty() {
-            return true;
+        let mut flag_357 = !self.remove_partial_equal_size_members(s);
+        if !s.renormalised.is_empty() {
+            self.process_renormalised(s);
+            flag_357 = false;
         }
-        self.process_renormalised(s);
-        !s.single
+        flag_357 || !s.single
     }
 
     /// The step 3 of `process_members` (0xaa7a30): the renormalised d nodes (+96) that stay, and the d nodes that

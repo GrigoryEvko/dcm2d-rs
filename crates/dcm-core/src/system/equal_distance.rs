@@ -1299,9 +1299,10 @@ impl<F: Application> System<F> {
     /// result is `true` if a member left (the original then clears +357). O(n·h·v).
     ///
     /// Slot 149 (`external_equal_dist`) of a `DCM2_equal_dist` is the base function 0x277400, thus no node goes on the
-    /// stack of the external equal distances. Measured with `gdb` in the step 362 of `x2_comsol_polygon`: the walk of
-    /// the points 4, 8, and 16 gives two members (the equal size and the point), and `process_members` keeps only the
-    /// point.
+    /// stack of the external equal distances, and the fixed records do not change. The port has no
+    /// `DCM2_external_equal_dist`: the add of its partition stops with task B.5. Measured with `gdb` in the step 362
+    /// of `x2_comsol_polygon`: the walk of the points 4, 8, and 16 gives two members (the equal size and the point),
+    /// and `process_members` keeps only the point.
     pub fn remove_partial_equal_size_members(&self, s: &mut crate::numeric::subdiagram::Subdiagram) -> bool {
         let partial: Vec<Id<GNode>> = (s.g.iter())
             .map(|r| r.node)
@@ -1927,9 +1928,15 @@ pub(crate) mod tests {
         sub.v = vec![NumericV::new(crate::system::nodes::VNode::D(internal[0]))];
         assert!(!s.all_active_in_subdiagram(size, &sub));
         let mut full = sub.clone();
+        let mut partial = sub.clone();
         assert!(s.remove_partial_equal_size_members(&mut sub));
         assert_eq!(sub.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
         assert!(s.process_members(&mut sub));
+        // `process_members` itself removes the equal size, and with the constructor flag (+176) the byte +357 stays 0.
+        assert!(!s.process_members(&mut partial));
+        assert_eq!(partial.g.iter().map(|r| r.node).collect::<Vec<_>>(), [g[1]]);
+        partial.single = false;
+        assert!(s.process_members(&mut partial));
         full.v.push(NumericV::new(crate::system::nodes::VNode::D(internal[1])));
         assert!(s.all_active_in_subdiagram(size, &full));
         assert!(!s.remove_partial_equal_size_members(&mut full));

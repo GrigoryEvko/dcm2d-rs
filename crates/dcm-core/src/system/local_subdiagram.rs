@@ -190,8 +190,6 @@ impl<F: Application> System<F> {
         if s.g.is_empty() {
             return None;
         }
-        // The equal size step of `process_members` (measured with `gdb` in the step 362 of `x2_comsol_polygon`).
-        let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut counts = LocateCounts::default();
         for r in &s.g {
@@ -516,12 +514,10 @@ impl<F: Application> System<F> {
         self.local_mark_resolved_collected(&mut s, estimate)
     }
 
-    /// The steps of `mark_resolved` (0x683c90) after the collect of slot 96: the equal size step of
-    /// `process_members` (0xaa7a30), as in `locate_subdiagram`, `process_members`, and
+    /// The steps of `mark_resolved` (0x683c90) after the collect of slot 96: `process_members` (0xaa7a30), and
     /// [`Self::subdiagram_resolvable`] with the parameters of a single subdiagram and `collect` false. O(n²) and the
     /// cost of the rank test.
     fn local_mark_resolved_collected(&mut self, s: &mut Subdiagram, estimate: &mut f64) -> i32 {
-        let _ = self.remove_partial_equal_size_members(s);
         let _ = self.process_members(s);
         let mut params = SubResolvabilityParameters(SINGLE_SUBDIAGRAM);
         self.subdiagram_resolvable(s, &mut params, false, Some(estimate))
