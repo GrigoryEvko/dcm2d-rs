@@ -31,12 +31,22 @@ impl<F: Application> System<F> {
     ///   (`renormalised`, 0x3fe3a0) gives `true`: the value is then the value of slot 156 (`effective_value`,
     ///   [`Self::renormalised_effective_value`]). Measured with `gdb` in the CAD model of the seed 675: two
     ///   renormalised ANGLEs of the system dimension list give their measure 1.5848799026177567 in `find_angles`.
-    /// - The variable g node (+128) is null.
+    /// - The variable g node (+128, [`Self::v_variable_g`]): with a variable, the value is the value of the variable
+    ///   (`DCM2_variable_g_node::value`, 0xb7d720) if slot 204 (`angle(false)`, 0x3fe120: the types 1, 4, 5, and 63)
+    ///   is true or the type is 25, 31, or 46 (the clear bits of 0xFFFFBFFF7DFFFFFF). Else it is
+    ///   `DCM2_variable_g_node::distance_value` (0xb7d740): the value of the variable, negated if the start sign of
+    ///   the variable is 1. The other tests of `distance_value` (the cf node +528, `variable_v` is a d node, slot 105
+    ///   `an_angle` is false, and the type mask) are true for the d node of a variable.
     /// - Slot 254 (`an_interp_d_node`, 0x2878c0) gives `false`.
     ///
-    /// Thus the value is `DCM2_dimension_data::value` of the dimension data (slot 40): 0.0 for a constraint with no
-    /// value. With the bit 4 of +296, the value changes its sign (`xorpd` with the mask at 0xb872a0) if the root of
-    /// chirality 1 of the dimension data (`DCM2_dimension_data::root(1)`) is not 1.
+    /// Thus a d node with no variable has the value `DCM2_dimension_data::value` of the dimension data (slot 40): 0.0
+    /// for a constraint with no value. With the bit 4 of +296, the value changes its sign (`xorpd` with the mask at
+    /// 0xb872a0) if the root of chirality 1 of the dimension data (`DCM2_dimension_data::root(1)`) is not 1.
+    ///
+    /// The dimension data of a d node with a variable can have a different value: `undo_evaluation` sends the
+    /// `variable_new_value` of the variable, but does not write the dimension data. Found in the CAD model of the
+    /// seed 12358 (size 30): after `DCM_UNDO_TO_PREVIOUS`, `degree_of_singularity` finds the two DISTANCE d nodes of
+    /// the variables 58 and 59 satisfied with the values of the variables.
     ///
     /// # Panics
     ///
@@ -50,6 +60,17 @@ impl<F: Application> System<F> {
         let node = &self.d_nodes[d];
         let value = if self.split_nodes.renormalised.contains_key(&d) {
             self.renormalised_effective_value(d).1
+        } else if let Some(v) = self.v_variable_g(crate::system::nodes::VNode::D(d)) {
+            let value = crate::system::variables::variable_g_value_of(&self.g_nodes[v], self.globals.apply_state)
+                .expect("the variable g node (+128) of a d node has a value");
+            let plain = matches!(node.kind.0, 1 | 4 | 5 | 63 | 25 | 31 | 46);
+            let g = &self.g_nodes[v];
+            let start_sign = match (&g.public_variable, &g.variable) {
+                (Some(public), _) => public.start_sign,
+                (None, Some(chain)) => chain.start_sign,
+                (None, None) => 0,
+            };
+            if !plain && start_sign == 1 { -value } else { value }
         } else {
             node.data.value()
         };

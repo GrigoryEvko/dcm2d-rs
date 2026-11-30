@@ -300,8 +300,11 @@ impl<F: Application> System<F> {
     /// (`DCM_DOS_MODEL_NOT_SATISFIED`) and the degree is 0. O(n) in the nodes.
     ///
     /// The model check is `model_satisfied` with the last argument `false`: the partitions get no second refresh, and
-    /// `DCM2_temp_block_frustum_output` (mode 2) blocks the frustum output during the check. Each partition gets
-    /// [`Self::check_model`] with `all` true.
+    /// `DCM2_temp_block_frustum_output` (mode 2) blocks the three satisfied status callbacks during the check. Each
+    /// partition gets [`Self::check_model`] with `all` true. Then `ret` walks the stacks of the failures, and the
+    /// blocker drops each status (`output_model_satisfied_with`). Measured with gdb in 14 CAD models (the seeds 3038,
+    /// 2633, 3995, 2085, 594, 5320, 5942, 4367, 3818, 2739, 2204, 3884, 1710, and 841 of the size 30): only the codes
+    /// 19 thru 21 come to `block_call` (0x55bed0), and the original sends no callback after the check.
     ///
     /// If the check gives 3, each partition of the manager list gets `set_solving_mode(1)` and
     /// [`Self::degree_of_singularity_after_evaluate`], and the degree is the sum of their results. The status is then
@@ -309,11 +312,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// If the check gives a failure: the output of its statuses through the blocker of the mode 2
-    /// (`DCM2_block_op_calls_base::build`, 0x55bff0) is not measured (task S.3). Also where
-    /// [`Self::degree_of_singularity_after_evaluate`] panics.
+    /// Where [`Self::check_model`] or [`Self::degree_of_singularity_after_evaluate`] panics.
     pub fn degree_of_singularity(&mut self) -> (i32, i32) {
-        use super::model_satisfied::ModelSatisfiedData;
+        use super::model_satisfied::{ModelSatisfiedData, SS_SATISFIED};
         for p in self.partition_list.clone() {
             self.use_g2(p);
             self.refresh_partition_with(p, true, 3, 15);
@@ -329,12 +330,10 @@ impl<F: Application> System<F> {
                     break;
                 }
             }
-            if data.has_failures() {
-                not_ported(
-                    "the output of the satisfied statuses through DCM2_temp_block_frustum_output (mode 2)",
-                    0x55_bff0,
-                    SATISFIED,
-                );
+            if self.output_model_satisfied_with(&data, true) != SS_SATISFIED {
+                self.send_frustum_reads();
+                self.dos_status = 1;
+                return (self.dos_status, 0);
             }
             let mut degree = 0;
             for p in self.partition_list.clone() {
@@ -553,6 +552,22 @@ mod tests {
         let (mut s, _, _) = system();
         assert_eq!(s.degree_of_singularity(), (DOS_SUCCEEDED, 0));
         assert_eq!(s.dos_status, DOS_SUCCEEDED);
+    }
+
+    #[test]
+    fn a_degree_of_singularity_of_a_model_that_is_not_satisfied_sends_no_satisfied_status() {
+        let (mut s, _, _) = system();
+        s.app.dimensions.insert(3, (DType::Distance, 5.5));
+        assert_eq!(s.degree_of_singularity(), (1, 0));
+        assert_eq!(s.dos_status, 1);
+        let log = s.app.take_log();
+        assert!(
+            !log.iter().any(|call| call.starts_with("d_satisfied_status")),
+            "{log:?}"
+        );
+        // A query with no blocker sends the status.
+        assert_eq!(s.model_satisfied(true, 1.0e-6, 1000.0), 1);
+        assert!(s.app.take_log().contains(&"d_satisfied_status(1, 3)".to_owned()));
     }
 
     #[test]

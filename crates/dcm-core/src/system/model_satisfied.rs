@@ -653,6 +653,19 @@ impl<F: Application> System<F> {
     /// clear. An e node (0x6f9d90) sends `e_satisfied_status` if its equation has an application pointer (+32) and
     /// the bit 2 of its flags (+20) is clear.
     pub fn output_model_satisfied(&self, data: &ModelSatisfiedData) -> i32 {
+        self.output_model_satisfied_with(data, false)
+    }
+
+    /// `ret` (0x6f9090) as [`Self::output_model_satisfied`], with the option to block the three satisfied status
+    /// callbacks. O(n) in the nodes of the stacks.
+    ///
+    /// `blocked` is `true` while `DCM2_temp_block_frustum_output` of the mode 2 decorates the frustum: the
+    /// `model_satisfied` of `degree_of_singularity` (0x6fdd40 with the last argument `false`). `build` (0x55bff0)
+    /// gives `DCM2_block_satisfied_op_calls` (vtable 0xd92968) for the mode 2, and its `block_call` (0x55bed0) gives
+    /// `true` for the codes 19 thru 21: `d_satisfied_status`, `r_satisfied_status`, and `e_satisfied_status`. The
+    /// blocker drops each of these calls. Slot 49 of a v node sends no other callback, thus a blocked walk sends no
+    /// callback.
+    pub(crate) fn output_model_satisfied_with(&self, data: &ModelSatisfiedData, blocked: bool) -> i32 {
         let stacks = [
             (&data.help_points, SS_HELP_POINTS_NOT_SATISFIED),
             (&data.not_satisfied, SS_NOT_SATISFIED),
@@ -660,15 +673,19 @@ impl<F: Application> System<F> {
         ];
         for (stack, status) in stacks {
             for &v in stack.iter().rev() {
-                self.output_satisfied_status(v, status);
+                self.output_satisfied_status(v, status, blocked);
             }
         }
         data.result()
     }
 
-    /// Slot 49 (`output_satisfied_status(status)`) of a v node. O(1).
-    fn output_satisfied_status(&self, v: Walked, status: i32) {
+    /// Slot 49 (`output_satisfied_status(status)`) of a v node. If `blocked`, the blocker of the mode 2 drops the
+    /// callback (refer to [`Self::output_model_satisfied_with`]). O(1).
+    fn output_satisfied_status(&self, v: Walked, status: i32, blocked: bool) {
         let status_value = satisfied_status(status);
+        if blocked {
+            return;
+        }
         match v {
             Walked::D(d) => {
                 let node = &self.d_nodes[d];
