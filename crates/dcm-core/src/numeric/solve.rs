@@ -848,7 +848,9 @@ impl<F: Application> System<F> {
     ///    `remove_overconstraining_equation(J, mode, true, null, &k)` ([`Self::remove_overconstraining_equation`]).
     ///    If it removes a row, the loop goes on: s = max(m, n), J and r get the new size,
     ///    [`Self::jiggle_and_restart`] with the factor 1.0, the new residuals, and the count of the iteration.
-    /// 4. On success with `check_occs`, [`Self::numerical_occs_solved`] decides.
+    /// 4. A scale f less than 1e-4 increments the count v155. If the count was 0, the iteration makes no step: it
+    ///    calls [`Self::jiggle_and_restart`] with the factor 1.0, gets the new residuals, and counts the iteration.
+    /// 5. On success with `check_occs`, [`Self::numerical_occs_solved`] decides.
     ///
     /// A singular tangent row has its own slots 528 (`reset_equations`, 0x6e3270, which clears the byte +70) and 320
     /// (`pre_iteration_check`, 0x6d3570, which can ask for new residuals). The other slots of the rows that the loop
@@ -858,7 +860,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the jiggle after the first small scale, and for the panics of the steps.
+    /// For the panics of the steps.
     fn solve_constraints_newton(
         &mut self,
         s: &mut Subdiagram,
@@ -906,7 +908,9 @@ impl<F: Application> System<F> {
                     *jmn.get_mut(row, column).expect("in J_mn") = j.get(row, column).expect("in J");
                 }
             }
-            // A failed solve, a failed `check_step`, and 20 rejected trial steps (LABEL_135) give `None`.
+            // A failed solve, a failed `check_step`, and 20 rejected trial steps (LABEL_135) give `None`. The first
+            // small scale also gives `None`, with `jiggled`.
+            let mut jiggled = false;
             let step: Option<f64> = 'step: {
                 if !maths_frustum_solve_general_linear(&jmn, &r[..m], &mut delta, None, None).solved {
                     break 'step None;
@@ -919,12 +923,14 @@ impl<F: Application> System<F> {
                         scale = minsd(limit / size, scale);
                     }
                 }
+                // Decompiled line 739: a scale less than 1e-4 increments v155. If v155 was 0, the step does not
+                // occur (the decompiled lines 907 to 912).
                 if !branch::jbe(SCALE_JIGGLE, scale) {
                     *small_scales += 1;
-                    assert!(
-                        *small_scales > 1,
-                        "the jiggle of solve_constraints (0x765850) after a small scale is not in the slice"
-                    );
+                    if *small_scales == 1 {
+                        jiggled = true;
+                        break 'step None;
+                    }
                 }
                 if 1.0 > scale {
                     for d in &mut delta {
@@ -937,6 +943,19 @@ impl<F: Application> System<F> {
                 self.trial_steps(s, &mut delta, &mut r, sum)
             };
             let Some(trial) = step else {
+                if jiggled {
+                    // The decompiled lines 907 to 931: `jiggle_and_restart(1.0, false)`, the new residuals, v155 =
+                    // 1, slot 560 of each row (empty for the rows of the port), and the count of the iteration
+                    // (LABEL_98). J and r keep their size.
+                    let _ = self.jiggle_and_restart(s, 1.0, false);
+                    sum = self.residuals(s, &mut r);
+                    *small_scales = 1;
+                    iterations += 1;
+                    if iterations == MAX_ITERATIONS {
+                        break self.check_convergence(s, &r, true);
+                    }
+                    continue;
+                }
                 // The decompiled lines 686 to 706 and 790 to 807: with a mode that is not 0,
                 // `remove_overconstraining_equation(J, mode, true, null, &k)` (0x765490). A result that is more than
                 // 0 gives s = max(m, n), the new sizes of the two matrices, `jiggle_and_restart(1.0, false)`, and the
@@ -1724,8 +1743,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the type 46 (`parameter_bond_satisfied`), for a renormalise r node (its slot 82 gives `true` at once, which
-    /// [`Self::r_node_satisfied`] does not port yet), and for the panics of [`Self::d_node_satisfied`] and
+    /// For the type 46 (`parameter_bond_satisfied`), and for the panics of [`Self::d_node_satisfied`] and
     /// [`Self::r_node_satisfied`].
     #[must_use]
     pub fn numerical_occ_not_solved(&self, s: &Subdiagram) -> Option<usize> {
@@ -1747,12 +1765,6 @@ impl<F: Application> System<F> {
                 // each r node class is `DCM2_r_node::actual_r_node` (0x93de10), which gives the node itself. Then
                 // slot 107 of the r node decides (measured in the vtables of the seven r node classes).
                 VNode::R(r) => {
-                    assert!(
-                        !self.r_renormalised(r),
-                        "slot 107 of a renormalise r node (renormalised, 0x93dec0) in numerical_occs_solved \
-                         (0x75fbe0) comes with the skip of the defining renormalised d nodes in lc_being_dragged \
-                         (task N.6, part b)"
-                    );
                     if !self.r_node_satisfied(r) {
                         return Some(i);
                     }

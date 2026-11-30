@@ -1000,7 +1000,7 @@ impl<F: Application> System<F> {
     }
 
     /// The next bond of `h` in the circular bond list (h +16). O(1).
-    fn next_bond(&self, h: Id<Bond>) -> Id<Bond> {
+    pub(crate) fn next_bond(&self, h: Id<Bond>) -> Id<Bond> {
         self.bonds[h]
             .links
             .next()

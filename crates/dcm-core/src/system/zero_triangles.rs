@@ -660,7 +660,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the prune of a redundant identity: task K.3.
+    /// As [`Self::prune_identity_class`] (task K.3).
     pub(crate) fn prune_identity_class_of_new(&mut self, g: Id<GNode>, a1: i32, d: Id<DNode>) {
         self.prune_identity_class(g, a1, false, Some(d));
     }

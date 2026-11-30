@@ -111,13 +111,17 @@ impl<F: Application> System<F> {
     /// P and Q are the other ends of the two bonds. A line with a PARALLEL to a pattern star or to an identity has more
     /// tests. Each other candidate needs two COINCIDENTs, with P and Q two points for a line, or two lines for a point.
     /// At the level 3, P and Q must have stars with a common third node
-    /// ([`Self::common_pre_res_support_g_node`]). Else `single_pattern_node_associated` (0x85f340) tests P and Q.
+    /// ([`Self::common_pre_res_support_g_node`], decompiled line 1559). Then the result is (T, S), as for a circle
+    /// (`LABEL_345` and `LABEL_159`). At the other levels, `single_pattern_node_associated` (0x85f340) tests P and Q.
+    ///
+    /// Measured with `gdb` in the CAD seed 2002: the line 18 has the COINCIDENTs to the points 16 (T) and 20 (S),
+    /// which are on the symmetries of one axis. Slot 185 of T (0x8617c0) gives the next node 16, and slot 185 of S
+    /// gives the second next node 20.
     ///
     /// # Panics
     ///
-    /// For a line with a PARALLEL or a pattern star (decompiled lines 1510 thru 1540), at a level that is not 3
-    /// (`single_pattern_node_associated`), and if P and Q have stars with a common third node (decompiled line 1559,
-    /// the pre-resolve with two COINCIDENTs): task B.4.
+    /// For a line with a PARALLEL or a pattern star (decompiled lines 1510 thru 1540), and at a level that is not 3
+    /// (`single_pattern_node_associated`): task B.4.
     #[must_use]
     pub fn prg_two_kept(&self, g: Id<GNode>, kept: [Id<Bond>; 2], level: i32) -> Option<KeptPair> {
         let [second, top] = kept;
@@ -148,12 +152,7 @@ impl<F: Application> System<F> {
             level == 3,
             "single_pattern_node_associated (0x85f340) in DCM2_pre_resolve_general comes with task B.4"
         );
-        assert!(
-            !self.common_pre_res_support_g_node(p, q),
-            "the pre-resolve with two COINCIDENTs to nodes of a common star in DCM2_pre_resolve_general (decompiled \
-             line 1559) comes with task B.4"
-        );
-        None
+        self.common_pre_res_support_g_node(p, q).then_some((t, Some(s)))
     }
 }
 
@@ -249,12 +248,14 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "the pre-resolve with two COINCIDENTs to nodes of a common star")]
-    fn a_line_with_two_coincidents_to_points_of_a_common_star_stops() {
+    fn a_line_with_two_coincidents_to_points_of_a_common_star_is_pre_resolved_with_the_two() {
         let m = mirror();
         let [_, _, l, ..] = m.g;
         let kept = [bond_of(&m.s, m.coincident[0], l), bond_of(&m.s, m.coincident[2], l)];
-        let _ = m.s.prg_two_kept(l, kept, 3);
+        assert_eq!(
+            m.s.prg_two_kept(l, kept, 3),
+            Some((m.coincident[2], Some(m.coincident[0])))
+        );
     }
 
     #[test]
