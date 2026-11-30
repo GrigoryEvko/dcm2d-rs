@@ -361,12 +361,20 @@ fn add_internal_bonds_skips_the_one_point_marker_of_a_bowtie() {
     s.lc_add_internal_bonds(s.main);
 }
 
+/// `DCM2_two_point_marker::enter_lc_subdiag` (0x6711c0) is slot 221 of its split child (slot 373).
 #[test]
-#[should_panic(expected = "DCM2_two_point_marker::enter_lc_subdiag (0x6711c0) comes with task N.6")]
-fn a_two_point_marker_root_stops() {
+fn a_two_point_marker_root_enters_its_split_child() {
     let (mut s, marker) = split_square_in_resolved();
-    let mut lc = LastChance::new(marker);
-    let _ = s.enter_lc_subdiag(marker, &mut lc, true);
+    let m = &s.split_nodes.markers[&marker];
+    let child = if m.split_a { m.a } else { m.b };
+    let mut by_marker = LastChance::new(marker);
+    let entered = s.enter_lc_subdiag(marker, &mut by_marker, true);
+    let mut by_child = LastChance::new(marker);
+    let expected = s.enter_lc_subdiag(child, &mut by_child, true);
+    assert_eq!(
+        (entered, by_marker.members, by_marker.sub.seed),
+        (expected, by_child.members, by_child.sub.seed)
+    );
 }
 
 /// The model o4 with a resolved set r whose supports are the bonds of c to a and to b, as the set root of step 633
@@ -920,9 +928,52 @@ fn apply_move_transforms_acts_only_in_a_move_and_evaluate() {
     let p = s.main;
     s.partitions[p].last_command = 1;
     assert!(!s.lc_apply_move_transforms(p, &[c]));
+    assert!(!s.partitions[p].move_transforms_applied);
     s.partitions[p].last_command = 4;
-    let stop = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| s.lc_apply_move_transforms(p, &[c])));
-    assert!(stop.is_err(), "the last command 4 stops by name");
+    assert!(s.lc_apply_move_transforms(p, &[c]));
+    assert!(s.partitions[p].move_transforms_applied);
+}
+
+/// `build_empty` (0x673120) gives the reversed copy of each of the four stacks, with no filter.
+#[test]
+fn build_empty_reverses_each_stack() {
+    let (_, [a, b, c], [d1, d2]) = o4();
+    let input = LcStacks {
+        g: vec![a, b, c],
+        v: vec![vd(d1), vd(d2)],
+        d: vec![d2, d1],
+        fixed: vec![c, a],
+    };
+    let out = input.build_empty();
+    assert_eq!(out.g, vec![c, b, a]);
+    assert_eq!(out.v, vec![vd(d2), vd(d1)]);
+    assert_eq!(out.d, vec![d1, d2]);
+    assert_eq!(out.fixed, vec![a, c]);
+}
+
+/// With a flag object, `apply_move_transforms` (0x701400) gives the move transform only to the flagged entries.
+#[test]
+fn apply_move_transforms_reads_only_the_flagged_entries() {
+    use crate::model::transform::Transform2d;
+    use crate::system::move_evaluate::{G_MOVE_TRANSFORM, ModelChanges};
+    let (mut s, [a, b, c], _) = o4();
+    let p = s.main;
+    s.partitions[p].last_command = 4;
+    let moved = Transform2d {
+        tx: 2.0,
+        ..Transform2d::IDENTITY
+    };
+    s.partitions[p].model_changes = Some(ModelChanges {
+        nodes: vec![b, c],
+        transforms: vec![moved; 2],
+        flags: vec![0; 2],
+    });
+    assert!(s.lc_apply_move_transforms(p, &[a, c]));
+    let k = s.globals.apply_state.slot();
+    assert_eq!(s.g_nodes[b].flags & G_MOVE_TRANSFORM, 0);
+    assert_ne!(s.g_nodes[c].flags & G_MOVE_TRANSFORM, 0);
+    assert_eq!(s.geometry(c).slots.slots[k], moved);
+    assert_eq!(s.geometry(b).slots.slots[k], Transform2d::IDENTITY);
 }
 
 /// A numeric node accepts the last chance (0x3611d0), and its slot 221 enters the nodes of its g records.

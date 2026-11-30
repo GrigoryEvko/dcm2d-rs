@@ -140,21 +140,14 @@ impl<F: Application> System<F> {
     /// nothing and gives `false`: no flagged node, no transform, and no write of the byte +2537. With the last command
     /// 4 or 7, it reads the move transforms of the system (+2664) for the nodes that have the flag of `flagged`
     /// (`set_move_transform`, the parametric dependants, the clones, and the patterns), then the splines and the
-    /// conics, the dynamic roots of three d node lists, and it sets the byte +2537.
+    /// conics, the dynamic roots of three d node lists, and it sets the byte +2537
+    /// ([`Self::apply_move_transforms_flagged`]).
     ///
     /// # Panics
     ///
-    /// For the last command 4 or 7: the move transforms of a move and evaluate come with task K.5.
+    /// Where [`Self::apply_move_transforms_flagged`] panics.
     pub(super) fn lc_apply_move_transforms(&mut self, p: Id<crate::system::Partition>, moved: &[Id<GNode>]) -> bool {
-        let _ = moved;
-        if !matches!(self.partitions[p].last_command, 4 | 7) {
-            return false;
-        }
-        super::not_ported(
-            "DCM2_idimension_system::apply_move_transforms of lc_modify_transforms with the last command 4 or 7",
-            0x70_1400,
-            "K.5",
-        )
+        self.apply_move_transforms_flagged(p, Some(moved))
     }
 
     /// `DCM2_geometry::reset_transform_to_start()` (0x5b5500): the slot S(state) of the geometry of `g` becomes the
