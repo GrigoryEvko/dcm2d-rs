@@ -105,8 +105,9 @@ impl<F: Application> System<F> {
     ///    and an r node go to [`Self::numerical_resolve_star_or_r`]. An e record gets [`Self::e_numerical_resolve`]
     ///    and [`Self::e_numerical_passify_all_active`] (slot 122 of an e node is the base function).
     /// 3. Each member goes to the head of `resolved` (slot 20, `move_to_list`).
-    /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). Then
-    ///    [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
+    /// 4. For each v record: `numerical_move_dependent` (0x3fe820) does nothing without an equal size (d +288). For a
+    ///    renormalised d node (0x3fe2a0) it is `move_dependent` ([`Self::renormalised_move_dependent`] and
+    ///    [`Self::renormalised_v_record`]). Then [`Self::numerical_move_supports`]. A star d node of a pattern and an r node go to
     ///    [`Self::numerical_move_supports_star_or_r`]. An e record gets [`Self::e_numerical_move_supports`].
     /// 5. The renormalised d nodes (+96): the slice has none.
     /// 6. A member with an offset node (`DCM2_g_node_data::offset_node`, 0x2813e0) or with offsets goes to
@@ -179,6 +180,10 @@ impl<F: Application> System<F> {
             let VNode::D(d) = v else {
                 unreachable!("an r node record goes to numerical_move_supports_star_or_r")
             };
+            // Slot 101 of a `DCM2_renormalise_d_node` (0x3fe2a0) is its slot 63, `move_dependent` (0x3fe920).
+            if self.renormalised_v_record(d) {
+                self.renormalised_move_dependent(p, d, unknown);
+            }
             self.numerical_move_supports(p, &s, d, unknown);
         }
         assert!(
@@ -220,9 +225,15 @@ impl<F: Application> System<F> {
     /// `DCM2_d_node::numerical_resolve(11, subdiagram)` (slot 99, 0x413b50). O(1).
     ///
     /// Without an equal size (d +288), the d node gets the status 11 and the bit 0x8000 of +296. Only without a
-    /// variable (d +128 is null), `free_subgraph` (slot 61, 0x400cc0) runs. Without an equal size and outside the type
-    /// 46, that function passifies the cf node at +128 of a d node with the status 11, which is null on this path.
-    /// Thus a d node with a variable and a d node without one get the same steps (0x413b50).
+    /// variable (d +128 is null), `free_subgraph` (slot 61) runs. The base function (0x400cc0), without an equal size
+    /// and outside the type 46, passifies the cf node at +128 of a d node with the status 11, which is null on this
+    /// path. A renormalised d node has its own slot 61 ([`Self::renormalised_free_subgraph`], 0x3fe470): its byte +320
+    /// becomes 0, and the one other active member of its ring gets the prune (refer to [`Self::renormalised_v_record`]).
+    ///
+    /// Measured with `gdb` in the generated COMSOL model of seed 10238 (step 972): `process_members` moves the two
+    /// renormalised d nodes of the numeric subdiagram (20 v records) to the v array. In `DCM2_subdiagram::resolve`,
+    /// their `move_dependent` puts the ends of their partners into `unknown_list` (the lines 85, 119, 1, and 8). The
+    /// resolve of these nodes then follows, with no other `subdiagram_decomposition`.
     ///
     /// # Panics
     ///
@@ -234,6 +245,23 @@ impl<F: Application> System<F> {
             self.d_nodes[d].kind != TYPE_46,
             "free_subgraph (0x400cc0) of the d node type 46 comes with task B.3"
         );
+        if self.renormalised_v_record(d) && self.v_variable_g(VNode::D(d)).is_none() {
+            self.renormalised_free_subgraph(d);
+        }
+    }
+
+    /// `true` if the v record of the d node `d` gets the slots of a `DCM2_renormalise_d_node` in
+    /// `DCM2_subdiagram::resolve` (0x75ea10): `free_subgraph` (0x3fe470) and `move_dependent` (0x3fe920). O(1) for a
+    /// d node that is not renormalised, else O(d) in the d nodes.
+    ///
+    /// TODO(task N.7): a system with a star d node of a pattern ([`Self::renormalised_numerics_held`]) keeps the
+    /// plain d node slots. Its walk of `collect_members` does not have the renormalised steps, thus its renormalised
+    /// d nodes are not the d nodes of the original. Measured in the generated CAD model of seed 15353: with the two
+    /// slots, the port moves the renormalised d node of the lines 31 and 36 in a numeric resolve, which the original
+    /// never does, and the order of the status callbacks of the last `re_evaluate` changes.
+    #[must_use]
+    pub fn renormalised_v_record(&self, d: Id<DNode>) -> bool {
+        self.split_nodes.renormalised.contains_key(&d) && !self.renormalised_numerics_held()
     }
 
     /// `DCM2_d_node::numerical_passify_all_active(subdiagram)` (slot 100, 0x3ff510). O(n) in the members.
