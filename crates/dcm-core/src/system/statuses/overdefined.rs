@@ -285,7 +285,7 @@ impl<F: Application> System<F> {
             nodes.push(LoopMember::D(record.implied));
             push(self, nodes);
         }
-        for members in &plan.zero_triangle_loops {
+        for members in plan.zero_triangle_loops.iter().chain(&plan.symmetry_identical_loops) {
             push(self, ds(members));
         }
         // The rules resolve each `add_path` at the time of the call ([`Self::add_path_steps`]), thus a record has no

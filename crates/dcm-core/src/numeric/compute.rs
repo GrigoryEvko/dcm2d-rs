@@ -213,13 +213,6 @@ impl<F: Application> System<F> {
                 f[1] != 2,
                 "the pass 6 of compute (0x762f50) after move_help_points is not in the slice"
             );
-            // The stop of the pass 9: refer to the measure before `solve_numerically`. The stop is at the setup, thus
-            // the reads of `process_for_compute` and of the solve do not occur.
-            assert!(
-                f[8] != 1,
-                "the failure path after a failed pass 9 of compute (0x762f50, the byte +377) diverges: the \
-                 not_consistent walk through a one-point split child (0x638890)"
-            );
             s.modified = false;
             if let (Some(size), Some(origin)) = (s.size.as_mut(), size_origin) {
                 size.size_origin = origin;
@@ -261,11 +254,9 @@ impl<F: Application> System<F> {
                 degenerate: f[2] == 1,
             };
             // Measured with `gdb` (0x75fe60 and 0x762f50) in the CAD models 6077 and 8466: the pass 4 and the pass 9
-            // give 0, also in the port. In each generated model that gets to the pass 9, the pass 9 fails. Then the
-            // failure path of the last chance diverges in 95 models and agrees in 94 (CAD 47 and 23): in the CAD model
-            // 8466, the `not_consistent` walk of `set_failing_statuses_post_evaluate` (0x638890) goes from the split
-            // child of a one-point marker through a bond that the port does not have. The solve of the pass 9 also
-            // reads part children in another order (CAD 14552). Thus the pass 9 stops at its setup.
+            // give 0, also in the port. In each generated model that gets to the pass 9, the pass 9 fails. In the CAD
+            // model 8466, the `not_consistent` walk of `set_failing_statuses_post_evaluate` (0x638890) after the
+            // failure goes from a circle to its resolved set (`computing_object_hit`, 0x269d00).
             let result = self.solve_numerically(s, &params);
             status.result = result.status;
             status.residual = result.residual;

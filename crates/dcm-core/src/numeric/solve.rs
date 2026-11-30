@@ -1300,22 +1300,21 @@ impl<F: Application> System<F> {
     /// row gets slot 664 of the r node, `DCM2_r_node::residual(subdiagram)` (0x93ff90). O(1).
     ///
     /// For the types 3, 10, 11, and 35, the measure is `DCM2_dm_measured_radius` of the geometry of the node
-    /// (`use_gnode`). The target is the value of the dimension data. Refer to [`r_node_residual`]. The type 27 (the
-    /// step of a pattern) goes to [`Self::write_step_residual`].
+    /// (`use_gnode`). The target is slot 158 of the r node (`effective_value`): the value of the dimension data of a
+    /// plain r node (`r_effective_value`, 0x93e070), and the radius of the circle of the defining r node of a
+    /// renormalise r node (0x93f750, [`Self::renormalise_effective_value`]). Refer to [`r_node_residual`]. The type 27
+    /// (the step of a pattern) goes to [`Self::write_step_residual`].
     ///
-    /// The original reads the target through slot 158 (`effective_value`). For a renormalise r node that is 0x93f750
-    /// ([`Self::renormalise_effective_value`]), which the port does not use here. Measured with `gdb` in the CAD
-    /// model 1567: the residual of the original is the radius minus 0.58, and the port uses the target 0. In that
-    /// model the radius freedom has the status 13 in `solve_numerically` (`DCM2_radius_freedom::resolve`, 0x93ee20,
-    /// gave 11 in `resolve_more`, and `compute` gave 13), and the port keeps the status 1 with two active hren nodes.
-    /// The original also gives the status 1 in solves (model 11022), thus no status test can tell the two cases
-    /// apart. A port of slot 158 here moved 157 CAD models from a stop to a difference (the second hren node of the
-    /// original has the radius 0.58), and a stop at the status 1 lost 85 agreements. Thus slot 158 waits for the
-    /// resolve of the radius freedom.
+    /// Measured with `gdb` in the CAD model 1567: the residual of the first Newton step of the original is
+    /// −0.005862078431375095, the radius 0.5741379215686249 of the child circle minus the radius 0.58 of the parent
+    /// circle. The radius freedom has the status 13 in `solve_numerically` (thus the tail of the hren list defines the
+    /// radius) because `DCM2_subdiagram::resolve` of `seek_numerical` passified the hren node of the child
+    /// ([`Self::radius_freedom_radius_resolved`]).
     ///
     /// # Panics
     ///
-    /// For an r node of a type other than 3, 10, 11, 27, or 35, and for a row with no active row number.
+    /// For an r node of a type other than 3, 10, 11, 27, or 35, for a row with no active row number, and for a
+    /// renormalise r node of an ellipse.
     pub fn write_radius_residual(&self, s: &Subdiagram, row: &MatrixRow, n: Id<RNode>, r: &mut [f64]) {
         let node = &self.r_nodes[n];
         if node.kind.0 == 27 {
@@ -1335,11 +1334,15 @@ impl<F: Application> System<F> {
                 .find(|x| x.node == owner)
                 .expect("the geometry of a radius row has a record");
         let value = self.numeric_geometry(record).value;
-        let circular = self.geometry(node.g_node).kind.0 == 17;
+        let circular = self.geometry(owner).kind.0 == 17;
+        // Slot 158 (`effective_value`): the radius of the defining circle of a renormalise r node (0x93f750).
+        let target = self
+            .renormalise_effective_value(n)
+            .unwrap_or_else(|| self.r_effective_value(n));
         let residual = r_node_residual(
             node.kind,
             measured_radius(node.kind, &value),
-            node.data.value(),
+            target,
             r_node_an_angle(node.kind, circular),
             s.scales.scales[0],
         );
@@ -1376,7 +1379,7 @@ impl<F: Application> System<F> {
             } else if row.singular.is_some() {
                 self.singular_row_solved(s, row, r, tol1, tol2)
             } else if row.pattern.is_some() {
-                self.pattern_row_solved(row, r, tol1, tol2)
+                self.pattern_row_solved(s, row, r, tol1, tol2)
             } else {
                 self.row_solved(row, r, tol1, tol2)
             };
@@ -1638,9 +1641,9 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` (breakpoints at `set_fixed` with the type 4, `DCM2_invert_circle`, and
     /// `process_failure`) in the generated CAD models 1195, 1567, 10599, 15840, 17575, and 18376, which the port
-    /// stops at step 1: the original calls none of them. In the model 1567 the first Newton step of the port moved
-    /// the radius of a circle with a renormalise r node away from the original (the radius freedom of the original has
-    /// the status 13 in `solve_numerically`, and the port has the status 1). Thus the step 1 stays a stop.
+    /// stopped at step 1: the original calls none of them. The cause was the target of the radius row of a renormalise
+    /// r node ([`Self::write_radius_residual`]). After the port of slot 99 of that r node, 1 of the 96 CAD models stays
+    /// at this stop, thus the step 1 stays a stop.
     ///
     /// # Panics
     ///

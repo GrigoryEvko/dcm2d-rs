@@ -358,13 +358,13 @@ impl<F: Application> System<F> {
     /// The flag test of the row loop of `process_for_resolve` (0xac7e40, decompiled line 382) and of
     /// `process_for_compute` (0xac8e20): the constructor of a star row (0x6da650) sets the first flag of the loop on
     /// the three star d nodes, and the loop skips a v record with the flag. The result is `true` if the v record `j`
-    /// is a star d node of a pattern star with a row in `s`. O(m) in the rows.
+    /// is a star d node of a star (a pattern star or a symmetry star) with a row in `s`. O(m) in the rows.
     #[must_use]
     pub fn pattern_row_flagged(&self, s: &Subdiagram, j: usize) -> bool {
         let VNode::D(d) = s.v[j].node else {
             return false;
         };
-        let Some(star) = self.pattern_star_of_d(d) else {
+        let Some(star) = self.star_of_d(d) else {
             return false;
         };
         s.rows.iter().any(|row| row.pattern == Some(star))
@@ -390,6 +390,18 @@ impl<F: Application> System<F> {
         let star = self
             .pattern_star_of_d(d)
             .unwrap_or_else(|| panic!("d_node_row (0xab1720) of the type 42: the d node {d:?} has no pattern star"));
+        self.make_star_row(s, star)
+    }
+
+    /// `DCM2_star_row::DCM2_star_row(first, star, list, flag)` (0x6da650) for the next row of `s`: the base of a
+    /// `DCM2_pattern_row` and of a `DCM2_symmetry_row` (0x6da8a0). The field `pattern` of the row holds the star (+72),
+    /// and the class of the star selects the slots of the class. Refer to [`Self::make_pattern_row`]. O(v) in the v
+    /// records.
+    ///
+    /// # Panics
+    ///
+    /// If the d node +528 has no v record (the matrix row with no v record numbers each row, task N.3).
+    pub fn make_star_row(&self, s: &mut Subdiagram, star: Id<GNode>) -> MatrixRow {
         let ds = self.star_d_nodes(star);
         let k = usize::try_from(self.d_nodes[ds[1]].rows.max(self.d_nodes[ds[0]].rows)).unwrap_or(0);
         let record = |s: &Subdiagram, d: Id<DNode>| s.v.iter().position(|v| v.node == VNode::D(d));
@@ -466,6 +478,10 @@ impl<F: Application> System<F> {
     ///
     /// For the panics of the values and of the residual.
     pub fn write_pattern_residual(&self, s: &Subdiagram, row: &MatrixRow, r: &mut [f64]) {
+        if row.pattern.is_some_and(|star| self.is_symmetry_star(star)) {
+            self.write_symmetry_residual(s, row, r);
+            return;
+        }
         let x = self.pattern_row_values(row);
         for (k, &number) in row.numbers.iter().enumerate() {
             let Ok(number) = usize::try_from(number) else {
@@ -494,6 +510,10 @@ impl<F: Application> System<F> {
     /// For an end in a numerical set (`convert_to_set_derivatives`, the records of the types 7 to 10), and for the
     /// panics of the values and of the derivatives.
     pub fn write_pattern_derivative(&self, s: &Subdiagram, row: &MatrixRow, j: &mut Matrix, limits: &mut [f64]) {
+        if row.pattern.is_some_and(|star| self.is_symmetry_star(star)) {
+            self.write_symmetry_derivative(s, row, j, limits);
+            return;
+        }
         let x = self.pattern_row_values(row);
         let records =
             x.g.map(|g| Self::numeric_record(s, g).expect("each end of a pattern row has a record"));
@@ -535,8 +555,11 @@ impl<F: Application> System<F> {
     ///
     /// For a circular pattern (`dm_cpattern_angle`, task B.4).
     #[must_use]
-    pub fn pattern_row_solved(&self, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
+    pub fn pattern_row_solved(&self, s: &Subdiagram, row: &MatrixRow, r: &[f64], tol1: f64, tol2: f64) -> bool {
         let star = row.pattern.expect("a pattern row has its pattern star");
+        if self.is_symmetry_star(star) {
+            return self.symmetry_row_solved(s, row, r, tol1, tol2);
+        }
         assert!(
             self.geometry(self.star_third_node(star)).kind == GeometryKind::LINEAR_PATTERN,
             "dm_cpattern_angle of DCM2_pattern_row::solved (0x6d1140) comes with task B.4"
@@ -766,8 +789,9 @@ impl<F: Application> System<F> {
     ///   other bond (+64) of each bond of the star whose g node is not a member. With no variable and with no t
     ///   nodes, the head of the bond list of the star becomes passive while it is active.
     /// - An r node: slot 122 is the base `DCM2_v_node::is_a_minimum` (0x287540). `DCM2_r_node::numerical_resolve`
-    ///   (0x942b30) is slot 29 with the status. `numerical_passify_all_active` (0x93e130) changes nothing if the g
-    ///   node of the bond is a member, and the r node has no variable.
+    ///   (0x942b30) is slot 29 with the status. For a renormalise r node, slot 99 is 0x942fb0
+    ///   ([`Self::renormalise_numerical_resolve`]). `numerical_passify_all_active` (0x93e130, also of a renormalise r
+    ///   node) changes nothing if the g node of the bond is a member, and the r node has no variable.
     ///
     /// # Panics
     ///
@@ -806,10 +830,14 @@ impl<F: Application> System<F> {
                 true
             }
             VNode::R(n) => {
-                let k = crate::system::edit::status_slot(self.globals.apply_state.0);
-                self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
+                if self.r_renormalised(n) {
+                    self.renormalise_numerical_resolve(n, crate::system::resolve::RESOLVED, s);
+                } else {
+                    let k = crate::system::edit::status_slot(self.globals.apply_state.0);
+                    self.r_nodes[n].s_status[k] = crate::system::resolve::RESOLVED;
+                }
                 assert!(
-                    member(self.r_nodes[n].g_node),
+                    member(self.radius_bond_owner(n)),
                     "slot 56 of DCM2_r_node::numerical_passify_all_active (0x93e130) of an r node outside the \
                      subdiagram comes with task N.3"
                 );
@@ -827,7 +855,9 @@ impl<F: Application> System<F> {
     ///   `resolve_common`. Each bond of the star, from the head and with the passive bonds, gives the g node of its
     ///   other bond (+64) to slot 177 (`move_now_resolvable_to_unknown_list`) if that node is not a member.
     /// - An r node with no variable: slot 101 (0x93e8a0) calls slot 63 (`move_dependent`, 0x93dd50), which changes
-    ///   nothing. Slot 102 (0x93e920) changes nothing for a g node that is a member.
+    ///   nothing. Slot 101 of a renormalise r node is its slot 63 (0x943610, [`Self::r_move_dependent`]), measured
+    ///   with `gdb` in the vtable 0xe0fff8. Slot 102 (0x93e920, of the two classes) changes nothing for a g node that
+    ///   is a member.
     ///
     /// # Panics
     ///
@@ -864,8 +894,10 @@ impl<F: Application> System<F> {
                 true
             }
             VNode::R(n) => {
+                // Slot 101 of a renormalise r node is its `move_dependent` (0x943610).
+                self.r_move_dependent(p, n, unknown);
                 assert!(
-                    member(self.r_nodes[n].g_node),
+                    member(self.radius_bond_owner(n)),
                     "DCM2_r_node::numerical_move_supports (0x93e920) of an r node outside the subdiagram comes with \
                      task N.3"
                 );
@@ -1167,8 +1199,8 @@ pub(crate) mod tests {
             [0, 1].map(|k| lpattern_point_residual(x(p2), x(p3), d, 1.5, 2, k, scale))
         );
         assert_eq!(residuals[0], 0.25);
-        assert!(s.pattern_row_solved(&row, &[0.0, 0.0], 0.0, 0.0));
-        assert!(!s.pattern_row_solved(&row, &residuals, 0.1, 1.0));
+        assert!(s.pattern_row_solved(&sub, &row, &[0.0, 0.0], 0.0, 0.0));
+        assert!(!s.pattern_row_solved(&sub, &row, &residuals, 0.1, 1.0));
         // The step: the residual is the value of the pattern minus the value of the r node.
         let step = crate::numeric::process::MatrixRow {
             numbers: vec![0],

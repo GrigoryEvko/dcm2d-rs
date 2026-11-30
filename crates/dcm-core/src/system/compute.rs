@@ -918,7 +918,9 @@ impl<F: Application> System<F> {
     /// 2. A partner that is a midstar node (slot 112) uses `midpoint_propagation_transform` (0x2f8ad0). A plain node
     ///    of the slice is not one. The port stops for a partner that is not a geometry (a type bit of 0xA703800).
     /// 3. A partner with no type bit of 0xF047F: `true`, and `p` does not change.
-    /// 4. `a_regenerated_parametric` of the partner gives `false` for a plain node, thus the code continues.
+    /// 4. If `a_regenerated_parametric(false)` of the offset base of the partner is `true` (a spline that its control
+    ///    points define): `false`, and `p` does not change. Measured with `gdb` in the CAD model 15840: the point on
+    ///    the spline does not move before `DCM2_t_pp_ppa` relaxes its parameter.
     /// 5. `transform_for_propagation_onto` writes `p`. If `p` is the identity to E and Lg (`am_i_identity`):
     ///    `false`.
     /// 6. An ellipse partner with `k` = 2 and radii nearer than L (`comisd` with `ja`): a `p` that is not
@@ -948,6 +950,11 @@ impl<F: Application> System<F> {
         }
         if self.geometry(partner).type_bit & PROPAGATION_TYPE_BITS == 0 {
             return true;
+        }
+        // 0x2f8fca: the offset base of the partner (slot 13 of its node data, 0x2f8fa9) that is a regenerated
+        // parametric gives `false`, and `p` does not change.
+        if self.a_regenerated_parametric(self.offset_base(partner), false) {
+            return false;
         }
         self.transform_for_propagation_onto(partner, me, p);
         if p.am_i_identity(self.globals.resolutions.relative, self.globals.linear_accuracy) {

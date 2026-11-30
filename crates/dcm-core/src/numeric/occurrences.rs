@@ -94,6 +94,10 @@ impl<F: Application> System<F> {
             "slot 448 (omit_from_solve_constraints) of a singular tangent row comes with task N.4"
         );
         if row.pattern.is_some() {
+            // `DCM2_star_row::omit_from_solve_constraints` (0x6d9000): slot 592 (`preferred_occ_row`) first.
+            if self.star_row_preferred_occ_row(row) {
+                return level != 4;
+            }
             let VNode::D(d) = row.d else {
                 unreachable!("the first star d node of a pattern row is a d node");
             };

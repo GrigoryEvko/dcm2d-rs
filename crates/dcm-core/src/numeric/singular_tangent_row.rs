@@ -89,6 +89,9 @@ pub struct SingularRowState {
     pub parametric: Option<Id<DNode>>,
     /// The row of the last d node, if `d_node_row` (0xab1720) made a `DCM2_dependence_row`
     pub dependence: Option<super::dependence_row::DependenceRow>,
+    /// The star of the last d node, if `d_node_row` (0xab1720) made a `DCM2_symmetry_row` for it (the types 40 and
+    /// 41). `make_rows` calls the constructor of the star row.
+    pub symmetry: Option<Id<GNode>>,
 }
 
 /// `DCM2_vec_2d::normalised_with_error(globals, &error)` (0xb7ffd0): the unit vector of `v` and its error. The
