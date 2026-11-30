@@ -9,7 +9,17 @@
 //! fuzz --exact [--seeds A..B] [--size N] [--profile P] [--jobs J] [--timeout SECONDS]
 //! fuzz --print SEED [--size N] [--profile P] [--host H]
 //! fuzz --print-exact SEED [--size N] [--profile P]
+//! fuzz --record [--seeds A..B] [--size N] [--profile P] [--hosts H,...] [--jobs J] [--out DIR] [--timeout SECONDS]
+//! fuzz --check CASES.jsonl [--jobs J] [--out DIR] [--timeout SECONDS] [--results]
 //! ```
+//!
+//! `--record` plays each generated model on the original only, and writes `cases.jsonl` into the output directory: one
+//! [`Case`] on each line, with the scenario and the log of the original. The lines come in the sequence in which the
+//! children stop. A model on which the original fails gives no line.
+//!
+//! `--check` plays the cases of a file (or of the standard input stream for `-`) on the port only, and classes each
+//! result against the recorded log, with the same rules and the same outputs as the differential mode. Thus a machine
+//! with no original library can measure the port.
 //!
 //! `--print` writes the generated scenario of one seed as JSON, and `--print-exact` its exact variant.
 //!
@@ -41,7 +51,8 @@
 //! models and the number of models with a move.
 
 use std::collections::BTreeMap;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::fs::File;
+use std::io::{BufRead, BufReader, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitCode, ExitStatus, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -51,7 +62,7 @@ use std::time::{Duration, Instant};
 
 use dcm_oracle::generate::host::Host;
 use dcm_oracle::generate::run::{
-    Class, Outcome, Summary, Variant, child_class, install_panic_hook, ranked, run_scenario, run_seed_with,
+    Case, Class, Outcome, Summary, Variant, child_class, install_panic_hook, ranked, run_scenario, run_seed_with,
 };
 use dcm_oracle::generate::{GeneratorProfile, generate, generate_exact_with};
 use dcm_oracle::log::Entry;
@@ -66,6 +77,9 @@ const OUTCOME: &str = "outcome ";
 
 /// The prefix of the line of the result of a child in the exact mode.
 const EXACT: &str = "exact ";
+
+/// The prefix of the line of a recorded case of a child in the record mode.
+const RECORD: &str = "record ";
 
 /// The number of characters of the standard error stream of a child that an outcome keeps.
 const STDERR_TAIL: usize = 600;
@@ -93,6 +107,10 @@ struct Arguments {
     exact: bool,
     /// Write `results.jsonl`
     results: bool,
+    /// The record mode
+    record: bool,
+    /// The file of cases of the check mode, or `-` for the standard input stream
+    check: Option<PathBuf>,
 }
 
 /// Return the value after an option, or an error.
@@ -147,6 +165,8 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
         files: Vec::new(),
         exact: false,
         results: false,
+        record: false,
+        check: None,
     };
     let mut index = 0;
     while index < arguments.len() {
@@ -191,6 +211,11 @@ fn parse(arguments: &[String]) -> Result<Arguments, String> {
             }
             "--exact" => parsed.exact = true,
             "--results" => parsed.results = true,
+            "--record" => parsed.record = true,
+            "--check" => {
+                parsed.check = Some(PathBuf::from(value(arguments, index, option)?));
+                index += 1;
+            }
             "--files" => {
                 while let Some(path) = arguments.get(index + 1).filter(|a| !a.starts_with("--")) {
                     parsed.files.push(PathBuf::from(path));
@@ -211,6 +236,8 @@ enum Job {
     Seed(u64, Host),
     /// A scenario file
     File(PathBuf),
+    /// A recorded case: one line of a file of cases
+    Case(String),
 }
 
 /// A child process that runs.
@@ -236,19 +263,36 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
     let mut command = Command::new(std::env::current_exe()?);
     match &job {
         Job::Seed(seed, host) => {
-            let mode = if arguments.exact { "--exact-one" } else { "--one" };
+            let mode = match (arguments.exact, arguments.record) {
+                (true, _) => "--exact-one",
+                (false, true) => "--record-one",
+                (false, false) => "--one",
+            };
             command.args([mode, &seed.to_string(), "--size", &arguments.size.to_string()]);
             command.args(["--profile", arguments.profile.name(), "--host", host.name()]);
         }
         Job::File(path) => {
             command.arg("--file").arg(path);
         }
+        Job::Case(_) => {
+            command.arg("--check-one");
+        }
     }
+    let input = if matches!(job, Job::Case(_)) {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     let mut child = command
-        .stdin(Stdio::null())
+        .stdin(input)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    if let (Job::Case(text), Some(mut stdin)) = (&job, child.stdin.take()) {
+        // The child reads all of its input before it writes. A child that stops before it reads all of the input
+        // closes the pipe, and its exit status gives the class.
+        let _ = stdin.write_all(text.as_bytes());
+    }
     let original_done = Arc::new(AtomicBool::new(false));
     let result = Arc::new(Mutex::new(None));
     let stdout = child
@@ -264,7 +308,10 @@ fn spawn(job: Job, arguments: &Arguments) -> std::io::Result<Running> {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if line == ORIGINAL_DONE {
                 done.store(true, Ordering::SeqCst);
-            } else if let Some(text) = line.strip_prefix(OUTCOME).or_else(|| line.strip_prefix(EXACT)) {
+            } else if let Some(text) = [OUTCOME, EXACT, RECORD]
+                .iter()
+                .find_map(|prefix| line.strip_prefix(prefix))
+            {
                 *line_result.lock().unwrap_or_else(PoisonError::into_inner) = Some(text.to_owned());
             }
         }
@@ -300,6 +347,10 @@ fn driver_outcome(job: &Job, arguments: &Arguments, class: Class) -> Outcome {
             Ok(scenario) => Outcome::for_scenario(&scenario, class),
             Err(_) => Outcome::for_scenario(&generate(0, 3), class),
         },
+        Job::Case(text) => match serde_json::from_str::<Case>(text) {
+            Ok(case) => case.outcome(class),
+            Err(_) => Outcome::for_scenario(&generate(0, 3), class),
+        },
     }
 }
 
@@ -320,7 +371,7 @@ fn finish(running: Running, status: Option<ExitStatus>, arguments: &Arguments) -
 /// Run the jobs in child processes, `arguments.jobs` at the same time, and call `done` with the result of each job.
 /// O(n) in the jobs, plus the runs.
 fn run_jobs(
-    jobs: Vec<Job>,
+    jobs: impl IntoIterator<Item = Job>,
     arguments: &Arguments,
     mut done: impl FnMut(&Job, Result<String, Box<Outcome>>),
 ) -> std::io::Result<()> {
@@ -370,14 +421,13 @@ fn seed_jobs(arguments: &Arguments) -> Vec<Job> {
         .collect()
 }
 
-/// The parent process of the differential mode: run the jobs, write the results, and print the summary.
-fn differential(arguments: &Arguments) -> Result<(), String> {
-    let jobs: Vec<Job> = if arguments.files.is_empty() {
-        seed_jobs(arguments)
-    } else {
-        arguments.files.iter().cloned().map(Job::File).collect()
-    };
-    let total = jobs.len();
+/// The parent process of the differential mode and of the check mode: run the jobs, write the results, and print the
+/// summary. `total` is the number of jobs, or `None` if it is not known before the end.
+fn differential(
+    arguments: &Arguments,
+    jobs: impl IntoIterator<Item = Job>,
+    total: Option<usize>,
+) -> Result<(), String> {
     std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
     let path = arguments.out.join("results.jsonl");
     let mut results = if arguments.results {
@@ -388,7 +438,7 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
     let mut summary = Summary::default();
     let start = Instant::now();
     let mut problem = None;
-    let every = (total / 20).max(100);
+    let every = total.map_or(500, |total| (total / 20).max(100));
     run_jobs(jobs, arguments, |job, result| {
         let outcome = result.and_then(|text| {
             serde_json::from_str::<Outcome>(&text).map_err(|error| {
@@ -408,9 +458,10 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
                 problem.get_or_insert(error);
             }
         }
-        if summary.models % every == 0 || summary.models == total {
+        if summary.models % every == 0 || Some(summary.models) == total {
+            let of = total.map_or_else(String::new, |total| format!(" of {total}"));
             eprintln!(
-                "{} of {total} models in {:.0} s: {:?}",
+                "{}{of} models in {:.0} s: {:?}",
                 summary.models,
                 start.elapsed().as_secs_f64(),
                 summary.classes
@@ -445,6 +496,94 @@ fn differential(arguments: &Arguments) -> Result<(), String> {
         }
     }
     println!("the summary is in {}", arguments.out.join("summary.tsv").display());
+    Ok(())
+}
+
+/// The parent process of the record mode: play each generated model on the original in a child process, and write each
+/// recorded case into `cases.jsonl` of the output directory. O(n) in the models, plus the runs.
+fn record(arguments: &Arguments) -> Result<(), String> {
+    std::fs::create_dir_all(&arguments.out).map_err(|e| format!("cannot make {}: {e}", arguments.out.display()))?;
+    let path = arguments.out.join("cases.jsonl");
+    let file = File::create(&path).map_err(|e| format!("cannot make {}: {e}", path.display()))?;
+    let mut writer = BufWriter::new(file);
+    let jobs = seed_jobs(arguments);
+    let total = jobs.len();
+    let every = (total / 20).max(100);
+    let start = Instant::now();
+    let (mut recorded, mut failed, mut problem) = (0_usize, Vec::new(), None);
+    run_jobs(jobs, arguments, |_, result| {
+        match result {
+            Ok(text) => match writeln!(writer, "{text}") {
+                Ok(()) => recorded += 1,
+                Err(error) => {
+                    problem.get_or_insert(format!("cannot write {}: {error}", path.display()));
+                }
+            },
+            Err(outcome) => failed.push(*outcome),
+        }
+        let done = recorded + failed.len();
+        if done % every == 0 || done == total {
+            eprintln!("{done} of {total} models in {:.0} s", start.elapsed().as_secs_f64());
+        }
+    })
+    .map_err(|error| format!("cannot run a child process: {error}"))?;
+    if let Some(problem) = problem {
+        return Err(problem);
+    }
+    writer
+        .flush()
+        .map_err(|error| format!("cannot write {}: {error}", path.display()))?;
+    println!("{recorded} cases in {}", path.display());
+    println!("{} models failed on the original, and have no case", failed.len());
+    for outcome in &failed {
+        println!(
+            "  seed {} (host {}): {:?}",
+            outcome.seed,
+            outcome.host.name(),
+            outcome.class
+        );
+    }
+    Ok(())
+}
+
+/// The parent process of the check mode: read the cases of a file, or of the standard input stream for `-`, one line
+/// at a time, and play them with [`differential`]. The cases are not all in memory at the same time. O(n) in the
+/// cases, plus the runs.
+fn check(arguments: &Arguments, path: &Path) -> Result<(), String> {
+    let reader: Box<dyn BufRead> = if path == Path::new("-") {
+        Box::new(std::io::stdin().lock())
+    } else {
+        let file = File::open(path).map_err(|e| format!("cannot open the cases {}: {e}", path.display()))?;
+        Box::new(BufReader::new(file))
+    };
+    let mut error = None;
+    let jobs = reader
+        .lines()
+        .map_while(|line| line.map_err(|e| error = Some(e)).ok())
+        .filter(|line| !line.trim().is_empty())
+        .map(Job::Case);
+    differential(arguments, jobs, None)?;
+    match error {
+        Some(error) => Err(format!("cannot read the cases {}: {error}", path.display())),
+        None => Ok(()),
+    }
+}
+
+/// The child of the check mode: read one case from the standard input stream, play it on the port, and write the mark
+/// and the outcome. The child writes the mark first, because it does not run the original. Thus a crash or a hang gives
+/// the class `port_failed` or `port_hang`.
+fn check_child() -> Result<(), String> {
+    install_panic_hook();
+    let mut text = String::new();
+    std::io::stdin()
+        .read_to_string(&mut text)
+        .map_err(|error| format!("cannot read the case: {error}"))?;
+    let case: Case = serde_json::from_str(&text).map_err(|error| format!("the case is not correct JSON: {error}"))?;
+    drop(text);
+    println!("{ORIGINAL_DONE}");
+    let _ = std::io::stdout().flush();
+    let outcome = serde_json::to_string(&case.check()).map_err(|error| error.to_string())?;
+    println!("{OUTCOME}{outcome}");
     Ok(())
 }
 
@@ -523,9 +662,7 @@ fn exact_child(profile: GeneratorProfile, seed: u64, size: usize) -> Result<Stri
 /// The parent process of the exact mode: run the jobs, and print for each dimension type the number of models and the
 /// number of models with a move of more than 1e-9.
 fn exact(arguments: &Arguments) -> Result<(), String> {
-    let jobs = (arguments.seeds.0..arguments.seeds.1)
-        .map(|seed| Job::Seed(seed, Host::Base))
-        .collect();
+    let jobs = (arguments.seeds.0..arguments.seeds.1).map(|seed| Job::Seed(seed, Host::Base));
     let mut table: BTreeMap<String, [usize; 2]> = BTreeMap::new();
     let mut moved = Vec::new();
     let mut failed = 0;
@@ -585,7 +722,7 @@ fn child(variant: Variant, seed: Option<u64>, size: usize, file: Option<&Path>) 
 fn main() -> ExitCode {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let result = match arguments.first().map(String::as_str) {
-        Some(mode @ ("--one" | "--exact-one" | "--print" | "--print-exact")) => {
+        Some(mode @ ("--one" | "--exact-one" | "--record-one" | "--print" | "--print-exact")) => {
             let seed = arguments.get(1).and_then(|s| s.parse().ok());
             let size = option_value(&arguments, "--size")
                 .and_then(|s| s.parse().ok())
@@ -600,6 +737,10 @@ fn main() -> ExitCode {
                 ("--print", Some(seed), Ok(chosen)) => serde_json::to_string_pretty(&chosen.scenario(seed, size))
                     .map(|text| println!("{text}"))
                     .map_err(|error| error.to_string()),
+                ("--record-one", Some(seed), Ok(chosen)) => Case::record(chosen, seed, size)
+                    .map_err(|error| error.to_string())
+                    .and_then(|case| serde_json::to_string(&case).map_err(|error| error.to_string()))
+                    .map(|text| println!("{RECORD}{text}")),
                 ("--print-exact", Some(seed), Ok(chosen)) => {
                     serde_json::to_string_pretty(&generate_exact_with(chosen.profile, seed, size))
                         .map(|text| println!("{text}"))
@@ -610,6 +751,7 @@ fn main() -> ExitCode {
                 }
             }
         }
+        Some("--check-one") => check_child(),
         Some("--file") => match arguments.get(1) {
             Some(path) => child(Variant::default(), None, 0, Some(Path::new(path))),
             None => Err("give the path after --file".to_owned()),
@@ -617,8 +759,18 @@ fn main() -> ExitCode {
         _ => parse(&arguments).and_then(|parsed| {
             if parsed.exact {
                 exact(&parsed)
+            } else if parsed.record {
+                record(&parsed)
+            } else if let Some(path) = &parsed.check {
+                check(&parsed, path)
+            } else if parsed.files.is_empty() {
+                let jobs = seed_jobs(&parsed);
+                let total = jobs.len();
+                differential(&parsed, jobs, Some(total))
             } else {
-                differential(&parsed)
+                let jobs: Vec<Job> = parsed.files.iter().cloned().map(Job::File).collect();
+                let total = jobs.len();
+                differential(&parsed, jobs, Some(total))
             }
         }),
     };

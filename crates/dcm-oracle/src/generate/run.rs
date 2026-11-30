@@ -311,18 +311,22 @@ pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<O
     drop(oracle);
     let original_millis = millis(start);
     on_original();
-    let original = match original {
-        Ok(log) => log,
-        Err(error) => {
-            return Ok(Outcome::for_scenario(
-                scenario,
-                Class::OriginalFailed {
-                    reason: error.to_string(),
-                },
-            ));
-        }
-    };
-    let statuses = statuses(&original);
+    match original {
+        Ok(log) => Ok(check_port(scenario, &log, original_millis)),
+        Err(error) => Ok(Outcome::for_scenario(
+            scenario,
+            Class::OriginalFailed {
+                reason: error.to_string(),
+            },
+        )),
+    }
+}
+
+/// Play a scenario on the port, and class the result against a log of the original that a different run recorded.
+/// `original_millis` is the time of the run of the original. The outcome has no seed. O(n) in the entries of the logs,
+/// plus the run.
+#[must_use]
+pub fn check_port(scenario: &Scenario, original: &Log, original_millis: u64) -> Outcome {
     let start = Instant::now();
     take_panic_location();
     let port = PortRunner.run(scenario);
@@ -332,15 +336,82 @@ pub fn run_scenario(scenario: &Scenario, on_original: impl FnOnce()) -> Result<O
         Err(error) => Class::PortFailed {
             reason: format!("the port runner gave an error: {error}"),
         },
-        Ok(_) if step_error(&original).is_some() => Class::GeneratorError {
-            reason: step_error(&original).unwrap_or_default(),
+        Ok(_) if step_error(original).is_some() => Class::GeneratorError {
+            reason: step_error(original).unwrap_or_default(),
         },
-        Ok(port) => classify(&original, &port, panic_at.as_deref()),
+        Ok(port) => classify(original, &port, panic_at.as_deref()),
     };
     let mut outcome = Outcome::for_scenario(scenario, class);
     outcome.millis = [original_millis, port_millis];
-    outcome.statuses = statuses;
-    Ok(outcome)
+    outcome.statuses = statuses(original);
+    outcome
+}
+
+/// One recorded test case: a generated scenario and the log of the original for it. A case lets a machine with no
+/// original library check the port: [`Case::check`] plays the scenario on the port and classes the result against the
+/// recorded log, with the rules of [`run_scenario`].
+#[derive(Clone, PartialEq, Debug, Serialize, Deserialize)]
+pub struct Case {
+    /// The profile of the generator and the behaviour of the host
+    #[serde(flatten)]
+    pub variant: Variant,
+    /// The seed of the generator
+    pub seed: u64,
+    /// The size argument of the generator
+    pub size: usize,
+    /// The time of the run of the original, in milliseconds
+    pub millis: u64,
+    /// The scenario. The case keeps it, thus a later change of the generator does not change the case
+    pub scenario: Scenario,
+    /// The log of the original
+    pub log: Log,
+}
+
+impl Case {
+    /// Generate the scenario of a seed in a variant, and record the log of the original for it. O(n) in the entries
+    /// of the log, plus the run.
+    ///
+    /// # Errors
+    ///
+    /// If the original library is not available, or if the run of the original gives an error.
+    pub fn record(variant: Variant, seed: u64, size: usize) -> Result<Self, Error> {
+        let scenario = variant.scenario(seed, size);
+        let start = Instant::now();
+        let oracle = acquire()?.ok_or_else(|| Error::new("the original library is not available"))?;
+        let log = Runner::original(&oracle).run(&scenario)?;
+        Ok(Self {
+            variant,
+            seed,
+            size,
+            millis: millis(start),
+            scenario,
+            log,
+        })
+    }
+
+    /// Return an outcome of the case for a class, with the seed, the variant, and the counts of the case, and no
+    /// times.
+    #[must_use]
+    pub fn outcome(&self, class: Class) -> Outcome {
+        let mut outcome = Outcome::for_scenario(&self.scenario, class);
+        outcome.seed = self.seed;
+        outcome.size = self.size;
+        outcome.profile = self.variant.profile;
+        outcome.host = self.variant.host;
+        outcome.style = style_of(self.seed, self.size).to_owned();
+        outcome
+    }
+
+    /// Play the scenario on the port, and give the outcome against the recorded log. O(n) in the entries of the logs,
+    /// plus the run.
+    #[must_use]
+    pub fn check(&self) -> Outcome {
+        let checked = check_port(&self.scenario, &self.log, self.millis);
+        let mut outcome = self.outcome(checked.class);
+        outcome.millis = checked.millis;
+        outcome.statuses = checked.statuses;
+        outcome
+    }
 }
 
 /// The end of the text of an error entry of a step that the runner does not do (`not_done` of `runner.rs`).
