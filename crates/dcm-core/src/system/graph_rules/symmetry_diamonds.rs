@@ -60,6 +60,10 @@ pub(crate) enum DiamondStop {
     FixedTest,
     /// `another_symmetry_pair` finds no pair (`LABEL_199`)
     NoOtherPair,
+    /// P and Q have different geometry types (0xa79b1a, `LABEL_73`)
+    GeometryType,
+    /// P or Q is in the identity class of an end, or Q is in the class of P (0xa79b23 thru 0xa79b96, `LABEL_73`)
+    EndClass,
 }
 
 /// `true` for a circle (the types 2 and 12).
@@ -114,17 +118,18 @@ impl<F: Application> System<F> {
     /// 1. The d node of `ho` must have the type of the d node of `ha` (and a class number for the type 0). If the
     ///    class number of the first d node is not 0, the two class numbers must agree.
     /// 2. The two d nodes must not both have the bit 0x20 of +296.
-    /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type.
+    /// 3. Slot 12 of the node data of Q (`offset_node`) gives null. P and Q must have the same geometry type, else the
+    ///    loop goes to the next bond of O (`LABEL_73`).
     /// 4. The identity classes: if Q has a class more than 0 and P has the same class, the pair stops (`LABEL_73`).
-    ///    Else refer to [`Self::diamond_identical`].
+    ///    Else [`Self::diamond_identical`] `true` also goes to the next bond of O.
     /// 5. `DCM2_g_node::symmetric(P, Q, X)`, then slot 261 of P and of Q (`self_symmetric(X, true, null)`): a `true`
     ///    result stops the pair. Then `sym_diamond_fixed_test` must give 1. The t node of `ho` is null, as the t node
     ///    of `ha`.
     /// 6. The count v167 is the freedoms of P (`DCM2_gm_degrees_of_freedom`, 0x5bf290), minus the rows of the first
     ///    d node (slot 64), minus 1, plus 1 if `equal_radius(P, Q, false)` (0x48d110) gives 0.
     /// 7. If the two d nodes have an internal equal dimension (d +288) and A is a circle, the radii decide (0xa7a9fa).
-    /// 8. For a COINCIDENT: if P and Q have a concentric point (`concentric_point(false)`, 0x5ffc30), v176 is `true` if
-    ///    the two points are not symmetric about X (`symmetric_with`, 0xade860).
+    /// 8. Only for a COINCIDENT (0xa7ab9e): if P and Q have a concentric point (`concentric_point(false)`, 0x5ffc30),
+    ///    v176 is `true` if the two points are not symmetric about X (`symmetric_with`, 0xade860).
     /// 9. For an angular P (`an_angular_geometry(false)`) with a type that is not a PARALLEL or a PERPENDICULAR: the
     ///    tests of [`Self::angular_diamond`].
     /// 10. Then `another_symmetry_pair(P, Q)` (0xa79f8d). If it gives 0 and v176 is `true`, the same function on the
@@ -134,11 +139,12 @@ impl<F: Application> System<F> {
     ///
     /// At each branch that no recorded scenario reaches (task B.4). A probe of each branch in the port (all scenarios
     /// of `tests/port.rs`) sees only the stop at the step 1 and the path of `x2_comsol_mirror` to the stop at the
-    /// step 9. Thus these branches stop:
+    /// step 9. Measured with `gdb` in the generated models cad 10832, cad 11838, and comsol 13643: the pairs with two
+    /// geometry types and the pairs with a partner in the class of an end go to the next bond of O, and no other test
+    /// occurs. In cad 15873, eight pairs get to the step 10, and the two calls of `another_symmetry_pair` give 0 each
+    /// time. Thus these branches stop:
     ///
-    /// - Two different class numbers, the p node test of the step 2 (0xa7a6cd), two different geometry types, and a
-    ///   partner in the identity class of A or of O.
-    /// - A type that is not a COINCIDENT after the step 5.
+    /// - Two different class numbers and the p node test of the step 2 (0xa7a6cd).
     /// - v167 equal to 0 (0xa7b76b): the rule can make a SYMMETRIC.
     /// - The radius test of the step 7.
     /// - An angular diamond that goes to the SYMMETRIC test of `LABEL_244` (0xa7afb0): `DCM2_sym_top_diamond` and the
@@ -166,28 +172,22 @@ impl<F: Application> System<F> {
             "the p node test of two d nodes with the bit 0x20 in DCM2_symmetry_diamonds (0xa7a6cd) comes with task B.4"
         );
         let (p, q) = (self.other_node(ha), self.other_node(ho));
-        assert!(
-            self.geometry(p).kind == self.geometry(q).kind,
-            "two partners of different types in DCM2_symmetry_diamonds (0xa79b1a) come with task B.4"
-        );
+        if self.geometry(p).kind != self.geometry(q).kind {
+            return DiamondStop::GeometryType;
+        }
         let (cp, cq) = (self.g_nodes[p].identity_class, self.g_nodes[q].identity_class);
         if cq > 0 && cq == cp {
             return DiamondStop::Identical;
         }
-        assert!(
-            !self.diamond_identical([a, o, p, q]),
-            "a partner in the identity class of an end in DCM2_symmetry_diamonds (0xa79b23) comes with task B.4"
-        );
+        if self.diamond_identical([a, o, p, q]) {
+            return DiamondStop::EndClass;
+        }
         if self.g_symmetric(p, q, axis) || self.self_symmetric(p, axis) || self.self_symmetric(q, axis) {
             return DiamondStop::Symmetric;
         }
         if !self.sym_diamond_fixed_test([a, o, p, q]) {
             return DiamondStop::FixedTest;
         }
-        assert!(
-            kind == ConstraintKind::COINCIDENT,
-            "the type {kind} after sym_diamond_fixed_test in DCM2_symmetry_diamonds (0xa79c82) comes with task B.4"
-        );
         let freedoms = i32::try_from(self.geometry(p).kind.freedoms()).expect("the freedoms of a type are less than 6");
         let left = i32::from(!self.equal_radius_classes(p, q)) + (freedoms - self.d_rows(da)) - 1;
         assert!(
@@ -202,7 +202,8 @@ impl<F: Application> System<F> {
              task B.4"
         );
         let mut concentric = None;
-        if let Some(cp) = self.concentric_point(p, false)
+        if kind == ConstraintKind::COINCIDENT
+            && let Some(cp) = self.concentric_point(p, false)
             && let Some(cq) = self.concentric_point(q, false)
             && !self.symmetric_with(cp, cq, axis)
         {
@@ -473,12 +474,20 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "a partner in the identity class of an end in DCM2_symmetry_diamonds")]
-    fn a_partner_in_the_class_of_an_end_stops_the_pair() {
+    fn a_partner_in_the_class_of_an_end_goes_to_the_next_pair() {
         let (mut s, g, d3, _) = mirror();
         // P in the class of O. `store_all_active` of an end does not push a bond to a node in the class of that end.
         s.g_nodes[g[3]].identity_class = s.g_nodes[g[1]].identity_class;
-        s.symmetry_diamond_rules(d3);
+        let stops = s.symmetry_diamond_rules(d3);
+        assert!(stops.contains(&DiamondStop::EndClass), "{stops:?}");
+    }
+
+    #[test]
+    fn partners_of_two_geometry_types_go_to_the_next_pair() {
+        let (mut s, g, d3, _) = mirror();
+        s.geometry_mut(g[4]).kind = crate::model::kinds::GeometryKind::LINE;
+        let stops = s.symmetry_diamond_rules(d3);
+        assert!(stops.contains(&DiamondStop::GeometryType), "{stops:?}");
     }
 
     #[test]
