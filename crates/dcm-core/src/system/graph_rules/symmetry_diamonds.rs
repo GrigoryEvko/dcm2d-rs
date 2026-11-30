@@ -354,7 +354,7 @@ impl<F: Application> System<F> {
     ///
     /// The measured path (`x2_comsol_mirror`, the four calls at the abort 2846): `a3` is `true`, and the only active
     /// bond of P goes to A. Thus the loop of the bonds of Q does not occur, and the result is null.
-    fn another_symmetry_pair(
+    pub(super) fn another_symmetry_pair(
         &self,
         a3: bool,
         p: Id<GNode>,
