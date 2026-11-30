@@ -49,7 +49,8 @@ impl<F: Application> System<F> {
     ///    with a circle end (the types 2 and 12) keeps its circle root ([`Self::lc_circle_root_changed`]). If the root
     ///    changes, the two ends get the flag +19600 ([`LastChance::circle_roots`]).
     /// 3. The auto-reset flag `fl_subdiag_member` on the members. A circle member with a passive bond of the type 6 to
-    ///    a point with the flag asks `circle_point_root_changed` (0x6704d0).
+    ///    a point with the flag asks `circle_point_root_changed` ([`Self::lc_circle_point_root_changed`]). The first
+    ///    `true` gives the flag +19600 to each g record, and stops the walk.
     /// 4. `activate_passive`, `set_minimized` (0xaa9230), and `DCM2_lc_equal_para_unlocker` (0x677710). The port
     ///    makes no `DCM2_equal_para` node, thus the unlocker has no p node.
     /// 5. With `lc_not_resolvable`, `passify_active` and the result 1. Else the object `DCM2_removed_components`
@@ -62,8 +63,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the circle root of step 3, and for the result 0 of the compute in a localised solving mode (the loop of the removed
-    /// components): task N.6, part b. Also where the compute and [`Self::lc_solved`] panic.
+    /// For the result 0 of the compute in a localised solving mode (the loop of the removed components): task N.6,
+    /// part b. Also where the compute and [`Self::lc_solved`] panic.
     pub(crate) fn lc_compute(
         &mut self,
         p: Id<Partition>,
@@ -98,7 +99,7 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        for &g in &lc.member_stack {
+        'members: for &g in &lc.member_stack {
             if !matches!(self.geometry(g).kind.0, 2 | 12) {
                 continue;
             }
@@ -106,17 +107,24 @@ impl<F: Application> System<F> {
                 let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
                 let other = self.bonds[pair].g_node;
                 let d = self.bonds[h].d_node;
-                // The flag `fl_subdiag_member` (`set_flag_on_gnodes(flag, 1, 1, 0)`) can also be on the fixed
-                // records, thus the test includes them, so that each possible case stops by name.
+                // The flag `fl_subdiag_member` (`set_flag_on_gnodes(flag, 1, 1, 0)`) is on the g records and on the
+                // fixed records (0xaaf760).
                 let flagged = lc.member_stack.contains(&other) || lc.sub.fixed.iter().any(|r| r.node == other);
                 let point_member = self.geometry(other).kind.0 == 0 && flagged;
-                if self.bonds[h].passive && self.bonds[pair].passive && self.d_nodes[d].kind.0 == TYPE_6 && point_member
+                if self.bonds[h].passive
+                    && self.bonds[pair].passive
+                    && self.d_nodes[d].kind.0 == TYPE_6
+                    && point_member
+                    && self.lc_circle_point_root_changed(g, other)
                 {
-                    not_ported(
-                        "DCM2_last_chance_subdiag::circle_point_root_changed (from 0x678a1b)",
-                        0x67_04d0,
-                        "N.6 (part b)",
-                    );
+                    // Decompiled lines 359 thru 384 of 0x678490: each g record from the record 0 gets the flag
+                    // +19600, and the walk of the members stops.
+                    for r in &lc.sub.g {
+                        if !lc.circle_roots.contains(&r.node) {
+                            lc.circle_roots.push(r.node);
+                        }
+                    }
+                    break 'members;
                 }
             }
         }
@@ -218,6 +226,39 @@ impl<F: Application> System<F> {
         data.set_root(roots[1], apply, 1);
         data.flags = (data.flags & !KEPT_BITS) | bits;
         circle_roots[1] != after
+    }
+
+    /// `DCM2_last_chance_subdiag::circle_point_root_changed(circle, point)` (0x6704d0): `true` if the point is on the
+    /// other side of the centre of the circle in the apply state 0. O(1).
+    ///
+    /// 1. v = p − c in the present apply state, with c the centre of the circle (slot 53 with `true`) and p the
+    ///    position of the point (slot 50 with `true`). If |v| is not more than L (the linear resolution, manager
+    ///    globals +88), the result is `false`.
+    /// 2. In the apply state 0 (`DCM2_apply_transforms(0, g2 globals, true)`, which writes the state back at its
+    ///    end): w = p − c again. If |w| is not more than L, the result is `false`.
+    /// 3. Else the result is −A > `normalise(v) % normalise(w)` (the scalar product), with A the angular resolution
+    ///    (+96). A NaN gives `false`.
+    ///
+    /// The reads of a point and of a circle record nothing (refer to `BondGeometry::value`).
+    pub(super) fn lc_circle_point_root_changed(&mut self, circle: Id<GNode>, point: Id<GNode>) -> bool {
+        let (linear, angular) = (self.globals.resolutions.linear, self.globals.resolutions.angular);
+        let offset = |s: &Self| {
+            let view = s.bond_globals().view;
+            let c = s.bond_geometry(circle).value(&view);
+            let p = s.bond_geometry(point).value(&view);
+            p - c
+        };
+        let v = offset(self);
+        if crate::branch::jbe(v.length(), linear) {
+            return false;
+        }
+        let state = std::mem::take(&mut self.globals.apply_state);
+        let w = offset(self);
+        self.globals.apply_state = state;
+        if crate::branch::jbe(w.length(), linear) {
+            return false;
+        }
+        -angular > v.normalised().dot(w.normalised())
     }
 
     /// `DCM2_last_chance_subdiag::activate_passive()` (0x66f030): for each d node of the stack +23888 from the top,

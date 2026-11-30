@@ -1553,10 +1553,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For an equal size (`DCM2_equal_size::enter_lc_subdiag`, 0x670ef0), which has its own slot 221 (read from the
-    /// vtable 0xe18f58 of the file), and for a two-point marker with no split child: task N.6 (part b). The symmetric
-    /// pair (0xe1f0d0), the ladder resolved set (0xe208a8), and the chain have their own slot 221 too, which the port
-    /// has.
+    /// For a two-point marker with no split child: task N.6 (part b). An equal size (the vtable 0xe18f58 of the
+    /// file, [`Self::lc_enter_equal_size`]), the symmetric pair (0xe1f0d0), the ladder resolved set (0xe208a8), and
+    /// the chain have their own slot 221 too, which the port has.
     pub(crate) fn enter_lc_subdiag(&mut self, g: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
         if let Some(sub) = self.g_nodes[g].subdiagram.as_deref() {
             // `DCM2_numerical_g_node::enter_lc_subdiag` (0x671200): slot 221 of the node of each g record of the
@@ -1598,11 +1597,11 @@ impl<F: Application> System<F> {
         if node.chain.is_some() {
             return self.lc_enter_chain(g, lc, seed);
         }
+        if node.equal_size.is_some() {
+            return self.lc_enter_equal_size(g, lc, seed);
+        }
         if lc.g_flagged(g) {
             return true;
-        }
-        if self.g_nodes[g].equal_size.is_some() {
-            not_ported("DCM2_equal_size::enter_lc_subdiag", 0x67_0ef0, "N.6 (part b)");
         }
         if !self.lc_ok(g) || self.unmovable(g) || self.lc_fixed(g) || self.lc_being_dragged(g) {
             return false;
@@ -1664,6 +1663,59 @@ impl<F: Application> System<F> {
             }
         }
         true
+    }
+
+    /// `DCM2_equal_size::enter_lc_subdiag(flag, stack, seed)` (slot 221, 0x670ef0) of the equal size `size`. O(h) in
+    /// the hes nodes, plus the slot 221 of two ends.
+    ///
+    /// The function has no test of the flag of `size`. With the ends g1 (the first bond, +120) and g2 (its pair, +64)
+    /// of the d node of a hes node:
+    ///
+    /// 1. An empty hes list (+528) gives `false`.
+    /// 2. With a defining hes node (`DCM2_equal_size::defining`, [`Self::equal_size_defining`]): slot 221 of g1 with
+    ///    the seed argument, then, if it gives `true`, slot 221 of g2 with no seed. Else `false`.
+    /// 3. Else the walk from the tail of the hes list to its head (the previous node +24 of each hes node). A hes
+    ///    node with a free end goes to the next one. An end is free if its status is not 12 or 13, it is not
+    ///    unmovable (slot 94), and it is not `lc_fixed`.
+    /// 4. With option 1038100 (`FX2D_BEHAVIOUR`): if no end is unmovable or `lc_fixed`, the result is slot 221 of g1
+    ///    and then of g2, with the seed argument, and the first `false` gives `false`. Else the next hes node.
+    /// 5. Without the option: if the two ends are unmovable or `lc_fixed`, the next hes node. Else slot 221 of g1, and
+    ///    if it gives `false`, slot 221 of g2, the two with the seed argument. The result is the last result.
+    /// 6. After the walk, the result is `false`.
+    fn lc_enter_equal_size(&mut self, size: Id<GNode>, lc: &mut LastChance, seed: bool) -> bool {
+        /// The key of option 1038100 (`FX2D_BEHAVIOUR`)
+        const X2D_BEHAVIOUR: i32 = 1_038_100;
+        /// The node statuses 12 and 13, with which an end of a hes node is not free
+        const NOT_FREE: [i32; 2] = [12, 13];
+        let hes = self.equal_size(size).hes.clone();
+        if hes.is_empty() {
+            return false;
+        }
+        let ends = |s: &Self, d: Id<DNode>| s.d_nodes[d].bonds.map(|h| s.bonds[h].g_node);
+        if let Some(d) = self.equal_size_defining(size) {
+            let [g1, g2] = ends(self, d);
+            return self.enter_lc_subdiag(g1, lc, seed) && self.enter_lc_subdiag(g2, lc, false);
+        }
+        let fixed = |s: &Self, g: Id<GNode>| s.unmovable(g) || s.lc_fixed(g);
+        let free = |s: &Self, g: Id<GNode>| !NOT_FREE.contains(&s.s_status(g)) && !fixed(s, g);
+        let x2d = self.globals.options.flag(X2D_BEHAVIOUR);
+        for &d in hes.iter().rev() {
+            let [g1, g2] = ends(self, d);
+            if free(self, g1) || free(self, g2) {
+                continue;
+            }
+            if x2d {
+                if fixed(self, g1) || fixed(self, g2) {
+                    continue;
+                }
+                return self.enter_lc_subdiag(g1, lc, seed) && self.enter_lc_subdiag(g2, lc, seed);
+            }
+            if fixed(self, g1) && fixed(self, g2) {
+                continue;
+            }
+            return self.enter_lc_subdiag(g1, lc, seed) || self.enter_lc_subdiag(g2, lc, seed);
+        }
+        false
     }
 
     /// `DCM2_chain_g_node::enter_lc_subdiag(flag, stack, seed)` (0x2d7250) of the chain `chain`. O(1) plus the slot
