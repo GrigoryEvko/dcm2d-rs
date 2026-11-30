@@ -31,10 +31,12 @@ use dcm_frustum::app::Application;
 
 use super::{LastChance, not_ported};
 use crate::model::arena::Id;
+use crate::model::kinds::ConstraintKind;
 use crate::model::list::nodes_of;
 use crate::numeric::subdiagram::VRecord;
 use crate::system::directed::DirectedClass;
 use crate::system::e_node::ENode;
+use crate::system::edit::status_slot;
 use crate::system::equal_distance::EqualLink;
 use crate::system::nodes::{Bond, DNode, GNode, RNode, RadiusBond, VNode};
 use crate::system::variable_solve::Cf;
@@ -87,6 +89,20 @@ impl LcStacks {
             v: lc.dimensions.iter().rev().copied().collect(),
             d: lc.renormalised.iter().rev().copied().collect(),
             fixed: lc.fixed.iter().rev().copied().collect(),
+        }
+    }
+
+    /// `DCM2_lc_sub_dependants::build_empty(g, v, d, fixed, g', v', d', fixed')` (0x673120): the new stacks for
+    /// `process` with no filter. Each item of the g stack and then of the fixed stack, from the top, goes onto the
+    /// related new stack, then each item of the v stack and of the d stack, from the top. Thus each new stack is the
+    /// reversed copy of its input stack. The stack of the sub-dependants does not change. O(n) in the items.
+    #[must_use]
+    pub fn build_empty(&self) -> Self {
+        Self {
+            g: self.g.iter().rev().copied().collect(),
+            v: self.v.iter().rev().copied().collect(),
+            d: self.d.iter().rev().copied().collect(),
+            fixed: self.fixed.iter().rev().copied().collect(),
         }
     }
 }
@@ -1134,8 +1150,13 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the computing object type 3 on a star, and for the types 6 and 11: task N.6, part b. A d node that defines
-    /// its equal size and is an internal equal dimension gives the inverse of the byte +32 (pruned) of its handler.
+    /// For the computing object type 3 on a star: task N.6, part b. Also where the type 6
+    /// ([`Self::lc_double_passive_symmetric_pair`]) panics.
+    ///
+    /// The type 6 (a symmetric pair) on one end goes to [`Self::lc_double_passive_symmetric_pair`]. Else the type 11
+    /// on one end gives `true` if the d node has no bit 0 of +296 and its status is not 14. No class of the port gives
+    /// the type 11. A d node that defines its equal size and is an internal equal dimension gives the inverse of the
+    /// byte +32 (pruned) of its handler.
     pub(super) fn lc_double_passive_allowed(&self, h: Id<Bond>, strict: bool) -> bool {
         let d = self.bonds[h].d_node;
         let pair = self.bonds[h].pair.expect("a bond of a d node has the other bond (+64)");
@@ -1162,12 +1183,13 @@ impl<F: Application> System<F> {
         if t1 == 5 || t2 == 5 {
             return !strict;
         }
-        if t1 == 6 || t2 == 6 || t1 == 11 || t2 == 11 {
-            not_ported(
-                "double_passive_allowed of the computing object types 6 and 11",
-                0x67_52c0,
-                "N.6 (part b)",
-            );
+        if t1 == 6 || t2 == 6 {
+            return self.lc_double_passive_symmetric_pair(h, this, other);
+        }
+        if t1 == 11 || t2 == 11 {
+            // `DCM2_s_node::status` (0x9d6f90) of the d node in the present state.
+            let status = self.d_nodes[d].s_status[status_slot(self.globals.apply_state.0)];
+            return self.d_nodes[d].flags & D_BIT_0 == 0 && status != 14;
         }
         if self.lc_defining_equal_size(d)
             && let Some(EqualLink::Handler { pruned, .. }) = self.d_nodes[d].equal
@@ -1176,6 +1198,47 @@ impl<F: Application> System<F> {
             return !pruned;
         }
         false
+    }
+
+    /// The computing object type 6 (a symmetric pair) of `double_passive_allowed` (0x6752c0, decompiled lines 52 thru
+    /// 77) for the bond `h` from `this` to `other`. O(1).
+    ///
+    /// 1. The pair of each end: slot 121 (`my_symmetric_pair`) of its computing object (+304). Slot 121 gives the
+    ///    node itself for a `DCM2_symmetric_pair` (0xae4d60), and null for each other class (the base). An end with
+    ///    no computing object gives null with no call.
+    /// 2. With no computing object on the two ends, the d node must be an `EQUAL_RADIUS` (12), else the original
+    ///    stops (`BUG`), and the result is `true`.
+    /// 3. The same pair on the two ends and an `EQUAL_RADIUS` d node give `true`.
+    /// 4. Else the pair of `this`, or the pair of `other` if that one is null, decides: if `h` is its first support
+    ///    (the array +528), the result is the byte +561 of the pair (`line_three`), and else `false`.
+    ///
+    /// # Panics
+    ///
+    /// For the `BUG` of step 2, and for a null pair in step 4 (the original reads the null pointer).
+    fn lc_double_passive_symmetric_pair(&self, h: Id<Bond>, this: Id<GNode>, other: Id<GNode>) -> bool {
+        let equal_radius = self.d_nodes[self.bonds[h].d_node].kind == ConstraintKind::EQUAL_RADIUS;
+        let (o1, o2) = (
+            self.g_nodes[this].computing_object,
+            self.g_nodes[other].computing_object,
+        );
+        if o1.is_none() && o2.is_none() {
+            assert!(
+                equal_radius,
+                "double_passive_allowed (0x6752c0) stops (BUG) for two ends with no computing object and a d node \
+                 that is not an EQUAL_RADIUS"
+            );
+            return true;
+        }
+        let pair_of = |object: Option<Id<GNode>>| object.filter(|&o| self.g_nodes[o].symmetric_pair.is_some());
+        let (p1, p2) = (pair_of(o1), pair_of(o2));
+        if p1 == p2 && equal_radius {
+            return true;
+        }
+        let pair = p1
+            .or(p2)
+            .expect("double_passive_allowed (0x6752c0) reads the supports (+528) of a null symmetric pair");
+        let data = self.pair_data(pair);
+        data.supports.first() == Some(&h) && data.line_three
     }
 
     /// `DCM2_v_node::defining_equal_size()` (0xb864e0): `true` if the d node has an equal size (slot 77) and its hes

@@ -835,8 +835,9 @@ impl<F: Application> System<F> {
     ///    and the computing object (+304) becomes null. The other objects of that function have no state in the port.
     /// 6. `set_undo_for_dynamic(true)` on the unknown list and on the dimension list
     ///    ([`Self::set_lists_undo_for_dynamic`]). The two heaps with their hash tables, the artificially fixed object,
-    ///    the g2 object at +72, `initialise_step_handlers(false)`, the byte +2537, and the dword +2528 have no state
-    ///    in the port. The resolve stage makes its own heaps.
+    ///    the g2 object at +72, and the dword +2528 have no state in the port. The resolve stage makes its own heaps.
+    ///    `initialise_step_handlers(false)` (decompiled line 209) removes the two step handlers, and the byte +2537
+    ///    becomes 0: the port does these two steps before step 3.
     ///
     /// Thus the removal of a split child occurs in the order of the original: the CONCENTRIC of the split goes in
     /// step 2, the moved bonds go back in step 3, and the child goes in step 5 with an empty bond list.
@@ -853,6 +854,8 @@ impl<F: Application> System<F> {
         self.erase_system_radii(p);
         // Slot 21 (`DCM2_soft_reference::erase`, 0x980970) of each node of the soft reference list (+216).
         self.partitions[p].soft_references.clear();
+        // `initialise_step_handlers(false)` (the decompiled line 209): the two step handlers go.
+        self.initialise_step_handlers(p, false);
         // The byte +2537 of `apply_move_transforms` (the decompiled line 210).
         self.partitions[p].move_transforms_applied = false;
         for d in nodes_of(&self.d_nodes, &self.d_lists, self.partitions[p].dimensions) {
@@ -1328,6 +1331,21 @@ mod tests {
         }
         s.app.take_log();
         s
+    }
+
+    /// `clean_up_nodes` (0x640850) calls `initialise_step_handlers(false)`: the two step handlers go, and the byte
+    /// +2537 becomes 0.
+    #[test]
+    fn clean_up_nodes_removes_the_step_handlers() {
+        let mut s = system(&[(1, Shape::Point([0.0, 0.0]))]);
+        let p = s.main;
+        assert!(s.initialise_step_handlers(p, true));
+        assert!(s.partitions[p].distance_handler.is_some());
+        s.partitions[p].move_transforms_applied = true;
+        s.clean_up_nodes(p);
+        assert!(s.partitions[p].distance_handler.is_none());
+        assert!(s.partitions[p].angle_handler.is_none());
+        assert!(!s.partitions[p].move_transforms_applied);
     }
 
     /// The counters of the global data in the sequence of their offsets, with the offset of each.

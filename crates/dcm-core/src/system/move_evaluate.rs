@@ -228,12 +228,21 @@ impl<F: Application> System<F> {
     /// clear), and `g` gets the bit 26 of +488. Then each split child (`DCM2_g_node::child`), with the same steps. O(c)
     /// in the split children.
     pub fn set_move_transform(&mut self, g: Id<GNode>, t: &Transform2d) {
-        let k = self.globals.apply_state.slot();
-        self.geometry_mut(g).slots.slots[k] = *t;
-        self.g_nodes[g].flags |= G_MOVE_TRANSFORM;
+        self.set_move_transform_flagged(g, t, None);
+    }
+
+    /// `DCM2_g_node::set_move_transform(T, flagged)` (0x5f4280): the steps of [`Self::set_move_transform`], but with a
+    /// flag object `flagged` only a node with its flag gets T and the bit 26. The walk goes to all the split children
+    /// also through a node with no flag. O(c·f) in the split children and the flagged nodes.
+    pub fn set_move_transform_flagged(&mut self, g: Id<GNode>, t: &Transform2d, flagged: Option<&[Id<GNode>]>) {
+        if flagged.is_none_or(|f| f.contains(&g)) {
+            let k = self.globals.apply_state.slot();
+            self.geometry_mut(g).slots.slots[k] = *t;
+            self.g_nodes[g].flags |= G_MOVE_TRANSFORM;
+        }
         let children = self.split_nodes.children.get(&g).cloned().unwrap_or_default();
         for child in children {
-            self.set_move_transform(child, t);
+            self.set_move_transform_flagged(child, t, flagged);
         }
     }
 
@@ -686,6 +695,20 @@ impl<F: Application> System<F> {
     /// For a shape change or a moved spline or conic (task B.3), and for the stops of `stack_dependent_parametrics`
     /// and `apply_shape_change`.
     pub fn apply_move_transforms(&mut self, p: Id<Partition>) -> bool {
+        self.apply_move_transforms_flagged(p, None)
+    }
+
+    /// `DCM2_idimension_system::apply_move_transforms(flagged)` (0x701400). With `None`, this is
+    /// [`Self::apply_move_transforms`]. With a flag object, only the entries of the model changes whose node has the
+    /// flag go on, and each `set_move_transform` gets the flag object ([`Self::set_move_transform_flagged`]): a node
+    /// with no flag (a line partner, a pattern node, or a split child) gets no transform. The stack of the dependent
+    /// parametrics, the regenerates, the dynamic roots, and the byte +2537 do not read the flag. O(n·m) in the moves
+    /// and the circular pattern nodes, times the flagged nodes.
+    ///
+    /// # Panics
+    ///
+    /// Where [`Self::apply_move_transforms`] panics, for a flagged entry.
+    pub fn apply_move_transforms_flagged(&mut self, p: Id<Partition>, flagged: Option<&[Id<GNode>]>) -> bool {
         if !matches!(self.partitions[p].last_command, 4 | 7) {
             return false;
         }
@@ -704,11 +727,14 @@ impl<F: Application> System<F> {
         // v61: the stack of the regenerates.
         let mut regenerates = Vec::new();
         for (i, &g) in changes.nodes.iter().enumerate() {
+            if flagged.is_some_and(|f| !f.contains(&g)) {
+                continue;
+            }
             let t = changes.transforms[i];
             if changes.flags[i] == SHAPE_CHANGE {
                 not_ported("the shape change of apply_move_transforms", 0x70_1400, "B.3");
             }
-            self.set_move_transform(g, &t);
+            self.set_move_transform_flagged(g, &t, flagged);
             self.stack_dependent_parametrics(g, &mut regenerates);
             let kind = self.geometry(g).kind.0;
             if matches!(kind, 5 | 6) {
@@ -726,7 +752,7 @@ impl<F: Application> System<F> {
                     }
                     let partner = self.other_node(h);
                     if self.angle_only(partner) {
-                        self.set_move_transform(partner, &t);
+                        self.set_move_transform_flagged(partner, &t, flagged);
                     }
                 }
             }
@@ -735,7 +761,7 @@ impl<F: Application> System<F> {
                     let mut moved = t;
                     moved.offset_1 = 0.0;
                     moved.offset_2 = 0.0;
-                    self.set_move_transform(x, &moved);
+                    self.set_move_transform_flagged(x, &moved, flagged);
                 }
             }
         }
