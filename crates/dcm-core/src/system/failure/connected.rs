@@ -28,8 +28,13 @@
 //! An r node has no variable (+128), and a d node has no equal size (+288). Slot 82 of a plain d node
 //! (`prune_angle_component`, 0x3fe240) and slot 159 of a plain r node (`renormalise_r_node`, 0x287ae0) give 0. The
 //! split data (+112) of a node gives its split children and its split parent ([`crate::system::split_off::SplitNodes`]).
-//! Thus the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a set or a different
-//! node that is not a geometry) stops the port.
+//! Thus the walk of the port has only the steps above. A g node with a type bit of 0xA703800 (a node that is not a
+//! geometry) goes through the same steps if its class has the base slots of the walk: the pattern, midpoint, and
+//! symmetry stars, the linear pattern node, the chain, and the variable g node. A resolved set and an equal size have
+//! their own slot 36. The other nodes that are not a geometry stop the port.
+//!
+//! A numeric node (`DCM2_numerical_g_node`) has its own slots 72, 73, and 74. The module `numerical` holds them. Slots
+//! 72 and 73 give the call to a member, thus the walks start at a member.
 //!
 //! # The sequence of the visits
 //!
@@ -208,7 +213,8 @@ impl<F: Application> System<F> {
     /// that is not the identity (task B.5).
     ///
     /// Slot 72 of a resolved set (0x911690) calls this function on the member of its first support
-    /// ([`Self::set_first_member`]).
+    /// ([`Self::set_first_member`]). Slot 72 of a numeric node (0x35d940) calls it on the first member that is not an
+    /// equal size (`numerical_first_member`).
     pub fn not_changed(
         &mut self,
         g: Id<GNode>,
@@ -217,6 +223,13 @@ impl<F: Application> System<F> {
         a3: bool,
         flag: Option<&mut FlaggedNodes>,
     ) {
+        if let Some(member) = self.numerical_first_member(g) {
+            // `DCM2_numerical_g_node::not_changed` (slot 72, 0x35d940): slot 72 of the member with the same arguments.
+            if let Some(member) = member {
+                self.not_changed(member, a1, other, a3, flag);
+            }
+            return;
+        }
         if let Some(targets) = self.marker_targets(g) {
             let mut flag = flag;
             for x in targets {
@@ -268,8 +281,16 @@ impl<F: Application> System<F> {
     /// the identity, and for the identity of the types 8 and 9 (task B.5).
     ///
     /// Slot 73 of a resolved set (0x9116c0) calls this function on the member of its first support
-    /// ([`Self::set_first_member`]).
+    /// ([`Self::set_first_member`]). Slot 73 of a numeric node (0x35d8a0) calls it on the first member that is not an
+    /// equal size (`numerical_first_member`).
     pub fn reset_not_changed_transforms(&mut self, g: Id<GNode>, flag: &FlaggedNodes) {
+        if let Some(member) = self.numerical_first_member(g) {
+            // `DCM2_numerical_g_node::reset_not_changed_transforms` (slot 73, 0x35d8a0): slot 73 of the member.
+            if let Some(member) = member {
+                self.reset_not_changed_transforms(member, flag);
+            }
+            return;
+        }
         if let Some(targets) = self.marker_targets(g) {
             for x in targets {
                 self.reset_not_changed_transforms(x, flag);
@@ -306,8 +327,13 @@ impl<F: Application> System<F> {
     /// For a node that is not a geometry, or a d node in a set (task B.5). For the partner of one active bond, the
     /// panics of [`Self::set_not_consistent`].
     ///
-    /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40).
+    /// Slot 74 of a resolved set is [`Self::set_not_consistent_supports`] (0x911c40). Slot 74 of a numeric node is
+    /// `numerical_not_consistent` (0x35dde0).
     pub fn not_consistent(&mut self, g: Id<GNode>, s: i32) {
+        if self.g_nodes[g].subdiagram.is_some() {
+            self.numerical_not_consistent(g, s);
+            return;
+        }
         if let Some(m) = self.split_nodes.markers.get(&g) {
             // `DCM2_two_point_marker::not_consistent` (0x9b1070): R2, or its partner R1 if R2 is not `defining`
             // (slot 164, the byte +320).
@@ -742,8 +768,9 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For a node with a type bit of 0xA703800 that is not a resolved set (task B.5): the port has no node data of a
-    /// set and no set list.
+    /// For a node with a type bit of 0xA703800 that is not a resolved set, an equal size, or a node of
+    /// [`Self::plain_walk_node`] or [`Self::is_variable_g`] (task B.5): the port has no node data of such a node and
+    /// no set list.
     fn g_all_connected(&mut self, g: Id<GNode>, caller: Option<Caller>, walk: &mut Walk<'_>, next: &mut NextNodes) {
         if walk.marked.contains(&g) {
             return;
@@ -1051,22 +1078,36 @@ impl<F: Application> System<F> {
     }
 
     /// `true` for a node that is not a geometry, but whose walk has only the steps of a plain node: a
-    /// `DCM2_pattern_star` (type 15) and a `DCM2_linear_pattern_node` (type 16). O(1).
+    /// `DCM2_pattern_star`, a `DCM2_midpt_star`, and a `DCM2_symmetry_star` (type 15), and a
+    /// `DCM2_linear_pattern_node` (type 16). O(1).
     ///
-    /// Measured with `gdb` in the generated seed 3343 (`jiggle_unresolved_list`, `transform_unresolved`): the two
-    /// classes use `DCM2_g_node_data::all_connected` (0x5df9b0). Their computing object (+304), offset list (+192), and
-    /// list +344 are null, and the slots 48 and 59 are the base functions. The linear pattern node has one radius
-    /// bond (+176), the value of the pattern. `transform_geometry` (0x591660) does not transform a geometry with a
-    /// type bit of 0xA703800, thus `g_hit` writes nothing into the two nodes.
+    /// Measured with `gdb` in the generated seed 3343 (`jiggle_unresolved_list`, `transform_unresolved`): the pattern
+    /// star and the linear pattern node use `DCM2_g_node_data::all_connected` (0x5df9b0). Their computing object
+    /// (+304), offset list (+192), and list +344 are null, and the slots 48 and 59 are the base functions. The linear
+    /// pattern node has one radius bond (+176), the value of the pattern. `transform_geometry` (0x591660) does not
+    /// transform a geometry with a type bit of 0xA703800, thus `g_hit` writes nothing into the nodes.
+    ///
+    /// The midpoint star and the symmetry star have the base slots 36, 48, 59, 69, 70, 94, 241, and 310 (measured in
+    /// the relocations of the vtables 0xdd8da0 and 0xe1e4d8). Their star d nodes have the base slots 36, 30, 82, 164,
+    /// and 262. Measured with `gdb` in the generated CAD seed 11360: the walk of `not_changed` visits the midpoint
+    /// star with a `DCM2_g_node_data`, and the star gives the partners of its two bonds, in the sequence of its bond
+    /// list. The other stars (`DCM2_patt2d_star` and `DCM2_equal_relative_transform_star`) are not measured and stop
+    /// the walk.
+    ///
+    /// A `DCM2_chain_g_node` (vtable 0xda3ed8) also has the base slots of the walk. Measured with `gdb` in the
+    /// generated COMSOL seed 11955 (step 407): `set_uncomputed_statuses` of a chain gives a walk of `not_changed` and a
+    /// walk of `reset_not_changed_transforms` from the chain. Each walk visits the chain with a `DCM2_g_node_data`
+    /// and gives no next node.
     fn plain_walk_node(&self, g: Id<GNode>) -> bool {
+        use crate::system::star::StarKind;
         let node = &self.g_nodes[g];
         match self.geometry(g).kind {
             GeometryKind::STAR_NODE => node
                 .star
                 .as_ref()
-                .is_some_and(|s| s.kind == crate::system::star::StarKind::Pattern),
+                .is_some_and(|s| matches!(s.kind, StarKind::Pattern | StarKind::Midpoint | StarKind::Symmetry)),
             GeometryKind::LINEAR_PATTERN => node.pattern.is_some(),
-            _ => false,
+            _ => node.chain.is_some(),
         }
     }
 

@@ -25,6 +25,7 @@ use crate::model::arena::Id;
 use crate::model::list::nodes_of;
 
 mod connected;
+mod numerical;
 pub(crate) mod rig;
 
 pub use connected::SeekFixed;
@@ -115,18 +116,40 @@ impl<F: Application> System<F> {
     /// After each partner, the original tests `DCM2_d_node::an_internal_equal_distance`: the type 0 with a helper
     /// object at d node +288. The port has no helper object, thus that test is always `false`.
     ///
-    /// # Panics
+    /// Slot 217 of a resolved set is `DCM2_resolved_set::stack_computed_supports` (0x5f08f0). The set gets the local
+    /// flag. Then, for each support h of the array +528 (the count +536), from the index 0: let p be the g node of
+    /// the pair (+64) of h, that is the end of the support that is not a member. If p has no flag, h goes on the bond
+    /// stack, and slot 218 of p (the base 0x5f02e0) runs with the set as the caller and a5 = 0. A result `false`
+    /// stops the function with the result `false`. The caller argument of slot 217 is null in its only call (slot
+    /// 70, `set_not_consistent(16)`), thus the original compares p with null.
     ///
-    /// For a resolved set: its slot 217 (`DCM2_resolved_set::stack_computed_supports`, 0x5f08f0) comes with task B.5.
+    /// Slot 217 of a ladder resolved set, of a symmetric pair, of a chain, and of a star is the base function
+    /// (measured in the relocations of their vtables).
+    ///
+    /// Measured with `gdb` in the generated COMSOL seed 1705: the first call of slot 217 of a resolved set gives
+    /// `true`. From the top, the supports have the application pointers 0xdc00030 and 0xdc00150, and the bonds are on
+    /// the nodes 0xdc00070 and 0xdc000c0, as in the port.
     #[must_use]
     pub fn stack_computed_supports(&self, g: Id<GNode>) -> Option<ComputedSupports> {
-        assert!(
-            self.g_nodes[g].set.is_none(),
-            "DCM2_resolved_set::stack_computed_supports (0x5f08f0) comes with task B.5"
-        );
         let mut flagged = FlaggedNodes::new();
         let (mut supports, mut bonds) = (Vec::new(), Vec::new());
-        if !self.stack_computed_supports_from(g, None, &mut flagged, true, &mut supports, &mut bonds) {
+        let complete = if let Some(set) = self.g_nodes[g].set.as_ref() {
+            flagged.insert(g);
+            set.supports.iter().all(|&h| {
+                let pair = self.bonds[h]
+                    .pair
+                    .expect("a support of a resolved set has the other bond of its d node (+64)");
+                let p = self.bonds[pair].g_node;
+                if flagged.contains(&p) {
+                    return true;
+                }
+                bonds.push(h);
+                self.stack_computed_supports_from(p, Some(g), &mut flagged, false, &mut supports, &mut bonds)
+            })
+        } else {
+            self.stack_computed_supports_from(g, None, &mut flagged, true, &mut supports, &mut bonds)
+        };
+        if !complete {
             return None;
         }
         supports.reverse();
@@ -205,7 +228,8 @@ impl<F: Application> System<F> {
     /// `DCM2_g_node::set_not_consistent(s)` (slot 70, 0x9303a0). The result is the status v that the function
     /// writes. O(n + b) for `s` = 16, else O(r) in the radius bonds.
     ///
-    /// 1. For `s` = 16, v comes from the supports (`not_consistent_kind`: 6, 7, or 8). Else v = `s`.
+    /// 1. For `s` = 16, v comes from the supports (`not_consistent_kind`: 6, 7, or 8). Else v = `s`. Slot 124
+    ///    (`numerical_g_node`) comes first: for a numeric node it is not null, and v is 8.
     /// 2. Slot 30 (`set_worse_status(v)`) on the node.
     /// 3. Slot 30 on the r node of each of the first n radius bonds (+176), with n the active count (+16).
     /// 4. Slot 70 on the set of each split child (`child`, 0x9b2ea0, and `my_set`). The split data (+112) of a node of
@@ -221,7 +245,12 @@ impl<F: Application> System<F> {
             return self.set_set_not_consistent(g, s);
         }
         let v = if s == FIND_STATUS {
-            self.not_consistent_kind(g)
+            // Slot 124 (`numerical_g_node`) of a numeric node (0x3611b0) gives the node, thus the status is 8.
+            if self.g_nodes[g].subdiagram.is_some() {
+                NOT_CONSISTENT_UNKNOWN
+            } else {
+                self.not_consistent_kind(g)
+            }
         } else {
             s
         };
