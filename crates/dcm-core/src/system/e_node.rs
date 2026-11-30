@@ -11,6 +11,7 @@ use dcm_types::AppPtr;
 use crate::model::arena::Id;
 use crate::model::list::{Linked, Links, move_to_list};
 use crate::system::nodes::{DNode, GNode, VNode};
+use crate::system::variable_solve::Cf;
 use crate::system::{Partition, System};
 
 /// The `DCM_e_type` of an equation (the equation object +16).
@@ -144,8 +145,8 @@ impl<F: Application> System<F> {
     /// The cf list (+344) of `g`: each cf node from the head, with its owner (+56) and its passive state (+52).
     /// O(t) in the cf nodes of a variable, and O(e·t) in the e nodes and their terms for a geometry.
     ///
-    /// - A public variable: the e nodes of its terms, the newest first (`add_reference` puts the new cf node at the
-    ///   head), and then the d node of a dimension variable (its constructor makes that cf node first).
+    /// - A public variable: the list of [`Self::public_cf_list`]. `add_reference` puts the new cf node at the head,
+    ///   `activate` moves a cf node to the head, and `passify` moves it to the tail.
     /// - The variable of a chain: its d node. The port keeps no passive state of that cf node, and the chain resolve
     ///   makes no cf node passive. Thus the cf node is active.
     /// - A geometry: one cf node (`DCM2_gcf_node`) for each freedom of each g node term of a non-linear equation. The
@@ -158,26 +159,18 @@ impl<F: Application> System<F> {
     pub(crate) fn cf_list(&self, g: Id<GNode>) -> Vec<(CfOwner, bool)> {
         let node = &self.g_nodes[g];
         if let Some(public) = node.public_variable.as_ref() {
-            let mut list: Vec<(CfOwner, bool)> = public
-                .equations
-                .iter()
-                .map(|&e| {
-                    let passive = self.e_nodes[e]
-                        .terms
-                        .iter()
-                        .find(|t| t.variable == g)
-                        .is_some_and(|t| t.passive);
-                    (CfOwner::E(e), passive)
+            assert!(
+                !matches!(public.dimension, Some(VNode::R(_))),
+                "the cf node of the variable of an r node in all_connected (0x5df9b0) comes with task B.2"
+            );
+            return self
+                .public_cf_list(g)
+                .into_iter()
+                .map(|(cf, passive)| match cf {
+                    Cf::Equation(e) => (CfOwner::E(e), passive),
+                    Cf::Dimension(d) => (CfOwner::D(d), passive),
                 })
                 .collect();
-            match public.dimension {
-                Some(VNode::D(d)) => list.push((CfOwner::D(d), public.dimension_passive)),
-                Some(VNode::R(_)) => {
-                    panic!("the cf node of the variable of an r node in all_connected (0x5df9b0) comes with task B.2")
-                }
-                None => {}
-            }
-            return list;
         }
         if let Some(chain) = node.variable.as_ref() {
             return vec![(CfOwner::D(chain.d_node), false)];
