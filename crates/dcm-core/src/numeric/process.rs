@@ -99,7 +99,8 @@ pub struct MatrixRow {
     pub singular: Option<SingularTangentRow>,
     /// The star (+72) of a `DCM2_star_row`, or `None` for the other rows: a pattern star for a `DCM2_pattern_row`
     /// (vtable 0xdea2e0), a symmetry star for a `DCM2_symmetry_row` (vtable 0xdea020). The row has no d node of its own
-    /// (slot 656 gives null). `d` and `v` give the first star d node (+528 of the star) and its v record.
+    /// (slot 656 gives null). `d` gives the first star d node (+528 of the star), and `v` its v record. If +528 has no
+    /// v record, `v` gives the first record of +536 and +544 (refer to `System::make_star_row`).
     pub pattern: Option<Id<GNode>>,
     /// The fields of a `DCM2_parametric_row` (vtable 0xdeb0a0), or `None` for the other rows. `d` is the d node of
     /// the row (slot 656 is the `my_dnode` of a dimension row).
@@ -133,6 +134,30 @@ impl MatrixRow {
         Self {
             v: index,
             d: v.node,
+            numbers,
+            pp_on_l: None,
+            singular: None,
+            pattern: None,
+            parametric: None,
+            occ: false,
+        }
+    }
+
+    /// `DCM2_matrix_row::DCM2_matrix_row(null, first, list, flags, k)` (0x6da2b0) with no v record: the k rows get
+    /// the numbers `first` to `first + k − 1`, and no record gets `set_nrows`. `index` and `node` give the fields `v`
+    /// and `d` of the port. O(k).
+    #[must_use]
+    pub fn without_record(index: usize, node: VNode, k: usize, first: i32) -> Self {
+        let mut next = first;
+        let numbers = (0..k)
+            .map(|_| {
+                next += 1;
+                next - 1
+            })
+            .collect();
+        Self {
+            v: index,
+            d: node,
             numbers,
             pp_on_l: None,
             singular: None,
