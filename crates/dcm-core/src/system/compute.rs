@@ -1420,12 +1420,9 @@ impl<F: Application> System<F> {
                         "B.3",
                     );
                 }
-                // The original gives 0 (0x561dd7). No scenario reaches this branch.
-                not_ported(
-                    "a failed variable circle compute in DCM2_g_g_g_compute",
-                    0x56_1dd7,
-                    "G.7",
-                );
+                // 0x561dd7: the original gives 0 and does not move the circle. Measured in the CAD seed 11836: the
+                // status 0 of `DCM2_t_c_pl` (a v32 that is not a valid radius).
+                return TStatus::Failed;
             }
             self.gm_transform(n, &t);
             return r;
