@@ -15,8 +15,8 @@ use d3u::maths;
 use super::bond::{BondData, RADIUS_TYPE_BITS};
 use super::circle_centre::valid_radius;
 use super::circle_centre::{t_c_cp_1d, then_offset_1};
-use super::circle_three::current_signed_distance;
-use super::dispatch::{GeometrySolver, SolverGeometry};
+use super::circle_three::{current_signed_distance, r_c_ppp, r_cp_pp_l, t_cp_pp_l};
+use super::dispatch::{FrustumQuestion, GeometrySolver, SolverGeometry};
 use super::geometry::{BondGeometry, ViewContext};
 use super::points_lines::two_bonds::{r_2d, t_2d};
 use super::points_lines::{r_p_l, r_p_p, t_p_l, t_p_p};
@@ -31,6 +31,38 @@ use crate::model::transform::Transform2d;
 use crate::model::view::ApplyState;
 use crate::resolve::s_index::{SIndex, SIndexCase};
 use crate::system::dynamic_root::{LOOP_PARAMETRIC_REVERSAL, adjust_roots_for_swapped_centres, dimension_root_changed};
+
+/// The root function that `circle_inverted` (0x590030) calls with the moved copies of the bonds.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum InversionRoot {
+    /// `DCM2_r_c_ppp` (0x2eeec0), after `DCM2_t_c_ppp`
+    CPpp,
+    /// `DCM2_r_cp_pp_l` (0x2e64c0), after `DCM2_t_cp_pp_l`
+    CpPpL,
+}
+
+/// The three bonds 0, 1, and 2 of `bonds` in the sequence `order`, for mutable access. O(1).
+///
+/// # Panics
+///
+/// If `bonds` has less than three bonds, or if `order` is not a sequence of 0, 1, and 2.
+fn three_bonds<'b, 'a>(
+    bonds: &'b mut [BondData<'a>],
+    order: [usize; 3],
+) -> (&'b mut BondData<'a>, &'b mut BondData<'a>, &'b mut BondData<'a>) {
+    let [b0, b1, b2, ..] = bonds else {
+        panic!("a construction of three bonds needs three bonds in the solver");
+    };
+    match order {
+        [0, 1, 2] => (b0, b1, b2),
+        [0, 2, 1] => (b0, b2, b1),
+        [1, 0, 2] => (b1, b0, b2),
+        [1, 2, 0] => (b1, b2, b0),
+        [2, 0, 1] => (b2, b0, b1),
+        [2, 1, 0] => (b2, b1, b0),
+        _ => panic!("the sequence {order:?} of three bonds is not a sequence of 0, 1, and 2"),
+    }
+}
 
 /// Panic for a function of the non-rigid s index that this port does not have yet.
 fn not_ported(function: &str, address: u32, task: &str) -> ! {
@@ -640,7 +672,7 @@ fn t_c_ll(a1: &BondData, a2: &BondData, t: &mut Transform2d) -> TStatus {
 ///
 /// As [`dm_signed_distance`], [`valid_radius`], [`t_2d`], and [`then_offset_1`].
 #[allow(clippy::too_many_lines)]
-fn t_c_pp(a1: &mut BondData, a2: &mut BondData, root: i32, negative: bool, t: &mut Transform2d) -> TStatus {
+pub(crate) fn t_c_pp(a1: &mut BondData, a2: &mut BondData, root: i32, negative: bool, t: &mut Transform2d) -> TStatus {
     let linear = a1.globals.linear;
     let accuracy = a1.globals.accuracy;
     let view = *a1.view();
@@ -1127,8 +1159,10 @@ impl GeometrySolver<'_> {
     ///    byte +88 clear gives the status 0. Else it adds 1024 for b0, 256 for b1, and 64 for b2.
     /// 3. The rows with one bond to the centre or none go to the `DCM2_t_c_*` and `DCM2_t_cp_*` constructions of the
     ///    table at 0x5902a0 (each with the bonds in its sequence and the root +1644). After `DCM2_t_c_ppp` (the row 0)
-    ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040), `circle_inverted` with the root function can set T to the
-    ///    identity and give 0.
+    ///    and `DCM2_t_cp_pp_l` (the rows 65, 260, and 1040, [`t_cp_pp_l`]), `circle_inverted` with the root function
+    ///    can set T to the identity and give 0 ([`Self::circle_inverted`]). The port has `DCM2_t_cp_pp_p` and
+    ///    `DCM2_t_cp_pp_l`. A construction that asks the frustum gives 0 and the question
+    ///    ([`FrustumAnswers`](super::dispatch::FrustumAnswers)).
     /// 4. Two bonds to the centre (the rows 320, 1088, and 1280 plus the bits of 0x330033): `compute_from_two_rigid` of
     ///    the two bonds to the centre ([`GeometrySolver::compute_from_two_rigid`]). After a success, T moves a copy of
     ///    the geometry of the solver (+1672). A copy of the third bond gets it (`load_geom`), and the result is
@@ -1138,8 +1172,8 @@ impl GeometrySolver<'_> {
     ///
     /// # Panics
     ///
-    /// For the constructions of step 3 (task G.7), for a solver with no geometry in step 4, and as the functions of
-    /// step 4.
+    /// For the other constructions of step 3 (task G.7), for a solver with no geometry in step 4, and as the functions
+    /// of steps 3 and 4.
     pub fn variable_circle_compute_from_three(&mut self, t: &mut Transform2d) -> TStatus {
         for b in &mut self.bonds[..3] {
             b.convert_from_midpoint();
@@ -1169,6 +1203,9 @@ impl GeometrySolver<'_> {
                 64 => return t_cp_pp_p(&b[0], &b[1], &b[2], root, t),
                 256 => return t_cp_pp_p(&b[0], &b[2], &b[1], root, t),
                 1024 => return t_cp_pp_p(&b[1], &b[2], &b[0], root, t),
+                65 => return self.cp_pp_l(t, [0, 1, 2]),
+                260 => return self.cp_pp_l(t, [0, 2, 1]),
+                1040 => return self.cp_pp_l(t, [1, 2, 0]),
                 _ => {}
             }
             let function = match row {
@@ -1211,6 +1248,125 @@ impl GeometrySolver<'_> {
             bond_dynamic_root_update(&mut bond);
         }
         t_c_cp_1d(&copy, false, &bond, t)
+    }
+
+    /// The rows 65, 260, and 1040 of [`Self::variable_circle_compute_from_three`]: [`t_cp_pp_l`] of the bonds in
+    /// the sequence `order`, then `circle_inverted` with `DCM2_r_cp_pp_l` ([`Self::circle_inverted`]). A result
+    /// `true` of the test writes the identity into T and gives the status 0 (0x590722). O(1) plus the construction.
+    ///
+    /// # Panics
+    ///
+    /// As [`t_cp_pp_l`] and [`Self::circle_inverted`].
+    fn cp_pp_l(&mut self, t: &mut Transform2d, order: [usize; 3]) -> TStatus {
+        let root = self.root;
+        let (a1, a2, a3) = three_bonds(&mut self.bonds, order);
+        let status = t_cp_pp_l(a1, a2, a3, root, t, (&mut self.answers, order[0]));
+        if self.answers.asked.is_some() {
+            return TStatus::Failed;
+        }
+        self.after_inversion_test(status, t, InversionRoot::CpPpL, order)
+    }
+
+    /// The end of a row of `DCM2_t_c_ppp` or `DCM2_t_cp_pp_l` (LABEL_47 at 0x5906f0): `circle_inverted`
+    /// ([`Self::circle_inverted`]) with the status of the construction. `true` writes the identity into T and gives
+    /// the status 0. Else the status of the construction. O(1) plus the root function.
+    ///
+    /// # Panics
+    ///
+    /// As [`Self::circle_inverted`].
+    fn after_inversion_test(
+        &mut self,
+        status: TStatus,
+        t: &mut Transform2d,
+        f: InversionRoot,
+        order: [usize; 3],
+    ) -> TStatus {
+        match self.circle_inverted(status, t, f, order) {
+            Some(false) => status,
+            Some(true) => {
+                t.set_identity();
+                TStatus::Failed
+            }
+            None => TStatus::Failed,
+        }
+    }
+
+    /// `DCM2_geometry_solver::circle_inverted(status, T, root function, a4, a5, a6)` (0x590030): `true` if T moves
+    /// the circle through an inversion. The bonds `order` of the solver are a4, a5, and a6. O(1) plus the root
+    /// function.
+    ///
+    /// 1. If the byte +1690 is set (the second try of `DCM2_variable_circle_set_g_g_g_compute`), +1689 becomes 0 and
+    ///    the result is `false`. Else +1689 becomes 0 and +1690 becomes 1.
+    /// 2. The status 0 gives `false`.
+    /// 3. Geometry slot 60 (`allow_circle_inversion`) of the geometry of the solver (+1672): the answer 1 (`OFF`)
+    ///    gives +1689 (`false`). The answer 2 (`OFF_STRICT`) sets the byte +1691.
+    /// 4. Copies of the geometries that move in the three bonds go through T (`apply_transform(T, false)`), and copies
+    ///    of the bonds get them (`load_geom`). The root function of the copies gives r.
+    /// 5. With R the root of the solver (+1644), i the inversion bit and n the bit "inverted through infinity" of the
+    ///    geometry of the solver ([`GeometrySolver::geometry_inversion`]): if the bits 0x100 of r and R are not equal
+    ///    and not i, or if i, n, and the bits 0x100 are equal, +1689 becomes 1 and the result is `true`. Else +1689.
+    ///
+    /// The result is `None` if the list of answers has no answer for slot 60 or for a question of the root function.
+    ///
+    /// Measured with `gdb` in the CAD model of the seed 2351 (size 30): `DCM2_t_cp_pp_l` gives 2, the frustum gives
+    /// 3 (`DEFAULT`) and option 10130 gives 1 (`OFF`), thus the result is 0, and +1689 thru +1691 are (0, 1, 0).
+    ///
+    /// # Panics
+    ///
+    /// As the root functions and [`FrustumAnswers::answer`](super::dispatch::FrustumAnswers::answer).
+    pub fn circle_inverted(
+        &mut self,
+        status: TStatus,
+        t: &Transform2d,
+        f: InversionRoot,
+        order: [usize; 3],
+    ) -> Option<bool> {
+        if self.inversion_tested {
+            self.invert_through_infinity = false;
+            return Some(false);
+        }
+        self.invert_through_infinity = false;
+        self.inversion_tested = true;
+        if status == TStatus::Failed {
+            return Some(false);
+        }
+        let answer = self.answers.answer(FrustumQuestion::CircleInversion)?;
+        if answer == 1 {
+            return Some(self.invert_through_infinity);
+        }
+        if answer == 2 {
+            self.inversion_strict = true;
+        }
+        let mut copies = order.map(|i| {
+            let b = &self.bonds[i];
+            let view = *b.view();
+            let mut g = BondGeometry {
+                copy: true,
+                ..*b.moving()
+            };
+            g.apply_transform(t, &view);
+            let mut c = *b;
+            c.load_geom(g, false);
+            c
+        });
+        let root = match f {
+            InversionRoot::CPpp => r_c_ppp(&copies[0], &copies[1], &copies[2]),
+            InversionRoot::CpPpL => {
+                let mut zero = self.answers.zero_radius();
+                let [c1, c2, c3] = &mut copies;
+                let r = r_cp_pp_l(c1, c2, c3, (&mut zero, order[0]));
+                self.answers.after_zero_radius(zero)?;
+                r
+            }
+        };
+        let (mine, theirs) = (self.root & 0x100, root & 0x100);
+        let inverted = self.geometry_inversion & 4 != 0;
+        let through_infinity = self.geometry_inversion & 8 != 0;
+        if (mine != theirs && !inverted) || (inverted && through_infinity && mine == theirs) {
+            self.invert_through_infinity = true;
+            return Some(true);
+        }
+        Some(self.invert_through_infinity)
     }
 
     /// The end of [`Self::variable_circle_compute_from_two`] for a row with one bond to the centre (0x58fe9b thru
@@ -1682,6 +1838,44 @@ mod tests {
         let negative = 0.0 > a.effective_value * b.effective_value;
         let direct = t_c_pp(&mut a, &mut b, 1, negative, &mut t2);
         assert_eq!((status, t1), (direct, t2));
+    }
+
+    #[test]
+    fn circle_inverted_asks_one_time_and_the_answer_off_ends_the_test() {
+        let p = |x, y| on_circle(0.0, 0.0, 1.0, point(x, y), ConstraintKind::COINCIDENT);
+        let mut s = GeometrySolver::from_three(p(1.0, 0.0), p(0.0, 1.0), p(-1.0, 0.0));
+        s.answers.ask = true;
+        let t = Transform2d::IDENTITY;
+        // The status 0 gives `false` with no question, and +1690 stays set for the second try.
+        assert_eq!(
+            s.circle_inverted(TStatus::Failed, &t, InversionRoot::CPpp, [0, 1, 2]),
+            Some(false)
+        );
+        assert!(s.inversion_tested && s.answers.asked.is_none());
+        s.invert_through_infinity = true;
+        assert_eq!(
+            s.circle_inverted(TStatus::Exact, &t, InversionRoot::CPpp, [0, 1, 2]),
+            Some(false)
+        );
+        assert!(!s.invert_through_infinity);
+        // A first test asks slot 60. The answer 1 (`OFF`) gives `false`, and 2 sets +1691.
+        s.inversion_tested = false;
+        assert_eq!(
+            s.circle_inverted(TStatus::Exact, &t, InversionRoot::CPpp, [0, 1, 2]),
+            None
+        );
+        assert!(matches!(s.answers.asked, Some((FrustumQuestion::CircleInversion, _))));
+        for (answer, strict) in [(1, false), (2, true)] {
+            s.inversion_tested = false;
+            s.inversion_strict = false;
+            s.answers = super::super::dispatch::FrustumAnswers {
+                ask: true,
+                answers: vec![answer],
+                ..Default::default()
+            };
+            let r = s.circle_inverted(TStatus::Exact, &t, InversionRoot::CPpp, [0, 1, 2]);
+            assert_eq!((r.is_some(), s.inversion_strict), (true, strict));
+        }
     }
 
     #[test]

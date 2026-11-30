@@ -75,6 +75,103 @@ pub struct GeometrySolver<'a> {
     /// `DCM2_r_cp_pp_l` asks in one path. The answer comes from the frustum, thus the caller of the root must give it
     /// ([`ZeroRadius`]). The constructors write [`ZeroRadius::Stop`].
     pub zero_radius: ZeroRadius,
+    /// The answers of the frustum for the questions of [`GeometrySolver::compute`]: geometry slot 59
+    /// (`allow_zero_radius`) in `DCM2_g_misc::valid_radius` and `DCM2_t_cp_pp_l`, and geometry slot 60
+    /// (`allow_circle_inversion`) in `circle_inverted` (0x590030). The constructors write an empty list that cannot
+    /// ask ([`FrustumAnswers::default`]).
+    pub answers: FrustumAnswers,
+    /// The byte +1689: the argument of `DCM2_invert_circle` after a failed construction. `circle_inverted` writes
+    /// it. The constructors write 0.
+    pub invert_through_infinity: bool,
+    /// The byte +1690: `circle_inverted` did its test. The second try of the loop in
+    /// `DCM2_variable_circle_set_g_g_g_compute` does not do the test again. The constructors write 0.
+    pub inversion_tested: bool,
+    /// The byte +1691: geometry slot 60 gave 2 (`DCM_ALLOW_CIRCLE_INVERSION_OFF_STRICT`). After a failure, the
+    /// caller sets the flag 0x100000 of the g node (+488). The constructors write 0.
+    pub inversion_strict: bool,
+    /// The inversion flag word +376 of the geometry of the solver (+1672): `DCM2_geometry::inverted` reads bit 2,
+    /// and `inverted_through_infinity` reads bit 3. The caller copies it from the geometry. The constructors write 0.
+    pub geometry_inversion: u32,
+}
+
+/// A question of a construction of [`GeometrySolver`] to the frustum.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum FrustumQuestion {
+    /// Geometry slot 59 (`allow_zero_radius`, 0x5b16d0) of the geometry that moves in the bond of this index
+    ZeroRadius(usize),
+    /// Geometry slot 60 (`allow_circle_inversion`, 0x5bba70) of the geometry of the solver (+1672)
+    CircleInversion,
+}
+
+/// The answers of the frustum for the questions of a construction, in the order of the questions.
+///
+/// The constructions do not have the frustum. Thus the caller runs the construction on a copy of the solver. If the
+/// copy asks a question that has no answer in the list ([`Self::asked`]), the caller gets the answer from the frustum,
+/// adds it to the list, and runs the construction again on a new copy. The constructions read only copies of the
+/// data, thus a run that asks has no effect.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct FrustumAnswers {
+    /// `true` if the caller can give the answers. With `false`, a question stops with a named panic.
+    pub ask: bool,
+    /// The answers: 1 or 0 for `allow_zero_radius`, and the `DCM_allow_circle_inversion` value (0, 1, or 2) for
+    /// `allow_circle_inversion`
+    pub answers: Vec<i32>,
+    /// The number of answers that the construction used
+    pub used: usize,
+    /// The question with no answer, and the number of reads in the read log of the thread at the question
+    /// (`construct::geometry::frustum_read_count`)
+    pub asked: Option<(FrustumQuestion, usize)>,
+}
+
+impl FrustumAnswers {
+    /// The answer of the next question `q`, or `None` if the list has no more answers. Then [`Self::asked`] gets the
+    /// question, and the construction must stop: its result is not used. O(1).
+    ///
+    /// # Panics
+    ///
+    /// If the list has no more answers and the caller cannot give them ([`Self::ask`] is `false`).
+    pub fn answer(&mut self, q: FrustumQuestion) -> Option<i32> {
+        if self.asked.is_some() {
+            return None;
+        }
+        if let Some(&a) = self.answers.get(self.used) {
+            self.used += 1;
+            return Some(a);
+        }
+        assert!(
+            self.ask,
+            "the construction asks the frustum ({q:?}), and the caller of the geometry solver cannot give the \
+             answer: task G.7"
+        );
+        self.asked = Some((q, super::geometry::frustum_read_count()));
+        None
+    }
+
+    /// The protocol of [`ZeroRadius`] for a root function that asks geometry slot 59 at most one time: the next
+    /// answer, else [`ZeroRadius::Ask`] or [`ZeroRadius::Stop`]. Give the result of the root function to
+    /// [`Self::after_zero_radius`]. O(1).
+    #[must_use]
+    pub fn zero_radius(&self) -> ZeroRadius {
+        match self.answers.get(self.used) {
+            Some(&a) => ZeroRadius::Answer(a != 0),
+            None if self.ask => ZeroRadius::Ask,
+            None => ZeroRadius::Stop,
+        }
+    }
+
+    /// Count the answer that a root function used, or keep its question (refer to [`Self::zero_radius`]). The
+    /// result is `None` for a question with no answer. O(1).
+    pub fn after_zero_radius(&mut self, z: ZeroRadius) -> Option<()> {
+        match z {
+            ZeroRadius::Used(_) => self.used += 1,
+            ZeroRadius::Asked(i, at) => {
+                self.asked = Some((FrustumQuestion::ZeroRadius(i), at));
+                return None;
+            }
+            ZeroRadius::Stop | ZeroRadius::Ask | ZeroRadius::Answer(_) => {}
+        }
+        Some(())
+    }
 }
 
 /// The protocol of the frustum answer of `allow_zero_radius` for a root function of [`GeometrySolver`]. The root
@@ -96,6 +193,8 @@ pub enum ZeroRadius {
     Asked(usize, usize),
     /// The answer of the frustum: `true` if the circle can have the radius zero
     Answer(bool),
+    /// The root function used the answer: a caller with [`FrustumAnswers`] counts the answer as used
+    Used(bool),
 }
 
 /// One entry of the list of the support relationships of a bond: `DCM2_bond_data::add_support_relationship(other,
@@ -181,6 +280,16 @@ impl<'a> GeometrySolver<'a> {
             internal_freedoms: 3,
             support_relationships: Ok(Vec::new()),
             zero_radius: ZeroRadius::Stop,
+            answers: FrustumAnswers {
+                ask: false,
+                answers: Vec::new(),
+                used: 0,
+                asked: None,
+            },
+            invert_through_infinity: false,
+            inversion_tested: false,
+            inversion_strict: false,
+            geometry_inversion: 0,
         }
     }
 

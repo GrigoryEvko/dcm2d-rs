@@ -34,6 +34,10 @@ const NO_PROPAGATION_KIND: GeometryKind = GeometryKind(15);
 /// The alias of a curve partner (`gm_alias_f`).
 const CURVE: GeometryKind = GeometryKind(3);
 
+/// The flag 0x100000 of a g node (+488): `DCM2_variable_circle_set_g_g_g_compute` sets it after a failure when
+/// geometry slot 60 gave `DCM_ALLOW_CIRCLE_INVERSION_OFF_STRICT` (the solver byte +1691).
+const G_STRICT_INVERSION: u32 = 0x10_0000;
+
 impl<F: Application> System<F> {
     /// Move a variable circle `g` with two bonds that do not hold all its freedoms:
     /// `DCM2_variable_circle_set_g_g_compute(g, h1, h2, root, prop, T, null)` (0x2fc8a0). The construction writes T,
@@ -131,7 +135,7 @@ impl<F: Application> System<F> {
             // The loop of two tries: `DCM2_invert_circle(g, false)` after the first failure. A circle that cannot
             // become inverted gives `Failed`. The port stops for the inversion, thus the second try does not occur.
             drop(solver);
-            self.invert_circle(g);
+            self.invert_circle(g, false);
             self.store_bond_help_parameters(h1, data[0]);
             self.store_bond_help_parameters(h2, data[1]);
             for d in [d1, d2] {
@@ -293,17 +297,26 @@ impl<F: Application> System<F> {
         for (b, &x) in solver.bonds.iter_mut().zip(&d) {
             b.root_argument = self.d_nodes[x].circle_roots[1];
         }
-        let r = solver.compute(t);
+        solver.geometry_inversion = self.geometry(g).inversion_376;
+        let (r, cache) = self.compute_answering(&mut solver, t, g);
+        let (strict, through_infinity) = (solver.inversion_strict, solver.invert_through_infinity);
         let data = [0, 1, 2].map(|i| solver.bonds[i].dimension);
         let flagged = d
             .iter()
             .any(|&x| self.d_nodes[x].data.flags & flags::RADIUS_INVERTS_ALIGNMENT != 0);
         if r == TStatus::Failed || flagged {
             drop(solver);
+            if let Some(word) = cache {
+                self.geometry_mut(g).flags_372 = word;
+            }
             if r == TStatus::Failed {
-                // The byte +1691 of the solver (the flag 0x100000 of g +488) and the byte +1689 (the argument of
-                // `DCM2_invert_circle`): only the constructions of three bonds write them, and the port stops in them.
-                self.invert_circle(g);
+                // The loop of two tries: the byte +1691 of the solver sets the flag 0x100000 of g (+488), and the
+                // byte +1689 is the argument of `DCM2_invert_circle`. A circle that can become inverted stops in
+                // `invert_circle`, thus the port has no second try.
+                if strict {
+                    self.g_nodes[g].flags |= G_STRICT_INVERSION;
+                }
+                self.invert_circle(g, through_infinity);
             }
             for (&x, dimension) in h.iter().zip(data) {
                 self.store_bond_help_parameters(x, dimension);
@@ -349,6 +362,9 @@ impl<F: Application> System<F> {
             );
             if !ok {
                 drop(solver);
+                if let Some(word) = cache {
+                    self.geometry_mut(g).flags_372 = word;
+                }
                 for (&x, dimension) in h.iter().zip(data) {
                     self.store_bond_help_parameters(x, dimension);
                 }
@@ -356,20 +372,27 @@ impl<F: Application> System<F> {
             }
         }
         drop(solver);
+        if let Some(word) = cache {
+            self.geometry_mut(g).flags_372 = word;
+        }
         for (&x, dimension) in h.iter().zip(data) {
             self.store_bond_help_parameters(x, dimension);
         }
         r.worse(st)
     }
 
-    /// `DCM2_invert_circle(g, false)` (0x4614b0): `DCM2_geometry::can_be_inverted` (0x5bbb40) of the geometry of
-    /// `g`. The result `false` changes nothing. O(1) plus one callback at most.
+    /// `DCM2_invert_circle(g, through_infinity)` (0x4614b0): `DCM2_geometry::can_be_inverted` (0x5bbb40) of the
+    /// geometry of `g`. The result `false` changes nothing. O(1) plus one callback at most.
+    ///
+    /// After `can_be_inverted`, the original toggles the inversion flag and writes `through_infinity` with
+    /// `set_inverted_through_infinity`.
     ///
     /// # Panics
     ///
     /// For a circle that can become inverted: `toggle_inversion_flag`, `set_inverted_through_infinity`, and
     /// `DCM2_dynamic_root_update` of the bonds come with task G.7.
-    pub fn invert_circle(&mut self, g: Id<GNode>) -> bool {
+    pub fn invert_circle(&mut self, g: Id<GNode>, through_infinity: bool) -> bool {
+        let _ = through_infinity;
         if !self.can_be_inverted(g) {
             return false;
         }

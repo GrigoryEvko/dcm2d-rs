@@ -162,7 +162,7 @@ impl<F: Application> System<F> {
 /// - 0 (`ON`): the bits 1 and 2 are set, and bit 3 is clear.
 /// - 2 (`OFF_STRICT`): the bits 1 and 3 are set, and bit 2 is clear.
 /// - Each other value (`OFF`): bit 1 is set, and the bits 2 and 3 are clear.
-const fn cached_inversion(word: u32, answer: i32, option: i32) -> u32 {
+pub(super) const fn cached_inversion(word: u32, answer: i32, option: i32) -> u32 {
     let answer = if answer == AllowCircleInversion::Default as i32 {
         option
     } else {
