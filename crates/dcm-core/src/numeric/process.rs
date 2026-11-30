@@ -224,10 +224,10 @@ impl<F: Application> System<F> {
     /// consistent (`verify_row_numbers`). O(n + m) in the records and the rows.
     ///
     /// 1. `init_numerics` (slot 0) initialises the records. n and m become 0.
-    /// 2. `remove_children` makes the child records, and the symmetries and the rigid distances change nothing in the
-    ///    slice (refer to [`Self::process_children`]). After `fix_scaling_freedom`, [`Self::sort_equivalences`] and
-    ///    [`Self::remove_equivalences`] give the owners of the components. Then [`Self::align_children`] and
-    ///    `initialise_rigid_centres`.
+    /// 2. `remove_children` makes the child records, and the rigid distances change nothing in the slice (refer to
+    ///    [`Self::process_children`]). After `fix_scaling_freedom`, [`Self::sort_equivalences`] and
+    ///    [`Self::remove_equivalences`] give the owners of the components. Then [`Self::solve_symmetries`] moves the
+    ///    partners of the symmetry stars, and [`Self::align_children`] and `initialise_rigid_centres` follow.
     /// 3. Each component of a fixed neighbour gets the next negative column.
     /// 4. A component of a child record (+60) gets the column and the fixed type of the component of its parent, if
     ///    the parent has it. Each other member component that a constraint constrains gets the next unknown, else a
@@ -251,6 +251,7 @@ impl<F: Application> System<F> {
         let scaling_fixed = self.fix_scaling_freedom(s);
         self.sort_equivalences(s);
         self.remove_equivalences(s);
+        self.solve_symmetries(s);
         self.align_children(s);
         self.initialise_rigid_centres(s);
         let mut angle_scales = vec![-1.0_f64; 6 * s.g.len()];
@@ -999,10 +1000,9 @@ impl<F: Application> System<F> {
         usize::try_from(self.g_nodes[g].freedoms).unwrap_or(0)
     }
 
-    /// The steps of `process_for_resolve` between `remove_children` and `initialise_rigid_centres`: `remove_children`
-    /// (0xac7520), the equivalences of the fixed neighbours (`remove_equivalence_with`, 0xac0da0, and
-    /// `remove_equivalences`, 0xac21a0), `solve_symmetries` (0xab5350), `solve_rigid_distances_with` (0xab5420),
-    /// `align_children` (0xaae6e0), and `initialise_rigid_centres` (0xab0710). O(n).
+    /// `remove_children` (0xac7520) and `solve_rigid_distances_with` (0xab5420), two steps of `process_for_resolve`.
+    /// The other steps between them (the equivalences, `solve_symmetries`, and `align_children`) have their own
+    /// functions. O(n).
     ///
     /// `remove_children` makes the child records ([`Self::remove_children`]). The probe
     /// `the_original_process_for_resolve` of `dcm-oracle` measures a subdiagram with no split children: each

@@ -626,7 +626,7 @@ impl<F: Application> System<F> {
     /// # Panics
     ///
     /// For a bond with no star partner.
-    pub(super) fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
+    pub(crate) fn star_partner(&self, h: Id<Bond>) -> Id<GNode> {
         let star = self
             .symmetry_star_of_d(self.bonds[h].d_node)
             .expect("a d node of the type 40 is a star d node of a symmetry star");

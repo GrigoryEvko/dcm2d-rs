@@ -312,7 +312,7 @@ impl<F: Application> System<F> {
     ///
     /// Measured with `gdb` in the generated model of the seed 19491 (the profile `comsol`): slot 303 of the
     /// AXIS_SYMMETRY (41) d node of a symmetry star (vtable 0xe1da40) is 0x9cb510.
-    pub(super) fn active_angle_component(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn active_angle_component(&self, d: Id<DNode>) -> bool {
         self.rigid_star_data_of_d(d).is_some_and(RigidStarData::active_angle)
     }
 
@@ -321,7 +321,7 @@ impl<F: Application> System<F> {
     /// The star d nodes of the four rigid stars have `DCM2_rigid_star_d_node::active_centre_component` (0x9cb590):
     /// `DCM2_rigid_star_node::active_centre` (0x9319d0) of the star. Each other d node has the base function
     /// (0x3fe240), which gives `false`.
-    pub(super) fn active_centre_component(&self, d: Id<DNode>) -> bool {
+    pub(crate) fn active_centre_component(&self, d: Id<DNode>) -> bool {
         self.rigid_star_data_of_d(d).is_some_and(RigidStarData::active_centre)
     }
 
