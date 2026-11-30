@@ -92,14 +92,13 @@ impl<F: Application> System<F> {
     ///
     /// After the bonds (LABEL_20), with the byte +362, a record with a parent (+60) walks to the node of its parent,
     /// and a record with no parent walks to the node of each child (the members from the index +64 whose +60 is that
-    /// index). `to` gives `true`, and a node with no flag continues the walk. For the bond type 3, the offsets
-    /// (`n_offsets`, +192) of `from` and `to` give nothing, because the port has no offset geometry. The result is
-    /// `false`.
+    /// index). `to` gives `true`, and a node with no flag continues the walk. Then the bond type 4 with the byte +374
+    /// clear gives the result of `radius_walk`. For the bond type 3, the offsets (`n_offsets`, +192) of `from` and
+    /// `to` give nothing, because the port has no offset geometry. Else the result is `false`.
     ///
     /// # Panics
     ///
-    /// For a d node with no v record that is internal to a set (slot 2096, task B.5), and for the radius walk of the
-    /// bond type 4 (the list +176) with the byte +374 clear.
+    /// For a d node with no v record that is internal to a set (slot 2096, task B.5).
     fn path_walk(
         &self,
         s: &Subdiagram,
@@ -189,10 +188,49 @@ impl<F: Application> System<F> {
                 }
             }
         }
-        assert!(
-            bond_type != RADIUS_BOND || s.params_374,
-            "the radius walk of equivalence_path_between (0xab2bc0) comes with task N.3"
-        );
+        if bond_type == RADIUS_BOND && !s.params_374 {
+            return self.radius_walk(s, from, to, flagged);
+        }
+        false
+    }
+
+    /// The radius walk of `equivalence_path_between` (0xab2bc0, decompiled lines 155 to 208): the bond type 4 with
+    /// the byte +374 clear, after the bonds and the children. The node `from` does not need a record. O(r · h) in the
+    /// radius bonds and the hren nodes, plus the walks.
+    ///
+    /// For each of the first n radius bonds of `from` (the list +176, n the active count +16), the r node
+    /// (`DCM2_hr_node::radius_node`) gives its radius freedom (slot 163). A plain r node has none, and the walk goes
+    /// to the next bond. For a radius freedom, the walk goes once around the ring of its hren list (+528), from the
+    /// head. The owner of the radius bond of the r node of each hren node (`*(*(r +120) +8) +24`) counts only if it
+    /// has a record (+296) and is not `from`. Then `to` gives `true`, and a node with no flag continues the walk with
+    /// the bond type 4 and `a7` false. At the end of the radius bonds, the result is `false`.
+    fn radius_walk(&self, s: &Subdiagram, from: Id<GNode>, to: Id<GNode>, flagged: &mut Vec<Id<GNode>>) -> bool {
+        let Some(list) = self.g_nodes[from].radius_bonds else {
+            return false;
+        };
+        let active = usize::try_from(self.g_nodes[from].radius_bond_counts.0[0]).unwrap_or(0);
+        for h in nodes_of(&self.radius_bonds, &self.radius_bond_lists, list)
+            .into_iter()
+            .take(active)
+        {
+            let Some(freedom) = self.r_radius_freedom(self.radius_bonds[h].r_node) else {
+                continue;
+            };
+            let owners: Vec<Id<GNode>> = self
+                .radius_freedom_data(freedom)
+                .hren
+                .iter()
+                .map(|x| self.radius_bond_owner(x.r))
+                .collect();
+            for other in owners {
+                if other == from || s.record_of(other).is_none() {
+                    continue;
+                }
+                if other == to || (!flagged.contains(&other) && self.path_walk(s, other, to, RADIUS_BOND, flagged)) {
+                    return true;
+                }
+            }
+        }
         false
     }
 

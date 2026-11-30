@@ -1019,6 +1019,30 @@ mod tests {
         assert_eq!(s.radius_freedom_data(freedom).active_count(), 0);
     }
 
+    /// The radius walk of `equivalence_path_between` (0xab2bc0) with the bond type 4: the radius bond of the circle
+    /// goes through the hren ring of its radius freedom to the child. An owner with no record does not count, and the
+    /// byte +374 stops the walk.
+    #[test]
+    fn the_radius_walk_goes_through_the_hren_ring_of_the_radius_freedom() {
+        use crate::numeric::subdiagram::{NumericG, Subdiagram};
+        const RADIUS_BOND: i32 = 4;
+        let (mut s, [c, other], g_new) = two_circles();
+        let main = s.main;
+        let child = s.split_all_equivalent(main, c, g_new, &mut SplitFlags::default());
+        let mut sub = Subdiagram::new(c, false);
+        sub.g.extend([NumericG::new(c), NumericG::new(child)]);
+        assert!(s.equivalence_path_between(&sub, c, child, RADIUS_BOND));
+        assert!(s.equivalence_path_between(&sub, child, c, RADIUS_BOND));
+        // The circle 2 has no radius freedom, and the bond type 1 has no radius walk.
+        assert!(!s.equivalence_path_between(&sub, other, c, RADIUS_BOND));
+        assert!(!s.equivalence_path_between(&sub, c, child, 1));
+        sub.params_374 = true;
+        assert!(!s.equivalence_path_between(&sub, c, child, RADIUS_BOND));
+        sub.params_374 = false;
+        sub.g.truncate(1);
+        assert!(!s.equivalence_path_between(&sub, c, child, RADIUS_BOND));
+    }
+
     #[test]
     fn the_preview_free_flags_select_the_one_circle_with_a_bond_that_is_not_to_the_centre() {
         let (mut s, [c, other], g_new) = two_circles();
