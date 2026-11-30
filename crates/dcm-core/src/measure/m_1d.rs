@@ -44,13 +44,13 @@ pub fn dm_distance_m_1d(
 /// the value if the function writes it, else 0.0. O(1).
 ///
 /// The case is `+144 + 8·gm_alias_f` as an unsigned value: 0 gives `|gm_value − gm_value_f|`, 1 gives
-/// `DCM2_m_l_p`, 8 gives `DCM2_m_p_l`, and 9 gives `DCM2_m_l_l_d`. Each other case (an end with the alias 2 or a type
-/// that is not an alias) gives the flag `false` and 0.0.
+/// `DCM2_m_l_p`, 8 gives `DCM2_m_p_l`, 9 gives `DCM2_m_l_l_d`, and 0x18 gives `DCM2_m_p_pa`. Each other case (an end
+/// with the alias 2 or a type that is not an alias) gives the flag `false` and 0.0.
 ///
 /// # Panics
 ///
-/// For an end with the alias 3: `DCM2_m_pa_p` (0x789f80), `DCM2_m_pa_l` (0x78b240), `DCM2_m_p_pa` (0x789720),
-/// `DCM2_m_l_pa` (0x78a950), and `DCM2_m_pa_pa` (0x78b4a0) come with task B.3.
+/// For the other cases with the alias 3: `DCM2_m_pa_p` (0x789f80), `DCM2_m_pa_l` (0x78b240), `DCM2_m_l_pa`
+/// (0x78a950), and `DCM2_m_pa_pa` (0x78b4a0) come with task B.3. Also for the panics of `DCM2_m_p_pa`.
 #[must_use]
 pub fn m_1d(bond: &BondData) -> (bool, f64) {
     let moving = bond.moving_alias.0 as u32;
@@ -66,7 +66,7 @@ pub fn m_1d(bond: &BondData) -> (bool, f64) {
         8 => m_p_l(bond),
         9 => m_l_l_d(bond),
         0x0B => curve_measure("DCM2_m_pa_l", 0x78_b240),
-        0x18 => curve_measure("DCM2_m_p_pa", 0x78_9720),
+        0x18 => m_p_pa(bond),
         0x19 => curve_measure("DCM2_m_l_pa", 0x78_a950),
         0x1B => curve_measure("DCM2_m_pa_pa", 0x78_b4a0),
         _ => (false, 0.0),
@@ -99,6 +99,55 @@ fn m_p_l(bond: &BondData) -> (bool, f64) {
     let f = bond.gm_value_f();
     let g = bond.gm_value();
     (true, ((g - f) * sign).cross(direction))
+}
+
+/// `DCM2_m_p_pa(bond, info)` (0x789720): the geometry that moves is a point, and the partner is a curve with the
+/// alias 3. O(k) in the iterations of `DCM2_dm_relax_parameter`.
+///
+/// 1. With the side 2 of the partner (`pn_discon_side_f`), t and the flag come from `DCM2_dm_relax_parameter(&t,
+///    order ≠ 1, partner, data, point, null)` (0x391ac0). Else t is `current_parameter_f` of the end of the partner,
+///    and the flag is `true`.
+/// 2. s = `2·(root ≠ 2) − 1`, with the root 1 of the dimension data or the local root (+56).
+/// 3. P and P′ are slot 61 of the partner at t with `true` and the side, and n = `D3U_normalise(P′)`. The value is
+///    `((g − P)·s) × n`, with g = `gm_value`. The function writes the value also for the flag `false`.
+/// 4. With the flag, `DCM2_dm_set_help_parameter(partner, data, t, null)` (0x38c9b0) writes t to the end of the
+///    partner if it has a help point, and the info gets the direction `(n.y, −n.x)·(−s)` and t. The port gives only
+///    the value: the callers of [`m_1d`] read only `meas()`. The callers of this function have no help point at the
+///    ends ([`takes_m_1d`]), thus the write of the help parameter has no effect.
+///
+/// # Panics
+///
+/// For a bond with no dimension data, for a partner that is not an ellipse (slot 61 of a spline or of an offset
+/// curve, task B.3), for a help point at the end of the partner (the write of step 4, task G.7), and for the panics of
+/// `DCM2_dm_relax_parameter` and `current_parameter_f`.
+fn m_p_pa(bond: &BondData) -> (bool, f64) {
+    use crate::construct::ellipse::{current_parameter_f, dm_relax_parameter, pn_discon_side_f};
+    let Some(data) = bond.dimension else {
+        panic!("DCM2_m_p_pa (0x789720) of a bond with no dimension data comes with task B.3");
+    };
+    let (partner, point) = (bond.fixed(), bond.moving());
+    let view = bond.view();
+    let side = pn_discon_side_f(bond);
+    let (ok, t) = if side == 2 {
+        dm_relax_parameter(&data, !bond.order, partner, point, &bond.globals)
+    } else {
+        (true, current_parameter_f(&data, !bond.order, view))
+    };
+    let sign = root_sign(bond);
+    assert!(
+        partner.kind == GeometryKind::ELLIPSE,
+        "slot 61 of the geometry type {} in DCM2_m_p_pa (0x789720) comes with task B.3",
+        partner.kind.0
+    );
+    let eval = partner.ellipse_evaluator(view, t, true);
+    let n = eval.first.normalised();
+    let g = bond.gm_value();
+    let value = ((g - eval.point) * sign).cross(n);
+    assert!(
+        !(ok && crate::construct::ellipse::help_point_available_at(&data, !bond.order, partner.kind)),
+        "DCM2_dm_set_help_parameter (0x38c9b0) of DCM2_m_p_pa (0x789720) with a help point comes with task G.7"
+    );
+    (ok, value)
 }
 
 /// `DCM2_m_l_l_d(bond, info)` (0xb23a20): the distance of two lines. O(1).

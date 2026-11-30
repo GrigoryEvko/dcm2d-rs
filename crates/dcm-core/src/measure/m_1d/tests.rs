@@ -122,9 +122,34 @@ fn the_root_0_with_no_help_point_or_two_lines_takes_the_path() {
     assert!(!takes_m_1d(&p, &c, &d, 0));
 }
 
+/// `DCM2_m_p_pa`: a point above an ellipse with no help point. The near point of the ellipse is its top, and the value
+/// is the signed distance along the normal of the tangent at that point.
 #[test]
-#[should_panic(expected = "DCM2_m_p_pa (0x789720) of DCM2_m_1d comes with task B.3")]
-fn a_curve_end_stops() {
+fn a_point_and_an_ellipse_give_the_signed_distance_to_the_near_point() {
+    let p = point(0.0, 3.0);
+    let e = BondGeometry {
+        copy: true,
+        ..BondGeometry::new(
+            GeometryKind::ELLIPSE,
+            GeometryValue::Ellipse {
+                centre: Vec2::new(0.0, 0.0),
+                direction: Vec2::new(1.0, 0.0),
+                major_radius: 3.0,
+                minor_radius: 1.0,
+            },
+        )
+    };
+    let (ok, m) = dm_distance_m_1d(&p, &e, &distance(1.0, &p, &e, 0), 0, globals());
+    assert!(ok);
+    assert!((m - 2.0).abs() < 1.0e-12, "{m}");
+    let (ok, m) = dm_distance_m_1d(&point(0.0, 0.5), &e, &distance(1.0, &p, &e, 0), 0, globals());
+    assert!(ok);
+    assert!((m + 0.5).abs() < 1.0e-12, "a point inside gives a negative value: {m}");
+}
+
+#[test]
+#[should_panic(expected = "DCM2_m_pa_p (0x789f80) of DCM2_m_1d comes with task B.3")]
+fn the_other_curve_cases_stop() {
     let p = point(0.0, 0.0);
     let e = BondGeometry::new(
         GeometryKind::ELLIPSE,
@@ -132,5 +157,5 @@ fn a_curve_end_stops() {
             position: Vec2::new(1.0, 0.0),
         },
     );
-    let _ = dm_distance_m_1d(&p, &e, &distance(1.0, &p, &e, 0), 0, globals());
+    let _ = dm_distance_m_1d(&e, &p, &distance(1.0, &e, &p, 0), 0, globals());
 }
