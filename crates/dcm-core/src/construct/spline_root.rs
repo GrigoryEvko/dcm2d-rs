@@ -397,7 +397,11 @@ pub struct ParametricDerivatives {
 #[must_use]
 pub fn parametric_derivatives(curve: &BondGeometry, t: f64, side: i32, globals: &BondGlobals) -> ParametricDerivatives {
     let e = if curve.kind == GeometryKind::ELLIPSE {
-        let d = curve.ellipse_evaluator(&globals.view, t, true);
+        let d = if curve.copy {
+            curve.copy_ellipse_evaluator(&globals.view, t, true, globals.accuracy)
+        } else {
+            curve.ellipse_evaluator(&globals.view, t, true)
+        };
         CurveDerivatives {
             point: d.point,
             first: d.first,
@@ -480,24 +484,27 @@ impl Nr1Interface for ParaPointData<'_> {
     ///
     /// Measured in `b3_comsol_spline` (the step 1 at the two limits) and in `b3_spline_point` (the step 5).
     fn improve_solution(&mut self, solver: &mut Newton1d) {
-        improve_curve_solution(&self.curve, &self.globals, solver);
+        let (curve, globals) = (self.curve, self.globals);
+        improve_curve_solution(self, &curve, &globals, solver);
     }
 }
 
 /// `DCM2_newtraph_1D::improve_solution()` (0x747980) of a solve with the spline `curve` as the geometry of the
-/// interface (`DCM2_parasolve_NR1D::geom`). The function reads only the curve and the solver, until the bracket search.
-/// O(p²) in the degree.
+/// interface `si` (`DCM2_parasolve_NR1D::geom`). O(p²) in the degree for each evaluation, and a maximum of 50 steps
+/// of the bracket search and 40 steps of the bisection.
 ///
 /// 1. An x nearer to a bound than the parametric accuracy (`comisd` with `ja`, thus a NaN continues) gives no change.
 /// 2. `DCM2_parametric_derivatives(g, x, null, &P′, null, &T, &T′, null, DCM_PN_DEFAULT)` (0x77cdb0).
 /// 3. m = `minsd(A, 1000·ε₁₀)`, with A the angular resolution (manager +96).
 /// 4. c = |T × ((Lg/|P′|)·T′)| if |P′| > Lg (`D3U_vec2::length`, `comisd` with `ja`), else 0.
 /// 5. If c ≤ m (`comisd` with `jbe`, thus a NaN gives no change), the function gives no change.
-///
-/// # Panics
-///
-/// For c > m: the search for a bracket of the minimum (the decompiled loop with the factor 1.6) comes with task B.3.
-pub fn improve_curve_solution(curve: &BondGeometry, globals: &BondGlobals, solver: &Newton1d) {
+/// 6. Else the bracket search (`bracket_search`) looks for a smaller residual near x.
+pub fn improve_curve_solution(
+    si: &mut impl Nr1Interface,
+    curve: &BondGeometry,
+    globals: &BondGlobals,
+    solver: &mut Newton1d,
+) {
     let x = solver.x;
     let accuracy = curve.spline_limits().accuracy(globals.epsilon);
     if accuracy > (x - solver.lower).abs() || accuracy > (x - solver.upper).abs() {
@@ -517,10 +524,200 @@ pub fn improve_curve_solution(curve: &BondGeometry, globals: &BondGlobals, solve
     } else {
         0.0
     };
-    assert!(
-        crate::branch::jbe(c, m),
-        "the bracket search of DCM2_newtraph_1D::improve_solution (0x747980) comes with task B.3"
-    );
+    if jbe(c, m) {
+        return;
+    }
+    bracket_search(si, solver, accuracy);
+}
+
+/// The growth of the bracket of [`bracket_search`]: the double `0x3FF999999999999A` (1.6) at 0xb8a4d8.
+const BRACKET_GROWTH: f64 = 1.6;
+/// The number of the steps of the bracket search (`cmp r14d, 32h` at 0x747cda and 0x747d75).
+const BRACKET_STEPS: i32 = 50;
+/// The number of the steps of the bisection (`mov ebx, 28h` at 0x747ecc).
+const BISECTION_STEPS: i32 = 40;
+
+/// The bracket search of `DCM2_newtraph_1D::improve_solution()` (0x747980, from 0x747afa): a search for a point near
+/// the solution x of `solver` with a smaller |r|. `acc` is the parametric accuracy, and `lo` and `hi` are the two
+/// bounds of the solver. O(k) evaluations of `si`, a maximum of 50 + 40 + 4.
+///
+/// Each evaluation is slot 0 of the interface (`NR1_data`). The evaluations at x and at the midpoints write the
+/// residual (+160) of the solver, the others write local values. "Best" is the pair (x, r) with the smallest |r|,
+/// first the x (+152) and the residual (+160) before the first evaluation.
+///
+/// 1. Evaluate at x (r₀ becomes +160), at a = `maxsd(lo, x − acc)`, and at b = `minsd(hi, x + acc)`.
+/// 2. Loop (a maximum of 50 steps, the counter increases after each step that does not find a sign change):
+///    - If |r(b)| > |r(a)| (`comisd` with `jbe` to the other branch): a step down, a := a + (a − b)·1.6. If lo ≥ a
+///      (`comisd lo, a` with `jb`), a := lo and the down flag becomes clear. Else the down flag is set. Then the
+///      down flag becomes clear if `NR1_solved_low(r(a))` is `false`. Then, if r(a)·r₀ < 0, the bisection of [a, x].
+///      After the step, if the down flag is clear, an up step follows if the up flag is set, else the loop stops.
+///    - Else, if the up flag is set: an up step, b := b + (b − a)·1.6, with hi ≥ b (`comisd b, hi` with `jb`
+///      to the other branch) for b := hi, and the flag of `NR1_solved_low(r(b))`. If r(b)·r₀ < 0, the bisection of
+///      [x, b]. After this step the down flag is set (`mov ebx, ebp` at 0x748188 before the step).
+///    - Else the loop continues with no change until the counter is 50.
+///
+///    Each step keeps the best pair. At the end of the loop, if |r₀′| > |r(a)| (r₀′ the present +160), the solver
+///    gets (a, r(a)). Else if |r₀′| > |r(b)|, the solver gets (b, r(b)).
+/// 3. The bisection of [L, R] evaluates at L and at R again (into r(a) and r(b)). Then, with p the last midpoint (x
+///    at the start), a maximum of 40 times: the midpoint q = (L + R)·0.5 becomes x (+152). If acc > |q − p|, the
+///    function evaluates at q and stops. Else it evaluates at q, keeps the best pair, and q becomes L if
+///    r(a)·r(q) > 0 (`ja`), else R. At the end, if |r(q)| is more than the smallest |r|, the solver gets the best pair.
+fn bracket_search(si: &mut impl Nr1Interface, solver: &mut Newton1d, acc: f64) {
+    let (lo, hi) = (solver.lower, solver.upper);
+    let x = solver.x;
+    let mut best = (solver.x, solver.residual);
+    let mut d = 0.0;
+    let mut r0 = solver.residual;
+    si.data(&mut r0, &mut d, x);
+    solver.residual = r0;
+    let mut a = if lo > x - acc { lo } else { x - acc };
+    let mut b = if hi < x + acc { hi } else { x + acc };
+    let (mut ra, mut rb) = (0.0, 0.0);
+    si.data(&mut ra, &mut d, a);
+    si.data(&mut rb, &mut d, b);
+    // The flags ebx (down) and ebp (up) of the disassembly. The original sets ebx before its first read.
+    let (mut down, mut up) = (false, true);
+    let mut steps = 0;
+    let mut next = Bracket::Compare;
+    let (left, right) = loop {
+        next = match next {
+            // 0x747bd8: the compare of the two residuals.
+            Bracket::Compare if rb.abs() > ra.abs() => {
+                down = true;
+                a += (a - b) * BRACKET_GROWTH;
+                if !crate::branch::jb(lo, a) {
+                    a = lo;
+                    down = false;
+                }
+                si.data(&mut ra, &mut d, a);
+                if best.1.abs() > ra.abs() {
+                    best = (a, ra);
+                }
+                if !si.solved_low(ra) {
+                    down = false;
+                }
+                if 0.0 > ra * solver.residual {
+                    break (a, x);
+                }
+                Bracket::Count
+            }
+            // 0x748181: ebx := ebp, then the up step.
+            Bracket::Compare if up => {
+                down = true;
+                Bracket::Up
+            }
+            // 0x747d68: with the up flag clear, the loop counts to 50 with no change.
+            Bracket::Compare | Bracket::Final => Bracket::Final,
+            // 0x747dd4: the up step.
+            Bracket::Up => {
+                up = true;
+                b += (b - a) * BRACKET_GROWTH;
+                if !crate::branch::jb(b, hi) {
+                    b = hi;
+                    up = false;
+                }
+                si.data(&mut rb, &mut d, b);
+                if best.1.abs() > rb.abs() {
+                    best = (b, rb);
+                }
+                if !si.solved_low(rb) {
+                    up = false;
+                }
+                if 0.0 > rb * solver.residual {
+                    break (x, b);
+                }
+                Bracket::Count
+            }
+            // 0x747cd6: the counter, then the down flag, then the up flag (0x747dc0).
+            Bracket::Count => {
+                steps += 1;
+                if steps == BRACKET_STEPS {
+                    Bracket::Final
+                } else if down {
+                    Bracket::Compare
+                } else if up {
+                    Bracket::Up
+                } else {
+                    Bracket::Final
+                }
+            }
+        };
+        if next == Bracket::Final {
+            // 0x747d80: the end of the search with no sign change.
+            let r = solver.residual.abs();
+            if r > ra.abs() {
+                (solver.x, solver.residual) = (a, ra);
+            } else if r > rb.abs() {
+                (solver.x, solver.residual) = (b, rb);
+            }
+            return;
+        }
+    };
+    bisection(si, solver, best, left, right, acc);
+}
+
+/// The states of the loop of [`bracket_search`]: the labels of the disassembly.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Bracket {
+    /// 0x747bd8, the compare of |r(b)| and |r(a)|, and a down step
+    Compare,
+    /// 0x747dd4, an up step
+    Up,
+    /// 0x747cd6, the counter after a step
+    Count,
+    /// 0x747d80, the end with no sign change
+    Final,
+}
+
+/// The bisection of [`bracket_search`] (0x747eb6): [`left`, `right`] has a change of the sign of the residual.
+/// O(k) evaluations of `si`, a maximum of 42.
+fn bisection(
+    si: &mut impl Nr1Interface,
+    solver: &mut Newton1d,
+    mut best: (f64, f64),
+    mut left: f64,
+    mut right: f64,
+    acc: f64,
+) {
+    let mut d = 0.0;
+    let (mut ra, mut rb) = (0.0, 0.0);
+    si.data(&mut ra, &mut d, left);
+    // The original writes r(R) into a local value that the bisection does not read again.
+    si.data(&mut rb, &mut d, right);
+    let mut previous = solver.x;
+    // The smallest |r| of the last step (xmm5 at 0x748160).
+    let mut smallest = best.1.abs();
+    for _ in 0..BISECTION_STEPS {
+        let mid = (left + right) * 0.5;
+        solver.x = mid;
+        smallest = best.1.abs();
+        let stop = acc > (mid - previous).abs();
+        let mut r = solver.residual;
+        si.data(&mut r, &mut d, mid);
+        solver.residual = r;
+        if stop {
+            // 0x747d10: the evaluation at the last midpoint, then the best pair if it is better.
+            if r.abs() > smallest {
+                (solver.x, solver.residual) = best;
+            }
+            return;
+        }
+        if smallest > r.abs() {
+            best = (mid, r);
+            smallest = r.abs();
+        }
+        if ra * r > 0.0 {
+            ra = r;
+            left = mid;
+        } else {
+            right = mid;
+        }
+        previous = mid;
+    }
+    // 0x748160: after 40 midpoints.
+    if solver.residual.abs() > smallest {
+        (solver.x, solver.residual) = best;
+    }
 }
 
 /// The data of the tangent point of a spline in a direction: `DCM2_para_line_data` (vtable 0xd97980, a
@@ -592,7 +789,8 @@ impl Nr1Interface for ParaLineData<'_> {
     /// Measured in step 357 of `x2_comsol_spline`: the step 1 at the lower limit, and no bracket search at x =
     /// 0.13118174322832354.
     fn improve_solution(&mut self, solver: &mut Newton1d) {
-        improve_curve_solution(&self.curve, &self.globals, solver);
+        let (curve, globals) = (self.curve, self.globals);
+        improve_curve_solution(self, &curve, &globals, solver);
     }
 }
 
@@ -1929,5 +2127,80 @@ mod tests {
             ..cubic()
         };
         let _ = g.spline_direction(&globals().view, true, true);
+    }
+
+    /// A residual f(x) for the bracket search, with a record of the evaluations.
+    struct Probe<F: Fn(f64) -> f64> {
+        f: F,
+        xs: Vec<f64>,
+    }
+
+    impl<F: Fn(f64) -> f64> Nr1Interface for Probe<F> {
+        fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+            self.xs.push(x);
+            *r = (self.f)(x);
+            *d = 0.0;
+            true
+        }
+        fn solved(&self, r: f64) -> bool {
+            1e-8 > r.abs()
+        }
+        fn solved_low(&self, r: f64) -> bool {
+            1e-8 > r.abs()
+        }
+        fn max_step(&self) -> Option<f64> {
+            None
+        }
+    }
+
+    fn solver_at(x: f64, residual: f64) -> Newton1d {
+        Newton1d {
+            x,
+            residual,
+            lower: 0.0,
+            upper: 1.0,
+            ..Newton1d::default()
+        }
+    }
+
+    #[test]
+    fn the_bracket_search_steps_up_then_bisects_to_the_root() {
+        let acc = 1.0e-10;
+        let c = 0.5 + 5.0 * acc;
+        let mut si = Probe {
+            f: |x| x - c,
+            xs: Vec::new(),
+        };
+        let mut solver = solver_at(0.5, 0.5 - c);
+        bracket_search(&mut si, &mut solver, acc);
+        // x, a, b, the two up steps (the second has the sign change), then L and R of the bisection.
+        let b1 = (0.5 + acc) + ((0.5 + acc) - (0.5 - acc)) * 1.6;
+        let b2 = b1 + (b1 - (0.5 - acc)) * 1.6;
+        assert_eq!(si.xs[..7], [0.5, 0.5 - acc, 0.5 + acc, b1, b2, 0.5, b2]);
+        assert!((solver.x - c).abs() < acc, "{} {}", solver.x, c);
+        assert_eq!(solver.residual, solver.x - c);
+    }
+
+    #[test]
+    fn the_bracket_search_with_no_sign_change_keeps_the_smaller_end() {
+        // A minimum of |r| at 0.25 with no root: the steps go down and up to the bounds of the solver, and the
+        // residual at x is the smallest.
+        let mut si = Probe {
+            f: |x| 1.0e-9 + (x - 0.25) * (x - 0.25),
+            xs: Vec::new(),
+        };
+        let mut solver = solver_at(0.25, 2.0);
+        bracket_search(&mut si, &mut solver, 0.01);
+        assert_eq!(solver.x, 0.25);
+        assert_eq!(solver.residual, 1.0e-9);
+        // A start residual that is larger than r(a) gives the solver the pair of a.
+        let mut si = Probe {
+            f: |x| 1.0e-9 + (x - 0.25),
+            xs: Vec::new(),
+        };
+        let mut solver = solver_at(0.75, 0.5);
+        bracket_search(&mut si, &mut solver, 0.01);
+        assert!(solver.x < 0.75);
+        assert_eq!(solver.residual, (si.f)(solver.x));
     }
 }

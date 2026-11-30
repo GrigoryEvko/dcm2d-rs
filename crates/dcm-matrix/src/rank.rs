@@ -79,7 +79,7 @@ pub fn matrix_rank(
     lapack: Option<&dyn Lapack>,
     cutoff: Option<usize>,
 ) -> MatrixRank {
-    rank_and_values(a, singular, false, strategy, angular, zero, lapack, cutoff, None).0
+    rank_and_values(a, singular, false, strategy, angular, zero, lapack, cutoff, None, None).0
 }
 
 /// [`matrix_rank_with_dependence`] with the shift flag (the eighth argument of 0x6812f0) set or clear. O(rows cols²
@@ -121,10 +121,18 @@ pub fn matrix_rank_with_shifted_dependence(
         lapack,
         cutoff,
         Some(&mut u),
+        None,
     );
     let Some(w) = w else {
         return (rank, None);
     };
+    (rank, Some(load_dependence(&u, &w, rank, angular)))
+}
+
+/// `DCM2_row_dependence::load(U, w, cutoff)` (0x948b80) after `init(n)`: the values of the dependence of a square
+/// matrix of n rows. A rank of n gives n zeros. O(n²).
+fn load_dependence(u: &Matrix, w: &[f64], rank: MatrixRank, angular: f64) -> Vec<f64> {
+    let n = u.rows();
     let mut d = vec![0.0; n];
     if usize::try_from(rank.rank).ok() != Some(n) {
         for (i, value) in d.iter_mut().enumerate() {
@@ -137,7 +145,95 @@ pub fn matrix_rank_with_shifted_dependence(
             }
         }
     }
-    (rank, Some(d))
+    d
+}
+
+/// The result of [`matrix_rank_with_null_spaces`].
+#[derive(Clone, PartialEq, Debug)]
+pub struct NullSpaces {
+    /// The rank, the count, the estimate, and the cutoff of [`matrix_rank`]
+    pub rank: MatrixRank,
+    /// The values of the row dependence, or `None` after a failure (the original then calls `zero_matrix`)
+    pub dependence: Option<Vec<f64>>,
+    /// The tenth argument of 0x6812f0: the columns of V for the singular values below the cutoff, in the order of
+    /// the decomposition. An identity of n × n if no value is below the cutoff, or after a failure.
+    pub kernel: Matrix,
+    /// The eleventh argument of 0x6812f0: the columns of U for the same singular values, with the same rule
+    pub cokernel: Matrix,
+}
+
+/// Return the rank of the square matrix `a`, the row dependence, and the two null spaces:
+/// `DCM2_matrix_rank(globals, g2, a, dependence, null, null, false, false, 0, &kernel, &cokernel)` (0x6812f0).
+/// O(n³) for the decomposition.
+///
+/// The two matrices start as identities of n × n (`resize` and `set_identity`). After the rank, with k the number
+/// of singular values w_j (in the order of the decomposition) with `cutoff > w_j` (`cmpltpd`, false for a NaN), and
+/// k > 0, the kernel becomes n × k with the column j of V for each such value, and the cokernel n × k with the column
+/// j of U. With k = 0 the two identities stay.
+///
+/// # Panics
+///
+/// For a matrix that is not square, and for the panics of [`matrix_rank`].
+#[must_use]
+pub fn matrix_rank_with_null_spaces(
+    a: &Matrix,
+    angular: f64,
+    zero: f64,
+    lapack: Option<&dyn Lapack>,
+    cutoff: Option<usize>,
+) -> NullSpaces {
+    assert_eq!(
+        a.rows(),
+        a.cols(),
+        "the null spaces of DCM2_matrix_rank (0x6812f0) need the square Jacobian of the subdiagram"
+    );
+    let n = a.rows();
+    let identity = || {
+        let mut m = Matrix::zeros(n, n);
+        for i in 0..n {
+            *m.get_mut(i, i).expect("the diagonal is in the matrix") = 1.0;
+        }
+        m
+    };
+    let (mut u, mut v) = (Matrix::zeros(n, n), Matrix::zeros(n, n));
+    let (rank, w) = rank_and_values(
+        a,
+        false,
+        false,
+        STRATEGY_SCALED,
+        angular,
+        zero,
+        lapack,
+        cutoff,
+        Some(&mut u),
+        Some(&mut v),
+    );
+    let Some(w) = w else {
+        return NullSpaces {
+            rank,
+            dependence: None,
+            kernel: identity(),
+            cokernel: identity(),
+        };
+    };
+    let dependence = load_dependence(&u, &w, rank, angular);
+    let kept: Vec<usize> = (0..n).filter(|&j| rank.cutoff > w[j]).collect();
+    let columns = |m: &Matrix| {
+        if kept.is_empty() {
+            return identity();
+        }
+        let mut data = Vec::with_capacity(n * kept.len());
+        for &j in &kept {
+            data.extend((0..n).map(|i| m.get(i, j).expect("the matrix is n × n")));
+        }
+        Matrix::from_column_major(n, kept.len(), data)
+    };
+    NullSpaces {
+        rank,
+        dependence: Some(dependence),
+        kernel: columns(&v),
+        cokernel: columns(&u),
+    }
 }
 
 /// Return the rank of `a` and the row dependence: `DCM2_matrix_rank(globals, g2, a, dependence, null, null,
@@ -168,9 +264,9 @@ pub fn matrix_rank_with_dependence(
     matrix_rank_with_shifted_dependence(a, singular, false, strategy, angular, zero, lapack, cutoff)
 }
 
-/// The steps of [`matrix_rank`], with the matrix U of the decomposition in `u` if it is present. The second value
-/// is the vector of the singular values in the order of the decomposition, or `None` after a failure. `shift` is
-/// the shift flag of the cutoff (refer to [`matrix_rank_with_shifted_dependence`]).
+/// The steps of [`matrix_rank`], with the matrices U and V of the decomposition in `u` and `v` if they are present.
+/// The second value is the vector of the singular values in the order of the decomposition, or `None` after a
+/// failure. `shift` is the shift flag of the cutoff (refer to [`matrix_rank_with_shifted_dependence`]).
 #[expect(clippy::too_many_arguments, reason = "the arguments of DCM2_matrix_rank (0x6812f0)")]
 fn rank_and_values(
     a: &Matrix,
@@ -182,6 +278,7 @@ fn rank_and_values(
     lapack: Option<&dyn Lapack>,
     cutoff: Option<usize>,
     u: Option<&mut Matrix>,
+    v: Option<&mut Matrix>,
 ) -> (MatrixRank, Option<Vec<f64>>) {
     let cols = a.cols();
     let n = a.rows().max(cols);
@@ -194,7 +291,7 @@ fn rank_and_values(
         "DCM2_matrix_rank (0x6812f0) of an empty matrix reads outside its vector"
     );
     let mut w = vec![0.0; n];
-    if !form_nr_svd(a, &mut w, u, None, lapack, cutoff).solved {
+    if !form_nr_svd(a, &mut w, u, v, lapack, cutoff).solved {
         return (MatrixRank::FAILED, None);
     }
     let mut sorted = w.clone();
@@ -318,6 +415,30 @@ mod tests {
         assert_eq!((plain.rank, plain.count, plain.cutoff), (3, -1, 0.005 * 0.99));
         assert_eq!((shifted.rank, shifted.count, shifted.cutoff), (3, -1, 0.99 * 0.5));
         assert_eq!(d, Some(vec![0.0; 3]));
+    }
+
+    /// Two equal rows: the kernel and the cokernel have one column each, the null vectors of A and of Aᵀ. A regular
+    /// matrix keeps the two identities.
+    #[test]
+    fn the_null_spaces_are_the_columns_of_the_small_values() {
+        let equal = Matrix::from_row_major(3, 3, &[1.0, 2.0, 0.0, 1.0, 2.0, 0.0, 0.0, 0.0, 3.0]);
+        let spaces = matrix_rank_with_null_spaces(&equal, ANGULAR, ZERO, None, None);
+        assert_eq!(spaces.rank.rank, 2);
+        assert_eq!((spaces.kernel.rows(), spaces.kernel.cols()), (3, 1));
+        assert_eq!((spaces.cokernel.rows(), spaces.cokernel.cols()), (3, 1));
+        let k: Vec<f64> = (0..3).map(|i| spaces.kernel.get(i, 0).unwrap_or(f64::NAN)).collect();
+        assert!(
+            (k[0] + 2.0 * k[1]).abs() < 1.0e-12 && k[0].abs() > 0.5 && k[2].abs() < 1.0e-12,
+            "{k:?}"
+        );
+        let c: Vec<f64> = (0..3).map(|i| spaces.cokernel.get(i, 0).unwrap_or(f64::NAN)).collect();
+        assert!((c[0] + c[1]).abs() < 1.0e-12 && c[2].abs() < 1.0e-12, "{c:?}");
+        assert!(spaces.dependence.is_some());
+        let regular = diagonal(&[2.0, 0.5]);
+        let spaces = matrix_rank_with_null_spaces(&regular, ANGULAR, ZERO, None, None);
+        assert_eq!(spaces.rank.rank, 2);
+        assert_eq!(spaces.kernel.to_row_major(), vec![1.0, 0.0, 0.0, 1.0]);
+        assert_eq!(spaces.cokernel.to_row_major(), vec![1.0, 0.0, 0.0, 1.0]);
     }
 
     #[test]

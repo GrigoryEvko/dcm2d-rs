@@ -886,19 +886,12 @@ impl<F: Application> System<F> {
     /// a stack. Then `not_consistent_propagation(stack, s)` (0x5fcce0) runs with the set as `this`. The stack from the
     /// top holds the supports in the opposite sequence.
     ///
-    /// # Panics
-    ///
-    /// For two or three supports: `not_consistent_propagation` gives the set to `chain_ends` and `rigid_support` as
-    /// `this`, and the port of these functions does not read `this` (task B.5).
+    /// With two or three supports, `not_consistent_propagation` gives the set to `chain_ends` (0x5e8310) and
+    /// `rigid_support` (0x5e8040) as `this`. The two functions do not read `this`, and `not_consistent_propagation`
+    /// reads only its system (+56). The walks start at the g node of each bond of the stack, that is at the member of
+    /// each support.
     pub fn set_not_consistent_supports(&mut self, set: Id<GNode>, s: i32) {
         let supports = self.set_data(set).supports.clone();
-        if matches!(supports.len(), 2 | 3) {
-            not_in_slice(
-                "not_consistent_propagation of a set with two or three supports",
-                0x5f_cce0,
-                "B.5",
-            );
-        }
         for &h in &supports {
             let member = self.bonds[h].g_node;
             self.set_not_consistent(member, s);

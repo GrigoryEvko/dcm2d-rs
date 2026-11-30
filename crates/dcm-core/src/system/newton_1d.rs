@@ -79,7 +79,7 @@ impl Nr1Geometry {
     /// # Panics
     ///
     /// For a geometry that is not an ellipse or a spline (the discontinuity maps of the curves, task B.3).
-    fn snapped_parameter(&self, t: f64) -> f64 {
+    pub(crate) fn snapped_parameter(&self, t: f64) -> f64 {
         assert!(
             self.kind == GeometryKind::ELLIPSE || self.kind == GeometryKind::SPLINE,
             "snapped_parameter (0x307ba0) of the geometry type {} comes with task B.3",
@@ -105,6 +105,72 @@ impl Nr1Geometry {
         );
         false
     }
+}
+
+/// The result of [`bracket_limits`]: the success, the parameter, and the values of the two bounds.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub(crate) struct Bracketed {
+    /// The result of `BH_bracket_parameter`
+    pub ok: bool,
+    /// The parameter after the bracket
+    pub x: f64,
+    /// The value of the lower bound
+    pub lower: f64,
+    /// The value of the upper bound
+    pub upper: f64,
+}
+
+/// `BH_bracket_parameter` (slot 7) of a limit handler that is not [`Nr1Limits::Curve`]: the bounds of the handler,
+/// and the parameter `x` in the bounds. `lower` and `upper` are the values of the bounds of [`Nr1Limits::Default`].
+/// O(1), and O(k) in the periods of an ellipse parameter.
+///
+/// - [`Nr1Limits::Ellipse`] (`DCM2_ellipse_limits::BH_bracket_parameter`, 0x2b9c80) sets the bounds ±10π and gives
+///   `true`. Unless the parameter is unmapped, an x more than 2π decreases by 2π until it is not more than 2π, then an
+///   x less than −ε₁₀ increases by 2π until it is not less (a NaN does not change).
+/// - The other handlers (`DCM2_limit_handler::BH_bracket_parameter`, 0x2b9b00, with the accuracy
+///   `BH_parameter_accuracy(relative)`, which gives its argument): an x more than the upper value plus the accuracy
+///   becomes the upper value, and an x less than the lower value minus the accuracy becomes the lower value. Both
+///   give `false`. The two compares are `comisd` with `jbe` (0x2b9b4b and 0x2b9b8a), thus a NaN x is in the bounds.
+///
+/// # Panics
+///
+/// For [`Nr1Limits::Curve`], which has its own function ([`crate::construct::spline_root::bracket_parameter`]).
+pub(crate) fn bracket_limits(limits: Nr1Limits, x: f64, lower: f64, upper: f64, relative: f64) -> Bracketed {
+    let (lower, upper) = match limits {
+        Nr1Limits::Curve { .. } => {
+            panic!("bracket_limits of the limits of a curve: use spline_root::bracket_parameter")
+        }
+        Nr1Limits::Ellipse { unmapped } => {
+            let mut v = x;
+            if !unmapped {
+                if v > TAU {
+                    v -= TAU;
+                    while v > TAU {
+                        v -= TAU;
+                    }
+                }
+                while -relative > v {
+                    v += TAU;
+                }
+            }
+            return Bracketed {
+                ok: true,
+                x: v,
+                lower: -ELLIPSE_BOUND,
+                upper: ELLIPSE_BOUND,
+            };
+        }
+        Nr1Limits::Bounds { lo, hi } => (f64::from_bits(lo), f64::from_bits(hi)),
+        Nr1Limits::Default => (lower, upper),
+    };
+    let (ok, x) = if !crate::branch::jbe(x, upper + relative) {
+        (false, upper)
+    } else if !crate::branch::jbe(lower - relative, x) {
+        (false, lower)
+    } else {
+        (true, x)
+    };
+    Bracketed { ok, x, lower, upper }
 }
 
 /// The bound of the default limit handler (`DCM2_newtraph_1D::initialise`, 0x7468e0): the value 1e10 of the upper
@@ -235,6 +301,47 @@ const STEP_FACTOR_GROWTH: f64 = 10.0;
 /// The value 2π of `DCM2_bound_update::handle_elim` (0x744520): the double `0x401921FB54442D18`.
 const TAU: f64 = core::f64::consts::TAU;
 
+/// The offset h of `estimate_zero_gradient` (0x747280) and the minimum step of `determine_initial_step_size`
+/// (0x7489d0): the double `0x3F1A36E2EB1C432D` (1e-4) at 0xb91470. Its negative is the double at 0xba1608.
+const ZERO_GRADIENT_STEP: f64 = 1.0e-4;
+
+/// The maximum number of the steps of `step_over_turning_pt` (0x748ad0): `cmp ebx, 32h` at 0x748cae.
+const STEPS_OVER_TURNING_POINT: i32 = 50;
+
+/// The fields +56 thru +136 of `DCM2_newtraph_1D` that `run_solver` (0x74a730) copies and writes back in its solving
+/// mode 1: the fields of the port in that range.
+#[derive(Clone, Copy, PartialEq, Debug)]
+struct SavedState {
+    /// The failure kind (+56)
+    failure: i32,
+    /// The status (+64)
+    status: i32,
+    /// The result (+104)
+    result: f64,
+    /// The solving mode (+120)
+    mode: i32,
+}
+
+impl SavedState {
+    /// The copy of the fields of the solver. O(1).
+    const fn of(solver: &Newton1d) -> Self {
+        Self {
+            failure: solver.failure,
+            status: solver.status,
+            result: solver.result,
+            mode: solver.mode,
+        }
+    }
+
+    /// Write the fields back into the solver. O(1).
+    const fn restore(self, solver: &mut Newton1d) {
+        solver.failure = self.failure;
+        solver.status = self.status;
+        solver.result = self.result;
+        solver.mode = self.mode;
+    }
+}
+
 impl Default for Newton1d {
     /// The constructor `DCM2_newtraph_1D(SI)` (0x7475a0) and the bounds of the default limit handler.
     fn default() -> Self {
@@ -267,7 +374,8 @@ impl Default for Newton1d {
 
 impl Newton1d {
     /// `DCM2_newtraph_1D::run_solver(&out, x, a3, mg, g2, mode)` (0x74a730) with the solving modes 0 and 1. The result
-    /// is the success and the value. O(k) in the iterations, a maximum of 40.
+    /// is the success and the value. O(k) in the iterations: a maximum of 40 for each of three solves, and 50 for each
+    /// of three walks past a turning point.
     ///
     /// The solving mode (+120) is 2 if `a3` (option 10120) is set, else `mode`. The start pass (slot 11) and
     /// `use_solution` (slot 12) of the interfaces of the port are the base functions, which do nothing. Then
@@ -275,17 +383,15 @@ impl Newton1d {
     ///
     /// - The mode 0 goes to `LABEL_24` with the result of the solve: the value is the output of `nr_solve`.
     /// - The mode 1 with a solve that succeeds goes to `LABEL_24` in the same way (`cmp ebx, 1` at 0x74a7da, then the
-    ///   AND with the result at 0x74a7e4). A failed solve goes to `LABEL_11`: `starting_pass(1)` and
-    ///   `step_over_turning_pt` (0x74a81e).
+    ///   AND with the result at 0x74a7e4). A failed solve goes to `LABEL_11`, the search for a solution past a
+    ///   turning point (`turning_point_tail`, below).
     /// - The mode 2 always goes to `LABEL_11`.
-    ///
-    /// No model of the generator and no scenario reaches the mode 1 (not measured).
     ///
     /// # Panics
     ///
-    /// For the mode 2 and for a failed solve of the mode 1 (`DCM2_newtraph_1D::step_over_turning_pt`, 0x748ad0, with
-    /// its limit handler and `determine_initial_step_size`), and for a failed solve with the two sign brackets
-    /// (`bracketed_solve`, 0x74a700): task B.2 (the bracketed 1-D solve).
+    /// For the mode 2 (`find_nearest_to`, 0x7477e0), for a failed solve with the two sign brackets
+    /// (`bracketed_solve`, 0x74a700): task B.2 (the bracketed 1-D solve), and in the walk past a turning point, for
+    /// the limits of an ellipse and a failed `determine_initial_step_size` (0x7489d0).
     pub fn run_solver(
         &mut self,
         si: &mut impl Nr1Interface,
@@ -307,12 +413,277 @@ impl Newton1d {
             ok || !(self.sign_found[0] && self.sign_found[1]),
             "DCM2_newtraph_1D::bracketed_solve (0x74a700) comes with task B.2 (the bracketed 1-D solve)"
         );
+        if ok || mode == 0 {
+            return (ok, value);
+        }
+        self.turning_point_tail(si, x, value, angular, relative)
+    }
+
+    /// `LABEL_11` of `run_solver` (0x74a730) for the solving mode 1 after a failed solve from `x`, whose output is
+    /// `value`. The result is the success and the value. O(k) in the steps, a maximum of 150 steps and two solves.
+    ///
+    /// The `starting_pass` (slot 11) and `use_solution` (slot 12) of the interfaces of the port are the base
+    /// functions, which do nothing. The fields +56 thru +136 of the solver (the failure kind, the status, the result,
+    /// and the solving mode of the port: [`SavedState`]) go back to an earlier state where the original copies them
+    /// back.
+    ///
+    /// 1. [`Self::step_over_turning_pt`] from `x` with `turn`. The result 2 gives its parameter as the solution. The
+    ///    result 1 gives a new `nr_solve` from its parameter, and a success of that solve is the solution. Each
+    ///    solution gives `true`.
+    /// 2. Else the saved fields of the state after step 1 come back (`LABEL_18`). `step_over_turning_pt` from `x`
+    ///    without `turn`, then from its parameter with `turn`. If the two do not give 0, `nr_solve` from the
+    ///    parameter of the second. A success is the solution.
+    /// 3. Else the result is `false` with `value`, and the fields of the state before the last solve come back
+    ///    (`LABEL_22`).
+    ///
+    /// `gdb` measured this path in the `DCM2_pp_lpa_data` solve of the CAD session 2794 (an ellipse with the default
+    /// limits ±1e10): the step 1 gives the parameter 0.5103576059822972 (0x3fe054d9795eaea8) and a failed solve, the
+    /// step 2 gives 4.339635141501947 (0x40115bc950854af4) and then 8.089382550890242 (0x40202dc38cb9d034), and its
+    /// solve also fails. The result is `false` with the start value. The port gives the same parameters of each call
+    /// of `NR1_data`, and the same bits.
+    ///
+    /// # Panics
+    ///
+    /// For the panics of [`Self::step_over_turning_pt`] and of [`Self::nr_solve`].
+    fn turning_point_tail(
+        &mut self,
+        si: &mut impl Nr1Interface,
+        x: f64,
+        value: Option<f64>,
+        angular: f64,
+        relative: f64,
+    ) -> (bool, Option<f64>) {
+        let (kind, at) = self.step_over_turning_pt(si, x, true, relative);
+        let saved = SavedState::of(self);
+        if kind != 0 {
+            let (ok, solution) = if kind == 2 {
+                (true, Some(at))
+            } else {
+                self.nr_solve(si, at, angular, relative)
+            };
+            if ok {
+                return (true, solution);
+            }
+        }
+        saved.restore(self);
+        let (kind, at) = self.step_over_turning_pt(si, x, false, relative);
+        if kind == 0 {
+            return (false, value);
+        }
+        let (kind, at) = self.step_over_turning_pt(si, at, true, relative);
+        if kind == 0 {
+            return (false, value);
+        }
+        let saved = SavedState::of(self);
+        let (ok, solution) = self.nr_solve(si, at, angular, relative);
+        if ok {
+            return (true, solution);
+        }
+        saved.restore(self);
+        (false, value)
+    }
+
+    /// `BH_parameter_accuracy(relative)` (slot 11) of the limit handler: the parametric accuracy of the curve (slot
+    /// 187) for `DCM2_para_limits` (0x2b9c60), else `relative` (`DCM2_limit_handler` and `DCM2_ellipse_limits`,
+    /// 0x2b9be0). O(1).
+    ///
+    /// # Panics
+    ///
+    /// For the limits of a curve on an interface with no geometry (slot 8).
+    fn parameter_accuracy(&self, si: &impl Nr1Interface, relative: f64) -> f64 {
+        match self.handler {
+            Nr1Limits::Curve { .. } => {
+                si.geometry()
+                    .expect("an interface with the limits of a curve has the curve (slot 8)")
+                    .accuracy
+            }
+            Nr1Limits::Default | Nr1Limits::Ellipse { .. } | Nr1Limits::Bounds { .. } => relative,
+        }
+    }
+
+    /// `DCM2_limit_handler::BH_bracket_parameter(&upper, &lower, &x, mg, flag)` (0x2b9b00, slot 7) on the value `x`
+    /// with the accuracy a of slot 11: an x more than the upper value plus a becomes the upper value, and an x less
+    /// than the lower value minus a becomes the lower value. Each of the two gives `false`. O(1).
+    ///
+    /// The two compares are `comisd` with `jbe` and `ja`, as in [`Self::initialise`], thus a NaN x is in the bounds.
+    /// Slot 7 of `DCM2_function_limits` (vtable 0xdbe340, read with `gdb`) and of `DCM2_para_limits` (vtable
+    /// 0xd8c8b0) is this base function.
+    ///
+    /// # Panics
+    ///
+    /// For the limits of an ellipse: slot 7 of `DCM2_ellipse_limits` is 0x2b9c80, and no `step_over_turning_pt` of
+    /// such a handler is measured.
+    fn bracket_value(&self, x: &mut f64, accuracy: f64) -> bool {
         assert!(
-            ok || mode == 0,
-            "DCM2_newtraph_1D::step_over_turning_pt (0x748ad0) after a failed solve of the solving mode 1 of \
-             run_solver (0x74a730) comes with task B.2 (the bracketed 1-D solve)"
+            !matches!(self.handler, Nr1Limits::Ellipse { .. }),
+            "step_over_turning_pt (0x748ad0) with the limits of an ellipse (BH_bracket_parameter, 0x2b9c80) is not in \
+             the port"
         );
-        (ok, value)
+        if !crate::branch::jbe(*x, self.upper + accuracy) {
+            *x = self.upper;
+            return false;
+        }
+        if self.lower - accuracy > *x {
+            *x = self.lower;
+            return false;
+        }
+        true
+    }
+
+    /// `DCM2_newtraph_1D::estimate_zero_gradient(x, &out, mg)` (0x747280): the parameter offset from x to the point
+    /// where the derivative is 0, from a parabola through two values. The result is `None` if a call of the function
+    /// fails, if x is at the two bounds, or if the parabola is flat. O(1): two evaluations.
+    ///
+    /// The function gives (r₀, d₀) at x. Then [`Self::bracket_value`] of a copy x′ of x (with the flag 0). The
+    /// handler gives the bounds (`BH_limits`, slot 6, if the bracket fails: the same two values). With h = 1e-4: if
+    /// the upper value is more than x′ + h, the probe is x′ + h. Else if x′ − h is not more than the lower value
+    /// (`comisd` with `jbe`), the result is `None`. Else the probe is x′ − h, and h becomes −1e-4 (the double at
+    /// 0xba1608). The probe gives r₁. Then c = (2·((r₁ − r₀) − d₀·h))/(h·h). If |c| is not more than `relative`, the
+    /// result is `None`. Else d₀/(c + c).
+    fn estimate_zero_gradient(&self, si: &mut impl Nr1Interface, x: f64, relative: f64) -> Option<f64> {
+        let (mut r0, mut d0) = (0.0, 0.0);
+        if !si.data(&mut r0, &mut d0, x) {
+            return None;
+        }
+        let mut at = x;
+        let accuracy = self.parameter_accuracy(si, relative);
+        let _ = self.bracket_value(&mut at, accuracy);
+        let mut h = ZERO_GRADIENT_STEP;
+        let probe = if self.upper > at + h {
+            at + h
+        } else {
+            let below = at - h;
+            if crate::branch::jbe(below, self.lower) {
+                return None;
+            }
+            h = -ZERO_GRADIENT_STEP;
+            below
+        };
+        let (mut r1, mut d1) = (0.0, 0.0);
+        if !si.data(&mut r1, &mut d1, probe) {
+            return None;
+        }
+        let c = (((r1 - r0) - d0 * h) + ((r1 - r0) - d0 * h)) / (h * h);
+        if crate::branch::jbe(c.abs(), relative) {
+            return None;
+        }
+        Some(d0 / (c + c))
+    }
+
+    /// `DCM2_newtraph_1D::determine_initial_step_size(x, accuracy, &step, estimate_zero_gradient, mg)` (0x7489d0):
+    /// the first step of [`Self::step_over_turning_pt`]. The result is `None` if the function fails at x. O(1): a
+    /// maximum of three evaluations.
+    ///
+    /// With a result g of [`Self::estimate_zero_gradient`], v = |0.1·g|. Else the function at x gives (r, d): v =
+    /// |(0.01·r)/d| if |d| is more than `relative`, else 1e-4. The step is 1e-4 if `accuracy` is more than v, else v.
+    fn determine_initial_step_size(
+        &self,
+        si: &mut impl Nr1Interface,
+        x: f64,
+        accuracy: f64,
+        relative: f64,
+    ) -> Option<f64> {
+        let v = if let Some(g) = self.estimate_zero_gradient(si, x, relative) {
+            (0.1 * g).abs()
+        } else {
+            let (mut r, mut d) = (0.0, 0.0);
+            if !si.data(&mut r, &mut d, x) {
+                return None;
+            }
+            if d.abs() > relative {
+                ((0.01 * r) / d).abs()
+            } else {
+                ZERO_GRADIENT_STEP
+            }
+        };
+        Some(if accuracy > v { ZERO_GRADIENT_STEP } else { v })
+    }
+
+    /// `DCM2_newtraph_1D::step_over_turning_pt(&out, x, mg, turn)` (0x748ad0): a walk from x to the point past a
+    /// turning point of the residual, where a new solve can start. The result is the kind (0 for no point, 1 for a
+    /// point, and 2 for a discontinuity) and the point (`out`, x for the kind 0). O(k) in the steps, a maximum of 50.
+    ///
+    /// 1. x′ is x after [`Self::bracket_value`] (the kind 0 if it fails). The function at x′ gives (r, d), and
+    ///    [`Self::determine_initial_step_size`] gives the step s (a failure leaves the stack value of the original, thus
+    ///    a named stop). With `turn`, s goes against the descent of |r| (a negative r·d makes s negative), else with
+    ///    it (a positive r·d makes s negative). An r·d of 0 (or a NaN) keeps s positive.
+    /// 2. If |d| is less than `relative`, the sign of s points away from a bound that is nearer than the accuracy a:
+    ///    positive at the lower bound, else negative at the upper bound. The bounds of the port have no discontinuity
+    ///    (slot 8 is the base `DCM2_bound::discontinuity`, 0x2c2020, which gives null).
+    /// 3. The walk from t = x′: each step evaluates the function at t, which gives (r′, d′). With the prediction
+    ///    p = (d·s) + r, the step becomes 1.5·s if 0.1 is more than |p − r′|/(|r′| + ε₁₀), else 0.5·s. Then (r, d) =
+    ///    (r′, d′).
+    /// 4. The point t is the result 1 if `turn` and −ε₁₀ > (d·r)·s, or without `turn` and (d·r)·s > ε₁₀, or if ε₁₀ is
+    ///    more than the product of r and the r of the step before.
+    /// 5. Else t becomes s + t. A t on the other side of x′ than the t before gives the kind 0, and so does the 50th
+    ///    step. A t nearer to a bound than a also gives the kind 0: the bounds have no discontinuity, and
+    ///    `BH_next_lower` and `BH_next_higher` (slots 10 and 9, 0x2b9bd0, of each handler of the port) give 0.
+    ///
+    /// The `gdb` census of the mode 1 in the CAD sessions 2794, 409, 1759, and 3491: `DCM2_pp_lpa_data` with the
+    /// default limits ±1e10 (`DCM2_function_limits`, vtable 0xdbe340) of an ellipse. Refer to
+    /// [`Self::turning_point_tail`].
+    ///
+    /// # Panics
+    ///
+    /// For the limits of an ellipse ([`Self::bracket_value`]), and for a failure of
+    /// [`Self::determine_initial_step_size`].
+    fn step_over_turning_pt(&self, si: &mut impl Nr1Interface, x: f64, turn: bool, relative: f64) -> (i32, f64) {
+        let accuracy = self.parameter_accuracy(si, relative);
+        let mut start = x;
+        if !self.bracket_value(&mut start, accuracy) {
+            return (0, x);
+        }
+        let (mut r, mut d) = (0.0, 0.0);
+        if !si.data(&mut r, &mut d, start) {
+            return (0, x);
+        }
+        let step = self.determine_initial_step_size(si, start, accuracy, relative).expect(
+            "determine_initial_step_size (0x7489d0) of step_over_turning_pt (0x748ad0) fails: the original reads an \
+             uninitialised step",
+        );
+        let rd = r * d;
+        let negate = if 0.0 > rd { turn } else { rd > 0.0 && !turn };
+        let signed = if negate { -step } else { step };
+        let mut step = signed;
+        if relative > d.abs() {
+            if self.lower + accuracy > start {
+                step = signed.abs();
+            } else if start > self.upper - accuracy {
+                step = -signed.abs();
+            }
+        }
+        let mut before = r;
+        let mut t = start;
+        let mut last = t;
+        for i in 0..STEPS_OVER_TURNING_POINT {
+            if i != 0 {
+                if 0.0 > (last - start) * (t - start) {
+                    return (0, x);
+                }
+                if self.lower + accuracy > t || t > self.upper - accuracy {
+                    return (0, x);
+                }
+            }
+            let (mut r1, mut d1) = (0.0, 0.0);
+            if !si.data(&mut r1, &mut d1, t) {
+                return (0, x);
+            }
+            let predicted = d * step + r;
+            r = r1;
+            let ratio = (predicted - r1).abs() / (r1.abs() + relative);
+            d = d1;
+            step = if 0.1 > ratio { step * 1.5 } else { step * 0.5 };
+            let v = (d * r) * step;
+            let past = if turn { -relative > v } else { v > relative };
+            if past || relative > before * r {
+                return (1, t);
+            }
+            last = t;
+            // The original adds in the sequence step + t: an addition gives the same bits in the two sequences.
+            t += step;
+            before = r;
+        }
+        (0, x)
     }
 
     /// `DCM2_newtraph_1D::nr_solve(&out, x, mg, g2)` (0x749de0). The result is the success and the value that the solve
@@ -449,36 +820,9 @@ impl Newton1d {
         if let Nr1Limits::Curve { lo, hi } = limits {
             return crate::construct::spline_root::bracket_parameter(self, f64::from_bits(lo), f64::from_bits(hi));
         }
-        if let Nr1Limits::Ellipse { unmapped } = limits {
-            (self.lower, self.upper) = (-ELLIPSE_BOUND, ELLIPSE_BOUND);
-            if !unmapped {
-                let mut v = self.x;
-                if v > TAU {
-                    v -= TAU;
-                    while v > TAU {
-                        v -= TAU;
-                    }
-                    self.x = v;
-                }
-                while -relative > v {
-                    v += TAU;
-                    self.x = v;
-                }
-            }
-            return true;
-        }
-        if let Nr1Limits::Bounds { lo, hi } = limits {
-            (self.lower, self.upper) = (f64::from_bits(lo), f64::from_bits(hi));
-        }
-        if crate::branch::jbe(self.x, self.upper + relative) {
-            if !crate::branch::jbe(self.lower - relative, self.x) {
-                self.x = self.lower;
-                return false;
-            }
-            return true;
-        }
-        self.x = self.upper;
-        false
+        let b = bracket_limits(limits, self.x, self.lower, self.upper, relative);
+        (self.x, self.lower, self.upper) = (b.x, b.lower, b.upper);
+        b.ok
     }
 
     /// `DCM2_newtraph_1D::check_parameters(x, &out, angular, relative)` (0x7476b0): nothing for an x that is in the
@@ -696,14 +1040,7 @@ impl Newton1d {
     /// For the limits of a curve on an interface with no geometry (slot 8).
     fn fake_derivative(&mut self, si: &mut impl Nr1Interface, factor: f64, angular: f64, relative: f64) -> f64 {
         let _ = angular;
-        let accuracy = match self.handler {
-            Nr1Limits::Curve { .. } => {
-                si.geometry()
-                    .expect("an interface with the limits of a curve has the curve (slot 8)")
-                    .accuracy
-            }
-            Nr1Limits::Default | Nr1Limits::Ellipse { .. } | Nr1Limits::Bounds { .. } => relative,
-        };
+        let accuracy = self.parameter_accuracy(si, relative);
         let (x, lower, upper) = (self.x, self.lower, self.upper);
         let f = factor.abs();
         let near_lower = accuracy + lower > x;
@@ -1300,11 +1637,11 @@ mod tests {
     }
 
     #[test]
-    #[should_panic(expected = "after a failed solve of the solving mode 1")]
-    fn the_mode_1_after_a_failed_solve_stops_at_the_turning_point() {
-        struct Fail;
+    fn the_mode_1_after_a_failed_evaluation_finds_no_turning_point() {
+        struct Fail(usize);
         impl Nr1Interface for Fail {
             fn data(&mut self, r: &mut f64, _: &mut f64, _: f64) -> bool {
+                self.0 += 1;
                 *r = 1.0;
                 false
             }
@@ -1318,7 +1655,52 @@ mod tests {
                 None
             }
         }
-        let _ = Newton1d::default().run_solver(&mut Fail, 1.0, false, 1, ANGULAR, RELATIVE);
+        // The solve and each of the two walks stop at the first evaluation.
+        let mut f = Fail(0);
+        let mut solver = Newton1d::default();
+        assert_eq!(
+            solver.run_solver(&mut f, 1.0, false, 1, ANGULAR, RELATIVE),
+            (false, Some(1.0))
+        );
+        assert_eq!((f.0, solver.status), (3, 17));
+    }
+
+    /// The residual cos(x) + 1.5, which has no root: |r| has its minimum at π and its maximum at 0.
+    struct Wave(Vec<f64>);
+
+    impl Nr1Interface for Wave {
+        fn data(&mut self, r: &mut f64, d: &mut f64, x: f64) -> bool {
+            self.0.push(x);
+            *r = d3u::maths::cos(x) + 1.5;
+            *d = -d3u::maths::sin(x);
+            true
+        }
+        fn solved(&self, r: f64) -> bool {
+            RELATIVE > r.abs()
+        }
+        fn solved_low(&self, r: f64) -> bool {
+            ANGULAR > r.abs()
+        }
+        fn max_step(&self) -> Option<f64> {
+            None
+        }
+    }
+
+    #[test]
+    fn the_walk_with_turn_goes_up_the_residual_and_stops_past_its_maximum() {
+        let mut f = Wave(Vec::new());
+        let solver = Newton1d::default();
+        let (kind, t) = solver.step_over_turning_pt(&mut f, 3.0, true, RELATIVE);
+        // r·d is negative at 3, thus the step is negative: the walk goes to the maximum at 0 and stops past it.
+        assert_eq!(kind, 1);
+        assert!(0.0 > t && t > -1.0, "{t}");
+        // The first three evaluations: x, then the parabola of `estimate_zero_gradient` from x and x + 1e-4.
+        assert_eq!(f.0[..3], [3.0, 3.0, 3.0 + ZERO_GRADIENT_STEP]);
+        // Without turn, the walk goes down the residual to the minimum at π and stops past it.
+        let mut f = Wave(Vec::new());
+        let (kind, t) = solver.step_over_turning_pt(&mut f, 3.0, false, RELATIVE);
+        assert_eq!(kind, 1);
+        assert!(t > core::f64::consts::PI, "{t}");
     }
 
     #[test]

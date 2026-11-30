@@ -271,19 +271,27 @@ impl<F: Application> System<F> {
     /// The line base point step of `DCM2_one_point_marker::position_subdiagram` (0x9b3710, decompiled lines 104 thru
     /// 126) for two lines of which one is `angle_only` (slot 113). O(1).
     ///
-    /// 1. A `DCM2_copy_geometry` C of the geometry of the child (a temporary node of the port with
+    /// 1. The translation of T becomes zero: the original writes 16 zero bytes at T +40 (tx and ty) before the copy
+    ///    (`movups [rbp+var_288], xmm0` at 0x9b3886, with T at var_2B0). Only the rotation of `DCM2_gm_align` stays.
+    /// 2. A `DCM2_copy_geometry` C of the geometry of the child (a temporary node of the port with
     ///    [`Geometry::copy_of`]).
-    /// 2. b1 is `DCM2_copy_geometry::line_base_point(true)` of C (the base point of the original with the transform of
+    /// 3. b1 is `DCM2_copy_geometry::line_base_point(true)` of C (the base point of the original with the transform of
     ///    the state), moved by T (`apply` with the relative resolution of the parent).
-    /// 3. `DCM2_geometry::reset_transform(false)` of C ([`Self::reset_transform`]). In a state with the status slot
+    /// 4. `DCM2_geometry::reset_transform(false)` of C ([`Self::reset_transform`]). In a state with the status slot
     ///    1 or 2 (`CSWTCH_267` gives 1 for the states 2, 5, 6, 12, and 13, and the states 7 thru 9),
     ///    `DCM2_gm_jiggle(C, 1.0, 1.0, true, false)` ([`Self::gm_jiggle`]).
-    /// 4. b2 is the base point of C again. T gets the translation b2 − b1, and C goes.
+    /// 5. b2 is the base point of C again. T gets the translation b2 − b1, and C goes.
+    ///
+    /// Measured with `gdb` in `gen_1714_30` (COMSOL profile, the second marker walk): T has tx = 0 and ty = 0 at the
+    /// `apply` of step 3, and the result tx is 0.00035831244247508387, the bits of b2.x − b1.x with no gm_align
+    /// translation.
     ///
     /// [`Geometry::copy_of`]: super::nodes::Geometry::copy_of
     fn one_point_line_base_shift(&mut self, child: Id<GNode>, t: &mut Transform2d) {
         let view = self.bond_globals().view;
         let relative = self.globals.resolutions.relative;
+        t.tx = 0.0;
+        t.ty = 0.0;
         let id = self.g_nodes[child].geometry;
         let copy = super::nodes::Geometry::copy_of(&self.geometries[id], id);
         let bonds = self.bond_lists.insert(crate::model::list::NodeList::new());

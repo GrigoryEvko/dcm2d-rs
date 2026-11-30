@@ -3,6 +3,7 @@
 
 use dcm_frustum::app::Application;
 
+use super::cache::StateCache;
 use super::params::SubResolvabilityParameters;
 use super::subdiagram::Subdiagram;
 use crate::model::arena::Id;
@@ -241,8 +242,10 @@ impl<F: Application> System<F> {
             !self.user_abort(false),
             "tidy_up_for_abort (resolvable, 0xaca400) is not in the slice"
         );
+        // `DCM2_matrix_rank` (0x6812f0) gives 0 or the index plus 1, and `DCM2_subdiagram::matrix_rank` (0x765090)
+        // gives its result. Thus the tests of the rank −1 (the decompiled lines 390 and 400) are always false.
         if rank.rank + rank.count != s.m {
-            return self.resolvable_after_solve(s, params, rank, executed, estimate);
+            return self.resolvable_after_solve(s, params, rank, executed, estimate, &trial_cache);
         }
         assert!(
             !(s.fixed_components == 0 && s.flag_192 && rank.rank + rank.count + 2 >= s.n),
@@ -254,12 +257,44 @@ impl<F: Application> System<F> {
         }
         s.state = 1;
         self.calculate_if_internally_well_defined(s);
-        assert!(
-            !params.0[3],
-            "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
-        );
+        // LABEL_119: the user abort of the decompiled line 384 gave v48 = 0.
+        if params.0[3] {
+            return self.resolvable_label_137(s, &trial_cache, false);
+        }
         self.check_derivatives(s);
         // LABEL_122, then LABEL_56 with a member.
+        self.resolvable_end(s)
+    }
+
+    /// LABEL_137 of `resolvable` (0xaca400) with the parameter byte 3: the singularity analysis and the end. `v48`
+    /// is the local v48 of the original: `true` only after the solve result 3 (the result of `process_for_resolve`).
+    /// The result is the state (+196). O(n + m) and the cost of the analysis.
+    ///
+    /// 1. [`Self::start_point_singularity_analysis`] with the trial cache.
+    /// 2. With a singular count (+2608) above 0 and the state 1, the state becomes 3. Then, with the byte +176 clear
+    ///    and v48, LABEL_121.
+    /// 3. Else, with the byte +176 clear and v48: a state other than 3 writes the message "Solve constraints says
+    ///    singular and singular diagnoser says not singular" (slot 14 of the manager +2696), then LABEL_120.
+    /// 4. LABEL_120: the state 2 goes to LABEL_122. Else LABEL_121: [`Self::check_derivatives`], then LABEL_122 and
+    ///    [`Self::resolvable_end`].
+    ///
+    /// # Panics
+    ///
+    /// For the message of step 3, and for the panics of the steps.
+    fn resolvable_label_137(&mut self, s: &mut Subdiagram, trial: &StateCache, v48: bool) -> i32 {
+        self.start_point_singularity_analysis(s, trial);
+        if s.singular_count > 0 && s.state == 1 {
+            s.state = 3;
+        } else if !s.single && v48 {
+            assert!(
+                s.state == 3,
+                "the message of resolvable (0xaca400) after a singular solve (slot 14 of the manager +2696) is not in \
+                 the slice"
+            );
+        }
+        if s.state != 2 {
+            self.check_derivatives(s);
+        }
         self.resolvable_end(s)
     }
 
@@ -298,8 +333,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the abort, for the panics of `store_part_od_set`, and for the parameter byte 3
-    /// (`start_point_singularity_analysis`, LABEL_137).
+    /// For the abort, and for the panics of `store_part_od_set` and of LABEL_137 with the parameter byte 3
+    /// (`resolvable_label_137` with the trial cache `trial`).
     pub fn resolvable_after_solve(
         &mut self,
         s: &mut Subdiagram,
@@ -307,6 +342,7 @@ impl<F: Application> System<F> {
         rank: dcm_matrix::MatrixRank,
         executed: bool,
         estimate: Option<&mut f64>,
+        trial: &StateCache,
     ) -> i32 {
         let solved = if s.m == 1 {
             0
@@ -336,20 +372,19 @@ impl<F: Application> System<F> {
             // LABEL_149 and LABEL_150.
             s.state = 1;
             self.calculate_if_internally_well_defined(s);
-            assert!(
-                !params.0[3],
-                "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
-            );
+            // LABEL_119. The result 3 writes v48 = v21, the result of `process_for_resolve`, which is `true`.
+            if params.0[3] {
+                return self.resolvable_label_137(s, trial, solved == 3);
+            }
             // LABEL_120: the state is not 2, thus LABEL_121.
             self.check_derivatives(s);
             return self.resolvable_end(s);
         }
         if solved != 0 {
             // LABEL_118: the state is 0, thus LABEL_119.
-            assert!(
-                !params.0[3],
-                "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
-            );
+            if params.0[3] {
+                return self.resolvable_label_137(s, trial, false);
+            }
             self.check_derivatives(s);
             return self.resolvable_end(s);
         }
@@ -358,18 +393,17 @@ impl<F: Application> System<F> {
         s.nl_derivatives = None;
         if s.m > independent && independent > 0 && s.params_375 && s.params_374 && self.store_part_od_set(s) {
             s.state = 2;
-            assert!(
-                !params.0[3],
-                "LABEL_137 of resolvable (0xaca400) after store_part_od_set is not in the slice"
-            );
+            if params.0[3] {
+                // v48 = 0, then LABEL_137.
+                return self.resolvable_label_137(s, trial, false);
+            }
             // LABEL_122, then LABEL_56 with a member.
             return self.resolvable_end(s);
         }
         // LABEL_118: the state is 0, thus LABEL_119.
-        assert!(
-            !params.0[3],
-            "start_point_singularity_analysis (resolvable, 0xaca400) is not in the slice"
-        );
+        if params.0[3] {
+            return self.resolvable_label_137(s, trial, false);
+        }
         // LABEL_120: the state is not 2, thus LABEL_121.
         self.check_derivatives(s);
         self.resolvable_end(s)
@@ -494,23 +528,82 @@ impl<F: Application> System<F> {
     /// `quick_resolvable_case_2` (0x768480). O(n).
     ///
     /// The first test looks for a member of the type 4 (a parametric curve) and gives 0 without one. The second test
-    /// gives 0 without a minimum (+356), and with a minimum it gives 0 unless the subdiagram has 5 members (+48) and
-    /// 9 v records (+64).
+    /// is [`Self::quick_resolvable_case_2`].
     ///
     /// # Panics
     ///
-    /// For a member of the type 4, and for a minimum with 5 members and 9 v records (the search of the 5 nodes of
-    /// `quick_resolvable_case_2`).
+    /// For a member of the type 4, and for the panics of [`Self::quick_resolvable_case_2`].
     #[must_use]
     pub fn quick_resolvable(&self, s: &Subdiagram) -> bool {
         assert!(
             s.g.iter().all(|r| self.geometry(r.node).kind.0 != 4),
             "quick_resolvable_parametric_offset_tree (0x764070) of a parametric member is not in the slice"
         );
-        assert!(
-            !(s.minimum && s.g.len() == 5 && s.v.len() == 9),
-            "quick_resolvable_case_2 (0x768480) with 5 members and 9 v records is not in the slice"
-        );
+        self.quick_resolvable_case_2(s)
+    }
+
+    /// `DCM2_subdiagram::quick_resolvable_case_2()` (0x768480): `false` without a minimum (+356), or without 5
+    /// members (+48) and 9 v records (+64). O(n · b) in the members and their bonds.
+    ///
+    /// The search uses three auto-reset flags: A on the members with their identical nodes (`set_flag_on_gnodes(A,
+    /// false, true, true)`) and on the v records (`set_flag_on_vnodes`), B on the fixed neighbours with their
+    /// identical nodes, and C for the result. It looks for a circle member c (the types 2 and 12) with an active
+    /// CONCENTRIC (`store_all_active(2)`, read from the top) to a point p of A, whose d node has A. From p it looks for
+    /// an active COINCIDENT to a line of A, from the line an active COINCIDENT to a point q of A that is not
+    /// identical to p, with `coincident_to(q, c)`, then an active DISTANCE from q to a minimum d node, and last a
+    /// symmetry star (40) of a fixed neighbour. The flags change no state after the search.
+    ///
+    /// Measured with `gdb` in the CAD seeds 700, 9926, 19470, 4699, 8571, 12073, 13036, 14054, 14595, 16916, 18800,
+    /// and 3527: the 98 calls give 0.
+    ///
+    /// # Panics
+    ///
+    /// For a chain of the circle c, the point p, the line, and a point q that is not identical to p: the search from
+    /// `coincident_to(q, c)` (the decompiled lines 172 to 560) is not in the slice. The port gives the flag A to more
+    /// nodes than the original, thus it stops for each chain that the original can follow.
+    #[must_use]
+    pub fn quick_resolvable_case_2(&self, s: &Subdiagram) -> bool {
+        if !s.minimum || s.g.len() != 5 || s.v.len() != 9 {
+            return false;
+        }
+        // The flag A of a g node: the port takes each member and each node with an identity class, which includes
+        // the identical nodes of the members. A node that the original does not flag thus goes to the stop below.
+        let flag_a = |g: Id<GNode>| s.g.iter().any(|r| r.node == g) || self.g_nodes[g].identity_class > 0;
+        let record = |d: Id<DNode>| s.v.iter().any(|v| v.node == VNode::D(d));
+        // The active bonds of `g` of the type `kind` from the top of the stack, with the other node of each bond, for
+        // a node of the type `other` with the flag A and a d node with the flag A.
+        let partners = |g: Id<GNode>, kind: ConstraintKind, other: i32| {
+            let mut bonds = Vec::new();
+            self.store_active_bonds_of_kind(g, kind, None, &mut bonds);
+            bonds
+                .into_iter()
+                .rev()
+                .filter_map(|h| {
+                    let pair = self.bonds[h].pair.expect("a bond of a d node has a pair");
+                    let partner = self.bonds[pair].g_node;
+                    let ok = self.geometry(partner).kind.0 == other && flag_a(partner) && record(self.bonds[h].d_node);
+                    ok.then_some(partner)
+                })
+                .collect::<Vec<_>>()
+        };
+        for r in &s.g {
+            if !matches!(self.geometry(r.node).kind.0, 2 | 12) {
+                continue;
+            }
+            for p in partners(r.node, ConstraintKind::CONCENTRIC, 0) {
+                for line in partners(p, ConstraintKind::COINCIDENT, 1) {
+                    let class = self.g_nodes[p].identity_class;
+                    for q in partners(line, ConstraintKind::COINCIDENT, 0) {
+                        let identical = class > 0 && self.g_nodes[q].identity_class == class;
+                        assert!(
+                            identical,
+                            "coincident_to of quick_resolvable_case_2 (0x768480) after a circle, a concentric point, \
+                             a line, and a point is not in the slice"
+                        );
+                    }
+                }
+            }
+        }
         false
     }
 

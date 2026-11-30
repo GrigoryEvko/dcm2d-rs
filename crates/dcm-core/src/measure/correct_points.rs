@@ -197,11 +197,13 @@ pub fn find_help_points(
 /// The ends of a curve: `check_ends(g1, g2, target, h1, h2)` (0x389c80). The result is 0 or 1. O(1).
 ///
 /// The result is 0 if |target| ≥ L (`comisd` with `jnb`: a NaN goes on), or if the two ends are not points. Then the
-/// end that is not a point must be a curve with ends (slot 3 gives 3). A point, a line, or a circle gives 0.
+/// end that is not a point must be a curve with ends: the alias (slot 3) is 3, and `parametric_limits` (slot 66) gives
+/// `true`. A point, a line, or a circle gives 0. An ellipse has the alias 3, but `DCM2_ellipse::parametric_limits`
+/// (0x43c250) gives `false` with no extension (+472 and +480 null), thus the result is also 0.
 ///
 /// # Panics
 ///
-/// For an end that is not a point, a line, or a circle: the ends of a curve come with task B.3.
+/// For an end that is not a point, a line, a circle, or an ellipse: the ends of a curve come with task B.3.
 #[must_use]
 pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64) -> i32 {
     if target.abs() >= linear || (g1.kind != GeometryKind::POINT && g2.kind != GeometryKind::POINT) {
@@ -211,7 +213,11 @@ pub fn check_ends(g1: &BondGeometry, g2: &BondGeometry, target: f64, linear: f64
     assert!(
         matches!(
             end.kind,
-            GeometryKind::POINT | GeometryKind::LINE | GeometryKind::CIRCLE | GeometryKind::FIXED_RADIUS_CIRCLE
+            GeometryKind::POINT
+                | GeometryKind::LINE
+                | GeometryKind::CIRCLE
+                | GeometryKind::FIXED_RADIUS_CIRCLE
+                | GeometryKind::ELLIPSE
         ),
         "the ends of a curve of the type {} in check_ends (0x389c80) come with task B.3",
         end.kind
@@ -458,6 +464,31 @@ pub fn dm_distance(
     (ok, m)
 }
 
+/// [`dm_distance`] with the globals of the bonds, which the correction of an ellipse end reads (the projection of
+/// [`crate::construct::ellipse::point_ellipse_dm_distance`]). The other ends go to [`dm_distance`] with the view of
+/// `globals`. O(1), plus the projection.
+///
+/// # Panics
+///
+/// As [`dm_distance`] and [`crate::construct::ellipse::point_ellipse_dm_distance`].
+#[allow(clippy::too_many_arguments)]
+#[must_use]
+pub fn dm_distance_with_globals(
+    g1: &BondGeometry,
+    g2: &BondGeometry,
+    data: &DimensionData,
+    root: i32,
+    correct: bool,
+    target: f64,
+    globals: &BondGlobals,
+    tol: PointTolerances,
+) -> (bool, f64) {
+    if g1.kind == GeometryKind::ELLIPSE || g2.kind == GeometryKind::ELLIPSE {
+        return crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, globals);
+    }
+    dm_distance(g1, g2, data, root, correct, target, &globals.view, tol)
+}
+
 /// [`dm_distance`] with the last two arguments of the original: `DCM2_dm_distance(&m, g1, g2, data, root, correct,
 /// target, null, null, &side, localising)` (0x395570). `localising` is `None` for a null `side` and the argument
 /// `false`. The result is the flag, m, and `side`. O(1).
@@ -486,8 +517,12 @@ pub fn dm_distance_with_side(
             localising.is_none(),
             "the side flag of DCM2_dm_distance (0x395570) for an ellipse comes with task B.3"
         );
-        let (ok, m) =
-            crate::construct::ellipse::point_ellipse_dm_distance(g1, g2, data, correct, target, view, tol.linear);
+        assert!(
+            !correct,
+            "DCM2_dm_distance (0x395570) of an ellipse with the correction reads the globals of the projection: use \
+             dm_distance_with_globals"
+        );
+        let (ok, m) = crate::construct::ellipse::point_ellipse_measured_distance(g1, g2, data, view);
         return (ok, m, true);
     }
     dm_distance_points(

@@ -66,8 +66,7 @@ impl<F: Application> System<F> {
         }
     }
 
-    /// `DCM2_subdiagram::set_status(status, null)` (0xaaa2d0) for a status that is not a status of
-    /// `DCM2_not_consistent` (6 thru 9). O(n + m) and the radius bonds of the members.
+    /// `DCM2_subdiagram::set_status(status, null)` (0xaaa2d0). O(n + m) and the radius bonds of the members.
     ///
     /// 1. Each member gets `set_g_node_status` (0xaa3540): slot 29 (`DCM2_g_node::set_status`, 0x930f20), which
     ///    does not write the statuses 4, 5, 14, and 15. Then slot 96 (`set_member_statuses`), which has no body for
@@ -77,18 +76,17 @@ impl<F: Application> System<F> {
     /// 3. Each v record gets slot 232 with `min(status, 11)`, then `DCM2_subdiagram::set_p_node_compute_statuses`
     ///    (0xaaa0e0, `subdiagram_set_p_node_compute_statuses`) with `status`.
     ///
+    /// For a status of `DCM2_not_consistent` (6 thru 9), the original has a second branch without step 2. Step 2
+    /// writes nothing, thus the two branches give the same writes.
+    ///
     /// Slot 120 of the subdiagram is the base `allowed_to_overwrite_status`, thus each node gets its status. For a
     /// last-chance subdiagram, the slot is `DCM2_last_chance_subdiag::allowed_to_overwrite_status` (0x66d400): a
     /// member or a v node with the status 1 or 2 keeps its status (`status − 1 > 1`, unsigned).
     ///
     /// # Panics
     ///
-    /// For the statuses 6 thru 9, and for a member that is a set.
+    /// For a member that is a set.
     pub fn subdiagram_set_status(&mut self, s: &Subdiagram, status: i32) {
-        assert!(
-            !(6..=9).contains(&status),
-            "DCM2_subdiagram::set_status (0xaaa2d0) of a not consistent status is not in the slice"
-        );
         let allowed = |old: i32| !s.last_chance || !matches!(old, 1 | 2);
         for r in &s.g {
             let g = r.node;

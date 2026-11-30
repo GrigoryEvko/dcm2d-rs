@@ -281,22 +281,20 @@ impl<F: Application> System<F> {
     /// the g node of the other bond of the d node, with that bond as the caller bond. A d node with its two ends on
     /// `n` gives `None`. O(1).
     ///
-    /// The tests of the original before `d_hit` (`internal_to_set`, slot 262, and the variable +128) are guards here.
+    /// The test of the original before `d_hit` (`internal_to_set`, slot 262) is a guard here. A d node with a variable
+    /// (+128) does not get that test. After the partner, `all_con_hn` gives the cf node of the variable to slot 7
+    /// (`variable_v_hit`) of the finder. Slot 7 of the four finders (the single finder and the three pairwise finders)
+    /// is 0x269b00, which gives `false` (measured in the relocations of their vtables). Thus the variable gives no next
+    /// node.
     ///
     /// # Panics
     ///
-    /// For a d node in a set (task B.5), a d node with a variable (task B.2), and a curve length on one node (task
-    /// B.3).
+    /// For a d node in a set with no variable (task B.5), and a curve length on one node (task B.3).
     fn dof_bond_partner(&self, n: Id<GNode>, h: Id<Bond>) -> Option<(Id<GNode>, Option<Id<Bond>>)> {
         let d = self.bonds[h].d_node;
         assert!(
-            !self.internal_to_set(d),
+            self.v_variable_g(crate::system::nodes::VNode::D(d)).is_some() || !self.internal_to_set(d),
             "DCM2_d_node::internal_to_set (0x404ad0) of a d node in a set in a dof walk comes with task B.5"
-        );
-        assert!(
-            self.v_variable_g(crate::system::nodes::VNode::D(d)).is_none(),
-            "the variable of a d node in a dof walk (variable_v_hit, then the cf list of the variable) comes with task \
-             B.2"
         );
         let [h1, h2] = self.d_nodes[d].bonds;
         let pair = if h == h1 { h2 } else { h1 };
@@ -313,6 +311,21 @@ impl<F: Application> System<F> {
     }
 
     /// `DCM2_dof_pairwise_support_finder::d_hit(h)` (0x4205c0) with `store_adjacent` (0x421e90). O(1).
+    ///
+    /// 1. A d node with two passive bonds gives `false`.
+    /// 2. A CONCENTRIC (2), a PARALLEL (4), and an identity bond (bit 0 of +296) give `true`.
+    /// 3. Else the result is `false`. Let p be the g node of the pair of `h`. If p has a type bit of 0xF047F, p goes to
+    ///    `store_adjacent`. Else, if p is a star (the type 15): let n be the g node of `h`. The end of the first star d
+    ///    node (`gact_node`, +528), the end of the second star d node (`goth_node`, +536), and the end of the third
+    ///    star d node (+544) go to `store_adjacent`, in that sequence, if each is not n and has a type bit of
+    ///    0xF047F.
+    ///
+    /// `store_adjacent` (the clone 0x420530) puts a node into the adjacent supports if slot 24 (`is_support`) gives
+    /// `true`, else into the adjacent geometries.
+    ///
+    /// Measured with `gdb` in the generated CAD seed 10809: the four calls of `d_hit` for a bond of a star d node (the
+    /// type 42) to a pattern star give the calls of `store_adjacent` for the nodes 0xdc00010, 0xdc00050, and 0xdc00030,
+    /// then 0xdc00080, then the same again, as in the port.
     fn pairwise_d_hit(&self, search: SupportType, h: Id<Bond>, lists: &mut PairwiseLists) -> bool {
         let d = self.bonds[h].d_node;
         let [h1, h2] = self.d_nodes[d].bonds;
@@ -325,18 +338,29 @@ impl<F: Application> System<F> {
         }
         let pair = if h == h1 { h2 } else { h1 };
         let partner = self.bonds[pair].g_node;
-        let geometry = self.geometry(partner);
-        if geometry.type_bit & DOF_GEOMETRY_TYPES != 0 {
-            if self.pairwise_is_support(search, partner) {
-                lists.adjacent_supports.push(partner);
-            } else {
-                lists.adjacent.push(partner);
+        let mut store_adjacent = |g: Id<GNode>| {
+            if self.geometry(g).type_bit & DOF_GEOMETRY_TYPES == 0 {
+                return;
             }
-        } else {
-            assert!(
-                geometry.kind.0 != STAR_NODE,
-                "DCM2_dof_pairwise_support_finder::d_hit (0x4205c0) of a star node comes with task B.4"
-            );
+            if self.pairwise_is_support(search, g) {
+                lists.adjacent_supports.push(g);
+            } else {
+                lists.adjacent.push(g);
+            }
+        };
+        if self.geometry(partner).type_bit & DOF_GEOMETRY_TYPES != 0 {
+            store_adjacent(partner);
+        } else if self.geometry(partner).kind.0 == STAR_NODE {
+            let n = self.bonds[h].g_node;
+            for end in [
+                self.gact_node(partner),
+                self.goth_node(partner),
+                self.star_third_node(partner),
+            ] {
+                if end != n {
+                    store_adjacent(end);
+                }
+            }
         }
         false
     }
@@ -344,12 +368,26 @@ impl<F: Application> System<F> {
     /// The guards of a node in a dof walk: a node that is not a geometry (a set, a star, a pattern), and a geometry
     /// with an e node term (the cf list +344 takes the walk to the e node). O(e·t).
     ///
+    /// The walk of a `DCM2_dof_single_support_finder` (vtable 0xdbd468) accepts a pattern star, a midpoint star, and
+    /// a symmetry star. These stars have the base slots 36, 48, 59, and 62 (measured in the relocations of the
+    /// vtables 0xdffb90, 0xdd8da0, and 0xe1e4d8). Thus their slot 36 is `DCM2_g_node_data::all_connected`
+    /// (0x5df9b0), and a star has no split data and no offset list. Of the other steps of that function, the slots of
+    /// the finder give no next node: slot 8 (`v_hit`, the cf list), slot 13 (the position-only partner), and slot 14
+    /// (`computing_object_hit`) are 0x269b00 (`false`), and slot 5 (`r_hit`, 0x269af0) only reads. Thus the walk
+    /// goes through the bonds of the star only, as through the bonds of a geometry.
+    ///
     /// # Panics
     ///
     /// For such a node (tasks B.5 and B.2).
     fn guard_dof_walk_node(&self, n: Id<GNode>, data: &str) {
+        use crate::system::star::StarKind;
+        let walk_star = data == "DCM2_dof_single_support_finder"
+            && self.g_nodes[n]
+                .star
+                .as_ref()
+                .is_some_and(|s| matches!(s.kind, StarKind::Pattern | StarKind::Midpoint | StarKind::Symmetry));
         assert!(
-            !self.geometry(n).is_not_geometry(),
+            !self.geometry(n).is_not_geometry() || walk_star,
             "DCM2_g_node_data::all_connected (0x5df9b0) of a node that is not a geometry with a {data} comes with \
              task B.5"
         );

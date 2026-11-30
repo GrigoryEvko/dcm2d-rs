@@ -782,6 +782,12 @@ impl<F: Application> System<F> {
     ///    have them, thus the port does not keep it.
     /// 7. The result is the worse of `compute(T)` and the status of the step 4.
     ///
+    /// The bonds of the original point to the dimension data of their d nodes, thus a construction (for example
+    /// `DCM2_dm_set_help_parameter` of `t_e_p_scale`) writes the help parameters of the d nodes directly. The port
+    /// writes the help parameters of the two copies back (`store_bond_help_parameters`). Measured in the CAD model of the
+    /// seed 8150 (index 121 of the log): `t_e_p_scale` writes the help parameter of the d node `app#5`, and the
+    /// output sends `dimension_parameter_update(0.19087201623462813)` (`0x3FC86E7E85B982F4`), as the original does.
+    ///
     /// # Panics
     ///
     /// For "use best code" (the manager globals byte +19) in the copies, and as the loader and the construction.
@@ -833,6 +839,10 @@ impl<F: Application> System<F> {
         solver.set_geometry(SolverGeometry::Other(Box::new(self.bond_geometry(g))));
         solver.root = root;
         let r = solver.compute(t);
+        let (data1, data2) = (solver.bonds[0].dimension, solver.bonds[1].dimension);
+        drop(solver);
+        self.store_bond_help_parameters(h1, data1);
+        self.store_bond_help_parameters(h2, data2);
         r.worse(st)
     }
 
