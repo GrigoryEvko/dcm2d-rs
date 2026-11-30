@@ -423,6 +423,13 @@ pub struct Subdiagram {
     /// help-point root takes the residual of a minimum-distance root (`write_residual`, 0x719da0), and
     /// `use_hp_for_deriv_and_residual` (0x709b90) gives `false`.
     pub flag_377: bool,
+    /// The singular count (+2608): `start_point_singularity_analysis` (0x97ec20) writes it. The constructor writes 0.
+    /// `update_degree_of_singularity` (0x97d050) adds it to the degree of the partition.
+    pub singular_count: i32,
+    /// The singular list (+3640 thru +3664, a stack that grows at its front): `start_point_singularity_analysis`
+    /// pushes the dependent v nodes of the second-order diagnostics onto it. The vector holds the list from its
+    /// front. No function clears it.
+    pub singular_list: Vec<VNode>,
 }
 
 impl Subdiagram {
@@ -501,6 +508,8 @@ impl Subdiagram {
             inaccurate: false,
             removed_occ_component: false,
             flag_377: false,
+            singular_count: 0,
+            singular_list: Vec::new(),
         }
     }
 

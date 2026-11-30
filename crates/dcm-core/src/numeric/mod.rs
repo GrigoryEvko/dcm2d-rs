@@ -111,6 +111,7 @@ mod seek;
 mod shared_angles;
 pub mod singular_tangent;
 pub mod singular_tangent_row;
+pub mod singularity;
 mod solve;
 pub mod subdiagram;
 pub mod sufficient_path;
