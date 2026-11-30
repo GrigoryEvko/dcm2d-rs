@@ -649,7 +649,7 @@ impl<F: Application> System<F> {
     ///
     /// For a set at `j` (`remove_fixed_set_equivalence_with`, 0xab6d20), an angular parametric `b`
     /// (`a_regenerated_parametric`), the walk of step 6 (the port keeps no member list of a set), and an equal size of
-    /// one identity class or a node that is not a variable at `j` (`equal_equal_scalar` and the t node, slot 279).
+    /// one identity class at `j` (`equal_equal_scalar`).
     pub fn remove_fixed_equivalence_with(&mut self, s: &mut Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         let bits = self.geometry(a).type_bit;
@@ -754,21 +754,19 @@ impl<F: Application> System<F> {
     /// The `gdb` census of the CAD models of the seeds 501, 507, 571, 1128, 1788, 2443, 3055, and 3429 (in each call
     /// of the function): the node is a `DCM2_variable_g_node` (the vtable 0xde12c8, the type 13, the type bits 0x800).
     /// Its slot 269 is `DCM2_g_node::equal_scalar` (0x277520) and its slot 279 is `DCM2_g_node::t_node` (0x2775c0):
-    /// the two base functions give null. Thus nothing changes.
+    /// the two base functions give null. Thus nothing changes. In the CAD seeds 28776 and 30574, the node is a rigid
+    /// star (the type 15, the type bits 0x2000, the vtable 0xe0ee28), and its slot 279 is also 0x2775c0.
     ///
-    /// # Panics
-    ///
-    /// For a node that is not an equal size and not a variable g node: its t node (slot 279) is not in the port.
+    /// Slot 279 never gives a node in the port. In the 139 vtables of the binary that have a slot 279 (read with
+    /// `gdb`), only four g node classes give the node (0xb04990): `DCM2_t_node`, `DCM2_llt_node`, `DCM2_ic_t_node`,
+    /// and `DCM2_t_of_p_node`. The port makes no node of these classes. The other overrides are d node functions
+    /// (`star_node`, 0x269300 and 0x9cad20).
     fn remove_fixed_no_geometry_equivalence_with(&self, s: &Subdiagram, j: usize, start: usize) {
         let a = s.fixed[j].node;
         if self.g_nodes[a].equal_size.is_some() {
             self.remove_fixed_equal_scalar_equivalence_with(s, j, start);
-            return;
         }
-        assert!(
-            self.is_variable_g(a),
-            "the t node (slot 279) of remove_fixed_no_geometry_equivalence_with (0xabf240) is not in the port"
-        );
+        // Slot 279 (`t_node`) gives null, because the port makes no t node: the loops of the t node do not run.
     }
 
     /// `DCM2_subdiagram::remove_fixed_equal_scalar_equivalence_with(record, start)` (0xabf000) of the equal size of
@@ -825,8 +823,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For each step that asks a function that the port does not have: `remove_no_geometry_equivalence_with`,
-    /// `remove_set_equivalence_with`, the member list of a set member, and "use best code".
+    /// For each step that asks a function that the port does not have: `remove_set_equivalence_with`, the member list
+    /// of a set member, and "use best code".
     pub fn remove_equivalence_with(
         &mut self,
         s: &mut Subdiagram,
@@ -840,15 +838,11 @@ impl<F: Application> System<F> {
             // `remove_no_geometry_equivalence_with` (0xabfc60) of a public variable: slot 269 (`equal_scalar`,
             // 0x277520) and slot 279 (`t_node`, 0x2775c0) of the vtable 0xde12c8 are the base functions, which give
             // null (read with `gdb`). Thus nothing changes. Slot 269 of an equal size (`DCM2_equal_dist`, vtable
-            // 0xdc6670) is `DCM2_equal_scalar::equal_scalar` (0x489d20), which gives the node.
+            // 0xdc6670) is `DCM2_equal_scalar::equal_scalar` (0x489d20), which gives the node. Slot 279 of each g
+            // node of the port gives null (refer to `remove_fixed_no_geometry_equivalence_with`).
             if !measure && self.g_nodes[a_node].equal_size.is_some() {
                 self.remove_equal_scalar_equivalence_with(s, a, start);
-                return (false, 0.0);
             }
-            assert!(
-                measure || self.is_public_variable(a_node),
-                "remove_no_geometry_equivalence_with (remove_equivalence_with, 0xac0da0) is not in the slice"
-            );
             return (false, 0.0);
         }
         assert!(
