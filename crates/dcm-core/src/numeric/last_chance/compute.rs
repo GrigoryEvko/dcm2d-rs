@@ -323,7 +323,8 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For the cf node of the d node of the variable of a chain, which the port does not make passive.
+    /// For the cf node of the d node of the variable of a chain: the last chance of a chain variable comes with task
+    /// N.6 (part b).
     fn lc_set_cf_passive(&mut self, g: Id<GNode>, cf: LcCf, passive: bool) {
         match cf.owner {
             Cf::Equation(e) => {

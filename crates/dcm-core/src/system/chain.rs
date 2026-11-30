@@ -254,7 +254,7 @@ impl<F: Application> System<F> {
     ///   internal d node before (`DCM2_d_node::erase`, 0x414e70). That d node is a system node, thus
     ///   `erase_from_v_node_erase` (0xb7fa60) erased only the cf node and wrote 0 into +528. The variable has no ic
     ///   node (+536) and no +544, thus `DCM2_g_node::erase` follows. The d node in [`VariableData`] is stale after
-    ///   step 2, and no code reads it.
+    ///   step 2. The erase removes it from [`System::chain_variables`], and no other code reads it.
     /// - `DCM2_g_node::erase` of an internal node sends no `erased_node`. The node leaves its list, and the erase
     ///   frees the bond list, the geometry, and the node.
     ///
@@ -274,6 +274,9 @@ impl<F: Application> System<F> {
         );
         move_to_list(&mut self.g_nodes, &mut self.g_lists, g, None, None);
         let node = self.g_nodes.remove(g).expect("the node is in the arena");
+        if let Some(variable) = &node.variable {
+            self.chain_variables.remove(&variable.d_node);
+        }
         self.bond_lists.remove(list);
         self.geometries.remove(node.geometry);
     }

@@ -2016,7 +2016,7 @@ impl<F: Application> System<F> {
     /// d node (`DCM2_hes_node::dimension_node`) and slot 220 of the nodes of its two bonds give the result.
     fn lc_d_stack_as_support<A: SupportArg>(&self, p: Id<Partition>, d: Id<DNode>, lc: &mut A) -> bool {
         if let Some(v) = self.v_variable_g(VNode::D(d))
-            && self.lc_dimension_cf_passive(v)
+            && self.dimension_cf_passive(v)
             && !self.lc_g_stack_as_support(p, v, lc)
         {
             return false;

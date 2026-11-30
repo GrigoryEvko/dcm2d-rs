@@ -376,18 +376,30 @@ impl<F: Application> System<F> {
 
     /// `DCM2_v_node::variable_g()` of the v node `v`: the variable g node of the cf node at +128 of the node, or
     /// `None` for a null cf node. The variable is a public variable or the variable g node of a chain. An r node has
-    /// no variable in the port (`DCM_add_vr`, task B.2). O(n) in the g nodes for the variable of a chain.
+    /// no variable in the port (`DCM_add_vr`, task B.2). O(1).
     #[must_use]
     pub fn v_variable_g(&self, v: VNode) -> Option<Id<GNode>> {
         let VNode::D(d) = v else {
             return None;
         };
-        self.dimension_variables.get(&d).copied().or_else(|| {
-            self.g_nodes
-                .iter()
-                .find(|(_, g)| g.variable.as_ref().is_some_and(|data| data.d_node == d))
-                .map(|(id, _)| id)
-        })
+        self.dimension_variables
+            .get(&d)
+            .or_else(|| self.chain_variables.get(&d))
+            .copied()
+    }
+
+    /// The passive dword (+52) of the cf node of the d node of the variable `v` (the cf node +128 of the d node):
+    /// [`PublicVariable::dimension_passive`] of a public variable, and
+    /// [`VariableData::cf_passive`](super::chain::VariableData::cf_passive) of the variable of a chain. A
+    /// free variable gives `false`. O(1).
+    #[must_use]
+    pub fn dimension_cf_passive(&self, v: Id<GNode>) -> bool {
+        let node = &self.g_nodes[v];
+        node.public_variable
+            .as_ref()
+            .map(|p| p.dimension_passive)
+            .or_else(|| node.variable.as_ref().map(|data| data.cf_passive))
+            .unwrap_or(false)
     }
 
     /// The byte +552 of the variable g node `v`: `distance_variable` of a variable with a v node (+528, which

@@ -2058,7 +2058,8 @@ impl<F: Application> System<F> {
     /// - A star d node (0x9cad50) frees the star ([`Self::star_free_subgraph`]).
     /// - An internal distance (0x400cc0) calls `equal_d_resolved` of its equal size ([`Self::equal_d_resolved`]).
     /// - A d node with a public variable (0x400cc0) makes the cf node of the variable passive
-    ///   (`free_subgraph_variable`).
+    ///   (`free_subgraph_variable`). The internal d node of a chain does the same with the cf node of the chain
+    ///   variable (`free_subgraph_chain_variable`).
     /// - A renormalised d node (0x3fe470) clears its byte +320 and can prune its partner
     ///   ([`Self::renormalised_free_subgraph`]).
     ///
@@ -2071,6 +2072,7 @@ impl<F: Application> System<F> {
             self.equal_d_resolved(d);
         }
         self.free_subgraph_variable(d);
+        self.free_subgraph_chain_variable(d);
         if self.split_nodes.renormalised.contains_key(&d) {
             self.renormalised_free_subgraph(d);
         }
