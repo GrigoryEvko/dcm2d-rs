@@ -589,18 +589,20 @@ impl<F: Application> System<F> {
     /// - A radius row: the empty base function (0x703930).
     /// - A singular tangent row (0x706630) or a star row (0x705a60, 0x705490): the six blocks of
     ///   [`Self::second_row_blocks`] for the component, which set no failure.
+    /// - A parametric row: [`Self::parametric_write_2nd_derivatives`] (0x706f30), which sets no failure.
     ///
     /// The step limits of the original are a local vector of the caller, which reads no limit. Thus the port does
     /// not keep them.
     ///
     /// # Panics
     ///
-    /// For a parametric row (0x706f30), and for the panics of [`Self::second_row_blocks`].
+    /// For the panics of [`Self::second_row_blocks`] and [`Self::parametric_write_2nd_derivatives`].
     fn write_2nd_derivatives(&self, s: &Subdiagram, row: &MatrixRow, component: usize, h: &mut Matrix) -> bool {
-        assert!(
-            row.parametric.is_none(),
-            "DCM2_parametric_row::write_2nd_derivatives (0x706f30) is not in the slice"
-        );
+        if row.parametric.is_some() {
+            let mut limits = vec![0.0; h.cols()];
+            self.parametric_write_2nd_derivatives(s, row, component, h, &mut limits);
+            return false;
+        }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, component) {
             let mut limits = vec![0.0; h.cols()];
             self.write_second_row_blocks(s, g, &blocks, h, &mut limits);
@@ -619,7 +621,8 @@ impl<F: Application> System<F> {
     /// A dimension row (0x703a20) adds the two ends of the d node, and a `DCM2_pp_on_l_row` (0x704410) its two points
     /// and its line, with `more_non_zero_2nd_derivatives` (0x703950): each component with the fixed type 0 and a
     /// column of 0 or more. A singular tangent row (0x7043b0) and a star row (0x704280, 0x7041e0) add their three
-    /// geometries ([`Self::second_row_geometries`]).
+    /// geometries ([`Self::second_row_geometries`]). A parametric row (0x704460) adds its two ends and the columns of
+    /// its free help parameters.
     fn non_zero_2nd_derivative_entries(&self, s: &Subdiagram, row: &MatrixRow, n: usize) -> Vec<usize> {
         let ends: Vec<Id<GNode>> = match (row.d, &row.pp_on_l, self.second_row_geometries(row)) {
             (_, _, Some(g)) => g.to_vec(),
@@ -628,6 +631,18 @@ impl<F: Application> System<F> {
             (VNode::D(d), None, None) => self.d_ends(d).to_vec(),
         };
         let mut marks = vec![false; n];
+        // `DCM2_parametric_row::non_zero_2nd_derivative_entries` (0x704460) also adds the column of each help
+        // parameter that is not fixed (status 1) and not locked.
+        if let Some(p) = row.parametric.as_deref() {
+            for q in &p.parameters {
+                let free = q.numeric.fixed != super::parametric_row::PARAMETER_FIXED && !q.numeric.locked;
+                if let Ok(column) = usize::try_from(q.numeric.column)
+                    && free
+                {
+                    marks[column] = true;
+                }
+            }
+        }
         for g in ends {
             let Some(r) = Self::numeric_record(s, g) else {
                 continue;

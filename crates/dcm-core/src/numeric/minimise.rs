@@ -797,11 +797,12 @@ impl<F: Application> System<F> {
     /// - A `DCM2_pp_on_l_row`: [`Self::write_pp_on_l_2nd_derivatives`].
     /// - A singular tangent row or a star row: the six blocks of [`Self::second_row_blocks`] in their order, with
     ///   `write_2nd_derivative_terms` and the step limits of `zero_derivatives` of the three numeric geometries.
+    /// - A parametric row: [`Self::parametric_write_2nd_derivatives`] (0x706f30).
     ///
     /// # Panics
     ///
-    /// For an end in a numerical set (a record of the types 7 to 10: `dm_derivatives` and the set conversions), for
-    /// the parametric rows, and for the panics of [`Self::second_row_blocks`].
+    /// For an end in a numerical set (a record of the types 7 to 10: `dm_derivatives` and the set conversions), and
+    /// for the panics of [`Self::second_row_blocks`] and [`Self::parametric_write_2nd_derivatives`].
     pub fn write_row_2nd_derivatives(
         &self,
         s: &Subdiagram,
@@ -810,11 +811,10 @@ impl<F: Application> System<F> {
         m: &mut Matrix,
         limits: &mut [f64],
     ) {
-        assert!(
-            row.parametric.is_none(),
-            "DCM2_parametric_row::write_2nd_derivatives (0x706f30, dm_parametric_2nd_derivatives 0x3c5a70) of \
-             second_derivatives (0x6f2fb0) is not in the slice"
-        );
+        if row.parametric.is_some() {
+            self.parametric_write_2nd_derivatives(s, row, k, m, limits);
+            return;
+        }
         if let Some((g, blocks)) = self.second_row_blocks(s, row, k) {
             self.write_second_row_blocks(s, g, &blocks, m, limits);
             return;

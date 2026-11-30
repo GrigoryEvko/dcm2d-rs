@@ -22,6 +22,8 @@ use crate::measure::derivative::{COMPONENTS, GeometryDerivatives, normalise};
 use crate::measure::roots::CircleRoot;
 use crate::model::geometry::GeometryValue;
 
+pub mod second;
+
 /// The parametric types of the dispatch of the parametric functions: the mask 0x3C0078 (the types 3 to 6 and 18 to
 /// 21).
 const PARAMETRIC_TYPES: u64 = 0x3C_0078;
