@@ -26,7 +26,9 @@ use super::resolve::RESOLVED;
 use super::{Partition, System};
 use crate::construct::bond::BondData;
 use crate::construct::geometry::BondGeometry;
-use crate::construct::points_lines::{r_p_l, t_p_l};
+use crate::construct::points_lines::two_bonds::t_2d;
+use crate::construct::points_lines::{r_p_l, t_l_p_translate, t_p_l};
+use crate::construct::symmetry_star::{r_sym_lla_d, r_sym_pp_d};
 use crate::measure::residual::d_node_effective_value;
 use crate::measure::roots::CircleRoot;
 use crate::model::arena::Id;
@@ -1218,7 +1220,7 @@ impl<F: Application> System<F> {
     ///
     /// # Panics
     ///
-    /// For `sym_pair_g_g_root` (0xae27d0, task B.4), and as [`Self::pair_star_set_root`].
+    /// As [`Self::sym_pair_g_g_root`] and [`Self::pair_star_set_root`].
     pub fn pair_find_root_number(
         &mut self,
         pair: Id<GNode>,
@@ -1255,7 +1257,7 @@ impl<F: Application> System<F> {
         }
         let root = match stop.unwrap_or(n) {
             1 => self.sym_pair_g_root(data.star, supports[0]),
-            2 => not_ported("sym_pair_g_g_root", 0xae_27d0, "B.4"),
+            2 => self.sym_pair_g_g_root(data.star, supports[0], supports[1]),
             _ => -1,
         };
         self.globals.apply_state = saved;
@@ -1322,6 +1324,80 @@ impl<F: Application> System<F> {
         }
     }
 
+    /// The three bonds of `sym_pair_g_g_root` (0xae27d0) and of the two-support path of `compute_root` (0xae34b0), in
+    /// the present view. O(1).
+    ///
+    /// With M and F the node of `h1` and its other node, M2 and P the node of `h2` and its other node, and A the axis
+    /// (the node of the first bond of the third star d node): B1 = `DCM2_bond_data(M, F, dim_end(h1), v1)`, B2 =
+    /// `DCM2_bond_data(M2, P, dim_end(h2), v2)`, and B3 = `DCM2_bond_data(M, A, dim_end(h1 of the SYMMETRIC d node),
+    /// 0.0)`. The bonds borrow no spline ([`BondData::detached`]), because the constructions move the geometries.
+    fn pair_two_support_bonds(
+        &self,
+        star: Id<GNode>,
+        h: [Id<Bond>; 2],
+        values: [f64; 2],
+        function: &str,
+        address: u32,
+    ) -> [BondData<'static>; 3] {
+        let globals = self.bond_globals();
+        let plain = |g: Id<GNode>| self.bond_geometry(g).detached(function, address, "B.4");
+        let bond = |x: Id<Bond>, value: f64| {
+            let d = &self.d_nodes[self.bonds[x].d_node];
+            BondData::with_root(
+                Some(plain(self.bonds[x].g_node)),
+                Some(plain(self.other_node(x))),
+                Some(d.data),
+                d.bonds[0] == x,
+                0,
+                value,
+                globals,
+            )
+        };
+        let origin = self.symmetry_origin(star);
+        let axis = BondData::with_root(
+            Some(plain(self.bonds[h[0]].g_node)),
+            Some(plain(self.star_third_node(star))),
+            Some(self.d_nodes[origin].data),
+            true,
+            0,
+            0.0,
+            globals,
+        );
+        [bond(h[0], values[0]), bond(h[1], values[1]), axis]
+    }
+
+    /// `sym_pair_g_g_root(star, h1, h2)` (0xae27d0): the root of a symmetric pair with two supports. O(1).
+    ///
+    /// The bonds B1, B2, and B3 come from `pair_two_support_bonds` with the values 0.0. The alias (slot 3) of M
+    /// selects:
+    ///
+    /// - 0 (a point): `DCM2_r_sym_pp_d(B1, B2, B3)` ([`r_sym_pp_d`]).
+    /// - 1 (a line) with an angle d node of `h1` (slot 204): `DCM2_r_sym_lla_d(B1, B2, B3)` ([`r_sym_lla_d`]).
+    /// - 1 with a d node of `h1` that is not an angle: `DCM2_r_sym_lld_a` (0xadc700, task B.4).
+    /// - Each other alias: −1.
+    ///
+    /// The bonds hold pointers to the dimension data of the d nodes, thus the root writes of the constructions go to
+    /// the d nodes of `h1` and `h2`. The port copies the data of B1 and B2 back to these d nodes.
+    ///
+    /// # Panics
+    ///
+    /// For `DCM2_r_sym_lld_a` (task B.4), and as [`r_sym_pp_d`] and [`r_sym_lla_d`].
+    pub fn sym_pair_g_g_root(&mut self, star: Id<GNode>, h1: Id<Bond>, h2: Id<Bond>) -> i32 {
+        let d1 = self.bonds[h1].d_node;
+        let angle = self.slot_204_angle(d1);
+        let [mut b1, mut b2, b3] =
+            self.pair_two_support_bonds(star, [h1, h2], [0.0, 0.0], "sym_pair_g_g_root", 0xae_27d0);
+        let root = match b1.moving_alias.0 {
+            0 => r_sym_pp_d(&mut b1, &mut b2, &b3),
+            1 if angle => r_sym_lla_d(&b1, &mut b2, &b3),
+            1 => not_ported("DCM2_r_sym_lld_a in sym_pair_g_g_root", 0xad_c700, "B.4"),
+            _ => -1,
+        };
+        self.store_bond_roots(h1, b1.dimension);
+        self.store_bond_roots(h2, b2.dimension);
+        root
+    }
+
     /// `DCM2_symmetric_pair::compute(args)` (slot 185, 0xae4080). The result is `true` for a success. O(n) in the
     /// supports, with the construction.
     ///
@@ -1373,26 +1449,19 @@ impl<F: Application> System<F> {
     ///    them is the identity (`am_i_identity` with E and Lg) and the other is not, the end with the identity
     ///    becomes the reflection of the other end ([`Self::gm_make_symmetric`] with `root(1)` of the dimension data
     ///    of the SYMMETRIC d node).
-    /// 2. With n the count of the supports and S = 2 (`Exact`): one support follows step 3. A second or third support
-    ///    of the type 12 (the radii), +561, and two supports have other paths.
-    /// 3. The support h with the d node d: slot 156 (`effective_value`) of d gives the value v. A value that is not
-    ///    valid gives the status 0. B1 = `DCM2_bond_data(M, F, dim_end(h), v)` with M the node of h and F the other
-    ///    node, and B2 = `DCM2_bond_data(M, A, dim_end(h1 of the SYMMETRIC d node), 0.0)` with A the axis. A point M
-    ///    gives `DCM2_c_sym_pp` (0xadce80, `c_sym_pp`), and a line M with an angle d node (slot 204) gives
-    ///    `DCM2_c_sym_lla` (0xadd070, `c_sym_lla`) with the root number of the pair. Each other type gives 0.
-    /// 4. The result is the worse of the status and S. A result that is not 0 applies the transform of the
-    ///    supports (the identity, because the constructions of step 3 apply their transforms themselves) to gact
-    ///    (`DCM2_gm_transform`), and goth becomes the reflection of gact (`gm_make_symmetric(goth, gact, A, r)`).
+    /// 2. With +560, the supports select a construction (`pair_between_supports`).
+    /// 3. A result that is not 0 applies the transform of the supports (the identity, because the constructions of
+    ///    step 2 apply their transforms themselves) to gact (`DCM2_gm_transform`), and goth becomes the reflection of
+    ///    gact (`gm_make_symmetric(goth, gact, A, r)`).
     ///
-    /// Without +560, step 2 is [`Self::pair_star_set_compute`] with T from the identity, and step 4 applies T.
+    /// Without +560, step 2 is [`Self::pair_star_set_compute`] with T from the identity, and step 3 applies T.
     ///
     /// The original does not read `prop` and does not write T.
     ///
     /// # Panics
     ///
-    /// For two circles (`DCM2_gm_make_radii_equal`), and with +560 for the type 12 supports, +561, two supports
-    /// (`DCM2_c_sym_pp_d`, `DCM2_c_sym_lla_d`, `DCM2_c_sym_lld_a`): task B.4. Without +560, as
-    /// [`Self::pair_star_set_compute`].
+    /// For two circles (`DCM2_gm_make_radii_equal`, task B.4). With +560 as `pair_between_supports`, and without +560
+    /// as [`Self::pair_star_set_compute`].
     pub fn pair_compute_root(&mut self, pair: Id<GNode>, supports: &[Id<Bond>]) -> TStatus {
         let data = self.pair_data(pair).clone();
         let (gact, goth, axis) = (
@@ -1431,13 +1500,7 @@ impl<F: Application> System<F> {
             }
             return result;
         }
-        assert!(
-            supports.len() == 1 && !data.line_three,
-            "compute_root (0xae34b0) with {} supports or with +561 comes with task B.4",
-            supports.len()
-        );
-        let status = self.pair_one_support(data.star, supports[0], self.g_nodes[pair].root_number);
-        let result = status.worse(TStatus::Exact);
+        let result = self.pair_between_supports(&data, supports, self.g_nodes[pair].root_number);
         if result != TStatus::Failed {
             self.gm_transform(gact, &Transform2d::IDENTITY);
             let root = self.d_nodes[origin].data.root(1);
@@ -1455,24 +1518,196 @@ impl<F: Application> System<F> {
             .origin
     }
 
-    /// Step 3 of [`Self::pair_compute_root`]: the construction of one support `h`. O(1).
-    fn pair_one_support(&mut self, star: Id<GNode>, h: Id<Bond>, root: i32) -> TStatus {
+    /// Step 2 of [`Self::pair_compute_root`] with +560: the construction of the supports of the pair. `root` is the
+    /// root number of the pair. O(1).
+    ///
+    /// With n the count of the supports and S = 2 (`Exact`), the paths of 0xae34b0 are:
+    ///
+    /// - n > 1 and the support 1 of the type 12, or n > 2 and the support 2 of the type 12: `DCM2_gm_make_radii_equal`
+    ///   (task B.4).
+    /// - n = 2 without +561: the two supports ([`Self::pair_two_supports`]).
+    /// - n > 2 without +561: the status 0.
+    /// - Else +561 removes one support. Then one support gives [`Self::pair_one_support`] with the result `worse(s,
+    ///   S)`, two supports give [`Self::pair_two_supports`], and each other count gives the status 0.
+    ///
+    /// # Panics
+    ///
+    /// For a support of the type 12 (task B.4), and as [`Self::pair_one_support`] and [`Self::pair_two_supports`].
+    fn pair_between_supports(&mut self, data: &SymmetricPairData, supports: &[Id<Bond>], root: i32) -> TStatus {
+        let n = supports.len();
+        let kind = |i: usize| self.d_nodes[self.bonds[supports[i]].d_node].kind.0;
+        assert!(
+            !((n > 1 && kind(1) == 12) || (n > 2 && kind(2) == 12)),
+            "DCM2_gm_make_radii_equal of an EQUAL_RADIUS support in compute_root (0xae34b0) comes with task B.4"
+        );
+        let count = match (n, data.line_three) {
+            (2, false) => Some(2),
+            (_, false) if n > 2 => None,
+            (_, false) => Some(n),
+            (_, true) => n.checked_sub(1),
+        };
+        match count {
+            Some(1) => self
+                .pair_one_support(data.star, supports[0], root)
+                .worse(TStatus::Exact),
+            Some(2) => self.pair_two_supports(data.star, [supports[0], supports[1]], root),
+            _ => TStatus::Failed,
+        }
+    }
+
+    /// Slot 156 (`effective_value`) of the d node of the support `h`, with the circle root 1 and the values of the two
+    /// ends in the present view. O(1).
+    ///
+    /// # Panics
+    ///
+    /// For a renormalised d node or an internal equal distance, whose loader writes the system (task B.5).
+    fn pair_support_value(&self, h: Id<Bond>) -> crate::measure::residual::EffectiveValue {
         let d = self.bonds[h].d_node;
-        let (own, other, axis) = (self.bonds[h].g_node, self.other_node(h), self.star_third_node(star));
         let dn = &self.d_nodes[d];
         let (e1, e2) = (self.bonds[dn.bonds[0]].g_node, self.bonds[dn.bonds[1]].g_node);
-        let globals = self.bond_globals();
         assert!(
             !self.loader_writes(d),
-            "slot 156 of a renormalised d node or an internal equal distance in pair_one_support comes with task B.5"
+            "slot 156 of a renormalised d node or an internal equal distance in the supports of a symmetric pair comes \
+             with task B.5"
         );
-        let ev = d_node_effective_value(
+        d_node_effective_value(
             &dn.data,
             CircleRoot(dn.circle_roots[1]),
             &self.value_in_view(e1),
             &self.value_in_view(e2),
-            globals.linear,
-        );
+            self.bond_globals().linear,
+        )
+    }
+
+    /// The two-support path of `compute_root` (0xae34b0, LABEL_55) for the supports `h`. `root` is the root number of
+    /// the pair. O(1).
+    ///
+    /// 1. S is the t status of the other node P of `h[1]` (`DCM2_g_node::t_status`).
+    /// 2. Slot 155 (`effective_type`) and slot 156 (`effective_value`) of the two d nodes give the types and the
+    ///    values v1 and v2. A value that is not valid gives `worse(0, S)`.
+    /// 3. The bonds of [`Self::pair_two_support_bonds`] with v1 and v2. The alias (slot 3) of M selects: 0 (a point)
+    ///    gives `DCM2_c_sym_pp_d` ([`Self::c_sym_pp_d`]), 1 (a line) with the type 1 (an angle) of `h[0]` gives
+    ///    `DCM2_c_sym_lla_d` ([`Self::c_sym_lla_d`]), 1 with another type gives `DCM2_c_sym_lld_a` (0xadd830, task
+    ///    B.4), and each other alias gives 0.
+    /// 4. The result is the worse of the status of the construction and S.
+    ///
+    /// # Panics
+    ///
+    /// For `DCM2_c_sym_lld_a` (task B.4), and as [`Self::pair_support_value`], [`Self::c_sym_pp_d`], and
+    /// [`Self::c_sym_lla_d`].
+    fn pair_two_supports(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], root: i32) -> TStatus {
+        let status = self.t_status(self.other_node(h[1]));
+        let (e1, e2) = (self.pair_support_value(h[0]), self.pair_support_value(h[1]));
+        if !e1.valid || !e2.valid {
+            return TStatus::Failed.worse(status);
+        }
+        let values = [e1.value, e2.value];
+        let result = match self.bond_geometry(self.bonds[h[0]].g_node).alias().0 {
+            0 => self.c_sym_pp_d(star, h, values, root),
+            1 if e1.kind == ConstraintKind::ANGLE => self.c_sym_lla_d(star, h, values, root),
+            1 => not_ported("DCM2_c_sym_lld_a in compute_root", 0xad_d830, "B.4"),
+            _ => TStatus::Failed,
+        };
+        result.worse(status)
+    }
+
+    /// The end of `DCM2_c_sym_pp_d` (0xadd340) and of `DCM2_c_sym_lla_d` (0xadd620) after the transform `t` of the
+    /// node M2 of the second support: M2 moves by `t` (`DCM2_gm_transform`). Then T = the identity, and the other end
+    /// E of the pair gets `DCM2_t_make_symmetric(E, M2, A, r, T)` with r = `root(1)` of the SYMMETRIC d node, and moves
+    /// by T (geometry slot 38). E is F if M2 is M (the geometries of B1 and B2 that move are the same), else M. O(1).
+    fn pair_reflect_second_end(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], t: &mut Transform2d) {
+        let (m, f, m2) = (self.bonds[h[0]].g_node, self.other_node(h[0]), self.bonds[h[1]].g_node);
+        let axis = self.star_third_node(star);
+        self.gm_transform(m2, t);
+        t.set_identity();
+        let root = self.d_nodes[self.symmetry_origin(star)].data.root(1);
+        let end = if m == m2 { f } else { m };
+        self.t_make_symmetric(end, m2, axis, root, t);
+        self.gm_transform(end, t);
+    }
+
+    /// `DCM2_c_sym_pp_d(B1, B2, B3, root)` (0xadd340): the construction of two symmetric points with the support B1
+    /// between them and the second support B2. `values` are the values of B1 and B2. O(1).
+    ///
+    /// 1. A copy of B1 gets the geometry M2 of B2 that moves (`load_geom(M2, false)`), the axis A of B3 as its partner
+    ///    (`load_geom_f`), and the value `0.5·v1`: M2 is at the distance `v1/2` from the axis.
+    /// 2. T = the identity, and the status is `DCM2_t_2d(copy, B2, root, T, false, false, 0.0)` ([`t_2d`]). The
+    ///    status 0 negates the value of the copy and calls `DCM2_t_2d` again with the same T.
+    /// 3. A status that is not 0 moves M2 and reflects the other end ([`Self::pair_reflect_second_end`]).
+    ///
+    /// The copy holds a pointer to the dimension data of B1. The port copies the data of the copy and of B2 back to
+    /// the d nodes of `h`.
+    ///
+    /// # Panics
+    ///
+    /// As [`t_2d`], and for a spline end ([`BondData::detached`]).
+    fn c_sym_pp_d(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], values: [f64; 2], root: i32) -> TStatus {
+        let [b1, mut b2, b3] = self.pair_two_support_bonds(star, h, values, "DCM2_c_sym_pp_d", 0xad_d340);
+        let mut copy = b1;
+        copy.load_geom(*b2.moving(), false);
+        copy.load_geom_f(*b3.fixed());
+        copy.value = 0.5 * b1.value;
+        let mut t = Transform2d::IDENTITY;
+        let mut status = t_2d(&mut copy, &mut b2, root, &mut t, false, None);
+        if status == TStatus::Failed {
+            copy.value = -copy.value;
+            status = t_2d(&mut copy, &mut b2, root, &mut t, false, None);
+        }
+        self.store_bond_roots(h[0], copy.dimension);
+        self.store_bond_roots(h[1], b2.dimension);
+        if status != TStatus::Failed {
+            self.pair_reflect_second_end(star, h, &mut t);
+        }
+        status
+    }
+
+    /// `DCM2_c_sym_lla_d(B1, B2, B3, root)` (0xadd620): the construction of two symmetric lines with the angle support
+    /// B1 between them and the second support B2 from the line M2 to a point. `values` are the values of B1 and B2.
+    /// O(1).
+    ///
+    /// 1. s1 = `DCM2_c_sym_lla(B1, B3, root)` ([`Self::c_sym_lla`]) turns M and F.
+    /// 2. T = the identity. A partner P of B2 whose alias (slot 3) is not 0 gives s2 = s1. Else s2 =
+    ///    `DCM2_t_l_p_translate(B2, T)` ([`t_l_p_translate`]), with the geometries after step 1.
+    /// 3. With a status `worse(s1, s2)` that is not 0, M2 moves by T and the other end is reflected
+    ///    ([`Self::pair_reflect_second_end`]).
+    ///
+    /// # Panics
+    ///
+    /// For a spline end ([`BondData::detached`]).
+    fn c_sym_lla_d(&mut self, star: Id<GNode>, h: [Id<Bond>; 2], values: [f64; 2], root: i32) -> TStatus {
+        let (name, address) = ("DCM2_c_sym_lla_d", 0xad_d620);
+        let [b1, ..] = self.pair_two_support_bonds(star, h, values, name, address);
+        let axis = self.star_third_node(star);
+        let origin = self.symmetry_origin(star);
+        let first = self.c_sym_lla(h[0], b1, axis, origin, root);
+        // The bond B2 of the original reads the geometries after the moves of step 1.
+        let [_, b2, _] = self.pair_two_support_bonds(star, h, values, name, address);
+        let mut t = Transform2d::IDENTITY;
+        let second = if b2.gm_alias_f().0 == 0 {
+            t_l_p_translate(&b2, &mut t)
+        } else {
+            first
+        };
+        let status = first.worse(second);
+        if status != TStatus::Failed {
+            self.pair_reflect_second_end(star, h, &mut t);
+        }
+        status
+    }
+
+    /// The one-support path of `compute_root` (0xae34b0): the construction of the support `h` with the d node d. O(1).
+    ///
+    /// Slot 156 of d gives the value v ([`Self::pair_support_value`]). A value that is not valid gives the status 0.
+    /// B1 = `DCM2_bond_data(M, F, dim_end(h), v)` with M the node of `h` and F the other node, and B2 =
+    /// `DCM2_bond_data(M, A, dim_end(h1 of the SYMMETRIC d node), 0.0)` with A the axis. A point M gives
+    /// `DCM2_c_sym_pp` (0xadce80, [`Self::c_sym_pp`]), and a line M with an angle d node (slot 204) gives
+    /// `DCM2_c_sym_lla` (0xadd070, [`Self::c_sym_lla`]) with the root number of the pair. Each other type gives 0.
+    fn pair_one_support(&mut self, star: Id<GNode>, h: Id<Bond>, root: i32) -> TStatus {
+        let d = self.bonds[h].d_node;
+        let (own, other, axis) = (self.bonds[h].g_node, self.other_node(h), self.star_third_node(star));
+        let dn = &self.d_nodes[d];
+        let globals = self.bond_globals();
+        let ev = self.pair_support_value(h);
         if !ev.valid {
             return TStatus::Failed;
         }
